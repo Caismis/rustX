@@ -213,7 +213,7 @@ describe('successful command draft consumption', () => {
     await act(async () => server.reply(pending));
     expect(input).toHaveProperty('value', 'next draft');
     expect(methods().filter(method => method === 'context/compact')).toHaveLength(1);
-    expect(methods()).not.toContain('inbound/queue');
+    expect(methods()).not.toContain('turn/start');
   });
   it.each([['Branch into a new Session', 'thread/fork', 'after'], ['Regenerate', 'session/branch', 'before']] as const)('%s runs on the click without a chooser and locks the response actions until it settles', async (name, method, side) => {
     await subject();
@@ -242,9 +242,9 @@ describe('successful command draft consumption', () => {
     const { scope } = await subject();
     localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
     render(<App client={server.client} workspaceHost={server.workspaceHost}/>);
-    for (const method of ['session/branch', 'session/switchNode', 'thread/resume', 'inbound/queue'] as const) server.held.add(method);
+    for (const method of ['session/branch', 'session/switchNode', 'thread/resume', 'turn/start'] as const) server.held.add(method);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Regenerate' })));
-    for (const [method, count] of [['session/branch', 1], ['session/switchNode', 1], ['thread/resume', 3], ['inbound/queue', 1]] as const) {
+    for (const [method, count] of [['session/branch', 1], ['session/switchNode', 1], ['thread/resume', 3], ['turn/start', 1]] as const) {
       const request = await server.waitFor(method, count);
       if (method === 'session/switchNode') await act(async () => server.socket.deliver({ jsonrpc: '2.0', method: 'session/closed', params: { target: scope.target } }));
       expect(screen.getByLabelText('Session status').textContent).toContain('Preparing a new response…');
@@ -254,7 +254,7 @@ describe('successful command draft consumption', () => {
       await act(async () => server.reply(request));
     }
     expect(methods().filter(method => method === 'session/branch')).toHaveLength(1);
-    expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(1);
+    expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
   });
   it('repeated Fork gestures share the in-flight native transition', async () => {
     const { fixture, navigation } = await subject();
@@ -290,7 +290,7 @@ describe('successful command draft consumption', () => {
     expect(await screen.findByText('Original assistant response')).toBeTruthy();
     expect(document.querySelector('.chat-reading-surface')).toBe(surface);
     expect(document.querySelector('[data-chat-running]')).toBeNull();
-    expect(methods()).not.toContain('inbound/queue');
+    expect(methods()).not.toContain('turn/start');
     expect(methods()).not.toContain('session/switchNode');
   });
   it('leaving during Retry retires its reading prefix and a late commit cannot send input or replace the new route', async () => {
@@ -304,7 +304,7 @@ describe('successful command draft consumption', () => {
     await act(async () => server.socket.deliver(response));
     expect(screen.getByRole('button', { name: 'Open Session B', current: 'page' })).toBeTruthy();
     expect(document.querySelector('[data-chat-running]')).toBeNull();
-    expect(methods()).not.toContain('inbound/queue'); expect(methods()).not.toContain('session/switchNode');
+    expect(methods()).not.toContain('turn/start'); expect(methods()).not.toContain('session/switchNode');
   });
   it('dismissal preserves a fuzzy invocation', async () => {
     const input = await open('/mdl');
@@ -343,15 +343,15 @@ describe('successful command draft consumption', () => {
 
 describe('inbound transport frontier', () => {
   it('counts inbound already in the bounded client pipeline before a socket slot is available', async () => {
-    await subject(); server.held.add('resources/read'); server.held.add('inbound/queue');
+    await subject(); server.held.add('resources/read'); server.held.add('turn/start');
     server.handlers.set('resources/read', () => (domainReceipt('capabilities',[{ configured_tools: [], revision: '0' }])));
     const reads = Array.from({ length: 6 }, () => server.client.request({ method: 'resources/read', params: { target: server.client.target('A') } }, 'domain_page'));
     const work = server.client.send('A', 'queued transport');
-    expect(methods()).not.toContain('inbound/queue');
+    expect(methods()).not.toContain('turn/start');
     expect(server.client.getSnapshot().views.A.inboundRequests).toBe(1);
     expect(lineageSwitchSafe(server.client.getSnapshot().views.A)).toBe(false);
     for (let index = 1; index <= 6; index++) server.reply(await server.waitFor('resources/read', index));
-    server.reply(await server.waitFor('inbound/queue', 1));
+    server.reply(await server.waitFor('turn/start', 1));
     await Promise.all([...reads, work]);
     expect(server.client.getSnapshot().views.A.inboundRequests).toBe(0);
     expect(lineageSwitchSafe(server.client.getSnapshot().views.A)).toBe(false);
@@ -360,7 +360,7 @@ describe('inbound transport frontier', () => {
     const { scope, selection, fixture } = await subject();
     if(delivery==='steer')await server.update('A',{...fixture.original,attempt:{attempt_id:'attempt-A',turn:1,phase:{type:'running'}}});
     const view = () => server.client.getSnapshot().views.A;
-    const method = delivery === 'send' ? 'inbound/queue' : 'turn/steer';
+    const method = delivery === 'send' ? 'turn/start' : 'turn/steer';
     server.held.add(method);
     const states: boolean[] = [];
     const unsubscribe = server.client.subscribe(() => states.push(lineageSwitchSafe(view())));
@@ -386,23 +386,23 @@ describe('inbound transport frontier', () => {
     expect(lineageSwitchSafe(view())).toBe(true);
   });
   it('concurrent known refusals decrement exact pending ownership without creating submissions', async () => {
-    await subject(); server.held.add('inbound/queue'); server.held.add('turn/steer');
+    await subject(); server.held.add('turn/start'); server.held.add('turn/steer');
     const fail = () => { throw new RpcFailure({ code: -32602, message: 'Known native refusal' }); };
-    server.handlers.set('inbound/queue', fail); server.handlers.set('turn/steer', fail);
+    server.handlers.set('turn/start', fail); server.handlers.set('turn/steer', fail);
     const first = server.client.send('A', 'one'), second = server.client.send('A', 'two');
     const rejectedFirst = expect(first).rejects.toBeInstanceOf(RpcFailure), rejectedSecond = expect(second).rejects.toBeInstanceOf(RpcFailure);
     const view = () => server.client.getSnapshot().views.A;
     expect(view().inboundRequests).toBe(2);
-    server.reply(await server.waitFor('inbound/queue', 1)); await rejectedFirst;
+    server.reply(await server.waitFor('turn/start', 1)); await rejectedFirst;
     expect(view().inboundRequests).toBe(1); expect(lineageSwitchSafe(view())).toBe(false);
-    server.reply(await server.waitFor('inbound/queue', 2)); await rejectedSecond;
+    server.reply(await server.waitFor('turn/start', 2)); await rejectedSecond;
     expect(view().inboundRequests).toBe(0); expect(view().submissions ?? []).toEqual([]);
     expect(lineageSwitchSafe(view())).toBe(true);
   });
   it('lost inbound response is uncertain, fences old commands, and reconnect clears only old transport ownership', async () => {
-    const { scope, selection, fixture } = await subject(); server.held.add('inbound/queue');
+    const { scope, selection, fixture } = await subject(); server.held.add('turn/start');
     const work = server.client.send('A', 'possibly accepted'), rejected = expect(work).rejects.toBeInstanceOf(OutcomeUncertain);
-    const response = server.commit(await server.waitFor('inbound/queue', 1)), oldSocket = server.socket;
+    const response = server.commit(await server.waitFor('turn/start', 1)), oldSocket = server.socket;
     const generation = server.client.getSnapshot().generation;
     server.client.disconnect(); await rejected;
     expect(server.client.getSnapshot().generation).toBeGreaterThan(generation);
@@ -415,16 +415,16 @@ describe('inbound transport frontier', () => {
     expect(server.client.getSnapshot().views.A.inboundRequests ?? 0).toBe(0);
     expect(lineageSwitchSafe(server.client.getSnapshot().views.A)).toBe(false);
     const repaired = server.client.getSnapshot(); oldSocket.deliver(response); expect(server.client.getSnapshot()).toBe(repaired);
-    expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(1);
-    expect(repaired.uncertain.some(item => item.method === 'inbound/queue')).toBe(false);
+    expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
+    expect(repaired.uncertain.some(item => item.method === 'turn/start')).toBe(false);
     expect(repaired.views.A.submissions??[]).toEqual([]);
     await server.update('A',{...fixture.original,messages:[...fixture.original.messages,{role:'user',id:'accepted-user',source:'human',content:[{type:'text',text:'possibly accepted'}]}]});
     expect(lineageSwitchSafe(server.client.getSnapshot().views.A)).toBe(true);
   });
   it('Fork and Compact remain allowed while source inbound acknowledgement is held', async () => {
-    const { scope, selection } = await subject(); server.held.add('inbound/queue'); server.held.add('context/compact');
+    const { scope, selection } = await subject(); server.held.add('turn/start'); server.held.add('context/compact');
     const work = server.client.send('A', 'in transit');
-    const request = await server.waitFor('inbound/queue', 1);
+    const request = await server.waitFor('turn/start', 1);
     server.client.compact('A');
     await server.waitFor('context/compact', 1);
     expect((await scope.transition('fork', selection))?.session.id).toBe('child');
@@ -433,11 +433,11 @@ describe('inbound transport frontier', () => {
     server.reply(await server.waitFor('context/compact', 1));
   });
   it.each(['branch', 'retry'] as const)('%s committed before an unresolved inbound request stops before unload', async action => {
-    const { scope, selection, fixture } = await subject(); server.held.add('session/branch'); server.held.add('inbound/queue');
+    const { scope, selection, fixture } = await subject(); server.held.add('session/branch'); server.held.add('turn/start');
     const branch = scope.transition(action, selection), rejected = expect(branch).rejects.toThrow('Branch branch-A committed');
     const branchResponse = server.commit(await server.waitFor('session/branch', 1));
     const send = server.client.send('A', 'racing inbound');
-    const turn = await server.waitFor('inbound/queue', 1), turnResponse = server.commit(turn);
+    const turn = await server.waitFor('turn/start', 1), turnResponse = server.commit(turn);
     server.socket.deliver(branchResponse); await rejected;
     expect(fixture.committed).toHaveLength(1); expect((await scope.tree()).nodes.some(node => node.id === 'branch-A')).toBe(true);
     expect(methods()).not.toContain('session/switchNode');
@@ -457,7 +457,7 @@ describe('restored native editor content', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove draft upload' })[index]);
     expect(screen.getAllByText('same.txt')).toHaveLength(1);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-    const request = await server.waitFor('inbound/queue', 1);
+    const request = await server.waitFor('turn/start', 1);
     expect(request.params).toMatchObject({ content: [uploads[1 - index], { type: 'text', text: 'unchanged text' }] });
     expect(errors).not.toHaveBeenCalled();
   });
@@ -488,7 +488,7 @@ describe('restored native editor content', () => {
     const content: UserInputBlock[] = [...uploads, { type: 'text', text: 'original\ntext' }];
     render(<AgentComposer disabled={false} busy={false} active={false} initialContent={content} onSend={async (text, receipts, delivery) => { await server.client.send('A', text, receipts, delivery); return true; }} onUpload={async () => []} onCancel={() => {}} />);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-    expect((await server.waitFor('inbound/queue', 1)).params).toMatchObject({ content });
+    expect((await server.waitFor('turn/start', 1)).params).toMatchObject({ content });
   });
   it.each([
     [{ type: 'text', text: 'before' }, uploads[0], { type: 'text', text: 'after' }],
@@ -516,10 +516,10 @@ describe('typed native operations and continuation fencing', () => {
     render(<App client={server.client} workspaceHost={server.workspaceHost} />);
     const pending = { revision: "0", sequence: '1', message: { id: 'accepted-user', source: 'human' as const, content: [{ type: 'text' as const, text: 'Accepted task' }] } };
     if (source === 'acknowledgement') {
-      server.held.add('inbound/queue');
+      server.held.add('turn/start');
       let work!: Promise<unknown>;
       act(() => { work = server.client.send('A', 'Accepted task'); });
-      const request = await server.waitFor('inbound/queue', 1);
+      const request = await server.waitFor('turn/start', 1);
       expect(server.client.getSnapshot().views.A.submissions ?? []).toEqual([]);
       expectTailSwitching(true);
       fireEvent.click(screen.getByRole('button', { name: 'Session actions' }));
@@ -578,7 +578,7 @@ describe('typed native operations and continuation fencing', () => {
     expect((await scope.tree()).nodes.some(node => node.id === 'branch-A')).toBe(true);
     expect(methods().filter(method => method === 'session/branch')).toHaveLength(1);
     expect(methods()).not.toContain('session/switchNode');
-    expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(1);
+    expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
     expect(server.client.target('A').conversation_id).toBe('conversation-A');
   });
   it('Retry keeps the source selected when the upload page lacks a receipt', async () => {
@@ -593,7 +593,7 @@ describe('typed native operations and continuation fencing', () => {
     expect(server.client.target('A')).toEqual(scope.target);
     expect(methods()).not.toContain('session/switchNode');
     expect(methods()).not.toContain('session/submissionIntent');
-    expect(methods()).not.toContain('inbound/queue');
+    expect(methods()).not.toContain('turn/start');
     expect(fixture.committed).toHaveLength(1);
   });
   it('independent Fork remains safe with accepted source work', async () => {
@@ -609,10 +609,10 @@ describe('typed native operations and continuation fencing', () => {
     render(<CommandPanel request={{ id }} client={server.client} sessionId="A" current={navigation.capture()} close={() => {}} succeeded={() => {}} navigate={() => {}} />);
     const row = await screen.findByRole('option');
     expect(row).toHaveProperty('disabled', false);
-    server.held.add('inbound/queue');
+    server.held.add('turn/start');
     let work!: Promise<unknown>;
     act(() => { work = server.client.send('A', 'accepted'); });
-    const request = await server.waitFor('inbound/queue', 1), response = server.commit(request);
+    const request = await server.waitFor('turn/start', 1), response = server.commit(request);
     expect(row).toHaveProperty('disabled', true);
     fireEvent.click(row);
     expect(methods()).not.toContain('session/branch'); expect(methods()).not.toContain('session/switchNode');
@@ -685,7 +685,7 @@ describe('typed native operations and continuation fencing', () => {
     expect(result?.session.id).toBe('child');
     expect(result?.content[1]).toMatchObject({ type: 'upload', session_id: 'child', token: 'native-destination-receipt' });
     expect(fixture.original).toEqual(fixture.originals); expect(methods()).not.toContain('session/uploadPrepare');
-    expect(methods()).not.toContain('inbound/queue');
+    expect(methods()).not.toContain('turn/start');
   });
   it('Fork publishes only after native checkpoint and subscription, without waiting for settings details', async () => {
     const { navigation, fixture } = await subject();
@@ -701,7 +701,7 @@ describe('typed native operations and continuation fencing', () => {
     server.reply(subscription);
     await waitFor(() => expect(navigation.actor.getSnapshot().context.route).toEqual({ kind: 'session', sessionId: 'child' }));
     expect(server.client.isAttachmentControlCurrent('child', server.client.getSnapshot().views.child.attachmentObservation)).toBe(true);
-    expect(methods()).not.toContain('inbound/queue');
+    expect(methods()).not.toContain('turn/start');
     server.held.delete('session/settings');
     for (const row of server.requests) if (row.request.method === 'session/settings' && row.request.params.session_id === 'child') server.reply(row.request);
   });
@@ -725,7 +725,7 @@ describe('typed native operations and continuation fencing', () => {
       expect(fixture.committed).toHaveLength(1);
       expect(methods().filter(method => method === 'session/branch')).toHaveLength(1);
       expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(1);
-      expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(1);
+      expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
       expect(server.client.getSnapshot().views.A.attachment).toBe('attached');
       expect(methods().filter(method => method === 'session/settings')).toHaveLength(2);
       server.reply(coldSettings);
@@ -748,30 +748,30 @@ describe('typed native operations and continuation fencing', () => {
     const work = scope.transition(action, selection);
     const branch = await server.waitFor('session/branch', 1); server.reply(branch);
     const unload = await server.waitFor('session/switchNode', 1);
-    expect(methods()).not.toContain('inbound/queue'); server.reply(unload);
+    expect(methods()).not.toContain('turn/start'); server.reply(unload);
     const attach = await server.waitFor('thread/resume', 3);
     expect(attach.params).toEqual({threadId:'conversation-branch-A'});
-    expect(methods()).not.toContain('inbound/queue'); server.reply(attach);
+    expect(methods()).not.toContain('turn/start'); server.reply(attach);
     const result = await work;
     expect(result?.session.active_conversation_id).toBe('conversation-branch-A');
     expect(server.client.target('A').conversation_id).toBe('conversation-branch-A');
     expect(fixture.original).toEqual(fixture.originals);
     expect(server.client.getSnapshot().views.A.history?.page.entries).toEqual([]);
     if (action === 'retry') {
-      const turn = await server.waitFor('inbound/queue', 1);
+      const turn = await server.waitFor('turn/start', 1);
       expect(turn.params).toEqual({ target: server.client.target('A'), content: fixture.content, inputId: expect.any(String) });
-      expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(1);
+      expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
       expect(result?.content).toEqual([]);
-    } else { expect(methods()).not.toContain('inbound/queue'); expect(result?.content).toEqual(fixture.content); }
+    } else { expect(methods()).not.toContain('turn/start'); expect(result?.content).toEqual(fixture.content); }
     expect(methods()).not.toContain('session/uploadPrepare');
   });
-  it.each(['session/switchNode', 'thread/resume', 'inbound/queue'] as const)('retry stops after lost %s response and never repeats the branch or execution', async method => {
+  it.each(['session/switchNode', 'thread/resume', 'turn/start'] as const)('retry stops after lost %s response and never repeats the branch or execution', async method => {
     const { scope, selection, fixture } = await subject(); server.held.add(method);
     const count = server.requests.filter(item => item.request.method === method).length + 1;
     const work = scope.transition('retry', selection); const rejection = expect(work).rejects.toBeInstanceOf(OutcomeUncertain);
     const request = await server.waitFor(method, count); server.commit(request); server.client.disconnect(); await rejection;
     expect(fixture.committed).toHaveLength(1);
-    expect(methods().filter(item => item === 'inbound/queue')).toHaveLength(method === 'inbound/queue' ? 1 : 0);
+    expect(methods().filter(item => item === 'turn/start')).toHaveLength(method === 'turn/start' ? 1 : 0);
     expect(server.client.getSnapshot().uncertain.some(item => item.method === method)).toBe(true);
   });
   it.each(['thread/fork', 'session/branch', 'session/setModel'] as const)('%s response loss is uncertain, never replayed, and reconnect repairs authority', async method => {
@@ -803,9 +803,9 @@ describe('typed native operations and continuation fencing', () => {
   it.each(['before', 'after'] as const)('Retry retires its prefix when canonical adoption arrives %s the acknowledgement, with no mounted Chat', async order => {
     const { navigation, fixture } = await subject();
     const response = fixture.original.transcript.entries![0].completed_response!;
-    server.held.add('inbound/queue');
+    server.held.add('turn/start');
     navigation.actor.send({ type: 'OPEN', destination: { kind: 'transition', sessionId: 'A', action: 'retry', response } });
-    const request = await server.waitFor('inbound/queue', 1);
+    const request = await server.waitFor('turn/start', 1);
     expect(navigation.actor.getSnapshot().context.retry).toBeTruthy();
     const adopt = async () => {
       const view = server.client.getSnapshot().views.A;
@@ -822,7 +822,7 @@ describe('typed native operations and continuation fencing', () => {
       await adopt();
     }
     expect(navigation.actor.getSnapshot().context.retry).toBeUndefined();
-    expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(1);
+    expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
   });
   it('an unavailable historical message cannot be replaced with another displayed boundary', async () => {
     const { navigation } = await subject();
@@ -920,7 +920,7 @@ it.each(['before dispatch', 'after dispatch', 'after commit'] as const)('explici
   const view = server.client.getSnapshot().views.A;
   expect(view).toMatchObject({ attachment: 'detached', nodeId: 'other-node', nodeConversationId: 'other-conversation' });
   expect(view.target).toBeUndefined(); expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(1);
-  expect(methods().filter(method => method === 'thread/resume')).toHaveLength(before); expect(methods()).not.toContain('inbound/queue');
+  expect(methods().filter(method => method === 'thread/resume')).toHaveLength(before); expect(methods()).not.toContain('turn/start');
   server.held.delete('session/switchNode'); await server.client.attach('A');
   expect(server.client.target('A').conversation_id).toBe('other-conversation'); expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(1);
 });
@@ -930,13 +930,13 @@ it.each(['branch', 'retry'] as const)('%s admitted attachment settles after supe
   navigation.invalidate(); server.reply(request); expect(await work).toBeUndefined();
   expect(server.client.target('A').conversation_id).toBe('conversation-branch-A');
   expect(methods().filter(method => method === 'session/branch')).toHaveLength(1); expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(1);
-  expect(methods().filter(method => method === 'thread/resume')).toHaveLength(3); expect(methods()).not.toContain('inbound/queue');
+  expect(methods().filter(method => method === 'thread/resume')).toHaveLength(3); expect(methods()).not.toContain('turn/start');
 });
 it('Retry already dispatched input settles once after supersession and never replays', async () => {
-  const { scope, selection, navigation } = await subject(); server.held.add('inbound/queue');
-  const work = scope.transition('retry', selection); const request = await server.waitFor('inbound/queue', 1), response = server.commit(request);
+  const { scope, selection, navigation } = await subject(); server.held.add('turn/start');
+  const work = scope.transition('retry', selection); const request = await server.waitFor('turn/start', 1), response = server.commit(request);
   navigation.invalidate(); server.socket.deliver(response); expect(await work).toBeUndefined();
-  expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(1); expect(methods().filter(method => method === 'session/branch')).toHaveLength(1);
+  expect(methods().filter(method => method === 'turn/start')).toHaveLength(1); expect(methods().filter(method => method === 'session/branch')).toHaveLength(1);
   expect(server.client.target('A').conversation_id).toBe('conversation-branch-A');
 });
 it('late committed Branch durability evidence survives UI retirement without native replay', async () => {
@@ -945,7 +945,7 @@ it('late committed Branch durability evidence survives UI retirement without nat
   if (!('result' in response) || response.result?.type !== 'session_transition') throw new Error('Wrong transition ACK');
   response.result.durability_diagnostic = 'fsync uncertainty'; navigation.invalidate(); server.socket.deliver(response);
   expect(await work).toBeUndefined(); expect(server.client.getSnapshot().uncertain).toMatchObject([{ method: 'session/branch', sessionId: 'A', committedNode: { sessionId: 'A', nodeId: 'branch-A' }, diagnostic: 'fsync uncertainty' }]);
-  expect(methods().filter(method => method === 'session/branch')).toHaveLength(1); expect(methods()).not.toContain('session/switchNode'); expect(methods()).not.toContain('inbound/queue');
+  expect(methods().filter(method => method === 'session/branch')).toHaveLength(1); expect(methods()).not.toContain('session/switchNode'); expect(methods()).not.toContain('turn/start');
 });
 it('UI retirement after committed Switch and before follow-up admission leaves authoritative detached state', async () => {
   const { scope, selection, navigation } = await subject(), originalAttach = server.client.attach.bind(server.client);
@@ -955,7 +955,7 @@ it('UI retirement after committed Switch and before follow-up admission leaves a
     navigation.invalidate(); return originalAttach(...args);
   });
   expect(await scope.transition('retry', selection)).toBeUndefined(); expect(attach).toHaveBeenCalledOnce();
-  expect(methods().filter(method => method === 'thread/resume')).toHaveLength(before); expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(1); expect(methods()).not.toContain('inbound/queue');
+  expect(methods().filter(method => method === 'thread/resume')).toHaveLength(before); expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(1); expect(methods()).not.toContain('turn/start');
 });
 it('Retry retires queued input before dispatch without replaying the committed Branch or Switch', async () => {
   const { scope, selection, navigation } = await subject(), original = server.client.sendContent.bind(server.client);
@@ -965,11 +965,11 @@ it('Retry retires queued input before dispatch without replaying the committed B
   vi.spyOn(server.client, 'sendContent').mockImplementation((...args) => {
     server.held.add('resources/read');
     const target = server.client.target('A'); reads = Array.from({length:6}, () => server.client.request({method:'resources/read',params:{target}},'domain_page'));
-    const work = original(...args); expect(methods()).not.toContain('inbound/queue'); navigation.invalidate(); queued(); return work;
+    const work = original(...args); expect(methods()).not.toContain('turn/start'); navigation.invalidate(); queued(); return work;
   });
   const work = scope.transition('retry', selection), refused = expect(work).rejects.toThrow('Authority changed before dispatch');
   await staged;
   server.held.delete('resources/read'); for(const row of server.requests.filter(row => row.request.method === 'resources/read')) server.reply(row.request); await Promise.all(reads); await refused;
-  expect(methods()).not.toContain('inbound/queue'); expect(methods().filter(method=>method==='session/branch')).toHaveLength(1); expect(methods().filter(method=>method==='session/switchNode')).toHaveLength(1);
+  expect(methods()).not.toContain('turn/start'); expect(methods().filter(method=>method==='session/branch')).toHaveLength(1); expect(methods().filter(method=>method==='session/switchNode')).toHaveLength(1);
   expect(server.client.getSnapshot().views.A.inboundRequests).toBe(0); expect(server.client.target('A').conversation_id).toBe('conversation-branch-A');
 });

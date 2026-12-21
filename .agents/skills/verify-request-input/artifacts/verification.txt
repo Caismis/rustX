@@ -1,6 +1,6 @@
 RequestInput
-TLC2 Version 2026.12.11.005309 (rev: 6926ea7)
-TLC JAR SHA-256 774754af3f523cc7c33185fe54af8db09323031c838aa04f27722340254a9017
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+TLC JAR SHA-256 b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
 Model checking completed. No error has been found.
 17537 states generated, 7236 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 13.
@@ -32,8 +32,8 @@ Lean rejected use length as prefix on concrete input
 Lean rejected skip the first suffix item on concrete input
 Lean rejected deduplicate input on concrete input
 Summary
-TLC2 Version 2026.12.11.005309 (rev: 6926ea7)
-TLC JAR SHA-256 774754af3f523cc7c33185fe54af8db09323031c838aa04f27722340254a9017
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+TLC JAR SHA-256 b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
 Model checking completed. No error has been found.
 222 states generated, 121 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 10.
@@ -59,3 +59,127 @@ Lean rejected lose typed feedback on concrete input
 Lean rejected mark intact text on concrete input
 Lean rejected omit wrapper on concrete input
 Lean rejected omit marker on concrete input
+Mailbox
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+TLC JAR SHA-256 b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+Model checking completed. No error has been found.
+11414 states generated, 3037 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 15.
+TLC rejected forget wake at settlement (Wake) at Initial -> BeginClosing -> Accept -> Settle
+TLC rejected batch independent tasks (Admission) at Initial -> BeginClosing -> Settle -> Claim
+TLC rejected ignore Stop (Gated) at Initial -> Stop -> Claim
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+'Mailbox.partition' depends on axioms: [propext]
+'Mailbox.wakeOnce' depends on axioms: [propext, Quot.sound]
+Rejected lean:partition
+Rejected lean:wakeOnce
+ProducerPolicy
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+TLC JAR SHA-256 b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+Model checking completed. No error has been found.
+1207 states generated, 364 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 6.
+TLC rejected collect before publication (Unique) at Initial -> Collect
+TLC rejected leave collected row pending (Unique) at Initial -> Notify -> Collect
+TLC rejected consume on timeout (Unique) at Initial -> Timeout -> Notify
+TLC rejected replay a terminal fact (Unique) at Initial -> Notify -> Notify
+TLC rejected adopt after Stop (Stopped) at Initial -> Notify -> Stop -> Adopt
+TLC rejected deliver a monitored success (Unique) at Initial -> Notify
+TLC rejected wake on a notice (Policy) at Initial -> Notify
+TLC rejected steer a schedule (Policy) at Initial -> Notify
+TLC rejected lose a closing obligation (Policy) at Initial -> Notify -> Settle
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+'ProducerPolicy.silent' does not depend on any axioms
+'ProducerPolicy.closing' does not depend on any axioms
+'ProducerPolicy.publication' does not depend on any axioms
+'ProducerPolicy.stable' does not depend on any axioms
+'ProducerPolicy.timeout' does not depend on any axioms
+Rejected lean:silent
+Rejected lean:closing
+Rejected lean:publication
+Rejected lean:stable
+Rejected lean:timeout
+AgentStatus
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+TLC JAR SHA-256 b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+Model checking completed. No error has been found.
+16002 states generated, 6903 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 8.
+TLC rejected prepare without admission (Passive) at Initial -> Prepare
+TLC rejected consume on cancellation (CommittedOnce) at Initial -> Admit -> Prepare -> Cancel
+TLC rejected publish stale facts (Current) at Initial -> Admit -> Prepare -> Refresh -> Commit
+TLC rejected advance on retry (CommittedOnce) at Initial -> Admit -> Prepare -> Commit -> Retry
+TLC rejected drop retry evidence (Reuse) at Initial -> Admit -> Prepare -> Commit -> Retry
+TLC rejected skip time after compaction (Time) at Initial -> Admit -> Prepare -> Commit -> ReplaceWindow
+TLC rejected duplicate visible Todo (Todo) at Initial -> Admit -> Prepare -> Commit
+TLC rejected skip Todo restoration (Todo) at Initial -> Admit -> Prepare -> Commit -> ReplaceWindow
+TLC rejected repeat cleanup early (Todo) at Initial -> Admit -> Prepare -> Commit
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+'AgentStatus.replaceWindow' does not depend on any axioms
+'AgentStatus.countedOnce' depends on axioms: [propext]
+'AgentStatus.substantive' does not depend on any axioms
+'AgentStatus.rewrite' depends on axioms: [propext]
+'AgentStatus.reset' depends on axioms: [propext]
+'AgentStatus.cadence' depends on axioms: [propext]
+'AgentStatus.elapsed' depends on axioms: [propext]
+'AgentStatus.localChange' does not depend on any axioms
+Rejected lean:substantive
+Rejected lean:rewrite
+Rejected lean:cadence
+Rejected lean:cadence
+Rejected lean:elapsed
+Rejected lean:localChange
+Monitoring
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+TLC JAR SHA-256 b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+Model checking completed. No error has been found.
+50473 states generated, 14211 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 15.
+TLC rejected wake on observation (Passive) at Initial -> Observe
+TLC rejected prepare while idle (Passive) at Initial -> Prepare
+TLC rejected consume on cancellation (CommittedOnly) at Initial -> Admit -> Cancel
+TLC rejected ignore terminal change (Live) at Initial -> Admit -> Prepare -> Observe -> Commit
+TLC rejected lose child on replacement (Restore) at Initial -> Admit -> Observe -> Prepare -> Commit
+TLC rejected repeat immediately (Cadence) at Initial -> Admit -> Prepare -> Commit -> Admit -> Prepare -> Commit
+TLC rejected ignore progress (Cadence) at Initial -> Admit -> Prepare -> Commit -> Admit -> Observe -> Prepare -> Commit
+TLC rejected never expire backoff (Cadence) at Initial -> Admit -> Prepare -> Commit -> Admit -> Observe -> Prepare -> Commit
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+'Monitoring.backoff' does not depend on any axioms
+'Monitoring.age' depends on axioms: [propext]
+'Monitoring.quiet' depends on axioms: [propext]
+'Monitoring.sinceLaunch' depends on axioms: [propext]
+'Monitoring.measured' depends on axioms: [propext]
+'Monitoring.unknown' depends on axioms: [propext]
+'Monitoring.suppress' depends on axioms: [propext]
+Rejected lean:age
+Rejected lean:quiet
+Rejected lean:sinceLaunch
+Rejected lean:measured
+Rejected lean:unknown
+Rejected lean:suppress
+Rejected lean:suppress
+Rejected lean:backoff
+WebProjection
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+TLC JAR SHA-256 b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+Model checking completed. No error has been found.
+7291 states generated, 2187 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 9.
+TLC rejected count passive activity (FIFO) at Initial
+TLC rejected use acceptance order (FIFO) at Initial
+TLC rejected sort by source (FIFO) at Initial
+TLC rejected retain adopted steer (Replay) at Initial -> Adopt
+TLC rejected attribute schedule to human (Attribution) at Initial -> Adopt
+TLC rejected send on reconnect (Passive) at Initial -> Reconnect
+TLC rejected lose replayed history (Replay) at Initial -> Adopt -> Reconnect
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+'WebProjection.fifo' depends on axioms: [propext]
+'WebProjection.headRule' depends on axioms: [propext]
+'WebProjection.replay' depends on axioms: [propext]
+'WebProjection.pageOrder' depends on axioms: [propext]
+'WebProjection.reconcile' does not depend on any axioms
+Rejected lean:fifo
+Rejected lean:headRule
+Rejected lean:replay
+Rejected lean:pageOrder
+Rejected lean:reconcile

@@ -91,7 +91,7 @@ test('Harness New Conversation, permission, model, native process and Models con
     await beforeWrite.promise;
     await expect(permissions).toHaveText('Full access');
     const send = page.getByRole('button', { name: 'Send', exact: true });
-    const noAdmission = () => { expect(wire.requests.filter(r => r.method === 'thread/start' || r.method === 'inbound/queue')).toHaveLength(0); };
+    const noAdmission = () => { expect(wire.requests.filter(r => r.method === 'thread/start' || r.method === 'turn/start')).toHaveLength(0); };
     await expect(send).toBeDisabled();
     await page.getByRole('textbox', { name: 'Message', exact: true }).press('Enter'); noAdmission();
     const permissionSeat = page.locator('[aria-busy="true"]').filter({ has: permissions }).last();
@@ -158,7 +158,7 @@ test('Harness New Conversation, permission, model, native process and Models con
     await expect(page.getByLabel('Session location', { exact: true })).toHaveCount(0);
     await expect(page.getByText(/^(Creating|Attaching)…$/)).toHaveCount(0);
     expect(wire.requests.filter(r => r.method === 'thread/start')).toHaveLength(1);
-    expect(wire.requests.filter(r => r.method === 'inbound/queue')).toHaveLength(1);
+    expect(wire.requests.filter(r => r.method === 'turn/start')).toHaveLength(1);
     const admitted = wire.notifications.filter(n => n.method === 'session/event' && transitionFacts(n.params.event).some(fact => fact.type === 'attempt_started'));
     expect(admitted).toHaveLength(1);
     const started = transitionFacts(admitted[0].params.event).find(fact => fact.type === 'attempt_started');

@@ -179,7 +179,7 @@ it.each(['rpc', 'socket'] as const)('failed exact first-message read stays retry
   expect(screen.getByLabelText('Session title').textContent).toBe('Native preview');
   expect(server.client.getSnapshot().views.A.summary?.preview).toBe('Native preview');
   expect(server.client.getSnapshot().sessions.map(item => item.id)).toEqual(['B']);
-  expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(1);
+  expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
   expect(methods().filter(method => ['session/name', 'turn/interrupt', 'session/unload', 'session/detach'].includes(method))).toEqual([]);
   expect(server.client.getSnapshot().uncertain).toEqual([]);
   expect(server.requests.filter(({ request }) => request.method === 'session/list').every(({ request }) => request.method === 'session/list' && request.params.query === '')).toBe(true);
@@ -217,7 +217,7 @@ it.each([false, true])('repairs off-page cached metadata on reconnect (completed
   for (let i = 0; i < 3; i++) await act(async () => server.client.refresh('A'));
   expect(reads()).toBe(3);
   expect(server.client.getSnapshot().uncertain).toEqual([]);
-  expect(methods().filter(method => ['session/name', 'inbound/queue', 'turn/interrupt', 'session/unload', 'session/detach'].includes(method))).toEqual([]);
+  expect(methods().filter(method => ['session/name', 'turn/start', 'turn/interrupt', 'session/unload', 'session/detach'].includes(method))).toEqual([]);
   expect(server.requests.filter(({ request }) => request.method === 'session/list').every(({ request }) => request.method === 'session/list' && request.params.query === '')).toBe(true);
 });
 
@@ -343,9 +343,9 @@ it('restores an explicitly named empty Session outside the current catalog page'
 
 it('A stays healthy while B uncertainty remains visible, scoped and never replayed when switching', async () => {
   await mount();
-  server.held.add('inbound/queue');
+  server.held.add('turn/start');
   const lost = server.client.send('B', 'uncertain B', [], 'send').catch(() => {});
-  const request = await server.waitFor('inbound/queue', 1);
+  const request = await server.waitFor('turn/start', 1);
   await act(async () => { server.socket.close(); await lost; await server.connect(); });
   expect(screen.queryByLabelText('Session status')).toBeNull();
   expect(row('B').textContent).toContain('Needs verification');
@@ -356,8 +356,8 @@ it('A stays healthy while B uncertainty remains visible, scoped and never replay
   expect(screen.getByLabelText('Session status').textContent).toContain('Needs verification');
   expect(server.client.getSnapshot().uncertain).toMatchObject([{ id: request.id, sessionId: 'B' }]);
   await select('A');
-  expect(methods().slice(before).filter(method => ['inbound/queue', 'turn/interrupt', 'session/unload', 'session/detach', 'thread/resume'].includes(method))).toEqual([]);
-  expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(1);
+  expect(methods().slice(before).filter(method => ['turn/start', 'turn/interrupt', 'session/unload', 'session/detach', 'thread/resume'].includes(method))).toEqual([]);
+  expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
 });
 
 it('unscoped uncertainty is global, not assigned to every Session; reviewed diagnostics acknowledge locally in Connection Settings', async () => {
@@ -585,7 +585,7 @@ it('converges on a projection published after a null summary read', async () => 
   expect(row('A').getAttribute('aria-label')).toBe('Open Published after the null read');
   for (let i = 0; i < 3; i++) await act(async () => server.client.refresh('A'));
   expect(reads()).toBe(baseline + 2);
-  expect(methods()).not.toContain('inbound/queue');
+  expect(methods()).not.toContain('turn/start');
   expect(methods()).not.toContain('session/name');
 });
 
@@ -678,7 +678,7 @@ it('A1 an invalidation observed before an initial list introduces its row still 
   expect(previews()).toEqual({ A: 'Committed native preview', B: null });
   await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost} />); });
   expect(row('A').getAttribute('aria-label')).toBe('Open Committed native preview');
-  expect(methods().filter(method => ['thread/resume', 'inbound/queue', 'session/name'].includes(method))).toEqual([]);
+  expect(methods().filter(method => ['thread/resume', 'turn/start', 'session/name'].includes(method))).toEqual([]);
 });
 
 it('A2 a Session first introduced by a later page converges without changing page membership', async () => {
@@ -743,7 +743,7 @@ it('A4 repair is bounded, isolated, and never applied after supersession or repl
   await act(async () => { server.reply(stale); await superseded; });
   expect(reads()).toBe(beforeStale);
   expect(previews().B).toBeNull();
-  expect(methods().filter(method => ['thread/resume', 'session/unload', 'inbound/queue'].includes(method))).toEqual([]);
+  expect(methods().filter(method => ['thread/resume', 'session/unload', 'turn/start'].includes(method))).toEqual([]);
 });
 
 

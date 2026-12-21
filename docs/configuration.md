@@ -701,7 +701,7 @@ or escaping symlinks inside a package are skipped. Directory imports report
 a bounded list of skipped relative paths in the receipt and plugin inventory.
 
 The host enumerates immediate installation directories and watches their
-manifests. The host reads Workspace plugin directories over Execution Protocol v23.
+manifests. The host reads Workspace plugin directories over Execution Protocol v24.
 Update the Client and Server together. Each page has up to 128 names. The host
 continues after the last name under the same directory revision. A changed
 revision invalidates the scan. A package's parsing budget applies independently
@@ -1795,7 +1795,7 @@ both clients require the current version.
 CFG3 intentionally replaces the previous development configuration and durable
 formats. There are no compatibility readers, aliases, trust commands, migration
 shims or persisted-effective-config fallbacks. Old split configuration files are
-not read. The durable store requires [Session format 2](durable-sessions.md). The catalog remains versionless. Author the
+not read. The durable store requires [Session format 3](durable-sessions.md). The catalog remains versionless. Author the
 current layout explicitly; retain old development data separately if needed.
 
 ## Child authority across activation boundaries

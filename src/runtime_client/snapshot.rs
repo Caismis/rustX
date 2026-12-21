@@ -445,9 +445,20 @@ pub struct InboundDiagnostics {
     /// sequence order.
     #[serde(default)]
     pub pending: Vec<InboundItemView>,
+    /// Bounded Followup head in native admission order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followups: Vec<InboundItemView>,
+    /// Total pending Followups, including those outside the head.
+    #[serde(default, skip_serializing_if = "super::snapshot::empty_followups")]
+    pub followup_total: u64,
     /// The latest observed finite drain boundary, when any drain occurred.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_drain: Option<InboundDrainView>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // Serde predicates receive a reference.
+pub(super) fn empty_followups(total: &u64) -> bool {
+    *total == 0
 }
 
 /// One pending inbound item of the diagnostics view.
@@ -455,6 +466,8 @@ pub struct InboundDiagnostics {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct InboundItemView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<rustx_types::message::types::ProducerDelivery>,
     /// Native compare-and-set revision.
     pub revision: u64,
     /// The mailbox-assigned inbound sequence.
@@ -468,6 +481,22 @@ pub struct InboundItemView {
     pub input_id: Option<String>,
     /// The canonical inbound message.
     pub message: UserMessageBlock,
+}
+
+impl InboundItemView {
+    pub(crate) fn from_header(header: &crate::durable::observation::PendingHeader) -> Option<Self> {
+        let MessageBlock::User(message) = header.message.display.as_ref()? else {
+            return None;
+        };
+        Some(Self {
+            revision: header.revision,
+            sequence: InboundSequence::new(header.sequence),
+            deferred: header.message.deferred,
+            delivery: header.delivery.clone(),
+            input_id: header.input_id.clone(),
+            message: message.clone(),
+        })
+    }
 }
 
 /// The latest observed finite drain boundary.

@@ -211,15 +211,16 @@ if (mode === 'composer') {
       const next = structuredClone(server.snapshots.get('A')!);
       next.todos = value ? { todos: [{ content: 'Review the composer', status: 'in_progress' }], counts: { pending: 0, inProgress: 1, completed: 0 } } : null;
       next.goal = value ? { current: { objective_deferred: false, blocked_reason_deferred: false, last_round_message_id_deferred: false, fields: [], reference: { id: 'goal', revision: '1' }, objective: 'Restore the compact input contract', phase: 'paused', activation: 'disarmed', autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' } } } : null;
-      next.inbound = { pending: value ? [{ sequence: '1', revision: '0', message: { id: 'queued', source: 'human', kind: 'queued_message', content: [{ type: 'text', text: 'Verify the native queue controls' }] } }] : [] };
+      const followups: NonNullable<typeof next.inbound.followups> = value ? [{ sequence: '1', revision: '0', message: { id: 'queued', source: 'human', kind: 'queued_message', content: [{ type: 'text', text: 'Verify the native queue controls' }] } }] : [];
+      next.inbound = { pending: followups, followups, followup_total: String(followups.length) };
       await server.update('A', next);
     },
     holdCancellation: () => { server.held.add('turn/interrupt'); },
-    holdSubmission: () => { server.held.add('inbound/queue'); server.held.add('turn/steer'); },
+    holdSubmission: () => { server.held.add('turn/start'); server.held.add('inbound/queue'); server.held.add('turn/steer'); },
     acknowledgeSubmission: () => {
-      const row = server.requests.filter(({ request }) => request.method === 'inbound/queue' || request.method === 'turn/steer').at(-1);
+      const row = server.requests.filter(({ request }) => request.method === 'turn/start' || request.method === 'inbound/queue' || request.method === 'turn/steer').at(-1);
       if (!row) throw new Error('No submission requested');
-      server.held.delete('inbound/queue'); server.held.delete('turn/steer'); server.reply(row.request, row.socket);
+      server.held.delete('turn/start'); server.held.delete('inbound/queue'); server.held.delete('turn/steer'); server.reply(row.request, row.socket);
     },
     // Stands in for the General Settings row, which owns this preference.
     busyEnter: value => composerPreferences().setBusyEnter(value),
@@ -232,7 +233,7 @@ if (mode === 'composer') {
       next.attempt!.phase = { type: 'settled', outcome: { type: 'cancelled', reason: 'user_requested' } };
       server.snapshots.set('A', next); await server.client.refresh('A');
     },
-    submissions: () => server.requests.flatMap(row => row.request.method === 'inbound/queue' || row.request.method === 'turn/steer' ? [row.request.method] : []),
+    submissions: () => server.requests.flatMap(row => row.request.method === 'turn/start' || row.request.method === 'inbound/queue' || row.request.method === 'turn/steer' ? [row.request.method] : []),
   };
 }
 declare global {

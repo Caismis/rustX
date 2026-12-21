@@ -122,7 +122,7 @@ pub(crate) fn child(
             true,
             Utc::now(),
         );
-        parent.accept_subagent_terminal(None, draft, event).unwrap();
+        parent.accept_subagent_terminal(draft, event).unwrap();
     }
     id
 }

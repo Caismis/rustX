@@ -58,7 +58,7 @@ it('first Send carries native submission intent in create, before any attachment
   const create = await server.waitFor('thread/start', 1);
   expect(create.params).toMatchObject({ settings: { cwd: '/workspace' }, submission: true });
   await server.waitFor('thread/resume', 1);
-  expect(methods().filter(method => ['thread/start', 'session/submissionIntent', 'thread/resume', 'inbound/queue'].includes(method))).toEqual(['thread/start', 'thread/resume']);
+  expect(methods().filter(method => ['thread/start', 'session/submissionIntent', 'thread/resume', 'turn/start'].includes(method))).toEqual(['thread/start', 'thread/resume']);
 });
 const modelChoices = () => screen.queryAllByRole('menuitemradio').filter(item => !(item as HTMLButtonElement).disabled).map(item => item.getAttribute('aria-label') ?? '').filter(label => label.startsWith('fixture/'));
 async function openModelMenu() {
@@ -151,7 +151,7 @@ it('confirmed create survives transport replacement without publishing an unadmi
   await act(async () => { server.reply(request); await Promise.resolve(); server.socket.close(); });
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('native-committed'));
   expect(opened).not.toHaveBeenCalled();
-  expect(server.requests.filter(r => ['thread/resume', 'session/setModel', 'session/uploadPrepare', 'inbound/queue'].includes(r.request.method))).toHaveLength(0);
+  expect(server.requests.filter(r => ['thread/resume', 'session/setModel', 'session/uploadPrepare', 'turn/start'].includes(r.request.method))).toHaveLength(0);
   expect(server.requests.filter(r => r.request.method === 'thread/start')).toHaveLength(1);
   server.snapshots.set('native-committed', snapshot('native-committed'));
   await act(async () => server.connect());
@@ -167,7 +167,7 @@ it('a replaced New Conversation navigation cannot open a Session committed by it
   const request = await server.waitFor('thread/start', 1);
   await act(async () => { navigation.invalidate(); server.reply(request); });
   expect(screen.getByRole('alert').textContent).toContain('Session native-committed was created');
-  expect(server.requests.filter(r => ['thread/resume', 'session/setModel', 'inbound/queue'].includes(r.request.method))).toHaveLength(0);
+  expect(server.requests.filter(r => ['thread/resume', 'session/setModel', 'turn/start'].includes(r.request.method))).toHaveLength(0);
   expect(opened).not.toHaveBeenCalled(); // obsolete navigation cannot take over a newer route
   expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
 });
@@ -192,7 +192,7 @@ it('a model choice is draft Session intent: nothing is written, created or start
   fireEvent.click(screen.getByRole('menuitem', { name: 'Thinking effort' }));
   await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name: 'low' })));
   expect(host.configureWorkspace.mock.calls.every(([, , operation]) => operation.kind === 'read')).toBe(true);
-  expect(methods().filter(method => ['thread/start', 'session/setModel', 'configuration/sourceWrite', 'inbound/queue'].includes(method))).toEqual([]);
+  expect(methods().filter(method => ['thread/start', 'session/setModel', 'configuration/sourceWrite', 'turn/start'].includes(method))).toEqual([]);
   server.handlers.set('thread/start', () => ({  thread: threadFor({ id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' }), type: 'session_transition', session: { id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' } }));
   server.held.add('thread/resume');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
@@ -200,7 +200,7 @@ it('a model choice is draft Session intent: nothing is written, created or start
   expect(request.params).toMatchObject({ submission: true, settings: { cwd: '/workspace', model: { model: 'fixture/native', profile: 'low' } } });
   await server.waitFor('thread/resume', 1);
   expect(methods()).not.toContain('session/setModel');
-  expect(methods()).not.toContain('inbound/queue');
+  expect(methods()).not.toContain('turn/start');
   expect(host.configureWorkspace.mock.calls.every(([, , operation]) => operation.kind === 'read')).toBe(true);
 });
 it.each([
@@ -281,14 +281,14 @@ it.each(['ready', 'navigation', 'disconnect', 'rejection', 'branch'] as const)('
   await act(async () => fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [new File(['queued'], 'queued.txt', { type: 'text/plain' })] } }));
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
   expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('');
-  expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(0);
+  expect(methods().filter(method => method === 'turn/start')).toHaveLength(0);
   if (outcome === 'navigation') navigation.invalidate();
   await act(async () => {
     if (outcome === 'disconnect') server.socket.close(); else server.reply(request);
     await attaching;
   });
   await waitFor(() => expect(firstSubmissions(server.client).draft('existing-A')?.phase).toBe(['ready', 'branch'].includes(outcome) ? 'admitted' : 'failed'));
-  expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(['ready', 'branch'].includes(outcome) ? 1 : 0);
+  expect(methods().filter(method => method === 'turn/start')).toHaveLength(['ready', 'branch'].includes(outcome) ? 1 : 0);
   expect(methods().filter(method => method === 'thread/resume')).toHaveLength(1);
   expect(methods()).not.toContain('thread/start');
   expect(opened).not.toHaveBeenCalled();
@@ -297,8 +297,8 @@ it.each(['ready', 'navigation', 'disconnect', 'rejection', 'branch'] as const)('
     expect(screen.getByText('queued.txt')).toBeTruthy();
   }
   if (outcome === 'branch') {
-    const sent = server.requests.find(row => row.request.method === 'inbound/queue')!.request;
-    if (sent.method === 'inbound/queue') expect(sent.params.target.conversation_id).toBe('chosen-conversation');
+    const sent = server.requests.find(row => row.request.method === 'turn/start')!.request;
+    if (sent.method === 'turn/start') expect(sent.params.target.conversation_id).toBe('chosen-conversation');
   }
 });
 it('a draft Session pins or follows the native default Profile exactly as chosen, keeping the draft\'s other model settings', async () => {
@@ -385,7 +385,7 @@ it.each([false, true])('a saved recent model is requested only while offered by 
   vi.mocked(modelPreferences().read).mockReturnValue({ model: 'fixture/recent', profile: 'fast' });
   await mount({ source: workspaceSource({ kind: 'available', default_model: { model: 'fixture/native' }, catalog: { models: [nativeModel('fixture/native'), ...(offered ? [nativeModel('fixture/recent', ['fast'])] : [])] } }) });
   expect(screen.getByRole('button', { name: 'Model and thinking effort' }).textContent).toContain(offered ? 'fixture/recent' : 'fixture/native');
-  expect(methods().filter(method => ['thread/start', 'session/setModel', 'inbound/queue'].includes(method))).toEqual([]);
+  expect(methods().filter(method => ['thread/start', 'session/setModel', 'turn/start'].includes(method))).toEqual([]);
   server.held.add('thread/start');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
   const create = await server.waitFor('thread/start', 1);

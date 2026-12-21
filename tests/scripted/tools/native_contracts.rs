@@ -1445,7 +1445,11 @@ async fn workspace_changes_follow_native_write_and_edit_without_model_context() 
         assert_eq!(comparison.hunks[0].old_text, "before\n");
         assert_eq!(comparison.hunks[0].new_text, "after\n");
         assert_eq!(
-            audit.messages().len(),
+            audit
+                .messages()
+                .iter()
+                .filter(|message| !message.is_agent_status())
+                .count(),
             4,
             "recording adds no model-facing messages"
         );

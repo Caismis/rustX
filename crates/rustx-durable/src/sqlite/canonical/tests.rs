@@ -993,3 +993,88 @@ fn lineage_prefix_queries_use_indexed_seeks() {
         );
     }
 }
+
+#[test]
+fn lineage_replays_inline_and_deferred_producer_followups_after_reopen() {
+    use crate::observation::transcript::{
+        RuntimeClientInboundReceipt, RuntimeClientMessageDescriptor, transcript_header_view,
+    };
+    use rustx_types::message::types::ProducerTrigger;
+    use rustx_types::runtime::identity::AgentId;
+
+    let source = store();
+    let mut expected = Vec::new();
+    for (trigger, sender) in [
+        (ProducerTrigger::ScheduledPrompt, UserSource::Runtime),
+        (
+            ProducerTrigger::Continuation,
+            UserSource::Agent {
+                agent_id: AgentId::new("child"),
+            },
+        ),
+        (ProducerTrigger::Actionable, UserSource::Runtime),
+    ] {
+        expected.push(Some(RuntimeClientInboundReceipt {
+            trigger,
+            followup: true,
+        }));
+        for deferred in [false, true] {
+            let mut input = draft("start a turn");
+            input.kind = trigger.inbound_kind();
+            input.source = sender.clone();
+            if deferred {
+                input.message_id = Some(MessageId::new(format!("{trigger:?}{}", "x".repeat(300))));
+            }
+            let accepted = source.accept_inbound(input).unwrap();
+            let writer = source.clone();
+            source
+                .write_batch(move |tx| {
+                    let mut validation =
+                        append_validation::Batch::begin(&writer.conn.append_validation);
+                    writer.adopt_pending_tx(tx, &mut validation, accepted.sequence, None, true)
+                })
+                .unwrap();
+        }
+    }
+    let revision = SurfaceRevision::new(6);
+    let full = source.read_lineage_cut(revision).unwrap();
+    let seed = crate::LineageSeed::replayed(full.canonical, full.surface_history)
+        .unwrap()
+        .with_inbound_receipts(&full.inbound_receipts)
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("fork.db");
+    let id = ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e19");
+    let child = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    child.initialize_lineage(&seed).unwrap();
+    drop(child);
+    let child = SqliteConversationStore::open(id, &path).unwrap();
+    child.initialize(seed.canonical()).unwrap();
+    assert_eq!(
+        child.read_lineage_cut(revision).unwrap().inbound_receipts,
+        full.inbound_receipts
+    );
+    for reader in [&source, &child] {
+        let cut = reader.observation_read_cut().unwrap();
+        let page = transcript_header_view(reader.transcript_header_page(&cut, None, 8).unwrap());
+        assert_eq!(
+            page.entries
+                .iter()
+                .map(|entry| entry.inbound)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let deferred = page
+            .deferred_entries
+            .into_iter()
+            .map(|entry| {
+                crate::observation::bounded::decode_domain_value::<RuntimeClientMessageDescriptor>(
+                    entry.value.unwrap(),
+                )
+                .unwrap()
+                .inbound
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(deferred, expected);
+    }
+}

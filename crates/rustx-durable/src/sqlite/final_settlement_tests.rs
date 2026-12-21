@@ -118,7 +118,7 @@ impl FinalFixture {
                 },
             ),
             boundary: Some(ModelTurnBoundary {
-                pending_watermark: pending,
+                pending: pending.map(crate::BoundaryInput::Adopt),
                 turn_completed: self.event("turn", RuntimeEvent::TurnCompleted),
                 attempt_completed: self.event(
                     "terminal",
@@ -1570,4 +1570,128 @@ fn model_completion_never_updates_the_immutable_request_payload() {
     fixture.settle(None).unwrap();
     let completed:Option<u64>=fixture.store.lock().unwrap().query_row("SELECT min(wire_sequence) FROM entries WHERE event_request_id=?1 AND event_kind='model_request_completed' AND event_owner_kind='agent'",[fixture.start.request_id.as_str()],|row|row.get(0)).unwrap();
     assert!(completed.is_some());
+}
+
+#[test]
+fn required_result_survives_closing_and_reopen_once_at_followup_tail() {
+    use rustx_types::message::types::{InboundKind, UserSource};
+    for before_close in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("closing.db");
+        let id = store().conversation_id().clone();
+        let fixture =
+            FinalFixture::with_store(SqliteConversationStore::open(id.clone(), &path).unwrap());
+        let mut result = draft("required result");
+        result.kind = InboundKind::RequiredResult;
+        result.source = UserSource::Runtime;
+        result.correlation = Some("receiver:1".into());
+        let closing = fixture.candidate(None);
+        if before_close {
+            let accepted = fixture.store.accept_inbound(result.clone()).unwrap();
+            assert_eq!(accepted.message.kind, InboundKind::RequiredResult);
+        }
+        let mut queued = draft("independent task");
+        queued.kind = InboundKind::QueuedMessage;
+        let first = fixture.store.accept_inbound(queued).unwrap();
+        fixture.store.settle_model_turn(closing).unwrap();
+        let accepted = fixture.store.accept_inbound(result.clone()).unwrap();
+        assert_eq!(accepted.retried, before_close);
+        drop(fixture);
+        let reopened = SqliteConversationStore::open(id, &path).unwrap();
+        for expected in [first.message_id, accepted.message_id] {
+            let batch = reopened
+                .select_pending_batch()
+                .unwrap()
+                .unwrap()
+                .for_idle()
+                .unwrap();
+            assert_eq!(batch.items.len(), 1);
+            assert_eq!(batch.items[0].message_id, expected);
+            assert_eq!(batch.items[0].message.kind, InboundKind::QueuedMessage);
+            let adopted = reopened.adopt_pending_batch(batch.watermark, None).unwrap();
+            assert_eq!(adopted.items.len(), 1);
+            assert_eq!(adopted.items[0].message_id, expected);
+        }
+        assert!(reopened.accept_inbound(result).unwrap().retried);
+        assert!(reopened.select_pending_batch().unwrap().is_none());
+    }
+}
+
+#[test]
+fn uncommitted_result_survives_interrupted_attempt_and_repeated_recovery() {
+    use rustx_types::message::types::{InboundKind, UserSource};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("interrupted.db");
+    let id = store().conversation_id().clone();
+    let fixture =
+        FinalFixture::with_store(SqliteConversationStore::open(id.clone(), &path).unwrap());
+    let mut result = draft("waiting");
+    result.kind = InboundKind::RequiredResult;
+    result.source = UserSource::Runtime;
+    let accepted = fixture.store.accept_inbound(result.clone()).unwrap();
+    let adopted = fixture
+        .store
+        .adopt_pending_batch(accepted.sequence, Some(fixture.start.attempt_id.clone()))
+        .unwrap();
+    assert_eq!(adopted.items, [] as [crate::PendingInboundItem; 0]);
+    drop(fixture);
+    let reopened = SqliteConversationStore::open(id, &path).unwrap();
+    reopened.reconcile_inbound().unwrap();
+    reopened.reconcile_inbound().unwrap();
+    let selected = reopened
+        .select_pending_batch()
+        .unwrap()
+        .unwrap()
+        .for_idle()
+        .unwrap();
+    assert_eq!(selected.items.len(), 1);
+    assert_eq!(selected.items[0].message_id, accepted.message_id);
+    assert_eq!(selected.items[0].message.kind, InboundKind::QueuedMessage);
+    let later = reopened.accept_inbound(result).unwrap();
+    assert_eq!(later.message.kind, InboundKind::QueuedMessage);
+}
+
+#[test]
+fn producer_lanes_survive_settlement_stop_and_recovery() {
+    use rustx_types::message::types::{InboundKind, ProducerTrigger as Trigger, UserSource};
+    for (trigger, active_kind) in [
+        (Trigger::Actionable, InboundKind::Message),
+        (Trigger::Continuation, InboundKind::RequiredResult),
+        (Trigger::Information, InboundKind::Inject),
+        (Trigger::ScheduledPrompt, InboundKind::QueuedMessage),
+    ] {
+        for close in [false, true] {
+            let store = store();
+            let attempt = AttemptId::new("producer-attempt");
+            let event = |id: &str, event| envelope(store.conversation_id(), id, Some(attempt.clone()), event);
+            store.append_event(event("start",RuntimeEvent::AttemptStarted {attempt_id: attempt.clone()})).unwrap();
+            let mut input = draft("producer");
+            input.kind = trigger.inbound_kind();
+            input.source = UserSource::Runtime;
+            input.correlation = Some("result:1".into());
+            let accepted = store.accept_inbound(input.clone()).unwrap();
+            assert_eq!(accepted.message.kind, active_kind);
+            let batch = store.select_pending_batch().unwrap().unwrap();
+            assert_eq!(batch.for_step().is_some(), trigger != Trigger::ScheduledPrompt);
+            store.stop_admission().unwrap();
+            if close {
+                store.append_event(event("timeout",RuntimeEvent::AttemptTimedOut {attempt_id: attempt.clone()})).unwrap();
+            } else {
+                store.reconcile_inbound().unwrap();
+            }
+            let retried = store.accept_inbound(input).unwrap();
+            assert!(retried.retried);
+            assert_eq!(retried.message_id, accepted.message_id);
+            assert!(store.admission_stopped().unwrap());
+            let batch = store.select_pending_batch().unwrap().unwrap();
+            assert_eq!(batch.items.len(), 1);
+            assert_eq!(batch.items[0].delivery.as_ref().unwrap().trigger, trigger);
+            assert_eq!(batch.for_idle().is_some(), trigger != Trigger::Information);
+            assert_eq!(retried.message.kind, if trigger == Trigger::Information {
+                InboundKind::Inject
+            } else {
+                InboundKind::QueuedMessage
+            });
+        }
+    }
 }

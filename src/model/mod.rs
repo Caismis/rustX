@@ -117,3 +117,7 @@ pub(crate) mod media;
 
 pub mod occurrence;
 pub use rustx_types::model::projected;
+
+pub(crate) fn render_runtime_archive(guidance: &str) -> String {
+    format!("[Runtime archive instructions]\n{guidance}")
+}

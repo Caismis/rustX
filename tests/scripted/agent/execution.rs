@@ -78,7 +78,7 @@ fn runtime_for_snapshot(
         std::sync::Arc::new(DefaultTokenEstimator);
     ContextRuntime::for_attempt(
         estimator,
-        Some(rustx::context::AgentStatusEngine::default()),
+        None,
         snapshot,
         rustx::model::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),

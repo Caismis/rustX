@@ -49,7 +49,7 @@ test('first Send acknowledges creation during Session-owned MCP discovery and se
     expect(preparation.map(row => row.method)).toEqual(['thread/start', 'thread/resume']);
     await expect(page.locator('[data-first-submission]')).toHaveAttribute('data-first-submission', 'attaching');
     expect(wire.responses.filter(row => row.method === 'thread/resume')).toHaveLength(0);
-    expect(wire.requests.filter(row => row.method === 'inbound/queue')).toHaveLength(0);
+    expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(0);
     expect((await fixture.control('requests')).requests).toHaveLength(0);
     gate.release();
     await fixture.gate('startup-request');
@@ -59,7 +59,7 @@ test('first Send acknowledges creation during Session-owned MCP discovery and se
     expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
     expect(gate.calls).toBe(1);
     expect(wire.requests.filter(row => row.method === 'thread/start')).toHaveLength(1);
-    expect(wire.requests.filter(row => row.method === 'inbound/queue')).toHaveLength(1);
+    expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(1);
     await fixture.release('startup-request');
     await expect(page.getByText('Ready tools received.', { exact: true })).toBeVisible();
     passed = true;
@@ -141,7 +141,7 @@ test('Workspace revocation after the first-Send receipt preserves creation and r
     await fixture.workspaceHost.host.removeWorkspace(catalog, registration!.id);
     wire.releaseHeld();
     await expect(page.getByRole('tabpanel', { name: 'Chat', exact: true }).getByRole('alert').filter({ hasText: 'Workspace registration was removed before attachment.' })).toBeVisible();
-    expect(wire.requests.filter(row => ['session/submissionIntent', 'thread/resume', 'inbound/queue'].includes(row.method))).toHaveLength(0);
+    expect(wire.requests.filter(row => ['session/submissionIntent', 'thread/resume', 'turn/start'].includes(row.method))).toHaveLength(0);
     const sessions = await activeNative.listSessions();
     expect(sessions.sessions).toHaveLength(1);
     expect(gate.calls).toBe(1);
@@ -246,7 +246,7 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
       expect(responses).toHaveLength(1);
       expect(responses[0]).toMatchObject({ id: refused.id, result: undefined });
       expect(intent).toBeLessThan(wire.responses.indexOf(responses[0]!));
-      expect(wire.requests.filter(row => row.method === 'inbound/queue')).toEqual([]);
+      expect(wire.requests.filter(row => row.method === 'turn/start')).toEqual([]);
       const requestsAtRefusal = (await fixture.control('requests')).requests;
       expect(requestsAtRefusal).toEqual([]);
       await testInfo.attach('provider-requests-at-timeout', { body: JSON.stringify(requestsAtRefusal), contentType: 'application/json' });
@@ -263,7 +263,7 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
         && row.params.threadId === selected.active_conversation_id).length).toBe(2);
       const recovered = await wire.attachedTarget(selected.id);
       expect(recovered.conversation_id).toBe(selected.active_conversation_id);
-      expect(wire.requests.filter(row => row.method === 'inbound/queue')).toEqual([]);
+      expect(wire.requests.filter(row => row.method === 'turn/start')).toEqual([]);
       expect((await fixture.control('requests')).requests).toEqual([]);
       await page.getByRole('button', { name: 'Discard first-submission draft', exact: true }).click();
       await page.getByRole('textbox', { name: 'Message', exact: true }).fill('mcp startup after explicit recovery');
@@ -285,7 +285,7 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
       expect(resumeResponses[0]!.result.target).toMatchObject({ session_id: selected.id, conversation_id: selected.active_conversation_id });
       expect(intent).toBeLessThan(wire.responses.indexOf(resumeResponses[0]!));
     }
-    expect(wire.requests.filter(row => row.method === 'inbound/queue')).toHaveLength(1);
+    expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(1);
     await testInfo.attach('provider-requests-after-admission', { body: JSON.stringify(requests), contentType: 'application/json' });
     await fixture.release('startup-request');
     await expect(page.getByText('Ready tools received.', { exact: true })).toBeVisible();
@@ -356,7 +356,7 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect.poll(() => wire.responses.filter(row => row.method === 'session/submissionIntent').length).toBe(1);
     expect(wire.responses.filter(row => row.method === 'thread/resume')).toHaveLength(1);
-    expect(wire.requests.filter(row => row.method === 'inbound/queue')).toHaveLength(0);
+    expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(0);
     expect(gate.counts).toMatchObject({ lists: 2, completedLists: 1 });
     expect((await fixture.control('requests')).requests).toEqual([]);
     gate.release();
@@ -365,7 +365,7 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     expect(requests).toHaveLength(1);
     expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo']);
     expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
-    expect(wire.requests.filter(row => row.method === 'inbound/queue')).toHaveLength(1);
+    expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(1);
     const nextTarget = wire.responses.filter(row => row.method === 'thread/resume')[1]!.result.target;
     expect(nextTarget.conversation_id).toBe(firstTarget.conversation_id);
     expect(nextTarget.runtime_incarnation).not.toBe(firstTarget.runtime_incarnation);

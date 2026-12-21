@@ -1,3 +1,4 @@
+import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { checkpointSnapshot, foldRuntimeEvent, statusIdentity } from '../../protocol/app-server/projection';
 import { translator } from '../src/locale/translation';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
@@ -5,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentStatusView, MessageBlock, RuntimeClientSnapshot, RuntimeClientStatusSection, RuntimeClientTranscriptEntry, UserMessageBlock } from '../../protocol/app-server/v101';
 import { App } from '../src/app/App';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
-import { agentStatusFacets, agentStatusAnchor, agentStatusPlacement, isRuntimeStatusContext, statusesAt } from '../src/bindings/agent-status';
+import { isRoutineStatus, agentStatusFacets, agentStatusAnchor, agentStatusPlacement, isRuntimeStatusContext, statusesAt } from '../src/bindings/agent-status';
 import { todoDock } from '../src/bindings/composer-context';
 import { replaceTranscript } from '../src/client/transcript';
 import { Server, snapshot, checkpoint, readingWindow } from './fixture';
@@ -13,12 +14,12 @@ import { Server, snapshot, checkpoint, readingWindow } from './fixture';
 let server: Server;
 afterEach(() => { cleanup(); server?.client.disconnect(); localStorage.clear(); });
 
-const status = (id: string, opportunities: AgentStatusView['opportunities'], sections: RuntimeClientStatusSection[] = [{ type: 'temporal', current_time: '2026-09-14T10:42:00Z', timezone: 'UTC' }]): AgentStatusView =>
+const status = (id: string, opportunities: AgentStatusView['opportunities'], sections: RuntimeClientStatusSection[] = [{ type: 'temporal', reasons: ['first_request'], current_time: '2026-09-14T10:42:00Z', timezone: 'UTC' }]): AgentStatusView =>
   ({ attempt_id: 'attempt-A', turn: 1, status_message_id: id, opportunities, sections, rendered: `<status id="${id}">rendered prose ${id}</status>` });
 const fresh = (target: string): AgentStatusView['opportunities'] => ({ fresh_inbound: { target_message_id: target } });
 const batch = (cursor: string): AgentStatusView['opportunities'] => ({ post_tool_batch: { transcript_anchor: cursor } });
 const todoSection = (subject: string): RuntimeClientStatusSection =>
-  ({ type: 'todo', current: { content: `Doing ${subject}`, status: 'in_progress' }, tasks: [], active_count: 1, completed_count: 0, omitted_count: 0 });
+  ({ type: 'todo', reason: 'stale', current: { content: `Doing ${subject}`, status: 'in_progress' }, tasks: [], active_count: 1, completed_count: 0, omitted_count: 0 });
 
 const user = (id: string, cursor: string, text = `Ask ${id}`): RuntimeClientTranscriptEntry =>
   ({ cursor, item: { type: 'message', message: { role: 'user', id, source: 'human', content: [{ type: 'text', text }] } } });
@@ -93,6 +94,22 @@ describe('single-anchor Agent Status placement', () => {
     expect(annotations(ui.container)).toEqual([['first', 'message:u1'], ['second', 'message:u1'], ['third', 'message:u1']]);
   });
 
+  it('keeps time and healthy observations in details and surfaces waiting tasks and warnings', () => {
+    const background: RuntimeClientStatusSection = { type: 'background_executions', executions: [], omitted_count: 0, evidence: { jobs: [], delegates: [{ agent_id: '1', subagent_id: 's1', agent: 'Research' }] } };
+    expect(isRoutineStatus(status('clock', fresh('u1')))).toBe(true);
+    expect(isRoutineStatus(status('healthy', fresh('u1'), [background]))).toBe(true);
+    background.evidence.delegates[0].waiting_for = 'approval';
+    expect(isRoutineStatus(status('waiting', fresh('u1'), [background]))).toBe(false);
+    expect(isRoutineStatus(status('todo', fresh('u1'), [todoSection('Review')]))).toBe(false);
+  });
+
+  it('groups restored evidence once with the last visible checkpoint before its anchor', () => {
+    const restored = status('restored', batch('3'), [{ type: 'temporal', reasons: ['after_compaction'], current_time: '2026-09-14T10:42:00Z' }]);
+    const placement = agentStatusPlacement([restored, restored], ['1', '3', '4'].map(id => ({ head: { activation_id: id, transcript_anchor: id } })), CONVERSATION());
+    expect(placement.byCompaction.get('3')?.map(row => row.status)).toEqual([restored]);
+    expect(statusesAt(placement, { cursor: '3' })).toEqual([]);
+  });
+
   it('R05: repeated observation of one status_message_id yields one annotation', () => {
     const once = status('s1', fresh('u1'));
     const twice = agentStatusPlacement([once, { ...once, sections: [todoSection('restated')] }, status('s2', fresh('u1'))]);
@@ -101,10 +118,10 @@ describe('single-anchor Agent Status placement', () => {
     expect(annotations(ui.container)).toEqual([['s1', 'message:u1']]);
   });
 
-  it('renders only typed sections and never parses the rendered prose', () => {
-    const ui = render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [status('s1', fresh('u1'), [todoSection('Ship the dock'), { type: 'background_executions', executions: [{ job_id: 'e1', tool_name: 'bash', state: 'running' }], omitted_count: 1 }])])} />);
+  it('summarizes typed sections and reveals the original model input and reasons', () => {
+    const ui = render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [status('s1', fresh('u1'), [todoSection('Ship the dock'), { type: 'background_executions', evidence: { jobs: [], delegates: [] }, executions: [{ job_id: 'e1', tool_name: 'bash', state: 'running' }], omitted_count: 1 }])])} />);
     const note = screen.getByRole('note', { name: 'Agent Status' });
-    expect(note.textContent).toContain('todo 1 · background 2');
+    expect(note.textContent).toContain('todo 0/1 · background 2');
     expect(ui.container.textContent).not.toContain('rendered prose');
     fireEvent.click(within(note).getByRole('button', { expanded: false }));
     const sections = [...note.querySelectorAll('[data-status-section]')].map(node => node.getAttribute('data-status-section'));
@@ -112,7 +129,8 @@ describe('single-anchor Agent Status placement', () => {
     expect(note.textContent).toContain('Doing Ship the dock');
     expect(note.textContent).toContain('bash · running');
     expect(note.textContent).toContain('… and 1 more');
-    expect(ui.container.textContent).not.toContain('rendered prose');
+    expect(note.textContent).toContain('Todo progress is stale');
+    expect(note.textContent).toContain('<status id="s1">rendered prose s1</status>');
   });
 
   it('is a subordinate annotation, not a conversation speaker or a response with actions', () => {
@@ -140,7 +158,7 @@ describe('single-anchor Agent Status placement', () => {
 describe('Agent Status has one representation, and current Todo is never read from it', () => {
   const context = (id: string, kind: UserMessageBlock['kind'], text: string): MessageBlock =>
     ({ role: 'user', id, source: 'runtime', kind, content: [{ type: 'text', text }] });
-  const agentStatusMessage = context('ctx-status', { context: { agent_status: { generated_at: '2026-09-14T10:42:00Z', modules: ['time'] } } }, 'Todo A is in progress');
+  const agentStatusMessage = context('ctx-status', { context: { agent_status: { generated_at: '2026-09-14T10:42:00Z', modules: ['time'], compaction_generation: '0', time_reasons: ['first_request'], timezone: 'UTC' } } }, 'Todo A is in progress');
   const environment = context('ctx-env', { context: 'extension_environment' }, 'Environment context');
 
   it('the canonical Agent Status Context message never reappears through generic Context chrome', () => {
@@ -227,7 +245,7 @@ it('background Agent Status translates every lifecycle label while preserving ex
     timed_out: ['timed out', '已超时'], outcome_unknown: ['outcome unknown', '结果未知'],
   } as const;
   for (const state of Object.keys(labels) as (keyof typeof labels)[]) {
-    const composition = status('status-native', fresh('u1'), [{ type: 'background_executions', executions: [{ job_id: 'e-native', tool_name: tool, state }], omitted_count: 0 }]);
+    const composition = status('status-native', fresh('u1'), [{ type: 'background_executions', evidence: { jobs: [], delegates: [] }, executions: [{ job_id: 'e-native', tool_name: tool, state }], omitted_count: 0 }]);
     const before = structuredClone(composition);
     for (const [index, locale] of (['en', 'zh'] as const).entries()) {
       expect(agentStatusFacets(translator(locale), composition)[0].values).toEqual([`${tool} · ${labels[state][index]}`]);
@@ -266,4 +284,58 @@ it('Goal status is model context, with no raw JSON or empty Current context disc
  ui.rerender(<AgentTranscript snapshot={{ ...state, messages: [goal], transcript: { entries: [...CONVERSATION(), { cursor: '4', item: { type: 'message', message: goal } }] } }}/>);
  expect(ui.container.textContent).not.toContain('Model-only Goal JSON');
  expect(screen.queryByText('Current context')).toBeNull();
+});
+
+it('shows coalesced evidence at capture time and distinguishes a waiting child from an active one', () => {
+  const composition = status('work', fresh('u1'), [{
+    type: 'background_executions', omitted_count: 0,
+    executions: [{ job_id: 'private', tool_name: 'bash', state: 'running' }],
+    evidence: {
+      jobs: [{
+        job_id: '101', repeat: 0, observed_at: '2026-09-14T10:42:30Z',
+        reasons: ['long_running', 'quiet', 'unchanged_progress'],
+        activity: {
+          started_at: '2026-09-14T10:30:00Z', last_output_at: '2026-09-14T10:37:00Z',
+          last_progress_at: '2026-09-14T10:34:00Z', continuous_output: true, waiting: false, service: false,
+        },
+      }],
+      delegates: [
+        { subagent_id: 's1', agent_id: '1', agent: 'Research' },
+        { subagent_id: 's2', agent_id: '2', agent: 'Code', task_name: 'Build', waiting_for: 'questionnaire' },
+      ],
+    },
+  }]);
+  expect(agentStatusFacets(translator('en'), composition)[0].values).toEqual([
+    'Agent 2 · waiting for input · Build',
+    '#101 · bash · running · 12 min elapsed · no output for 5 min · measured progress unchanged for 8 min',
+    'Agent 1 · active · Research',
+  ]);
+  expect(agentStatusFacets(translator('zh'), composition)[0].values).toEqual([
+    '智能体 2 · 等待输入 · Build',
+    '#101 · bash · 运行中 · 已运行 12 分钟 · 已有 5 分钟无输出 · 实测进度已有 8 分钟未变化',
+    '智能体 1 · 活跃 · Research',
+  ]);
+});
+
+it('links all seven recorded quiet jobs', async () => {
+  const ids = Array.from({length:7}, (_,i)=>String(101+i));
+  const composition = status('work', fresh('u1'), [{
+    type:'background_executions', omitted_count:0,
+    executions:ids.map(id=>({job_id:'private-'+id,tool_name:'bash',state:'running'})),
+    evidence:{ delegates:[], jobs:ids.map(job_id=>({job_id,repeat:0,observed_at:'2026-09-14T10:42:30Z',reasons:['quiet'],activity:{
+      started_at:'2026-09-14T10:34:00Z',last_output_at:'2026-09-14T10:35:00Z',continuous_output:true,waiting:false,service:false,
+    }}))}
+  }]);
+  composition.rendered = ids.map(id=>'#'+id+' quiet').join('\n');
+  server = new Server();
+  await server.attached('A');
+  render(<JournalSourceProvider source={{client:server.client,owned:()=>true,cut:()=>undefined,target:server.target('A')}}><AgentTranscript snapshot={withTranscript(CONVERSATION(),[composition])}/></JournalSourceProvider>);
+  const note = screen.getByRole('note');
+  fireEvent.click(within(note).getByRole('button'));
+  expect(note.querySelectorAll('[data-status-section] button')).toHaveLength(7);
+});
+it('groups delegate-only restoration with compaction when time is disabled', () => {
+ const restored=status('restore-delegate',batch('3'),[{type:'background_executions',executions:[],omitted_count:0,evidence:{jobs:[],delegates:[{agent_id:'1',subagent_id:'s1',agent:'Research',waiting_for:'approval'}]}}]);
+ const placed=agentStatusPlacement([restored],[{head:{activation_id:'1',transcript_anchor:'3'}}],CONVERSATION());
+ expect(placed.byCompaction.get('1')?.map(row=>row.status.status_message_id)).toEqual(['restore-delegate']);
 });

@@ -128,7 +128,7 @@ App Server v101 is mandatory (`rustx.app-server.v101`). The Session catalog reta
 native upload operation correlation and known pre-ready failures alongside each
 allocation, and carries the execution-ownership generation described in
 [the App Server contract](app-server-protocol.md). The catalog remains versionless. The durable
-store requires [Session format 2](durable-sessions.md).
+store requires [Session format 3](durable-sessions.md).
 
 ### Control and data contract
 

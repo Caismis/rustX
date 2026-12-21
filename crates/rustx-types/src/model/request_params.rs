@@ -121,7 +121,9 @@ pub fn append_content_modalities<'a>(
             ModelMessageView::User(user) => {
                 for content in user {
                     match content {
-                        UserContentBlock::Text(_) | UserContentBlock::UploadedFile(_) => {
+                        UserContentBlock::Text(_)
+                        | UserContentBlock::RuntimeArchive(_)
+                        | UserContentBlock::UploadedFile(_) => {
                             require(crate::model::capabilities::Modality::Text);
                         }
                         UserContentBlock::Image(_) => {

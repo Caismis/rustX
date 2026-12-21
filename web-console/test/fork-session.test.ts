@@ -21,7 +21,7 @@ it('forks a cold Session at its last completion without attaching, sending or st
   await setup();
   expect(await forkLatestSession(server.client, 'A', () => true)).toEqual({ sessionId: 'child' });
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual([]);
-  expect(server.requests.filter(row => ['inbound/queue', 'turn/interrupt', 'session/switchNode', 'session/unload'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['turn/start', 'turn/interrupt', 'session/switchNode', 'session/unload'].includes(row.request.method))).toEqual([]);
 });
 it('uses older pages at the retained native read cut when an unfinished turn fills the latest page', async () => {
   await setup();

@@ -114,6 +114,18 @@ impl AgentExecution<'_> {
                 .iter()
                 .map(|commit| commit.message().clone())
                 .collect();
+            if (prepared.snapshot.identity.retry_number == 0
+                || context
+                    .iter()
+                    .any(|message| message.agent_status_metadata().is_some()))
+                && self.context_runtime.assembly.status_expired(
+                    &self.conversation,
+                    &context,
+                    self.logical_step.accepted_context.as_ref(),
+                )
+            {
+                return Ok(None);
+            }
             let request_start_ms = self.monotonic_clock.now_millis();
             let timestamp = Utc::now();
             let committed = {
@@ -122,11 +134,15 @@ impl AgentExecution<'_> {
                 let admission = self.staged_inbound.as_ref().map(|batch| {
                     publication = Some(mailbox.pending_publication());
                     crate::durable::store::request::StagedModelAdmission {
-                        batch,
-                        attempt: self.event_envelope(RuntimeEvent::AttemptStarted {
-                            attempt_id: self.request.attempt_id.clone(),
+                        batch: batch.batch(),
+                        start: matches!(batch, super::StagedInbound::Initial(_)).then(|| {
+                            [
+                                self.event_envelope(RuntimeEvent::AttemptStarted {
+                                    attempt_id: self.request.attempt_id.clone(),
+                                }),
+                                self.event_envelope(RuntimeEvent::TurnStarted),
+                            ]
                         }),
-                        turn: self.event_envelope(RuntimeEvent::TurnStarted),
                     }
                 });
                 store.commit_model_start_with_admission(
@@ -174,6 +190,8 @@ impl AgentExecution<'_> {
                 self.record_persisted_event(event);
             }
         }
+        self.pending_post_tool_batch = None;
+        self.deferred_context.clear();
         let start_commit = start_commit.request;
         if prepared.snapshot.contributions.iter().any(|contribution| {
             contribution.producer

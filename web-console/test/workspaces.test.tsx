@@ -72,7 +72,7 @@ it('new conversations can browse their selected workspace without allocating or 
   expect(screen.queryByRole('button', { name: 'wA.txt' })).toBeNull();
   await act(async () => fireEvent.click(screen.getByRole('button', { name: /Workspace files/ })));
   expect(await screen.findByRole('button', { name: 'wB.txt' })).toBeTruthy();
-  expect(methods().filter(method => ['thread/start', 'thread/resume', 'inbound/queue'].includes(method))).toEqual([]);
+  expect(methods().filter(method => ['thread/start', 'thread/resume', 'turn/start'].includes(method))).toEqual([]);
   expect(server.loaded.size).toBe(0);
 });
 it('cold grouping and Workspace selection issue no attach, cancel, unload, settings write, or trust operation', async () => {
@@ -873,7 +873,7 @@ it('explicit Open Session recovers initialization before attach without replayin
   await waitFor(() => expect(server.client.getSnapshot().views.A?.attachment).toBe('attached'));
   expect(methods().filter(method => ['session/retryInitialization', 'thread/resume'].includes(method))).toEqual(['thread/resume', 'session/retryInitialization', 'thread/resume']);
   expect(server.requests.find(row => row.request.method === 'session/retryInitialization')?.request).toMatchObject({ params: { session_id: 'A', node_id: null } });
-  expect(methods().filter(method => ['thread/start', 'inbound/queue'].includes(method))).toEqual([]);
+  expect(methods().filter(method => ['thread/start', 'turn/start'].includes(method))).toEqual([]);
 });
 
 it.each(['admission', 'reply'] as const)('delayed initialization recovery %s cannot replace a newer Workspace route', async boundary => {
@@ -894,7 +894,7 @@ it.each(['admission', 'reply'] as const)('delayed initialization recovery %s can
   expect(screen.getByRole('button', { name: 'Select Workspace Workspace B' }).getAttribute('aria-current')).toBe('page');
   expect(methods().filter(method => method === 'session/retryInitialization')).toHaveLength(boundary === 'reply' ? 1 : 0);
   expect(methods().filter(method => method === 'thread/resume')).toHaveLength(1);
-  expect(methods().filter(method => ['thread/start', 'inbound/queue'].includes(method))).toEqual([]);
+  expect(methods().filter(method => ['thread/start', 'turn/start'].includes(method))).toEqual([]);
 });
 
 it.each(['Settings', 'Scheduled Tasks', 'Workflows'])('an admitted initialization recovery cannot steal the newer %s primary route', async destination => {
@@ -917,7 +917,7 @@ it.each(['Settings', 'Scheduled Tasks', 'Workflows'])('an admitted initializatio
   expect(selected?.getAttribute('aria-label')).toBe(destination);
   expect(methods().filter(method => method === 'session/retryInitialization')).toHaveLength(1);
   expect(methods().filter(method => method === 'thread/resume')).toHaveLength(1);
-  expect(methods().filter(method => ['thread/start', 'inbound/queue'].includes(method))).toEqual([]);
+  expect(methods().filter(method => ['thread/start', 'turn/start'].includes(method))).toEqual([]);
 });
 
 

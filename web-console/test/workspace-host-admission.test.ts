@@ -144,7 +144,7 @@ it.each([false, true])('first-submit creation with six cold peers; registration 
     if (removed) {
       expect(await outcome).toMatchObject({ message: expect.stringContaining('Workspace registration was removed') });
       expect(acknowledged).not.toHaveBeenCalled();
-      expect(server.requests.filter(row => ['thread/start', 'session/submissionIntent', 'inbound/queue'].includes(row.request.method))).toEqual([]);
+      expect(server.requests.filter(row => ['thread/start', 'session/submissionIntent', 'turn/start'].includes(row.request.method))).toEqual([]);
       expect(server.loaded.size).toBe(0);
     } else {
       const create = await server.waitFor('thread/start', 1);
@@ -156,11 +156,11 @@ it.each([false, true])('first-submit creation with six cold peers; registration 
       attaching = port.attach(session); void attaching.catch(() => {});
       const attached = await server.waitFor('thread/resume', 7);
       expect(attached.params).toEqual({threadId:'conversation-G'});
-      expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toEqual([]);
+      expect(server.requests.filter(row => row.request.method === 'turn/start')).toEqual([]);
       server.reply(attached);
       await attaching;
       await port.send(session, draft, [], () => {});
-      expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+      expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
       expect(server.requests.filter(row => row.request.method === 'session/submissionIntent')).toEqual([]);
       expect([...server.loaded]).toEqual(['G']);
       expect(server.claims().map(target => target.session_id)).toEqual(['G']);
@@ -186,7 +186,7 @@ it('revocation fences first submission while a confirmed Session remains attacha
     const session = await creating;
     expect(acknowledged).toHaveBeenCalledTimes(1);
     await expect(port.attach(session)).rejects.toThrow('Workspace registration was removed before attachment.');
-    expect(server.requests.filter(row => ['thread/resume', 'inbound/queue'].includes(row.request.method))).toHaveLength(0);
+    expect(server.requests.filter(row => ['thread/resume', 'turn/start'].includes(row.request.method))).toHaveLength(0);
     await server.client.attach(session.id, session.node);
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
     expect(f.classifyLocations).not.toHaveBeenCalled();
@@ -215,7 +215,7 @@ it('with six held attachments, Host authority replacement retires final submissi
     expect(f.accepted).toHaveBeenCalledTimes(2);
     expect(server.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(held.settingsCount);
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual(held.requests);
-    expect(server.requests.filter(row => ['session/submissionIntent', 'inbound/queue'].includes(row.request.method))).toHaveLength(0);
+    expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start'].includes(row.request.method))).toHaveLength(0);
     expect(server.loaded.size).toBe(0);
     expect(server.client.getSnapshot().uncertain).toEqual([]);
   } finally {

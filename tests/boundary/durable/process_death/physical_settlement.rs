@@ -78,11 +78,26 @@ fn clean_native_settlement_survives_parent_death_before_terminal_commit() {
         0,
         "physical proof cannot fabricate the unpublished logical answer"
     );
+    let report = crate::durable::subagent_facts::terminal_message_id(&owned.0);
+    assert_eq!(
+        durable
+            .canonical()
+            .iter()
+            .filter(|message| message.id() == &report)
+            .count(),
+        1
+    );
     let before = durable.journal().len();
     let mut twice = lab.spawn(child::REOPEN_SUBAGENT_SETTLEMENT, None);
     twice.wait_note("physical-reopened:idle:shutdown-ok");
     twice.sigkill();
-    assert_eq!(durable.journal().len(), before);
+    let after = durable.journal();
+    assert_eq!(
+        after.len(),
+        before,
+        "unexpected replay: {:?}",
+        &after[before..]
+    );
     drop(durable);
     assert_session_deletion_completes(&lab);
 }

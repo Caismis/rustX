@@ -1,3 +1,4 @@
+import { RpcFailure } from '../src/client/errors';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AgentComposer } from '../src/app/agent/AgentComposer';
@@ -166,4 +167,17 @@ it('an explicit native unknown acceptance retains the original input and acknowl
  await act(async()=>{await server.client.disconnect();await server.connect();await server.client.attach('A');});
  await waitFor(()=>expect(ticket.outcome).toBe('accepted'));expect(f.editor().value).toBe('');
  expect(server.requests.filter(row=>row.request.method==='inbound/queue')).toHaveLength(1);
+});
+
+it('keeps the draft when exact Steer is refused and a successor Attempt starts', async () => {
+  const f = await fixture();
+  server.handlers.set('turn/steer', () => {
+    throw new RpcFailure({ code: -32000, message: 'not steerable', data: { kind: 'steer_unavailable' } });
+  });
+  await act(async () => fireEvent.keyDown(f.editor(), { key: 'Enter', ctrlKey: true }));
+  expect(await f.ui.findByText('not steerable (steer_unavailable)')).toBeTruthy();
+  await act(async () => server.update('A', { ...snapshot(), attempt: { attempt_id: 'active-B', turn: 2, phase: { type: 'running' } } }));
+  expect(f.editor().value).toBe(f.text);
+  expect(server.requests.filter(({ request }) => ['turn/start', 'turn/steer', 'inbound/queue'].includes(request.method)))
+    .toMatchObject([{ request: { method: 'turn/steer', params: { expectedTurnId: 'active-A' } } }]);
 });

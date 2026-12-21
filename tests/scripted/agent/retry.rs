@@ -124,7 +124,7 @@ fn runtime(summarizer_steps: Vec<FakeSummaryStep>) -> ContextRuntime {
 fn compacting_runtime(summarizer_steps: Vec<FakeSummaryStep>) -> ContextRuntime {
     let engine = ContextEngine::new(
         ContextConfig {
-            context_window_tokens: 500,
+            context_window_tokens: 600,
             reserve_tokens: 0,
             keep_recent_tokens: 5,
         },
@@ -720,8 +720,26 @@ async fn transient_retry_does_not_reset_overflow_budget() {
         snapshots[1].semantic_input_fingerprint,
         snapshots[2].semantic_input_fingerprint
     );
-    assert_eq!(snapshots[1].request_context_ids.len(), 1);
-    let reminder_id = &snapshots[1].request_context_ids[0];
+    assert_eq!(snapshots[1].request_context_ids.len(), 2);
+    let [status_id, reminder_id] = snapshots[1].request_context_ids.as_slice() else {
+        unreachable!()
+    };
+    let status = snapshots[1]
+        .contributions
+        .iter()
+        .find(|entry| &entry.message_id == status_id)
+        .unwrap();
+    let metadata = status.metadata.agent_status_metadata().unwrap();
+    assert_eq!(
+        metadata.compaction_generation(),
+        snapshots[1].history_cut.activation.0
+    );
+    assert!(
+        metadata
+            .time_reasons()
+            .contains(&rustx_types::context::status::TimeReminderReason::AfterCompaction)
+    );
+    assert_eq!(snapshots[1].contributions, snapshots[2].contributions);
     assert!(
         snapshots[2].request_context_ids.is_empty(),
         "transient retry appends no new canonical context"
@@ -859,6 +877,55 @@ async fn inbound_during_backoff_is_not_inserted_into_frozen_retry() {
             .collect::<Vec<_>>(),
         vec![0, 1, 0]
     );
+}
+
+#[tokio::test]
+async fn proactive_compaction_refreshes_time_once_before_transient_retry() {
+    let model = fake_model(vec![
+        vec![
+            FakeStep::Emit(ModelEvent::Started),
+            FakeStep::Emit(transient_failure("temporary", Some(0))),
+        ],
+        vec![
+            FakeStep::Emit(ModelEvent::Started),
+            FakeStep::Emit(completed()),
+        ],
+    ]);
+    let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+    let tool_runtime = common::tool_runtime(CONVERSATION);
+    let publication = common::RecordingPublicationObserver::default();
+    let history = (0..5)
+        .map(|index| user(&format!("seed-{index}"), "history"))
+        .collect();
+    let mut request = continuation_request("attempt-post-compaction-time", history, &model);
+    request.model = support::attempt_model_with_window(model.clone(), "fake-model", 10_000_000, 1);
+    let execution = make_execution(
+        request,
+        ToolRegistry::new(),
+        &cancellation,
+        compacting_runtime(vec![FakeSummaryStep::Return("summary".to_owned())]),
+        &tool_runtime,
+    )
+    .await;
+    let audit = finish_execution(execution, &tool_runtime, &publication).await;
+    assert!(matches!(audit.outcome, AttemptOutcome::Completed { .. }));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
+    let metadata = requests[0]
+        .messages
+        .iter()
+        .filter_map(|message| message.as_canonical()?.agent_status_metadata())
+        .collect::<Vec<_>>();
+    assert_eq!(metadata.len(), 1);
+    assert_eq!(metadata[0].compaction_generation(), 1);
+    assert_eq!(
+        metadata[0].time_reasons(),
+        &[rustx_types::context::status::TimeReminderReason::AfterCompaction]
+    );
+    let snapshots = audit.snapshot_history();
+    assert_eq!(snapshots[0].contributions, snapshots[1].contributions);
+    assert_eq!(snapshots[1].request_context_ids.len(), 0);
 }
 
 #[tokio::test]
@@ -1438,6 +1505,9 @@ fn retry_schedule_wire_shape_has_failed_request_and_no_next_request_id() {
 
 #[tokio::test]
 async fn corrective_overflow_transient_retry_retains_latest_input_and_context() {
+    use rustx::durable::RequestStore;
+    use rustx::tools::todo::{TodoStatus, TodoTask};
+
     let model = fake_model(vec![
         vec![
             FakeStep::Emit(ModelEvent::Started),
@@ -1462,23 +1532,33 @@ async fn corrective_overflow_transient_retry_retains_latest_input_and_context() 
         ],
     ]);
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
-    let tool_runtime = common::tool_runtime(CONVERSATION);
+    let fixture = common::native_fixture();
+    let tool_runtime = &fixture.runtime;
+    let batch = tool_runtime.todos().unwrap().open_batch().unwrap();
+    let snapshot = batch.test_writer().replace_direct(vec![TodoTask {
+        content: "Finish the parser".into(),
+        status: TodoStatus::Pending,
+    }]);
+    batch.settle(&[common::todo_result_message("seed-todo", &snapshot)]);
     let publication = common::RecordingPublicationObserver::default();
     let execution = make_execution(
-        continuation_request(
-            "attempt-composed-correction",
-            vec![user("seed", "hello")],
-            &model,
-        ),
+        AgentExecutionRequest {
+            conversation_id: tool_runtime.conversation_id().clone(),
+            ..continuation_request(
+                "attempt-composed-correction",
+                vec![user("seed", "hello")],
+                &model,
+            )
+        },
         ToolRegistry::new(),
         &cancellation,
         compacting_runtime(vec![FakeSummaryStep::Return("summary".into())]),
-        &tool_runtime,
+        tool_runtime,
     )
     .await;
-    let audit = finish_execution(execution, &tool_runtime, &publication).await;
+    let audit = finish_execution(execution, tool_runtime, &publication).await;
     let requests = model.requests();
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len(), 4, "{:?}", audit.outcome);
     assert!(
         requests
             .iter()
@@ -1521,8 +1601,67 @@ async fn corrective_overflow_transient_retry_retains_latest_input_and_context() 
         snapshots[1].request_context_ids.is_empty(),
         "corrective retry adds no canonical context"
     );
-    assert_eq!(snapshots[2].request_context_ids.len(), 1);
-    let reminder_id = &snapshots[2].request_context_ids[0];
+    assert_eq!(snapshots[2].request_context_ids.len(), 2);
+    let [status_id, reminder_id] = snapshots[2].request_context_ids.as_slice() else {
+        unreachable!()
+    };
+    let status = snapshots[2]
+        .contributions
+        .iter()
+        .find(|entry| &entry.message_id == status_id)
+        .unwrap();
+    let metadata = status.metadata.agent_status_metadata().unwrap();
+    assert_eq!(
+        metadata.compaction_generation(),
+        snapshots[2].history_cut.activation.0
+    );
+    assert!(
+        metadata
+            .time_reasons()
+            .contains(&rustx_types::context::status::TimeReminderReason::AfterCompaction)
+    );
+    assert_eq!(snapshots[2].contributions, snapshots[3].contributions);
+    assert_eq!(
+        metadata.todo_reason(),
+        Some(rustx_types::context::status::TodoReminderReason::Restore)
+    );
+    let head = fixture
+        .store
+        .latest_contribution_emission(&status.producer, rustx::context::TODO_STATUS_EMISSION_KEY)
+        .unwrap()
+        .unwrap();
+    assert_eq!(&head.canonical_message_id, status_id);
+    assert_eq!(head.logical_step_origin, 1);
+    assert_eq!(head.request_id, snapshots[2].request_id);
+    let context = snapshots[2]
+        .request_context_ids
+        .iter()
+        .map(|id| {
+            audit
+                .messages()
+                .iter()
+                .find(|message| message.id() == id)
+                .unwrap()
+                .clone()
+        })
+        .collect::<Vec<_>>();
+    let replay = fixture
+        .store
+        .commit_model_turn_start(&context, &snapshots[2], chrono::Utc::now())
+        .unwrap();
+    assert_eq!(
+        replay.disposition,
+        rustx::durable::ModelTurnStartCommitDisposition::IdempotentReplay
+    );
+    assert_eq!(replay.contribution_emissions.len(), 1);
+    assert_eq!(
+        replay.contribution_emissions[0].sequence,
+        head.event_sequence
+    );
+    let emitted = audit.event_history.iter().filter(|event| matches!(event,
+        RuntimeEvent::ContextContributionEmitted { message_id, .. } if message_id == status_id
+    )).count();
+    assert_eq!(emitted, 1);
     assert!(
         snapshots[3].request_context_ids.is_empty(),
         "transient retry appends no new canonical context"

@@ -861,6 +861,7 @@ fn status_observation(
         opportunities,
         post_tool_batch_anchor,
         status: AgentStatus {
+            compaction_generation: 0,
             generated_at: chrono::DateTime::from_timestamp(0, 0).expect("timestamp"),
             sections: Vec::new(),
         },
@@ -1425,7 +1426,10 @@ async fn drive_anchor_race(
         .snapshot()
         .expect("snapshot");
     assert!(
-        mid_flight.statuses.is_empty(),
+        mid_flight
+            .statuses
+            .iter()
+            .all(|status| status.opportunities.post_tool_batch.is_none()),
         "the parked composition has not been published yet"
     );
     assert!(
@@ -1461,13 +1465,6 @@ async fn drive_anchor_race(
 /// the later position when it folded the composition. There are no
 /// sleeps and no timing assumptions anywhere: every ordering above is a
 /// rendezvous.
-/// The scripted provider of the anchor race: one turn that calls `todo_write`,
-/// then plain answers.
-///
-/// The tool is `todo_write` on purpose. The Todo module is the one status module
-/// eligible for a `PostToolBatch` opportunity, so this batch both settles
-/// a canonical `ToolResult` batch and makes the next primary step compose
-/// a `PostToolBatch`-only status.
 fn anchor_race_model() -> Arc<FakeModel> {
     let call = crate::tools::types::ToolCall {
         id: ToolCallId::new("call-anchor-1"),
@@ -1520,7 +1517,14 @@ fn anchor_race_model() -> Arc<FakeModel> {
     ]))
 }
 
-fn anchor_race_context_runtime() -> ContextRuntime {
+fn anchor_race_context_runtime(model: Arc<FakeModel>) -> ContextRuntime {
+    struct BatchClock(Arc<FakeModel>);
+    impl crate::context::AgentStatusClock for BatchClock {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            let later = !self.0.requests().is_empty();
+            chrono::DateTime::from_timestamp(if later { 1800 } else { 0 }, 0).unwrap()
+        }
+    }
     ContextRuntime::with_scripted_summarizer(
         ContextEngine::new(
             crate::context::ContextConfig {
@@ -1532,7 +1536,10 @@ fn anchor_race_context_runtime() -> ContextRuntime {
         )
         .expect("valid test context engine"),
         Arc::new(FakeContextSummarizer::new(Vec::new())),
-        Some(AgentStatusEngine::default()),
+        Some(AgentStatusEngine::new(
+            crate::context::AgentStatusConfig::default(),
+            Arc::new(BatchClock(model)),
+        )),
         CompactionBudgets::new(1, 1, 1_000_000),
     )
 }
@@ -1576,10 +1583,8 @@ async fn a_later_inbound_cannot_relocate_a_prepared_post_tool_batch_status() {
         &fixture.runtime,
     )
     .await;
-    let request = anchor_race_request(
-        fixture.runtime.conversation_id().clone(),
-        anchor_race_model(),
-    );
+    let model = anchor_race_model();
+    let request = anchor_race_request(fixture.runtime.conversation_id().clone(), model.clone());
     let projection = Arc::new(Mutex::new(projection()));
     let (observer, parked, release) = StatusParkObserver::install(projection.clone());
 
@@ -1597,7 +1602,7 @@ async fn a_later_inbound_cannot_relocate_a_prepared_post_tool_batch_status() {
         capability.into_lease(),
         &cancellation,
         crate::scripted_suites::support::default_execution_policy(),
-        anchor_race_context_runtime(),
+        anchor_race_context_runtime(model),
         &fixture.runtime,
         crate::agent::AttemptLifecycle::inert(),
     )
@@ -1641,6 +1646,7 @@ fn agent_status_opportunity_view_allows_absent_fresh_inbound() {
         opportunities: ContributionOpportunities::default(),
         post_tool_batch_anchor: None,
         status: AgentStatus {
+            compaction_generation: 0,
             generated_at: chrono::DateTime::from_timestamp(0, 0).expect("timestamp"),
             sections: Vec::new(),
         },
@@ -1671,6 +1677,7 @@ fn agent_status_opportunity_view_publishes_one_combined_observation() {
         },
         post_tool_batch_anchor: Some(crate::durable::TranscriptCursor::new(6)),
         status: AgentStatus {
+            compaction_generation: 0,
             generated_at: chrono::DateTime::from_timestamp(0, 0).expect("timestamp"),
             sections: Vec::new(),
         },
@@ -1711,6 +1718,7 @@ fn agent_status_opportunity_view_publishes_one_combined_observation() {
 fn todo_status_section_round_trips_the_wire_shape() {
     let wire = serde_json::json!({
         "type": "todo",
+        "reason": "stale",
         "current": { "content": "Review the boundary", "status": "in_progress" },
         "tasks": [{ "content": "Write the regression", "status": "pending" }],
         "active_count": 2,
@@ -1979,7 +1987,7 @@ async fn run_compaction_order_case(
     let runtime = ContextRuntime::with_scripted_summarizer(
         engine,
         Arc::new(FakeContextSummarizer::new(vec![summary_step])),
-        Some(AgentStatusEngine::default()),
+        None,
         CompactionBudgets::new(1, 1, 1_000_000),
     );
     let tool_runtime =
@@ -6408,10 +6416,12 @@ fn t14_t20_status_background_never_clones_or_serializes_hidden_job_body() {
         &"hidden result ".repeat(700_000),
     ));
     let status = crate::context::AgentStatus {
+        compaction_generation: 0,
         generated_at: chrono::DateTime::from_timestamp(0, 0).unwrap(),
         sections: vec![crate::context::AgentStatusSection {
             id: crate::context::AgentStatusSectionId::new("background_execution"),
             data: crate::context::AgentStatusSectionData::BackgroundExecution {
+                evidence: rustx_types::context::status::WorkEvidence::default(),
                 executions: vec![crate::tools::background::BackgroundExecutionSnapshot {
                     job_id: crate::runtime::identity::JobId::new(1005).unwrap(),
                     bash: None,
@@ -6451,6 +6461,7 @@ fn t14_t20_status_background_never_clones_or_serializes_hidden_job_body() {
     let crate::observation::status::RuntimeClientStatusSection::BackgroundExecutions {
         executions,
         omitted_count,
+        ..
     } = &view.sections[0]
     else {
         panic!("native Background section")
@@ -6733,7 +6744,13 @@ fn app_server_input_id_projects_onto_pending_rows_from_durable_correlation_only(
             .collect::<Vec<_>>(),
         vec![Some("send-1"), None, None, None]
     );
-    let page = store.pending_header_page(&last.read_cut, None, 32).unwrap();
+    let page = store
+        .pending_header_page(
+            &last.read_cut,
+            crate::durable::observation::PendingPosition::AfterSequence(0),
+            32,
+        )
+        .unwrap();
     assert_eq!(
         page.headers
             .iter()
@@ -6741,4 +6758,64 @@ fn app_server_input_id_projects_onto_pending_rows_from_durable_correlation_only(
             .collect::<Vec<_>>(),
         vec![Some("send-1"), None, None, None]
     );
+}
+
+#[test]
+fn producer_delivery_survives_idle_routing_and_projection() {
+    use crate::durable::SqliteConversationStore;
+    use rustx_types::message::types::ProducerTrigger;
+    let mut projection = projection();
+    let store =
+        SqliteConversationStore::in_memory(projection.snapshot.conversation_id.clone()).unwrap();
+    projection
+        .initialize_descriptor_heads(&store, store.observation_read_cut().unwrap())
+        .unwrap();
+    let mut input = crate::durable::InboundDraft {
+        message_id: None,
+        source: UserSource::Agent {
+            agent_id: crate::runtime::identity::AgentId::new("sender"),
+        },
+        kind: ProducerTrigger::Actionable.inbound_kind(),
+        content: vec![UserContentBlock::Text(TextBlock {
+            text: "please help".into(),
+        })],
+        timestamp: chrono::DateTime::UNIX_EPOCH,
+        correlation: Some("guidance:task:1".into()),
+    };
+    let accepted = store.accept_inbound(input.clone()).unwrap();
+    input.timestamp = chrono::Utc::now();
+    let replay = store.accept_inbound(input.clone()).unwrap();
+    assert!(replay.retried);
+    assert_eq!(replay.message, accepted.message);
+    projection.apply_pending_receipt(accepted.pending_observation.as_deref());
+    let pending = &projection.snapshot_ref().inbound.pending;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(projection.snapshot_ref().inbound.followups, *pending);
+    assert_eq!(projection.snapshot_ref().inbound.followup_total, 1);
+    let checkpoint = projection.checkpoint_candidate().unwrap();
+    assert_eq!(checkpoint.snapshot.inbound.followups, *pending);
+    let frontier = checkpoint
+        .collections
+        .iter()
+        .find(|item| item.domain == "inbound.followups")
+        .unwrap();
+    assert_eq!(
+        (frontier.loaded, frontier.total, frontier.next_offset),
+        (1, 1, None)
+    );
+    let row = &pending[0];
+    assert_eq!(row.message.source, input.source);
+    assert_eq!(row.message.kind, InboundKind::QueuedMessage);
+    assert!(row.input_id.is_none());
+    let delivery = row.delivery.as_ref().unwrap();
+    assert_eq!(delivery.trigger, ProducerTrigger::Actionable);
+    assert_eq!(delivery.correlation, input.correlation);
+    let page = store
+        .pending_header_page(
+            &accepted.read_cut,
+            crate::durable::observation::PendingPosition::AfterSequence(0),
+            32,
+        )
+        .unwrap();
+    assert_eq!(page.headers[0].delivery, row.delivery);
 }

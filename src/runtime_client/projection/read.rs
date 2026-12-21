@@ -269,23 +269,13 @@ impl RuntimeClientProjection {
         }
     }
 
-    pub(super) fn install_pending_receipt_head(
-        &mut self,
-        receipt: &crate::durable::PendingObservationReceipt,
-    ) {
-        let mut pending = Vec::with_capacity(receipt.head.len());
-        for header in &receipt.head {
-            if let Some(MessageBlock::User(message)) = &header.message.display {
-                pending.push(InboundItemView {
-                    revision: header.revision,
-                    sequence: crate::runtime::inbound::InboundSequence::new(header.sequence),
-                    deferred: header.message.deferred,
-                    input_id: header.input_id.clone(),
-                    message: message.clone(),
-                });
-            }
-        }
-        self.snapshot.inbound.pending = pending;
+    pub(super) fn followup_views(
+        headers: &[crate::durable::observation::PendingHeader],
+    ) -> Vec<InboundItemView> {
+        headers
+            .iter()
+            .map_while(InboundItemView::from_header)
+            .collect()
     }
 
     pub(crate) fn apply_pending_receipt(
@@ -309,7 +299,13 @@ impl RuntimeClientProjection {
             self.pending_epoch_wait = None;
         }
         self.pending_observed_through = receipt.read_cut.pending_through;
-        self.install_pending_receipt_head(receipt);
+        self.snapshot.inbound.pending = receipt
+            .head
+            .iter()
+            .filter_map(InboundItemView::from_header)
+            .collect();
+        self.snapshot.inbound.followups = Self::followup_views(&receipt.followups);
+        self.snapshot.inbound.followup_total = receipt.followup_total;
         if let Some(mut cut) = self.source_cut.clone() {
             cut.read.clone_from(&receipt.read_cut);
             cut.transcript_total = receipt.read_cut.transcript_total;
@@ -344,6 +340,8 @@ impl RuntimeClientProjection {
             },
         );
         let mut events = vec![RuntimeClientEvent::PendingInboundChanged {
+            followups: self.snapshot.inbound.followups.clone(),
+            followup_total: self.snapshot.inbound.followup_total,
             pending: self.snapshot.inbound.pending.clone(),
         }];
         if let Some(header) = &receipt.selected

@@ -53,10 +53,15 @@ pub struct ModelTurnSettlement<'a> {
     pub boundary: Option<ModelTurnBoundary>,
 }
 
+/// How the next turn takes ownership of pending input.
+pub enum BoundaryInput {
+    Adopt(InboundSequence),
+    StageForRequest,
+}
+
 /// Finite pending selection protected by the mailbox publication owner.
 pub struct ModelTurnBoundary {
-    /// Selected finite watermark; None asserts an empty native inbox.
-    pub pending_watermark: Option<InboundSequence>,
+    pub pending: Option<BoundaryInput>,
     /// Completion of the accepted model turn.
     pub turn_completed: RuntimeEventEnvelope,
     /// Candidate terminal, committed only if there is no selected inbound work.
@@ -198,6 +203,7 @@ pub struct CanonicalRawToolArguments {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineageSeed {
     addresses: crate::reading::InheritedAddresses,
+    inbound_receipts: crate::reading::InboundReceipts,
     child_reports: crate::reading::ChildReports,
     code_mode_history: CodeModeStoreHistory,
     raw_tool_arguments: Vec<CanonicalRawToolArguments>,
@@ -221,6 +227,28 @@ impl LineageSeed {
     pub fn addresses(&self) -> &crate::reading::InheritedAddresses {
         &self.addresses
     }
+    pub fn with_inbound_receipts(
+        mut self,
+        receipts: &crate::reading::InboundReceipts,
+    ) -> Result<Self, ConversationStoreError> {
+        for (&ordinal, &receipt) in receipts.range(..=self.canonical.len()) {
+            if !matches!(ordinal.checked_sub(1).and_then(|i| self.canonical.get(i)),
+                Some(MessageBlock::User(user)) if user.source != rustx_types::message::types::UserSource::Human)
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "producer receipt without inbound message".into(),
+                ));
+            }
+            self.inbound_receipts.insert(ordinal, receipt);
+        }
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn inbound_receipts(&self) -> &crate::reading::InboundReceipts {
+        &self.inbound_receipts
+    }
+
     /// Retain archived child results by ordinal, which survives ID remapping.
     pub fn with_child_reports(
         mut self,
@@ -337,6 +365,7 @@ impl LineageSeed {
             .collect();
         Self {
             addresses: crate::reading::InheritedAddresses::default(),
+            inbound_receipts: crate::reading::InboundReceipts::new(),
             child_reports: crate::reading::ChildReports::new(),
             code_mode_history: CodeModeStoreHistory::default(),
             projections: crate::projection::LineageProjections::default(),
@@ -432,6 +461,7 @@ impl LineageSeed {
         }
         Ok(Self {
             addresses: crate::reading::InheritedAddresses::default(),
+            inbound_receipts: crate::reading::InboundReceipts::new(),
             child_reports: crate::reading::ChildReports::new(),
             code_mode_history: CodeModeStoreHistory::default(),
             projections: crate::projection::LineageProjections::default(),

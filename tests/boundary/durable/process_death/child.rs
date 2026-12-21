@@ -1405,16 +1405,24 @@ async fn scenario_body(root: &Path, scenario: &str) {
                     "todos": [{"content": "Keep the Todo reminder durable", "status": "pending"}]
                 }),
             };
-            let child = Child::require(
-                root,
-                vec![
-                    calling_turn(&call),
-                    vec![started(), text("continued"), done(ModelFinishReason::Stop)],
-                ],
-                false,
-                true,
-            )
-            .await;
+            let mut turns = vec![calling_turn(&call)];
+            let rewrite = ScriptedCall {
+                id: "call-todo-rewrite",
+                ..call
+            };
+            for next in std::iter::once(rewrite).chain(
+                [
+                    "read-1", "read-2", "read-3", "read-4", "read-5", "read-6", "read-7",
+                ]
+                .map(|id| read_call(id, "note.txt")),
+            ) {
+                let mut steps = vec![started()];
+                steps.extend(call_steps(0, &next));
+                steps.push(done(ModelFinishReason::ToolCalls));
+                turns.push(steps);
+            }
+            turns.push(short_text_turn());
+            let child = Child::require(root, turns, false, true).await;
             child.submit("create a Todo");
             child.log.wait_settled(1).await;
             note("settled");
@@ -2118,6 +2126,17 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
                 .await
                 .expect("resumed settlement");
         }
+    }
+    if scenario == REOPEN_SUBAGENT_SETTLEMENT
+        && (child
+            .runtime()
+            .tool_runtime()
+            .mailbox()
+            .has_pending()
+            .unwrap()
+            || child.runtime().has_current_attempt())
+    {
+        child.log.wait_settled(1).await;
     }
     if reopening {
         child

@@ -176,6 +176,7 @@ fn read_at_cut(
         source_journal_through,
         projections,
         raw_tool_arguments,
+        inbound_receipts: inbound_receipts(connection, ledger.0)?,
         child_reports: child_reports(connection, ledger.0)?,
         code_mode_history: code_mode_history(connection, ledger.0)?,
         read_cut,
@@ -205,6 +206,28 @@ pub(super) fn inherited_addresses(
     .map(|doc| decode(&doc.content, "inherited addresses"))
     .transpose()
     .map(Option::unwrap_or_default)
+}
+
+pub(super) fn inbound_receipts(
+    connection: &Connection,
+    through: u64,
+) -> Result<crate::reading::InboundReceipts, ConversationStoreError> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT message_ordinal,header_json->'$.inbound' FROM ledger_message_headers
+         WHERE message_ordinal<=?1 AND header_json->'$.inbound' IS NOT NULL",
+        )
+        .map_err(|error| storage(error.to_string()))?;
+    let rows = statement
+        .query_map([through], |row| {
+            Ok((row.get::<_, usize>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| storage(error.to_string()))?;
+    rows.map(|row| {
+        let (ordinal, json) = row.map_err(|error| storage(error.to_string()))?;
+        Ok((ordinal, decode(&json, "inherited producer receipt")?))
+    })
+    .collect()
 }
 
 pub(super) fn child_reports(

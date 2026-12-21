@@ -7,6 +7,9 @@
 use super::code_mode::CodeModeDirectory;
 use chrono::{DateTime, Utc};
 
+/// The stable semantic identity of the active Todo reminder.
+pub const TODO_STATUS_EMISSION_KEY: &str = "active_actionable";
+
 /// Maximum rendered bytes for one Background job line in Agent Status.
 pub const MAX_BACKGROUND_STATUS_TEXT_BYTES: usize = 256;
 /// The global UTF-8 cap on one rendered Agent Status document.
@@ -88,16 +91,9 @@ pub fn strip_code_mode(
     if !metadata.contains(AgentStatusModuleId::CodeMode) {
         return true;
     }
-    let Ok(retained) = AgentStatusGenerationMetadata::new(
-        metadata.generated_at(),
-        metadata
-            .modules()
-            .iter()
-            .copied()
-            .filter(|module| *module != AgentStatusModuleId::CodeMode),
-    ) else {
+    if metadata.modules().len() == 1 {
         return false;
-    };
+    }
     let [UserContentBlock::Text(block)] = content else {
         return false;
     };
@@ -108,8 +104,82 @@ pub fn strip_code_mode(
         return false;
     };
     block.text = format!("{prefix}\n</system-reminder>");
-    *metadata = retained;
+    metadata.remove_code_mode();
     true
+}
+
+/// Execution-owner evidence. Missing observations never imply inactivity.
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+pub struct JobActivity {
+    pub started_at: Option<DateTime<Utc>>,
+    pub last_output_at: Option<DateTime<Utc>>,
+    pub last_progress_at: Option<DateTime<Utc>>,
+    pub continuous_output: bool,
+    pub waiting: bool,
+    pub service: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobReminderReason {
+    Restore,
+    LongRunning,
+    Quiet,
+    UnchangedProgress,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct JobReminder {
+    pub observed_at: DateTime<Utc>,
+    pub job_id: crate::runtime::identity::JobId,
+    pub activity: JobActivity,
+    pub reasons: Vec<JobReminderReason>,
+    pub repeat: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegatedWait {
+    Approval,
+    Questionnaire,
+    Review,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DelegatedWork {
+    pub subagent_id: crate::runtime::identity::SubagentId,
+    pub agent_id: crate::runtime::identity::AgentId,
+    pub task_name: Option<String>,
+    pub agent: String,
+    pub waiting_for: Option<DelegatedWait>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkEvidence {
+    pub jobs: Vec<JobReminder>,
+    pub delegates: Vec<DelegatedWork>,
+}
+
+/// Independent triggers combined in one Time section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeReminderReason {
+    FirstRequest,
+    AfterCompaction,
+    DateChanged,
+    TimezoneChanged,
+    Refresh,
+}
+
+/// Why the current Todo list was presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoReminderReason {
+    Restore,
+    Stale,
+    Cleanup,
 }
 
 /// The structured data of one accepted Agent Status section.
@@ -121,11 +191,13 @@ pub enum AgentStatusSectionData {
         current_time: DateTime<Utc>,
         /// The configured IANA timezone, when known.
         timezone: Option<Tz>,
+        reasons: Vec<TimeReminderReason>,
     },
     /// The Background module's typed presentation payload.
     BackgroundExecution {
         /// The bounded active execution entries in registry allocation order.
         executions: Vec<BackgroundExecutionSnapshot>,
+        evidence: WorkEvidence,
         /// Active executions omitted by the module-local entry bound.
         omitted_count: usize,
     },
@@ -133,6 +205,7 @@ pub enum AgentStatusSectionData {
     Todo {
         /// The bounded semantic Todo presentation.
         presentation: TodoStatusPresentation,
+        reason: TodoReminderReason,
     },
     /// Only edits admitted within the global status budget.
     CodeMode { changes: Vec<CodeModeChange> },
@@ -186,6 +259,7 @@ pub struct AgentStatusSection {
 pub struct AgentStatus {
     /// The one Agent Status clock instant used for this generation.
     pub generated_at: DateTime<Utc>,
+    pub compaction_generation: u64,
     /// Sections in rustX semantic source order.
     pub sections: Vec<AgentStatusSection>,
 }
@@ -222,18 +296,43 @@ impl AgentStatus {
     }
 
     pub fn checked_generation_metadata(&self) -> Result<AgentStatusGenerationMetadata, String> {
+        let mut work = None;
+        let mut timezone = None;
+        let mut time_reasons = Vec::new();
+        let mut todo_reason = None;
+        let mut todo_progress_key = None;
         let modules =
             self.sections
                 .iter()
                 .map(|section| match (section.id.as_str(), &section.data) {
-                    (AgentStatusSectionId::TEMPORAL, AgentStatusSectionData::Temporal { .. }) => {
+                    (
+                        AgentStatusSectionId::TEMPORAL,
+                        AgentStatusSectionData::Temporal {
+                            current_time,
+                            timezone: zone,
+                            reasons,
+                        },
+                    ) if *current_time == self.generated_at => {
+                        timezone = Some(effective_status_timezone(*zone));
+                        time_reasons.clone_from(reasons);
                         Ok(AgentStatusModuleId::Time)
                     }
                     (
                         AgentStatusSectionId::BACKGROUND_EXECUTION,
-                        AgentStatusSectionData::BackgroundExecution { .. },
-                    ) => Ok(AgentStatusModuleId::Background),
-                    (AgentStatusSectionId::TODO, AgentStatusSectionData::Todo { .. }) => {
+                        AgentStatusSectionData::BackgroundExecution { evidence, .. },
+                    ) => {
+                        work = Some(Box::new(evidence.clone()));
+                        Ok(AgentStatusModuleId::Background)
+                    }
+                    (
+                        AgentStatusSectionId::TODO,
+                        AgentStatusSectionData::Todo {
+                            reason,
+                            presentation,
+                        },
+                    ) => {
+                        todo_progress_key = Some(presentation.progress_key);
+                        todo_reason = Some(*reason);
                         Ok(AgentStatusModuleId::Todo)
                     }
                     (
@@ -243,8 +342,20 @@ impl AgentStatus {
                     _ => Err("unknown or inconsistent typed status section".to_owned()),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-        AgentStatusGenerationMetadata::new(self.generated_at, modules)
-            .map_err(|error| error.to_string())
+        AgentStatusGenerationMetadata::from_sections(
+            self.generated_at,
+            modules,
+            self.compaction_generation,
+            timezone,
+            time_reasons,
+            todo_reason,
+            todo_progress_key,
+        )
+        .map(|mut metadata| {
+            metadata.work = work;
+            metadata
+        })
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -260,8 +371,10 @@ pub fn bound_background_snapshot(
             .collect(),
     )
     .into();
+    snapshot.bash = None;
+    snapshot.result = None;
     snapshot.progress = snapshot.progress.map(|progress| ToolProgress {
-        message: progress.message.map(bound_status_text),
+        message: None,
         completed: progress.completed,
         total: progress.total,
     });
@@ -295,6 +408,65 @@ fn render_instant(instant: DateTime<Utc>, timezone: Option<Tz>) -> String {
         .to_string()
 }
 
+fn render_job(execution: &BackgroundExecutionSnapshot, evidence: &WorkEvidence) -> String {
+    let mut line = format!(
+        "- {} {} | {} | {}",
+        "job",
+        execution.job_id,
+        execution.tool_name,
+        execution.state.name()
+    );
+    if let Some(job) = evidence
+        .jobs
+        .iter()
+        .find(|job| job.job_id == execution.job_id)
+    {
+        append_reminder(&mut line, job);
+    }
+    if let Some(progress) = &execution.progress
+        && let Some(message) = &progress.message
+    {
+        line.push_str(" | ");
+        line.push_str(message);
+    }
+    line
+}
+
+fn append_reminder(line: &mut String, job: &JobReminder) {
+    let activity = job.activity;
+    let minutes = |at: DateTime<Utc>| (job.observed_at - at).num_minutes().max(0);
+    if activity.service {
+        line.push_str(" | service");
+    }
+    if activity.waiting {
+        line.push_str(" | expected wait");
+    }
+    for reason in &job.reasons {
+        let detail = match reason {
+            JobReminderReason::Restore => "active after compaction".to_owned(),
+            JobReminderReason::LongRunning => format!(
+                "running {} min",
+                minutes(activity.started_at.unwrap_or(job.observed_at))
+            ),
+            JobReminderReason::Quiet => format!(
+                "no output for {} min",
+                minutes(
+                    activity
+                        .last_output_at
+                        .or(activity.started_at)
+                        .unwrap_or(job.observed_at)
+                )
+            ),
+            JobReminderReason::UnchangedProgress => format!(
+                "measured progress unchanged for {} min",
+                minutes(activity.last_progress_at.unwrap_or(job.observed_at))
+            ),
+        };
+        line.push_str(" | ");
+        line.push_str(&detail);
+    }
+}
+
 #[must_use]
 pub fn render_sections(sections: &[AgentStatusSection]) -> String {
     let mut lines = Vec::new();
@@ -303,6 +475,7 @@ pub fn render_sections(sections: &[AgentStatusSection]) -> String {
             AgentStatusSectionData::Temporal {
                 current_time,
                 timezone,
+                ..
             } => {
                 lines.push(format!(
                     "Timezone: {}",
@@ -315,9 +488,10 @@ pub fn render_sections(sections: &[AgentStatusSection]) -> String {
             }
             AgentStatusSectionData::BackgroundExecution {
                 executions,
+                evidence,
                 omitted_count,
             } => {
-                if executions.is_empty() && *omitted_count == 0 {
+                if executions.is_empty() && evidence.delegates.is_empty() && *omitted_count == 0 {
                     continue;
                 }
                 if !lines.is_empty() {
@@ -325,20 +499,20 @@ pub fn render_sections(sections: &[AgentStatusSection]) -> String {
                 }
                 lines.push("Background jobs:".to_owned());
                 for execution in executions {
-                    let mut line = format!(
-                        "- {} {} | {} | {}",
-                        "job",
-                        execution.job_id,
-                        execution.tool_name,
-                        execution.state.name()
-                    );
-                    if let Some(progress) = &execution.progress
-                        && let Some(message) = &progress.message
-                    {
-                        line.push_str(" | ");
-                        line.push_str(message);
-                    }
-                    lines.push(line);
+                    lines.push(render_job(execution, evidence));
+                }
+                for child in &evidence.delegates {
+                    let state = match child.waiting_for {
+                        Some(DelegatedWait::Approval) => "waiting for approval",
+                        Some(DelegatedWait::Questionnaire) => "waiting for input",
+                        Some(DelegatedWait::Review) => "waiting for review",
+                        None => "active",
+                    };
+                    lines.push(format!(
+                        "- agent {} | {} | {state}",
+                        child.agent_id,
+                        child.task_name.as_deref().unwrap_or(&child.agent)
+                    ));
                 }
                 if *omitted_count > 0 {
                     lines.push(format!("- … and {omitted_count} more active executions"));
@@ -351,12 +525,16 @@ pub fn render_sections(sections: &[AgentStatusSection]) -> String {
                 lines.push(CODE_MODE_HEADING.to_owned());
                 lines.extend(changes.iter().map(ToString::to_string));
             }
-            AgentStatusSectionData::Todo { presentation } => {
-                if presentation.active_count == 0 {
-                    continue;
-                }
+            AgentStatusSectionData::Todo { presentation, .. } => {
                 if !lines.is_empty() {
                     lines.push(String::new());
+                }
+                if presentation.active_count == 0 {
+                    lines.push(format!(
+                        "Todo: {} completed, none remaining. Clear the list or revise it if work remains.",
+                        presentation.completed_count
+                    ));
+                    continue;
                 }
                 lines.push(format!(
                     "Todo: {} active ({} completed)",
@@ -412,5 +590,52 @@ pub const fn effective_status_timezone(timezone: Option<Tz>) -> Tz {
     match timezone {
         Some(zone) => zone,
         None => chrono_tz::UTC,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::content::TextBlock;
+
+    #[test]
+    fn replacement_history_preserves_typed_reminder_evidence() {
+        let mut metadata = AgentStatusGenerationMetadata::from_sections(
+            DateTime::from_timestamp(1_754_000_000, 0).unwrap(),
+            vec![
+                AgentStatusModuleId::Time,
+                AgentStatusModuleId::Todo,
+                AgentStatusModuleId::CodeMode,
+            ],
+            2,
+            Some(chrono_tz::Asia::Tokyo),
+            vec![
+                TimeReminderReason::AfterCompaction,
+                TimeReminderReason::Refresh,
+            ],
+            Some(TodoReminderReason::Cleanup),
+            Some([9; 32]),
+        )
+        .unwrap();
+        let mut content = [UserContentBlock::Text(TextBlock {
+            text: "<system-reminder>\nTime and Todo\n\nCode Mode\n- Added script tool read\n</system-reminder>".to_owned(),
+        })];
+        assert!(strip_code_mode(&mut content, &mut metadata));
+        let restored: AgentStatusGenerationMetadata =
+            serde_json::from_value(serde_json::to_value(&metadata).unwrap()).unwrap();
+        assert_eq!(
+            restored.modules(),
+            &[AgentStatusModuleId::Time, AgentStatusModuleId::Todo]
+        );
+        assert_eq!(restored.compaction_generation(), 2);
+        assert_eq!(restored.timezone(), Some(chrono_tz::Asia::Tokyo));
+        assert_eq!(
+            restored.time_reasons(),
+            &[
+                TimeReminderReason::AfterCompaction,
+                TimeReminderReason::Refresh
+            ]
+        );
+        assert_eq!(restored.todo_reason(), Some(TodoReminderReason::Cleanup));
     }
 }

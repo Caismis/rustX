@@ -26,11 +26,11 @@ it('coalesces model and reasoning choices, and holds send until native acknowled
   server.reply(opening); await attach;
   const mutation = await server.waitFor('session/setModel', 1);
   expect(mutation.params).toMatchObject({ config: { model: 'last', profile: 'high' } });
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
   server.reply(mutation); await first; await send;
   expect(server.client.getSnapshot().views.A.snapshot?.model?.configured).toEqual({ model: 'last', profile: 'high' });
   expect(server.requests.filter(row => row.request.method === 'session/setModel')).toHaveLength(1);
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
 });
 
 it('confirms a deferred model body after attachment before sending with the selected model', async () => {
@@ -48,11 +48,11 @@ it('confirms a deferred model body after attachment before sending with the sele
  const send = server.client.send('A', 'after the deferred confirmation');
  server.reply(opening); await attach;
  const read = await server.waitFor('session/model', 1);
- expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+ expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
  server.reply(read); await chosen; await send;
  expect(server.client.getSnapshot().views.A.modelIntent).toBeUndefined();
  expect(server.requests.filter(row => row.request.method === 'session/setModel')).toHaveLength(1);
- expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+ expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
 });
 
 it('ordinary queued and attached selections preserve explicit auxiliary intent without recovery authorization', async () => {
@@ -81,7 +81,7 @@ it('a rejected selection preserves failure and never sends with the old model', 
   server.reply(opening); await attach; await rejected; await send;
   expect(server.client.getSnapshot().views.A.modelIntent?.phase).toBe('failed');
   await expect(server.client.send('A', 'still blocked')).rejects.toThrow('Model removed');
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
 });
 
 it('connection loss retires the choice and never replays it after reconnect', async () => {
@@ -114,7 +114,7 @@ it('initialization failure retires the pending send without applying any model',
   const choice = expect(server.client.prepareAgentModel('A', { model: 'chosen' })).rejects.toThrow();
   const send = expect(server.client.send('A', 'hello')).rejects.toThrow();
   server.reply(opening); await attach; await choice; await send;
-  expect(server.requests.filter(row => ['session/setModel', 'inbound/queue'].includes(row.request.method))).toHaveLength(0);
+  expect(server.requests.filter(row => ['session/setModel', 'turn/start'].includes(row.request.method))).toHaveLength(0);
 });
 
 it('closing before initialization finishes retires the pending model choice', async () => {

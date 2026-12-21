@@ -2,12 +2,14 @@ use super::{
     AgentControlError, AgentId, AgentState, CapturedAgentActivation, PoisonError, SubagentId,
     SubagentRegistry, SubagentSnapshot,
 };
+use crate::durable::wait::PendingAgentReport;
 use crate::durable::wait::{Observation, ObservationClaim, ObservationClaims};
 use crate::message::types::{InboundKind, UserContentBlock, UserSource};
 use crate::runtime::cancellation::ExecutionCancellation;
-use crate::runtime::subagent::{terminal_message_id, terminal_notice_message_id};
+use crate::runtime::subagent::terminal_message_id;
 use crate::runtime::wait::{NativeWait, failure, remaining};
 use crate::tools::types::ToolExecutionResult;
+use rustx_types::message::types::ProducerTrigger;
 use std::time::Duration;
 
 pub(crate) enum AgentWaitEvent {
@@ -21,6 +23,12 @@ pub(crate) enum AgentWaitEvent {
     TimedOut(Option<(AgentId, SubagentId, AgentState)>),
 }
 
+type ProjectWait = fn(
+    &SubagentRegistry,
+    Result<AgentWaitEvent, AgentControlError>,
+    Option<(SubagentId, PendingAgentReport)>,
+) -> (ToolExecutionResult, Option<SubagentId>);
+
 impl SubagentRegistry {
     #[cfg(test)]
     fn agent_capture(
@@ -31,16 +39,46 @@ impl SubagentRegistry {
             .transpose()
     }
 
+    fn agent_observation(
+        &self,
+        id: Option<&AgentId>,
+        capture: Option<&CapturedAgentActivation>,
+    ) -> Observation {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let activations = if let Some(capture) = capture {
+            capture.id.iter().cloned().collect()
+        } else {
+            state
+                .agents
+                .values()
+                .map(|agent| {
+                    agent
+                        .resuming
+                        .as_ref()
+                        .map_or(&agent.latest_activation, |reservation| {
+                            &reservation.activation_id
+                        })
+                        .clone()
+                })
+                .collect()
+        };
+        Observation::Agent {
+            target: id.cloned(),
+            activations,
+            start: ObservationClaims {
+                message: state.reported_message,
+                human_input: state.reported_user_input,
+            },
+        }
+    }
+
     pub(crate) async fn observe_agent(
         &self,
         bound: Option<&super::BoundAgentTarget>,
         timeout: Duration,
         wait: NativeWait,
         cancellation: &ExecutionCancellation,
-        project: fn(
-            &SubagentRegistry,
-            Result<AgentWaitEvent, AgentControlError>,
-        ) -> ToolExecutionResult,
+        project: ProjectWait,
     ) -> ToolExecutionResult {
         let id = bound.map(|b| &b.agent);
         let previous = match wait.store.observation_wait(&wait.owner) {
@@ -69,34 +107,7 @@ impl SubagentRegistry {
             (record, capture)
         } else {
             let capture = bound.and_then(|b| b.capture.clone());
-            let subject = {
-                let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                let activations = if let Some(capture) = &capture {
-                    capture.id.iter().cloned().collect()
-                } else {
-                    state
-                        .agents
-                        .values()
-                        .map(|agent| {
-                            agent
-                                .resuming
-                                .as_ref()
-                                .map_or(&agent.latest_activation, |reservation| {
-                                    &reservation.activation_id
-                                })
-                                .clone()
-                        })
-                        .collect()
-                };
-                Observation::Agent {
-                    target: id.cloned(),
-                    activations,
-                    start: ObservationClaims {
-                        message: state.reported_message,
-                        human_input: state.reported_user_input,
-                    },
-                }
-            };
+            let subject = self.agent_observation(id, capture.as_ref());
             match wait
                 .store
                 .register_observation(&wait.owner, subject, timeout)
@@ -122,9 +133,29 @@ impl SubagentRegistry {
             let result = tokio::select! {
                 biased;
                 () = cancellation.cancelled() => crate::tools::native::support::cancelled_result(cancellation.reason()),
-                result = self.select_agent_event(id, capture.clone(), timeout, Some(claims), &mut claim) => project(self, result),
+                result = self.select_agent_event(id, capture.clone(), timeout, Some(claims), &mut claim) => {
+                    let report = if let Ok(AgentWaitEvent::Completed(snapshot)) = &result {
+                        match wait.store.pending_agent_report(&snapshot.subagent_id) {
+                            Ok(Some(text)) => Some((snapshot.subagent_id.clone(), text)),
+                            Ok(None) if id.is_none() => continue,
+                            Ok(None) => None,
+                            Err(error) => return failure(cancellation, error),
+                        }
+                    } else {
+                        None
+                    };
+                    let (result, collected) = project(self, result, report);
+                    if let Some(activation) = collected {
+                        claim = Some(ObservationClaim::Agent(activation));
+                    }
+                    result
+                },
             };
-            match wait.store.settle_observation(&wait.owner, &result, claim) {
+            match self
+                .config
+                .mailbox
+                .settle_observation(&wait, &result, claim)
+            {
                 Ok(true) => return result,
                 Ok(false) => {}
                 Err(error) => return failure(cancellation, error),
@@ -223,7 +254,7 @@ impl SubagentRegistry {
             loop {
                 inbox.borrow_and_update();
                 registry.borrow_and_update();
-                if let Some(event) = self.pending_agent_event(id.is_some(), claimed, claim)? {
+                if let Some(event) = self.observe_pending_wakeup(id.is_some(), claimed, claim)? {
                     return Ok(match event {
                         AgentWaitEvent::UserInput(_) => AgentWaitEvent::UserInput(observed()?),
                         other => other,
@@ -250,7 +281,7 @@ impl SubagentRegistry {
         }
     }
 
-    fn pending_agent_event(
+    fn observe_pending_wakeup(
         &self,
         targeted: bool,
         claimed: Option<ObservationClaims>,
@@ -265,10 +296,15 @@ impl SubagentRegistry {
             return Ok(None);
         };
         batch.items.sort_unstable_by_key(|item| item.sequence);
-        // Only claiming a wakeup is serialized. The canonical batch stays
-        // intact for the Agent Loop, even after the observing script exits.
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        for (index, item) in batch.items.iter().enumerate() {
+        for item in &batch.items {
+            if item
+                .delivery
+                .as_ref()
+                .is_some_and(|delivery| delivery.trigger == ProducerTrigger::ScheduledPrompt)
+            {
+                continue;
+            }
             let message = &item.message;
             let sequence = item.sequence.get();
             if !matches!(
@@ -294,23 +330,20 @@ impl SubagentRegistry {
             {
                 continue;
             }
-            if let Some(record) = state.records.iter().rev().find(|record| {
-                message.id == terminal_message_id(&record.subagent_id)
-                    || message.id == terminal_notice_message_id(&record.subagent_id)
-            }) {
+            if let Some(record) = state
+                .records
+                .iter()
+                .rev()
+                .find(|record| message.id == terminal_message_id(&record.subagent_id))
+            {
                 let snapshot = record.snapshot();
                 if !snapshot.state.is_terminal() && !record.publication_abandoned {
                     return Ok(None);
                 }
-                let last = batch
-                    .items
-                    .get(index + 1)
-                    .filter(|next| next.message.id == terminal_message_id(&snapshot.subagent_id))
-                    .map_or(sequence, |next| next.sequence.get());
                 if claimed.is_some() {
-                    *claim = Some(ObservationClaim::Message(last));
+                    *claim = Some(ObservationClaim::Message(sequence));
                 } else {
-                    state.reported_message = last;
+                    state.reported_message = sequence;
                 }
                 if !snapshot.is_settled() {
                     return Err(AgentControlError::Settlement);

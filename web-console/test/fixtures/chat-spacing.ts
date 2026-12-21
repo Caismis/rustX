@@ -6,6 +6,28 @@ import { workflowTurnsFixture } from './workflow-turns';
 
 /** Native layouts that put multiple visible surfaces in one canonical seat. */
 export function chatSpacingFixture(server: Server, current: RuntimeClientSnapshot, kind: string | null) {
+  if (kind === 'mailbox') {
+    const schedule = { role: 'user' as const, id: 'scheduled', source: 'runtime' as const, kind: 'message' as const,
+      content: [{ type: 'text' as const, text: 'Prepare the release notes' }] };
+    const job = { ...schedule, id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal',
+      content: [{ type: 'text' as const, text: 'Job 1000 (bash) settled: failed' }] };
+    const child = { ...schedule, id: 'agent-report', source: { agent: { agent_id: 'reviewer' } },
+      content: [{ type: 'text' as const, text: 'Review complete' }] };
+    current.messages = [schedule, child, job];
+    current.attempt = null;
+    current.transcript = { entries: [
+      { cursor: '1', inbound: { trigger: 'scheduled_prompt', followup: true }, item: { type: 'message', message: schedule } },
+      { cursor: '2', inbound: { trigger: 'information', followup: false }, item: { type: 'message', message: child } },
+      { cursor: '3', inbound: { trigger: 'actionable', followup: true }, item: { type: 'message', message: job } },
+    ] };
+    current.statuses = [{ attempt_id: 'attempt-1', turn: 1, status_message_id: 'status-1',
+      opportunities: { fresh_inbound: { target_message_id: schedule.id } },
+      sections: [{ type: 'background_executions', executions: [{ job_id: 'execution', tool_name: 'bash', state: 'running' }], omitted_count: 0,
+        evidence: { delegates: [], jobs: [{ job_id: '1001', repeat: 0, observed_at: '2026-09-14T10:42:30Z', reasons: ['quiet'],
+          activity: { last_output_at: '2026-09-14T10:37:00Z', continuous_output: true, waiting: false, service: false } }] } }],
+      rendered: 'Job 1001 · no output for 5 min' }];
+    return;
+  }
   if (kind === 'workflow-turns' || kind === 'workflow-turns-hidden' || kind === 'workflow-turns-status') {
     workflowTurnsFixture(server, current, kind === 'workflow-turns-hidden', kind === 'workflow-turns-status'); return;
   }
@@ -56,9 +78,9 @@ export function chatSpacingFixture(server: Server, current: RuntimeClientSnapsho
     chatFlowFixture(server, current);
     current.statuses = [
       { attempt_id: 'flow-attempt', turn: 1, status_message_id: 'spacing-inbound-status', opportunities: { fresh_inbound: { target_message_id: 'flow-user' } },
-        sections: [{ type: 'temporal', current_time: '2026-11-03T06:43:00Z', timezone: 'Asia/Shanghai' }], rendered: 'Native time observation' },
+        sections: [{ type: 'temporal', reasons: ['first_request'], current_time: '2026-11-03T06:43:00Z', timezone: 'Asia/Shanghai' }], rendered: 'Native time observation' },
       { attempt_id: 'flow-attempt', turn: 1, status_message_id: 'spacing-tool-status', opportunities: { post_tool_batch: { transcript_anchor: '2' } },
-        sections: [{ type: 'temporal', current_time: '2026-11-03T06:44:00Z', timezone: 'Asia/Shanghai' }], rendered: 'Native time observation after tools' },
+        sections: [{ type: 'temporal', reasons: ['first_request'], current_time: '2026-11-03T06:44:00Z', timezone: 'Asia/Shanghai' }], rendered: 'Native time observation after tools' },
     ];
     return;
   }

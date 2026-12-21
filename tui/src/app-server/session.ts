@@ -455,7 +455,12 @@ export class AppServerSession {
     }
   }
 
-  /** Submits one inbound message. Acceptance, never completion. */
+  async startTurn(content: UserInputBlock[]): Promise<void> {
+    this.#assertControlReady();
+    await this.#call("turn/start", { target: this.#target, content, inputId: crypto.randomUUID() }, "turn_input_accepted");
+  }
+
+  /** Explicitly queue a separate turn. */
   async submitInbound(
     content: UserInputBlock[],
   ): Promise<{ messageId: string; sequence: string }> {
@@ -476,6 +481,12 @@ export class AppServerSession {
     const expectedTurnId = this.#state.attempt?.attemptId;
     if (!expectedTurnId) throw Error('No exact active Turn is available.');
     await this.#call("turn/steer", { target: this.#target, content, expectedTurnId, inputId: crypto.randomUUID() }, "turn_input_accepted");
+  }
+
+  async steerPending(expected: import("../protocol/app-server.ts").MethodParams<"inbound/remove">["expected"], expectedTurnId: string): Promise<void> {
+    this.#assertControlReady();
+    const result = await this.#call("inbound/steer", { target: this.#target, expectedTurnId, scope: { kind: "row", expected } }, "inbound_mutation");
+    if (result.outcome.status !== "applied") throw new Error(`Pending steer: ${result.outcome.status}. Not retried.`);
   }
 
   async editPending(expected: import("../protocol/app-server.ts").MethodParams<"inbound/edit">["expected"], text: string): Promise<void> {

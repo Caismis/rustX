@@ -463,6 +463,12 @@ pub enum RuntimeClientEvent {
     PendingInboundChanged {
         /// Complete committed pending projection, in durable sequence order.
         pending: Vec<super::snapshot::InboundItemView>,
+        /// Bounded Followup head in native admission order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        followups: Vec<super::snapshot::InboundItemView>,
+        /// Total pending Followups, including those outside the head.
+        #[serde(default, skip_serializing_if = "super::snapshot::empty_followups")]
+        followup_total: u64,
     },
     /// An inbound message was enqueued into the conversation mailbox.
     InboundEnqueued {

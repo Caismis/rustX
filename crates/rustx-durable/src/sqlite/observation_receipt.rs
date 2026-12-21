@@ -85,11 +85,23 @@ fn batch_with_summary(
         _ => range.is_some_and(|(first,last)| connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_observation_unavailable_idx WHERE conversation_id=rustx_conversation_row() AND wire_sequence>=?1 AND wire_sequence<=?2 AND observation_unavailable=1)",super::params![first,last],|row|row.get(0)).unwrap_or(true)),
     };
     let read_cut = super::observation::cut(connection, conversation).ok()?;
+    let closes_attempt = terminal.is_some()
+        || matches!(&transition,
+        NativeObservationTransition::Single(witness)
+            if matches!(witness.event_kind.as_str(), "attempt_cancelled" | "attempt_timed_out" | "attempt_limit_exceeded"));
+    let refresh_pending = closes_attempt && read_cut.read.pending_total > 0;
+    let terminal_pending = if refresh_pending {
+        let mut receipt = pending(connection, conversation, None, None, None)?;
+        Arc::make_mut(&mut receipt).native_release_sequence = range.map(|(_, last)| last);
+        Some(receipt)
+    } else {
+        None
+    };
     Some(Arc::new(NativeObservationBatch {
         trace_total: trace_total.or_else(|| {
             super::observation_statistics::trace_total(connection, read_cut.read.journal).ok()
         }),
-        pending: None,
+        pending: terminal_pending,
         source_unavailable: source_unavailable
             || canonical
                 .as_ref()
@@ -361,7 +373,9 @@ pub fn model_turn_settlement(
         None,
     )?;
     let receipt_value = Arc::get_mut(&mut receipt)?;
-    receipt_value.pending = pending;
+    if pending.is_some() {
+        receipt_value.pending = pending;
+    }
     receipt_value.source_unavailable |= pending_unavailable;
     Some(receipt)
 }
@@ -579,20 +593,43 @@ pub fn pending(
     removed_sequence: Option<u64>,
     adopted: Option<(u64, u64)>,
 ) -> Option<Arc<crate::PendingObservationReceipt>> {
+    use crate::observation::{HEADER_PAGE_MAX, PendingPosition};
     let read_cut = super::reading::cut(connection, conversation).ok()?;
-    let mut page =
-        super::observation::pending_page(connection, conversation, &read_cut, None, 32).ok()?;
-    for header in &mut page.headers {
+    let read = |position| {
+        super::observation::pending_page(
+            connection,
+            conversation,
+            &read_cut,
+            position,
+            HEADER_PAGE_MAX,
+        )
+        .ok()
+    };
+    let mut page = read(PendingPosition::AfterSequence(0))?;
+    let empty_lane = page.next_offset.is_none() && page.headers.iter().all(|header| {
+        matches!(&header.message.display, Some(rustx_types::message::types::MessageBlock::User(message))
+            if message.kind != rustx_types::message::types::InboundKind::QueuedMessage)
+    });
+    let (followup_total, mut followups) = if empty_lane {
+        (0, Vec::new())
+    } else {
+        let lane = read(PendingPosition::FollowupOffset(0))?;
+        (lane.total, lane.headers)
+    };
+    for header in page.headers.iter_mut().chain(&mut followups) {
         header.message.content.clear();
         header.message.collections.clear();
         header.message.locator = None;
     }
     let mut selected = selected.and_then(|sequence| {
+        if let Some(item) = page.headers.iter().find(|item| item.sequence == sequence) {
+            return Some(item.clone());
+        }
         super::observation::pending_page(
             connection,
             conversation,
             &read_cut,
-            Some(sequence.checked_sub(1)?),
+            PendingPosition::AfterSequence(sequence.checked_sub(1)?),
             1,
         )
         .ok()?
@@ -612,6 +649,8 @@ pub fn pending(
         pending_through: read_cut.pending_through,
         read_cut,
         head: page.headers,
+        followup_total,
+        followups,
         selected,
         removed_sequence,
         adopted_through: adopted.map(|(through, _)| through),

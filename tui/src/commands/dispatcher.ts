@@ -118,7 +118,7 @@ export class CommandDispatcher {
       }
       try {
         if (isAttemptActive(session.state)) await session.steer([{ type: "text", text }]);
-        else await session.submitInbound([{ type: "text", text }]);
+        else await session.startTurn([{ type: "text", text }]);
         return { kind: "none" };
       } catch (error) {
         return failure(error);

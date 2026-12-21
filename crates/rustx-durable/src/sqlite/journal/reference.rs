@@ -29,7 +29,6 @@ use rustx_types::events::interaction::{
 use rustx_types::events::types::{
     RuntimeEvent, RuntimeEventEnvelope, contribution_emission_event_id,
 };
-use rustx_types::message::content::TextBlock;
 use rustx_types::message::types::{
     AssistantContentBlock, InboundKind, MessageBlock, UserContentBlock, UserSource,
 };
@@ -229,7 +228,6 @@ pub fn find_subagent_ownership(
         AgentId,
         std::path::PathBuf,
         rustx_types::events::types::SubagentOwnershipKind,
-        OwnershipNotice,
         rustx_types::runtime::subagent::AgentActivationOrigin,
     ),
     ConversationStoreError,
@@ -246,21 +244,9 @@ pub fn find_subagent_ownership(
             child_agent_id,
             ownership,
             workspace,
-            agent,
-            task_name,
             origin,
             ..
-        } if embedded == *subagent_id => Ok((
-            child_agent_id,
-            workspace,
-            ownership,
-            OwnershipNotice {
-                activation: subagent_id.activation_ref(&envelope.conversation_id),
-                agent,
-                task_name,
-            },
-            origin,
-        )),
+        } if embedded == *subagent_id => Ok((child_agent_id, workspace, ownership, origin)),
         RuntimeEvent::SubagentOwnershipCommitted {
             subagent_id: embedded,
             ..
@@ -273,33 +259,6 @@ pub fn find_subagent_ownership(
     }
 }
 
-/// The durable identity a successful terminal notice is recomputed from.
-pub struct OwnershipNotice {
-    activation: String,
-    agent: String,
-    task_name: Option<rustx_types::runtime::subagent::AgentTaskName>,
-}
-
-impl OwnershipNotice {
-    fn text(
-        &self,
-        subagent_id: &rustx_types::runtime::identity::SubagentId,
-        report: Option<&rustx_types::runtime::subagent::ChildReport>,
-    ) -> Result<String, ConversationStoreError> {
-        let task_name = self.task_name.as_ref().ok_or_else(|| {
-            ConversationStoreError::InvalidReference(format!(
-                "subagent {subagent_id} normal ownership has no Agent task name"
-            ))
-        })?;
-        Ok(crate::subagent_facts::terminal_notice_text(
-            task_name,
-            &self.activation,
-            &self.agent,
-            report,
-        ))
-    }
-}
-
 fn validate_report_delivery(
     state: rustx_types::events::types::SubagentTerminalState,
     report: Option<&rustx_types::runtime::subagent::ChildReport>,
@@ -308,8 +267,16 @@ fn validate_report_delivery(
     use rustx_types::runtime::subagent::REPORT_INLINE_BYTES;
     let success = state == rustx_types::events::types::SubagentTerminalState::Succeeded;
     let valid = match (success, report, content) {
-        (false, None, _) => true,
-        (true, Some(report), [UserContentBlock::Text(block)]) => {
+        (false, None, _) => !content
+            .iter()
+            .any(|block| matches!(block, UserContentBlock::RuntimeArchive(_))),
+        (true, Some(report), [UserContentBlock::Text(block), tail @ ..]) => {
+            let guidance = crate::subagent_facts::archive_guidance(report);
+            if tail != guidance.as_slice() {
+                return Err(ConversationStoreError::InvalidReference(
+                    "invalid child archive continuation".into(),
+                ));
+            }
             let source = &report.source;
             let len = block.text.len();
             !source.attempt_id.as_str().is_empty()
@@ -338,27 +305,8 @@ fn validate_report_delivery(
     Ok(())
 }
 
-/// The complete legal-state validation of one normal subagent terminal
-/// publication (Issue #192), run before anything is accepted.
-///
-/// The transition is semantically closed: it binds the
-/// `SubagentTerminalPublished` fact, the terminal report draft, and — on
-/// success — the runtime-authored terminal notice draft to each other and
-/// to the committed ownership fact, so a caller cannot create durable
-/// state no legal sequence of runtime decisions could reach:
-///
-/// - the event identity, the report message identity, and both producer
-///   correlations are the canonical functions of the one `SubagentId`;
-/// - the event names the committed child agent of a `Normal` ownership;
-/// - a successful report is authored by that child agent, every other
-///   terminal by the runtime;
-/// - exactly a success carries the runtime-authored terminal notice, whose
-///   identity, correlation, provenance, and exact canonical text are
-///   recomputed from durable facts.
-#[allow(clippy::too_many_lines)]
 pub fn validate_subagent_terminal_publication(
     transaction: &Transaction<'_>,
-    notice: Option<&InboundDraft>,
     report: &InboundDraft,
     event: &RuntimeEventEnvelope,
 ) -> Result<(), ConversationStoreError> {
@@ -387,7 +335,7 @@ pub fn validate_subagent_terminal_publication(
             event.event_id
         )));
     }
-    let (committed_child_agent_id, _workspace, ownership, notice_identity, _) =
+    let (committed_child_agent_id, _workspace, ownership, _) =
         find_subagent_ownership(transaction, subagent_id)?;
     if ownership != rustx_types::events::types::SubagentOwnershipKind::Normal {
         return Err(ConversationStoreError::InvalidReference(format!(
@@ -417,7 +365,7 @@ pub fn validate_subagent_terminal_publication(
             "subagent {subagent_id} terminal report does not carry the canonical producer correlation"
         )));
     }
-    if report.kind != InboundKind::Message {
+    if report.kind != rustx_types::message::types::ProducerTrigger::Actionable.inbound_kind() {
         return Err(ConversationStoreError::InvalidReference(format!(
             "subagent {subagent_id} terminal report has an ineligible inbound kind"
         )));
@@ -440,43 +388,7 @@ pub fn validate_subagent_terminal_publication(
             "subagent {subagent_id} terminal report provenance does not match its terminal state"
         )));
     }
-    match (success, notice) {
-        (true, Some(notice)) => {
-            if notice.source != UserSource::Runtime || notice.kind != InboundKind::Message {
-                return Err(ConversationStoreError::InvalidReference(
-                    "a subagent terminal notice is runtime-authored only".to_owned(),
-                ));
-            }
-            let canonical_notice_id =
-                crate::subagent_facts::terminal_notice_message_id(subagent_id);
-            if notice.message_id.as_ref() != Some(&canonical_notice_id) {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "subagent {subagent_id} terminal notice identity is not the canonical {canonical_notice_id}"
-                )));
-            }
-            if notice.correlation.as_deref()
-                != Some(crate::subagent_facts::terminal_notice_correlation(subagent_id).as_str())
-            {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "subagent {subagent_id} terminal notice does not carry the canonical producer correlation"
-                )));
-            }
-            let expected = notice_identity.text(subagent_id, delivery.as_ref())?;
-            if notice.content != [UserContentBlock::Text(TextBlock { text: expected })] {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "subagent {subagent_id} terminal notice is not the canonical runtime-authored terminal metadata"
-                )));
-            }
-            Ok(())
-        }
-        (true, None) => Err(ConversationStoreError::InvalidReference(format!(
-            "subagent {subagent_id} successful terminal requires the runtime-authored terminal notice"
-        ))),
-        (false, Some(_)) => Err(ConversationStoreError::InvalidReference(format!(
-            "subagent {subagent_id} non-success terminal must not carry a successful-terminal notice"
-        ))),
-        (false, None) => Ok(()),
-    }
+    Ok(())
 }
 
 fn validate_agent_invocation(
@@ -632,9 +544,9 @@ pub fn validate_event_reference_with_requests(
                         "emission for request {request_id} has no accepted contribution"
                     ))
                 })?;
-            if snapshot.identity.retry_number != 0 {
+            if !snapshot.request_context_ids.contains(message_id) {
                 return Err(ConversationStoreError::InvalidReference(
-                    "contribution emission must belong to the first request of its logical primary step"
+                    "contribution emission must belong to the request that staged its message"
                         .to_owned(),
                 ));
             }
@@ -1004,7 +916,13 @@ pub fn validate_event_reference_with_requests(
         RuntimeEvent::BackgroundTerminalPublished { message_id, .. } => {
             let notification = load_user_notification_tx(transaction, message_id, "background")?;
             if notification.source != UserSource::Runtime
-                || notification.kind != InboundKind::Message
+                || !matches!(
+                    notification.kind,
+                    InboundKind::Message
+                        | InboundKind::QueuedMessage
+                        | InboundKind::RequiredResult
+                        | InboundKind::Inject
+                )
             {
                 return Err(ConversationStoreError::InvalidReference(format!(
                     "background terminal fact references an ineligible notification {message_id}"
@@ -1038,7 +956,7 @@ pub fn validate_event_reference_with_requests(
                     crate::subagent_facts::terminal_message_id(subagent_id)
                 )));
             }
-            let (committed_child_agent_id, _workspace, ownership, notice_identity, _) =
+            let (committed_child_agent_id, _workspace, ownership, _) =
                 find_subagent_ownership(transaction, subagent_id)?;
             if ownership != rustx_types::events::types::SubagentOwnershipKind::Normal {
                 return Err(ConversationStoreError::InvalidReference(format!(
@@ -1067,29 +985,15 @@ pub fn validate_event_reference_with_requests(
                     publication.source == UserSource::Runtime
                 }
             };
-            if !provenance_ok || publication.kind != InboundKind::Message {
+            if !provenance_ok
+                || !matches!(
+                    publication.kind,
+                    InboundKind::Message | InboundKind::QueuedMessage
+                )
+            {
                 return Err(ConversationStoreError::InvalidReference(format!(
                     "subagent terminal fact references an ineligible publication {message_id}"
                 )));
-            }
-            if *state == rustx_types::events::types::SubagentTerminalState::Succeeded {
-                let notice = load_user_notification_tx(
-                    transaction,
-                    &crate::subagent_facts::terminal_notice_message_id(subagent_id),
-                    "subagent terminal",
-                )?;
-                let expected_notice = notice_identity.text(subagent_id, delivery.as_ref())?;
-                let notice_text_ok = notice.source == UserSource::Runtime
-                    && notice.kind == InboundKind::Message
-                    && notice.content
-                        == vec![UserContentBlock::Text(TextBlock {
-                            text: expected_notice,
-                        })];
-                if !notice_text_ok {
-                    return Err(ConversationStoreError::InvalidReference(format!(
-                        "subagent {subagent_id} successful terminal lacks its canonical runtime-authored terminal notice"
-                    )));
-                }
             }
         }
         RuntimeEvent::SubagentPhysicalSettlementProven {
@@ -1104,7 +1008,7 @@ pub fn validate_event_reference_with_requests(
                     "invalid physical settlement proof identity".into(),
                 ));
             }
-            let (owner, _, ownership, _, _) = find_subagent_ownership(transaction, subagent_id)?;
+            let (owner, _, ownership, _) = find_subagent_ownership(transaction, subagent_id)?;
             let terminal_id = match ownership {
                 rustx_types::events::types::SubagentOwnershipKind::Normal => {
                     crate::subagent_facts::terminal_event_id(subagent_id)
@@ -1154,7 +1058,7 @@ pub fn validate_event_reference_with_requests(
                     envelope.event_id
                 )));
             }
-            let (committed_child_agent_id, _workspace, ownership, _agent, _) =
+            let (committed_child_agent_id, _workspace, ownership, _) =
                 find_subagent_ownership(transaction, subagent_id)?;
             if ownership != rustx_types::events::types::SubagentOwnershipKind::Workflow {
                 return Err(ConversationStoreError::InvalidReference(format!(
@@ -1209,7 +1113,7 @@ pub fn validate_event_reference_with_requests(
                     "Workflow output event exceeds the bounded value size".to_owned(),
                 ));
             }
-            let (_, _, ownership, _, origin) = find_subagent_ownership(transaction, subagent_id)?;
+            let (_, _, ownership, origin) = find_subagent_ownership(transaction, subagent_id)?;
             if ownership != rustx_types::events::types::SubagentOwnershipKind::Workflow {
                 return Err(ConversationStoreError::InvalidReference(format!(
                     "subagent {subagent_id} normal ownership cannot commit a Workflow output"

@@ -146,6 +146,8 @@ The same-Attempt fixture holds the foreground tool and admits a background summa
 
 ## Proof boundaries
 
+Mailbox and ProducerPolicy assume atomic transitions and stable producer IDs. Check persistence and scheduling with runtime tests. AgentStatus and Monitoring assume accurate observations and enough room for the modeled entries. Check truncation and clocks separately. WebProjection assumes stable native IDs and order. Exercise both acknowledgment orders in the browser client when changing pagination.
+
 `RequestInput.cfg` explores two owners, up to three starts, one installable checkpoint and one appendable tail. Preparation can be cancelled. Reopening drops cached evidence. The `PreparedResolves` property assumes weak fairness of commit-or-cancel while a preparation stays pending. Removing this assumption admits a run that stutters with a pending request. Discarded or merely ready work need never be used. The model assumes the Context Engine has accepted any checkpoint that reaches `Install`. Coverage validation, storage-engine transaction internals and provider scheduling are outside the model.
 
 `RequestInput.lean` proves soundness for arbitrary finite occurrence lists. A header identity denotes its exact visible value. An immutable item key with its frozen media binding determines its normalized content. These are obligations of the freeze and reader implementations. Lack of a reusable prefix can yield `unconfirmed` even if the values happen to be equal. The replay theorem takes complete, correctly sourced material as a premise. Separate lemmas cover missing prior content and incomplete current reads. Pixel layout, transport encoding and hash collision resistance are outside the proof.

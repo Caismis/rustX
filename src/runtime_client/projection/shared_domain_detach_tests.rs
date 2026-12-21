@@ -7,6 +7,8 @@ fn stored_tool_update_detaches_only_matching_domains_and_keeps_old_seed() {
     let mut source = projection.snapshot.clone();
     let slot = source.message_descriptors[0].tool_calls[0].clone();
     source.transcript.entries = vec![RuntimeClientTranscriptEntry {
+        input_id: None,
+        inbound: None,
         turn_process: None,
         response_pending: false,
         completed_response: None,
@@ -298,6 +300,8 @@ fn transcript_replay_pages_share_immutable_arrays_and_detach_on_mutation() {
     assert!(page.entries.same_owner(&source.entries));
     let wire = serde_json::to_vec(&page).unwrap();
     later.entries.push(RuntimeClientTranscriptEntry {
+        input_id: None,
+        inbound: None,
         turn_process: None, response_pending: false, completed_response: None,
         tool_calls: vec![], cursor: RuntimeClientTranscriptCursor::new(999),
         item: RuntimeClientTranscriptItem::Message { message: compactable_user("new-shared-page") },

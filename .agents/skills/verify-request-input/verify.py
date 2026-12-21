@@ -67,12 +67,68 @@ def tlc_checks(directory, name):
             ("drop concurrent tail", "current' = <<\"summary\", tail>>", "current' = <<\"summary\", <<>>>>", "TailPreserved"),
             ("use ready summary", "Start == /\\ phase = \"installed\" /\\ phase' = \"started\"", "Start == /\\ phase = \"ready\" /\\ phase' = phase", "StartedOnly"),
         ]
+    if name == "Mailbox":
+        mutations = [
+            ("forget wake at settlement", "Append(queue, result)", "queue", "Wake"),
+            ("batch independent tasks", "<<Head(queue)>>", "queue", "Admission"),
+            ("ignore Stop", "Claim == /\\ ~stopped", "Claim == /\\ TRUE", "Gated"),
+        ]
+    if name == "ProducerPolicy":
+        mutations = [
+            ("collect before publication", r"waiting /\ pending # <<>>", "waiting", "Unique"),
+            ("leave collected row pending", "collected' = TRUE /\\ pending' = <<>>",
+             "collected' = TRUE /\\ pending' = pending", "Unique"),
+            ("consume on timeout", r"IF notified THEN pending", r"IF notified \/ (kind \in Jobs /\ ~waiting) THEN pending", "Unique"),
+            ("replay a terminal fact", "IF notified THEN pending", "IF FALSE THEN pending", "Unique"),
+            ("adopt after Stop", r"stopAt = <<>> /\ pending", r"TRUE /\ pending", "Stopped"),
+            ("deliver a monitored success", 'IF kind = "monitorSuccess" THEN <<>>', 'IF FALSE THEN <<>>', "Unique"),
+            ("wake on a notice", 'THEN "passive"', 'THEN "followup"', "Policy"),
+            ("steer a schedule", 'kind = "schedule" \\/ phase', 'phase', "Policy"),
+            ("lose a closing obligation", 'THEN <<"followup">>', 'THEN pending', "Policy"),
+        ]
+    if name == "AgentStatus":
+        mutations = [
+            ("prepare without admission", 'phase = "admitted" /\\ phase\' = "prepared"',
+             'phase = "idle" /\\ phase\' = "prepared"', "Passive"),
+            ("consume on cancellation", "draft' = <<>> /\\ head' = head", "draft' = <<>> /\\ head' = 1", "CommittedOnce"),
+            ("publish stale facts", "draft.snapshot = facts", "TRUE", "Current"),
+            ("advance on retry", "head' = head /\\ UNCHANGED", "head' = head + 1 /\\ UNCHANGED", "CommittedOnce"),
+            ("drop retry evidence", "delivered' = frozen.group", "delivered' = Empty", "Reuse"),
+            ("skip time after compaction", 'f.window > 0 \\/ f.clock', 'f.clock', "Time"),
+            ("duplicate visible Todo", "~f.visible", "TRUE", "Todo"),
+            ("skip Todo restoration", "f.window > 0 \\/ IF", "FALSE \\/ IF", "Todo"),
+            ("repeat cleanup early", "f.age >= 16", "f.age >= 8", "Todo"),
+        ]
+    if name == "Monitoring":
+        mutations = [
+            ("wake on observation", "scheduled' = scheduled", "scheduled' = TRUE", "Passive"),
+            ("prepare while idle", r"scheduled /\ draft = <<>>", r"TRUE /\ draft = <<>>", "Passive"),
+            ("consume on cancellation", "consumed' = consumed", "consumed' = TRUE", "CommittedOnly"),
+            ("ignore terminal change", "draft.snapshot = facts",
+             "[draft.snapshot EXCEPT !.live = facts.live] = facts", "Live"),
+            ("lose child on replacement", "THEN f.live\n", 'THEN f.live \\ Child\n', "Restore"),
+            ("repeat immediately", "~sent", "TRUE", "Cadence"),
+            ("ignore progress", r"~sent \/ f.changed", "~sent", "Cadence"),
+            ("never expire backoff", r"f.changed \/ f.expired", "f.changed", "Cadence"),
+        ]
+    if name == "WebProjection":
+        mutations = [
+            ("forget a page receipt", r"echo' = echo \ {id}", "echo' = echo", "PageReceipt"),
+            ("settle an unrelated echo", r"echo' = echo \ {id}", "echo' = {}", "PageReceipt"),
+            ("count passive activity", r" /\ id \in Followups", "", "FIFO"),
+            ("use acceptance order", "queue |-> SelectSeq(Native", "queue |-> SelectSeq(Accepted", "FIFO"),
+            ("sort by source", "queue |-> SelectSeq(Native", 'queue |-> SelectSeq(<<"human", "schedule">>', "FIFO"),
+            ("retain adopted steer", 'id = "steer" /\\ id \\in live', 'id = "steer" /\\ id \\in p', "Replay"),
+            ("attribute schedule to human", '"schedule" -> "trigger"', '"schedule" -> "user"', "Attribution"),
+            ("send on reconnect", "sent' = sent", "sent' = TRUE", "Passive"),
+            ("lose replayed history", "Project(pending', adopted)", "Project(pending', {})", "Replay"),
+        ]
     for label, before, after, rule in mutations:
         spec.write_text(changed(source, before, after))
         result = checked(command, directory, f"Invariant {rule} is violated", success=False)
         path = re.findall(r"State \d+: <([^ >]+)", result)
-        print(f"TLC rejected {label} ({rule}) at {' -> '.join(path)}")
-    if name == "Summary":
+        print(f"TLC rejected {label} ({rule}) at {' -> '.join(path) or 'Initial'}")
+    if name != "RequestInput":
         return
     spec.write_text(changed(source, " /\\ WF_vars(Commit \\/ Cancel)", ""))
     result = checked(command, directory, "Temporal property PreparedResolves was violated.", success=False)
@@ -88,6 +144,52 @@ def lean_checks(directory, name):
     print(version.strip())
     command = [LEAN, "-DwarningAsError=true", spec.name]
     check_lean(directory, name, source)
+    if name == "WebProjection":
+        for before, after, theorem in [
+            ("!(page.contains id)", "page.contains id", "pageReceipt"),
+            ("xs.filter (queued a)", "(xs.filter (queued a)).reverse", "fifo"),
+            ("| .followup => !adopted", "| .followup | .passive => !adopted", "headRule"),
+            ("fun e => !a e.id", "fun e => a e.id", "replay"),
+            ("(queue a rows).drop limit", "(queue a rows).drop (limit + 1)", "pageOrder"),
+            ("pending && !adopted", "pending", "reconcile"),
+        ]:
+            check_lean(directory, name, changed(source, before, after), theorem)
+        return
+    if name == "Monitoring":
+        for before, after, theorem in [
+            ("600 o.launch", "599 o.launch", "age"),
+            ("300 (baseline o)", "299 (baseline o)", "quiet"),
+            ("if o.continuous", "if true", "sinceLaunch"),
+            ("300 o.progress", "300 (o.progress.bind fun _ => o.output)", "measured"),
+            ("none => false", "none => true", "unknown"),
+            ("!o.waiting && ", "", "suppress"),
+            ("!o.service && ", "", "suppress"),
+            ("min 3600", "min 4800", "backoff"),
+        ]:
+            check_lean(directory, name, changed(source, before, after), theorem)
+        return
+    if name == "AgentStatus":
+        for before, after, theorem in [
+            (".text | .toolCalls => 1", ".text => 1", "substantive"),
+            ("then h else", "then ⟨0, h.warned⟩ else", "rewrite"),
+            ("8 ≤ h.age", "7 ≤ h.age", "cadence"),
+            ("16 ≤ h.age", "15 ≤ h.age", "cadence"),
+            ("last.minute + 30", "last.minute + 29", "elapsed"),
+            ("now.minute ∨ last.date ≠ now.date ∨ last.zone ≠ now.zone)", "now.minute ∨ last.date ≠ now.date)", "localChange"),
+        ]:
+            check_lean(directory, name, changed(source, before, after), theorem)
+        return
+    if name == "ProducerPolicy":
+        check_lean(directory, name, changed(source, ".monitorSuccess => .silent", ".monitorSuccess => .passive"), "silent")
+        check_lean(directory, name, changed(source, ".inject | .steer", ".steer"), "closing")
+        check_lean(directory, name, changed(source, ".pending, .collect", "_, .collect"), "publication")
+        check_lean(directory, name, changed(source, ".absent, .notify", "_, .notify"), "stable")
+        check_lean(directory, name, changed(source, "| _, _ => row", "| .pending, .timeout => .absent\n  | _, _ => row"), "timeout")
+        return
+    if name == "Mailbox":
+        check_lean(directory, name, changed(source, "queue.take 1", "queue.take 2"), "partition")
+        check_lean(directory, name, changed(source, "queue ++ owed.toList", "queue ++ owed.toList ++ owed.toList"), "wakeOnce")
+        return
     if name == "Summary":
         witnesses = [
             ("reset per block", "splitBody n (join blocks)", "splitBody n (join (blocks.map (keep n)))",

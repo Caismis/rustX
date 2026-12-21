@@ -6,6 +6,25 @@ use serde::Deserialize;
 
 use crate::tools::native::input::decode;
 
+#[derive(Debug, Default, Clone, Copy, Deserialize, serde::Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum JobKind {
+    #[default]
+    Ordinary,
+    Service,
+    ExpectedWait,
+}
+
+impl JobKind {
+    pub(super) fn activity(self) -> rustx_types::context::status::JobActivity {
+        rustx_types::context::status::JobActivity {
+            service: matches!(self, Self::Service),
+            waiting: matches!(self, Self::ExpectedWait),
+            ..Default::default()
+        }
+    }
+}
+
 /// The canonical input contract of the Bash tool.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -22,9 +41,15 @@ pub(super) struct BashInput {
     #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
     #[schemars(range(min = 0.001))]
     pub timeout_seconds: Option<Seconds>,
-    /// Start a Job immediately. Defaults to false. Completion is delivered automatically.
+    /// Start a Job immediately. Defaults to false.
     #[serde(default)]
     pub run_in_background: bool,
+    /// If this becomes a Job, continue after completion (default), monitor failures only, or record the outcome without waking the Agent.
+    #[serde(default)]
+    pub job_intent: rustx_types::tools::background::JobIntent,
+    /// Expected Job behavior. Use `service` for a long-lived server or `expected_wait` for a command intended to wait quietly.
+    #[serde(default)]
+    pub job_kind: JobKind,
 }
 
 impl BashInput {
@@ -70,6 +95,57 @@ impl BashInput {
 #[cfg(test)]
 mod tests {
     use super::BashInput;
+    #[test]
+    fn expected_behavior_is_independent_of_completion_policy() {
+        for (kind, service, waiting) in [
+            ("ordinary", false, false),
+            ("service", true, false),
+            ("expected_wait", false, true),
+        ] {
+            let input = BashInput::parse(
+                &serde_json::json!({"command":"true","job_kind":kind,"job_intent":"record_only"}),
+            )
+            .unwrap();
+            let activity = input.job_kind.activity();
+            assert_eq!((activity.service, activity.waiting), (service, waiting));
+            assert!(!activity.continuous_output);
+        }
+    }
+
+    #[test]
+    fn job_intent_is_typed_and_defaults_to_continuation() {
+        use rustx_types::{
+            message::types::ProducerTrigger, tools::background::BackgroundLifecycle,
+        };
+        use serde_json::json;
+        for (arguments, success, failure) in [
+            (
+                json!({"command":"true"}),
+                Some(ProducerTrigger::Continuation),
+                ProducerTrigger::Actionable,
+            ),
+            (
+                json!({"command":"true","job_intent":"failure_only"}),
+                None,
+                ProducerTrigger::Actionable,
+            ),
+            (
+                json!({"command":"true","job_intent":"record_only"}),
+                Some(ProducerTrigger::Information),
+                ProducerTrigger::Information,
+            ),
+        ] {
+            let intent = BashInput::parse(&arguments).unwrap().job_intent;
+            assert_eq!(intent.trigger(BackgroundLifecycle::Succeeded), success);
+            assert_eq!(intent.trigger(BackgroundLifecycle::Failed), Some(failure));
+            assert_eq!(
+                intent.trigger(BackgroundLifecycle::Cancelled),
+                Some(ProducerTrigger::Information)
+            );
+        }
+        assert!(BashInput::parse(&json!({"command":"true","job_intent":"steer"})).is_err());
+    }
+
     #[test]
     fn foreground_wait_is_positive_representable_and_uncapped() {
         use serde_json::json;

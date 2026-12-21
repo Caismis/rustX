@@ -150,14 +150,16 @@ const toolFields = {
 } satisfies Record<keyof ToolDelta, FieldCodec>;
 const applyTool: ItemCodec = (base, edit) => applyObjectDelta(base, edit, toolFields, ['result_source', 'result_metadata_ref', 'committed_result', 'code_mode']);
 const descriptorFields = {
+  source_label: 'scalar', agent_id: 'scalar', input_id: 'scalar', inbound: 'scalar',
   deliveries: 'scalar', identity: 'scalar', locator: 'scalar', role: 'scalar', kind: 'scalar', block_count: 'scalar',
   tool_call_count: 'scalar', turn_process: 'scalar', completed_response: 'scalar', tool_calls: applyTool, content: applyBinding, collections: applyFrontier,
 } satisfies Record<keyof DescriptorDelta, FieldCodec>;
-const applyDescriptor: ItemCodec = (base, edit) => applyObjectDelta(base, edit, descriptorFields);
+const applyDescriptor: ItemCodec = (base, edit) => applyObjectDelta(base, edit, descriptorFields, ['source_label', 'agent_id', 'input_id', 'inbound']);
 const entryFields = {
+  input_id: 'scalar', inbound: 'scalar',
   turn_process: 'scalar', response_pending: 'scalar', completed_response: 'scalar', cursor: 'scalar', item: 'scalar', tool_calls: applyTool,
 } satisfies Record<keyof EntryDelta, FieldCodec>;
-const applyEntry: ItemCodec = (base, edit) => applyObjectDelta(base, edit, entryFields, ['turn_process', 'completed_response']);
+const applyEntry: ItemCodec = (base, edit) => applyObjectDelta(base, edit, entryFields, ['input_id', 'inbound', 'turn_process', 'completed_response']);
 
 const readEvidenceFields = {
   through: 'scalar', journal: 'scalar', transcript: 'scalar', mutation_revision: 'scalar', ledger_through: 'scalar',
@@ -408,7 +410,10 @@ function foldOrdinaryEvent(state: Snapshot, event: Exclude<Event, {type: 'projec
     case 'context_compaction_failed': return { ...state, context: event.context };
     case 'context_compacted': return { ...state, context: event.context };
     case 'agent_status_composed': return { ...state, statuses: upsert((state.statuses ?? []).filter(status => !(event.evicted_status_message_id != null && status.status_message_id === event.evicted_status_message_id) && !(event.evicted_status_locator != null && status.source_locator != null && sameCanonicalLocator(status.source_locator, event.evicted_status_locator))), event.status, statusIdentity) };
-    case 'pending_inbound_changed': return { ...state, inbound: { ...state.inbound, pending: event.pending } };
+    case 'pending_inbound_changed': return { ...state, inbound: {
+      last_drain: state.inbound.last_drain, pending: event.pending,
+      followups: event.followups, followup_total: event.followup_total,
+    } };
     case 'inbound_enqueued': {
       const existing = state.inbound.pending?.find(item => item.sequence === event.sequence);
       if (existing) {
@@ -417,7 +422,14 @@ function foldOrdinaryEvent(state: Snapshot, event: Exclude<Event, {type: 'projec
       }
       return { ...state, inbound: { ...state.inbound, pending: [...state.inbound.pending ?? [], { sequence: event.sequence, revision: "0", message: event.message }] } };
     }
-    case 'inbound_drained': return { ...state, inbound: { pending: (state.inbound.pending ?? []).filter(item => !event.message_ids.includes(item.message.id)), last_drain: { watermark: event.watermark, count: event.count } } };
+    case 'inbound_drained': {
+      const keep = (item: NonNullable<typeof state.inbound.pending>[number]) => !event.message_ids.includes(item.message.id);
+      const followups = state.inbound.followups?.filter(keep);
+      const removed = (state.inbound.followups?.length ?? 0) - (followups?.length ?? 0);
+      return { ...state, inbound: { ...state.inbound, followups,
+        followup_total: removed ? String(BigInt(state.inbound.followup_total!) - BigInt(removed)) : state.inbound.followup_total,
+        pending: (state.inbound.pending ?? []).filter(item => !event.message_ids.includes(item.message.id)), last_drain: { watermark: event.watermark, count: event.count } } };
+    }
     case 'job_updated': {
       if(Number(event.position)>=32)return state;
       const head=(state.jobs??[]).filter(row=>row.job_id!==event.evicted_job_id);

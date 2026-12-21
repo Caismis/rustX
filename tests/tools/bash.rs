@@ -740,6 +740,7 @@ async fn bash_background_cancellation_uses_the_same_process_group_path() {
 
 #[tokio::test]
 async fn bash_immediate_job_ignores_timeout_and_survives_attempt_cancellation() {
+    use rustx::durable::{InboxStore, JournalStore};
     use rustx::tools::background::{BackgroundDispatchOutcome, BackgroundLifecycle};
     let fixture = native_fixture_with_execution(Vec::new());
     let registry = fixture.runtime.background();
@@ -762,7 +763,7 @@ async fn bash_immediate_job_ignores_timeout_and_survives_attempt_cancellation() 
         name: "bash".into(),
         arguments: serde_json::json!({
             "command":"printf R > started; echo started; read -r _ < release; sleep 1.2; echo finished",
-            "run_in_background":true, "timeout_seconds":1
+            "run_in_background":true, "timeout_seconds":1, "job_intent":"failure_only"
         }),
         arguments_error: None,
     };
@@ -810,6 +811,24 @@ async fn bash_immediate_job_ignores_timeout_and_survives_attempt_cancellation() 
     .unwrap()
     .unwrap();
     assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
+    assert_eq!(fixture.store.load_pending().unwrap(), []);
+    let output = registry.job_output(terminal.job_id, None).await.unwrap();
+    assert_eq!(output.output, "started\nfinished\n");
+    assert!(
+        fixture
+            .store
+            .read_events(None, 10)
+            .unwrap()
+            .events
+            .iter()
+            .any(|event| matches!(
+                event.event,
+                rustx::events::RuntimeEvent::BackgroundExecutionCommitted {
+                    intent: rustx::tools::background::JobIntent::FailureOnly,
+                    ..
+                }
+            ))
+    );
     assert_eq!(
         std::fs::read_to_string(path).unwrap(),
         "started\nfinished\n"

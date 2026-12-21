@@ -191,7 +191,6 @@ impl AgentExecution<'_> {
             Ok(input) => input,
             Err(terminal) => return Err(terminal),
         };
-        let deferred = core::mem::take(&mut self.deferred_context);
         let mut native = self.context_runtime.native_system.clone();
         let previous = self.store.direct_declarations().map_err(|error| {
             Self::context_failure_terminal(&ContextError::new(
@@ -249,11 +248,10 @@ impl AgentExecution<'_> {
             None
         };
         native.permission_reminder = self.permission_reminder.pending_text();
-        self.pending_post_tool_batch = None;
         let mut accepted = self
             .context_runtime
             .assembly
-            .assemble(&input, &native, &deferred)
+            .assemble(&input, &native, &self.deferred_context)
             .await
             .map_err(|error| {
                 Self::context_failure_terminal(&ContextError::new(
@@ -719,6 +717,18 @@ impl AgentExecution<'_> {
             .current_input
             .as_ref()
             .map_or_else(Vec::new, |input| input.snapshot.contributions.clone());
+        if self
+            .logical_step
+            .current_input
+            .as_ref()
+            .is_some_and(|input| {
+                input.snapshot.history_cut.activation != snapshot.history_cut.activation
+            })
+        {
+            snapshot
+                .contributions
+                .retain(|entry| entry.metadata.agent_status_metadata().is_none());
+        }
         let contributions = accepted.request_contributions(staged_context);
         snapshot.code_mode = self
             .logical_step
@@ -783,7 +793,7 @@ impl AgentExecution<'_> {
     pub(super) fn staged_inbound_blocks(&self) -> impl Iterator<Item = MessageBlock> + '_ {
         self.staged_inbound
             .iter()
-            .flat_map(crate::runtime::inbound::InboundBatch::items)
+            .flat_map(|staged| staged.batch().items())
             .map(|item| crate::durable::canonical_block(item.message()))
     }
 
@@ -802,7 +812,7 @@ impl AgentExecution<'_> {
     fn preparation_surface_revision(&self) -> crate::conversation::SurfaceRevision {
         self.staged_inbound
             .iter()
-            .flat_map(crate::runtime::inbound::InboundBatch::items)
+            .flat_map(|staged| staged.batch().items())
             .fold(self.conversation.revision(), |revision, _| revision.next())
     }
 
@@ -874,6 +884,8 @@ impl AgentExecution<'_> {
                 .append(Arc::new(ModelInputMessage::Canonical(block)));
         }
         Ok(ContributorInputSnapshot {
+            restoring: surface.compaction_generation > 0
+                && self.permission_reminder.consumed_mode().is_none(),
             pending_direct: Vec::new(),
             code_mode: None,
             surface,

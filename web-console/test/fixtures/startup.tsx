@@ -217,7 +217,7 @@ server.handlers.set('thread/start', request => {
   return {  thread: threadFor({ id: 'created', active_node: 'node-created', active_conversation_id: 'conversation-created', node_count: 1, created_at: '0', updated_at: '0' }), type: 'session_transition', session: { id: 'created', active_node: 'node-created', active_conversation_id: 'conversation-created', node_count: 1, created_at: '0', updated_at: '0' } };
 });
 await server.connect();
-for (const method of ['thread/start', 'thread/resume', 'session/list', 'session/summary', 'inbound/queue'] as const) server.held.add(method);
+for (const method of ['thread/start', 'thread/resume', 'session/list', 'session/summary', 'turn/start'] as const) server.held.add(method);
 const workspaceAuthority = new WorkspaceAuthority(server.workspaceHost);
 server.client.setSessionAdmission(new WorkspaceSessionAdmission(workspaceAuthority, server.client).admit);
 const repairAcknowledgements = new RepairAcknowledgements();

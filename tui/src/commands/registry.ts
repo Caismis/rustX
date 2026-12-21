@@ -29,7 +29,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: '/context-model', description: 'Inspect the original native context model in bounded byte ranges.', argumentHint: '[byte-offset]' },
   { name: "/capabilities", description: "Inspect all native Agent capabilities in a scrollable view." },
   { name: "/attach", description: "Upload a selected local file to this Session.", argumentHint: "<local-path>" },
-  { name: "/queue", description: "Edit or remove exact observed queued Human input." },
+  { name: "/queue", description: "Edit, remove or steer queued messages." },
   { name: "/export", description: "Export this Session archive to a client-local file.", argumentHint: "[output-path]" },
   {
     name: "/settings",

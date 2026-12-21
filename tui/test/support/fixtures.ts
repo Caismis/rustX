@@ -316,7 +316,12 @@ export function temporalSection(
   currentTime = "2026-08-14T15:42:00Z",
   timezone?: string,
 ): RuntimeClientStatusSection {
-  return { type: "temporal", current_time: currentTime, timezone };
+  return {
+    type: "temporal",
+    reasons: ["first_request"],
+    current_time: currentTime,
+    timezone,
+  };
 }
 
 /** The `todo` section, with the runtime's own committed counts. */
@@ -325,6 +330,7 @@ export function todoSection(
 ): RuntimeClientStatusSection {
   return {
     type: "todo",
+    reason: "stale",
     tasks: [],
     active_count: 0,
     completed_count: 0,
@@ -340,6 +346,7 @@ export function backgroundSection(
 ): RuntimeClientStatusSection {
   return {
     type: "background_executions",
+    evidence: { jobs: [], delegates: [] },
     executions,
     omitted_count: omittedCount,
   };
@@ -399,6 +406,9 @@ export function contextUserMessage(
     agent_status: {
       generated_at: "1970-01-01T00:00:00Z",
       modules: ["time"],
+      compaction_generation: "0",
+      time_reasons: ["first_request"],
+      timezone: "UTC",
     },
   },
 ) {

@@ -648,8 +648,9 @@ impl RecoveryEvidence {
             let committed = fact(background.sequence)?;
             if background.execution_id != execution_id
                 || !matches!(&committed.event, RuntimeEvent::BackgroundExecutionCommitted {
-                    execution_id: id, job_id, invocation_id, tool_id, tool_name,
+                    execution_id: id, job_id, invocation_id, tool_id, tool_name, intent,
                 } if *id == execution_id
+                    && *intent == background.intent
                     && *job_id == background.job_id
                     && *invocation_id == background.invocation_id
                     && *tool_id == background.tool_id
@@ -1497,6 +1498,7 @@ impl RecoveryPlan {
                 &class.evidence.execution_id,
                 class.evidence.job_id,
                 &class.evidence.tool_name,
+                class.evidence.intent,
                 clock.now(),
             );
             store.accept_inbound_with_event(draft, event, None)?;
@@ -1525,7 +1527,7 @@ impl RecoveryPlan {
                         &class.evidence.definition_digest,
                         timestamp,
                     );
-                    store.accept_subagent_terminal(None, draft, event)?;
+                    store.accept_subagent_terminal(draft, event)?;
                 }
                 SubagentOwnershipKind::Workflow => {
                     let event = crate::subagent_facts::terminal_settlement(

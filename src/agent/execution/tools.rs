@@ -1574,11 +1574,10 @@ impl AgentExecution<'_> {
             };
         let is_code_mode = crate::tools::code_mode::is_wrapper_id(&invocation.tool_id);
         let direct_wait = prepared.origin == ToolOrigin::Builtin
-            && (matches!(
+            && matches!(
                 invocation.tool_name.as_str(),
-                "ask_user_question" | "wait_agent"
-            ) || (invocation.tool_name == "job_output"
-                && invocation.arguments["wait"] == true));
+                "ask_user_question" | "wait_agent" | "job_output" | "job_kill"
+            );
         let review = if is_code_mode || direct_wait {
             match self.admit_resumable(occurrence, invocation, review, post) {
                 Ok(Some(review)) => review,

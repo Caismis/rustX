@@ -193,7 +193,7 @@ impl ClientInner {
             .map(|attempt_id| RuntimeClientResult::AttemptCancellationAccepted { attempt_id })
             .map_err(|error| match error {
                 CancelAttemptError::NoCurrentAttempt => RuntimeClientError::NoCurrentAttempt,
-                CancelAttemptError::GoalPauseFailed { diagnostic } => {
+                CancelAttemptError::PauseFailed { diagnostic } => {
                     RuntimeClientError::InvalidState {
                         message: diagnostic,
                     }
@@ -465,10 +465,10 @@ impl ClientInner {
         match result {
             Ok(attempt_id) => Ok(RuntimeClientResult::AttemptCancellationAccepted { attempt_id }),
             Err(CancelAttemptError::NoCurrentAttempt) => Err(RuntimeClientError::NoCurrentAttempt),
-            Err(CancelAttemptError::GoalPauseFailed { diagnostic }) => {
+            Err(CancelAttemptError::PauseFailed { diagnostic }) => {
                 Err(RuntimeClientError::InvalidState {
                     message: format!(
-                        "the attempt was cancelled, but the Goal could not be durably paused: {diagnostic}"
+                        "the attempt was cancelled, but automatic admission could not be durably paused: {diagnostic}"
                     ),
                 })
             }

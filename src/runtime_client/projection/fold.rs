@@ -441,6 +441,8 @@ impl RuntimeClientProjection {
                         .collect()
                 });
                 vec![RuntimeClientEvent::PendingInboundChanged {
+                    followups: self.snapshot.inbound.followups.clone(),
+                    followup_total: self.snapshot.inbound.followup_total,
                     pending: self.snapshot.inbound.pending.clone(),
                 }]
             }
@@ -449,6 +451,8 @@ impl RuntimeClientProjection {
                 if let Some(pending) = self.prepared_pending.take() {
                     self.snapshot.inbound.pending = pending;
                     vec![RuntimeClientEvent::PendingInboundChanged {
+                        followups: self.snapshot.inbound.followups.clone(),
+                        followup_total: self.snapshot.inbound.followup_total,
                         pending: self.snapshot.inbound.pending.clone(),
                     }]
                 } else {

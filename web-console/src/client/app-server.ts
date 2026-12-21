@@ -1073,7 +1073,7 @@ export class AppServerClient {
     const view = this.state.views[target.session_id];
     if (!sameTarget(view?.target, target) || view?.attachmentNodeId !== nodeId) throw new Error('Node does not own the current attachment.');
   }
-  async send(id: string, text: string, receipts: readonly UploadReceipt[] = [], delivery: 'send' | 'steer' = 'send', acknowledged?: (result: Extract<MethodResult, { type: 'inbound_accepted' | 'turn_input_accepted' }>) => void, dispatchCurrent?: () => boolean) {
+  async send(id: string, text: string, receipts: readonly UploadReceipt[] = [], delivery: 'send' | 'steer' | 'queue' = 'send', acknowledged?: (result: Extract<MethodResult, { type: 'inbound_accepted' | 'turn_input_accepted' }>) => void, dispatchCurrent?: () => boolean) {
     if (receipts.some(receipt => receipt.session_id !== id)) throw new Error('Invalid Session upload receipts.');
     const content: UserInputBlock[] = [
       ...receipts.map(receipt => ({ type: 'upload' as const, ...receipt })),
@@ -1081,8 +1081,10 @@ export class AppServerClient {
     ];
     return this.sendContent(id, content, delivery, acknowledged, dispatchCurrent);
   }
-  async sendContent(id: string, content: UserInputBlock[], delivery: 'send' | 'steer' = 'send', acknowledged?: (result: Extract<MethodResult, { type: 'inbound_accepted' | 'turn_input_accepted' }>) => void, dispatchCurrent?: () => boolean) {
+  async sendContent(id: string, content: UserInputBlock[], delivery: 'send' | 'steer' | 'queue' = 'send', acknowledged?: (result: Extract<MethodResult, { type: 'inbound_accepted' | 'turn_input_accepted' }>) => void, dispatchCurrent?: () => boolean) {
     const generation = this.state.generation;
+    const attempt = this.state.views[id]?.snapshot?.attempt;
+    const expectedTurnId = attempt && ['admitted', 'running'].includes(attempt.phase.type) ? attempt.attempt_id : undefined;
     const preparation = this.models.preparation(id);
     if (preparation) await preparation;
     if (!this.current(generation)) throw new Error('Connection changed before sending.');
@@ -1094,16 +1096,11 @@ export class AppServerClient {
     const acknowledge: typeof acknowledged = result => { this.inputAcknowledgements.delete(inputId); acknowledged?.(result); };
     try {
       if (delivery === 'steer') {
-        const attempt = this.state.views[id]?.snapshot?.attempt;
-        const expectedTurnId = attempt && ['admitted', 'running'].includes(attempt.phase.type) ? attempt.attempt_id : undefined;
-        if (expectedTurnId) {
-          try {
-            return await this.request({ method:'turn/steer', params:{target,content,expectedTurnId,inputId} }, 'turn_input_accepted', acknowledge, dispatchCurrent);
-          } catch (error) {
-            if (!(error instanceof RpcFailure) || error.error.data?.kind !== 'steer_unavailable') throw error;
-            if (!this.current(generation)) throw new Error('Connection changed before sending.');
-          }
-        }
+        if (!expectedTurnId) throw new RequestNotDispatched('The attempt is no longer active.', 'stale_scope');
+        return await this.request({ method:'turn/steer', params:{target,content,expectedTurnId,inputId} }, 'turn_input_accepted', acknowledge, dispatchCurrent);
+      }
+      if (delivery !== 'queue') {
+        return await this.request({ method:'turn/start', params:{target,content,inputId} }, 'turn_input_accepted', acknowledge, dispatchCurrent);
       }
       return await this.request({ method:'inbound/queue', params:{target,content,inputId} }, 'inbound_accepted', acknowledge, dispatchCurrent);
     } finally {
@@ -1129,23 +1126,44 @@ export class AppServerClient {
         if (block.type === 'upload') activeReceipts.add(uploadReceiptKey(block));
       }
     }
-    for (const item of view.snapshot?.inbound.pending ?? []) {
+    for (const item of [...view.snapshot?.inbound.pending ?? [], ...view.snapshot?.inbound.followups ?? []]) {
       for (const block of item.message.content) {
         if (block.type === 'uploaded_file') activeFiles.add(uploadFileRefKey(block));
       }
     }
     this.uploads.pruneAttachments(id, activeReceipts, activeFiles);
   }
-  /** An accepted submission settles only when an authoritative snapshot names its
-   * exact MessageId: pending in the mailbox (the native row replaces it) or adopted
-   * into canonical messages. No text, order or queue-length matching. */
-  private settleSubmissions(id: string) {
+  observeFollowups(view: SessionView, rows: NonNullable<RuntimeClientSnapshot['inbound']['followups']>) {
+    if (this.state.views[view.id]?.snapshot?.inbound !== view.snapshot?.inbound ||
+        !this.isAttachmentObservationCurrent(view.id, view.attachmentObservation)) return;
+    this.settleSubmissions(view.id, rows);
+  }
+  private settleSubmissions(id: string, page: NonNullable<RuntimeClientSnapshot['inbound']['followups']> = []) {
     if (!this.lifecycles.observe(id)) return;
     const view = this.state.views[id];
-    if (!view?.submissions?.length || !view.snapshot) return;
+    if (!view?.snapshot || (!view.sendingSubmissions?.length && !view.submissions?.length)) return;
+    const inbound = [...view.snapshot.inbound.pending ?? [], ...view.snapshot.inbound.followups ?? [], ...page];
+    if (view.sendingSubmissions?.length) {
+      const admitted = new Map<string, string>();
+      for (const item of inbound) {
+        if (item.input_id) admitted.set(item.input_id, item.message.id);
+      }
+      for (const entry of view.snapshot.transcript.entries ?? []) {
+        if (entry.input_id && entry.item.type === 'message') admitted.set(entry.input_id, entry.item.message.id);
+      }
+      for (const descriptor of view.snapshot.message_descriptors ?? []) {
+        if (descriptor.input_id && descriptor.identity) admitted.set(descriptor.input_id, descriptor.identity);
+      }
+      if (view.sendingSubmissions.some(item => item.sendingInputId && admitted.has(item.sendingInputId))) {
+        this.pipeline.rememberAdmissions(id, admitted);
+        this.setSession(id, { sendingSubmissions: this.pipeline.sendingSubmissions(id) });
+      }
+    }
+    if (!view.submissions?.length) return;
     const observed = new Set([
-      ...(view.snapshot.inbound.pending ?? []).map(item => item.message.id),
+      ...inbound.map(item => item.message.id),
       ...view.snapshot.messages.map(message => message.id),
+      ...(view.snapshot.message_descriptors ?? []).map(row => row.identity),
       ...(view.snapshot.transcript.entries ?? []).flatMap(entry => entry.item.type === 'message' ? [entry.item.message.id] : []),
     ]);
     const remaining = view.submissions.filter(item => !observed.has(item.messageId));

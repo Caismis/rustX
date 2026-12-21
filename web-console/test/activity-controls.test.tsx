@@ -548,7 +548,7 @@ it('a failed child read retains content and draft, exposes explicit recovery, an
   expect(ui.getByText('Recovered canonical child answer')).toBeTruthy();
   expect(ui.container.querySelector('[data-child-observation-status]')).toBeNull(); expect(input.value).toBe('Retained child draft');
   expect(server.requests.filter(row => row.request.method === 'agent/observe')).toHaveLength(3);
-  expect(server.requests.some(row => ['agent/sendMessage', 'agent/interrupt', 'inbound/queue'].includes(row.request.method))).toBe(false);
+  expect(server.requests.some(row => ['agent/sendMessage', 'agent/interrupt', 'turn/start'].includes(row.request.method))).toBe(false);
 });
 
 it('a running child keeps independent Send and Stop, and double Escape targets its own activation', async () => {

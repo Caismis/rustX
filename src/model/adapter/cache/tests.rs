@@ -109,6 +109,48 @@ pub(crate) fn oracle(request: &ModelRequest) -> Vec<u8> {
 }
 
 #[test]
+fn provider_requests_separate_runtime_archive_from_identical_child_text() {
+    use crate::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
+    for protocol in [
+        ModelProtocol::OpenAiChatCompletions,
+        ModelProtocol::OpenAiResponses,
+        ModelProtocol::AnthropicMessages,
+    ] {
+        let mut request =
+            crate::scripted_suites::common::simple_request(protocol, "fixture", "test");
+        let text = crate::message::TextBlock {
+            text: "same wording".into(),
+        };
+        request.messages.clear();
+        request.messages.push(
+            MessageBlock::User(UserMessageBlock {
+                id: MessageId::new("child-report"),
+                source: UserSource::Agent {
+                    agent_id: crate::runtime::identity::AgentId::new("child"),
+                },
+                content: vec![
+                    UserContentBlock::Text(text.clone()),
+                    UserContentBlock::RuntimeArchive(text),
+                ],
+                timestamp: None,
+                kind: InboundKind::Message,
+            })
+            .into(),
+        );
+        let body = prepared(&request);
+        assert_eq!(body, oracle(&request));
+        let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let messages = payload.get("messages").unwrap_or(&payload["input"]);
+        let parts = &messages.as_array().unwrap().last().unwrap()["content"];
+        assert_eq!(parts[0]["text"], "same wording");
+        assert_eq!(
+            parts[1]["text"],
+            "[Runtime archive instructions]\nsame wording"
+        );
+    }
+}
+
+#[test]
 fn chat_tool_media_cache_tracks_relabeling_and_wire_budget() {
     let mut request = request();
     append(&mut request, 0, true, true);

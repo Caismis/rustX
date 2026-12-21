@@ -21,25 +21,30 @@ export function goalDock(snapshot?: RuntimeClientSnapshot): GoalDockState | unde
 }
 
 export type InboundRow = NonNullable<RuntimeClientSnapshot['inbound']['pending']>[number];
-/** Accepted, not yet adopted native inbound in runtime sequence order. */
-export const queueRows = (snapshot?: RuntimeClientSnapshot): readonly InboundRow[] => snapshot?.inbound.pending?.filter(row => row.message.source !== 'human' || row.message.kind === 'queued_message') ?? [];
+type MailboxWindow = Pick<RuntimeClientSnapshot, 'transcript'> & Partial<Pick<RuntimeClientSnapshot, 'inbound' | 'message_descriptors'>>;
+
+function unadopted(snapshot?: MailboxWindow, pending?: readonly InboundRow[]): readonly InboundRow[] {
+  if (!snapshot || !pending?.length) return [];
+  const adopted = new Set<string>();
+  for (const entry of snapshot.transcript.entries ?? []) {
+    if (entry.item.type === 'message' && (entry.inbound || entry.input_id)) adopted.add(entry.item.message.id);
+  }
+  for (const row of snapshot.message_descriptors ?? []) {
+    if (row.identity && (row.inbound || row.input_id)) adopted.add(row.identity);
+  }
+  return pending.filter(row => !adopted.has(row.message.id));
+}
+
+export const pendingInbound = (snapshot?: MailboxWindow) => unadopted(snapshot, snapshot?.inbound?.pending);
+
+export const queueRows = (snapshot?: MailboxWindow, more: readonly InboundRow[] = []) =>
+  unadopted(snapshot, [...snapshot?.inbound?.followups ?? [], ...more]);
 
 /** Presentation-only one-line summary of submitted content. Native inbound rows
  * carry canonical `UserContentBlock`s; an accepted submission carries the
  * `UserInputBlock`s this client authored. Both name text the same way. */
 export function contentPreview(tx: Translate, content: readonly (UserContentBlock | UserInputBlock)[]): string {
   const text = content.flatMap(block => block.type === 'text' ? [block.text] : []).join(' ').replace(/\s+/g, ' ').trim();
-  const other = content.length - content.filter(block => block.type === 'text').length;
+  const other = content.length - content.filter(block => block.type === 'text' || block.type === 'runtime_archive').length;
   return [text, other ? tx(other === 1 ? 'agent:attachments.one' : 'agent:attachments.other', { n: other }) : ''].filter(Boolean).join(' · ') || tx('agent:copy.empty-content');
-}
-
-/** Non-Human inbound provenance label; Human input carries none. */
-export function inboundOrigin(tx: Translate, message: InboundRow['message']): string | undefined {
-  if (message.kind && typeof message.kind === 'object' && 'goal_continuation' in message.kind) return tx('agent:copy.goal-continuation');
-  const source = message.source;
-  if (source === 'human') return undefined;
-  if (typeof source === 'string') return tx(`agent:source.${source}`);
-  if ('agent' in source) return tx('agent:copy.agent-value', { p0: source.agent.agent_id });
-  if ('extension' in source) return source.extension.contributor;
-  return undefined;
 }

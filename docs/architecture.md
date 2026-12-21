@@ -404,9 +404,10 @@ native row splits its range within the same transaction. Reopen or epoch
 replacement establishes the committed baseline and retires process-local
 direct evidence.
 
-New Session databases record SQLite `user_version = 2` at creation. Format 2
-freezes the tool mode in every request snapshot. Opening an unmarked or unknown
-store fails before request reconstruction or observation. Use its original
+New Session databases record SQLite `user_version = 3` at creation. Format 3
+freezes the tool mode in every request snapshot and records the compaction
+generation and reminder evidence on Agent Status messages. Opening any other
+format fails before history paging, request reconstruction or observation. Use its original
 rustX build to read it, or start a new Session. Compatible databases recreate
 missing schema objects idempotently. The schema stores plugin provenance in MCP tool
 origins, lifecycle hook obligations, input-gate decisions, phase budgets, and
@@ -6854,7 +6855,7 @@ Per plane:
 | `append_canonical_batch_with_events` (tool-turn repair) | the turn is structurally incomplete; no recovered result exists | every issued call owns exactly one committed `ToolResult`; the turn can form a valid later model request |
 | `append_event(AttemptFailed { RestartInterrupted })` | the attempt is durably non-terminal | the attempt is absorbing; a second reconciliation is refused by the durable lifecycle |
 | `accept_inbound_with_event(terminal notification, BackgroundTerminalPublished)` | no model-visible terminal exists; recovery owns publication | the notification and the terminal fact both exist, exactly once |
-| `accept_subagent_terminal(no notice, interruption message, SubagentTerminalPublished)` | an owned normal subagent child never settled; recovery owns the interruption publication | the runtime-authored interruption message and the terminal fact both exist, exactly once, through the same transition the live path uses (Issue #192) |
+| `accept_subagent_terminal(interruption message, SubagentTerminalPublished)` | an owned normal subagent child never settled; recovery owns the interruption publication | the runtime-authored interruption message and the terminal fact both exist, exactly once, through the same transition the live path uses (Issue #192) |
 | `terminalize_publication_audit` | a publication stream is unsettled staging | the stream holds one bounded immutable audit, its staging rows are gone, and canonical acceptance of it is permanently forbidden |
 
 Recovery-generated canonical facts carry **no** attempt or turn identity: they
@@ -7835,7 +7836,7 @@ leaves the physical outcome unknown. See the [execution-protocol ADR](execution-
 Bound workspace configuration watching splits ownership across four layers so native watcher types never enter runtime contracts or the agent kernel.
 
 - **Execution Client (`ConfigWatcher`).** `Machine` owns one shared `ConfigWatcher` (`crates/execution-client/src/watch/config.rs`) backed by a single native `notify::RecommendedWatcher`. A zero-lock pre-filter inside the `notify` callback drops non-mutating events before acquiring registry locks, forwarding only `EventKind::Create`, `EventKind::Modify`, `EventKind::Remove`, `need_rescan`, and backend errors. Subscriptions match incoming paths against both requested and canonical spellings. When a requested configuration root does not exist yet, `ConfigWatcher` attaches to the nearest existing ancestor inside the workspace and promotes the watch component by component as missing directories appear. Eligible sessions on the same machine pair share native registrations through reference counts keyed by `(AuthorizationScope, actual_path)` and effective `RecursiveMode`, while distinct workspaces stay isolated.
-- **Execution Protocol (v23).** `crates/execution-protocol/src/watch.rs` and `crates/execution-protocol/src/lib.rs` carry bounded `ConfigWatchRequest::{Sync, Drain}` and `ConfigWatchReply::{Synced, Drained, Refused}` (including `ConfigWatchBatch.coverage_lost` for native watch repair) on the data lane, `ControlPoll.ready_watches` for context-scoped wakeups on the control lane, and `ControlRequest::CancelConfigWatch` paired with `ControlReply::ConfigWatchCancelled` for teardown cancellation.
+- **Execution Protocol (v24).** `crates/execution-protocol/src/watch.rs` and `crates/execution-protocol/src/lib.rs` carry bounded `ConfigWatchRequest::{Sync, Drain}` and `ConfigWatchReply::{Synced, Drained, Refused}` (including `ConfigWatchBatch.coverage_lost` for native watch repair) on the data lane, `ControlPoll.ready_watches` for context-scoped wakeups on the control lane, and `ControlRequest::CancelConfigWatch` paired with `ControlReply::ConfigWatchCancelled` for teardown cancellation.
 - **Execution Server (`rustx-execution-server`).** The Server handles transport dispatch, wire-bound validation (`MAX_CONFIG_WATCH_SPECS`, `MAX_CONFIG_WATCH_PATHS`, `MAX_CONFIG_WATCH_BYTES`, and `MAX_READY_CONFIG_WATCHES`), disconnect cleanup, and `ControlHandle` wakeup subscriptions (`ConfigWatchWakeGuard`) without blocking the control lane.
 - **`SessionRuntimeManager` (`source_watch/bound.rs`).** The manager owns refresh policy, source-grouped coalescing keyed by `(pair_id, workspace)`, bounded burst debouncing (`40 ms` coalescing window), selective cache retention that preserves unrelated workspaces and managed-Python caches when non-Python families change, and teardown cancellation. When native coverage is complete, no periodic polling timer runs.
 

@@ -491,9 +491,9 @@ pub fn success_publication(
     subagent_id: &rustx_types::runtime::identity::SubagentId,
     child_agent_id: &AgentId,
     report_text: &str,
-) -> (InboundDraft, InboundDraft, RuntimeEventEnvelope) {
+) -> (InboundDraft, RuntimeEventEnvelope) {
     let timestamp = Utc.with_ymd_and_hms(2026, 8, 7, 12, 0, 0).unwrap();
-    let (report, event) = crate::subagent_facts::terminal_publication(
+    crate::subagent_facts::terminal_publication(
         store.conversation_id(),
         subagent_id,
         child_agent_id,
@@ -511,16 +511,7 @@ pub fn success_publication(
         }),
         true,
         timestamp,
-    );
-    let notice = crate::subagent_facts::terminal_notice(
-        &test_task_name(),
-        store.conversation_id(),
-        subagent_id,
-        &rustx_types::runtime::subagent::SubagentName::parse("explore").expect("canonical name"),
-        None,
-        timestamp,
-    );
-    (notice, report, event)
+    )
 }
 
 pub fn non_success_publication(

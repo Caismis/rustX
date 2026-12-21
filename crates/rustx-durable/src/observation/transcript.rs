@@ -11,9 +11,24 @@ use rustx_types::message::types::MessageBlock;
 use rustx_types::runtime::identity::{AttemptId, EventId, InteractionId, MessageId, TurnId};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeClientInboundReceipt {
+    pub trigger: rustx_types::message::types::ProducerTrigger,
+    pub followup: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeClientMessageDescriptor {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<rustx_types::runtime::identity::AgentId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbound: Option<RuntimeClientInboundReceipt>,
     pub deliveries: Option<crate::observation::delivery::RuntimeClientDeliveryHead>,
     pub identity: Option<MessageId>,
     pub locator: crate::observation::content::CanonicalContentLocator,
@@ -32,6 +47,10 @@ impl RuntimeClientMessageDescriptor {
     #[must_use]
     pub fn from_header(header: &crate::observation::MessageHeader) -> Option<Self> {
         Some(Self {
+            input_id: header.input_id.clone(),
+            inbound: header.inbound,
+            source_label: header.source_label.clone(),
+            agent_id: header.agent_id.clone(),
             deliveries: header.deliveries.clone(),
             identity: header.identity.clone(),
             locator: header.locator.clone()?,
@@ -86,6 +105,10 @@ pub struct RuntimeClientTranscriptPage {
 /// One derived transcript item and its stable durable cursor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RuntimeClientTranscriptEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbound: Option<RuntimeClientInboundReceipt>,
     /// Exact native Attempt process membership, derived by native owners.
     /// Absence is not permission for a client to infer a process boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -375,6 +398,8 @@ fn transcript_entry_view(
         crate::TranscriptItem::ConfigurationApplied { event } => configuration_applied_view(event)?,
     };
     Ok(RuntimeClientTranscriptEntry {
+        input_id: None,
+        inbound: None,
         turn_process: None,
         completed_response: None,
         response_pending: false,

@@ -97,7 +97,7 @@ fn request(model: &Arc<FakeModel>) -> AgentExecutionRequest {
 fn compacting_runtime() -> ContextRuntime {
     let engine = ContextEngine::new(
         ContextConfig {
-            context_window_tokens: 500,
+            context_window_tokens: 600,
             reserve_tokens: 0,
             keep_recent_tokens: 5,
         },

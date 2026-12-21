@@ -157,12 +157,12 @@ describe('native App Server connection', () => {
     expect(s.client.getSnapshot().uncertain[0].method).toBe(operation.method);
   });
   it('a timed-out turn acknowledgement closes transport, keeps uncertainty, and does not replay', async () => {
-    const s = server(); await s.attached('A'); s.held.add('inbound/queue'); vi.useFakeTimers();
+    const s = server(); await s.attached('A'); s.held.add('turn/start'); vi.useFakeTimers();
     const rejected = expect(s.client.send('A', 'run once')).rejects.toBeInstanceOf(OutcomeUncertain);
     await vi.advanceTimersByTimeAsync(30_000); await rejected;
     expect(s.client.getSnapshot().connection).toBe('stale');
-    await s.connect(); await s.client.waitForAttachment('A', () => true); expect(s.requests.filter(item => item.request.method === 'inbound/queue')).toHaveLength(1);
-    expect(s.client.getSnapshot().uncertain[0].method).toBe('inbound/queue');
+    await s.connect(); await s.client.waitForAttachment('A', () => true); expect(s.requests.filter(item => item.request.method === 'turn/start')).toHaveLength(1);
+    expect(s.client.getSnapshot().uncertain[0].method).toBe('turn/start');
   });
   it('a live callback replay permits an explicit new answer without replaying the lost decision or cross-talk', async () => {
     const s = server(); const a = interaction('approval'); const b = interaction('questionnaire', 'B');
@@ -460,11 +460,11 @@ it('first-submit authority retirement drops a capacity-queued admission before d
   let current = true;
   const admission = s.client.send('A', 'retained', [], 'send', undefined, () => current);
   const rejected = expect(admission).rejects.toThrow('before dispatch');
-  expect(s.requests.filter(item => item.request.method === 'inbound/queue')).toEqual([]);
+  expect(s.requests.filter(item => item.request.method === 'turn/start')).toEqual([]);
   current = false;
   for (const item of s.requests.filter(item => item.request.method === 'session/summary').slice(-6)) s.reply(item.request);
   await Promise.all([...reads, rejected]);
-  expect(s.requests.filter(item => item.request.method === 'inbound/queue')).toEqual([]);
+  expect(s.requests.filter(item => item.request.method === 'turn/start')).toEqual([]);
   expect(s.client.getSnapshot().uncertain).toEqual([]);
   expect(s.client.getSnapshot().views.A.inboundRequests).toBe(0);
 });
@@ -583,7 +583,7 @@ it.each(['before attachment', 'after attachment', 'after release'] as const)('a 
   expect(s.requests.filter(row => row.request.method === 'session/history')).toHaveLength(1);
   expect(s.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
   expect(s.requests.filter(row => row.request.method === 'session/detach')).toHaveLength(timing === 'after release' ? 1 : 0);
-  expect(s.requests.filter(row => ['thread/start', 'thread/fork', 'session/switchNode', 'inbound/queue', 'turn/interrupt'].includes(row.request.method))).toEqual([]);
+  expect(s.requests.filter(row => ['thread/start', 'thread/fork', 'session/switchNode', 'turn/start', 'turn/interrupt'].includes(row.request.method))).toEqual([]);
   requests.mockRestore();
 });
 
@@ -957,56 +957,27 @@ it.each(['delivery/read','delivery/locate','server/diagnostics','mcp/probe'] as 
 });
 
 it('lost input receipts repair by exact native correlation without retransmitting input',async()=>{
-  const s=server();await s.attached('A');s.held.add('inbound/queue');
+  const s=server();await s.attached('A');s.held.add('turn/start');
   const sending=s.client.send('A','accepted once'),uncertain=expect(sending).rejects.toBeInstanceOf(OutcomeUncertain);
-  const request=await s.waitFor('inbound/queue',1);
-  if(request.method!=='inbound/queue')throw Error('Expected explicit queue');
+  const request=await s.waitFor('turn/start',1);
+  if(request.method!=='turn/start')throw Error('Expected direct send');
   expect(request.params.inputId).toMatch(/^[a-f0-9-]{36}$/);
   s.commit(request);s.socket.close();await uncertain;
   expect(s.client.getSnapshot().uncertain[0]).toMatchObject({inputId:request.params.inputId,conversationId:request.params.target.conversation_id});
   await s.connect();await s.client.waitForAttachment('A',()=>true);
   await vi.waitFor(()=>expect(s.client.getSnapshot().uncertain).toEqual([]));
-  expect(s.requests.filter(row=>row.request.method==='inbound/queue')).toHaveLength(1);
+  expect(s.requests.filter(row=>row.request.method==='turn/start')).toHaveLength(1);
   const lookup=s.requests.find(row=>row.request.method==='inbound/submissionLookup')!.request;
   expect(lookup.params).toMatchObject({inputId:request.params.inputId,target:{conversation_id:request.params.target.conversation_id}});
 });
 
-it('sendContent selects inbound/queue before dispatch when no active Turn is present', async () => {
+it('refuses Steer without an active Attempt until a fresh Send', async () => {
   const s = server(); await s.attached('A');
   await s.update('A', { ...snapshot(), attempt: { attempt_id: 'settled-attempt', turn: 1, phase: { type: 'settled', outcome: { type: 'completed', finish_reason: { type: 'stop' } } } } });
-  const acknowledged = vi.fn();
-  const result = await s.client.sendContent('A', [{ type: 'text', text: 'after settle' }], 'steer', acknowledged);
-  expect(result.type).toBe('inbound_accepted');
-  expect(acknowledged).toHaveBeenCalledExactlyOnceWith(result);
-  expect(s.requests.filter(row => row.request.method === 'turn/steer')).toEqual([]);
-  expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
-});
-
-it('sendContent catches exact steer_unavailable refusal and falls back to inbound/queue with same inputId, target, and dispatchCurrent', async () => {
-  const s = server(); await s.attached('A');
-  await s.update('A', { ...snapshot(), attempt: { attempt_id: 'attempt-A', turn: 1, phase: { type: 'running' } } });
-  const expectedTarget = s.client.target('A');
-  s.handlers.set('turn/steer', () => { throw new RpcFailure({ code: -32000, message: 'not steerable', data: { kind: 'steer_unavailable' } }); });
-  let allowed = true;
-  const dispatchCurrent = vi.fn(() => allowed);
-  const acknowledged = vi.fn();
-  const result = await s.client.sendContent('A', [{ type: 'text', text: 'steer fallback' }], 'steer', acknowledged, dispatchCurrent);
-  expect(result.type).toBe('inbound_accepted');
-  expect(acknowledged).toHaveBeenCalledExactlyOnceWith(result);
-  const steer = s.requests.find(row => row.request.method === 'turn/steer')!.request;
-  const queued = s.requests.find(row => row.request.method === 'inbound/queue')!.request;
-  if (steer.method !== 'turn/steer' || queued.method !== 'inbound/queue') throw new Error('Expected steer and queue');
-  expect(queued.params.inputId).toBe(steer.params.inputId);
-  expect(queued.params.target).toEqual(expectedTarget);
-  expect(dispatchCurrent.mock.calls.length).toBeGreaterThanOrEqual(2);
-
-  allowed = true;
-  s.handlers.set('turn/steer', () => {
-    allowed = false;
-    throw new RpcFailure({ code: -32000, message: 'not steerable', data: { kind: 'steer_unavailable' } });
-  });
-  await expect(s.client.sendContent('A', [{ type: 'text', text: 'gated fallback' }], 'steer', undefined, dispatchCurrent)).rejects.toBeInstanceOf(RequestNotDispatched);
-  expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+  await expect(s.client.send('A', 'after settle', [], 'steer')).rejects.toBeInstanceOf(RequestNotDispatched);
+  expect(s.requests.filter(row => ['turn/start', 'turn/steer', 'inbound/queue'].includes(row.request.method))).toEqual([]);
+  await s.client.send('A', 'after settle');
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
 });
 
 it('sendContent never retries uncertain outcomes or non-steer_unavailable refusals', async () => {
@@ -1015,12 +986,12 @@ it('sendContent never retries uncertain outcomes or non-steer_unavailable refusa
 
   s.handlers.set('turn/steer', () => { throw new RpcFailure({ code: -32000, message: 'uncertain', data: { kind: 'outcome_unknown' } }); });
   await expect(s.client.sendContent('A', [{ type: 'text', text: 'uncertain rpc' }], 'steer')).rejects.toBeInstanceOf(RpcFailure);
-  expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toEqual([]);
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toEqual([]);
   expect(s.client.getSnapshot().uncertain).toHaveLength(1);
 
   s.handlers.set('turn/steer', () => { throw new RpcFailure({ code: -32000, message: 'invalid state', data: { kind: 'invalid_state' } }); });
   await expect(s.client.sendContent('A', [{ type: 'text', text: 'invalid state' }], 'steer')).rejects.toBeInstanceOf(RpcFailure);
-  expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toEqual([]);
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toEqual([]);
 
   s.handlers.delete('turn/steer');
   s.held.add('turn/steer');
@@ -1029,5 +1000,5 @@ it('sendContent never retries uncertain outcomes or non-steer_unavailable refusa
   await s.waitFor('turn/steer', 2);
   s.socket.close();
   await rejected;
-  expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toEqual([]);
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toEqual([]);
 });

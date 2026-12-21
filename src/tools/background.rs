@@ -183,11 +183,12 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use rustx_types::context::status::JobActivity;
 use tokio::sync::Notify;
 
 use crate::events::{RuntimeEvent, RuntimeEventEnvelope, RuntimeEventSink};
 use crate::message::content::TextBlock;
-use crate::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
+use crate::message::types::{UserContentBlock, UserMessageBlock, UserSource};
 use crate::runtime::RuntimeClock;
 use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
 use crate::runtime::identity::{
@@ -770,6 +771,8 @@ enum NotificationState {
 }
 
 struct BackgroundRecord {
+    bash_activity: Option<Arc<Mutex<JobActivity>>>,
+    measured_progress: Option<(f64, chrono::DateTime<chrono::Utc>)>,
     terminal_order: Option<usize>,
     observation_layout: rustx_durable::read_layout::ObservationLayoutCache,
     bash: Option<Arc<crate::tools::types::BashPresentation>>,
@@ -777,6 +780,7 @@ struct BackgroundRecord {
     executor_started: bool,
     execution_id: ToolExecutionId,
     job_id: Option<JobId>,
+    intent: JobIntent,
     invocation_id: ToolInvocationId,
     unconfirmed: Option<Arc<ToolExecutionResult>>,
     started_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -1260,6 +1264,25 @@ impl ConversationBackgroundRegistry {
         )
     }
 
+    fn fresh_execution_id(
+        &self,
+        state: &BackgroundRegistryState,
+    ) -> Result<ToolExecutionId, BackgroundDispatchError> {
+        let output = &self.resources.tool_output;
+        let execution_id =
+            output
+                .execution_identity()
+                .map_err(|error| BackgroundDispatchError::Output {
+                    detail: error.to_string(),
+                })?;
+        if state.prepared.contains_key(&execution_id) || state.index.contains_key(&execution_id) {
+            return Err(BackgroundDispatchError::Output {
+                detail: "execution identity already reserved".into(),
+            });
+        }
+        Ok(execution_id)
+    }
+
     fn prepare_runner(
         &self,
         invocation: &ToolInvocation,
@@ -1283,22 +1306,13 @@ impl ConversationBackgroundRegistry {
         {
             return Err(BackgroundDispatchError::GoalAdmissionInProgress);
         }
-        let execution_id = self
-            .resources
-            .tool_output
-            .execution_identity()
-            .map_err(|error| BackgroundDispatchError::Output {
-                detail: error.to_string(),
-            })?;
-        if state.prepared.contains_key(&execution_id) || state.index.contains_key(&execution_id) {
-            return Err(BackgroundDispatchError::Output {
-                detail: "execution identity already reserved".into(),
-            });
-        }
-        let (client_output, bash_capture) = match &executor {
+        let execution_id = self.fresh_execution_id(&state)?;
+        let (client_output, bash_capture, intent, bash_activity) = match &executor {
             BackgroundExecutor::Bash(prepared) => (
                 Some(prepared.output().to_path_buf()),
                 Some(prepared.capture_owner().clone()),
+                prepared.intent,
+                Some(prepared.activity.clone()),
             ),
             #[cfg(any(test, feature = "test-support"))]
             BackgroundExecutor::Tool(_) => {
@@ -1308,7 +1322,7 @@ impl ConversationBackgroundRegistry {
                     .map_err(|error| BackgroundDispatchError::Output {
                         detail: error.to_string(),
                     })?;
-                (None, None)
+                (None, None, JobIntent::Continue, None)
             }
         };
         let cancellation = CancellationSignal::new();
@@ -1325,6 +1339,8 @@ impl ConversationBackgroundRegistry {
         let prepared = PreparedRecord {
             prepared_at: tokio::time::Instant::now(),
             record: BackgroundRecord {
+                bash_activity,
+                measured_progress: None,
                 terminal_order: None,
                 observation_layout: Arc::default(),
                 bash: crate::tools::types::BashPresentation::from_arguments(
@@ -1336,6 +1352,7 @@ impl ConversationBackgroundRegistry {
                 executor_started: false,
                 execution_id: execution_id.clone(),
                 job_id: None,
+                intent,
                 invocation_id: invocation.id.clone(),
                 unconfirmed: None,
                 started_at: None,
@@ -2125,6 +2142,25 @@ impl ConversationBackgroundRegistry {
             .collect()
     }
 
+    pub(crate) fn status_snapshot(&self) -> Vec<(BackgroundExecutionSnapshot, JobActivity)> {
+        self.state()
+            .records
+            .iter()
+            .filter(|record| record.lifecycle.is_active() && record.pending_terminal.is_none())
+            .map(|record| {
+                let mut activity = record.bash_activity.as_ref().map_or_else(
+                    || JobActivity {
+                        started_at: record.started_at,
+                        ..JobActivity::default()
+                    },
+                    |activity| *activity.lock().expect("Bash activity"),
+                );
+                activity.last_progress_at = record.measured_progress.map(|(_, changed)| changed);
+                (snapshot_of(record), activity)
+            })
+            .collect()
+    }
+
     /// All snapshots (active and terminal) in execution allocation order.
     ///
     /// Terminal records remain queryable for the conversation lifetime.
@@ -2167,7 +2203,7 @@ impl ConversationBackgroundRegistry {
         let Ok(_settlement) = self.resources.mailbox.begin_settlement_admission() else {
             return;
         };
-        let mut state = self.state();
+        let state = self.state();
         let Some(index) = state.index.get(execution_id).copied() else {
             return;
         };
@@ -2187,80 +2223,11 @@ impl ConversationBackgroundRegistry {
             candidate
         };
         let (settled, stored) = candidate;
-        let stored = Arc::new(stored);
-        state.records[index].pending_terminal = Some(TerminalCandidate {
+        let candidate = TerminalCandidate {
             settled,
-            result: stored.clone(),
-        });
-        let notification = terminal_inbound_message(
-            execution_id,
-            state.records[index]
-                .job_id
-                .expect("a settling Job committed its handle"),
-            &state.records[index].tool_name,
-            state.records[index].tool_id.as_str() == "tool-bash",
-            settled,
-            &stored,
-            self.resources.clock.now(),
-        );
-        let correlation = format!("background-terminal:{}", execution_id.as_str());
-        let event_id = EventId::new(format!("background-terminal-event:{execution_id}"));
-        let event = crate::durable::background_facts::background_terminal_event(
-            &self.conversation_id,
-            &event_id,
-            &notification,
-            execution_id,
-            settled,
-        );
-        let draft = crate::durable::background_facts::inbound_draft(notification, correlation);
-        let mut committed_sequence = None;
-        let finished_at = event.timestamp;
-        let output = state.job_owner.as_ref().map(|owner| {
-            jobs::published_output(&state.records[index], owner, settled, &stored, finished_at)
-        });
-        match self
-            .resources
-            .mailbox
-            .accept_draft_with_event(draft, event, output)
-        {
-            Ok((_, committed)) => {
-                #[cfg(test)]
-                if let Some(hook) = state.publication_hook.take() {
-                    hook.enter();
-                }
-                committed_sequence = Some(committed);
-                state.record_terminal_order(index);
-                let record = &mut state.records[index];
-                record.lifecycle = settled;
-                record.finished_at = Some(finished_at);
-                record.result = Some(stored);
-                record.notification = NotificationState::Published;
-                record.pending_terminal = None;
-            }
-            Err(_error) => {
-                let record = &mut state.records[index];
-                record.lifecycle = BackgroundLifecycle::PublishingTerminal;
-                record.notification = NotificationState::Failed;
-            }
-        }
-        if let Some(committed) = committed_sequence {
-            state.activity_records.remove(&index);
-            state.records[index].observation_layout = Arc::default();
-            state.observation_generation = state.observation_generation.saturating_add(1);
-            let cut = Self::observation_cut_locked(&state);
-            if let Some(observer) = &state.observer {
-                observer.on_committed(
-                    &snapshot_of(&state.records[index]),
-                    &committed,
-                    cut,
-                    Some((state.records.len() - 1 - index) as u64),
-                );
-            }
-        } else {
-            Self::observe_record(&mut state, index);
-        }
-        drop(state);
-        self.notify_state_change();
+            result: Arc::new(stored),
+        };
+        self.publish_terminal(state, index, execution_id, candidate);
     }
 
     fn settle_terminal(&self, execution_id: &ToolExecutionId, result: &ToolExecutionResult) {
@@ -2277,11 +2244,6 @@ impl ConversationBackgroundRegistry {
             return;
         };
         if snapshot.state != BackgroundLifecycle::PublishingTerminal {
-            if let Some(mailbox) = &supervisor
-                && snapshot.state.is_terminal()
-            {
-                self.notify_supervisor(mailbox, &snapshot);
-            }
             return;
         }
         // The bounded publication budget is exhausted. This record has
@@ -2335,7 +2297,7 @@ impl ConversationBackgroundRegistry {
         let Ok(_settlement) = self.resources.mailbox.begin_settlement_admission() else {
             return self.snapshot(execution_id);
         };
-        let mut state = self.state();
+        let state = self.state();
         let index = *state.index.get(execution_id)?;
         let Some(candidate) = state.records[index].pending_terminal.clone() else {
             let snapshot = snapshot_of(&state.records[index]);
@@ -2347,13 +2309,26 @@ impl ConversationBackgroundRegistry {
             drop(state);
             return Some(snapshot);
         }
+        Some(self.publish_terminal(state, index, execution_id, candidate))
+    }
+
+    fn publish_terminal(
+        &self,
+        mut state: std::sync::MutexGuard<'_, BackgroundRegistryState>,
+        index: usize,
+        execution_id: &ToolExecutionId,
+        candidate: TerminalCandidate,
+    ) -> BackgroundExecutionSnapshot {
         let notification = terminal_inbound_message(
             execution_id,
             state.records[index]
                 .job_id
                 .expect("a settling Job committed its handle"),
             &state.records[index].tool_name,
-            state.records[index].tool_id.as_str() == "tool-bash",
+            (
+                state.records[index].tool_id.as_str() == "tool-bash",
+                state.records[index].intent,
+            ),
             candidate.settled,
             &candidate.result,
             self.resources.clock.now(),
@@ -2384,12 +2359,12 @@ impl ConversationBackgroundRegistry {
             .mailbox
             .accept_draft_with_event(draft, event, output)
         {
-            Ok((_, committed)) => {
+            Ok((notice, committed)) => {
                 #[cfg(test)]
                 if let Some(hook) = state.publication_hook.take() {
                     hook.enter();
                 }
-                committed_sequence = Some(committed);
+                committed_sequence = Some((committed, notice.is_some()));
                 state.record_terminal_order(index);
                 let record = &mut state.records[index];
                 record.lifecycle = candidate.settled;
@@ -2399,10 +2374,17 @@ impl ConversationBackgroundRegistry {
                 record.pending_terminal = None;
             }
             Err(_error) => {
-                state.records[index].notification = NotificationState::Failed;
+                let record = &mut state.records[index];
+                record.lifecycle = BackgroundLifecycle::PublishingTerminal;
+                record.notification = NotificationState::Failed;
+                record.pending_terminal = Some(candidate);
             }
         }
-        if let Some(committed) = committed_sequence {
+        let mut supervisor_error = None;
+        if let Some((committed, notify)) = committed_sequence {
+            if notify {
+                supervisor_error = self.notify_supervisor(&state, &state.records[index]).err();
+            }
             state.activity_records.remove(&index);
             state.records[index].observation_layout = Arc::default();
             state.observation_generation = state.observation_generation.saturating_add(1);
@@ -2420,8 +2402,9 @@ impl ConversationBackgroundRegistry {
         }
         let snapshot = snapshot_of(&state.records[index]);
         drop(state);
+        self.report_supervisor_error(execution_id, supervisor_error);
         self.notify_state_change();
-        Some(snapshot)
+        snapshot
     }
 
     fn mark_publication_abandoned(&self, execution_id: &ToolExecutionId) {
@@ -2536,6 +2519,11 @@ impl ConversationBackgroundRegistry {
             let record = &mut state.records[index];
             if !record.lifecycle.is_active() {
                 return;
+            }
+            if let Some(completed) = bounded.completed
+                && record.measured_progress.map(|(previous, _)| previous) != Some(completed)
+            {
+                record.measured_progress = Some((completed, self.resources.clock.now()));
             }
             record.progress = Some(bounded.clone());
         }
@@ -2930,7 +2918,7 @@ fn accepted_result(
         "{launch} Inspect with {route}job_output({{job_id:{id:?}}}), \
          wait with {route}job_output({{job_id:{id:?},wait:true}}), \
          or stop with {route}job_kill({{job_id:{id:?}}}). \
-         Completion is delivered to the conversation automatically. Do not restart the command or poll rapidly."
+         Do not restart the command or poll rapidly."
     );
     let (output, truncated) = promotion
         .and_then(|promotion| promotion.output.as_ref())
@@ -2973,7 +2961,7 @@ fn terminal_inbound_message(
     execution_id: &ToolExecutionId,
     job_id: JobId,
     tool_name: &str,
-    native_bash: bool,
+    (native_bash, intent): (bool, JobIntent),
     state: BackgroundLifecycle,
     result: &ToolExecutionResult,
     timestamp: chrono::DateTime<chrono::Utc>,
@@ -2996,7 +2984,7 @@ fn terminal_inbound_message(
         id: MessageId::new(format!("background-{}-terminal", execution_id.as_str())),
         content,
         source: UserSource::Runtime,
-        kind: InboundKind::Message,
+        kind: intent.receipt_kind(state),
         timestamp: Some(timestamp),
     }
 }
@@ -3059,6 +3047,7 @@ fn background_ownership_event(
     record: &BackgroundRecord,
     timestamp: chrono::DateTime<chrono::Utc>,
 ) -> rustx_durable::store::journal::BackgroundOwnership {
+    let intent = record.intent;
     let invocation_id = record.invocation_id.clone();
     let tool_id = record.tool_id.as_ref().clone();
     let tool_name = record.tool_name.to_string();
@@ -3072,6 +3061,7 @@ fn background_ownership_event(
         turn_id: None,
         timestamp,
         event: RuntimeEvent::BackgroundExecutionCommitted {
+            intent,
             execution_id,
             job_id,
             invocation_id,
@@ -3344,7 +3334,7 @@ mod tests {
             &ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009"),
             JobId::FIRST,
             "bash",
-            true,
+            (true, super::JobIntent::Continue),
             BackgroundLifecycle::Failed,
             &result,
             chrono::Utc::now(),
@@ -3941,6 +3931,8 @@ mod tests {
         let job_id = JobId::new(JobId::FIRST.get() + index as u64).unwrap();
         state.jobs.insert(job_id, index);
         state.records.push(BackgroundRecord {
+            bash_activity: None,
+            measured_progress: None,
             terminal_order: None,
             client_output: None,
             observation_layout: Arc::default(),
@@ -3948,6 +3940,7 @@ mod tests {
             executor_started: lifecycle != BackgroundLifecycle::Starting,
             execution_id: execution_id.clone(),
             job_id: Some(job_id),
+            intent: super::JobIntent::Continue,
             invocation_id: crate::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new(format!("call-{id}")),
             },
@@ -3969,6 +3962,63 @@ mod tests {
             state.record_terminal_order(index);
         }
         state.index.insert(execution_id, index);
+    }
+
+    #[test]
+    fn passive_job_status_only_advances_on_changed_measurements() {
+        struct Clock(std::sync::atomic::AtomicI64);
+        impl crate::runtime::RuntimeClock for Clock {
+            fn now(&self) -> chrono::DateTime<chrono::Utc> {
+                chrono::DateTime::from_timestamp(
+                    self.0.load(std::sync::atomic::Ordering::Relaxed),
+                    0,
+                )
+                .unwrap()
+            }
+        }
+        let mut plane = registry("conv_5229248d-eb62-70e9-8cd9-7c339ef1e722");
+        let registry = &mut plane.registry;
+        let clock = Arc::new(Clock(1.into()));
+        registry.resources.clock = clock.clone();
+        seed_record(
+            registry,
+            "exec_01900000-0000-7000-8000-000000000721",
+            BackgroundLifecycle::Succeeded,
+        );
+        let id = ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000722");
+        seed_record(registry, id.as_str(), BackgroundLifecycle::Starting);
+        registry.mark_running(&id);
+        let observe = || {
+            let jobs = registry.status_snapshot();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].0.execution_id, id);
+            jobs[0].1
+        };
+        let initial = observe();
+        assert_eq!(initial.started_at.unwrap().timestamp(), 1);
+        assert!(!initial.continuous_output);
+        assert!(initial.last_progress_at.is_none());
+        for (second, completed, expected) in [
+            (2, Some(0.), 2),
+            (3, None, 2),
+            (4, Some(0.), 2),
+            (5, Some(1.), 5),
+        ] {
+            clock.0.store(second, std::sync::atomic::Ordering::Relaxed);
+            registry.report_progress(
+                &id,
+                ToolProgress {
+                    message: Some(second.to_string()),
+                    completed,
+                    total: Some(10.),
+                },
+            );
+            let activity = observe();
+            assert_eq!(activity.last_progress_at.unwrap().timestamp(), expected);
+            assert!(activity.last_output_at.is_none());
+        }
+        registry.finish(&id, &success());
+        assert_eq!(registry.status_snapshot().len(), 0);
     }
 
     fn listed_ids(listing: &BackgroundExecutionListing) -> Vec<String> {
@@ -5085,17 +5135,11 @@ mod tests {
             1,
             "exactly one terminal inbound publication"
         );
-        let _ = fixture
-            .mailbox
-            .adopt_pending_batch(&batch, None)
-            .expect("adopt");
-        assert!(
-            fixture
-                .mailbox
-                .select_pending_batch()
-                .expect("select")
-                .is_none()
+        assert_eq!(
+            batch.items()[0].message().kind,
+            crate::message::types::InboundKind::Inject
         );
+        assert!(fixture.mailbox.select_idle_batch().unwrap().is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5328,6 +5372,7 @@ mod tests {
         jobs.wait_until_terminal(&execution_id).await.unwrap();
         let published = jobs.job_output(job_id, None).await.unwrap();
         assert_eq!(published.output, "one result");
+        assert_eq!(plane.store.load_pending().unwrap().len(), 1);
         let mut resources = jobs.resources.clone();
         let reopened = Arc::new(
             crate::durable::SqliteConversationStore::open(
@@ -5359,11 +5404,19 @@ mod tests {
         let settled = plane.store.observation_wait(&wait.owner).unwrap().unwrap();
         assert_eq!(settled.deadline, original.deadline);
         assert_eq!(settled.result.as_deref(), Some(&result));
-        assert_eq!(restored.job_output(job_id, None).await.unwrap(), published);
+        assert_eq!(plane.store.load_pending().unwrap(), []);
+        assert_eq!(
+            restored
+                .job_output(job_id, Some(tokio::time::Instant::now()))
+                .await
+                .unwrap(),
+            published,
+            "an expired wait budget cannot turn a recovered terminal snapshot into a timeout"
+        );
         let stopped = restored.job_kill(job_id, None).await.unwrap();
         assert_eq!(stopped.job, published.job);
         assert_eq!(stopped.outcome, super::JobKillOutcome::AlreadyFinished);
-        assert_eq!(plane.store.load_pending().unwrap().len(), 1);
+        assert_eq!(plane.store.load_pending().unwrap(), []);
         assert_recovered_supervision(&plane, &published).await;
     }
 
@@ -7187,7 +7240,7 @@ mod tests {
             &ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009"),
             JobId::FIRST,
             "bash",
-            false,
+            (false, super::JobIntent::Continue),
             BackgroundLifecycle::Succeeded,
             &result,
             chrono::Utc::now(),

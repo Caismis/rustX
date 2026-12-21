@@ -159,7 +159,7 @@ it('S5 automatic convergence never replays the write or rewrites an unsaved draf
   expect(guidance().getAttribute('aria-checked')).toBe('true');
   expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1);
   expect(sent(s, 'configuration/sourcesRead').length).toBeLessThanOrEqual(3);
-  expect(s.requests.every(item => !['thread/resume', 'thread/start', 'inbound/queue'].includes(item.request.method))).toBe(true);
+  expect(s.requests.every(item => !['thread/resume', 'thread/start', 'turn/start'].includes(item.request.method))).toBe(true);
 });
 
 it('S6 a publication arriving during an outstanding convergence read still drives the follow-up read', async () => {

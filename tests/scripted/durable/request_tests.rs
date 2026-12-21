@@ -1657,10 +1657,10 @@ fn workflow_terminal_rejects_normal_agent_ownership_without_partial_facts() {
     else {
         unreachable!()
     };
-    let (notice, report, event) =
+    let (report, event) =
         success_publication(&store, &subagent_id, &child_agent_id, "ordinary success");
     store
-        .accept_subagent_terminal(Some(notice), report, event)
+        .accept_subagent_terminal(report, event)
         .expect("ordinary Agent remains publishable");
     assert_eq!(
         store.read_events(None, 100).unwrap().events.len(),
@@ -1686,7 +1686,7 @@ fn subagent_terminal_provenance_is_authorized_by_ownership_fact() {
      -> Result<(), ConversationStoreError> {
         let subagent_id =
             rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, ordinal);
-        let (notice, report, event) = success_publication(
+        let (report, event) = success_publication(
             &store,
             &subagent_id,
             claimed_child,
@@ -1696,9 +1696,7 @@ fn subagent_terminal_provenance_is_authorized_by_ownership_fact() {
         report.source = UserSource::Agent {
             agent_id: authored_by.clone(),
         };
-        store
-            .accept_subagent_terminal(Some(notice), report, event)
-            .map(|_| ())
+        store.accept_subagent_terminal(report, event).map(|_| ())
     };
 
     let child_a = AgentId::new("agent-a");
@@ -1722,11 +1720,11 @@ fn subagent_terminal_provenance_is_authorized_by_ownership_fact() {
     {
         let subagent_id =
             rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 12);
-        let (notice, mut report, event) =
+        let (mut report, event) =
             success_publication(&store, &subagent_id, &child_a, "terminal-runtime-success");
         report.source = UserSource::Runtime;
         assert!(matches!(
-            store.accept_subagent_terminal(Some(notice), report, event),
+            store.accept_subagent_terminal(report, event),
             Err(ConversationStoreError::InvalidReference(_))
         ));
     }
@@ -1746,7 +1744,7 @@ fn subagent_terminal_provenance_is_authorized_by_ownership_fact() {
             agent_id: child_a.clone(),
         };
         assert!(matches!(
-            store.accept_subagent_terminal(None, report, event),
+            store.accept_subagent_terminal(report, event),
             Err(ConversationStoreError::InvalidReference(_))
         ));
     }
@@ -1762,7 +1760,7 @@ fn subagent_terminal_provenance_is_authorized_by_ownership_fact() {
         let (report, event) =
             non_success_publication(&store, &subagent_id, &child_a, state, "runtime terminal");
         store
-            .accept_subagent_terminal(None, report, event)
+            .accept_subagent_terminal(report, event)
             .expect("Runtime-authored terminal");
     }
 }
@@ -2253,10 +2251,12 @@ fn t14_t19_t20_status_receipt_preserves_giant_source_identity_and_placement() {
     store.initialize(std::slice::from_ref(&base)).unwrap();
     let time = Utc.with_ymd_and_hms(2026, 8, 27, 6, 0, 0).unwrap();
     let status = rustx_types::context::status::AgentStatus {
+        compaction_generation: 0,
         generated_at: time,
         sections: vec![rustx_types::context::status::AgentStatusSection {
             id: rustx_types::context::status::AgentStatusSectionId::new("temporal"),
             data: rustx_types::context::status::AgentStatusSectionData::Temporal {
+                reasons: vec![rustx_types::context::status::TimeReminderReason::FirstRequest],
                 current_time: time,
                 timezone: None,
             },

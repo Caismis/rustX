@@ -25,11 +25,13 @@ use rusqlite::OptionalExtension;
 use rusqlite::{Connection, Transaction, params};
 use rustx_types::events::types::{EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::{
-    InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+    InboundKind, MessageBlock, ProducerDelivery, ProducerTrigger, UserContentBlock,
+    UserMessageBlock, UserSource,
 };
 use rustx_types::runtime::identity::{ConversationId, EventId, MessageId};
 use std::sync::Arc;
 
+use crate::records::sql::{promotion_order, promotion_position};
 use crate::records::submissions;
 
 macro_rules! queued {
@@ -64,6 +66,17 @@ impl SqliteConversationStore {
 }
 
 impl InboxStore for SqliteConversationStore {
+    fn reconcile_inbound(&self) -> Result<(), ConversationStoreError> {
+        self.write_batch(|transaction| {
+            transaction.execute_cached(
+                "UPDATE conversations SET record=json_set(record,'$.inbound_recovered',record->>'$.event_seq')
+                 WHERE rowid=rustx_conversation_row() AND json_type(record,'$.recovery.attempts')='object'",
+                [],
+            ).map_err(|error| crate::sqlite::sqlite_error(&error, "recover inbound attempts"))?;
+            append_unconsumed_results_to_queue(transaction)
+        })
+    }
+
     fn lookup_inbound(
         &self,
         correlation: &str,
@@ -164,7 +177,7 @@ impl InboxStore for SqliteConversationStore {
                     concat!(
                         "SELECT EXISTS(SELECT 1 FROM submissions INDEXED BY submissions_queued WHERE ",
                         queued!(),
-                        ")"
+                        " AND (record->>'$.kind' IN ('message','queued_message') OR json_type(record,'$.kind.goal_continuation') IS NOT NULL))"
                     ),
                     [],
                     |row| row.get(0),
@@ -243,6 +256,9 @@ impl InboxStore for SqliteConversationStore {
         attempt_id: rustx_types::runtime::identity::AttemptId,
     ) -> Result<(AcceptedInbound, Option<crate::inbox::AttemptStart>), ConversationStoreError> {
         reject_unaccounted_goal(&draft)?;
+        if draft.kind != InboundKind::Message {
+            return Err(storage("direct admission requires a steering message"));
+        }
         let timestamp = draft.timestamp;
         let store = self.clone();
         let (accepted, started, validation) = self.write_batch(move |transaction| {
@@ -256,8 +272,17 @@ impl InboxStore for SqliteConversationStore {
                 process_death::reach("before:accept_inbound");
                 return Ok((accepted, None, None));
             }
-            let mut adopted =
-                store.adopt_pending_tx(transaction, &mut validation, accepted.sequence, None)?;
+            let mut adopted = store.adopt_pending_tx(
+                transaction,
+                &mut validation,
+                accepted.sequence,
+                None,
+                false,
+            )?;
+            if adopted.items.is_empty() {
+                process_death::reach("before:accept_inbound");
+                return Ok((accepted, None, None));
+            }
             if !adopted
                 .items
                 .iter()
@@ -320,14 +345,14 @@ impl InboxStore for SqliteConversationStore {
         draft: InboundDraft,
         mut event: RuntimeEventEnvelope,
         output: Option<rustx_types::tools::background::JobOutput>,
-    ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError> {
+    ) -> Result<(Option<AcceptedInbound>, RuntimeEventEnvelope), ConversationStoreError> {
         reject_unaccounted_goal(&draft)?;
         let owner = self.clone();
         let (accepted, event, appended) = self.write_batch(move |transaction| {
             let RuntimeEvent::BackgroundTerminalPublished {
                 execution_id,
                 message_id: event_message_id,
-                ..
+                state,
             } = &event.event
             else {
                 return Err(ConversationStoreError::InvalidReference(
@@ -339,6 +364,10 @@ impl InboxStore for SqliteConversationStore {
             if event.event_id.as_str().is_empty() {
                 event.event_id = EventId::new(format!("background-terminal-event:{execution_id}"));
             }
+            let silent = *state == rustx_types::events::types::BackgroundTerminalState::Succeeded
+                && draft.kind == InboundKind::Inject
+                && super::jobs::silent_success(transaction, execution_id)?;
+            let silent_correlation = silent.then(|| format!("background-terminal:{execution_id}"));
             let mut accepted = accept_inbound_tx(&owner, transaction, draft)?;
             if *event_message_id != accepted.message_id {
                 return Err(ConversationStoreError::InvalidReference(format!(
@@ -359,7 +388,7 @@ impl InboxStore for SqliteConversationStore {
                             .to_owned(),
                     ));
                 }
-                return Ok((accepted, existing, false));
+                return Ok(((!silent).then_some(accepted), existing, false));
             }
             #[cfg(any(test, feature = "test-hooks"))]
             if Self::consume(&owner.fail_accept_remaining) {
@@ -370,21 +399,10 @@ impl InboxStore for SqliteConversationStore {
                 return Err(storage("fault injected: accept/event journal commit"));
             }
             if let Some(output) = output {
-                if super::jobs::execution_of(transaction, output.job.id)?.as_ref()
-                    != Some(execution_id)
-                    || output.timed_out
-                {
-                    return Err(ConversationStoreError::InvalidReference(
-                        "terminal Job snapshot differs from its publication".into(),
-                    ));
-                }
-                crate::records::tasks::create_task(
+                super::jobs::publish_output(
                     transaction,
                     &owner.conversation_id,
-                    "job_output",
-                    execution_id.as_str(),
-                    crate::records::tasks::TERMINAL,
-                    None,
+                    execution_id,
                     &output,
                 )?;
             }
@@ -395,37 +413,39 @@ impl InboxStore for SqliteConversationStore {
                 &owner.conversation_id,
                 event,
             )?;
+            if let Some(correlation) = silent_correlation {
+                if !mark_producer_delivery_done(transaction, &correlation)? {
+                    return Err(storage("missing silent Job receipt"));
+                }
+                if let Some(native) = &mut persisted.event.observation
+                    && let Some(batch) = native.make_mut::<NativeObservationBatch>()
+                {
+                    batch.read_cut = super::observation::cut(transaction, &owner.conversation_id)?;
+                }
+                return Ok((None, persisted.event, true));
+            }
             refresh_pending_receipt(transaction, &owner.conversation_id, &mut accepted)?;
             if let Some(native) = &mut persisted.event.observation
                 && let Some(batch) = native.make_mut::<NativeObservationBatch>()
             {
                 batch.pending.clone_from(&accepted.pending_observation);
             }
-            Ok((accepted, persisted.event, true))
+            Ok((Some(accepted), persisted.event, true))
         })?;
         if appended {
             process_death::reach_event("after:event", &event.event);
         }
         Ok((accepted, event))
     }
-    #[allow(clippy::too_many_lines)]
     fn accept_subagent_terminal(
         &self,
-        notice: Option<InboundDraft>,
         draft: InboundDraft,
         mut event: RuntimeEventEnvelope,
-    ) -> Result<
-        (
-            Option<AcceptedInbound>,
-            AcceptedInbound,
-            RuntimeEventEnvelope,
-        ),
-        ConversationStoreError,
-    > {
+    ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError> {
         let _ownership = self.ownership_transition(&event.event)?;
         let store = self.clone();
         let result = self.write_batch(move |transaction| {
-            validate_subagent_terminal_publication(transaction, notice.as_ref(), &draft, &event)?;
+            validate_subagent_terminal_publication(transaction, &draft, &event)?;
             if event.event_id.as_str().is_empty()
                 && let RuntimeEvent::SubagentTerminalPublished { subagent_id, .. } = &event.event
             {
@@ -435,22 +455,12 @@ impl InboxStore for SqliteConversationStore {
                 RuntimeEvent::SubagentTerminalPublished { message_id, .. } => message_id.clone(),
                 _ => unreachable!("the payload was validated above"),
             };
-            let notice = notice
-                .map(|notice| accept_inbound_tx(&store, transaction, notice))
-                .transpose()?;
-            let mut accepted = accept_inbound_tx(&store, transaction, draft)?;
+            let mut accepted = insert_inbound_tx(&store, transaction, draft)?;
             if event_message_id != accepted.message_id {
                 return Err(ConversationStoreError::InvalidReference(format!(
                     "subagent terminal fact references {}, accepted inbound is {}",
                     event_message_id, accepted.message_id
                 )));
-            }
-            if let Some(notice) = &notice
-                && notice.retried != accepted.retried
-            {
-                return Err(ConversationStoreError::InvalidReference(
-                    "a subagent terminal notice/report pair must retry together".to_owned(),
-                ));
             }
             if accepted.retried {
                 let Some(existing) = find_event_by_id(transaction, &event.event_id)? else {
@@ -465,7 +475,7 @@ impl InboxStore for SqliteConversationStore {
                             .to_owned(),
                     ));
                 }
-                return Ok((notice, accepted, existing));
+                return Ok((accepted, existing));
             }
             #[cfg(any(test, feature = "test-hooks"))]
             if Self::consume(&store.fail_accept_remaining) {
@@ -488,10 +498,10 @@ impl InboxStore for SqliteConversationStore {
             {
                 batch.pending.clone_from(&accepted.pending_observation);
             }
-            Ok((notice, accepted, persisted.event))
+            Ok((accepted, persisted.event))
         })?;
-        if !result.1.retried {
-            process_death::reach_event("after:event", &result.2.event);
+        if !result.0.retried {
+            process_death::reach_event("after:event", &result.1.event);
         }
         Ok(result)
     }
@@ -524,8 +534,13 @@ impl InboxStore for SqliteConversationStore {
         let store = self.clone();
         let (adopted, validation) = self.write_batch(move |transaction| {
             let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
-            let mut adopted =
-                store.adopt_pending_tx(transaction, &mut validation, watermark, attempt_id)?;
+            let mut adopted = store.adopt_pending_tx(
+                transaction,
+                &mut validation,
+                watermark,
+                attempt_id,
+                false,
+            )?;
             store.observe_idle_adoption(transaction, &mut adopted);
             process_death::reach("before:adopt_pending_batch");
             Ok((adopted, validation))
@@ -542,6 +557,22 @@ impl InboxStore for SqliteConversationStore {
     ) -> Result<crate::PendingMutationOutcome, ConversationStoreError> {
         self.mutate_pending(expected, Some(text), submission_key)
     }
+    fn consume_job(
+        &self,
+        job: rustx_types::runtime::identity::JobId,
+    ) -> Result<crate::PendingMutationOutcome, ConversationStoreError> {
+        let id = self.conversation_id.clone();
+        self.write_batch(move |tx| {
+            if !super::jobs::mark_job_delivery_done(tx, job)? {
+                return Ok(crate::PendingMutationOutcome::NotPending);
+            }
+            Ok(crate::PendingMutationOutcome::Applied {
+                read_cut: reading::cut(tx, &id)?,
+                pending_observation: observation_receipt::pending(tx, &id, None, None, None),
+            })
+        })
+    }
+
     fn remove_pending(
         &self,
         expected: &crate::PendingInboundRef,
@@ -677,6 +708,15 @@ pub fn accept_inbound_tx(
     draft: InboundDraft,
 ) -> Result<AcceptedInbound, ConversationStoreError> {
     if draft
+        .content
+        .iter()
+        .any(|block| matches!(block, UserContentBlock::RuntimeArchive(_)))
+    {
+        return Err(ConversationStoreError::InvalidReference(
+            "archive guidance requires a verified child report".into(),
+        ));
+    }
+    if draft
         .correlation
         .as_deref()
         .is_some_and(|key| key.starts_with("scheduler:"))
@@ -694,11 +734,11 @@ pub fn accept_inbound_tx(
     {
         store.finish_submission(transaction, key, Some(&draft.content), None, None)?;
     }
-    accept_scheduled_inbound_tx(store, transaction, draft)
+    insert_inbound_tx(store, transaction, draft)
 }
 
 #[allow(clippy::too_many_lines)]
-pub fn accept_scheduled_inbound_tx(
+pub(super) fn insert_inbound_tx(
     store: &SqliteConversationStore,
     transaction: &Transaction<'_>,
     draft: InboundDraft,
@@ -717,6 +757,13 @@ pub fn accept_scheduled_inbound_tx(
                     .ok_or_else(|| storage("correlated inbound is missing"))?
                     .message
             }
+            submissions::DONE => {
+                let record: String = transaction.query_row_cached(
+                    "SELECT record FROM submissions WHERE conversation_id=rustx_conversation_row() AND channel='inbound' AND inbound_sequence=?1",
+                    [sequence], |row| row.get(0),
+                ).map_err(|error| crate::sqlite::sqlite_error(&error, "read collected result"))?;
+                decode(&record, "collected result")?
+            }
             submissions::ADOPTED => match load_message_tx(transaction, &message_id)? {
                 MessageBlock::User(message) => message,
                 _ => return Err(storage("correlated inbound is not a User message")),
@@ -733,9 +780,14 @@ pub fn accept_scheduled_inbound_tx(
             .is_some_and(|id| id != &message_id)
             || message.id != message_id
             || draft.source != message.source
-            || draft.kind != message.kind
+            || !transaction.query_row_cached(
+                "SELECT json_extract(record,'$.intent')=json_extract(?1,'$') FROM submissions
+                 WHERE conversation_id=rustx_conversation_row() AND channel='inbound' AND inbound_sequence=?2",
+                params![encode(&draft.kind, "inbound intent")?, sequence], |row| row.get::<_,bool>(0)
+            ).map_err(|error| crate::sqlite::sqlite_error(&error, "compare inbound intent"))?
             || draft.content != message.content
-            || message.timestamp != Some(draft.timestamp)
+            || (message.timestamp != Some(draft.timestamp)
+                && !(draft.kind == InboundKind::Actionable && matches!(draft.source, UserSource::Agent { .. }) && draft.message_id.is_none()))
         {
             return Err(ConversationStoreError::CorrelationConflict {
                 correlation: correlation.to_owned(),
@@ -783,25 +835,53 @@ pub fn accept_scheduled_inbound_tx(
     if message_exists(transaction, &message_id)? {
         return Err(ConversationStoreError::DuplicateMessageId(message_id));
     }
+    if draft.source == UserSource::Human
+        && matches!(
+            draft.kind,
+            InboundKind::Inject | InboundKind::RequiredResult | InboundKind::Actionable
+        )
+    {
+        return Err(storage("producer input requires a non-human producer"));
+    }
+    let resume = draft.source == UserSource::Human && draft.kind == InboundKind::Message;
+    let intent = encode(&draft.kind, "inbound intent")?;
+    let mut kind = draft.kind;
+    if matches!(kind, InboundKind::RequiredResult | InboundKind::Actionable) {
+        let busy: bool = transaction
+            .query_row_cached(
+                "SELECT EXISTS(SELECT 1 FROM json_each(record,'$.recovery.attempts')
+                           WHERE value->>'$.started' > coalesce(record->>'$.inbound_recovered',0))
+             FROM conversations WHERE rowid=rustx_conversation_row()",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| crate::sqlite::sqlite_error(&error, "read active attempt"))?;
+        if !busy {
+            kind = InboundKind::QueuedMessage;
+        } else if kind == InboundKind::Actionable {
+            kind = InboundKind::Message;
+        }
+    }
     let message = UserMessageBlock {
         id: message_id.clone(),
         content: draft.content,
         source: draft.source,
-        kind: draft.kind,
+        kind,
         timestamp: Some(draft.timestamp),
     };
     let json = encode(&message, "inbound")?;
     transaction
         .execute_cached(
             "INSERT INTO submissions(conversation_id,channel,inbound_sequence,correlation,status,record)
-             VALUES(rustx_conversation_row(),'inbound',?1,?2,'queued',?3)",
-            params![next, draft.correlation.as_deref(), json],
+             VALUES(rustx_conversation_row(),'inbound',?1,?2,'queued',json_set(?3,'$.intent',json(?4)))",
+            params![next, draft.correlation.as_deref(), json, intent],
         )
         .map_err(|error| map_insert_error(&error, &message_id))?;
     transaction
         .execute_cached(
-            "UPDATE conversations SET record=json_set(record,'$.inbound_seq',?1,'$.pending_count',(record->>'$.pending_count')+1) WHERE rowid=rustx_conversation_row()",
-            [next],
+            "UPDATE conversations SET record=json_set(CASE WHEN ?2 THEN json_remove(record,'$.admission_stopped') ELSE record END,
+                '$.inbound_seq',?1,'$.pending_count',(record->>'$.pending_count')+1) WHERE rowid=rustx_conversation_row()",
+            params![next, resume],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("update inbound sequence: {error}")))?;
     Ok(AcceptedInbound {
@@ -820,6 +900,30 @@ pub fn accept_scheduled_inbound_tx(
         transcript_cursor: None,
         retried: false,
     })
+}
+
+pub(super) fn mark_producer_delivery_done(
+    tx: &Connection,
+    correlation: &str,
+) -> Result<bool, ConversationStoreError> {
+    let changed = tx
+        .execute_cached(
+            concat!(
+                "UPDATE submissions SET status='done' WHERE ",
+                queued!(),
+                " AND correlation=?1 AND record->>'$.source' IS NOT 'human'"
+            ),
+            [correlation],
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "collect producer result"))?;
+    if changed == 0 {
+        return Ok(false);
+    }
+    tx.execute_cached(
+        "UPDATE conversations SET record=json_set(record,'$.pending_count',(record->>'$.pending_count')-1,
+             '$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()", [],
+    ).map_err(|error| crate::sqlite::sqlite_error(&error, "update collected result count"))?;
+    Ok(true)
 }
 
 fn inbound_correlation(
@@ -894,19 +998,37 @@ fn pending_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PendingInboundItem> 
     let message: UserMessageBlock = serde_json::from_str(&json).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(error))
     })?;
+    let correlation: Option<String> = row.get(2)?;
+    let intent: Option<String> = row.get(4)?;
+    let trigger = match intent.as_deref() {
+        Some("required_result") => Some(ProducerTrigger::Continuation),
+        Some("actionable") => Some(ProducerTrigger::Actionable),
+        Some("inject") => Some(ProducerTrigger::Information),
+        Some("queued_message") if message.source == UserSource::Runtime => {
+            Some(ProducerTrigger::ScheduledPrompt)
+        }
+        _ => None,
+    };
     Ok(PendingInboundItem {
+        delivery: trigger.map(|trigger| ProducerDelivery {
+            trigger,
+            correlation: correlation.clone(),
+        }),
         revision: row.get(3)?,
         sequence,
         message_id: message.id.clone(),
         message,
         transcript_cursor: None,
-        correlation: row.get(2)?,
+        correlation,
     })
 }
 
 macro_rules! select_pending {
     () => {
-        concat!("SELECT inbound_sequence,record,correlation,coalesce(json_extract(record,'$.revision'),0) FROM submissions INDEXED BY submissions_queued WHERE ", queued!())
+        select_pending!(" INDEXED BY submissions_queued")
+    };
+    ($index:literal) => {
+        concat!("SELECT inbound_sequence,record,correlation,coalesce(json_extract(record,'$.revision'),0), record->>'$.intent' FROM submissions", $index, " WHERE ", queued!())
     };
 }
 
@@ -919,9 +1041,8 @@ fn load_pending_ordered(
         Some(_) => concat!(
             select_pending!(),
             " AND inbound_sequence<=?1
-             ORDER BY json_extract(record, '$.kind') IS 'queued_message',
-                      coalesce(json_extract(record, '$.promoted_after'), inbound_sequence),
-                      json_extract(record, '$.promotion_revision'), inbound_sequence"
+             ORDER BY json_extract(record, '$.kind') IS 'queued_message', ",
+            promotion_order!()
         ),
     };
     let mut statement = connection
@@ -949,6 +1070,52 @@ pub fn load_pending_exact(
         )
         .optional()
         .map_err(|error| crate::sqlite::sqlite_error(&error, "pending item"))
+}
+
+pub fn followup_rows(
+    connection: &Connection,
+    offset: u64,
+    through: u64,
+    limit: usize,
+) -> Result<(u64, Vec<PendingInboundItem>), ConversationStoreError> {
+    macro_rules! followups {
+        () => {
+            concat!(
+                " AND record->>'$.kind'='queued_message' AND ",
+                promotion_position!(),
+                "<=?1"
+            )
+        };
+    }
+    let total = connection
+        .query_row_cached(
+            concat!(
+                "SELECT count(*) FROM submissions WHERE ",
+                queued!(),
+                followups!()
+            ),
+            [through],
+            |row| row.get(0),
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "followup count"))?;
+    if offset >= total {
+        return Ok((total, Vec::new()));
+    }
+    let mut statement = connection
+        .prepare_cached(concat!(
+            select_pending!(""),
+            followups!(),
+            " ORDER BY ",
+            promotion_order!(),
+            " LIMIT ?2 OFFSET ?3"
+        ))
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "followup page"))?;
+    let rows = statement
+        .query_map(params![through, limit, offset], pending_row)
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "followup query"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "followup row"))?;
+    Ok((total, rows))
 }
 
 pub fn pending_observation_rows(
@@ -1177,6 +1344,32 @@ fn reclassify_queued_row(
         return Err(ConversationStoreError::InvalidReference(
             "pending steer changed a different row".into(),
         ));
+    }
+    Ok(())
+}
+
+pub(super) fn append_unconsumed_results_to_queue(
+    transaction: &Transaction<'_>,
+) -> Result<(), ConversationStoreError> {
+    let converted = transaction
+        .execute_cached(
+            concat!(
+                "UPDATE submissions SET record=(SELECT json_set(submissions.record,
+                '$.kind','queued_message','$.promoted_after',record->>'$.inbound_seq',
+                '$.promotion_revision',record->>'$.mutation')
+                FROM conversations WHERE rowid=rustx_conversation_row())
+             WHERE ",
+                queued!(),
+                " AND record->>'$.kind' IN ('required_result','message') AND record->>'$.intent' IN ('required_result','actionable')"
+            ),
+            [],
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "queue unconsumed results"))?;
+    if converted > 0 {
+        transaction.execute_cached(
+            "UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()",
+            [],
+        ).map_err(|error| crate::sqlite::sqlite_error(&error, "advance converted result revision"))?;
     }
     Ok(())
 }

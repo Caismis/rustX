@@ -1,0 +1,21 @@
+import type { ProducerTrigger, UserMessageBlock } from '../../../protocol/app-server/v101';
+import type { Translate } from '../locale/translation';
+import { backgroundNotice } from './jobs';
+
+export function triggerLabel(tx: Translate, trigger: ProducerTrigger): string {
+  return tx(`inbound:${trigger}`);
+}
+
+export function sourceLabel(tx: Translate, message: Pick<UserMessageBlock, 'source' | 'id' | 'kind' | 'content'>, trigger?: ProducerTrigger): string {
+  if (message.kind && typeof message.kind === 'object' && 'goal_continuation' in message.kind) return tx('agent:copy.goal-continuation');
+  const source = message.source;
+  if (source === 'human') return tx('agent:message.your-message');
+  if (source === 'runtime') {
+    if (trigger === 'scheduled_prompt') return triggerLabel(tx, trigger);
+    const job = backgroundNotice(message);
+    if (job) return tx('common:activity.job-label', { name: job.jobId });
+  }
+  if (typeof source === 'string') return tx(`agent:source.${source}`);
+  if ('agent' in source) return tx('agent:copy.agent-value', { p0: source.agent.agent_id });
+  return source.extension.contributor;
+}

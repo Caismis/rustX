@@ -208,7 +208,7 @@ it('model/profile menu advertises only exact native values and acknowledgement a
  expect(count('session/setModel')).toBe(1);
  expect(server.client.getSnapshot().views.A.modelMutation?.status).toBe('acknowledged');
  await expect(server.client.send('A', 'dependent turn')).rejects.toThrow('Reread native model state');
- expect(count('inbound/queue')).toBe(0);
+ expect(count('turn/start')).toBe(0);
  const read = await server.waitFor('session/checkpoint', 2);
  await act(async () => server.reply(read));
  expect(screen.getByRole('button', { name: 'Model and thinking effort' }).textContent).toContain('brief');
@@ -251,7 +251,7 @@ it('a rejected model selection announces outside the composer and retains the na
  expect(screen.getByRole('menu')).toBeTruthy();
  expect(screen.getByRole('button', { name: 'Model and thinking effort' }).textContent).toContain('exact/model');
  await expect(server.client.send('A', 'dependent turn')).rejects.toThrow('Reread native model state');
- expect(count('inbound/queue')).toBe(0);
+ expect(count('turn/start')).toBe(0);
  await openModels();
  expect(server.client.getSnapshot().views.A.modelMutation).toBeUndefined();
  expect(count('session/setModel')).toBe(1);
@@ -533,7 +533,7 @@ it('slash keyboard profile selection on the current model waits for acknowledgem
  await act(async () => server.reply(reread));
  expect(server.client.getSnapshot().views.A.snapshot?.model?.effective?.profile).toBe('brief');
  expect(input.value).toBe(''); expect(document.activeElement).toBe(input);
- await server.client.send('A', 'after confirmation'); expect(count('inbound/queue')).toBe(1); expect(count('session/setModel')).toBe(1);
+ await server.client.send('A', 'after confirmation'); expect(count('turn/start')).toBe(1); expect(count('session/setModel')).toBe(1);
 });
 
 it.each(['original', 'edited', 'replacement'] as const)('acknowledged slash gesture survives its native binding update but preserves %s editor ownership', async editor => {
@@ -564,7 +564,7 @@ it.each(['original', 'edited', 'replacement'] as const)('acknowledged slash gest
  expect(server.client.getSnapshot().views.A.snapshot?.model_status?.binding_revision).toBe('2');
  expect(server.client.getSnapshot().views.A.snapshot?.model?.configured.model).toBe('other');
  expect(input.value).toBe(editor === 'original' ? '' : 'Newer authored text');
- expect(count('session/setModel')).toBe(1); expect(count('inbound/queue')).toBe(0);
+ expect(count('session/setModel')).toBe(1); expect(count('turn/start')).toBe(0);
 });
 
 it('a successful model receipt cannot consume its retained editor after another Session owns the view', async () => {
@@ -583,7 +583,7 @@ it('a successful model receipt cannot consume its retained editor after another 
  await act(async () => server.reply(read));
  expect(original.snapshot()?.text).toBe('/model'); expect(replacement.snapshot()?.text).toBe('Session B draft');
  expect(server.client.getSnapshot().views.A.snapshot?.model?.configured.model).toBe('other');
- expect(count('session/setModel')).toBe(1); expect(count('inbound/queue')).toBe(0);
+ expect(count('session/setModel')).toBe(1); expect(count('turn/start')).toBe(0);
 });
 for (const choice of ['exact/model / brief', 'exact/model']) it.each(['refused', 'unknown'] as const)(`slash selection ${choice} %s preserves the invocation and never replays`, async outcome => {
  const input = await slashFixture(); server.held.add('session/setModel');

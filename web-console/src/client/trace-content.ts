@@ -169,7 +169,7 @@ export async function readTraceBlocks(reader: TraceFieldReader, cut: CheckpointR
     const payload = row.content.find(binding => messageSource(binding.content_ref.source)?.component === 'payload' && binding.content_ref.representation !== 'binary_bytes');
     const value = payload ? await readBinding(reader, cut, payload, current) : undefined;
     const kind = row.identity;
-    if (kind === 'text' || kind === 'reasoning' || kind === 'refusal') {
+    if (kind === 'text' || kind === 'runtime_archive' || kind === 'reasoning' || kind === 'refusal') {
       const body = typeof value === 'string' ? value : metadata.text;
       if (typeof body === 'string') blocks.push({ type: kind, text: text(body) });
     } else if (kind === 'tool_call') {

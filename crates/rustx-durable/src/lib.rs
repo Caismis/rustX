@@ -140,7 +140,7 @@ pub mod response;
 pub mod response_completed;
 
 pub use store::canonical::{
-    CodeModeStore, CodeModeStoreCommit, CodeModeStoreHistory, CommittedModelTurn,
+    BoundaryInput, CodeModeStore, CodeModeStoreCommit, CodeModeStoreHistory, CommittedModelTurn,
     CommittedModelTurnBoundary, ModelTurnBoundary, ModelTurnSettlement, ToolCompletion,
     ToolRoundHandover,
 };

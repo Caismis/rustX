@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeStruct};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Value {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inbound: Option<crate::observation::transcript::RuntimeClientInboundReceipt>,
     tool_calls: Vec<ForegroundToolExecution>,
     cursor: RuntimeClientTranscriptCursor,
     item: RuntimeClientTranscriptItem,
@@ -15,6 +19,10 @@ pub struct Value {
 
 #[derive(Serialize)]
 struct BodyFields<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inbound: Option<crate::observation::transcript::RuntimeClientInboundReceipt>,
     tool_calls: &'a [ForegroundToolExecution],
     cursor: RuntimeClientTranscriptCursor,
     item: &'a RuntimeClientTranscriptItem,
@@ -22,6 +30,8 @@ struct BodyFields<'a> {
 impl<'a> From<&'a RuntimeClientTranscriptEntry> for BodyFields<'a> {
     fn from(value: &'a RuntimeClientTranscriptEntry) -> Self {
         Self {
+            input_id: value.input_id.as_deref(),
+            inbound: value.inbound,
             tool_calls: &value.tool_calls,
             cursor: value.cursor,
             item: &value.item,
@@ -170,6 +180,8 @@ impl Owner {
     }
     pub fn undecorated_entry(&self) -> RuntimeClientTranscriptEntry {
         RuntimeClientTranscriptEntry {
+            input_id: self.value.input_id.clone(),
+            inbound: self.value.inbound,
             cursor: self.value.cursor,
             item: self.value.item.clone(),
             tool_calls: Vec::new(),
@@ -180,6 +192,8 @@ impl Owner {
     }
     pub fn equal(&self, other: &Self) -> bool {
         self.conversation == other.conversation
+            && self.value.input_id == other.value.input_id
+            && self.value.inbound == other.value.inbound
             && self.value.cursor == other.value.cursor
             && self.value.tool_calls == other.value.tool_calls
             && self.value.item == other.value.item
@@ -199,6 +213,8 @@ impl Owner {
             other => crate::observation::bounded::bounded_clone(other, FALLBACK_BODY_BYTES)?,
         };
         let value = Value {
+            input_id: self.value.input_id.clone(),
+            inbound: self.value.inbound,
             cursor: self.value.cursor,
             item,
             tool_calls: capture.page("transcript/entries/0/tool_calls", &self.value.tool_calls),
@@ -210,6 +226,8 @@ impl Owner {
 impl Value {
     fn entry(&self, decoration: &Decoration) -> RuntimeClientTranscriptEntry {
         RuntimeClientTranscriptEntry {
+            input_id: self.input_id.clone(),
+            inbound: self.inbound,
             tool_calls: self.tool_calls.clone(),
             cursor: self.cursor,
             item: self.item.clone(),
@@ -220,6 +238,8 @@ impl Value {
     }
     fn into_entry(self, decoration: Decoration) -> RuntimeClientTranscriptEntry {
         RuntimeClientTranscriptEntry {
+            input_id: self.input_id,
+            inbound: self.inbound,
             tool_calls: self.tool_calls,
             cursor: self.cursor,
             item: self.item,
@@ -230,8 +250,6 @@ impl Value {
     }
 }
 
-/// The original six fields and order, borrowing the complete normalized body.
-/// No public DTO, schema or disclosure boundary changes.
 #[derive(Clone)]
 pub struct Captured {
     body: Arc<Normalized>,
@@ -242,9 +260,17 @@ impl Serialize for Captured {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut value = serializer.serialize_struct(
             "RuntimeClientTranscriptEntry",
-            4 + usize::from(self.decoration.turn_process.is_some())
+            4 + usize::from(self.body.value.input_id.is_some())
+                + usize::from(self.body.value.inbound.is_some())
+                + usize::from(self.decoration.turn_process.is_some())
                 + usize::from(self.decoration.completed_response.is_some()),
         )?;
+        if let Some(id) = &self.body.value.input_id {
+            value.serialize_field("input_id", id)?;
+        }
+        if let Some(inbound) = self.body.value.inbound {
+            value.serialize_field("inbound", &inbound)?;
+        }
         if self.decoration.turn_process.is_some() {
             value.serialize_field("turn_process", &self.decoration.turn_process)?;
         }
@@ -277,7 +303,7 @@ impl Captured {
 }
 
 /// Return the original row decision and its safe-integer charge. The body and
-/// decoration are independent objects with at most three fields each. Joining
+/// decoration are independent objects. Joining
 /// them removes one outer-container charge (two) and replaces `}{` with a
 /// comma in the JSON length (one); nested limits and normalization are unchanged.
 pub fn capture(

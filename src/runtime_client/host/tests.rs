@@ -2636,6 +2636,13 @@ async fn settled_host_retains_distinct_overflow_request_snapshots() {
         crate::runtime::identity::NativeContextContributor::PermissionReminder,
     );
     let mut expected_contributors = snapshots[1].context_generation.contributors.clone();
+    let status_owner = crate::runtime::identity::ContextContributorIdentity::Native(
+        crate::runtime::identity::NativeContextContributor::AgentStatus,
+    );
+    expected_contributors.push(crate::context::ContributorGeneration {
+        identity: status_owner.clone(),
+        attestation: None,
+    });
     expected_contributors.push(crate::context::ContributorGeneration {
         identity: reminder_owner.clone(),
         attestation: None,
@@ -2643,7 +2650,7 @@ async fn settled_host_retains_distinct_overflow_request_snapshots() {
     expected_contributors.sort_by(|left, right| left.identity.cmp(&right.identity));
     assert_eq!(
         snapshots[2].context_generation.contributors, expected_contributors,
-        "compaction adds only its native reminder to the frozen contributors"
+        "compaction adds status and permission reminders to the frozen contributors"
     );
     assert_eq!(snapshots[1].system_sections, snapshots[2].system_sections);
     assert_eq!(
@@ -2672,7 +2679,23 @@ async fn settled_host_retains_distinct_overflow_request_snapshots() {
         "one new native reminder belongs to the retry start"
     );
     let reminder_id = &reminders[0].message_id;
-    assert_eq!(snapshots[2].request_context_ids, vec![reminder_id.clone()]);
+    let status = snapshots[2]
+        .contributions
+        .iter()
+        .find(|entry| entry.producer == status_owner)
+        .unwrap();
+    assert_eq!(
+        status
+            .metadata
+            .agent_status_metadata()
+            .unwrap()
+            .compaction_generation(),
+        snapshots[2].history_cut.activation.0
+    );
+    assert_eq!(
+        snapshots[2].request_context_ids,
+        vec![status.message_id.clone(), reminder_id.clone()]
+    );
     assert!(
         !snapshots[1]
             .contributions

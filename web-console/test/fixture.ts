@@ -383,7 +383,9 @@ export class Server {
       }
       case 'inbound/queue': {const acceptance={message_id:'accepted-user',inbound_sequence:'1'};this.inputAcceptances.set(JSON.stringify([request.params.target.conversation_id,request.params.inputId]),acceptance);result={type:'inbound_accepted',...acceptance};break;}
       case 'inbound/submissionLookup': result={type:'inbound_submission',acceptance:this.inputAcceptances.get(JSON.stringify([request.params.target.conversation_id,request.params.inputId]))??null};break;
-      case 'turn/start': case 'turn/steer': result = { type: 'turn_input_accepted',turnId:'attempt-A',disposition:request.method==='turn/start'?'started':'steered', message_id: 'accepted-user', inbound_sequence: '1' }; break;
+      case 'turn/start': case 'turn/steer':
+        this.inputAcceptances.set(JSON.stringify([request.params.target.conversation_id,request.params.inputId]), {message_id:'accepted-user',inbound_sequence:'1'});
+        result = { type: 'turn_input_accepted',turnId:'attempt-A',disposition:request.method==='turn/start'?'started':'steered', message_id: 'accepted-user', inbound_sequence: '1' }; break;
       case 'turn/interrupt': result = { type: 'cancellation_accepted', attempt_id: 'attempt-A' }; break;
       case 'goal/control': {
         // Deterministic stand-in for GoalDomain CAS: stale refs refuse with the

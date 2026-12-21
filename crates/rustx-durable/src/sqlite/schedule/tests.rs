@@ -145,7 +145,17 @@ fn native_admission_is_atomic_and_a_retry_checks_the_entire_claim() {
     };
     assert_eq!(inbound.sequence.get(), 1);
     assert_eq!(inbound.message.source, UserSource::Runtime);
-    assert_eq!(inbound.message.kind, InboundKind::Message);
+    assert_eq!(
+        inbound.message.kind,
+        rustx_types::message::types::InboundKind::QueuedMessage
+    );
+    let batch = store.select_pending_batch().unwrap().unwrap();
+    assert!(batch.clone().for_step().is_none());
+    let queued = batch.for_idle().unwrap();
+    assert_eq!(queued.items.len(), 1);
+    let delivery = queued.items[0].delivery.as_ref().unwrap();
+    assert_eq!(delivery.trigger, ProducerTrigger::ScheduledPrompt);
+    assert_eq!(delivery.correlation, Some(claim.trigger.correlation()));
     assert_eq!(store.load_canonical().unwrap(), []);
     assert!(
         matches!(store.admit_scheduled_target(&binding,&claim,&clock).unwrap(),ScheduleAdmission::Confirmed{receipt:saved} if saved==receipt)
@@ -192,58 +202,55 @@ fn scheduled_prompt_waits_for_the_adopting_attempts_own_terminal() {
     use rustx_types::events::types::RuntimeEvent;
     use rustx_types::runtime::identity::AttemptId;
 
-    for steering in [false, true] {
-        let (store, binding, clock) = fixture();
-        let root = product();
-        schedule(&root, &binding, &clock, SessionTarget::ThisSession);
-        clock.add(60);
-        let claim = root.claim_due(clock.now(), || false).unwrap().unwrap();
-        let ScheduleAdmission::Admitted { inbound, .. } = store
-            .admit_scheduled_target(&binding, &claim, &clock)
-            .unwrap()
-        else {
-            panic!()
+    let (store, binding, clock) = fixture();
+    let root = product();
+    schedule(&root, &binding, &clock, SessionTarget::ThisSession);
+    clock.add(60);
+    let claim = root.claim_due(clock.now(), || false).unwrap().unwrap();
+    let ScheduleAdmission::Admitted { inbound, .. } = store
+        .admit_scheduled_target(&binding, &claim, &clock)
+        .unwrap()
+    else {
+        panic!()
+    };
+    let owner = AttemptId::new("scheduled-owner");
+    let other = AttemptId::new("other");
+    let event = |key: &str, attempt: &AttemptId, start: bool| {
+        let attempt_id = attempt.clone();
+        let event = if start {
+            RuntimeEvent::AttemptStarted { attempt_id }
+        } else {
+            RuntimeEvent::AttemptTimedOut { attempt_id }
         };
-        let owner = AttemptId::new("scheduled-owner");
-        let other = AttemptId::new("other");
-        let event = |key: &str, attempt: &AttemptId, start: bool| {
-            let attempt_id = attempt.clone();
-            let event = if start {
-                RuntimeEvent::AttemptStarted { attempt_id }
-            } else {
-                RuntimeEvent::AttemptTimedOut { attempt_id }
-            };
-            store
-                .append_event(envelope(
-                    &binding.conversation_id,
-                    key,
-                    Some(attempt.clone()),
-                    event,
-                ))
-                .unwrap();
-        };
-        let state = || {
-            store
-                .scheduled_delivery(&binding, &claim)
-                .unwrap()
-                .unwrap()
-                .1
-        };
-        event("other-start", &other, true);
-        if steering {
-            event("owner-start", &owner, true);
-        }
         store
-            .adopt_pending_batch(inbound.sequence, steering.then(|| owner.clone()))
+            .append_event(envelope(
+                &binding.conversation_id,
+                key,
+                Some(attempt.clone()),
+                event,
+            ))
             .unwrap();
-        if !steering {
-            event("owner-start", &owner, true);
-        }
-        event("other-end", &other, false);
-        assert_eq!(state(), DeliveryState::Running);
-        event("owner-end", &owner, false);
-        assert_eq!(state(), DeliveryState::Finished);
-    }
+    };
+    let state = || {
+        store
+            .scheduled_delivery(&binding, &claim)
+            .unwrap()
+            .unwrap()
+            .1
+    };
+    event("other-start", &other, true);
+    let active = store
+        .adopt_pending_batch(inbound.sequence, Some(other.clone()))
+        .unwrap();
+    assert_eq!(active.items, []);
+    assert_eq!(state(), DeliveryState::Ready);
+    let idle = store.adopt_pending_batch(inbound.sequence, None).unwrap();
+    assert_eq!(idle.items.len(), 1);
+    event("owner-start", &owner, true);
+    event("other-end", &other, false);
+    assert_eq!(state(), DeliveryState::Running);
+    event("owner-end", &owner, false);
+    assert_eq!(state(), DeliveryState::Finished);
 }
 
 #[test]

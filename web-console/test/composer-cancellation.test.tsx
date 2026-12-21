@@ -46,7 +46,7 @@ it('eligible double Escape sends exactly one native target; a gated reply and se
   expect(screen.queryByLabelText('Session status')).toBeNull();
   expect(screen.getByRole('button', { name: 'Remove kept.txt' })).toBeTruthy(); expect(cancels()).toHaveLength(1);
   await act(async () => fireEvent.keyDown(input(), { key: 'Enter' }));
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue').map(row => row.request)).toMatchObject([{ params: { content: [{ type: 'upload', ...receipt }, { type: 'text', text: 'replacement draft' }] } }]);
+  expect(server.requests.filter(row => row.request.method === 'turn/start').map(row => row.request)).toMatchObject([{ params: { content: [{ type: 'upload', ...receipt }, { type: 'text', text: 'replacement draft' }] } }]);
 });
 it('exact gated Attempt replacement between presses cannot cancel the successor', async () => {
   await mount(); escape(); server.held.add('session/checkpoint');
@@ -117,7 +117,7 @@ it.each(['button', 'Escape'] as const)('%s captures cancellation authority after
   fireEvent.change(input(), { target: { value: 'must not replace draft' } });
   fireEvent.keyDown(input(), { key: 'Enter' });
   expect(input().value).toBe('retained draft');
-  expect(server.requests.filter(row => ['inbound/queue', 'turn/steer'].includes(row.request.method))).toHaveLength(0);
+  expect(server.requests.filter(row => ['turn/start', 'turn/steer'].includes(row.request.method))).toHaveLength(0);
   const reads = server.requests.filter(row => row.request.method === 'session/checkpoint').length;
   server.handlers.set('turn/interrupt', () => ({ type: 'cancellation_accepted', attempt_id: 'attempt-A' }));
   server.held.add('turn/interrupt');

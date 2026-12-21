@@ -52,6 +52,8 @@ pub enum SummarySource {
 pub enum SummarySourceKind {
     Message,
     QueuedMessage,
+    Inject,
+    RequiredResult,
     GoalContinuation,
     CompactionContext,
     Context(SummaryContextKind),
@@ -82,8 +84,10 @@ impl From<&ProjectedUserKind> for SummarySourceKind {
 impl From<&InboundKind> for SummarySourceKind {
     fn from(kind: &InboundKind) -> Self {
         match kind {
-            InboundKind::Message => Self::Message,
+            InboundKind::Actionable | InboundKind::Message => Self::Message,
             InboundKind::QueuedMessage => Self::QueuedMessage,
+            InboundKind::Inject => Self::Inject,
+            InboundKind::RequiredResult => Self::RequiredResult,
             InboundKind::GoalContinuation(_) => Self::GoalContinuation,
             InboundKind::Context(context) => Self::Context(context.into()),
         }

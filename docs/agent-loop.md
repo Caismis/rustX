@@ -623,7 +623,7 @@ Background and Code Mode follow their available work and directory changes.
 The Todo module follows the admitted Todo group, and it reads the bounded read-only
 presentation the conversation's own task list derives. It produces no status
 message or structured status observation when Todo is not composed, when its
-committed list is non-actionable, or when its semantic reminder is suppressed.
+committed list is empty, or when its semantic reminder is suppressed.
 
 The first successfully completed model invocation consumes the fresh
 trigger (including a successful `ToolCalls` response: the model has already
@@ -635,15 +635,16 @@ Logical-step preparation passes both opportunity members to every registered
 contributor once. One `AcceptedContext` freezes the complete admitted subset,
 including content, provenance, typed presentation, anchors, and receipts. Neither marker creates a request nor is it reconstructed during
 recovery. A `ContextWindowExceeded` overflow does not consume the fresh
-trigger and the retry reuses the already accepted status generation; it does
-not resample, reinvoke contributors, or append duplicate context. A
+trigger. Retries reuse committed evidence within the same context window.
+A replacement window prepares fresh Time and Todo evidence alongside the
+reset Code Mode directory. A
 process death after the marker follows the existing external-side-effect
 recovery contract: the settled `ToolResult` does not erase
 `ToolExecutionStarted`, so the dead attempt is terminalized with
 `PendingInboundOnly` and no replacement model step is created. The marker is
-attempt-local and no recovery path reconstructs it. A foreground-tool-only
-continuation with no new drain and no settled batch
-carries no Agent Status. Time, Background, Todo, and Code Mode are compile-time-owned
+attempt-local and no recovery path reconstructs it. Every primary request
+can carry status, including a continuation with neither marker.
+Time, Background, Todo, and Code Mode are compile-time-owned
 modules: each captures once into a finite immutable snapshot and evaluates
 only that snapshot. Todo's snapshot is the presentation its owner supplied, so
 Agent Status holds no Todo state, drives no Todo recovery, derives no Todo
@@ -2018,23 +2019,10 @@ Event Journal    = execution facts
   complete sibling-tool batch marks the independent attempt-local
   `PostToolBatch` member only after its canonical ToolResult batch commits;
   FreshInbound and PostToolBatch may therefore coexist in the next already-
-  existing model step. Time refreshes when no visible typed Time generation
-  remains or the latest one is at least 30 minutes old; Background refreshes
-  when active work exists and no visible typed Background generation remains
-  or eight non-AgentStatus model-visible messages follow it. Todo emits only
-  when the Todo extension is composed and its committed work is actionable. Its stable key is `active_actionable`, its
-  fingerprint is the SHA-256 of the bounded structured presentation, and an
-  identical fingerprint is suppressed while fewer than four later newly
-  committed first requests of logical primary model steps follow the
-  reminder's store-assigned `logical_step_sequence` origin; it is eligible
-  again at exactly four, while changed state is eligible at the next
-  opportunity. One successful `retry_number == 0` model-turn start advances
-  that sequence once. Same-start context/status, RuntimeToolObservation,
-  Time, Background, compaction, overflow retries, cancellation, and failed
-  starts do not advance it. These conditions only affect the next
-  already-existing opportunity: they never schedule or create a model
-  request. The canonical Agent Status message carries its generated-at
-  instant and admitted module membership as typed durable metadata, so Surface
+  existing model step. See [Time and Todo reminder rules](invariants.md#context-assembly-admission-and-agent-status)
+  and [Job observations](jobs-and-agents.md#passive-observations) for
+  thresholds, suppression and restoration after compaction.
+  The canonical record retains typed reasons, generation and timezone so
   reconstruction never parses renderer text.
 
 ### Safe boundaries

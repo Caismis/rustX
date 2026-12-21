@@ -962,3 +962,293 @@ async fn refused_inbound_is_rejected_before_attempt_readiness_work() {
     ));
     assert_eq!(runtime.inner.durability_failure_diagnostic(), None);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mailbox_stop_keeps_followups_and_required_result_until_direct_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_release, gate) = model_release();
+    let mut busy = one_turn_script();
+    busy.insert(1, FakeStep::ParkUntilReleased(gate));
+    let (runtime, model) = headless_runtime(
+        &dir,
+        vec![
+            busy,
+            one_turn_script(),
+            one_turn_script(),
+            one_turn_script(),
+            one_turn_script(),
+        ],
+        None,
+        None,
+    )
+    .await;
+    runtime.activate();
+    runtime.submit_inbound(text_content("busy")).await.unwrap();
+    within_liveness_guard("busy request", async {
+        model.parked().wait_for(|parked| *parked).await.unwrap();
+    })
+    .await;
+
+    let mailbox = runtime.tool_runtime().mailbox();
+    let first = runtime
+        .queue_inbound(text_content("first"), "first")
+        .unwrap();
+    let mut result = runtime_inbound_message("required");
+    result.kind = InboundKind::RequiredResult;
+    mailbox.enqueue(result.clone()).unwrap();
+    let second = runtime
+        .queue_inbound(text_content("second"), "second")
+        .unwrap();
+    runtime.cancel_active_attempt().unwrap();
+    within_liveness_guard("stop settlement", runtime.attempt_settlement(0)).await;
+    let mut passive = runtime_inbound_message("passive");
+    passive.kind = InboundKind::Inject;
+    mailbox.enqueue(passive.clone()).unwrap();
+    runtime.inner.admit_next_attempt();
+    assert!(runtime.inner.store.admission_stopped().unwrap());
+    assert!(!runtime.has_current_attempt());
+    assert_eq!(
+        mailbox.select_pending_batch().unwrap().unwrap().items.len(),
+        4
+    );
+
+    let direct = runtime
+        .submit_inbound(text_content("resume"))
+        .await
+        .unwrap();
+    within_liveness_guard("all independent followups", runtime.attempt_settlement(4)).await;
+    let requests = model.requests();
+    assert_eq!(requests.len(), 5);
+    for (id, start) in [
+        (&passive.id, 1),
+        (&direct.message_id, 1),
+        (&first.message_id, 2),
+        (&second.message_id, 3),
+        (&result.id, 4),
+    ] {
+        for (index, request) in requests.iter().enumerate() {
+            assert_eq!(
+                request
+                    .messages
+                    .iter()
+                    .filter(|message| message.canonical_id() == Some(id))
+                    .count(),
+                usize::from(index >= start),
+                "{id} at request {index}"
+            );
+        }
+    }
+    assert!(!mailbox.has_pending().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mailbox_passive_waits_and_required_result_joins_steered_request_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (release, gate) = model_release();
+    let mut busy = one_turn_script();
+    busy.insert(1, FakeStep::ParkUntilReleased(gate));
+    let (runtime, model) = headless_runtime(&dir, vec![busy, one_turn_script()], None, None).await;
+    runtime.activate();
+    let mailbox = runtime.tool_runtime().mailbox();
+    let mut passive = runtime_inbound_message("passive");
+    passive.kind = InboundKind::Inject;
+    mailbox.enqueue(passive.clone()).unwrap();
+    runtime.inner.admit_next_attempt();
+    assert!(!runtime.has_current_attempt());
+    runtime.submit_inbound(text_content("start")).await.unwrap();
+    within_liveness_guard("busy request", async {
+        model.parked().wait_for(|parked| *parked).await.unwrap();
+    })
+    .await;
+    let mut result = runtime_inbound_message("required");
+    result.kind = InboundKind::RequiredResult;
+    mailbox.enqueue(result.clone()).unwrap();
+    let steer = runtime.submit_inbound(text_content("steer")).await.unwrap();
+    release.send_replace(true);
+    within_liveness_guard("inline delivery", runtime.attempt_settlement(0)).await;
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .any(|message| message.canonical_id() == Some(&passive.id))
+    );
+    let ids: Vec<_> = requests[1]
+        .messages
+        .iter()
+        .filter_map(|message| message.canonical_id())
+        .filter(|id| **id == result.id || **id == steer.message_id)
+        .cloned()
+        .collect();
+    assert_eq!(ids, [result.id, steer.message_id]);
+    assert!(!mailbox.has_pending().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mailbox_promotion_during_preparation_uses_promotion_order() {
+    use crate::agent::execution::test_sync::StartBoundaryPause;
+    use crate::durable::{PendingInboundRef, PendingMutationOutcome, PendingSteerScope};
+    let dir = tempfile::tempdir().unwrap();
+    let (pause, control, _) = StartBoundaryPause::install(true, false);
+    let mut control = control.unwrap();
+    let (runtime, model) = headless_runtime(
+        &dir,
+        vec![one_turn_script()],
+        None,
+        Some(CoordinatorProbe {
+            start_boundary_pause: Some(pause),
+            ..CoordinatorProbe::default()
+        }),
+    )
+    .await;
+    runtime.activate();
+    let queued = runtime
+        .queue_inbound(text_content("queued"), "queued")
+        .unwrap();
+    within_liveness_guard("queued preparation", control.await_park(1)).await;
+    let direct = runtime
+        .submit_inbound(text_content("direct"))
+        .await
+        .unwrap();
+    let expected = PendingInboundRef {
+        sequence: queued.inbound_sequence,
+        revision: 0,
+    };
+    let attempt = AttemptId::for_conversation(&runtime.inner.conversation_id, 0);
+    assert!(matches!(
+        runtime
+            .steer_queued(&attempt, &PendingSteerScope::Row { expected })
+            .unwrap(),
+        PendingMutationOutcome::Applied { .. }
+    ));
+    drop(control);
+    within_liveness_guard("promoted request", runtime.attempt_settlement(0)).await;
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    let ids: Vec<_> = requests[0]
+        .messages
+        .iter()
+        .filter_map(|message| message.canonical_id())
+        .filter(|id| **id == queued.message_id || **id == direct.message_id)
+        .cloned()
+        .collect();
+    assert_eq!(ids, [direct.message_id, queued.message_id]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mailbox_stop_before_inline_commit_preserves_the_result() {
+    for kind in [InboundKind::RequiredResult, InboundKind::Actionable] {
+        stop_before_inline_commit(kind).await;
+    }
+}
+
+async fn stop_before_inline_commit(kind: InboundKind) {
+    use crate::agent::execution::test_sync::StartBoundaryPause;
+    let dir = tempfile::tempdir().unwrap();
+    let (pause, control, _) = StartBoundaryPause::install(true, false);
+    let mut control = control.unwrap();
+    let (runtime, model) = headless_runtime(
+        &dir,
+        vec![one_turn_script()],
+        None,
+        Some(CoordinatorProbe {
+            start_boundary_pause: Some(pause),
+            ..CoordinatorProbe::default()
+        }),
+    )
+    .await;
+    runtime.activate();
+    runtime.submit_inbound(text_content("start")).await.unwrap();
+    within_liveness_guard("first preparation", control.await_park(1)).await;
+    let mailbox = runtime.tool_runtime().mailbox();
+    let mut result = runtime_inbound_message("required");
+    result.kind = kind.clone();
+    mailbox.enqueue(result.clone()).unwrap();
+    if kind == InboundKind::RequiredResult {
+        runtime.submit_inbound(text_content("steer")).await.unwrap();
+    }
+    control.release();
+    within_liveness_guard("inline preparation", control.await_park(2)).await;
+    runtime.cancel_active_attempt().unwrap();
+    drop(control);
+    within_liveness_guard("cancel before commit", runtime.attempt_settlement(0)).await;
+    assert_eq!(model.requests().len(), 1);
+    let batch = mailbox.select_pending_batch().unwrap().unwrap();
+    let pending: Vec<_> = batch
+        .items()
+        .iter()
+        .filter(|item| item.message().id == result.id)
+        .collect();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].message().kind, InboundKind::QueuedMessage);
+    assert!(runtime.inner.store.admission_stopped().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_inject_survives_stop_and_reopen_before_first_request_commit() {
+    use crate::agent::execution::test_sync::StartBoundaryPause;
+    let dir = tempfile::tempdir().unwrap();
+    let (pause, control, _) = StartBoundaryPause::install(true, false);
+    let mut control = control.unwrap();
+    let (runtime, model) = headless_runtime(
+        &dir,
+        vec![],
+        None,
+        Some(CoordinatorProbe {
+            start_boundary_pause: Some(pause),
+            ..CoordinatorProbe::default()
+        }),
+    )
+    .await;
+    runtime.activate();
+    let mut passive = runtime_inbound_message("idle-inject");
+    passive.kind = InboundKind::Inject;
+    runtime
+        .tool_runtime()
+        .mailbox()
+        .enqueue(passive.clone())
+        .unwrap();
+    let direct = runtime.submit_inbound(text_content("start")).await.unwrap();
+    within_liveness_guard("idle preparation", control.await_park(1)).await;
+    let queued = runtime
+        .queue_inbound(text_content("later"), "later")
+        .unwrap();
+    runtime.cancel_active_attempt().unwrap();
+    drop(control);
+    within_liveness_guard("stop before first request", runtime.attempt_settlement(0)).await;
+    assert_eq!(model.requests().len(), 0);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let (runtime, model) =
+        headless_runtime(&dir, vec![one_turn_script(), one_turn_script()], None, None).await;
+    runtime.activate();
+    let pending = runtime.inner.store.load_pending().unwrap();
+    assert_eq!(
+        pending
+            .iter()
+            .map(|row| &row.message_id)
+            .collect::<Vec<_>>(),
+        [&passive.id, &direct.message_id, &queued.message_id]
+    );
+    runtime
+        .submit_inbound(text_content("resume"))
+        .await
+        .unwrap();
+    within_liveness_guard("resume then followup", runtime.attempt_settlement(1)).await;
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    for (index, request) in requests.iter().enumerate() {
+        let count = |id| {
+            request
+                .messages
+                .iter()
+                .filter(|message| message.canonical_id() == Some(id))
+                .count()
+        };
+        assert_eq!(count(&passive.id), 1);
+        assert_eq!(count(&queued.message_id), index);
+    }
+    assert!(!runtime.tool_runtime().mailbox().has_pending().unwrap());
+}

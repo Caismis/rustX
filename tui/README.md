@@ -219,7 +219,7 @@ slash; a refusal or withdrawal cannot turn captured text into a command.
 Once an input request is dispatched, its failure or unknown outcome is never
 automatically replayed.
 The queued owner also captures the explicit Queue choice. During a running
-Attempt, Tab still dispatches `turn/start` after reconnection synchronization;
+Attempt, Tab still dispatches `inbound/queue` after reconnection synchronization;
 Enter uses the current native projection to choose Send or Steer.
 
 Native owns initial MCP readiness, including the submission-triggered absolute
@@ -568,7 +568,7 @@ filesystem or capability authority.
 | --- | --- |
 | Idle Enter | Send through `turn/start` |
 | Running Enter | Steer through `turn/steer` |
-| Running Tab | Queue through `turn/start` (Tab completion is idle-only) |
+| Running Tab | Queue through `inbound/queue` (Tab completion is idle-only) |
 | Esc / Ctrl+C | Existing runtime cancellation; focused overlays retain their documented Esc behavior |
 | Ctrl+P | Open a slash-command entry surface without replacing the draft |
 | Ctrl+R, connected | Search local submitted prompts; Enter accepts, Esc preserves draft and cursor |
@@ -583,10 +583,10 @@ history. Search uses Pi Input, and previews never modify the editable draft unti
 accepted. Accepting history intentionally replaces the draft, including receipts.
 
 The compact queue viewport reads `snapshot.inbound.pending`. `/queue` exposes
-all Human pending entries in native sequence order. Enter edits plain text;
-Ctrl+D removes the selected observed item. Both send the exact sequence,
-message ID and content revision captured on opening. A stale CAS is visible;
-the surface never refreshes and retries. Reopen to acquire another observation.
+queued Human entries in native order. Enter edits plain text, Ctrl+D removes a row
+and Ctrl+S promotes it into the observed active turn. Each operation uses the sequence
+and revision captured on opening. A conflict is visible and
+the surface never retries automatically. Reopen to acquire another observation.
 There is no local reorder or queue. Reconnect reconstructs it from the snapshot.
 
 Welcome lists active Extensions, admitted named Agent definitions, model-visible

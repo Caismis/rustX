@@ -9,6 +9,51 @@ use serde::{Deserialize, Serialize};
 use crate::runtime::identity::{AgentId, JobId, ToolExecutionId, ToolId};
 use crate::tools::types::{BashPresentation, ToolExecutionResult, ToolProgress};
 
+/// What the caller needs when a command becomes a background Job.
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum JobIntent {
+    #[default]
+    Continue,
+    FailureOnly,
+    RecordOnly,
+}
+
+impl JobIntent {
+    /// Silent receipts use a non-waking representation and are consumed in the
+    /// terminal transaction, before any reader can observe a pending message.
+    #[must_use]
+    pub fn receipt_kind(self, state: BackgroundLifecycle) -> crate::message::types::InboundKind {
+        use crate::message::types::{InboundKind, ProducerTrigger};
+        self.trigger(state)
+            .map_or(InboundKind::Inject, ProducerTrigger::inbound_kind)
+    }
+
+    /// None keeps the terminal receipt available only through explicit Job reads.
+    #[must_use]
+    pub fn trigger(
+        self,
+        state: BackgroundLifecycle,
+    ) -> Option<crate::message::types::ProducerTrigger> {
+        use crate::message::types::ProducerTrigger;
+        match (self, state) {
+            (Self::FailureOnly, BackgroundLifecycle::Succeeded) => None,
+            (Self::RecordOnly, _) => Some(ProducerTrigger::Information),
+            (Self::Continue, BackgroundLifecycle::Succeeded) => Some(ProducerTrigger::Continuation),
+            (
+                _,
+                BackgroundLifecycle::Failed
+                | BackgroundLifecycle::Denied
+                | BackgroundLifecycle::TimedOut
+                | BackgroundLifecycle::OutcomeUnknown,
+            ) => Some(ProducerTrigger::Actionable),
+            _ => Some(ProducerTrigger::Information),
+        }
+    }
+}
+
 /// The public lifecycle of one background execution.
 ///
 /// Terminal states are absorbing. The allowed public transitions are:

@@ -248,7 +248,10 @@ impl RuntimeInner {
         }
         if matches!(probe, IdleProbe::Durable)
             && admissible
-            && self.mailbox.has_pending().map_err(|_| Busy::Durability)?
+            && self
+                .mailbox
+                .has_admissible_input()
+                .map_err(|_| Busy::Durability)?
         {
             return Err(Busy::Inbound);
         }
@@ -488,7 +491,7 @@ impl RuntimeInner {
             self.admit_continuation(state);
             return;
         }
-        let batch = match self.mailbox.select_pending_batch() {
+        let batch = match self.mailbox.select_idle_batch() {
             Ok(Some(batch)) => {
                 Self::record_durability_success(&mut state, DurableOperation::SelectPendingBatch);
                 batch
@@ -568,10 +571,11 @@ impl RuntimeInner {
                 }
             }
         }
-        if batch
-            .items()
-            .iter()
-            .any(|item| item.message().kind == InboundKind::QueuedMessage)
+        if batch.requires_request_commit()
+            || batch
+                .items()
+                .iter()
+                .any(|item| item.message().kind == InboundKind::QueuedMessage)
         {
             let fresh = FreshInboundTurn::new(
                 batch
@@ -752,12 +756,24 @@ impl RuntimeInner {
         {
             return false;
         }
+        match self.store.admission_stopped() {
+            Ok(true) => return false,
+            Ok(false) => {}
+            Err(error) => {
+                self.record_durability_failure(
+                    state,
+                    DurableOperation::SelectPendingBatch,
+                    error.to_string(),
+                );
+                return false;
+            }
+        }
         if let Some(gate) = self.membership_gate.get()
             && gate.pending()
             && (submitting
                 || state.foreground.recovered_continuation.is_some()
                 || self.goal_owns_future_work(state).unwrap_or(true)
-                || self.mailbox.has_pending().unwrap_or(true))
+                || self.mailbox.has_admissible_input().unwrap_or(true))
         {
             if submitting
                 && gate.failed.swap(0, std::sync::atomic::Ordering::AcqRel) == gate.desired()
@@ -1058,7 +1074,7 @@ impl ConversationRuntime {
         source: UserSource,
         content: Vec<UserContentBlock>,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
-        self.admit_sourced_inbound(source, content, SemanticInboundClass::Ordinary)
+        self.admit_sourced_inbound(source, content, SemanticInboundClass::Ordinary, None)
     }
 
     pub(super) fn admit_sourced_inbound(
@@ -1066,6 +1082,7 @@ impl ConversationRuntime {
         source: UserSource,
         content: Vec<UserContentBlock>,
         class: SemanticInboundClass,
+        correlation: Option<String>,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
         if content.is_empty() {
             return Err(InboundAdmissionError::EmptyContent);
@@ -1082,7 +1099,7 @@ impl ConversationRuntime {
         if let Some(arrival) = submit_arrival {
             arrival.notify_one();
         }
-        self.submit_or_queue(source, content, class, None)
+        self.submit_or_queue(source, content, class, correlation)
     }
 
     fn submit_or_queue(
@@ -1113,6 +1130,15 @@ impl ConversationRuntime {
         #[cfg(not(test))]
         let admission_parked = false;
         let permission = self.allow_inbound(&state, class, &content)?;
+        if matches!(source, UserSource::Agent { .. }) {
+            return self.accept_permitted_inbound_locked(
+                source,
+                content,
+                rustx_types::message::types::ProducerTrigger::Actionable.inbound_kind(),
+                correlation,
+                permission,
+            );
+        }
         if admission_parked
             || state.foreground.retained_inbox.is_some()
             || state.config.staged_configuration.is_some()
@@ -1161,6 +1187,10 @@ impl ConversationRuntime {
             )
             .map_err(|error| InboundAdmissionError::Mailbox(MailboxError::Durable(error)))?;
         let Some((adopted, events)) = started else {
+            if accepted.transcript_cursor.is_none() {
+                publication.publish_acceptance(&accepted);
+                self.inner.mailbox.wake().notify_one();
+            }
             return Ok(InboundAdmission {
                 message_id: accepted.message_id,
                 inbound_sequence: accepted.sequence,

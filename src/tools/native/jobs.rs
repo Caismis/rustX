@@ -4,7 +4,9 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::durable::wait::{Observation, ObservationClaim};
 use crate::runtime::identity::{JobId, ToolId};
+use crate::runtime::wait::{NativeWait, failure, remaining};
 use crate::tools::background::{ConversationBackgroundRegistry, JobControlError};
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
@@ -19,6 +21,46 @@ use super::registration::{NativeToolRegistration, input_schema};
 use super::support::{cancelled_result, failed_result, render_list, success_json};
 
 pub(crate) const NAMES: [&str; 3] = ["job_list", "job_output", "job_kill"];
+
+pub(crate) fn reported_in_last_batch(
+    messages: &crate::conversation::selection::CanonicalSelection,
+) -> impl Fn(JobId) -> bool {
+    use crate::message::types::MessageBlock;
+    use crate::tools::types::ToolExecutionStatus;
+    let mut observed = std::collections::HashSet::new();
+    for message in messages
+        .iter()
+        .rev()
+        .skip_while(|block| matches!(block, MessageBlock::User(_)))
+    {
+        let MessageBlock::Tool(tool) = message else {
+            break;
+        };
+        if tool.result.status != ToolExecutionStatus::Success {
+            continue;
+        }
+        let [ToolResultContent::Json { value }] = tool.result.content.as_slice() else {
+            continue;
+        };
+        let id = match tool.tool_id.as_str() {
+            "tool-job_list" => {
+                if let Some(entries) = value.get("jobs").and_then(serde_json::Value::as_array) {
+                    observed.extend(entries.iter().filter_map(|entry| {
+                        serde_json::from_value::<JobId>(entry.get("id")?.clone()).ok()
+                    }));
+                }
+                continue;
+            }
+            "tool-job_output" => value.pointer("/job/id"),
+            "tool-bash" => value.get("job_id"),
+            _ => None,
+        };
+        if let Some(id) = id.and_then(|value| serde_json::from_value::<JobId>(value.clone()).ok()) {
+            observed.insert(id);
+        }
+    }
+    move |id| observed.contains(&id)
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -60,7 +102,7 @@ struct KillInput {
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     [
         (NAMES[0], "List the Jobs owned by this Agent and its supervised descendants, including their current status and owner_agent_id.", input_schema::<ListInput>(), super::registration::output_schema::<rustx_types::tools::background::JobList>()),
-        (NAMES[1], "Read a repeatable snapshot of Job status and output. Set wait to true to wait for completion for up to timeout_seconds (default 30 seconds). Timing out leaves the Job running. Completion also notifies the owning conversation.", input_schema::<OutputInput>(), super::registration::output_schema::<rustx_types::tools::background::JobOutput>()),
+        (NAMES[1], "Read a repeatable snapshot of Job status and output. Set wait to true to wait for completion for up to timeout_seconds (default 30 seconds). Timing out leaves the Job running. Reading a terminal result consumes its pending completion notice.", input_schema::<OutputInput>(), super::registration::output_schema::<rustx_types::tools::background::JobOutput>()),
         (NAMES[2], "Stop a Job and wait for physical settlement. Already finished Jobs keep their original outcome. A committed stop continues if this wait is cancelled.", input_schema::<KillInput>(), super::registration::output_schema::<rustx_types::tools::background::JobKill>()),
     ].into_iter().map(|(name, description, input_schema, output_schema)| ToolDefinition {
         output_schema: Some(output_schema.into()),
@@ -147,17 +189,44 @@ pub(crate) async fn execute(
         Ok(input) => input,
         Err(error) => return failed_result(error),
     };
-    tokio::select! {
-        biased;
-        () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
-        receipt = registry.job_kill(input.job_id, input.reason.as_deref()) => match receipt {
-            Ok(mut receipt) => match registry.project_job_owners(std::slice::from_mut(&mut receipt.job)) {
-                Ok(()) => success_json(serde_json::json!(receipt)),
-                Err(error) => control_error(Some(&input.job_id), error),
-            },
-            Err(error) => control_error(Some(&input.job_id), error),
-        },
+    let owner = NativeWait::current(&invocation.id);
+    if let Some(wait) = &owner {
+        match wait.store.observation_wait(&wait.owner) {
+            Ok(record) => {
+                if let Some(result) = record.and_then(|record| record.result) {
+                    return *result;
+                }
+            }
+            Err(error) => return failure(&cancellation, error),
+        }
     }
+    let mut receipt = tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return cancelled_result(cancellation.reason()),
+        receipt = registry.job_kill(input.job_id, input.reason.as_deref()) => match receipt {
+            Ok(receipt) => receipt,
+            Err(error) => return control_error(Some(&input.job_id), error),
+        },
+    };
+    if let Err(error) = registry.project_job_owners(std::slice::from_mut(&mut receipt.job)) {
+        return control_error(Some(&input.job_id), error);
+    }
+    if let Some(wait) = &owner
+        && let Err(error) = wait.observe(
+            std::time::Duration::ZERO,
+            Observation::Job { id: input.job_id },
+        )
+    {
+        return failure(&cancellation, error);
+    }
+    collect_job(
+        registry,
+        input.job_id,
+        owner.as_ref(),
+        success_json(serde_json::json!(receipt)),
+        Some(ObservationClaim::Job),
+        &cancellation,
+    )
 }
 
 async fn observe_job(
@@ -166,13 +235,11 @@ async fn observe_job(
     input: OutputInput,
     cancellation: &crate::runtime::cancellation::ExecutionCancellation,
 ) -> ToolExecutionResult {
-    use crate::durable::wait::Observation;
-    use crate::runtime::wait::{NativeWait, failure, remaining};
     let mut deadline = match input.deadline() {
         Ok(deadline) => deadline,
         Err(error) => return failed_result(error),
     };
-    let owner = deadline.and_then(|_| NativeWait::current(id));
+    let owner = NativeWait::current(id);
     if let Some(wait) = &owner {
         let subject = Observation::Job { id: input.job_id };
         let record = match wait.observe(input.timeout_seconds.duration(), subject) {
@@ -182,24 +249,52 @@ async fn observe_job(
         if let Some(result) = record.result {
             return *result;
         }
-        deadline = Some(tokio::time::Instant::now() + remaining(&record));
+        deadline = deadline.map(|_| tokio::time::Instant::now() + remaining(&record));
     }
-    let _registration = owner.as_ref().map(NativeWait::ready);
+    let _registration = owner.as_ref().filter(|_| input.wait).map(NativeWait::ready);
+    let mut claim = None;
     let result = tokio::select! {
         biased;
         output = registry.job_output(input.job_id, deadline) => match output {
             Ok(mut output) => match registry.project_job_owners(std::slice::from_mut(&mut output.job)) {
-                Ok(()) => success_json(serde_json::json!(output)),
+                Ok(()) => {
+                    if !output.timed_out && output.job.finished_at.is_some() {
+                        claim = Some(ObservationClaim::Job);
+                    }
+                    success_json(serde_json::json!(output))
+                },
                 Err(error) => control_error(Some(&input.job_id), error),
             },
             Err(error) => control_error(Some(&input.job_id), error),
         },
         () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
     };
-    if let Some(wait) = owner
-        && let Err(error) = wait.store.settle_observation(&wait.owner, &result, None)
+    collect_job(
+        registry,
+        input.job_id,
+        owner.as_ref(),
+        result,
+        claim,
+        cancellation,
+    )
+}
+
+fn collect_job(
+    registry: &ConversationBackgroundRegistry,
+    job: JobId,
+    owner: Option<&NativeWait>,
+    result: ToolExecutionResult,
+    claim: Option<ObservationClaim>,
+    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+) -> ToolExecutionResult {
+    if let Some(wait) = owner {
+        if let Err(error) = registry.settle_job_observation(wait, &result, claim) {
+            return failure(cancellation, error);
+        }
+    } else if claim.is_some()
+        && let Err(error) = registry.consume_job(job)
     {
-        return failure(cancellation, error);
+        return control_error(Some(&job), error);
     }
     result
 }

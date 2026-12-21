@@ -637,7 +637,7 @@ uses WAL, `synchronous=NORMAL`, foreign keys, and the explicit bounded writer
 busy handler. Successful commits survive process death with a healthy OS and
 filesystem. Machine/OS failure can lose recent commits without a fixed loss window.
 Ordinary accepted P/U/C facts share one final commit; observed I/O failures never become success. The
-store accepts only Session format 2, which freezes each request’s tool mode.
+store accepts only Session format 3, which freezes each request’s tool mode.
 Only an empty database can receive the format marker. There is no migration or
 legacy reader. Durable Admission binds admission-captured Workflow
 run definition documents atomically to `WorkflowStarted` events at their journal positions.
@@ -746,10 +746,11 @@ owning fact. Page reads resolve the referenced body on demand. Durable
 acceptance commits a User delivery into Pending Inbound without allocating a
 positive transcript cursor; adopting it into the Message Ledger preserves its
 identity and appends its transcript reference in adoption order (with steering
-and promoted inputs ordered ahead of queued follow-ups). Therefore a client
-never shows unaccepted semantic user input, pending queue rows stay distinct
-from canonical transcript history until adopted for model input, and a client
-detach cannot lose accepted or adopted history.
+and promoted inputs ordered ahead of queued follow-ups). The Web Console labels a
+dispatched Steer as sending, then shows it as pending until adoption. Neither
+preview creates a transcript reference. Native input and message identities
+reconcile these previews and pending queue rows with canonical history.
+Detaching a client cannot lose accepted or adopted history.
 
 Historical projections select model context independently of the canonical
 transcript. Normal transcript pages contain real User, Assistant and Tool facts;
@@ -2360,11 +2361,7 @@ before restart.
   `subagent-terminal:{id}`. A success is authored by the child agent; a
   failure, cancellation, or interruption is a Runtime-authored notice —
   the durable authority enforces this provenance when the terminal fact
-  commits. A successful report is always preceded — in the same durable
-  transaction — by exactly one Runtime-authored terminal notice
-  (`subagent-{id}-terminal-notice`, correlation
-  `subagent-terminal-notice:{id}`) naming the stable AgentId and exact
-  activation ID, plus the named profile. Repeated activations of one Agent
+  commits. Repeated activations of one Agent
   publish distinct report correlations while retaining the same child
   conversation and canonical history. No model-facing generic execution handle
   is involved.
@@ -2380,22 +2377,11 @@ before restart.
   provider adapter learns it. Workflow-owned children are exempt: their
   terminal protocol is the structured schema-validated `workflow_output`
   commit, which a free-form final-report instruction would contradict.
-  Because the report body is byte-for-byte child-authored, the runtime
-  never annotates it: every successful terminal instead commits one
-  adjacent Runtime-authored terminal notice
-  (`subagent-{id}-terminal-notice`, correlation
-  `subagent-terminal-notice:{id}`) in the same durable transaction,
-  ordered before the report, so the terminal report remains the last item
-  of the publication. The notice carries exactly the model-actionable
-  runtime facts of the publication — the durable Agent ID, finite activation
-  correlation and the named agent — and, when terminal settlement retained
-  changed isolated work, that retained semantic fact is folded into the
-  same one notice rather than spawning a second message; a
-  failed/cancelled/interrupted terminal folds the retained semantic fact
-  into its existing Runtime-authored notice and carries no adjacent
-  notice. The retained fact is semantic only: retained changes are not
-  applied to the parent workspace, and no physical path or ref is
-  model-facing.
+  The first text block contains the exact answer or its bounded UTF-8
+  prefix. Archived reports include a separate block of read instructions
+  validated against the durable archive record. A completed native wait
+  collects the pending report in the same transaction as its wait result.
+  A timeout leaves the report eligible for asynchronous delivery.
 - **The terminal publication is exactly once, through one durable
   authority.** The driver proves the direct
   child is reaped before it returns a physical outcome. The registry then
@@ -2404,8 +2390,8 @@ before restart.
   draft and an ambiguous commit resolves as the idempotent correlation
   retry, never a duplicate or a conflict. Every normal
   `SubagentTerminalPublished` fact commits through
-  `accept_subagent_terminal` — the terminal notice (on success), the
-  terminal report, and the terminal event in one SQLite transaction — and
+  `accept_subagent_terminal` — the terminal report and the terminal event
+  in one SQLite transaction — and
   the generic `accept_inbound_with_event` transition rejects the payload,
   so no second path can publish a subagent terminal and bypass the
   contract; startup recovery interruption publishes through the same
@@ -2454,13 +2440,8 @@ before restart.
   pair with `UserSource::Runtime`. The transition is semantically closed
   (Issue #192): before accepting anything, the durable authority binds the
   canonical event identity, the canonical report message identity and
-  producer correlation, the state/provenance pairing, and the notice rules
-  — exactly a success carries the runtime-authored terminal notice, with
-  its canonical identity, correlation, and exact text, including the
-  retained-workspace semantic fact precisely when the terminal resource is
-  `Retained`, and never a success over an unresolved resource — and a pair
-  retry must find both sides durable or neither. The SQLite compound
-  transaction
+  producer correlation, state, provenance and archive guidance to the
+  committed ownership and report facts. The SQLite compound transaction
   rejects mismatches before accepting either side. The ownership fact is resolved
   through its deterministic event identity (`subagent-committed-event:{id}`)
   and the unique `event_id` index — bounded time, never a journal scan —
@@ -4842,8 +4823,9 @@ MCP lifecycle owner's responsibility; it cannot republish configuration.
   A terminal Job retains its outcome. A child's activation can end while its
   Jobs continue. See [Job and Agent ownership](jobs-and-agents.md).
 - A targeted `wait_agent` captures one current or latest Activation. A later
-  Activation cannot change its result. An untargeted wait observes the inbox
-  without consuming canonical messages. User input can interrupt either wait.
+  Activation cannot change its result. Either wait can collect a complete pending
+  report once, atomically with the wait result. An oversized report stays pending.
+  Ordinary messages remain in the inbox. User input can interrupt either wait.
 - Test infrastructure owns every `ConversationToolRuntime` storage root by
   RAII: `common::tool_runtime`/`tool_runtime_with_store` (integration and
   scripted suites alike) return a fixture that holds the runtime and a
@@ -5231,8 +5213,8 @@ message role, history shape, or timestamps:
   (`InitialTurnTrigger::FreshInbound(fresh)` vs `Continuation`), never an
   `Option` used to select status behavior. A FreshInbound turn offers the
   optional Agent Status opportunity; launch configuration can disable the
-  configurable Time and Background modules, while the closed Todo policy
-  remains enabled and emits only for committed actionable work.
+  configurable Time and Background modules. Every admitted primary request
+  can receive Time and Todo even when both opportunity markers are absent.
 - One logical primary step owns exactly one finite
   `ContributionOpportunities`. Its independent `fresh_inbound` and
   `post_tool_batch` members may coexist; they are not enum alternatives. A
@@ -5259,8 +5241,8 @@ message role, history shape, or timestamps:
   canonical `UserSource::Runtime` /
   `InboundKind::Context(ContextKind::AgentStatus(metadata))`
   `UserMessageBlock`. The canonical metadata carries the one UTC generation
-  instant and typed admitted module membership (`Time`, `Background`, and/or
-  `Todo`);
+  instant, projection activation, admitted modules, effective Time zone and
+  typed reminder reasons. On restart
   it is the durable source of truth for later Surface scans, including after
   restart/resume. `AgentStatusGenerationMetadata` is validated canonical truth:
   construction and deserialization reject empty, duplicate, unknown, or
@@ -5270,17 +5252,10 @@ message role, history shape, or timestamps:
   adapters never inject it. Equal rendered bytes at different admitted steps
   remain distinct facts with distinct MessageIds. If no module contributes,
   there is no empty wrapper/message and no structured status observation.
-- Every composed Agent Status has exactly one deterministic presentation
-  anchor, and once observable in conversation history its placement never
-  changes or disappears because a later attempt starts. Placement is published
-  by the runtime, never inferred by a client: each eligible opportunity
-  carries the durable identity it was established against. A composition with
-  a `FreshInbound` opportunity is anchored to that opportunity's
-  `target_message_id`; one without is anchored to the `PostToolBatch`
-  opportunity's `transcript_anchor`. A composition eligible through both is
-  anchored by the message identity alone, so it can never be presented twice.
-  Clients never parse the model-facing rendered body to recover section
-  structure, and no layout instruction crosses the projection boundary.
+- Status observations carry the placement evidence available at preparation.
+  Fresh inbound supplies a message identity and takes precedence over the
+  settled tool batch anchor when both apply. Continuations can have neither
+  marker. Their status remains inspectable in the recorded model request.
 - A `PostToolBatch` Agent Status is anchored to the durable transcript
   frontier of the canonical `ToolResult` batch that caused the composition,
   and later unrelated durable transcript activity cannot move that anchor. The
@@ -5317,11 +5292,10 @@ message role, history shape, or timestamps:
   directory only by the whole edits admitted in that request. Both views
   survive ordinary resume. A replacement atomically resets both, and a branch
   starts independently. Discovery and execution use live admitted grants.
-- Time contributes when no visible typed Time membership exists, or when the
-  latest visible Time generation is at least 30 minutes old. The threshold is
-  inclusive. It renders only the configured IANA timezone (or deterministic
-  UTC) and the frozen instant as `YYYY-MM-DD HH:mm:SS`; it does not parse
-  rendered text or use delivery-opportunity-specific timestamps.
+- Time evaluates every admitted primary request. A missing visible Time,
+  a new projection activation, a changed local date or IANA timezone, or
+  at least 30 elapsed minutes makes it due. One section records all matching
+  reasons and renders the sampled instant in the configured zone (default UTC).
 - Background captures one immutable snapshot from the authoritative
   `ConversationBackgroundRegistry`, never from historical status text. It
   contributes only when active work exists and either no visible typed
@@ -5330,37 +5304,20 @@ message role, history shape, or timestamps:
   Agent Status messages do not advance that distance, and an empty active set
   produces no Background generation. The heuristic is code-owned, not TOML
   configuration.
-- Surface visibility, authoritative domain state, and durable emission history
-  are distinct inputs. Compaction may retire a visible Time or Background
-  generation, making that module eligible immediately on the next existing
-  primary step; it never resets Todo suppression. Todo reads only the
-  conversation-owned committed `ConversationTodoList` snapshot and performs
-  one bounded lookup of its durable latest-emission head. Suppression is not
-  inferred from active Surface membership or rendered status text.
-- Todo's concrete policy is intentionally small: any committed snapshot with
-  at least one non-terminal `Pending` or `InProgress` task is actionable;
-  blocked active tasks remain relevant and are marked/count as blocked. An
-  empty, completed-only, or deleted-only snapshot contributes nothing. The
-  first `InProgress` task is shown as `current`, remaining active tasks retain
-  creation order, at most six active tasks are shown in total, each subject and
-  active-form is bounded to 256 UTF-8 bytes, and complete-snapshot active,
-  blocked, completed, deleted, and omitted counts are included. The stable
-  semantic key is `active_actionable`; the fingerprint is a SHA-256 of that
-  bounded structured presentation. The latest durable head for
-  `(module=Todo, key=active_actionable)` suppresses an identical fingerprint
-  while fewer than four later newly committed first requests of logical
-  primary model steps have followed the reminder's durable origin; the
-  identical fingerprint is eligible again at exactly four later starts. A
-  changed fingerprint bypasses that duplicate window at the next eligible
-  opportunity. The progress coordinate is the store-owned
-  `logical_step_sequence`, not a Surface revision: one successful
-  `retry_number == 0` model-turn-start transaction advances it once, while
-  request-scoped context, Agent Status (including Time and Background),
-  RuntimeToolObservation, compaction, provider-overflow retries, cancellation,
-  and failed transactions do not add units. The sequence survives restart and
-  compaction. There is no wall-clock polling or generic cooldown framework;
-  cooldown expiry only changes eligibility for a step that already exists.
-  FreshInbound and PostToolBatch use this same policy.
+- A new context window restores the committed nonempty Todo list. The first
+  in-progress task takes priority, followed by pending work in list order.
+  The presentation includes totals and at most six tasks of 256 UTF-8 bytes
+  each. Its fingerprint and the `active_actionable` emission key identify the
+  receipt. The canonical selection separately compares the full list so an
+  edit outside the rendered prefix counts as progress.
+- Unfinished work becomes due after eight substantive assistant messages
+  since a meaningful change or committed reminder. A tool-call message counts
+  once. Aborted, blank and reasoning-only messages, tool results, streaming
+  fragments, retries and status records contribute zero. An unchanged write
+  preserves progress. Clearing the list resets it.
+- A completed list prompts for cleanup after the visible result, then at
+  intervals of sixteen substantive assistant messages. Only an explicit write
+  changes the list. Reminders never enqueue work or extend an attempt.
 - Each interested module captures authoritative runtime state once into a
   finite immutable snapshot, then evaluates only that snapshot plus immutable
   configuration. Capture, evaluation, and payload-validation failures are

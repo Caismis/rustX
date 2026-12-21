@@ -66,7 +66,7 @@ test('editing the second question retains the first turn and its own version pag
     const replay = wire.requests.slice(beforeSend).map(request => request.method);
     expect(replay.indexOf('session/submissionIntent')).toBeGreaterThan(replay.indexOf('session/switchNode'));
     expect(replay.indexOf('thread/resume')).toBeGreaterThan(replay.indexOf('session/submissionIntent'));
-    expect(replay.filter(method => method === 'inbound/queue')).toHaveLength(1);
+    expect(replay.filter(method => method === 'turn/start')).toHaveLength(1);
     await fixture.release('replay-request');
     await fixture.gate('replay-streaming');
     await fixture.release('replay-streaming');

@@ -1032,12 +1032,39 @@ clears it. Superseded source completions cannot publish stale tools or failures.
 
 `turn/start` starts idle work or steers an open active Attempt at native admission.
 `turn/steer` requires `expectedTurnId` and refuses a different or closed Attempt.
-Both carry `inputId`; receipts retain the exact native Turn, disposition, message
-identity and inbound sequence. `inbound/queue` explicitly waits for a future
-Attempt rather than steering current work. `inbound/steer` promotes one expected
-queued row, or every eligible queued row through the observed sequence, into that running Attempt without a
-new identity. These use one native coordinator and
-mailbox, with no separate execution state machine.
+Both carry `inputId`. Receipts retain the exact native Turn, disposition, message
+identity and inbound sequence. `inbound/queue` schedules an independent turn for
+each message in FIFO order. Direct input takes the next safe step and leaves
+queued tasks pending. `inbound/steer` promotes one expected queued row or every
+eligible queued row through the observed sequence into the running Attempt.
+
+The native mailbox projects delivery in `snapshot.inbound.pending[].message.kind`.
+A missing kind means `message` (Steer). Each `queued_message` is a Followup.
+An `inject` joins an eligible request without starting work. A `required_result`
+can join the active request path until settlement, when any outstanding result
+moves to the tail as a `queued_message`. Promotion and settlement preserve the
+original ID and acceptance sequence. Pending snapshots list acceptance order,
+which can differ from delivery order. Clients use the native kind and receipt
+to distinguish steering from queueing even if the Attempt changes during send.
+After Stop, direct human input resumes automatic admission.
+
+For native producers, `snapshot.inbound.pending[].delivery` keeps the original
+`trigger` and the producer’s `correlation` when supplied. The receiving Session
+owns the queue. `message.source` identifies the sender independently of timing.
+For archived child reports, the first text block is the child’s exact preview.
+The following `runtime_archive` block carries runtime-authored access instructions.
+Both blocks share one delivery and one claim.
+
+| Trigger | During an attempt | While idle |
+| --- | --- | --- |
+| `continuation` | Join the next request | Queue one turn |
+| `actionable` | Steer at the next safe step | Queue one turn |
+| `information` | Join the next request | Wait for other work |
+| `scheduled_prompt` | Wait for an independent turn | Queue one turn |
+
+Unconsumed actionable and continuation results move to the queue tail when
+the attempt closes. A terminal result collected by an owning tool leaves the
+queue. A wait timeout leaves delivery eligible.
 
 `turn/interrupt` requires exact `turnId`; the native coordinator checks and cancels
 that Attempt under one guard. A stale ID cannot cancel its successor. The receipt
@@ -1629,10 +1656,10 @@ boundary.
 
 ## Exact pending inbound controls (WEB-06)
 
-Protocol v101 includes `inbound/edit { target, expected, text }` and
+Protocol v101 includes `inbound/edit { target, editId, expected, text }` and
 `inbound/remove { target, expected }`. `target` is the ordinary exact Session,
 Conversation, runtime incarnation and exact attachment authority.
-`expected` contains the native `sequence`, `message_id` and `revision` from
+`expected` contains the native `sequence` and `revision` from
 `snapshot.inbound.pending`. Exact integers use the existing decimal-string wire
 encoding. This is a mandatory vocabulary change; no v4 compatibility mode exists.
 
@@ -1681,7 +1708,7 @@ removed entries cannot survive a historical-page merge. Recovery reconstructs
 only committed rows and revisions; no browser queue is persisted.
 
 The pending revision column was one of the earlier pre-1.0 schema changes; the
-current store requires [Session format 2](durable-sessions.md).
+current store requires [Session format 3](durable-sessions.md).
 
 Native Runtime Client version 37 introduced the mandatory pending revision and
 `pending_inbound_changed` event. Current version 68 retains both with no
@@ -2917,7 +2944,7 @@ after a lost carrier acknowledgment.
 
 Web and TUI negotiate only `rustx.app-server.v101`. Earlier peers are rejected
 explicitly. The current native contract is Runtime Client v99, with a
-versionless catalog and SQLite Session format 2. There are no old
+versionless catalog and SQLite Session format 3. There are no old
 policy fields, alternate upload paths or compatibility handlers. See [Shared workspace uploads](session-uploads.md).
 
 ## Workflow file authoring (Issue #491)

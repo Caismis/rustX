@@ -152,13 +152,38 @@ impl AgentExecution<'_> {
         request_ordinal: u32,
         next_request_ordinal: &mut u32,
     ) -> Result<ModelInvocation, Terminal> {
-        let context = self.pending_context()?;
-        let staged = self.stage_model_turn(request_ordinal, &context)?;
-        let prepared = self.finalize_model_turn(&context, staged)?;
-        let started = self
-            .start_actual_model_request(prepared, next_request_ordinal)?
-            .expect("recovery has no staged inbound admission");
-        self.consume_invocation(started).await
+        loop {
+            let context = self.pending_context()?;
+            let staged = self.stage_model_turn(request_ordinal, &context)?;
+            let prepared = self.finalize_model_turn(&context, staged)?;
+            if let Some(started) =
+                self.start_actual_model_request(prepared, next_request_ordinal)?
+            {
+                return self.consume_invocation(started).await;
+            }
+            let mut accepted = self
+                .logical_step
+                .accepted_context
+                .clone()
+                .expect("staged recovery context");
+            self.context_runtime
+                .assembly
+                .restore_status(&mut accepted, self.conversation.freeze_active_surface())
+                .map_err(|error| {
+                    Self::context_failure_terminal(&ContextError::new(
+                        ContextErrorKind::CannotFit,
+                        error.to_string(),
+                    ))
+                })?;
+            self.stage_accepted_context(&mut accepted)
+                .map_err(|error| {
+                    Self::context_failure_terminal(&ContextError::new(
+                        ContextErrorKind::Internal,
+                        error.to_string(),
+                    ))
+                })?;
+            self.install_compaction_context(accepted);
+        }
     }
 
     /// The first actual request of the corrective generation authorized by

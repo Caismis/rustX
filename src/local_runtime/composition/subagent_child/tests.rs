@@ -914,6 +914,7 @@ async fn the_final_report_rule_is_runtime_owned_and_terminal_mode_aware() {
             .child_control()
             .expect("child runtime")
             .submit_parent_guidance(
+                "guidance:test:1".into(),
                 crate::message::types::UserSource::Agent {
                     agent_id: crate::runtime::identity::AgentId::new("agent-parent"),
                 },

@@ -646,7 +646,10 @@ fn payload(
 ) -> Result<Option<Vec<u8>>, ConversationStoreError> {
     let bytes = match message {
         MessageBlock::User(message) => match (message.content.get(index), rep) {
-            (Some(UserContentBlock::Text(text)), Rep::Utf8Text) => text.text.as_bytes().to_vec(),
+            (
+                Some(UserContentBlock::Text(text) | UserContentBlock::RuntimeArchive(text)),
+                Rep::Utf8Text,
+            ) => text.text.as_bytes().to_vec(),
             (
                 Some(
                     block @ (UserContentBlock::Image(_)

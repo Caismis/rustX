@@ -43,6 +43,7 @@ impl ContextProposalKind {
 /// The finite immutable input visible to one contributor invocation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContributorInputSnapshot {
+    pub(crate) restoring: bool,
     pub(crate) pending_direct: Vec<String>,
     pub(crate) code_mode: Option<(CodeModeDirectory, CodeModeDirectory)>,
     /// Finite canonical read facts, captured once before contributor evaluation.
@@ -323,6 +324,7 @@ pub struct AcceptedContext {
     pub omissions: Vec<ContributionOmission>,
     /// Additional omissions beyond `MAX_CONTRIBUTION_OMISSIONS`.
     pub omission_overflow: usize,
+    status_omitted: bool,
     /// Request-time system sections awaiting effective-prompt rendering.
     pub system_sections: Vec<AcceptedSystemSection>,
     /// The identity/generation explanation of the accepted assembly.
@@ -369,11 +371,28 @@ impl AcceptedContext {
             .flat_map(|entry| &entry.content)
             .chain(entry.content.iter())
             .map(|block| match block {
-                UserContentBlock::Text(text) => text.text.len(),
+                UserContentBlock::Text(text) | UserContentBlock::RuntimeArchive(text) => {
+                    text.text.len()
+                }
                 _ => 0,
             })
             .sum::<usize>();
         if bytes > MAX_CONTEXT_TEXT_BYTES {
+            if native == NativeContextContributor::AgentStatus {
+                self.status_omitted = true;
+                if self.omissions.len() < MAX_CONTRIBUTION_OMISSIONS {
+                    self.omissions.push(ContributionOmission {
+                        source: entry.identity,
+                        reason: ContributionOmissionReason::BudgetExceeded {
+                            phase: entry.phase,
+                            sequence: entry.sequence,
+                        },
+                    });
+                } else {
+                    self.omission_overflow += 1;
+                }
+                return Ok(());
+            }
             return Err(ContextAssemblyError::InvalidProposal(
                 "mandatory context exceeds the total contribution budget".to_owned(),
             ));
@@ -568,6 +587,7 @@ struct RegisteredExtension {
 /// The rustX-owned Context Assembly registry and validator.
 #[derive(Clone)]
 pub struct ContextAssembly {
+    status: Option<Arc<super::status::StatusContextContributor>>,
     extensions: Vec<RegisteredExtension>,
 }
 
@@ -580,6 +600,7 @@ impl Default for ContextAssembly {
 impl core::fmt::Debug for ContextAssembly {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ContextAssembly")
+            .field("status", &self.status.is_some())
             .field(
                 "extensions",
                 &self
@@ -599,6 +620,7 @@ impl ContextAssembly {
         let identity = NativeContextContributor::RuntimeToolObservation;
         let generation = native_generation(identity);
         Self {
+            status: None,
             extensions: vec![RegisteredExtension {
                 identity: generation.identity.clone(),
                 generation,
@@ -647,6 +669,79 @@ impl ContextAssembly {
             contributor,
         });
         Ok(identity)
+    }
+
+    pub(crate) fn register_status(
+        &mut self,
+        status: Arc<super::status::StatusContextContributor>,
+    ) -> Result<(), ContextAssemblyError> {
+        self.register_native(NativeContextContributor::AgentStatus, status.clone())?;
+        self.status = Some(status);
+        Ok(())
+    }
+
+    pub(crate) fn status_expired(
+        &self,
+        conversation: &crate::conversation::ConversationState,
+        staged: &[MessageBlock],
+        accepted: Option<&AcceptedContext>,
+    ) -> bool {
+        if accepted.is_some_and(|context| context.status_omitted) {
+            return false;
+        }
+        self.status.as_ref().is_some_and(|status| {
+            status.status_expired(&conversation.freeze_active_surface(), staged)
+        })
+    }
+
+    pub(crate) fn refresh_compacted_status(
+        &self,
+        context: &mut AcceptedContext,
+        conversation: &crate::conversation::ConversationState,
+    ) -> Result<(), ContextAssemblyError> {
+        let mut surface = conversation.freeze_active_surface();
+        surface.compaction_generation =
+            surface
+                .compaction_generation
+                .checked_add(1)
+                .ok_or_else(|| {
+                    ContextAssemblyError::InvalidProposal("projection activation exhausted".into())
+                })?;
+        self.restore_status(context, surface)
+    }
+
+    pub(crate) fn restore_status(
+        &self,
+        context: &mut AcceptedContext,
+        surface: crate::conversation::ConversationSurfaceSnapshot,
+    ) -> Result<(), ContextAssemblyError> {
+        let Some(status) = &self.status else {
+            return Ok(());
+        };
+        let native = NativeContextContributor::AgentStatus;
+        let owner = ContextContributorIdentity::Native(native);
+        if context.status_omitted {
+            let count = context.omissions.len();
+            context
+                .omissions
+                .retain(|omission| omission.source != owner);
+            if context.omissions.len() == count {
+                context.omission_overflow -= 1;
+            }
+            context.status_omitted = false;
+        }
+        context
+            .user_messages
+            .retain(|entry| entry.producer != owner);
+        context
+            .generation
+            .contributors
+            .retain(|item| item.identity != owner);
+        if let Some(proposal) = status.after_compaction(&context.opportunities, surface)? {
+            let entry = contribution_entry(&owner, proposal, ContributionPhase::RequestTime, 0)?;
+            context.append_native_entry(entry, native)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn register_native(
@@ -809,7 +904,10 @@ impl ContextAssembly {
         extensions.sort_by(|left, right| left.identity.cmp(&right.identity));
         let mut omissions = Vec::new();
         let mut omission_overflow = 0;
+        let mut status_omitted = false;
         let mut omit = |source: &ContextContributorIdentity, reason| {
+            status_omitted |= *source
+                == ContextContributorIdentity::Native(NativeContextContributor::AgentStatus);
             if omissions.len() < MAX_CONTRIBUTION_OMISSIONS {
                 omissions.push(ContributionOmission {
                     source: source.clone(),
@@ -945,6 +1043,7 @@ impl ContextAssembly {
                 .collect(),
             omissions,
             omission_overflow,
+            status_omitted,
             system_sections: native_sections,
             generation: ContextGeneration {
                 id: 0,
@@ -1185,7 +1284,9 @@ fn validated_text_bytes(content: &[UserContentBlock]) -> Result<usize, ContextAs
     let bytes = content
         .iter()
         .map(|block| match block {
-            UserContentBlock::Text(text) => text.text.len(),
+            UserContentBlock::Text(text) | UserContentBlock::RuntimeArchive(text) => {
+                text.text.len()
+            }
             UserContentBlock::UploadedFile(_)
             | UserContentBlock::Image(_)
             | UserContentBlock::File(_) => 0,
@@ -1214,13 +1315,14 @@ pub fn render_effective_system_prompt(sections: &[AcceptedSystemSection]) -> Str
 pub use rustx_types::context::assembly::UserContextLane;
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::message::content::TextBlock;
     use crate::message::types::AgentStatusGenerationMetadata;
 
-    fn input() -> ContributorInputSnapshot {
+    pub(crate) fn input() -> ContributorInputSnapshot {
         ContributorInputSnapshot {
+            restoring: false,
             pending_direct: Vec::new(),
             code_mode: None,
             attempt_id: AttemptId::new("attempt-1"),
@@ -1353,6 +1455,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn omitted_time_cannot_displace_mandatory_context_after_compaction() {
+        for mut assembly in [
+            ContextAssembly::new(),
+            ContextAssembly::with_overflowing_optional_failures(),
+        ] {
+            assembly
+                .register_status(Arc::new(crate::context::status::StatusContextContributor {
+                    engine: std::sync::Mutex::new(crate::context::AgentStatusEngine::default()),
+                    background: Arc::new(Vec::new),
+                    delegates: Arc::new(Vec::new),
+                    todo: Arc::new(|| None),
+                }))
+                .unwrap();
+            let required = "x".repeat(MAX_CONTEXT_TEXT_BYTES);
+            let message = user_message(&required);
+            assembly
+                .register_extension(
+                    "required",
+                    None,
+                    Arc::new(move |_: &ContributorInputSnapshot| {
+                        Ok(vec![ContextProposal::UserMessage(message.clone())])
+                    }),
+                )
+                .unwrap();
+            let mut accepted = assembly
+                .assemble(&input(), &NativeContextInput::default(), &[])
+                .await
+                .unwrap();
+            let conversation = crate::conversation::ConversationState::new();
+            for _ in 0..2 {
+                assembly
+                    .refresh_compacted_status(&mut accepted, &conversation)
+                    .unwrap();
+                assert_eq!(texts(&accepted), [required.as_str()]);
+                assert!(accepted.status_omitted);
+                if accepted.omission_overflow == 0 {
+                    assert_eq!(accepted.omissions.len(), 1);
+                    assert_eq!(
+                        accepted.omissions[0].source,
+                        ContextContributorIdentity::Native(NativeContextContributor::AgentStatus)
+                    );
+                } else {
+                    assert_eq!(accepted.omission_overflow, 2);
+                }
+                assert!(!assembly.status_expired(&conversation, &[], Some(&accepted)));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn optional_omissions_reserve_mandatory_bytes_and_preserve_order() {
         let required = "r".repeat(MAX_CONTEXT_TEXT_BYTES - 2);
         for reverse in [false, true] {
@@ -1398,20 +1550,27 @@ mod tests {
         }
     }
 
+    impl ContextAssembly {
+        pub(crate) fn with_overflowing_optional_failures() -> Self {
+            let mut assembly = ContextAssembly::new();
+            for index in (0..=MAX_CONTRIBUTION_OMISSIONS).rev() {
+                assembly
+                    .register_extension(
+                        format!("source-{index:04}"),
+                        None,
+                        Arc::new(OptionalProposals(Err(
+                            ContextAssemblyError::AcquisitionFailed("unavailable".into()),
+                        ))),
+                    )
+                    .unwrap();
+            }
+            assembly
+        }
+    }
+
     #[tokio::test]
     async fn optional_omissions_bound_acquisition_failures() {
-        let mut assembly = ContextAssembly::new();
-        for index in (0..=MAX_CONTRIBUTION_OMISSIONS).rev() {
-            assembly
-                .register_extension(
-                    format!("source-{index:04}"),
-                    None,
-                    Arc::new(OptionalProposals(Err(
-                        ContextAssemblyError::AcquisitionFailed("unavailable".into()),
-                    ))),
-                )
-                .unwrap();
-        }
+        let assembly = ContextAssembly::with_overflowing_optional_failures();
         let accepted = assembly
             .assemble(&input(), &NativeContextInput::default(), &[])
             .await

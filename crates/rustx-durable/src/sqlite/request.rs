@@ -98,8 +98,7 @@ impl RequestStore for SqliteConversationStore {
         let store = self.clone();
         let context = context.to_vec();
         let snapshot = snapshot.clone();
-        let admission =
-            admission.map(|admission| (admission.batch.clone(), admission.attempt, admission.turn));
+        let admission = admission.map(|admission| (admission.batch.clone(), admission.start));
         let result = self.write_batch_if(true, move |transaction| {
             let admission_epoch = store.conn.history_cache.capture(transaction)?;
             if document::position(transaction, &snapshot.request_id)?.is_some() {
@@ -125,9 +124,10 @@ impl RequestStore for SqliteConversationStore {
             let mut validation = admission
                 .as_ref()
                 .map(|_| super::append_validation::Batch::begin(&store.conn.append_validation));
-            let admission = if let Some((batch, attempt, turn)) = admission {
+            let admission = if let Some((batch, start)) = admission {
                 let watermark = batch.watermark();
-                let current = super::inbox::load_pending_until(transaction, watermark)?;
+                let mut current = super::inbox::load_pending_until(transaction, watermark)?;
+                crate::inbox::select_lane(&mut current, start.is_none());
                 let cut = super::compaction_resources::cut(transaction, &store.conversation_id)?;
                 if batch.conversation_id() != &store.conversation_id
                     || cut.ledger.0.checked_add(batch.items().len() as u64)
@@ -142,19 +142,19 @@ impl RequestStore for SqliteConversationStore {
                 {
                     return Ok(None);
                 }
+                let active = start.is_none().then(|| snapshot.identity.attempt_id.clone());
                 let mut adopted =
-                    store.adopt_pending_tx(transaction, validation.as_mut().unwrap(), watermark, None)?;
+                    store.adopt_pending_tx(transaction, validation.as_mut().unwrap(), watermark, active, true)?;
                 store.observe_idle_adoption(transaction, &mut adopted);
-                let events = super::attempt_start::insert(
-                    &store,
-                    transaction,
-                    attempt,
-                    turn,
-                )?;
+                let events = if let Some([attempt, turn]) = start {
+                    super::attempt_start::insert(&store, transaction, attempt, turn)?.to_vec()
+                } else {
+                    Vec::new()
+                };
                 process_death::reach("before:adopt_pending_batch");
                 Some(ModelAdmissionCommit {
                     adopted,
-                    events: events.into(),
+                    events,
                 })
             } else {
                 None
@@ -813,11 +813,8 @@ impl SqliteConversationStore {
         if self.consume_request_start_fault(RequestStartFaultOperation::AfterCompletionInsert) {
             return Err(storage("fault injected: after request-start event insert"));
         }
-        let contribution_emissions = if snapshot.identity.retry_number == 0 {
-            self.insert_contribution_emissions_tx(transaction, snapshot, timestamp)?
-        } else {
-            Vec::new()
-        };
+        let contribution_emissions =
+            self.insert_contribution_emissions_tx(transaction, snapshot, timestamp)?;
         let result = request_start_observation_tx(
             transaction,
             &self.conversation_id,
@@ -849,7 +846,11 @@ impl SqliteConversationStore {
         }
         let logical_step_origin = read_logical_step_progress_tx(transaction)?;
         let mut persisted_emissions = Vec::new();
-        for contribution in &snapshot.contributions {
+        for contribution in snapshot
+            .contributions
+            .iter()
+            .filter(|entry| snapshot.request_context_ids.contains(&entry.message_id))
+        {
             for emission in &contribution.emissions {
                 let emission_event = RuntimeEventEnvelope {
                     tool_occurrence: None,

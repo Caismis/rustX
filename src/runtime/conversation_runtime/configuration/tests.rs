@@ -212,7 +212,9 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
     let requests = model.requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
     assert!(
-        format!("{:?}", requests[0]).contains("terminal-notice"),
+        format!("{:?}", requests[0]).contains(
+            crate::runtime::subagent::terminal_message_id(&accepted.subagent_id).as_str()
+        ),
         "the single request is the subagent terminal continuation: {:?}",
         requests[0]
     );

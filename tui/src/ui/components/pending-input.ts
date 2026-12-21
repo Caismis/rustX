@@ -1,3 +1,4 @@
+import { isAttemptActive } from "../../presentation/state.ts";
 import { PasteGuard } from "../paste-guard.ts";
 import { Editor, matchesKey, Text, type TUI } from "@earendil-works/pi-tui";
 import type { AppServerSession } from "../../app-server/session.ts";
@@ -6,14 +7,18 @@ import { editorTheme } from "../theme.ts";
 import type { PopupContent } from "./popup-frame.ts";
 
 type Pending = NonNullable<InboundDiagnostics["pending"]>[number];
+export function queuedHumanInput(item: Pending): boolean {
+  return item.message.source === "human" && item.message.kind === "queued_message";
+}
 export function pendingText(item: Pending): string {
-  const preview=item.message.content.map(block => block.type === "text" ? block.text : "[attachment]").join("");
+  const preview=item.message.content.map(block => block.type === "text" ? block.text : block.type === "runtime_archive" ? "[runtime archive instructions]" : "[attachment]").join("");
   return item.deferred ? `${preview} [content deferred · /observation inbound.pending]` : preview;
 }
 /** Observations are captured on opening; stale CAS is a visible terminal result. */
 export class PendingInputView implements PopupContent {
   readonly editor: Editor;
   readonly items: Pending[];
+  readonly turnId?: string;
   #focused = false;
   get focused(): boolean { return this.#focused; }
   set focused(value: boolean) { this.#focused = value; this.editor.focused = value; }
@@ -29,12 +34,13 @@ export class PendingInputView implements PopupContent {
   readonly changed: () => void;
   constructor(tui: TUI, session: AppServerSession, close: () => void, changed: () => void) {
     this.session = session; this.close = close; this.changed = changed;
-    this.items = structuredClone((session.state.inbound.pending ?? []).filter(item => item.message.source === "human"));
+    if (isAttemptActive(session.state)) this.turnId = session.state.attempt?.attemptId;
+    this.items = structuredClone((session.state.inbound.pending ?? []).filter(queuedHumanInput));
     this.editor = new Editor(tui, editorTheme);
     this.editor.onSubmit = () => {};
   }
   popupTitle(): string { return "Queued input"; }
-  popupFooter(): string[] { return [this.#editing ? "Enter save · Esc back" : "↑↓ select · Enter edit text · Ctrl+D remove · Esc close"]; }
+  popupFooter(): string[] { return [this.#editing ? "Enter save · Esc back" : `↑↓ select · Enter edit text · ${this.turnId ? "Ctrl+S steer · " : ""}Ctrl+D remove · Esc close`]; }
   setBodyHeight(height: number): void { this.#height = height; }
   invalidate(): void {}
   handleInput(data: string): void {
@@ -52,6 +58,7 @@ export class PendingInputView implements PopupContent {
     }
     if (matchesKey(data, "up")) this.#selected = Math.max(0, this.#selected - 1);
     else if (matchesKey(data, "down")) this.#selected = Math.min(this.items.length - 1, this.#selected + 1);
+    else if (this.turnId && matchesKey(data, "ctrl+s")) void this.mutate(undefined, this.turnId);
     else if (matchesKey(data, "ctrl+d")) void this.mutate();
     else if (matchesKey(data, "enter")) {
       const item = this.items[this.#selected];
@@ -61,14 +68,15 @@ export class PendingInputView implements PopupContent {
     }
     this.changed();
   }
-  async mutate(text?: string): Promise<void> {
+  async mutate(text?: string, steerTurnId?: string): Promise<void> {
     const item = this.items[this.#selected];
     if (!item || this.#busy || this.#done) return;
     if(text !== undefined && item.deferred) { this.#notice="Deferred original input cannot be edited from a partial preview."; this.changed(); return; }
     const expected: MethodParams<"inbound/remove">["expected"] = { sequence: item.sequence, revision: item.revision };
     this.#busy = true;
     try {
-      if (text === undefined) await this.session.removePending(expected);
+      if (steerTurnId) await this.session.steerPending(expected, steerTurnId);
+      else if (text === undefined) await this.session.removePending(expected);
       else await this.session.editPending(expected, text);
       this.#notice = "Applied. Reopen to inspect the native queue.";
     } catch (error) { this.#notice = error instanceof Error ? error.message : String(error); }

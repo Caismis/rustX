@@ -59,7 +59,7 @@ for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] a
     await expect(editor).toBeEnabled(); await expect(editor).toHaveValue('');
     await expect(page.getByText('A-owned.txt', { exact: true })).toHaveCount(0);
     expect(wire.requests.filter(row => row.method === 'session/submissionIntent')).toHaveLength(0);
-    expect(wire.requests.filter(row => row.method === 'inbound/queue')).toHaveLength(0);
+    expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(0);
     expect((await fixture.control('requests')).requests).toHaveLength(0);
     expect(await readSourceHistory()).toEqual(sourceHistory);
     expect(wire.requests.filter(row => ['turn/interrupt', 'session/switchNode'].includes(row.method))).toEqual([]);
@@ -72,7 +72,7 @@ for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] a
     await expect.poll(() => wire.responses.filter(row => row.method === 'session/submissionIntent').length).toBe(1);
     expect(wire.requests.find(row => row.method === 'session/submissionIntent')!.params).toEqual({ session_id: target.id, node_id: target.active_node });
     expect(wire.responses.filter(row => row.method === 'thread/resume')).toHaveLength(1);
-    expect(wire.requests.filter(row => row.method === 'inbound/queue')).toHaveLength(0);
+    expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(0);
     expect(wire.requests.filter(row => row.method === 'session/uploadPrepare')).toHaveLength(1);
     expect((await fixture.control('requests')).requests).toHaveLength(0);
     gate.release();
@@ -83,7 +83,7 @@ for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] a
     expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
     expect(JSON.stringify(requests[0].body)).not.toContain('This unsent draft belongs to A');
     expect(JSON.stringify(requests[0].body)).not.toContain('A-owned.txt');
-    const sent = wire.requests.filter(row => row.method === 'inbound/queue');
+    const sent = wire.requests.filter(row => row.method === 'turn/start');
     expect(sent).toHaveLength(1); expect(sent[0].params.target.session_id).toBe(target.id);
     const uploads = wire.requests.filter(row => row.method === 'session/uploadPrepare');
     expect(uploads).toHaveLength(2);
@@ -168,7 +168,7 @@ for (const sendDuringRecovery of [false, true]) test(sendDuringRecovery
       await page.getByRole('button', { name: 'Send', exact: true }).click();
       await expect.poll(() => wire.responses.filter(row => row.method === 'session/submissionIntent').length).toBe(1);
       expect(wire.requests.find(row => row.method === 'session/submissionIntent')!.params).toEqual({ session_id: target.id, node_id: target.active_node });
-      expect(wire.requests.filter(row => row.method === 'inbound/queue' || row.method === 'session/uploadPrepare')).toEqual([]);
+      expect(wire.requests.filter(row => row.method === 'turn/start' || row.method === 'session/uploadPrepare')).toEqual([]);
       expect((await fixture.control('requests')).requests).toEqual([]);
     }
     gate.release();
@@ -183,7 +183,7 @@ for (const sendDuringRecovery of [false, true]) test(sendDuringRecovery
       expect(JSON.stringify(provider[0].body)).toContain(text);
       expect(provider[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo']);
       expect(provider[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
-      const inputs = wire.requests.filter(row => row.method === 'inbound/queue');
+      const inputs = wire.requests.filter(row => row.method === 'turn/start');
       expect(inputs).toHaveLength(1); expect(inputs[0].params.target).toEqual(targetClaim);
       const uploads = wire.requests.filter(row => row.method === 'session/uploadPrepare');
       expect(uploads).toHaveLength(1); expect(uploads[0].params).toMatchObject({ target: targetClaim, files: [{ name: 'B-local.txt' }] });
@@ -200,7 +200,7 @@ for (const sendDuringRecovery of [false, true]) test(sendDuringRecovery
     await expect(editor).toHaveValue(sendDuringRecovery ? '' : text);
     expect(wire.requests.slice(reconnectRequests).filter(row => row.method === 'thread/resume').map(row => row.params.threadId)).toEqual([target.active_conversation_id]);
     expect(wire.requests.filter(row => ['turn/steer', 'turn/interrupt'].includes(row.method))).toEqual([]);
-    for (const method of ['session/submissionIntent', 'inbound/queue']) expect(wire.requests.filter(row => row.method === method)).toHaveLength(sendDuringRecovery ? 1 : 0);
+    for (const method of ['session/submissionIntent', 'turn/start']) expect(wire.requests.filter(row => row.method === method)).toHaveLength(sendDuringRecovery ? 1 : 0);
     expect((await fixture.control('requests')).requests).toHaveLength(sendDuringRecovery ? 1 : 0);
     expect(gate.calls).toBe(1);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);

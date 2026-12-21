@@ -16,6 +16,25 @@ function pageAt(owner: CheckpointReadCut, domain: string, offset: number): Check
 }
 afterEach(cleanup);
 
+it('shows runtime archive instructions separately from the original report in request input', async () => {
+  const page: TraceFieldReader['page'] = async (owner, domain, offset) => {
+    const result = pageAt(owner, domain, offset);
+    const message: TraceRequestMessage = {
+      role: 'user', provenance: { type: 'request_only' }, message_id: 'report',
+      request_occurrence: { request_id: 'request-5', item_index: offset }, truncated: false,
+      blocks: [{ type: 'text', text: { text: 'Child report', truncated: false } },
+        { type: 'runtime_archive', text: { text: 'Read the archive', truncated: false } }],
+    };
+    result.items[0]!.value = message;
+    return result;
+  };
+  const reader = { page, value: vi.fn(), content: vi.fn() };
+  render(<RequestInput record={record} cut={cut} reader={reader} retry={vi.fn()} />);
+  fireEvent.click(await screen.findByText(/Retained history/));
+  expect(await screen.findByText('Child report')).toBeTruthy();
+  expect(screen.getByText('Runtime archive instructions').nextElementSibling?.textContent).toBe('Read the archive');
+});
+
 it('pins pages to the opened request cut, retries only the missing range and preserves equal occurrences', async () => {
   let fail = true;
   const page = vi.fn<TraceFieldReader['page']>(async (owner, domain, offset, current) => {

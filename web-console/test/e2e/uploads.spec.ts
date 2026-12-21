@@ -53,7 +53,7 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     expect(readFileSync(sourcePaths[1])).toEqual(png);
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await approveAndSettle('Source');
-    const input = wire.requests.find(request => request.method === 'inbound/queue')!.params.content;
+    const input = wire.requests.find(request => request.method === 'turn/start')!.params.content;
     expect(input.filter((block: any) => block.type === 'upload')).toHaveLength(2);
     expect(JSON.stringify(input)).not.toContain('artifact');
     const sourceRequest = (await fixture.control('requests')).requests[0].body;
@@ -168,7 +168,7 @@ test('24 files including a six MiB document use the binary lane without a model 
       expect(readFileSync(join(root, batch, name), 'utf8')).toBe(`note ${index}`);
     }
     expect(wire.requests.filter(request => request.method === 'session/uploadPrepare')).toHaveLength(24);
-    expect(wire.requests.filter(request => request.method === 'inbound/queue')).toHaveLength(0);
+    expect(wire.requests.filter(request => request.method === 'turn/start')).toHaveLength(0);
     expect((await fixture.control('requests')).requests).toHaveLength(0);
   } finally { await page.close(); const report = await fixture.stop(false); expect(report.requestCount).toBe(0); expect(report.failures).toEqual([]); }
 });
@@ -230,7 +230,7 @@ test('32 receipts survive restart, Retry and fork with a missing physical file',
     await page.getByRole('button', { name: 'Allow once', exact: true }).click();
     await expect(chat.getByText('Destination upload read through native Tool.', { exact: true })).toBeVisible();
     await expectSettled(page, wire);
-    const replay = wire.requests.filter(row => row.method === 'inbound/queue').at(-1)!.params.content;
+    const replay = wire.requests.filter(row => row.method === 'turn/start').at(-1)!.params.content;
     expect(replay).toHaveLength(33);
     expect(replay).toContainEqual({ type: 'text', text: 'Use my uploaded files' });
     expect(replay).toContainEqual(expect.objectContaining({ type: 'upload', session_id: session }));

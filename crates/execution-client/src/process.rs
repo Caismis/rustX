@@ -57,6 +57,12 @@ struct Journal {
 }
 
 impl Journal {
+    fn running(&self) -> OperationState {
+        OperationState::Running {
+            output_bytes: self.stdout.total.saturating_add(self.stderr.total).into(),
+        }
+    }
+
     fn stream(&mut self, stream: ProcessStream) -> &mut StreamStats {
         match stream {
             ProcessStream::Stdout | ProcessStream::Pty => &mut self.stdout,
@@ -2169,14 +2175,17 @@ async fn run_operation(
             if let Some(Record::Full(op)) = guard.records.get_mut(&key.operation)
                 && matches!(op.state, OperationState::Starting)
             {
-                op.state = OperationState::Running;
+                op.state = op.journal.running();
             }
         }
         if !exit_published && witness.exited() {
             exit_published = true;
             let mut guard = inner.lock().expect("operation registry");
             if let Some(Record::Full(op)) = guard.records.get_mut(&key.operation)
-                && matches!(op.state, OperationState::Running | OperationState::Starting)
+                && matches!(
+                    op.state,
+                    OperationState::Running { .. } | OperationState::Starting
+                )
             {
                 op.state = OperationState::Exited {
                     exit_code: witness.exit_code(),
@@ -2501,6 +2510,9 @@ fn push(inner: &Mutex<Inner>, key: &ProcessOperationKey, stream: ProcessStream, 
             let stats = op.journal.stream(stream);
             stats.total += bytes.len() as u64;
             stats.truncated |= !bytes.is_empty();
+        }
+        if matches!(op.state, OperationState::Running { .. }) {
+            op.state = op.journal.running();
         }
     }
 }
@@ -3984,7 +3996,7 @@ mod tests {
                 while !matches!(
                     ops.dispatch(ProcessRequest::Query { key: key.clone() }),
                     ProcessReply::State {
-                        state: OperationState::Running,
+                        state: OperationState::Running { .. },
                         ..
                     }
                 ) {
@@ -4206,6 +4218,44 @@ mod tests {
                 .store(true, std::sync::atomic::Ordering::Release);
         })
         .unwrap();
+    }
+
+    #[test]
+    fn bash_running_observations_count_both_streams_and_ignore_query_traffic() {
+        for command in [
+            "printf ready >&2; exec sleep 30",
+            "printf ready; exec sleep 30",
+        ] {
+            assert!(supervisor_staged());
+            let directory = tempfile::tempdir().unwrap();
+            let admission = admission(directory.path());
+            let ops = Arc::new(Operations::new(admission.clone()).unwrap());
+            let key = register_bash_capture(&ops, &admission, command, true);
+            ops.dispatch(ProcessRequest::Start { key: key.clone() });
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let observed = loop {
+                let reply = ops.query(key.clone());
+                if matches!(
+                    reply,
+                    ProcessReply::State {
+                        state: OperationState::Running { output_bytes },
+                        ..
+                    } if output_bytes.get() == 5
+                ) {
+                    break reply;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "missing output observation: {reply:?}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(ops.query(key.clone()), observed);
+            ops.cancel(&key);
+            let result = await_settled(&ops, &key);
+            assert_eq!(result.stderr_total.get() + result.stdout_total.get(), 5);
+            ops.shutdown().unwrap();
+        }
     }
 
     #[test]
@@ -5062,7 +5112,7 @@ mod tests {
         ops.dispatch(ProcessRequest::Start { key: key.clone() });
         for _ in 0..200 {
             if let ProcessReply::State {
-                state: OperationState::Running,
+                state: OperationState::Running { .. },
                 ..
             } = ops.dispatch(ProcessRequest::Query { key: key.clone() })
             {
@@ -5133,7 +5183,7 @@ mod tests {
         ops.dispatch(ProcessRequest::Start { key: key.clone() });
         for _ in 0..200 {
             if let ProcessReply::State {
-                state: OperationState::Running,
+                state: OperationState::Running { .. },
                 ..
             } = ops.dispatch(ProcessRequest::Query { key: key.clone() })
             {

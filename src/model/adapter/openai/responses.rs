@@ -1824,6 +1824,12 @@ fn translate_user_input<'a>(
                     text: Cow::Borrowed(&text.text),
                 });
             }
+            crate::message::types::UserContentBlock::RuntimeArchive(text) => {
+                content.push(WirePart::Text {
+                    r#type: "input_text",
+                    text: Cow::Owned(crate::model::render_runtime_archive(&text.text)),
+                });
+            }
             crate::message::types::UserContentBlock::Image(image) => {
                 content.push(WirePart::Image(responses_image_part(image, images)?));
             }

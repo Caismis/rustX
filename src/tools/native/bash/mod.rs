@@ -94,7 +94,7 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
          Foreground waiting defaults to 120 seconds. Set timeout_seconds to a positive number of seconds to \
          change the wait. A command still running then continues as the same background Job. \
          Set run_in_background to true for immediate background execution. Background Jobs ignore \
-         timeout_seconds and have no execution deadline. Completion arrives in the conversation automatically. \
+         timeout_seconds and have no execution deadline. Use job_intent to continue, monitor failures only, or record the outcome. \
          Do not restart the command or poll rapidly. For example, {\"command\":\"cargo build\",\"run_in_background\":true}",
         policy,
         remote::command_schema(),

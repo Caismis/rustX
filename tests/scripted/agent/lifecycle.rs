@@ -795,7 +795,9 @@ fn text_of(content: &[UserContentBlock]) -> String {
     content
         .iter()
         .map(|block| match block {
-            UserContentBlock::Text(text) => text.text.clone(),
+            UserContentBlock::Text(text) | UserContentBlock::RuntimeArchive(text) => {
+                text.text.clone()
+            }
             UserContentBlock::UploadedFile(_)
             | UserContentBlock::Image(_)
             | UserContentBlock::File(_) => String::new(),
@@ -896,7 +898,7 @@ fn bootstrap_revision() -> rustx::conversation::SurfaceRevision {
 fn context_runtime(model: &Arc<FakeModel>, assembly: ContextAssembly) -> ContextRuntime {
     ContextRuntime::for_attempt_with_assembly(
         Arc::new(DefaultTokenEstimator),
-        Some(rustx::context::AgentStatusEngine::default()),
+        None,
         assembly,
         &support::attempt_model(model.clone(), "fake-model"),
         rustx::model::ModelTimeoutPolicy::default(),

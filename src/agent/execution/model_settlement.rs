@@ -34,6 +34,7 @@ impl AgentExecution<'_> {
             .as_ref()
             .map(|gate| gate.lock().expect("steering admission"));
         let publication_lease = (!has_tools).then(|| mailbox.pending_publication());
+        let mut staged = None;
         let committed = (|| {
             let boundary = if has_tools {
                 None
@@ -44,11 +45,11 @@ impl AgentExecution<'_> {
                     ))
                 })?;
                 let batch = batch.filter(|batch| {
-                    stop_hooks.is_none()
-                        || batch
-                            .items()
-                            .iter()
-                            .any(|item| item.message().source == crate::message::UserSource::Human)
+                    batch.items().iter().any(|item| {
+                        item.message().kind == crate::message::types::InboundKind::Message
+                            && (stop_hooks.is_none()
+                                || item.message().source == crate::message::UserSource::Human)
+                    })
                 });
                 if let Some(batch) = &batch {
                     for item in batch.items() {
@@ -57,9 +58,14 @@ impl AgentExecution<'_> {
                     }
                 }
                 Some(ModelTurnBoundary {
-                    pending_watermark: batch
-                        .as_ref()
-                        .map(crate::runtime::inbound::InboundBatch::watermark),
+                    pending: batch.map(|batch| {
+                        if batch.requires_request_commit() {
+                            staged = Some(batch);
+                            crate::durable::BoundaryInput::StageForRequest
+                        } else {
+                            crate::durable::BoundaryInput::Adopt(batch.watermark())
+                        }
+                    }),
                     turn_completed: self.event_envelope(RuntimeEvent::TurnCompleted),
                     attempt_completed: self.event_envelope(RuntimeEvent::AttemptCompleted {
                         attempt_id: self.request.attempt_id.clone(),
@@ -110,6 +116,9 @@ impl AgentExecution<'_> {
             return Ok(None);
         };
         self.record_persisted_event(boundary.turn_completed);
+        if let Some(staged) = staged {
+            self.stage_step(staged);
+        }
         if let Some(adopted) = boundary.adopted {
             let adopted = publication_lease
                 .as_ref()

@@ -226,7 +226,7 @@
     "type": "function",
     "function": {
       "name": "bash",
-      "description": "Run one non-interactive Bash command in the workspace. Use description for a short UI label. Foreground waiting defaults to 120 seconds. Set timeout_seconds to a positive number of seconds to change the wait. A command still running then continues as the same background Job. Set run_in_background to true for immediate background execution. Background Jobs ignore timeout_seconds and have no execution deadline. Completion arrives in the conversation automatically. Do not restart the command or poll rapidly. For example, {\"command\":\"cargo build\",\"run_in_background\":true}",
+      "description": "Run one non-interactive Bash command in the workspace. Use description for a short UI label. Foreground waiting defaults to 120 seconds. Set timeout_seconds to a positive number of seconds to change the wait. A command still running then continues as the same background Job. Set run_in_background to true for immediate background execution. Background Jobs ignore timeout_seconds and have no execution deadline. Use job_intent to continue, monitor failures only, or record the outcome. Do not restart the command or poll rapidly. For example, {\"command\":\"cargo build\",\"run_in_background\":true}",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -251,8 +251,28 @@
           },
           "run_in_background": {
             "type": "boolean",
-            "description": "Start a Job immediately. Defaults to false. Completion is delivered automatically.",
+            "description": "Start a Job immediately. Defaults to false.",
             "default": false
+          },
+          "job_intent": {
+            "type": "string",
+            "enum": [
+              "continue",
+              "failure_only",
+              "record_only"
+            ],
+            "description": "If this becomes a Job, continue after completion (default), monitor failures only, or record the outcome without waking the Agent.",
+            "default": "continue"
+          },
+          "job_kind": {
+            "type": "string",
+            "enum": [
+              "ordinary",
+              "service",
+              "expected_wait"
+            ],
+            "description": "Expected Job behavior. Use `service` for a long-lived server or `expected_wait` for a command intended to wait quietly.",
+            "default": "ordinary"
           },
           "elevation_reason": {
             "type": "string",

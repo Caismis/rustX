@@ -593,6 +593,11 @@ fn requirement_07_agent_status_is_excluded_from_normal_transcript() {
             correlation: None,
         })
         .expect("status context acceptance");
+    let pending = store.select_pending_batch().unwrap().unwrap();
+    assert!(
+        pending.for_idle().is_none(),
+        "status alone cannot start work"
+    );
     assert_eq!(
         store
             .load_transcript_page(None, 10)

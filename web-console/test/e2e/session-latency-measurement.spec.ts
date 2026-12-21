@@ -196,7 +196,7 @@ test('measure native Fork, warm navigation and resident reattachment', async ({ 
     expect(evidence.rpc.filter(row => row.method === 'thread/fork')).toHaveLength(1);
     expect(evidence.rpc.filter(row => row.method === 'thread/resume')).toHaveLength(3);
     expect(evidence.rpc.filter(row => row.method === 'session/detach')).toHaveLength(1);
-    expect(evidence.rpc.filter(row => row.method === 'inbound/queue')).toHaveLength(1);
+    expect(evidence.rpc.filter(row => row.method === 'turn/start')).toHaveLength(1);
     const start = evidence.marks.find(row => row.kind === 'phase' && row.name === 'warm')!.time;
     const end = evidence.marks.find(row => row.kind === 'phase' && row.name === 'close-view')!.time;
     expect(evidence.rpc.filter(row => row.method === 'thread/resume' && row.start > start && row.start < end)).toHaveLength(0);
@@ -233,7 +233,7 @@ test('measure Retry preparation separately from model generation', async ({ page
     const branch = evidence.rpc.filter(row => row.method === 'session/branch');
     const switching = evidence.rpc.filter(row => row.method === 'session/switchNode');
     const attach = evidence.rpc.filter(row => row.method === 'thread/resume').at(-1)!;
-    const input = evidence.rpc.filter(row => row.method === 'inbound/queue');
+    const input = evidence.rpc.filter(row => row.method === 'turn/start');
     expect(branch).toHaveLength(1); expect(switching).toHaveLength(1); expect(input).toHaveLength(3);
     expect(switching[0].start).toBeGreaterThanOrEqual(branch[0].end!);
     expect(attach.start).toBeGreaterThanOrEqual(switching[0].end!);

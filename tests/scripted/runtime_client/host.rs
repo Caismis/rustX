@@ -930,8 +930,8 @@ async fn agent_status_is_composed_exactly_once_per_request() {
     );
     assert_eq!(
         captures,
-        with_status.len(),
-        "exactly one capture per model request that receives Agent Status"
+        requests.len(),
+        "Time evaluates every primary request"
     );
     assert_eq!(
         evaluations, captures,
@@ -948,7 +948,7 @@ async fn agent_status_is_composed_exactly_once_per_request() {
         .collect();
     assert_eq!(
         status_events.len(),
-        captures,
+        with_status.len(),
         "one Runtime Client status event per composition"
     );
     for (client, (_, model)) in status_events.iter().zip(with_status.iter()) {

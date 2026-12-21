@@ -95,7 +95,7 @@ function nativeModel() {
 it('hero and committed Session retain the exact composer card/input; internal phases add no layout rows', async () => {
   await server.connect(); nativeModel();
   modelPreferences().select(endpoint, { model: 'fixture/chosen' });
-  server.held.add('thread/start'); server.held.add('thread/resume'); server.held.add('inbound/queue');
+  server.held.add('thread/start'); server.held.add('thread/resume'); server.held.add('turn/start');
   await act(async () => { render(<App client={server.client} workspaceHost={host()}/>); });
   fireEvent.click(screen.getByRole('button', { name: 'Choose Workspace' }));
   await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Workspace A' })));
@@ -112,9 +112,9 @@ it('hero and committed Session retain the exact composer card/input; internal ph
   const attached = await server.waitFor('thread/resume', 1);
   expect(input()).toBe(message); expect(message.closest('[data-composer-card]')).toBe(card);
   expect(document.querySelector('#session-view')?.getAttribute('data-phase')).toBe('active');
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
   await act(async () => server.reply(attached));
-  const sent = await server.waitFor('inbound/queue', 1);
+  const sent = await server.waitFor('turn/start', 1);
   expect(input()).toBe(message); expect(message.value).toBe('');
   expect(document.querySelector('[data-pending-message]')?.textContent).toContain('first task');
   await act(async () => server.reply(sent));
@@ -307,7 +307,7 @@ it('typing while attachment is held offers the model picker without calling nati
 });
 
 it('files selected before first attachment retain exact draft identity and submit once after attachment', async () => {
-  await server.connect(); nativeModel(); server.held.add('thread/resume');server.held.add('inbound/queue');
+  await server.connect(); nativeModel(); server.held.add('thread/resume');server.held.add('turn/start');
   const file=new File(['original bytes'],'note.txt',{type:'text/plain'});
   const upload=vi.spyOn(server.client,'upload').mockImplementation(async(session,files,_gate,operation)=>{
     expect(session).toBe('A');expect(files).toEqual([file]);
@@ -325,7 +325,7 @@ it('files selected before first attachment retain exact draft identity and submi
   expect(owner.snapshot()[0]).toBe(before);expect(input()).toBe(message);expect(message.value).toBe('exact draft');
   expect(upload).not.toHaveBeenCalled();
   await act(async()=>fireEvent.click(screen.getByRole('button',{name:'Send'})));
-  const start=await server.waitFor('inbound/queue',1);expect(upload).toHaveBeenCalledOnce();
+  const start=await server.waitFor('turn/start',1);expect(upload).toHaveBeenCalledOnce();
   expect(server.requests.filter(row=>row.request.method==='thread/start')).toHaveLength(0);
   expect(JSON.stringify(start.params)).toContain('exact draft');expect(JSON.stringify(start.params)).toContain('file-0');
   await act(async()=>server.reply(start));
@@ -334,7 +334,7 @@ it('files selected before first attachment retain exact draft identity and submi
 
 it('cold sessions accept a prompt while initialization is held, then admit it exactly once', async () => {
   await server.connect(); nativeModel();
-  server.held.add('thread/resume'); server.held.add('inbound/queue');
+  server.held.add('thread/resume'); server.held.add('turn/start');
   await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost}/>); });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
   const opening = await server.waitFor('thread/resume', 1);
@@ -349,16 +349,16 @@ it('cold sessions accept a prompt while initialization is held, then admit it ex
   expect(document.querySelector('[data-first-submission="attaching"]')?.getAttribute('aria-label')).toBe('Sending…');
   expect(document.querySelector('[data-first-submission="attaching"]')?.textContent).toBe('');
   expect(message.value).toBe('');
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
   await act(async () => fireEvent.click(screen.getByRole('tab', { name: 'Trajectory' })));
   expect(screen.getByRole('searchbox')).toBeTruthy();
   await act(async () => fireEvent.click(screen.getByRole('tab', { name: 'Chat' })));
   expect(screen.getByText('send while connecting')).toBeTruthy();
   await act(async () => server.reply(opening));
-  const start = await server.waitFor('inbound/queue', 1);
+  const start = await server.waitFor('turn/start', 1);
   expect(JSON.stringify(start.params)).toContain('send while connecting');
   await act(async () => server.reply(start));
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'thread/start')).toHaveLength(0);
 });
 
@@ -372,7 +372,7 @@ it('a cold connection failure keeps the unsent prompt recoverable without dispat
   await act(async () => server.socket.deliver({ jsonrpc: '2.0', id: opening.id, error: { code: -32000, message: 'Runtime initialization failed' } }));
   expect(input().value).toBe('retain on connection failure');
   expect(firstSubmissions(server.client).session('A')?.phase).toBe('failed');
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
 });
 
 it('restoring a cold selected view does not retire its own in-flight admission', async () => {
@@ -403,7 +403,7 @@ it('cold composer reads native model and whole-conversation usage before runtime
 });
 
 it('cold /model uses the workspace catalog and applies the last choice before the queued prompt', async () => {
-  await server.connect(); nativeModel(); server.held.add('thread/resume'); server.held.add('session/setModel'); server.held.add('inbound/queue');
+  await server.connect(); nativeModel(); server.held.add('thread/resume'); server.held.add('session/setModel'); server.held.add('turn/start');
   await act(async () => { render(<App client={server.client} workspaceHost={host()}/>); });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
   const opening = await server.waitFor('thread/resume', 1);
@@ -419,9 +419,9 @@ it('cold /model uses the workspace catalog and applies the last choice before th
   await act(async () => server.reply(opening));
   const selection = await server.waitFor('session/setModel', 1);
   expect(selection.params).toMatchObject({ config: { model: 'fixture/chosen' } });
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
   await act(async () => server.reply(selection));
-  const start = await server.waitFor('inbound/queue', 1);
+  const start = await server.waitFor('turn/start', 1);
   expect(server.client.getSnapshot().views.A.snapshot?.model?.configured.model).toBe('fixture/chosen');
   expect(server.client.getSnapshot().views.A.modelIntent).toBeUndefined();
   await act(async () => server.reply(start));
@@ -439,6 +439,6 @@ it.each(['release', 'switch'] as const)('Composer controls agree with synchronou
   await act(async () => { work = transition === 'release' ? server.client.release('A') : server.client.switchNode('A', 'node-A'); });
   expect(send).toHaveProperty('disabled', true); expect(input().value).toBe('preserved draft');
   await expect(server.client.send('A', 'not admitted')).rejects.toThrow('not authoritatively attached');
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
   await act(async () => { server.reply(await server.waitFor(method, 1)); await work; });
 });

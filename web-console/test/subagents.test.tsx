@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { SubagentsProgress, SubagentsSection } from '../src/app/agent/SessionPanelSubagents';
 import { AgentConversationContext, SubagentContext } from '../src/app/agent/subagent-context';
 import { Message } from '../src/app/agent/Message';
+import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { RuntimeFacts } from './runtime-facts';
 import { SubagentAside, SubagentScope, SubagentHeader, SubagentSurface } from '../src/app/agent/Subagents';
@@ -15,6 +16,15 @@ const servers: Server[] = [];
 afterEach(() => { cleanup(); for (const server of servers.splice(0)) server.client.disconnect(); });
 const agent: RuntimeClientAgent = { title: 'Research', agent_id: 'child', agent: 'Research', parent_agent_id: 'root', child_conversation_id: 'child-conversation', activation_id: 'activation', state: 'inactive', activation_state: 'succeeded', definition_digest: 'd', profile_digest: 'p', started_at: '2026-10-08T00:00:00Z', observation: { attempt_id: null, revision: '1', activity: { type: 'awaiting_activity' }, counters: { model_requests: 1, model_retries: 0, tool_executions: 0 } }, workspace: '/workspace' };
 const report: MessageBlock = { role: 'user', id: 'return', source: { agent: { agent_id: 'child' } }, content: [{ type: 'text', text: '**Research result**' }] };
+it('labels runtime archive instructions separately from the child report', () => {
+  const ui = render(<Message message={{ ...report, content: [...report.content, { type: 'runtime_archive', text: 'Read the archive' }] }}/>);
+  const toggle = ui.getByRole('button', { name: /Message from/ });
+  expect(toggle.textContent).not.toContain('Read the archive');
+  fireEvent.click(toggle);
+  expect(ui.getByText('Runtime archive instructions').parentElement?.textContent).toContain('Read the archive');
+  expect(ui.container.querySelector('strong')?.textContent).toBe('Research result');
+});
+
 it('agent return is a context disclosure, while a human message remains a user bubble', () => {
   const s = snapshot(); s.transcript = { entries: [{ cursor: '1', item: { type: 'message', message: report } }] };
   const ui = render(<AgentTranscript snapshot={s}/>);
@@ -377,6 +387,58 @@ it('native task titles identify returns while the direct parent uses the ordinar
   expect(ui.getByRole('button', { name: 'Copy' })).toBeTruthy();
   expect(ui.container.querySelector('time')?.dateTime).toBe(task.timestamp);
   expect(task.source).toEqual({ agent: { agent_id: agent.parent_agent_id } });
+});
+
+it('keeps a delegated task attributed and copyable without a human bubble', () => {
+  const task: MessageBlock = { ...report, source: { agent: { agent_id: agent.parent_agent_id } } };
+  const entry = { cursor: '2', inbound: { trigger: 'continuation' as const, followup: true }, item: { type: 'message' as const, message: task } };
+  const ui = render(<AgentConversationContext value={agent}><AgentTranscript snapshot={{ ...snapshot(), transcript: { entries: [entry] } }}/></AgentConversationContext>);
+  const article = ui.getByRole('article', { name: 'Message from parent agent' });
+  expect(article.querySelector('[data-turn-trigger]')?.textContent).toContain('Turn started by Parent agent');
+  expect(ui.getByRole('button', { name: 'Copy' })).toBeTruthy();
+  expect(ui.container.querySelector('[data-chat-flow-kind="user"]')).toBeNull();
+});
+
+it('replays a deferred parent task with its original attribution and complete copy across pages', async () => {
+  const server = new Server(); servers.push(server); await server.attached('A');
+  const base = snapshot(), cut = checkpoint(base).read_cut;
+  const descriptor = {
+    identity: 'delegated', locator: { type: 'by_ledger_position' as const, position: 17 }, role: 'user' as const, kind: 'queued_message' as const,
+    agent_id: agent.parent_agent_id, source_label: 'agent', inbound: { trigger: 'continuation' as const, followup: true },
+    block_count: '33', tool_call_count: '0', tool_calls: [], content: [],
+    collections: [{ domain: 'messages.ledger:17.blocks', revision: '1', total: '33', loaded: '0', next_offset: '0' }],
+  };
+  const transcript = { entries: [], deferred_entries: [{ offset: '17', identity: 'delegated', value: descriptor, deferred: true, content: [] }] };
+  const texts = Array.from({ length: 33 }, (_, i) => 'Part ' + i + '.');
+  server.handlers.set('conversation/checkpointPage', request => {
+    if (request.method !== 'conversation/checkpointPage') throw Error('Unexpected read');
+    const { domain, offset, agent_id } = request.params;
+    expect([domain, agent_id]).toEqual(['messages.ledger:17.blocks', agent.agent_id]);
+    const items = texts.slice(offset, offset + 32).map((text, i) => ({ offset: String(offset + i), identity: 'text', value: { type: 'text', text }, content: [], deferred: false }));
+    return { type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain, total: '33', items, next_offset: offset ? null : '32', collections: [] } };
+  });
+  const copy = vi.fn();
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copy } });
+  try {
+    const replay = () => render(<AgentConversationContext value={agent}><JournalSourceProvider source={{ client: server.client, target: server.target('A'), agentId: agent.agent_id, cut: () => cut, owned: () => true }} messages={[]} transcript={transcript}>
+      <AgentTranscript snapshot={{ ...base, message_descriptors: [descriptor], transcript }}/>
+    </JournalSourceProvider></AgentConversationContext>);
+    for (const time of [1, 2]) {
+      const ui = replay();
+      const article = ui.getByRole('article', { name: 'Message from parent agent' });
+      expect(article.querySelector('[data-turn-trigger]')?.textContent).toContain('Turn started by Parent agent');
+      fireEvent.click(ui.getByRole('button', { name: /Turn started by Parent agent/ }));
+      await ui.findByText('Part 0.');
+      fireEvent.click(ui.getByRole('button', { name: 'Copy' }));
+      await waitFor(() => expect(copy).toHaveBeenCalledTimes(time));
+      expect(copy).toHaveBeenLastCalledWith(texts.join(''));
+      ui.unmount();
+    }
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  }
 });
 
 it('a parent canonical head keeps its bubble, time and Copy when the native transcript catches up', () => {

@@ -1,3 +1,4 @@
+import { backgroundWork } from "../../../../protocol/app-server/work-evidence.ts";
 import type {
   AgentStatusView,
   RuntimeClientStatusSection,
@@ -9,8 +10,6 @@ const STATUS_GLYPH = "◇";
 const VALUE_LIMIT = 64;
 
 const DETAIL_LIMIT = 160;
-
-const DETAIL_ENTRY_LIMIT = 6;
 
 /**
  * One typed section, reduced to presentation values.
@@ -61,22 +60,32 @@ function facetOf(
       };
     }
     case "background_executions": {
-      const executions = section.executions ?? [];
-      const total = executions.length + section.omitted_count;
-      if (total === 0) {
-        return undefined;
-      }
-      const values = executions
-        .slice(0, DETAIL_ENTRY_LIMIT)
-        .map((execution) =>
-          clip(
-            `${execution.tool_name} · ${execution.state}`,
-            DETAIL_LIMIT,
-          ),
-        );
-      const hidden =
-        section.omitted_count +
-        Math.max(0, executions.length - DETAIL_ENTRY_LIMIT);
+      const { total, visible, hidden } = backgroundWork(section);
+      if (!total) return undefined;
+      const values = visible.map((row) => {
+        if (row.kind === "child") {
+          const state = {
+            active: "active",
+            approval: "waiting for approval",
+            questionnaire: "waiting for input",
+            review: "waiting for review",
+          }[row.state];
+          return clip(`Agent ${row.id} · ${state} · ${row.name}`, DETAIL_LIMIT);
+        }
+        const parts = [row.name, row.state];
+        if (row.id) parts.unshift(`#${row.id}`);
+        for (const detail of row.details) {
+          switch (detail.kind) {
+            case "service": parts.push("service"); break;
+            case "waiting": parts.push("expected wait"); break;
+            case "restore": parts.push("active after compaction"); break;
+            case "long_running": parts.push(`${detail.minutes} min elapsed`); break;
+            case "quiet": parts.push(`no output for ${detail.minutes} min`); break;
+            case "unchanged_progress": parts.push(`measured progress unchanged for ${detail.minutes} min`); break;
+          }
+        }
+        return clip(parts.join(" · "), DETAIL_LIMIT);
+      });
       if (hidden > 0) {
         values.push(`… and ${hidden} more`);
       }

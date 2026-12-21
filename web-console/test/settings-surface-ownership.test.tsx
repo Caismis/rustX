@@ -36,7 +36,7 @@ it('S1-01 User Settings opens with zero Sessions and zero Workspaces without hid
   expect(sourcesReads(s)).toHaveLength(1);
   expect(sourcesReads(s)[0][0]).toEqual({ method: 'configuration/sourcesRead', params: { target: { kind: 'user' } } });
   const names = s.request.mock.calls.map(([op]) => op.method);
-  expect(names.some(name => ['thread/start', 'thread/resume', 'session/effectiveConfiguration', 'inbound/queue', 'configuration/reconcile'].includes(name))).toBe(false);
+  expect(names.some(name => ['thread/start', 'thread/resume', 'session/effectiveConfiguration', 'turn/start', 'configuration/reconcile'].includes(name))).toBe(false);
   expect(screen.queryByLabelText('Configuration owner')).toBeNull();
 });
 

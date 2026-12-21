@@ -277,7 +277,9 @@ impl<'a> AgentExecution<'a> {
                 }
                 Err(error) => self.record_event_failure(&error),
             }
-        } else if !std::mem::take(&mut self.next_turn_started) && self.staged_inbound.is_none() {
+        } else if !std::mem::take(&mut self.next_turn_started)
+            && !matches!(self.staged_inbound, Some(super::StagedInbound::Initial(_)))
+        {
             self.emit(RuntimeEvent::TurnStarted);
         }
         if let Some(message) = self.durable_failure.clone() {
@@ -341,6 +343,9 @@ impl<'a> AgentExecution<'a> {
                         .get_mut()
                         .expect("Schedule authorization") = None;
                     self.context_runtime.engine.clear_media();
+                    if self.staged_inbound.is_none() {
+                        continue;
+                    }
                     match self.refresh_staged_inbound() {
                         Ok(true) => (),
                         Ok(false) => return Some(self.cancelled_terminal()),
@@ -897,23 +902,42 @@ impl<'a> AgentExecution<'a> {
         self.continuation_owner = None;
     }
 
+    pub(super) fn stage_step(&mut self, batch: crate::runtime::inbound::InboundBatch) {
+        self.pending_fresh_inbound = Some(
+            FreshInboundTurn::new(
+                batch
+                    .items()
+                    .iter()
+                    .map(|item| item.message().id.clone())
+                    .collect(),
+            )
+            .expect("selected step has unique inputs"),
+        );
+        self.staged_inbound = Some(super::StagedInbound::Step(batch));
+    }
+
     fn refresh_staged_inbound(&mut self) -> Result<bool, Terminal> {
-        let watermark = self
-            .staged_inbound
-            .as_ref()
-            .expect("stale staged input")
-            .watermark();
-        let current = self
-            .tool_runtime
-            .mailbox()
-            .select_pending_batch()
-            .map_err(|error| self.durable_failure_terminal("read changed pending input", &error))?;
-        let batch = self.staged_inbound.as_mut().expect("stale staged input");
-        batch.items = current
-            .into_iter()
-            .flat_map(|current| current.items)
-            .filter(|item| item.sequence() <= watermark)
-            .collect();
+        let staged = self.staged_inbound.as_ref().expect("stale staged input");
+        let mailbox = self.tool_runtime.mailbox();
+        let current = match staged {
+            super::StagedInbound::Step(_) => mailbox
+                .select_steering_batch()
+                .map(|batch| batch.map(super::StagedInbound::Step)),
+            super::StagedInbound::Initial(_) => mailbox
+                .select_idle_batch()
+                .map(|batch| batch.map(super::StagedInbound::Initial)),
+        }
+        .map_err(|error| self.durable_failure_terminal("read changed pending input", &error))?;
+        let Some(current) = current else {
+            if let Some(super::StagedInbound::Initial(batch)) = &mut self.staged_inbound {
+                batch.items.clear();
+                return Ok(false);
+            }
+            self.staged_inbound = None;
+            self.pending_fresh_inbound = None;
+            return Ok(true);
+        };
+        let batch = self.staged_inbound.insert(current).batch();
         self.pending_fresh_inbound = FreshInboundTurn::new(
             batch
                 .items()
@@ -1020,6 +1044,10 @@ impl<'a> AgentExecution<'a> {
                     });
                 }
             }
+        }
+        if batch.requires_request_commit() {
+            self.stage_step(batch);
+            return Ok(true);
         }
         let adopted = mailbox
             .adopt_pending_batch(&batch, Some(self.request.attempt_id.clone()))

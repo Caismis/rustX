@@ -40,14 +40,8 @@ impl NativeAttemptOutcome {
 pub enum CancelAttemptError {
     /// No attempt with the given identity is currently cancellable.
     NoCurrentAttempt,
-    /// Storage or lifecycle refusal prevented an autonomous Goal attempt's
-    /// pause operation. A superseded exact reference is an intentional no-op
-    /// and successful cancellation, never this error.
-    ///
-    /// The attempt was still cancelled. Nothing pretends the Goal is paused:
-    /// the durable phase is whatever storage actually holds, and a storage
-    /// fault has additionally fenced further runtime admission.
-    GoalPauseFailed {
+    /// Cancellation was requested but pausing admission or the active Goal failed.
+    PauseFailed {
         /// The durable or lifecycle diagnostic that refused the pause.
         diagnostic: String,
     },
@@ -84,7 +78,12 @@ impl RuntimeInner {
                 Arc::new(self.auxiliary_executor.clone()),
             )
             .expect("admission validated this model against the session context policy");
-        let context_runtime = context_runtime.with_runtime_resources(&resources);
+        let mut context_runtime = context_runtime.with_runtime_resources(&resources);
+        if let Some(registry) = self.subagents.clone() {
+            context_runtime
+                .native_composition
+                .with_delegates(Arc::new(move || registry.delegated_work()));
+        }
         let (
             record_changes,
             last_permission_reminder_mode,
@@ -242,7 +241,7 @@ impl RuntimeInner {
         }
         execution.observe(&observer);
         execution.next_turn_started = first_turn_started;
-        execution.staged_inbound = staged;
+        execution.staged_inbound = staged.map(crate::agent::execution::StagedInbound::Initial);
         let settled = execution.run_to_settlement().await;
         {
             let mut steering = self.mailbox.steering.lock().expect("steering admission");
@@ -380,7 +379,7 @@ impl ConversationRuntime {
     ///
     /// Returns [`CancelAttemptError::NoCurrentAttempt`] when no attempt with
     /// the given identity is currently cancellable, and
-    /// [`CancelAttemptError::GoalPauseFailed`] when storage or lifecycle refusal
+    /// [`CancelAttemptError::PauseFailed`] when storage or lifecycle refusal
     /// prevents the pause operation. A stale/superseded `GoalRef` returning
     /// `Ok(None)` is success: no newer authority is substituted or retried.
     /// The failure case never fabricates a pause: cancellation of
@@ -416,7 +415,7 @@ impl ConversationRuntime {
     ///
     /// # Errors
     /// Returns [`CancelAttemptError::NoCurrentAttempt`] if no native attempt is
-    /// current, or the same [`CancelAttemptError::GoalPauseFailed`] containment
+    /// current, or the same [`CancelAttemptError::PauseFailed`] containment
     /// result as [`Self::cancel_current_attempt`].
     pub fn cancel_active_attempt(&self) -> Result<AttemptId, CancelAttemptError> {
         let mut state = self.inner.lock_state();
@@ -434,6 +433,7 @@ impl ConversationRuntime {
             .ok_or(CancelAttemptError::NoCurrentAttempt)?;
         let attempt_id = current.attempt_id.clone();
         let cancellation = current.cancellation.clone();
+        let stop = self.inner.store.stop_admission();
         let pause = match &current.provenance {
             AttemptProvenance::GoalContinuation(expected)
             | AttemptProvenance::RecoveredGoalContinuation(expected) => {
@@ -445,9 +445,8 @@ impl ConversationRuntime {
             }
             _ => None,
         };
-        let failure = match pause {
-            None | Some(Ok(Ok(_))) => None,
-            Some(Ok(Err(error))) => {
+        let failure = match (stop, pause) {
+            (Err(error), _) | (Ok(()), Some(Ok(Err(error)))) => {
                 let diagnostic = error.to_string();
                 self.inner.record_durability_failure(
                     state,
@@ -456,12 +455,13 @@ impl ConversationRuntime {
                 );
                 Some(diagnostic)
             }
-            Some(Err(error)) => Some(error.to_string()),
+            (Ok(()), None | Some(Ok(Ok(_)))) => None,
+            (Ok(()), Some(Err(error))) => Some(error.to_string()),
         };
         let _ = cancellation.request_cancel(CancellationReason::UserRequested);
         match failure {
             None => Ok(attempt_id),
-            Some(diagnostic) => Err(CancelAttemptError::GoalPauseFailed { diagnostic }),
+            Some(diagnostic) => Err(CancelAttemptError::PauseFailed { diagnostic }),
         }
     }
 

@@ -361,6 +361,9 @@ describe("presentation projection", () => {
               agent_status: {
                 generated_at: "1970-01-01T00:00:00Z",
                 modules: ["time"],
+                compaction_generation: "0",
+                time_reasons: ["first_request"],
+                timezone: "UTC",
               },
             },
           },

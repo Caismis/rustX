@@ -561,6 +561,7 @@ async fn large_report_survives_child_shutdown_and_parent_reopen() {
         .await
         .unwrap();
     assert_eq!(settled.state, SubagentState::Succeeded);
+    assert_archived_wait(&fixture.plane, &accepted.child_agent_id, &source.sha256).await;
     let root = fixture.plane.registry.agent_artifact_root();
     let owner = fixture.plane.conversation_id.clone();
     let ArchivePlane {
@@ -609,6 +610,15 @@ async fn large_report_survives_child_shutdown_and_parent_reopen() {
     assert!(report::resolve(&child_store, &stale).is_err());
 }
 
+async fn assert_archived_wait(plane: &TestPlane, agent: &AgentId, digest: &str) {
+    let result = super::wait::observe(plane, &plane.registry, Some(agent), 1).await;
+    let [crate::tools::types::ToolResultContent::Json { value }] = result.content.as_slice() else {
+        panic!("expected archived wait result")
+    };
+    assert!(value.get("report").is_none());
+    assert!(value["runtime_archive"].as_str().unwrap().contains(digest));
+}
+
 async fn assert_report_delivery(
     parent: &crate::durable::SqliteConversationStore,
     owner: &ConversationId,
@@ -624,11 +634,14 @@ async fn assert_report_delivery(
     let archive = report.archive.as_ref().unwrap();
     let id = &archive.artifact_id;
     let pending = parent.select_pending_batch().unwrap().unwrap();
-    assert_eq!(pending.items.len(), 2);
-    let notice = &pending.items[0].message;
-    assert_eq!(notice.source, UserSource::Runtime);
-    let [UserContentBlock::Text(text)] = &notice.content[..] else {
-        panic!("missing report notice")
+    assert_eq!(pending.items.len(), 1);
+    let preview = &pending.items[0].message;
+    let [
+        UserContentBlock::Text(prefix),
+        UserContentBlock::RuntimeArchive(text),
+    ] = &preview.content[..]
+    else {
+        panic!("missing report preview or archive guidance")
     };
     assert!(text.text.contains(&report.source.sha256));
     assert!(!text.text.contains(id.as_str()));
@@ -677,13 +690,13 @@ async fn assert_report_delivery(
     assert!(pages.len() > 1);
     assert_eq!(pages.join("\n"), answer);
     execution.settle().await;
-    let preview = &pending.items[1].message;
     assert!(
         matches!(&preview.source, UserSource::Agent { agent_id } if agent_id == child_agent_id)
     );
-    assert!(
-        matches!(&preview.content[..], [UserContentBlock::Text(text)] if text.text == answer[..REPORT_INLINE_BYTES - 1])
-    );
+    assert_eq!(prefix.text, answer[..REPORT_INLINE_BYTES - 1]);
+    let adopted = parent.adopt_pending_batch(pending.watermark, None).unwrap();
+    assert_eq!(adopted.items.len(), 1);
+    assert_eq!(adopted.items[0].message.content, preview.content);
 }
 
 #[tokio::test]

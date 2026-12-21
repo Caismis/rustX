@@ -3,7 +3,7 @@
 //! native. A batch owns provisional evidence; only successful COMMIT seats it.
 use super::statements::FixedStatements;
 use super::{
-    Arc, AtomicU64, Connection, ConversationStoreError, MessageBlock, MessageId, Mutex, Ordering,
+    Arc, AtomicU64, Connection, ConversationStoreError, MessageBlock, Mutex, Ordering,
     SurfaceRevision, Transaction, TranscriptCursor, canonical::ledger::head_frontier,
     canonical::ledger::validate_checkpoint_head, nonnegative, storage,
 };
@@ -252,7 +252,7 @@ impl Batch {
         &mut self,
         transaction: &Transaction<'_>,
         message: &MessageBlock,
-        allowed_pending: Option<&MessageId>,
+        allowed_pending: Option<&crate::PendingInboundItem>,
     ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
         self.append_with(transaction, message, allowed_pending, false, |entry| {
             entry.insert(transaction, None)
@@ -263,7 +263,7 @@ impl Batch {
         &mut self,
         transaction: &Transaction<'_>,
         message: &MessageBlock,
-        allowed_pending: Option<&MessageId>,
+        allowed_pending: Option<&crate::PendingInboundItem>,
         final_publication: bool,
         insert: impl FnOnce(
             &super::canonical::ledger::PendingMessage<'_>,

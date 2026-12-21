@@ -51,7 +51,13 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
     await expect(agent.getByText('WEB_AGENT_CHILD: review the workspace', { exact: true })).toBeVisible();
     const delegatedTask = agent.getByRole('article', { name: 'Message from parent agent', exact: true }).filter({ hasText: 'WEB_AGENT_CHILD: review the workspace' });
     await expect(delegatedTask).toBeVisible();
-    await expect(delegatedTask.getByRole('button', { name: 'Copy', exact: true })).toBeAttached();
+    const trigger = delegatedTask.locator('[data-inbound-source="agent"]');
+    await expect(trigger).toContainText('Parent agent');
+    await expect(trigger).toHaveAttribute('data-inbound-trigger', /continuation|actionable|information/);
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await delegatedTask.hover();
+    await delegatedTask.getByRole('button', { name: 'Copy', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('WEB_AGENT_CHILD: review the workspace');
     await expect(agent.getByRole('button', { name: 'Model and thinking effort', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'Wait for activation', exact: true }).click();
     await agent.getByRole('button', { name: 'Stop', exact: true }).click();
@@ -73,6 +79,8 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
     await page.getByRole('button', { name: 'Transcript', exact: true }).click();
     await expect(agent.getByText('WEB_AGENT_RESUME: continue the same review', { exact: true })).toBeVisible();
     await expect(agent).toHaveAttribute('data-agent-id', agentId!);
+    await expect(delegatedTask).toHaveCount(1);
+    await expect(trigger).toContainText('Parent agent');
     await expect(agent).toHaveAttribute('data-agent-state', 'active');
     const second = await agent.getAttribute('data-activation-id');
     expect(second).not.toBe(first);

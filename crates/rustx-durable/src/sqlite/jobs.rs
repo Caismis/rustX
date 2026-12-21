@@ -62,6 +62,50 @@ pub(super) fn execution_of(
         .transpose()
 }
 
+pub(super) fn publish_output(
+    connection: &Connection,
+    conversation: &rustx_types::runtime::identity::ConversationId,
+    execution: &ToolExecutionId,
+    output: &rustx_types::tools::background::JobOutput,
+) -> Result<(), Error> {
+    if execution_of(connection, output.job.id)?.as_ref() != Some(execution) || output.timed_out {
+        return Err(Error::InvalidReference(
+            "terminal Job snapshot differs from its publication".into(),
+        ));
+    }
+    crate::records::tasks::create_task(
+        connection,
+        conversation,
+        "job_output",
+        execution.as_str(),
+        crate::records::tasks::TERMINAL,
+        None,
+        output,
+    )
+}
+
+pub(super) fn silent_success(
+    connection: &Connection,
+    execution: &ToolExecutionId,
+) -> Result<bool, Error> {
+    let event = rustx_types::runtime::identity::EventId::new(format!(
+        "background-committed-event:{execution}"
+    ));
+    Ok(matches!(
+        journal::find_event_by_id(connection, &event)?.map(|entry| entry.event),
+        Some(RuntimeEvent::BackgroundExecutionCommitted { intent, .. })
+            if intent.trigger(rustx_types::tools::background::BackgroundLifecycle::Succeeded).is_none()
+    ))
+}
+
+pub(super) fn mark_job_delivery_done(connection: &Connection, job: JobId) -> Result<bool, Error> {
+    let correlation = match execution_of(connection, job)? {
+        Some(execution) => format!("background-terminal:{execution}"),
+        None => format!("child-job-terminal:{job}"),
+    };
+    super::inbox::mark_producer_delivery_done(connection, &correlation)
+}
+
 pub(super) fn published_child(
     connection: &Connection,
     job: JobId,

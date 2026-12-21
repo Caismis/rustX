@@ -7,19 +7,88 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeSeq};
 
-use rustx_types::message::types::{AgentStatusModuleId, MessageBlock};
+use rustx_types::message::types::{AgentStatusModuleId, AssistantContentBlock, MessageBlock};
 use rustx_types::runtime::identity::MessageId;
 
 /// A persistent ordered selection of immutable canonical bodies.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CanonicalSelection {
     records: imbl::Vector<CanonicalRecord>,
-    positions: imbl::HashMap<MessageId, (usize, usize)>,
-    non_status: usize,
+    positions: imbl::HashMap<MessageId, usize>,
+    todo: TodoProgress,
+    reminders: imbl::HashMap<
+        rustx_types::runtime::identity::JobId,
+        (DateTime<Utc>, rustx_types::context::status::JobReminder),
+    >,
+    todo_batch: Option<(MessageId, [u8; 32])>,
     latest_status: [Option<(MessageId, DateTime<Utc>)>; 4],
 }
 
+/// Rebuilt from the same committed messages on resume and lineage cuts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TodoProgress {
+    publication: Option<[u8; 32]>,
+    /// Substantive assistant messages since a change or admitted reminder.
+    pub messages: usize,
+    /// Generation of the latest reminder for the current list.
+    pub reminded: Option<u64>,
+    pub fresh_result: bool,
+}
+
+impl TodoProgress {
+    #[must_use]
+    pub fn has_publication(&self) -> bool {
+        self.publication.is_some()
+    }
+
+    fn observe(&mut self, body: &MessageBlock) {
+        if let MessageBlock::Assistant(message) = body {
+            self.fresh_result = false;
+            if !message.aborted
+                && message.content.iter().any(|block| match block {
+                    AssistantContentBlock::Text(text) => !text.text.trim().is_empty(),
+                    AssistantContentBlock::Refusal(refusal) => !refusal.text.trim().is_empty(),
+                    AssistantContentBlock::ToolCall(_) | AssistantContentBlock::Image(_) => true,
+                    AssistantContentBlock::Reasoning(_) => false,
+                })
+            {
+                self.messages += 1;
+            }
+        }
+        if let Some(metadata) = body.agent_status_metadata()
+            && metadata.contains(AgentStatusModuleId::Todo)
+        {
+            self.messages = 0;
+            self.publication = metadata.todo_progress_key();
+            self.fresh_result = false;
+            self.reminded = Some(metadata.compaction_generation());
+        }
+    }
+}
+
 impl CanonicalSelection {
+    #[must_use]
+    pub fn job_reminder(
+        &self,
+        id: rustx_types::runtime::identity::JobId,
+    ) -> Option<&(DateTime<Utc>, rustx_types::context::status::JobReminder)> {
+        self.reminders.get(&id)
+    }
+
+    #[must_use]
+    pub fn todo_progress(&self) -> TodoProgress {
+        let mut progress = self.todo.clone();
+        if let Some((_, key)) = &self.todo_batch {
+            progress.fresh_result = true;
+            if progress.publication != Some(*key) {
+                progress.publication = Some(*key);
+                progress.messages = 0;
+                progress.reminded = None;
+            }
+        }
+        progress
+    }
+
     /// Number of selected canonical messages.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -40,13 +109,13 @@ impl CanonicalSelection {
     #[must_use]
     pub fn ids(&self) -> Vec<MessageId> {
         let mut ids: Vec<_> = self.positions.iter().collect();
-        ids.sort_unstable_by_key(|(_, (rank, _))| *rank);
+        ids.sort_unstable_by_key(|(_, rank)| **rank);
         ids.into_iter().map(|(id, _)| id.clone()).collect()
     }
     /// Position in this exact canonical selection.
     #[must_use]
     pub fn position(&self, id: &MessageId) -> Option<usize> {
-        self.positions.get(id).map(|p| p.0)
+        self.positions.get(id).copied()
     }
     /// Resolve a body from this selection, never from a different historical cut.
     #[must_use]
@@ -64,11 +133,6 @@ impl CanonicalSelection {
     ) -> Option<&(MessageId, DateTime<Utc>)> {
         self.latest_status[module_index(module)].as_ref()
     }
-    /// Number of ordinary messages after an identity in this exact selection.
-    #[must_use]
-    pub fn non_status_since(&self, id: &MessageId) -> Option<usize> {
-        self.positions.get(id).map(|p| self.non_status - p.1)
-    }
     pub fn append(&mut self, message: Arc<rustx_types::model::input::ModelInputMessage>) {
         self.index(message.as_canonical().expect("canonical selection body"));
         self.records.push_back(CanonicalRecord::Live(message));
@@ -77,22 +141,44 @@ impl CanonicalSelection {
         self.index(body);
         self.records.push_back(message);
     }
+    fn observe_todo_batch(&mut self, body: &MessageBlock) {
+        if let Some((owner, _)) = &self.todo_batch
+            && !matches!(body, MessageBlock::Tool(tool) if &tool.occurrence.assistant_message_id == owner)
+        {
+            self.todo = self.todo_progress();
+            self.todo_batch = None;
+        }
+        if let MessageBlock::Tool(tool) = body
+            && let Some(effect) = tool.result.todo_effects.last()
+        {
+            self.todo_batch = Some((
+                tool.occurrence.assistant_message_id.clone(),
+                effect.snapshot.progress_key(),
+            ));
+        }
+        self.todo.observe(body);
+    }
+
     fn index(&mut self, body: &MessageBlock) {
+        self.observe_todo_batch(body);
         let id = body.id().clone();
         assert!(
             !self.positions.contains_key(&id),
             "duplicate canonical selection identity"
         );
         if let Some(metadata) = body.agent_status_metadata() {
+            if let Some(work) = &metadata.work {
+                for job in &work.jobs {
+                    self.reminders
+                        .insert(job.job_id, (metadata.generated_at(), job.clone()));
+                }
+            }
             for module in metadata.modules() {
                 self.latest_status[module_index(*module)] =
                     Some((id.clone(), metadata.generated_at()));
             }
-        } else {
-            self.non_status += 1;
         }
-        self.positions
-            .insert(id, (self.records.len(), self.non_status));
+        self.positions.insert(id, self.records.len());
     }
 }
 
@@ -174,8 +260,9 @@ mod tests {
                 before.messages.get(&first).unwrap(),
                 appended.get(&first).unwrap()
             ));
-            assert_eq!(before.messages.non_status_since(&first), Some(count - 1));
-            assert_eq!(appended.non_status_since(&first), Some(count));
+            let next = MessageId::new("next-independent-snapshot");
+            assert_eq!(before.messages.position(&next), None);
+            assert_eq!(appended.position(&next), Some(count));
             let bytes = serde_json::to_vec(&before.messages).unwrap();
             let reopened: CanonicalSelection = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(reopened, before.messages);
@@ -198,10 +285,7 @@ mod tests {
         );
         assert!(selected.messages.get(&MessageId::new("b")).is_none());
         assert!(state.ledger().get(&MessageId::new("b")).is_some());
-        assert_eq!(
-            selected.messages.non_status_since(&MessageId::new("c")),
-            Some(1)
-        );
+        assert_eq!(selected.messages.position(&MessageId::new("a")), Some(1));
         assert_eq!(selected.compaction_generation, 3);
     }
 }

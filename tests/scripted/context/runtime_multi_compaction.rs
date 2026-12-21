@@ -494,7 +494,11 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     assert!(r1_wire.contains("Current time:"));
     assert_eq!(mixed_compaction_summaries(&requests[0].messages), 0);
 
-    assert_eq!(requests[2].messages.len(), 3, "[sum1, in2, permission]");
+    assert_eq!(
+        requests[2].messages.len(),
+        4,
+        "[sum1, in2, st2, permission]"
+    );
     assert_eq!(mixed_compaction_summaries(&requests[2].messages), 1);
     let r2_wire = request_wire(&requests[2].messages);
     assert!(r2_wire.contains("SUMMARY-ONE covers filler one"));
@@ -503,7 +507,7 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
         "the retired filler never appears in a rebuilt request"
     );
     assert!(r2_wire.contains("turn two"));
-    assert!(!r2_wire.contains("Current time:"));
+    assert!(r2_wire.contains("Current time:"));
 
     assert_eq!(
         requests[4].messages.len(),
@@ -562,19 +566,28 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     .await;
     assert_eq!(
         ledger.len(),
-        11,
-        "3 inbounds + 2 status facts + 3 permission reminders + 3 assistants; summaries belong to checkpoints"
+        12,
+        "three turns each contain inbound, status, permissions and an answer"
     );
-    for index in [0, 4, 7] {
+    for index in [0, 4, 8] {
         assert!(matches!(&ledger[index], MessageBlock::User(u) if u.kind == InboundKind::Message));
     }
-    for index in [1, 8] {
+    for (generation, index) in [1, 5, 9].into_iter().enumerate() {
         assert!(is_agent_status(&ledger[index]));
+        let metadata = ledger[index].agent_status_metadata().unwrap();
+        assert_eq!(metadata.compaction_generation(), generation as u64);
+        if generation > 0 {
+            assert!(
+                metadata
+                    .time_reasons()
+                    .contains(&rustx_types::context::status::TimeReminderReason::AfterCompaction)
+            );
+        }
     }
-    for index in [2, 5, 9] {
+    for index in [2, 6, 10] {
         assert!(is_permission_reminder(&ledger[index]));
     }
-    for index in [3, 6, 10] {
+    for index in [3, 7, 11] {
         assert!(matches!(&ledger[index], MessageBlock::Assistant(_)));
     }
     assert_eq!(
@@ -634,16 +647,12 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
         2
     );
 
-    assert_eq!(status_seam.capture_count(AgentStatusModuleId::Time), 3);
-    assert_eq!(status_seam.evaluate_count(AgentStatusModuleId::Time), 3);
-    assert_eq!(
-        status_seam.capture_count(AgentStatusModuleId::Background),
-        3
-    );
-    assert_eq!(
-        status_seam.evaluate_count(AgentStatusModuleId::Background),
-        3
-    );
+    let preparations =
+        snapshots.len() + usize::try_from(snapshot.context.compaction_count).unwrap();
+    for module in [AgentStatusModuleId::Time, AgentStatusModuleId::Background] {
+        assert_eq!(status_seam.capture_count(module), preparations);
+        assert_eq!(status_seam.evaluate_count(module), preparations);
+    }
 
     let view = fixture.runtime.model_view();
     assert_eq!(
@@ -805,7 +814,7 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     }
 
     let retry_two = request_wire(&requests[4].messages);
-    assert_eq!(requests[4].messages.len(), 2, "[sum1, permission]");
+    assert_eq!(requests[4].messages.len(), 3, "[sum1, status, permission]");
     assert!(retry_two.contains("SUMMARY-ONE covers the tool turn"));
     assert!(!retry_two.contains("call-1"));
     assert!(!retry_two.contains("TOOL-RESULT-OK"));
@@ -820,15 +829,15 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
         "the second compaction incorporated the first summary"
     );
     assert!(
-        summary_two.contains("Execution permission mode: full_access."),
-        "the second compaction retires the preceding canonical reminder as new source"
+        summary_two.contains("Current time:"),
+        "the second compaction retires the preceding window’s Time as new source"
     );
 
     let retry_three = request_wire(&requests[7].messages);
     assert_eq!(
         requests[7].messages.len(),
-        5,
-        "[sum2, recovered1, in3, st3, permission]"
+        6,
+        "[sum2, previous permission, recovered1, in3, st3, permission]"
     );
     assert!(retry_three.contains("SUMMARY-TWO supersedes summary one"));
     assert!(!retry_three.contains("SUMMARY-ONE covers the tool turn"));
@@ -920,7 +929,7 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
         fixture.runtime.tool_runtime().durable_store().as_ref(),
     )
     .await;
-    assert_eq!(ledger.len(), 13);
+    assert_eq!(ledger.len(), 14);
     assert!(
         matches!(&ledger[5], MessageBlock::Assistant(assistant)
             if assistant.content.iter().any(|block| matches!(block, AssistantContentBlock::ToolCall(_)))),
@@ -928,8 +937,8 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     );
     assert!(matches!(&ledger[6], MessageBlock::Tool(_)));
     assert_eq!(
-        requests[7].messages[1].as_canonical(),
-        Some(&ledger[8]),
+        requests[7].messages[2].as_canonical(),
+        Some(&ledger[9]),
         "the shorter second retirement preserves the preceding answer's exact canonical identity and body"
     );
     assert_eq!(
@@ -976,15 +985,15 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
         .expect("snapshot");
     assert_eq!(snapshot.context.compaction_count, 2);
 
-    assert_eq!(status_seam.capture_count(AgentStatusModuleId::Time), 3);
-    assert_eq!(status_seam.evaluate_count(AgentStatusModuleId::Time), 3);
+    assert_eq!(status_seam.capture_count(AgentStatusModuleId::Time), 6);
+    assert_eq!(status_seam.evaluate_count(AgentStatusModuleId::Time), 6);
     assert_eq!(
         status_seam.capture_count(AgentStatusModuleId::Background),
-        3
+        6
     );
     assert_eq!(
         status_seam.evaluate_count(AgentStatusModuleId::Background),
-        3
+        6
     );
 }
 
@@ -1039,7 +1048,7 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
     .await;
     assert_eq!(
         detached_ledger.len(),
-        7,
+        8,
         "summary projection adds no canonical message"
     );
     assert_eq!(
@@ -1067,7 +1076,7 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot without attachments");
     assert_eq!(detached_snapshot.context.compaction_count, 1);
-    assert_eq!(detached_snapshot.messages.len(), 7);
+    assert_eq!(detached_snapshot.messages.len(), 8);
 
     let (attachment_b, subscription_b) = attach(host);
     assert_ne!(attachment_b.attachment_id(), &attachment_a_id);
@@ -1098,17 +1107,19 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
     .await;
     assert_eq!(
         ledger.len(),
-        10,
-        "three inbounds, one status, three permission reminders, and three outputs"
+        12,
+        "three inbounds, three status records, three permission reminders, and three outputs"
     );
-    for index in [0, 4, 7] {
+    for index in [0, 4, 8] {
         assert!(matches!(&ledger[index], MessageBlock::User(u) if u.kind == InboundKind::Message));
     }
     assert!(is_agent_status(&ledger[1]));
-    for index in [2, 5, 8] {
+    assert!(is_agent_status(&ledger[5]));
+    assert!(is_agent_status(&ledger[9]));
+    for index in [2, 6, 10] {
         assert!(is_permission_reminder(&ledger[index]));
     }
-    for index in [3, 6, 9] {
+    for index in [3, 7, 11] {
         assert!(matches!(&ledger[index], MessageBlock::Assistant(_)));
     }
     let checkpoint = host.checkpoint().expect("bounded checkpoint");

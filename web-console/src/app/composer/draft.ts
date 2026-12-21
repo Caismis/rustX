@@ -27,7 +27,7 @@ export class ComposerSubmission {
   receipts: readonly UploadReceipt[];
   constructor(private readonly owner: ComposerDraft, readonly incarnation: number, readonly revision: number,
     readonly text: string, readonly restored: readonly RestoredUpload[], readonly intake: AttachmentIntake,
-    readonly files: readonly { id: string; operation: string; receipt?: UploadReceipt }[], readonly delivery: 'send' | 'steer', target?: AttachmentTarget, receiptAuthority?: string, conversation?: ComposerConversation) {
+    readonly files: readonly { id: string; operation: string; receipt?: UploadReceipt }[], readonly delivery: 'send' | 'steer' | 'queue', target?: AttachmentTarget, receiptAuthority?: string, conversation?: ComposerConversation) {
     this.target = target; this.conversation = target ?? conversation; this.receiptAuthority = receiptAuthority;
     this.receipts = [...restored, ...files.flatMap(file => file.receipt ? [file.receipt] : [])];
   }
@@ -95,7 +95,7 @@ export class ComposerDraft {
   consumeRevision(incarnation: number, revision: number) {
     if (this.state?.incarnation === incarnation && this.state.revision === revision) this.publish({ ...this.state, text: '', revision: revision + 1, selection: undefined });
   }
-  submit(incarnation: number, intake: AttachmentIntake, delivery: 'send' | 'steer', target?: AttachmentTarget) {
+  submit(incarnation: number, intake: AttachmentIntake, delivery: 'send' | 'steer' | 'queue', target?: AttachmentTarget) {
     const state = this.state;
     if (!state || state.incarnation !== incarnation || this.blocked(state) || target && state.conversation && !sameConversation(state.conversation, target)) return;
     const submission = new ComposerSubmission(this, incarnation, state.revision, state.text, state.restored, intake,

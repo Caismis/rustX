@@ -92,7 +92,7 @@ async function finishFocusMetadata(transport: FakeTransport) {
 }
 
 function noControl(transport: FakeTransport) {
-  for (const method of ["thread/resume", "thread/start", "session/unload", "session/detach", "turn/interrupt", "inbound/queue"]) {
+  for (const method of ["thread/resume", "thread/start", "session/unload", "session/detach", "turn/interrupt", "turn/start"]) {
     assert.equal(transport.log.count(method), 0, method);
   }
 }
@@ -272,7 +272,7 @@ async function uploadedReconnectDraft(t: TestContext, tail: string, prefix = 'pr
     const intent = next.transport.log.matching('session/submissionIntent')[0]!;
     assert.deepEqual(paramsOf(intent, 'session/submissionIntent'), { session_id: SESSION_A, node_id: node });
     assert.equal(next.transport.answered.has(pending.id), false);
-    assert.equal(next.transport.log.count('inbound/queue'), 0);
+    assert.equal(next.transport.log.count('turn/start'), 0);
     return intent;
   };
   return { first, next, h, node, previous, pending, expected, complete, sendConnecting };
@@ -305,7 +305,7 @@ for (const boundary of ['unchanged controls', 'held Attach', 'ready controls'] a
         const intent = await transport.nextPending('session/submissionIntent');
         assert.deepEqual(paramsOf(intent, 'session/submissionIntent'), { session_id: SESSION_A, node_id: s.node });
         assert.equal(transport.answered.has(recovery.pending.id), false);
-        assert.equal(transport.log.count('inbound/queue'), 0);
+        assert.equal(transport.log.count('turn/start'), 0);
         transport.respond(intent.id, { type: 'submission_intent_accepted' });
       }
       const repair = await recovery.install();
@@ -315,10 +315,10 @@ for (const boundary of ['unchanged controls', 'held Attach', 'ready controls'] a
     await tick();
     assert.equal(transport.log.count('turn/interrupt'), 0, 'reconnection cannot promote pasted content into a cancellation command');
     assert.equal(transport.log.count('turn/steer'), 0);
-    assert.equal(transport.log.count('inbound/queue'), 1);
-    const sent = await transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sent, 'inbound/queue'), {inputId: paramsOf(sent, 'inbound/queue').inputId, target, content: [{ type: 'text', text }] });
-    transport.respond(sent.id, { type: 'inbound_accepted', message_id: 'literal-reconnect-input', inbound_sequence: '1' });
+    assert.equal(transport.log.count('turn/start'), 1);
+    const sent = await transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target, content: [{ type: 'text', text }] });
+    transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'literal-reconnect-input', inbound_sequence: '1' });
     await tick();
     assert.equal(s.h.editor.getExpandedText(), '');
     assert.equal(s.first.transport.log.count('turn/interrupt'), 0);
@@ -343,7 +343,7 @@ for (const boundary of ['unchanged controls', 'ready controls'] as const) {
     s.h.editor.handleInput('\r');
     await tick();
     assert.equal(transport.log.count('turn/interrupt'), 1, 'pasted argument whitespace does not replace the authored command token');
-    assert.equal(transport.log.count('inbound/queue'), 0);
+    assert.equal(transport.log.count('turn/start'), 0);
     assert.equal(transport.log.count('turn/steer'), 0);
     const cancel = await transport.nextPending('turn/interrupt');
     assert.deepEqual(paramsOf(cancel, 'turn/interrupt'), { target,turnId:'native-current' });
@@ -366,7 +366,7 @@ for (const replacement of ['clear and type', 'replace with a different value'] a
     s.h.editor.handleInput('\r');
     await tick();
     assert.equal(s.next.transport.log.count('turn/interrupt'), 1);
-    assert.equal(s.next.transport.log.count('inbound/queue'), 0);
+    assert.equal(s.next.transport.log.count('turn/start'), 0);
     assert.equal(s.next.transport.log.count('turn/steer'), 0);
     assert.equal(s.next.transport.log.count('session/submissionIntent'), 0);
     const cancel = await s.next.transport.nextPending('turn/interrupt');
@@ -491,21 +491,21 @@ for (const outcome of ['Escape', 'intent rejection'] as const) {
     await tick();
     assert.equal(s.h.editor.getExpandedText(), '/settings');
     assert.equal(s.h.editor.disableSubmit, false);
-    assert.equal(s.next.transport.log.count('inbound/queue'), 0);
+    assert.equal(s.next.transport.log.count('turn/start'), 0);
     const repair = await recovery.install();
     await repair.finish();
     assert.equal(s.h.editor.getExpandedText(), '/settings');
-    assert.equal(s.next.transport.log.count('inbound/queue'), 0, 'known-unsent restoration never retries by itself');
+    assert.equal(s.next.transport.log.count('turn/start'), 0, 'known-unsent restoration never retries by itself');
     s.h.editor.handleInput('\r');
     await tick();
     assert.equal(s.next.transport.log.count('configuration/sourcesRead'), 0, 'restoring captured Agent input must not turn it into a Settings command');
     assert.equal(s.next.transport.log.count('turn/interrupt'), 0);
     assert.equal(s.next.transport.log.count('turn/steer'), 0);
-    assert.equal(s.next.transport.log.count('inbound/queue'), 1);
+    assert.equal(s.next.transport.log.count('turn/start'), 1);
     assert.equal(s.next.transport.log.count('session/submissionIntent'), 1, 'the new explicit ready Send uses the already-ready source');
-    const sent = await s.next.transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sent, 'inbound/queue'), {inputId: paramsOf(sent, 'inbound/queue').inputId, target: recovery.target, content: [{ type: 'text', text: '/settings' }] });
-    s.next.transport.respond(sent.id, { type: 'inbound_accepted', message_id: 'explicit-restored-literal', inbound_sequence: '1' });
+    const sent = await s.next.transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target: recovery.target, content: [{ type: 'text', text: '/settings' }] });
+    s.next.transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'explicit-restored-literal', inbound_sequence: '1' });
     await tick();
     assert.equal(s.h.editor.getExpandedText(), '');
   });
@@ -528,7 +528,7 @@ for (const outcome of ['successful Attach', 'failed Attach then reselect'] as co
       s.next.transport.respondError(recovery.pending.id, { code: -32000, message: 'Cold attachment explicitly refused' });
       await tick();
       assert.equal(s.h.editor.getExpandedText(), '/cancel');
-      assert.equal(s.next.transport.log.count('inbound/queue'), 0);
+      assert.equal(s.next.transport.log.count('turn/start'), 0);
       assert.equal(s.next.transport.log.count('turn/interrupt'), 0);
       assert.match(s.h.render(), /Press Enter to choose a Session/);
       s.h.input('\r');
@@ -548,16 +548,16 @@ for (const outcome of ['successful Attach', 'failed Attach then reselect'] as co
       await followAttachment(s.next.transport, target, snapshot(), '0');
       await finishFocus(s.next.transport);
       assert.equal(s.h.editor.getExpandedText(), '/cancel');
-      assert.equal(s.next.transport.log.count('inbound/queue'), 0, 'a refused input is never automatically replayed after reselecting');
+      assert.equal(s.next.transport.log.count('turn/start'), 0, 'a refused input is never automatically replayed after reselecting');
       s.h.editor.handleInput('\r');
       await tick();
     }
     assert.equal(s.next.transport.log.count('turn/interrupt'), 0, 'same-Conversation reselection cannot reinterpret captured literal content as a command');
     assert.equal(s.next.transport.log.count('turn/steer'), 0);
-    assert.equal(s.next.transport.log.count('inbound/queue'), 1);
-    const sent = await s.next.transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sent, 'inbound/queue'), {inputId: paramsOf(sent, 'inbound/queue').inputId, target, content: [{ type: 'text', text: '/cancel' }] });
-    s.next.transport.respond(sent.id, { type: 'inbound_accepted', message_id: 'reselected-literal-input', inbound_sequence: '1' });
+    assert.equal(s.next.transport.log.count('turn/start'), 1);
+    const sent = await s.next.transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target, content: [{ type: 'text', text: '/cancel' }] });
+    s.next.transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'reselected-literal-input', inbound_sequence: '1' });
     await tick();
     assert.equal(s.next.transport.log.count('session/submissionIntent'), 1);
     assert.equal(s.h.editor.getExpandedText(), '');
@@ -582,7 +582,7 @@ for (const edit of ['clear and type', 'replace with a different command'] as con
     } else s.h.editor.setText('/cancel');
     s.h.editor.handleInput('\r');
     await tick();
-    assert.equal(s.next.transport.log.count('inbound/queue'), 0);
+    assert.equal(s.next.transport.log.count('turn/start'), 0);
     assert.equal(s.next.transport.log.count('turn/interrupt'), 1);
     assert.equal(s.next.transport.log.count('configuration/sourcesRead'), 0);
     const cancel = await s.next.transport.nextPending('turn/interrupt');
@@ -607,7 +607,7 @@ for (const uploaded of [false, true]) {
     s.next.transport.respondError(s.pending.id, { code: -32000, message: 'A attachment refused before captured input dispatch' });
     await tick();
     assert.equal(s.h.editor.getExpandedText(), '/cancel');
-    assert.equal(s.next.transport.log.count('inbound/queue'), 0);
+    assert.equal(s.next.transport.log.count('turn/start'), 0);
     const nodeB = 'node_01900000-0000-7000-8000-000000002002';
     const targetB = await resumeByKeyboard(s.h, s.next.host, s.next.transport, SESSION_B, nodeB);
     assert.equal(s.h.editor.getExpandedText(), '', 'A content and confirmed receipts cannot populate B');
@@ -616,24 +616,24 @@ for (const uploaded of [false, true]) {
     const targetA = await resumeByKeyboard(s.h, s.next.host, s.next.transport, SESSION_A, s.node, true);
     assert.equal(targetA.conversation_id, s.previous.target.conversation_id);
     assert.equal(s.h.editor.getExpandedText(), '/cancel');
-    assert.equal(s.next.transport.log.count('inbound/queue'), 0, 'Session selection never replays the refused input');
+    assert.equal(s.next.transport.log.count('turn/start'), 0, 'Session selection never replays the refused input');
     s.h.editor.handleInput('\r');
     await tick();
     assert.equal(s.next.transport.log.count('turn/interrupt'), 0, 'returning from B retains A captured-message intent');
-    assert.equal(s.next.transport.log.count('inbound/queue'), 1);
-    const sentA = await s.next.transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sentA, 'inbound/queue'), {inputId: paramsOf(sentA, 'inbound/queue').inputId, target: targetA, content: s.expected });
-    s.next.transport.respond(sentA.id, { type: 'inbound_accepted', message_id: 'A-retained-input', inbound_sequence: '1' });
+    assert.equal(s.next.transport.log.count('turn/start'), 1);
+    const sentA = await s.next.transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sentA, 'turn/start'), {inputId: paramsOf(sentA, 'turn/start').inputId, target: targetA, content: s.expected });
+    s.next.transport.respond(sentA.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'A-retained-input', inbound_sequence: '1' });
     await tick();
     const returnedB = await resumeByKeyboard(s.h, s.next.host, s.next.transport, SESSION_B, nodeB, true);
     assert.deepEqual(returnedB, targetB, 'ordinary live B attachment is reused');
     assert.equal(s.h.editor.getExpandedText(), draftB);
     s.h.editor.handleInput('\r');
-    const sentB = await s.next.transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sentB, 'inbound/queue'), {inputId: paramsOf(sentB, 'inbound/queue').inputId, target: targetB, content: [{ type: 'text', text: draftB }] });
-    s.next.transport.respond(sentB.id, { type: 'inbound_accepted', message_id: 'B-own-input', inbound_sequence: '2' });
+    const sentB = await s.next.transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sentB, 'turn/start'), {inputId: paramsOf(sentB, 'turn/start').inputId, target: targetB, content: [{ type: 'text', text: draftB }] });
+    s.next.transport.respond(sentB.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'B-own-input', inbound_sequence: '2' });
     await tick();
-    assert.equal(s.next.transport.log.count('inbound/queue'), 2);
+    assert.equal(s.next.transport.log.count('turn/start'), 2);
     assert.equal(s.next.transport.log.count('turn/interrupt'), 0);
     assert.equal(s.next.transport.log.count('session/submissionIntent'), 1);
     assert.equal(s.first.transport.log.count('session/uploadPrepare'), uploaded ? 1 : 0);
@@ -810,7 +810,7 @@ async function createFromEmpty(h: ReturnType<typeof appFor>, host: AppServerHost
   assert.match(h.feedback.at(-1)!, /durability test notice/);
   assert.equal(transport.log.count("thread/start"), 1);
   assert.equal(transport.log.count("thread/resume"), 1);
-  for (const method of ["session/unload", "session/detach", "turn/interrupt", "inbound/queue"]) assert.equal(transport.log.count(method), 0);
+  for (const method of ["session/unload", "session/detach", "turn/interrupt", "turn/start"]) assert.equal(transport.log.count(method), 0);
   assert.equal(transport.disposed, false, "creation preserves the connected host");
   selector.handleInput("\r");
   assert.equal(transport.log.count("thread/start"), 1, "closed picker cannot create again");
@@ -939,7 +939,7 @@ it('initialization recovery names the explicitly selected node without re-resolv
   assert.equal(transport.log.count('session/read'), 0);
   assert.equal(transport.log.count('thread/resume'), 1);
   assert.equal(transport.log.count('thread/start'), 0);
-  assert.equal(transport.log.count('inbound/queue'), 0);
+  assert.equal(transport.log.count('turn/start'), 0);
   await host.shutdown();
 });
 
@@ -987,7 +987,7 @@ it('cold TUI navigation resolves one exact node before attachment and first subm
   const [intent] = await transport.log.awaitMethod('session/submissionIntent');
   assert.deepEqual(paramsOf(intent!, 'session/submissionIntent'), { session_id: SESSION_A, node_id: node });
   assert.equal(transport.answered.has(attach!.id), false, 'metadata and intent never wait for MCP attachment');
-  assert.equal(transport.log.count('inbound/queue'), 0);
+  assert.equal(transport.log.count('turn/start'), 0);
 });
 
 for (const outcome of ["ready", "withdraw", "disconnect", "rejection", "intent-rejection"] as const) {
@@ -1009,7 +1009,7 @@ for (const outcome of ["ready", "withdraw", "disconnect", "rejection", "intent-r
     const [intent] = await transport.log.awaitMethod('session/submissionIntent');
     assert.deepEqual(paramsOf(intent!, 'session/submissionIntent'), { session_id: SESSION_A, node_id: sessionView().active_node });
     if (outcome !== 'ready' && outcome !== 'intent-rejection') transport.respond(intent!.id, { type: 'submission_intent_accepted' });
-    assert.equal(transport.log.count("inbound/queue"), 0);
+    assert.equal(transport.log.count("turn/start"), 0);
     assert.equal(h.editor.disableSubmit, true);
     assert.match(h.render(), /Connecting/);
     assert.match(h.render(), /Previously saved message/);
@@ -1032,15 +1032,15 @@ for (const outcome of ["ready", "withdraw", "disconnect", "rejection", "intent-r
       if (outcome === "withdraw") h.input("\x1b");
       await attachment(transport, SESSION_A);
       await finishFocus(transport, snapshot(), outcome === "ready" ? () => {
-        assert.equal(transport.log.count('inbound/queue'), 0, 'a held intent ACK cannot dispatch retained text');
+        assert.equal(transport.log.count('turn/start'), 0, 'a held intent ACK cannot dispatch retained text');
         transport.respond(intent!.id, { type: 'submission_intent_accepted' });
       } : undefined);
       if (outcome === "ready") {
-        const [request] = await transport.log.awaitMethod("inbound/queue");
-        assert.deepEqual(paramsOf(request!, "inbound/queue").content, [{ type: "text", text: "queued while connecting" }]);
+        const [request] = await transport.log.awaitMethod("turn/start");
+        assert.deepEqual(paramsOf(request!, "turn/start").content, [{ type: "text", text: "queued while connecting" }]);
       } else assert.equal(h.editor.getText(), "queued while connecting");
     }
-    assert.equal(transport.log.count("inbound/queue"), outcome === "ready" ? 1 : 0);
+    assert.equal(transport.log.count("turn/start"), outcome === "ready" ? 1 : 0);
     assert.equal(transport.log.count("thread/resume"), 1);
     assert.equal(transport.log.count('session/submissionIntent'), 1);
   });
@@ -1061,7 +1061,7 @@ for (const outcome of ['ready', 'withdraw', 'intent-rejection', 'attachment-reje
     if (outcome === 'ready') {
       h.editor.setText('unanswered old request');
       h.editor.handleInput('\r');
-      await first.transport.log.awaitMethod('inbound/queue');
+      await first.transport.log.awaitMethod('turn/start');
     }
     h.editor.setText('unsent draft before disconnect');
     first.transport.fail('socket_error');
@@ -1070,7 +1070,7 @@ for (const outcome of ['ready', 'withdraw', 'intent-rejection', 'attachment-reje
     assert.equal(h.editor.disableSubmit, false, 'initialized replacement owns an editable cold connecting surface');
     assert.equal(h.editor.getText(), 'unsent draft before disconnect');
     assert.equal(next.transport.log.count('session/submissionIntent'), 0, 'recovery itself does not arm startup');
-    assert.equal(next.transport.log.count('inbound/queue'), 0);
+    assert.equal(next.transport.log.count('turn/start'), 0);
     h.editor.setText('new intentional submission after disconnect');
     h.editor.handleInput('\r');
     const intent = (await next.transport.log.awaitMethod('session/submissionIntent')).at(-1)!;
@@ -1090,36 +1090,36 @@ for (const outcome of ['ready', 'withdraw', 'intent-rejection', 'attachment-reje
       if (outcome === 'quit') await h.app.quit();
       else next.transport.fail('socket_error');
       await tick();
-      assert.equal(next.transport.log.count('inbound/queue'), 0);
+      assert.equal(next.transport.log.count('turn/start'), 0);
       assert.equal(reconnects, 1, 'a lost continuation never automatically replays a submission');
       next.transport.respond(pending.id, { type: 'attached', target: previous.target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
       await tick();
-      assert.equal(next.transport.log.count('inbound/queue'), 0, 'late old-carrier success cannot forward retained text');
+      assert.equal(next.transport.log.count('turn/start'), 0, 'late old-carrier success cannot forward retained text');
     } else if (outcome === 'attachment-rejection') {
       next.transport.respondError(pending.id, { code: -32000, message: 'Preparation failed' });
       await tick();
       assert.equal(h.editor.getText(), 'new intentional submission after disconnect');
-      assert.equal(next.transport.log.count('inbound/queue'), 0);
+      assert.equal(next.transport.log.count('turn/start'), 0);
       assert.match(h.feedback.at(-1)!, /could not open Session.*Input retained/);
     } else {
       const target = { ...previous.target, attachment_id: 'cold-reconnect-attachment', runtime_incarnation: '2' };
       next.transport.respond(pending.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
       await followAttachment(next.transport, target, snapshot(), '0');
       await finishFocus(next.transport, snapshot(), () => {
-        assert.equal(next.transport.log.count('inbound/queue'), 0, 'held intent acknowledgement fences forwarding');
+        assert.equal(next.transport.log.count('turn/start'), 0, 'held intent acknowledgement fences forwarding');
         if (outcome === 'ready' || outcome === 'authority') next.transport.respond(intent.id, { type: 'submission_intent_accepted' });
       });
       if (outcome === 'ready' || outcome === 'authority') {
-        const submitted = (await next.transport.log.awaitMethod('inbound/queue')).at(-1)!;
-        assert.deepEqual(paramsOf(submitted, 'inbound/queue'), {inputId: paramsOf(submitted, 'inbound/queue').inputId, target, content: [{ type: 'text', text: 'new intentional submission after disconnect' }] });
-        next.transport.respond(submitted.id, { type: 'inbound_accepted', message_id: 'new-input', inbound_sequence: '1' });
+        const submitted = (await next.transport.log.awaitMethod('turn/start')).at(-1)!;
+        assert.deepEqual(paramsOf(submitted, 'turn/start'), {inputId: paramsOf(submitted, 'turn/start').inputId, target, content: [{ type: 'text', text: 'new intentional submission after disconnect' }] });
+        next.transport.respond(submitted.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'new-input', inbound_sequence: '1' });
         await tick();
       } else assert.equal(h.editor.getText(), 'new intentional submission after disconnect');
     }
-    assert.equal(first.transport.log.count('inbound/queue'), outcome === 'ready' ? 1 : 0, 'an unanswered old request is never replayed');
+    assert.equal(first.transport.log.count('turn/start'), outcome === 'ready' ? 1 : 0, 'an unanswered old request is never replayed');
     assert.equal(next.transport.log.count('thread/resume'), 1);
     assert.equal(next.transport.log.count('session/submissionIntent'), 1);
-    assert.equal(next.transport.log.count('inbound/queue'), outcome === 'ready' || outcome === 'authority' ? 1 : 0);
+    assert.equal(next.transport.log.count('turn/start'), outcome === 'ready' || outcome === 'authority' ? 1 : 0);
     if (outcome === 'ready' || outcome === 'authority') assert.equal(h.editor.getText(), '', 'accepted recovery input cannot restore the earlier unsent draft');
   });
 }
@@ -1138,7 +1138,7 @@ for (const edit of ['send P', 'replace with Q and send', 'clear without Send', '
     first.transport.respond(info.id, { type: 'session', session: sessionView({ id: SESSION_A }) });
     h.editor.setText('unanswered old input');
     h.editor.handleInput('\r');
-    await first.transport.log.awaitMethod('inbound/queue');
+    await first.transport.log.awaitMethod('turn/start');
     const beforeDisconnect = 'draft P before disconnect';
     h.editor.setText(beforeDisconnect);
     first.transport.fail('socket_error');
@@ -1147,7 +1147,7 @@ for (const edit of ['send P', 'replace with Q and send', 'clear without Send', '
     assert.equal(h.editor.disableSubmit, false);
     assert.equal(h.editor.getText(), beforeDisconnect);
     assert.equal(next.transport.log.count('session/submissionIntent'), 0);
-    assert.equal(next.transport.log.count('inbound/queue'), 0);
+    assert.equal(next.transport.log.count('turn/start'), 0);
 
     const sends = edit !== 'clear without Send';
     const submittedText = edit === 'replace with Q and send' ? 'replacement draft Q' : beforeDisconnect;
@@ -1170,14 +1170,14 @@ for (const edit of ['send P', 'replace with Q and send', 'clear without Send', '
     next.transport.respond(pending.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     await followAttachment(next.transport, target, snapshot(), '0');
     await finishFocus(next.transport, snapshot(), () => {
-      assert.equal(next.transport.log.count('inbound/queue'), 0, 'Attach cannot forward a queued input before its intent ACK');
+      assert.equal(next.transport.log.count('turn/start'), 0, 'Attach cannot forward a queued input before its intent ACK');
       if (edit === 'send then type a newer draft') assert.equal(h.editor.getText(), newer, 'Attach preserves typing after the captured Send');
       if (intent) next.transport.respond(intent.id, { type: 'submission_intent_accepted' });
     });
     let expectedDraft = edit === 'send then type a newer draft' ? newer : '';
     if (intent) {
-      const submitted = (await next.transport.log.awaitMethod('inbound/queue')).at(-1)!;
-      assert.deepEqual(paramsOf(submitted, 'inbound/queue'), {inputId: paramsOf(submitted, 'inbound/queue').inputId, target, content: [{ type: 'text', text: submittedText }] });
+      const submitted = (await next.transport.log.awaitMethod('turn/start')).at(-1)!;
+      assert.deepEqual(paramsOf(submitted, 'turn/start'), {inputId: paramsOf(submitted, 'turn/start').inputId, target, content: [{ type: 'text', text: submittedText }] });
       if (edit === 'send then type a newer draft') {
         assert.equal(h.editor.getText(), newer);
         const whileAcceptanceHeld = ' and S typed before the inbound acknowledgement';
@@ -1186,14 +1186,14 @@ for (const edit of ['send P', 'replace with Q and send', 'clear without Send', '
         assert.equal(h.editor.getText(), expectedDraft);
         assert.equal(next.transport.answered.has(submitted.id), false, 'new typing belongs to the editor while the old input ACK is held');
       }
-      next.transport.respond(submitted.id, { type: 'inbound_accepted', message_id: 'new-draft-input', inbound_sequence: '1' });
+      next.transport.respond(submitted.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'new-draft-input', inbound_sequence: '1' });
       await tick();
     }
     assert.equal(reconnects, 1);
-    assert.equal(first.transport.log.count('inbound/queue'), 1, 'the old uncertain input is never automatically replayed');
+    assert.equal(first.transport.log.count('turn/start'), 1, 'the old uncertain input is never automatically replayed');
     assert.equal(next.transport.log.count('thread/resume'), 1);
     assert.equal(next.transport.log.count('session/submissionIntent'), sends ? 1 : 0);
-    assert.equal(next.transport.log.count('inbound/queue'), sends ? 1 : 0, 'one owned continuation for each explicit Send');
+    assert.equal(next.transport.log.count('turn/start'), sends ? 1 : 0, 'one owned continuation for each explicit Send');
     assert.equal(h.editor.getText(), expectedDraft, 'attachment completion must not resurrect the pre-disconnect draft or clear newer typing');
   });
 }
@@ -1203,21 +1203,21 @@ for (const boundary of ['held Attach', 'ready controls'] as const) for (const ta
     const s = await uploadedReconnectDraft(t, tail);
     const intent = boundary === 'held Attach' ? await s.sendConnecting() : undefined;
     const target = await s.complete(undefined, () => {
-      assert.equal(s.next.transport.log.count('inbound/queue'), 0);
+      assert.equal(s.next.transport.log.count('turn/start'), 0);
       if (intent) s.next.transport.respond(intent.id, { type: 'submission_intent_accepted' });
     });
     if (!intent) s.h.editor.handleInput('\r');
-    const sent = await s.next.transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sent, 'inbound/queue'), {inputId: paramsOf(sent, 'inbound/queue').inputId, target, content: s.expected });
-    s.next.transport.respond(sent.id, { type: 'inbound_accepted', message_id: 'structured-input', inbound_sequence: '1' });
+    const sent = await s.next.transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target, content: s.expected });
+    s.next.transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'structured-input', inbound_sequence: '1' });
     await tick();
     assert.equal(s.h.editor.getExpandedText(), '');
     assert.equal(s.first.transport.log.count('session/uploadPrepare'), 1);
     assert.equal(s.first.transport.log.count('session/uploadStatus'), 1);
-    assert.equal(s.first.transport.log.count('inbound/queue'), 0);
+    assert.equal(s.first.transport.log.count('turn/start'), 0);
     assert.equal(s.next.transport.log.count('session/uploadPrepare'), 0, 'confirmed bytes are never uploaded again');
     assert.equal(s.next.transport.log.count('session/submissionIntent'), intent ? 1 : 0);
-    assert.equal(s.next.transport.log.count('inbound/queue'), 1);
+    assert.equal(s.next.transport.log.count('turn/start'), 1);
   });
 }
 
@@ -1227,22 +1227,22 @@ it('structured reconnect draft: a captured Send preserves newer typing without r
   s.h.editor.handleInput('new independent draft');
   const target = await s.complete(undefined, () => {
     assert.equal(s.h.editor.getExpandedText(), 'new independent draft');
-    assert.equal(s.next.transport.log.count('inbound/queue'), 0);
+    assert.equal(s.next.transport.log.count('turn/start'), 0);
     s.next.transport.respond(intent.id, { type: 'submission_intent_accepted' });
   });
-  const first = await s.next.transport.nextPending('inbound/queue');
-  assert.deepEqual(paramsOf(first, 'inbound/queue'), {inputId: paramsOf(first, 'inbound/queue').inputId, target, content: s.expected });
+  const first = await s.next.transport.nextPending('turn/start');
+  assert.deepEqual(paramsOf(first, 'turn/start'), {inputId: paramsOf(first, 'turn/start').inputId, target, content: s.expected });
   s.h.editor.handleInput(' while acceptance is held');
   const newer = 'new independent draft while acceptance is held';
-  s.next.transport.respond(first.id, { type: 'inbound_accepted', message_id: 'captured-structured-input', inbound_sequence: '1' });
+  s.next.transport.respond(first.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'captured-structured-input', inbound_sequence: '1' });
   await tick();
   assert.equal(s.h.editor.getExpandedText(), newer);
   s.h.editor.handleInput('\r');
-  const second = await s.next.transport.nextPending('inbound/queue');
-  assert.deepEqual(paramsOf(second, 'inbound/queue'), {inputId: paramsOf(second, 'inbound/queue').inputId, target, content: [{ type: 'text', text: newer }] });
-  s.next.transport.respond(second.id, { type: 'inbound_accepted', message_id: 'later-independent-input', inbound_sequence: '2' });
+  const second = await s.next.transport.nextPending('turn/start');
+  assert.deepEqual(paramsOf(second, 'turn/start'), {inputId: paramsOf(second, 'turn/start').inputId, target, content: [{ type: 'text', text: newer }] });
+  s.next.transport.respond(second.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'later-independent-input', inbound_sequence: '2' });
   await tick();
-  assert.equal(s.next.transport.log.count('inbound/queue'), 2);
+  assert.equal(s.next.transport.log.count('turn/start'), 2);
   assert.equal(s.next.transport.log.count('session/uploadPrepare'), 0);
 });
 
@@ -1263,7 +1263,7 @@ for (const outcome of ['intent rejection', 'attachment failure', 'withdrawal'] a
     if (outcome === 'attachment failure') {
       s.next.transport.respondError(s.pending.id, { code: -32000, message: 'Attachment refused' });
       await tick();
-      assert.equal(s.next.transport.log.count('inbound/queue'), 0);
+      assert.equal(s.next.transport.log.count('turn/start'), 0);
       s.h.input('\r');
       const observedRows = rows.map(row => ({ ...row, active_node: s.node }));
       await catalog(s.next.transport, observedRows);
@@ -1272,13 +1272,13 @@ for (const outcome of ['intent rejection', 'attachment failure', 'withdrawal'] a
       const retry = (await pendingAttachment(s.next.transport, 2)).at(-1)!;
       target = await s.complete(retry);
     } else target = await s.complete();
-    assert.equal(s.next.transport.log.count('inbound/queue'), 0, 'refusal and withdrawal never replay captured input');
+    assert.equal(s.next.transport.log.count('turn/start'), 0, 'refusal and withdrawal never replay captured input');
     s.h.editor.handleInput('\r');
-    const sent = await s.next.transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sent, 'inbound/queue'), {inputId: paramsOf(sent, 'inbound/queue').inputId, target, content: [...s.expected, ...(newer ? [{ type: 'text', text: newer }] : [])] });
-    s.next.transport.respond(sent.id, { type: 'inbound_accepted', message_id: 'explicitly-retried-structured-input', inbound_sequence: '1' });
+    const sent = await s.next.transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target, content: [...s.expected, ...(newer ? [{ type: 'text', text: newer }] : [])] });
+    s.next.transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'explicitly-retried-structured-input', inbound_sequence: '1' });
     await tick();
-    assert.equal(s.next.transport.log.count('inbound/queue'), 1);
+    assert.equal(s.next.transport.log.count('turn/start'), 1);
     assert.equal(s.next.transport.log.count('session/submissionIntent'), 1);
     assert.equal(s.next.transport.log.count('session/uploadPrepare'), 0);
     assert.equal(s.first.transport.log.count('session/uploadPrepare'), 1);
@@ -1341,18 +1341,18 @@ for (const boundary of ['metadata', 'Attach'] as const) for (const input of ['ty
     transport.respond(pending.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     await followAttachment(transport, target, snapshot({ conversation_id: target.conversation_id }), '0');
     await finishFocus(transport, snapshot({ conversation_id: target.conversation_id }));
-    assert.equal(transport.log.count('inbound/queue'), 0, 'focus and repair never execute either draft');
+    assert.equal(transport.log.count('turn/start'), 0, 'focus and repair never execute either draft');
     h.editor.handleInput('\r');
-    const sentB = await transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sentB, 'inbound/queue'), {inputId: paramsOf(sentB, 'inbound/queue').inputId, target, content: [{ type: 'text', text: textB }] }, 'B receives only input authored after selecting B');
-    transport.respond(sentB.id, { type: 'inbound_accepted', message_id: 'B-only-input', inbound_sequence: '1' });
+    const sentB = await transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sentB, 'turn/start'), {inputId: paramsOf(sentB, 'turn/start').inputId, target, content: [{ type: 'text', text: textB }] }, 'B receives only input authored after selecting B');
+    transport.respond(sentB.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'B-only-input', inbound_sequence: '1' });
     await tick();
     const returned = await resumeByKeyboard(h, host, transport, SESSION_A, node, true);
     assert.equal(h.editor.getExpandedText(), textA, 'A retains its original editable text and paste provenance');
     h.editor.handleInput('\r');
-    const sentA = await transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sentA, 'inbound/queue'), {inputId: paramsOf(sentA, 'inbound/queue').inputId, target: returned, content: expectedA }, 'A retains its complete ordered draft and exact confirmed receipt');
-    transport.respond(sentA.id, { type: 'inbound_accepted', message_id: 'original-A-input', inbound_sequence: '1' });
+    const sentA = await transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sentA, 'turn/start'), {inputId: paramsOf(sentA, 'turn/start').inputId, target: returned, content: expectedA }, 'A retains its complete ordered draft and exact confirmed receipt');
+    transport.respond(sentA.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'original-A-input', inbound_sequence: '1' });
     await tick();
     assert.equal(transport.log.count('turn/interrupt'), 0);
     assert.equal(transport.log.count('session/uploadPrepare'), uploaded ? 1 : 0);
@@ -1385,23 +1385,23 @@ for (const refusal of ['metadata', 'Attach'] as const) {
     transport.respondError(rejected.id, { code: -32000, message: `${refusal} refused`, data: { kind: 'invalid_state' } });
     await tick();
     assert.equal(h.editor.getExpandedText(), '/cancel');
-    assert.equal(transport.log.count('inbound/queue'), 0);
+    assert.equal(transport.log.count('turn/start'), 0);
     assert.equal(transport.log.count('turn/interrupt'), 0);
     await resumeByKeyboard(h, host, transport, SESSION_A, node);
     assert.equal(h.editor.getExpandedText(), textA, 'failed B preparation cannot overwrite A');
     const targetB = await resumeByKeyboard(h, host, transport, SESSION_B, node, true);
     assert.equal(h.editor.getExpandedText(), '/cancel', 'a new explicit B selection restores only B input');
-    assert.equal(transport.log.count('inbound/queue'), 0, 'reselecting never retries known-unsent input');
+    assert.equal(transport.log.count('turn/start'), 0, 'reselecting never retries known-unsent input');
     h.editor.handleInput('\r');
-    const sentB = await transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sentB, 'inbound/queue'), {inputId: paramsOf(sentB, 'inbound/queue').inputId, target: targetB, content: [{ type: 'text', text: '/cancel' }] });
-    transport.respond(sentB.id, { type: 'inbound_accepted', message_id: 'B-literal-reselected', inbound_sequence: '1' });
+    const sentB = await transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sentB, 'turn/start'), {inputId: paramsOf(sentB, 'turn/start').inputId, target: targetB, content: [{ type: 'text', text: '/cancel' }] });
+    transport.respond(sentB.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'B-literal-reselected', inbound_sequence: '1' });
     await tick();
     const targetA = await resumeByKeyboard(h, host, transport, SESSION_A, node, true);
     h.editor.handleInput('\r');
-    const sentA = await transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sentA, 'inbound/queue'), {inputId: paramsOf(sentA, 'inbound/queue').inputId, target: targetA, content: [{ type: 'text', text: textA }] });
-    transport.respond(sentA.id, { type: 'inbound_accepted', message_id: 'A-retained-after-B-refusal', inbound_sequence: '1' });
+    const sentA = await transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sentA, 'turn/start'), {inputId: paramsOf(sentA, 'turn/start').inputId, target: targetA, content: [{ type: 'text', text: textA }] });
+    transport.respond(sentA.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'A-retained-after-B-refusal', inbound_sequence: '1' });
     await tick();
     assert.equal(transport.log.count('turn/interrupt'), 0);
     assert.equal(transport.log.count('session/submissionIntent'), 0);
@@ -1425,11 +1425,11 @@ it('focus metadata draft ownership: failed reconnect cannot carry its bound rece
   await followAttachment(s.next.transport, targetY, snapshot({ conversation_id: targetY.conversation_id }), '0');
   await finishFocus(s.next.transport, snapshot({ conversation_id: targetY.conversation_id }));
   assert.equal(s.h.editor.getExpandedText(), 'Only newly selected Y input.', 'a draft previously bound to X cannot become Y editor content');
-  assert.equal(s.next.transport.log.count('inbound/queue'), 0, 'the rejected input cannot replay into Y');
+  assert.equal(s.next.transport.log.count('turn/start'), 0, 'the rejected input cannot replay into Y');
   s.h.editor.handleInput('\r');
-  const sentY = await s.next.transport.nextPending('inbound/queue');
-  assert.deepEqual(paramsOf(sentY, 'inbound/queue'), {inputId: paramsOf(sentY, 'inbound/queue').inputId, target: targetY, content: [{ type: 'text', text: 'Only newly selected Y input.' }] });
-  s.next.transport.respond(sentY.id, { type: 'inbound_accepted', message_id: 'only-Y-input', inbound_sequence: '1' });
+  const sentY = await s.next.transport.nextPending('turn/start');
+  assert.deepEqual(paramsOf(sentY, 'turn/start'), {inputId: paramsOf(sentY, 'turn/start').inputId, target: targetY, content: [{ type: 'text', text: 'Only newly selected Y input.' }] });
+  s.next.transport.respond(sentY.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'only-Y-input', inbound_sequence: '1' });
   await tick();
   s.next.transport.notify({ jsonrpc: '2.0', method: 'session/closed', params: { target: targetY } });
   await tick();
@@ -1441,9 +1441,9 @@ it('focus metadata draft ownership: failed reconnect cannot carry its bound rece
   await followAttachment(s.next.transport, targetX, snapshot(), '0');
   await finishFocus(s.next.transport);
   s.h.editor.handleInput('\r');
-  const sentX = await s.next.transport.nextPending('inbound/queue');
-  assert.deepEqual(paramsOf(sentX, 'inbound/queue'), {inputId: paramsOf(sentX, 'inbound/queue').inputId, target: targetX, content: s.expected }, 'the original receipt stays recoverable only under its actual X draft');
-  s.next.transport.respond(sentX.id, { type: 'inbound_accepted', message_id: 'only-X-original-input', inbound_sequence: '1' });
+  const sentX = await s.next.transport.nextPending('turn/start');
+  assert.deepEqual(paramsOf(sentX, 'turn/start'), {inputId: paramsOf(sentX, 'turn/start').inputId, target: targetX, content: s.expected }, 'the original receipt stays recoverable only under its actual X draft');
+  s.next.transport.respond(sentX.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'only-X-original-input', inbound_sequence: '1' });
   await tick();
   assert.equal(s.next.transport.log.count('session/uploadPrepare'), 0);
   assert.equal(s.first.transport.log.count('session/uploadPrepare'), 1);
@@ -1508,22 +1508,22 @@ for (const outcome of ['same Conversation', 'same Conversation with queued Q', '
     await finishFocus(transport, snapshot({ conversation_id: target.conversation_id }));
     const cached: UserInputBlock[] = [{ type: 'text', text: prefix }, { type: 'upload', ...receipt }, { type: 'text', text: tail }];
     if (!queued) h.editor.handleInput('\r');
-    const sent = await transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sent, 'inbound/queue'), {inputId: paramsOf(sent, 'inbound/queue').inputId,
+    const sent = await transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId,
       target,
       content: outcome === 'same Conversation' ? [...cached, { type: 'text', text }] : [{ type: 'text', text }],
     }, 'only a live-confirmed matching Conversation can restore its old draft');
-    transport.respond(sent.id, { type: 'inbound_accepted', message_id: 'B-new-input', inbound_sequence: '1' });
+    transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'B-new-input', inbound_sequence: '1' });
     await tick();
-    assert.equal(transport.log.count('inbound/queue'), 1);
+    assert.equal(transport.log.count('turn/start'), 1);
     if (queued) {
       assert.equal(h.editor.getExpandedText(), tail, 'the earlier editable tail and reserved prefix stay independent of captured Q');
       h.editor.handleInput('\r');
-      const older = await transport.nextPending('inbound/queue');
-      assert.deepEqual(paramsOf(older, 'inbound/queue'), {inputId: paramsOf(older, 'inbound/queue').inputId, target, content: cached }, 'captured Q is never appended again to a later Send');
-      transport.respond(older.id, { type: 'inbound_accepted', message_id: 'B-original-draft', inbound_sequence: '2' });
+      const older = await transport.nextPending('turn/start');
+      assert.deepEqual(paramsOf(older, 'turn/start'), {inputId: paramsOf(older, 'turn/start').inputId, target, content: cached }, 'captured Q is never appended again to a later Send');
+      transport.respond(older.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'B-original-draft', inbound_sequence: '2' });
       await tick();
-      assert.equal(transport.log.count('inbound/queue'), 2);
+      assert.equal(transport.log.count('turn/start'), 2);
     }
     await resumeByKeyboard(h, host, transport, SESSION_A, node, true);
     assert.equal(h.editor.getExpandedText(), 'A remains independent.');
@@ -1552,7 +1552,7 @@ it('focus metadata draft ownership: disconnected metadata cannot activate its re
   first.transport.respond(metadata.id, { type: 'session', session: sessionView({ id: SESSION_B, active_node: node,active_conversation_id:'conv_01900000-0000-7000-8000-000000002002' }) });
   await tick();
   assert.equal(next.transport.log.count('thread/resume'), 0, 'a late old-authority metadata result cannot install a target');
-  assert.equal(next.transport.log.count('inbound/queue'), 0);
+  assert.equal(next.transport.log.count('turn/start'), 0);
   assert.equal(next.transport.log.count('session/submissionIntent'), 0);
   const selector = h.surfaces.at(-1)!;
   selector.handleInput('\r');
@@ -1562,7 +1562,7 @@ it('focus metadata draft ownership: disconnected metadata cannot activate its re
   await attachment(next.transport, SESSION_A);
   await finishFocus(next.transport);
   assert.equal(h.editor.getExpandedText(), 'A retained before metadata.');
-  assert.equal(next.transport.log.count('inbound/queue'), 0);
+  assert.equal(next.transport.log.count('turn/start'), 0);
 });
 
 async function heldReceiptReturn(t: TestContext, captured: boolean, laterReplacement?: AppServerHost) {
@@ -1588,7 +1588,7 @@ async function heldReceiptReturn(t: TestContext, captured: boolean, laterReplace
   s.next.transport.respond(attach.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
   await followAttachment(s.next.transport, target, snapshot(), '0');
   const repair = await s.next.transport.nextPending('session/checkpoint');
-  assert.equal(s.next.transport.log.count('inbound/queue'), 0);
+  assert.equal(s.next.transport.log.count('turn/start'), 0);
   return { ...s, target, repair, textQ, textR, content: [...s.expected, ...(captured ? [{ type: 'text' as const, text: textQ }, { type: 'text' as const, text: textR }] : [{ type: 'text' as const, text: textQ + textR }])] };
 }
 
@@ -1601,13 +1601,13 @@ for (const captured of [false, true]) {
     await tick();
     assert.match(s.h.feedback.at(-1)!, /prepared Session connection closed/);
     assert.equal(s.next.transport.log.count('session/subscribe'), subscriptions, 'the retired repair cannot register late observation authority');
-    assert.equal(s.next.transport.log.count('inbound/queue'), 0);
+    assert.equal(s.next.transport.log.count('turn/start'), 0);
     assert.equal(s.next.transport.log.count('turn/interrupt'), 0);
     const selected = await resumeByKeyboard(s.h, s.next.host, s.next.transport, SESSION_A, s.node);
     s.h.editor.handleInput('\r');
-    const sent = await s.next.transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sent, 'inbound/queue'), {inputId: paramsOf(sent, 'inbound/queue').inputId, target: selected, content: s.content });
-    s.next.transport.respond(sent.id, { type: 'inbound_accepted', message_id: 'explicit-after-prepared-retirement', inbound_sequence: '1' });
+    const sent = await s.next.transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target: selected, content: s.content });
+    s.next.transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'explicit-after-prepared-retirement', inbound_sequence: '1' });
     await tick();
     assert.equal(s.next.transport.log.count('session/uploadPrepare'), 0);
   });
@@ -1621,7 +1621,7 @@ for (const sameConversation of [true, false]) {
     const attach = await nextAttach(replacement.transport);
     assert.deepEqual(paramsOf(attach, 'thread/resume'), {threadId:sessionView().active_conversation_id});
     assert.equal(replacement.transport.log.count('session/submissionIntent'), 0, 'recovery is observation, never a new explicit Send');
-    assert.equal(replacement.transport.log.count('inbound/queue'), 0);
+    assert.equal(replacement.transport.log.count('turn/start'), 0);
     const target = { ...s.target, conversation_id: sameConversation ? s.target.conversation_id : 'conv_01900000-0000-7000-8000-000000003003', attachment_id: 'after-final-repair-disconnect', runtime_incarnation: '4' };
     replacement.transport.respond(attach.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     let selected = target;
@@ -1633,19 +1633,19 @@ for (const sameConversation of [true, false]) {
       await tick();
       assert.match(s.h.feedback.at(-1)!, /client closed the App Server transport/);
       assert.equal(replacement.transport.log.count('session/checkpoint'), 0, 'changed authority never reaches App binding or its final repair');
-      assert.equal(replacement.transport.log.count('inbound/queue'), 0, 'no old receipt or captured message crosses into the changed Conversation');
+      assert.equal(replacement.transport.log.count('turn/start'), 0, 'no old receipt or captured message crosses into the changed Conversation');
       assert.ok(replacement.transport.closed,'an untrusted identity closes the physical connection to release all its routes');
       return;
     }
-    assert.equal(replacement.transport.log.count('inbound/queue'), 0, 'a successful replacement does not replay the captured input');
+    assert.equal(replacement.transport.log.count('turn/start'), 0, 'a successful replacement does not replay the captured input');
     assert.equal(replacement.transport.log.count('turn/steer'), 0);
     s.h.editor.handleInput('\r');
-    const sent = await replacement.transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sent, 'inbound/queue'), {inputId: paramsOf(sent, 'inbound/queue').inputId, target: selected, content: s.content });
-    replacement.transport.respond(sent.id, { type: 'inbound_accepted', message_id: 'new-explicit-after-repair-disconnect', inbound_sequence: '1' });
+    const sent = await replacement.transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target: selected, content: s.content });
+    replacement.transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'new-explicit-after-repair-disconnect', inbound_sequence: '1' });
     await tick();
-    assert.equal(s.next.transport.log.count('inbound/queue'), 0);
-    assert.equal(replacement.transport.log.count('inbound/queue'), 1);
+    assert.equal(s.next.transport.log.count('turn/start'), 0);
+    assert.equal(replacement.transport.log.count('turn/start'), 1);
     assert.equal(replacement.transport.log.count('turn/interrupt'), 0);
     assert.equal(replacement.transport.log.count('session/uploadPrepare'), 0);
   });
@@ -1677,7 +1677,7 @@ for (const { boundary, withdrawal } of [
       else if (withdrawal === 'intent refusal') s.next.transport.respondError(intent.id, { code: -32000, message: 'explicit submission-intent refusal' });
       else { assert.ok(repairId !== undefined); s.next.transport.respondError(repairId, { code: -32000, message: 'explicit final-repair refusal' }); }
       await tick();
-      assert.equal(s.next.transport.log.count('inbound/queue'), 0);
+      assert.equal(s.next.transport.log.count('turn/start'), 0);
       assert.equal(s.next.transport.log.count('turn/interrupt'), 0);
     };
     if (boundary === 'before attachment') await withdraw();
@@ -1698,9 +1698,9 @@ for (const { boundary, withdrawal } of [
       await tick();
     }
     s.h.editor.handleInput('\r');
-    const sent = await s.next.transport.nextPending('inbound/queue');
-    assert.deepEqual(paramsOf(sent, 'inbound/queue'), {inputId: paramsOf(sent, 'inbound/queue').inputId, target, content: [...s.expected, { type: 'text', text: textQ }, { type: 'text', text: textR }] });
-    s.next.transport.respond(sent.id, { type: 'inbound_accepted', message_id: 'ordered-P-Q-R', inbound_sequence: '1' });
+    const sent = await s.next.transport.nextPending('turn/start');
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target, content: [...s.expected, { type: 'text', text: textQ }, { type: 'text', text: textR }] });
+    s.next.transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'ordered-P-Q-R', inbound_sequence: '1' });
     await tick();
     assert.equal(s.h.editor.getExpandedText(), '');
     assert.equal(s.next.transport.log.count('session/uploadPrepare'), 0);
@@ -1751,24 +1751,24 @@ for (const subscription of ['accepted', 'refused then reselected'] as const) for
       transport.respondError(subscribe.id, { code: -32000, message: 'subscription explicitly refused' });
       await tick();
       assert.ok(host.attachment(SESSION_B), 'the Host retains the physical prepared attachment before subscription acknowledgement');
-      assert.equal(transport.log.count('inbound/queue'), 0);
+      assert.equal(transport.log.count('turn/start'), 0);
       await resumeByKeyboard(h, host, transport, SESSION_B, node);
     }
     const automatic = subscription === 'accepted' && queued;
     if (!automatic) h.editor.handleInput('\r');
-    const sent = await transport.nextPending('inbound/queue');
+    const sent = await transport.nextPending('turn/start');
     const expected = automatic ? [{ type: 'text', text: textQ }] : [
       { type: 'text', text: textP }, { type: 'text', text: textQ }, ...(queued ? [{ type: 'text', text: textR }] : []),
     ];
-    assert.deepEqual(paramsOf(sent, 'inbound/queue'), {inputId: paramsOf(sent, 'inbound/queue').inputId, target, content: expected }, 'pending input remains owned until it is actually merged or dispatched');
-    transport.respond(sent.id, { type: 'inbound_accepted', message_id: 'prepared-B-preserved-input', inbound_sequence: '1' });
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target, content: expected }, 'pending input remains owned until it is actually merged or dispatched');
+    transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'prepared-B-preserved-input', inbound_sequence: '1' });
     await tick();
     assert.equal(transport.log.count('turn/interrupt'), 0, 'restored pasted Q remains message content');
     if (automatic) {
       h.editor.handleInput('\r');
-      const later = await transport.nextPending('inbound/queue');
-      assert.deepEqual(paramsOf(later, 'inbound/queue'), {inputId: paramsOf(later, 'inbound/queue').inputId, target, content: [{ type: 'text', text: textP }, { type: 'text', text: textR }] });
-      transport.respond(later.id, { type: 'inbound_accepted', message_id: 'P-and-newer-R-only', inbound_sequence: '2' });
+      const later = await transport.nextPending('turn/start');
+      assert.deepEqual(paramsOf(later, 'turn/start'), {inputId: paramsOf(later, 'turn/start').inputId, target, content: [{ type: 'text', text: textP }, { type: 'text', text: textR }] });
+      transport.respond(later.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'P-and-newer-R-only', inbound_sequence: '2' });
       await tick();
     }
     await resumeByKeyboard(h, host, transport, SESSION_A, node, true);
@@ -1801,7 +1801,7 @@ it('prepared draft ownership: navigating an edited restored upload draft does no
   assert.equal(s.h.editor.getExpandedText(), restored + ' edited');
   s.h.editor.handleInput('\r');
   await tick();
-  assert.equal(s.next.transport.log.count('inbound/queue'), 0);
+  assert.equal(s.next.transport.log.count('turn/start'), 0);
   assert.match(s.h.feedback.at(-1)!, /Cannot edit restored text separated by uploads/);
   assert.equal(s.next.transport.log.count('session/uploadPrepare'), 0);
 });
@@ -1836,7 +1836,7 @@ for (const { refused, edited, tail } of [
       s.next.transport.respondError(subscribe.id, { code: -32000, message: 'subscription explicitly refused before draft transfer' });
       await tick();
       assert.ok(s.next.host.attachment(SESSION_A));
-      assert.equal(s.next.transport.log.count('inbound/queue'), 0);
+      assert.equal(s.next.transport.log.count('turn/start'), 0);
       await resumeByKeyboard(s.h, s.next.host, s.next.transport, SESSION_A, s.node);
     } else {
       await followAttachment(s.next.transport, target, snapshot(), '0');
@@ -1847,20 +1847,20 @@ for (const { refused, edited, tail } of [
     s.h.editor.handleInput('\r');
     if (edited && tail) {
       await tick();
-      assert.equal(s.next.transport.log.count('inbound/queue'), 0, 'navigation cannot turn an ambiguous restored edit into accepted blocks');
+      assert.equal(s.next.transport.log.count('turn/start'), 0, 'navigation cannot turn an ambiguous restored edit into accepted blocks');
       assert.match(s.h.feedback.at(-1)!, /Cannot edit restored text separated by uploads/);
       s.h.editor.setText(baseline + textQ);
       s.h.editor.handleInput('\r');
     }
-    const sent = await s.next.transport.nextPending('inbound/queue');
+    const sent = await s.next.transport.nextPending('turn/start');
     const expected = edited && !tail ? [{ type: 'text', text: baseline + ' edited' }, ...s.expected.slice(1)] : s.expected;
-    assert.deepEqual(paramsOf(sent, 'inbound/queue'), {inputId: paramsOf(sent, 'inbound/queue').inputId, target, content: [...expected, { type: 'text', text: textQ }] });
-    s.next.transport.respond(sent.id, { type: 'inbound_accepted', message_id: 'retained-receipt-P-and-Q', inbound_sequence: '1' });
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target, content: [...expected, { type: 'text', text: textQ }] });
+    s.next.transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'retained-receipt-P-and-Q', inbound_sequence: '1' });
     await tick();
     assert.equal(s.h.editor.getExpandedText(), '');
     await resumeByKeyboard(s.h, s.next.host, s.next.transport, SESSION_B, s.node, true);
     assert.equal(s.h.editor.getExpandedText(), 'B stays independent.');
-    assert.equal(s.next.transport.log.count('inbound/queue'), 1);
+    assert.equal(s.next.transport.log.count('turn/start'), 1);
     assert.equal(s.next.transport.log.count('turn/interrupt'), 0);
   });
 }
@@ -1906,7 +1906,7 @@ it('ordinary A to B to A focus restores each cached Session draft without execut
     .filter(request => ["session/checkpoint", "session/subscribe", "session/history"].includes(request.method)), []);
   assert.deepEqual(host.attached.map(session => session.sessionId), [SESSION_A, SESSION_B]);
   assert.equal(transport.log.count('thread/resume'), 2, 'ordinary refocus reuses each confirmed attachment');
-  for (const method of ['session/submissionIntent', 'inbound/queue', 'turn/interrupt', 'session/detach', 'session/unload']) {
+  for (const method of ['session/submissionIntent', 'turn/start', 'turn/interrupt', 'session/detach', 'session/unload']) {
     assert.equal(transport.log.count(method), 0, 'focus alone owns no execution or retirement');
   }
 });
@@ -1934,7 +1934,7 @@ it('a selector retained from before disconnect cannot switch the cold reconnect 
   next.transport.respond(intent.id, { type: 'submission_intent_accepted' });
   next.transport.respondError(pending.id, { code: -32000, message: 'End controlled preparation' });
   await tick();
-  assert.equal(next.transport.log.count('inbound/queue'), 0);
+  assert.equal(next.transport.log.count('turn/start'), 0);
   assert.equal(next.transport.log.count('thread/start'), 0);
   assert.equal(h.editor.getText(), 'new request stays with the confirmed target');
 });
@@ -1966,7 +1966,7 @@ for (const outcome of ['ready', 'rejected', 'unknown'] as const) {
     h.editor.setText('retained before switch confirmation');
     h.editor.handleInput('\r');
     assert.equal(transport.log.count('session/submissionIntent'), 0);
-    assert.equal(transport.log.count('inbound/queue'), 0);
+    assert.equal(transport.log.count('turn/start'), 0);
     assert.equal(transport.log.count('thread/resume'), 1);
 
     if (outcome === 'ready') {
@@ -1981,13 +1981,13 @@ for (const outcome of ['ready', 'rejected', 'unknown'] as const) {
       assert.deepEqual(paramsOf(intent!, 'session/submissionIntent'), { session_id: SESSION_A, node_id: nextNode });
       transport.respond(intent!.id, { type: 'submission_intent_accepted' });
       assert.equal(transport.answered.has(successor.id), false);
-      assert.equal(transport.log.count('inbound/queue'), 0);
+      assert.equal(transport.log.count('turn/start'), 0);
       await attachment(transport, SESSION_A, 2);
       await finishFocus(transport);
-      const [started] = await transport.log.awaitMethod('inbound/queue');
-      assert.deepEqual(paramsOf(started!, 'inbound/queue').content, [{ type: 'text', text: 'first message on new branch' }]);
+      const [started] = await transport.log.awaitMethod('turn/start');
+      assert.deepEqual(paramsOf(started!, 'turn/start').content, [{ type: 'text', text: 'first message on new branch' }]);
       assert.equal(host.attachment(SESSION_A)?.nodeId, nextNode);
-      assert.equal(transport.log.count('inbound/queue'), 1);
+      assert.equal(transport.log.count('turn/start'), 1);
       assert.equal(transport.log.count('session/submissionIntent'), 1);
     } else {
       if (outcome === 'rejected') transport.respondError(switched!.id, { code: -32000, message: 'Switch rejected' });
@@ -1996,7 +1996,7 @@ for (const outcome of ['ready', 'rejected', 'unknown'] as const) {
       assert.equal(h.editor.getText(), 'retained before switch confirmation');
       assert.equal(transport.log.count('thread/resume'), 1);
       assert.equal(transport.log.count('session/submissionIntent'), 0);
-      assert.equal(transport.log.count('inbound/queue'), 0);
+      assert.equal(transport.log.count('turn/start'), 0);
     }
   });
 }

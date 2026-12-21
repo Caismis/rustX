@@ -1,7 +1,17 @@
-import { isPlainMessageKind } from '../../../../protocol/app-server/message-kind';
+import { parseObservedValue } from '../../../../protocol/app-server/domain-observation';
+import type { AppServerClient } from '../../client/app-server';
+import { PagedOriginal } from '../../client/content-text';
+import { readTraceValue } from '../../client/trace-content';
+import { OriginalViewer } from '../agent/OriginalViewer';
+import { readerFor } from '../agent/useComposerContent';
+import { useReadSnapshot } from '../useReadSnapshot';
+import { Button } from '@/components/ui/button';
+import { Modal } from '../../presentation/primitives/Modal';
+import { useSubagents } from '../agent/subagent-context';
+import { sourceLabel, triggerLabel } from '../../bindings/inbound-labels';
 import type { ConversationReadCut1, PendingInboundRef, UserContentBlock, UserInputBlock } from '../../../../protocol/app-server/v101';
-import { contentPreview, inboundOrigin, type InboundRow } from '../../bindings/composer-context';
-import type { InboundControlOutcome, Submission } from '../../client/contracts';
+import { contentPreview, type InboundRow } from '../../bindings/composer-context';
+import type { InboundControlOutcome, SessionView, Submission } from '../../client/contracts';
 import type { UploadAttachmentKey, UploadedAttachmentMetadata } from '../../client/session-uploads';
 import { message } from '../../locale/translation';
 import { useTranslation, useNotice } from '../../locale/react';
@@ -116,7 +126,70 @@ function QueueThumb({ artifactId, file, label }: {
  : <img className="flex-none w-[24px] h-[24px] [border:1px_solid_var(--border)] rounded-sm bg-background object-cover" src={url} alt={label} />;
 }
 
-export function QueueDock({ rows, submissions, running, disabled = false, edit, remove, steer, attachmentMetadata, observation, readCut }: {
+type Inspection = { client: AppServerClient; view: SessionView };
+
+function queuePayloadText(content: readonly UserContentBlock[]) {
+ return content.map(block => block.type === 'text' ? block.text : JSON.stringify(block)).join('\n');
+}
+
+function QueuePayload({ row, inspection }: { row: InboundRow; inspection: Inspection }) {
+ const tx = useTranslation();
+ const { client, view } = inspection;
+ const { target, attachmentObservation: admission } = view;
+ const cut = view.checkpoint?.read_cut;
+ const owned = () => client.isAttachmentObservationCurrent(view.id, admission);
+ const payload = useReadSnapshot<string | PagedOriginal | null>((signal, publish) => {
+ const current = () => !signal.aborted && owned();
+ const item_offset = Number(row.sequence);
+ if (!target || !cut || !current() || !Number.isSafeInteger(item_offset)) { publish(null); return; }
+ void readTraceValue(readerFor(client, target), cut, { domain: 'inbound.pending', item_offset, path: [] }, current)
+ .then(({ text }) => {
+ if (!current()) return;
+ const original = parseObservedValue(text) as InboundRow['message'];
+ if (original.id !== row.message.id) { publish(null); return; }
+ publish(queuePayloadText(original.content));
+ }).catch(error => { if (current()) publish(error instanceof PagedOriginal ? error : null); });
+ }, [client, target, admission, cut, row.sequence, row.revision, row.message.id]);
+ if (payload == null || !owned()) return <>
+ <div className="whitespace-pre-wrap">{queuePayloadText(row.message.content)}</div>
+ <p role="status">{tx(payload === undefined && owned() ? 'common:activity.loading' : 'inbound:preview')}</p>
+ </>;
+ if (payload instanceof PagedOriginal) return <div className="overflow-auto"><OriginalViewer source={payload} owned={owned}/></div>;
+ return <div className="whitespace-pre-wrap">{payload}</div>;
+}
+
+function QueueSource({ row, inspection }: { row: InboundRow; inspection?: Inspection }) {
+ const tx = useTranslation();
+ const scope = useSubagents();
+ const [open, setOpen] = useState(false);
+ const { message, delivery } = row;
+ const source = sourceLabel(tx, message, delivery?.trigger);
+ const agentId = typeof message.source === 'object' && 'agent' in message.source ? message.source.agent.agent_id : undefined;
+ const agent = scope?.agents.find(value => value.agent_id === agentId);
+ const trigger = delivery ? triggerLabel(tx, delivery.trigger) : undefined;
+ return <>
+ <Button variant="ghost" size="sm" className="min-w-0 max-w-[50%] shrink-0" aria-haspopup="dialog" aria-label={tx('inbound:inspect', { source })} onClick={() => setOpen(true)}>
+ <span className="truncate">{source}</span>
+ </Button>
+ <Modal open={open} onClose={() => setOpen(false)} title={source} closeLabel={tx('common:aria.close')} description={trigger !== source ? trigger : undefined}>
+ <div className="flex min-w-0 flex-col gap-3 [overflow-wrap:anywhere]">
+ {open && row.deferred && inspection ? <QueuePayload row={row} inspection={inspection}/> : <>
+ <div className="whitespace-pre-wrap">{queuePayloadText(message.content)}</div>
+ {row.deferred && <p>{tx('inbound:preview')}</p>}
+ </>}
+ <code>{delivery?.correlation ?? message.id}</code>
+ {scope && agent && <Button variant="outline" onClick={() => { setOpen(false); scope.open(agent.agent_id); }}>{tx('common:subagents.open', { name: agent.title })}</Button>}
+ </div>
+ </Modal>
+ </>;
+}
+
+export function QueueDock({ remaining = 0, loadMore, loadingMore, pageError, inspection, rows, submissions, running, disabled = false, edit, remove, steer, attachmentMetadata, observation, readCut }: {
+ remaining?: number;
+ loadMore?: () => void;
+ loadingMore?: boolean;
+ pageError?: string;
+ inspection?: Inspection;
  rows: readonly InboundRow[];
  /** Sending or accepted submissions; settled by exact MessageId or sendingInputId. */
  submissions: readonly Submission[];
@@ -238,7 +311,8 @@ export function QueueDock({ rows, submissions, running, disabled = false, edit, 
  !admitted.has(item.messageId)
  && (!item.sendingInputId || !admittedInputIds.has(item.sendingInputId)),
  );
- const count = rows.length + echoes.length;
+ const queued = rows.length + remaining;
+ const count = queued + echoes.length;
  useEffect(() => {
  if (count === 0) setCollapsed(true);
  }, [count]);
@@ -323,20 +397,19 @@ export function QueueDock({ rows, submissions, running, disabled = false, edit, 
  return <section className="box-border flex-none mt-0 mx-auto mb-[calc(0px-var(--dsh-composer-stack-gap)-3px)] w-[calc(100%-2*var(--dsh-composer-side-clearance)-4*var(--dsh-composer-dock-inset))] max-w-[calc(var(--dsh-composer-card-max-width)-4*var(--dsh-composer-dock-inset))]" aria-label={tx('agent:queue-dock.queue')} aria-busy={pendingOperation} data-queue-dock="">
  <div className="overflow-hidden w-full px-0 py-[2px] [border:1px_solid_var(--border)] border-b-0! rounded-t-[var(--radius-lg)] rounded-b-none bg-popover [--dsh-scrollbar-thumb:var(--scroll-thumb)] [--dsh-scrollbar-thumb-hover:var(--scroll-hover)]">
  {count > 1 ? <button type="button" className="box-border flex items-center gap-[10px] w-full h-[36px] px-[12px] py-[4px] border-none rounded-md bg-transparent text-foreground text-left cursor-pointer focus-visible:[outline:var(--focus-width)_solid_var(--ring,var(--link))] focus-visible:-outline-offset-2 disabled:cursor-default" aria-expanded={listed} disabled={!!draft || !!operation} aria-controls={listId} onClick={() => setCollapsed(value => !value)}>
- <QueueGlyph /><span className="flex-auto min-w-0 [font-family:Inter,var(--font-sans)] text-[13px] font-medium leading-[24px]">{count} {tx('agent:queue-dock.queued')}</span>
+ <QueueGlyph /><span className="flex-auto min-w-0 [font-family:Inter,var(--font-sans)] text-[13px] font-medium leading-[24px]">{queued === 1 ? tx('inbound:queuedOne') : `${queued} ${tx('agent:queue-dock.queued')}`}</span>
  {/* A collapsed header keeps sending/accepted provisional submissions visible. */}
  {!listed && echoes.length > 0 ? <span className="flex-none text-muted-foreground [font:var(--type-xs-13)] whitespace-nowrap" role="status">{tx('agent:submission.sending')}</span> : null}
  <span className="grid flex-none place-items-center text-muted-foreground w-[14px] h-[14px]" aria-hidden>{listed ? <IconChevronDownOutline14 /> : <IconChevronUpOutline14 />}</span>
  </button> : null}
  {count > 0 ? <ul id={listId} className="max-h-[180px] m-0 p-0 overflow-y-auto list-none" hidden={!listed}>
  {listed && rows.map(row => {
- const origin = inboundOrigin(tx, row.message);
  const attachments = queueAttachments(row.message.content, attachmentMetadata);
  const previewText = attachments.length > 0 ? rowTextPreview(row.message.content) : contentPreview(tx, row.message.content);
  const editableText = row.message.content.length && row.message.content.every(block => block.type === 'text')
  ? row.message.content.map(block => block.text).join('') : undefined;
  const editBlockedReason = row.deferred
- ? tx('common:activity.loading')
+ ? tx('inbound:preview')
  : editableText === undefined
  ? tx('agent:queue-dock.text-only-editing')
  : draft
@@ -356,8 +429,8 @@ export function QueueDock({ rows, submissions, running, disabled = false, edit, 
  </span>
  ) : null}
  <span className="flex-auto min-w-0 overflow-hidden [font:var(--type-xs-13)] [font-family:Inter,var(--font-sans)] text-foreground text-ellipsis whitespace-nowrap">{previewText}</span>
- {origin ? <span className="flex-none text-muted-foreground [font:var(--type-xs-13)] whitespace-nowrap">{origin}</span> : null}
- {row.message.source === 'human' && isPlainMessageKind(row.message.kind) ? <div className="flex flex-none items-center gap-[8px] flex-wrap">
+ {row.message.source !== 'human' && <QueueSource key={row.message.id} row={row} inspection={inspection} />}
+ {row.message.source === 'human' && row.message.kind === 'queued_message' ? <div className="flex flex-none items-center gap-[8px] flex-wrap">
  <Tooltip label={tx('agent:queue-dock.edit')} side="bottom" delayMs={500} disabled={editDisabled}>
  <button
  ref={element => {
@@ -387,6 +460,10 @@ export function QueueDock({ rows, submissions, running, disabled = false, edit, 
  {currentDraft === row && staleDraft && !detachedDraft ? editor : null}
  </li>;
  })}
+ {listed && loadMore && <li>
+ {pageError && <p role="alert">{pageError}</p>}
+ <Button variant="ghost" size="sm" disabled={loadingMore || disabled} onClick={loadMore}>{tx(loadingMore ? 'common:activity.loading' : 'inbound:more')}</Button>
+ </li>}
  {listed && echoes.map(submission => {
  const isSending = Boolean(submission.sendingInputId);
  const { attachments, previewBlocks } = submissionAttachments(submission.content ?? [], attachmentMetadata);

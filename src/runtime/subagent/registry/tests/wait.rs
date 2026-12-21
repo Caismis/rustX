@@ -271,3 +271,209 @@ async fn concurrent_waits_claim_human_input_once_without_adopting_messages_on_re
     assert_eq!(observe(&plane, &recovered, None, 2).await, second);
     assert_eq!(plane.store.observation_claims().unwrap(), claims);
 }
+
+#[tokio::test]
+async fn competing_waits_collect_one_report_and_replay_only_the_winning_receipt() {
+    use crate::tools::types::ToolResultContent;
+    let plane = plane(4);
+    let registry = &plane.registry;
+    let child = stage_exit0(&plane);
+    let admitted = start(&plane, &spec("collect")).await;
+    let target = Some(&admitted.child_agent_id);
+    let mut targeted = Box::pin(observe(&plane, registry, target, 1));
+    let mut any = Box::pin(observe(&plane, registry, None, 2));
+    assert!(futures_util::poll!(&mut targeted).is_pending());
+    assert!(futures_util::poll!(&mut any).is_pending());
+    child
+        .complete(ChildResultStatus::Succeeded, Some("collected report"))
+        .await;
+    let winner = any.await;
+    assert!(
+        matches!(&winner.content[..], [ToolResultContent::Json { value }] if value["report"] == "collected report")
+    );
+    let status = targeted.await;
+    assert!(
+        matches!(&status.content[..], [ToolResultContent::Json { value }] if value["status"] == "completed" && value.get("report").is_none())
+    );
+    assert!(
+        registry
+            .config
+            .mailbox
+            .select_pending_batch()
+            .unwrap()
+            .is_none()
+    );
+    let recovered = recovered_registry(&plane);
+    assert_eq!(observe(&plane, &recovered, None, 2).await, winner);
+    assert_eq!(observe(&plane, &recovered, target, 1).await, status);
+    assert!(
+        recovered
+            .config
+            .mailbox
+            .select_pending_batch()
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn timed_out_wait_does_not_collect_a_later_terminal_report() {
+    use crate::tools::types::ToolResultContent;
+    let plane = plane(4);
+    let registry = &plane.registry;
+    let child = stage_exit0(&plane);
+    let admitted = start(&plane, &spec("timeout")).await;
+    let cancellation =
+        crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+    let timeout = registry
+        .observe_agent(
+            None,
+            Duration::from_millis(1),
+            native_wait(&plane, 1),
+            &cancellation.execution_cancellation(),
+            crate::tools::native::agents::wait_outcome,
+        )
+        .await;
+    assert!(
+        matches!(&timeout.content[..], [ToolResultContent::Json { value }] if value["reason"] == "timed_out")
+    );
+    child
+        .complete(ChildResultStatus::Succeeded, Some("later report"))
+        .await;
+    registry
+        .wait_until_settled(&admitted.subagent_id)
+        .await
+        .unwrap();
+    let pending = registry
+        .config
+        .mailbox
+        .select_pending_batch()
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.items.len(), 1);
+    assert!(
+        matches!(&pending.items[0].message.content[..], [UserContentBlock::Text(text)] if text.text == "later report")
+    );
+}
+
+#[tokio::test]
+async fn untargeted_wait_stays_parked_after_a_targeted_wait_collects_the_result() {
+    use crate::tools::types::ToolResultContent;
+    let plane = plane(4);
+    let registry = &plane.registry;
+    let child = stage_exit0(&plane);
+    let admitted = start(&plane, &spec("targeted")).await;
+    let mut any = Box::pin(observe(&plane, registry, None, 1));
+    assert!(futures_util::poll!(&mut any).is_pending());
+    child
+        .complete(ChildResultStatus::Succeeded, Some("targeted answer"))
+        .await;
+    let winner = observe(&plane, registry, Some(&admitted.child_agent_id), 2).await;
+    assert!(
+        matches!(&winner.content[..], [ToolResultContent::Json { value }] if value["report"] == "targeted answer")
+    );
+    assert!(futures_util::poll!(&mut any).is_pending());
+    enqueue(registry, "next", UserSource::Human);
+    assert!(
+        matches!(&any.await.content[..], [ToolResultContent::Json { value }] if value["reason"] == "user_input")
+    );
+}
+
+#[tokio::test]
+async fn scheduled_prompt_stays_queued_without_interrupting_an_agent_wait() {
+    use crate::runtime::identity::{SessionId, SessionNodeId};
+    use crate::scheduler::{
+        ScheduleAdmission, ScheduleBinding, ScheduleClaim, ScheduleContext, ScheduleId,
+        SchedulePayload, ScheduleTarget, ScheduleTriggerId,
+    };
+    let plane = plane(4);
+    let binding = ScheduleBinding {
+        session_id: SessionId::generate(),
+        node_id: SessionNodeId::new("node_01900000-0000-7000-8000-000000000001"),
+        conversation_id: plane.conversation_id.clone(),
+    };
+    let claim = ScheduleClaim {
+        trigger: ScheduleTriggerId {
+            schedule_id: ScheduleId("wait-test".into()),
+            admission_revision: 1,
+            occurrence_utc: chrono::Utc::now(),
+        },
+        target_session_id: binding.session_id.clone(),
+        target: ScheduleTarget::Session {
+            session_id: binding.session_id.clone(),
+        },
+        context: ScheduleContext {
+            binding: binding.clone(),
+            settings: serde_json::json!({}),
+            workspace_id: None,
+        },
+        payload: SchedulePayload::Prompt {
+            prompt: "independent task".into(),
+        },
+    };
+    assert!(matches!(
+        plane
+            .store
+            .admit_scheduled_target(&binding, &claim, &SystemClock)
+            .unwrap(),
+        ScheduleAdmission::Admitted { .. }
+    ));
+    let mut wait = Box::pin(plane.registry.wait_agent_event(None, TIMEOUT));
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    enqueue(&plane.registry, "human", UserSource::Human);
+    assert!(matches!(
+        wait.await.unwrap(),
+        AgentWaitEvent::UserInput(None)
+    ));
+    let pending = plane
+        .registry
+        .config
+        .mailbox
+        .select_pending_batch()
+        .unwrap()
+        .unwrap();
+    assert!(
+        pending
+            .items
+            .iter()
+            .any(|item| item.message.id == claim.trigger.message_id())
+    );
+}
+
+#[tokio::test]
+async fn oversized_wait_json_leaves_the_complete_child_report_in_the_inbox() {
+    let plane = plane(4);
+    let registry = &plane.registry;
+    let child = stage_exit0(&plane);
+    let admitted = start(&plane, &spec("long")).await;
+    let report = format!(
+        "{}end",
+        "\n".repeat(crate::runtime::subagent::REPORT_INLINE_BYTES / 2)
+    );
+    child
+        .complete(ChildResultStatus::Succeeded, Some(&report))
+        .await;
+    registry
+        .wait_until_settled(&admitted.subagent_id)
+        .await
+        .unwrap();
+    let receipt = observe(&plane, registry, None, 1).await;
+    assert!(
+        receipt
+            .model_facing_projection()
+            .as_text()
+            .contains("remains in the inbox")
+    );
+    let batch = registry
+        .config
+        .mailbox
+        .select_pending_batch()
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.items.len(), 1);
+    assert!(
+        matches!(&batch.items[0].message.content[..], [UserContentBlock::Text(text)] if text.text == report)
+    );
+    let mut another = Box::pin(observe(&plane, registry, None, 2));
+    assert!(futures_util::poll!(&mut another).is_pending());
+}
