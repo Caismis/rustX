@@ -1,11 +1,15 @@
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import type { Fleet, FleetAction } from '../../../protocol/app-server/v101';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../locale/react';
 import { fleetCss } from './fleetCss';
+import type { FleetCards } from './FleetCard';
+import type { AppServerClient } from '../client/app-server';
+import { FleetGraph } from './FleetGraph';
 
-type Member = Fleet['members'][number];
 type Props = {
+  client: AppServerClient;
+  cards: FleetCards;
   fleet: Fleet;
   disabled: boolean;
   name: (membershipId: string) => string;
@@ -13,65 +17,7 @@ type Props = {
   change: (action: Extract<FleetAction, { kind: 'set_edge' }>) => void;
 };
 
-const width = 640, height = 380, nodeWidth = 136, nodeHeight = 40;
-
-function layout(members: readonly Member[]) {
-  const radius = { x: members.length > 2 ? 230 : 180, y: members.length > 2 ? 135 : 0 };
-  return new Map(members.map((member, index) => {
-    const angle = -Math.PI / 2 + (2 * Math.PI * index) / members.length + (members.length === 2 ? Math.PI / 2 : 0);
-    return [member.membership_id, { x: width / 2 + radius.x * Math.cos(angle), y: height / 2 + radius.y * Math.sin(angle) }];
-  }));
-}
-
-/** Point where the segment from a node centre towards `to` leaves its box. */
-function boundary(from: { x: number; y: number }, to: { x: number; y: number }, gap = 6) {
-  const dx = to.x - from.x, dy = to.y - from.y;
-  const scale = Math.min((nodeWidth / 2 + gap) / Math.abs(dx || 1e-9), (nodeHeight / 2 + gap) / Math.abs(dy || 1e-9));
-  return { x: from.x + dx * scale, y: from.y + dy * scale };
-}
-
-function clip(text: string) {
-  return text.length > 17 ? `${text.slice(0, 16)}…` : text;
-}
-
-function Graph({ fleet, selected, name }: Pick<Props, 'fleet' | 'name'> & { selected?: string }) {
-  const tx = useTranslation();
-  const marker = useId();
-  const points = layout(fleet.members);
-  const has = (source: string, target: string) => fleet.edges.some(edge => edge.source === source && edge.target === target);
-  const pairs = fleet.edges.filter(({ source, target }) => !(has(target, source) && target < source));
-  return <svg viewBox={`0 0 ${width} ${height}`} className={fleetCss.graph} role="img"
-    aria-label={tx('sidebar:fleet.graph', { members: fleet.members.length, edges: fleet.edges.length })}>
-    <defs>
-      {(['muted', 'active'] as const).map(kind => <marker key={kind} id={`${marker}-${kind}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-        <path d="M0 0 10 5 0 10z" className={kind === 'active' ? 'fill-primary' : 'fill-muted-foreground'}/>
-      </marker>)}
-    </defs>
-    {pairs.map(({ source, target }) => {
-      const from = points.get(source), to = points.get(target);
-      if (!from || !to) return null;
-      const start = boundary(from, to), end = boundary(to, from);
-      const active = selected === source || selected === target;
-      const kind = active ? 'active' : 'muted';
-      return <line key={`${source}:${target}`} x1={start.x} y1={start.y} x2={end.x} y2={end.y} strokeWidth={active ? 2 : 1.5}
-        className={active ? 'stroke-primary' : 'stroke-muted-foreground/50'}
-        markerEnd={`url(#${marker}-${kind})`} markerStart={has(target, source) ? `url(#${marker}-${kind})` : undefined}/>;
-    })}
-    {fleet.members.map(member => {
-      const point = points.get(member.membership_id)!;
-      const active = selected === member.membership_id;
-      const connected = fleet.edges.some(edge => edge.source === member.membership_id || edge.target === member.membership_id);
-      return <g key={member.membership_id} transform={`translate(${point.x - nodeWidth / 2} ${point.y - nodeHeight / 2})`}>
-        <rect width={nodeWidth} height={nodeHeight} rx={10} strokeWidth={active ? 2 : 1}
-          strokeDasharray={connected ? undefined : '4 3'} className={active ? 'fill-primary/8 stroke-primary' : 'fill-card stroke-border'}/>
-        <text x={nodeWidth / 2} y={nodeHeight / 2} dominantBaseline="central" textAnchor="middle"
-          className={`text-[13px] ${active ? 'fill-primary font-semibold' : 'fill-foreground font-medium'}`}>{clip(name(member.membership_id))}</text>
-      </g>;
-    })}
-  </svg>;
-}
-
-export function FleetConnections({ fleet, disabled, name, change }: Props) {
+export function FleetConnections({ client, cards, fleet, disabled, name, change }: Props) {
   const tx = useTranslation();
   const { members, edges, fleet_id } = fleet;
   const [picked, pick] = useState<string>();
@@ -81,7 +27,7 @@ export function FleetConnections({ fleet, disabled, name, change }: Props) {
   return <div className={fleetCss.scroll}>
     <div className={fleetCss.split}>
       <div className="grid content-start gap-3">
-        <Graph fleet={fleet} selected={source} name={name}/>
+        <FleetGraph client={client} cards={cards} pick={pick} fleet={fleet} selected={source} name={name}/>
         <p className={fleetCss.hint}>{tx('sidebar:fleet.connectionsHint')}</p>
       </div>
       <div className="grid content-start gap-5">

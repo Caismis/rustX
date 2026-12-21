@@ -147,6 +147,8 @@ export function FleetPage({ client, sessions, openSession, currentSession }: Pro
   const [menu, setMenu] = useState(false);
   const [picked, select] = useState(memory?.fleet);
   const [tab, setTab] = useState<Tab>(memory?.tab ?? 'board');
+  // React Flow needs a visible viewport for the initial fit. Keep its viewport after that.
+  const [canvasFleet, showCanvas] = useState<string>();
   const [inspecting, inspect] = useState<string>();
   const invoker = useRef<HTMLElement | null>(null);
   const result = useReadSnapshot<{ fleets: Fleet[]; revision: number } | { error: string }>((signal, publish) => {
@@ -292,7 +294,7 @@ export function FleetPage({ client, sessions, openSession, currentSession }: Pro
           </AlertDescription>
         </Alert>}
       </div>
-      {fleet && <Tabs key={fleet.fleet_id} value={tab} onValueChange={value => { setTab(value as Tab); remember({ tab: value as Tab }); }} className="flex min-h-0 flex-1 flex-col gap-0">
+      {fleet && <Tabs key={fleet.fleet_id} value={tab} onValueChange={value => { if (value === 'connections') showCanvas(fleet.fleet_id); setTab(value as Tab); remember({ tab: value as Tab }); }} className="flex min-h-0 flex-1 flex-col gap-0">
         <div className={fleetCss.tabsBar}>
           <TabsList variant="underline" aria-label={fleet.name}>
             <TabsTab value="board"><MessagesSquareIcon aria-hidden="true"/>{tx('sidebar:fleet.board')}</TabsTab>
@@ -312,8 +314,8 @@ export function FleetPage({ client, sessions, openSession, currentSession }: Pro
         <TabsPanel keepMounted value="tasks" className={fleetCss.panel}>
           <FleetTasks client={client} fleet={fleet} refresh={refresh} disabled={disabled} active={tab === 'tasks'} name={name}/>
         </TabsPanel>
-        <TabsPanel keepMounted value="connections" className={fleetCss.panel}>
-          <FleetConnections fleet={fleet} disabled={disabled} name={name} change={action => {
+        <TabsPanel keepMounted={canvasFleet === fleet.fleet_id} value="connections" className={fleetCss.panel}>
+          <FleetConnections client={client} cards={cards} fleet={fleet} disabled={disabled} name={name} change={action => {
             if (action.enabled) void send(action);
             else confirm({ fleet, title: tx('sidebar:fleet.drop'), target: [fleet.name, name(action.source), name(action.target)].join(' · '), action });
           }}/>

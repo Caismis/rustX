@@ -1,17 +1,19 @@
 # Group existing Sessions in a Fleet
 
-Open **Fleets** in the Web Console. Enter a name and a positive member limit,
+Open **Fleets** in the Web Console and select **New Fleet**. Enter a name and a positive member limit,
 then select **Create Fleet**. The Fleet stays stopped. It does not send messages,
 start work, or grant access to another Session.
 
-1. Select **Add session** and choose an existing Root Session. Repeat to add a second member.
-2. Expand **Outgoing connections** on the sender. Select **Connect** beside the recipient.
-   Add the reverse connection separately if you want both directions.
-3. To change capacity, enter a **Member limit** and select **Save limit**.
+1. Open **Members**, select **Add session** and choose an existing Root Session. Repeat to add a second member.
+2. Open **Connections** and select the sender on the canvas. Select **Connect** beside the recipient.
+   Each curve points from a sender to a recipient. Add the reverse connection separately for two-way delivery.
+   Drag the background to pan or drag a member to move it. Use **Zoom to fit** to bring everyone into view.
+   Moving a member changes only the local layout.
+3. Open **Fleet actions**, select **Member limit** and then **Save limit**.
    Every member counts, including unloaded and disconnected Sessions.
 4. Select **Remove member** to release one Session. Review the connections that will disappear.
    Other members keep their connections to each other. Rejoining creates a fresh membership.
-5. Select **Disband Fleet** to release all members and delete the topology.
+5. Open **Fleet actions** and select **Disband Fleet** to release all members and delete the topology.
    Sessions keep their files, history, settings, and running work.
 
 Use **Refresh** to see edits from another client. A Session can belong to only
