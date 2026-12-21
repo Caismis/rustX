@@ -1,5 +1,6 @@
 mod collaboration;
 mod frozen;
+mod workspace;
 use super::*;
 use crate::local_runtime::fleet::{self, BoardPost, BoardTarget, Fleet, InterruptStatus};
 use crate::runtime::local_storage::ProductRoot;
@@ -37,6 +38,7 @@ async fn fleet_closure_drains_the_authorized_writer_after_caller_cancellation() 
                         target: BoardTarget::Members {
                             membership_ids: vec![blocked.membership_id.clone()],
                         },
+                        files: vec![],
                         body: format!("later {i}"),
                     },
                 )
@@ -158,6 +160,7 @@ fn post(fleet: &Fleet, body: &str) -> FleetAction {
         fleet_id: fleet.fleet_id.clone(),
         run_id: fleet.run_id.clone().unwrap(),
         target: BoardTarget::All,
+        files: vec![],
         body: body.into(),
     }
 }
@@ -241,8 +244,20 @@ async fn fleet_board_recovers_idle_cold_and_busy_targets_without_replay() {
         initialize(&a).await;
         let fleet = running(&f, &a).await;
         f.load(0).await.unwrap().unwrap();
-        let first = post(&fleet, "first");
+        let file = f.archive_root.join("review.json");
+        std::fs::write(&file, "private payload").unwrap();
+        let mut first = post(&fleet, "first");
+        let FleetAction::Post { files, .. } = &mut first else {
+            unreachable!()
+        };
+        files.push(fleet::BoardFile {
+            path: file.to_str().unwrap().into(),
+            description: Some("Review input".into()),
+        });
         let published = command(&a, "p1", first.clone()).await;
+        std::fs::write(&file, "updated payload").unwrap();
+        assert_eq!(command(&a, "p1", first.clone()).await, published);
+        std::fs::remove_file(&file).unwrap();
         assert_eq!(command(&a, "p1", first).await, published);
         let cancel = CancellationToken::new();
         let manager = f.manager.clone();
@@ -252,6 +267,9 @@ async fn fleet_board_recovers_idle_cold_and_busy_targets_without_replay() {
         command(&a, "p2", post(&fleet, "second")).await;
         let posts = history(&a, &fleet).await;
         assert_eq!(posts.len(), 2);
+        let message = posts[1].text(&posts[1].recipients[0]);
+        assert!(message.contains("review.json") && message.contains("Review input"));
+        assert!(!message.contains("payload"));
         let root = ProductRoot::existing(&f.archive_root).unwrap();
         while !fleet::pending(&root, 0, i64::MAX).unwrap().is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;

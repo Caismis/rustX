@@ -10058,6 +10058,40 @@
         {
           "type": "object",
           "properties": {
+            "result": {
+              "$ref": "#/$defs/FleetTaskResult"
+            },
+            "type": {
+              "type": "string",
+              "const": "fleet_task"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/FleetCardResult"
+            },
+            "type": {
+              "type": "string",
+              "const": "fleet_card"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "outcome": {
               "$ref": "#/$defs/FleetOutcome"
             },
@@ -12930,6 +12964,12 @@
         },
         "body": {
           "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BoardFile"
+          }
         }
       },
       "additionalProperties": false,
@@ -12940,7 +12980,357 @@
         "message_id",
         "sender",
         "recipients",
-        "body"
+        "body",
+        "files"
+      ]
+    },
+    "BoardFile": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ]
+    },
+    "FleetTaskResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "tasks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/FleetTask"
+              }
+            },
+            "next_after": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "list"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "tasks"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "task": {
+              "$ref": "#/$defs/FleetTask"
+            },
+            "kind": {
+              "type": "string",
+              "const": "task"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "task"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "task": {
+              "$ref": "#/$defs/FleetTask"
+            },
+            "kind": {
+              "type": "string",
+              "const": "conflict"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "task"
+          ]
+        }
+      ]
+    },
+    "FleetTask": {
+      "type": "object",
+      "properties": {
+        "fleet_id": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "creator": {
+          "type": "string"
+        },
+        "assignee": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "progress": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FleetTaskStatus"
+        },
+        "revision": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "created_at": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "updated_at": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fleet_id",
+        "task_id",
+        "title",
+        "description",
+        "creator",
+        "status",
+        "revision",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "FleetTaskStatus": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "in_progress",
+        "completed",
+        "cancelled"
+      ]
+    },
+    "FleetCardResult": {
+      "type": "object",
+      "properties": {
+        "peers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentCard"
+          }
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "peers"
+      ]
+    },
+    "AgentCard": {
+      "type": "object",
+      "properties": {
+        "membership_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "conversation_id": {
+          "$ref": "#/$defs/ConversationId"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        },
+        "name": {
+          "type": "string"
+        },
+        "claims": {
+          "$ref": "#/$defs/Claims"
+        },
+        "can_send": {
+          "type": "boolean"
+        },
+        "can_receive": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/NativeStatus"
+        },
+        "effective": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EffectiveFacts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "membership_id",
+        "session_id",
+        "conversation_id",
+        "role",
+        "name",
+        "claims",
+        "can_send",
+        "can_receive",
+        "status"
+      ]
+    },
+    "Role": {
+      "type": "string",
+      "enum": [
+        "member"
+      ]
+    },
+    "Claims": {
+      "type": "object",
+      "properties": {
+        "duties": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supplemental": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "NativeStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "unavailable",
+            "not_loaded",
+            "idle",
+            "system_error"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "active": {
+              "type": "object",
+              "properties": {
+                "approval": {
+                  "type": "boolean"
+                },
+                "user_input": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "approval",
+                "user_input"
+              ]
+            }
+          },
+          "required": [
+            "active"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "EffectiveFacts": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reasoning_level": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/ExecutionPermissionMode"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Capability"
+          }
+        },
+        "workflows": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Capability"
+          }
+        }
+      },
+      "required": [
+        "mode",
+        "skills"
+      ]
+    },
+    "Capability": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
       ]
     },
     "FleetOutcome": {
@@ -43291,6 +43681,64 @@
           "properties": {
             "method": {
               "type": "string",
+              "const": "fleet/task"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "fleet_id": {
+                  "type": "string"
+                },
+                "request": {
+                  "$ref": "#/$defs/FleetTaskRequest"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "fleet_id",
+                "request"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "fleet/card"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "fleet_id": {
+                  "type": "string"
+                },
+                "request": {
+                  "$ref": "#/$defs/FleetCardRequest"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "fleet_id",
+                "request"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
               "const": "fleet/command"
             },
             "params": {
@@ -47877,6 +48325,371 @@
         "reviews"
       ]
     },
+    "FleetTaskRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "after": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "list"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "inspect"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "task_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation_id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string",
+              "default": ""
+            },
+            "kind": {
+              "type": "string",
+              "const": "create"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "operation_id",
+            "title"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation_id": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "title": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "edit"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "operation_id",
+            "task_id",
+            "expected_revision",
+            "title",
+            "description"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation_id": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "kind": {
+              "type": "string",
+              "const": "claim"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "operation_id",
+            "task_id",
+            "expected_revision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation_id": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "membership_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "assign"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "operation_id",
+            "task_id",
+            "expected_revision",
+            "membership_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation_id": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "progress": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "progress"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "operation_id",
+            "task_id",
+            "expected_revision",
+            "progress"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation_id": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "kind": {
+              "type": "string",
+              "const": "release"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "operation_id",
+            "task_id",
+            "expected_revision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation_id": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "kind": {
+              "type": "string",
+              "const": "complete"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "operation_id",
+            "task_id",
+            "expected_revision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation_id": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "kind": {
+              "type": "string",
+              "const": "cancel"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "operation_id",
+            "task_id",
+            "expected_revision"
+          ]
+        }
+      ]
+    },
+    "FleetCardRequest": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "after": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "kind": {
+              "type": "string",
+              "const": "list"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "membership_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "describe"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "membership_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "membership_id": {
+              "type": "string"
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "duties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "supplemental": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "update"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "membership_id"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false
+        }
+      ]
+    },
     "FleetCommand": {
       "type": "object",
       "properties": {
@@ -47955,6 +48768,13 @@
             },
             "body": {
               "type": "string"
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/BoardFile"
+              },
+              "default": []
             },
             "kind": {
               "type": "string",

@@ -818,6 +818,20 @@ export type Request1 =
       };
     }
   | {
+      method: 'fleet/task';
+      params: {
+        fleet_id: string;
+        request: FleetTaskRequest;
+      };
+    }
+  | {
+      method: 'fleet/card';
+      params: {
+        fleet_id: string;
+        request: FleetCardRequest;
+      };
+    }
+  | {
       method: 'fleet/command';
       params: {
         command: FleetCommand;
@@ -2101,6 +2115,93 @@ export type SubagentId = string;
 export type RuntimeClientCursor = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FleetTaskRequest".
+ */
+export type FleetTaskRequest =
+  | {
+      after?: string | null;
+      kind: 'list';
+    }
+  | {
+      task_id: string;
+      kind: 'inspect';
+    }
+  | {
+      operation_id: string;
+      title: string;
+      description?: string;
+      kind: 'create';
+    }
+  | {
+      operation_id: string;
+      task_id: string;
+      expected_revision: number;
+      title: string;
+      description: string;
+      kind: 'edit';
+    }
+  | {
+      operation_id: string;
+      task_id: string;
+      expected_revision: number;
+      kind: 'claim';
+    }
+  | {
+      operation_id: string;
+      task_id: string;
+      expected_revision: number;
+      membership_id: string;
+      kind: 'assign';
+    }
+  | {
+      operation_id: string;
+      task_id: string;
+      expected_revision: number;
+      progress: string;
+      kind: 'progress';
+    }
+  | {
+      operation_id: string;
+      task_id: string;
+      expected_revision: number;
+      kind: 'release';
+    }
+  | {
+      operation_id: string;
+      task_id: string;
+      expected_revision: number;
+      kind: 'complete';
+    }
+  | {
+      operation_id: string;
+      task_id: string;
+      expected_revision: number;
+      kind: 'cancel';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FleetCardRequest".
+ */
+export type FleetCardRequest =
+  | {
+      after?: string | null;
+      limit?: number | null;
+      kind: 'list';
+    }
+  | {
+      membership_id: string;
+      kind: 'describe';
+    }
+  | {
+      membership_id: string;
+      name?: string | null;
+      duties?: string | null;
+      supplemental?: string | null;
+      kind: 'update';
+    }
+  | {};
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "FleetAction".
  */
 export type FleetAction =
@@ -2120,6 +2221,7 @@ export type FleetAction =
       run_id: string;
       target: BoardTarget;
       body: string;
+      files?: BoardFile[];
       kind: 'post';
     }
   | {
@@ -3355,6 +3457,14 @@ export type MethodResult =
       type: 'fleet_board';
     }
   | {
+      result: FleetTaskResult;
+      type: 'fleet_task';
+    }
+  | {
+      result: FleetCardResult;
+      type: 'fleet_card';
+    }
+  | {
       outcome: FleetOutcome;
       type: 'fleet_command';
     }
@@ -3967,6 +4077,46 @@ export type MethodResult =
   | {
       revision: number;
       type: 'session_inputs_written';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FleetTaskResult".
+ */
+export type FleetTaskResult =
+  | {
+      tasks: FleetTask[];
+      next_after?: string | null;
+      kind: 'list';
+    }
+  | {
+      task: FleetTask;
+      kind: 'task';
+    }
+  | {
+      task: FleetTask;
+      kind: 'conflict';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FleetTaskStatus".
+ */
+export type FleetTaskStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Role".
+ */
+export type Role = 'member';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "NativeStatus".
+ */
+export type NativeStatus =
+  | ('unavailable' | 'not_loaded' | 'idle' | 'system_error')
+  | {
+      active: {
+        approval: boolean;
+        user_input: boolean;
+      };
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -11427,6 +11577,14 @@ export interface FleetCommand {
   action: FleetAction;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BoardFile".
+ */
+export interface BoardFile {
+  path: string;
+  description?: string | null;
+}
+/**
  * Deliberate Session-owned intent. Effective configuration is never persisted.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -12675,6 +12833,76 @@ export interface BoardPost {
   sender: string;
   recipients: FleetMember[];
   body: string;
+  files: BoardFile[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FleetTask".
+ */
+export interface FleetTask {
+  fleet_id: string;
+  task_id: string;
+  title: string;
+  description: string;
+  creator: string;
+  assignee?: string | null;
+  progress?: string | null;
+  status: FleetTaskStatus;
+  revision: number;
+  created_at: number;
+  updated_at: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FleetCardResult".
+ */
+export interface FleetCardResult {
+  peers: AgentCard[];
+  next?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentCard".
+ */
+export interface AgentCard {
+  membership_id: string;
+  session_id: SessionId;
+  conversation_id: ConversationId;
+  role: Role;
+  name: string;
+  claims: Claims;
+  can_send: boolean;
+  can_receive: boolean;
+  status: NativeStatus;
+  effective?: EffectiveFacts | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Claims".
+ */
+export interface Claims {
+  duties?: string | null;
+  supplemental?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "EffectiveFacts".
+ */
+export interface EffectiveFacts {
+  model?: string | null;
+  reasoning_level?: string | null;
+  mode: ExecutionPermissionMode;
+  description?: string | null;
+  skills: Capability[];
+  workflows?: Capability[] | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Capability".
+ */
+export interface Capability {
+  name: string;
+  description: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

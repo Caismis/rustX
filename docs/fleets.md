@@ -48,7 +48,8 @@ input through native steering. An idle recipient can start a new Attempt.
 
 | Root tool | Use |
 | --- | --- |
-| `fleet_info` | Read the Fleet name and ID, Run ID, and your membership ID. |
+| `fleet_info` | Read the Fleet name and ID, Run ID, your membership ID and your AgentCard. |
+| `fleet_task` | List, inspect, create, claim, assign, edit, report progress, release, complete or cancel shared tasks. |
 | `fleet_peers` | List other members, including disconnected ones. `can_send` means you can address the peer. `can_receive` means the peer can address you. |
 | `fleet_post` | Send `body` and `target`. For `members`, supply distinct `membership_ids` with direct outgoing connections. `all` addresses every outgoing peer once. An empty list leaves a public note. |
 | `fleet_board_read` | Read up to 32 posts across Runs. Pass `before` from the last page to read older posts. A null cursor ends the history. |
@@ -68,7 +69,44 @@ original model input and tool catalog. Stop or removal invalidates outstanding
 calls. Restarting or rejoining requires a new Attempt. A Fork keeps history
 without inheriting executable delegation or the source membership.
 
+## Coordinate work
+
+Open **Tasks** in a Fleet. Create a task, then assign it to a member. You can
+reassign, edit, release, complete or cancel open tasks even when the team is
+stopped. Assignment leaves the Session idle if it was idle. Post the task ID
+to the Board to request action. Session Todos stay separate.
+
+Members can claim pending work or assign it over a direct outgoing edge.
+The creator can edit or cancel pending work. The assignee can replace the
+progress report, release, complete or cancel the task. Removing the assignee
+releases unfinished work. Stop preserves assignments. Closed tasks retain
+attribution and cannot reopen.
+
+Open **AgentCard** to edit a member's name, duties or supplemental description.
+Members can edit only their own supplemental description. Effective capabilities
+come from the loaded Session. Unavailable facts do not imply an empty skill list.
+Choose **Open session** to work in the native conversation. Return through
+**Fleets** in the Session menu.
+
+Use **Add file reference** to include an absolute path and an optional description.
+Every member can see the path. A member's `fleet_post` can also use a path relative
+to its Workspace. The Board records the absolute path at publication. A reader
+needs its own permission to open the current file. Changing or deleting the file
+does not cause another delivery.
+
 ## App Server commands
+
+Send `fleet_id` and a tagged `request` to `fleet/task` or `fleet/card`. The
+corresponding member tools take the request directly. For tasks, use `list`
+with `after` from `next_after`, or `inspect` with `task_id`. Give each mutation
+a unique `operation_id`. Reuse the exact request after a lost response. Except
+for `create`, include `task_id` and `expected_revision`. A `conflict` returns
+the current task. Review it before making a new change.
+
+For cards, use `list` with `after` from `next`, or `describe` with `membership_id`.
+Use `update` with the membership ID and the fields to change. An empty string
+clears a field. On Board posts, `files` accepts up to 16 objects with `path`
+and optional `description`.
 
 Read the roster with `fleet/list` and empty parameters. The `fleets` result includes
 each team's ID, revision, name, limit, members, and directed edges. Send `fleet/command`

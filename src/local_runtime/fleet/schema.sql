@@ -48,5 +48,39 @@ CREATE INDEX IF NOT EXISTS history ON board(fleet,seq);
 CREATE INDEX IF NOT EXISTS pending ON board(seq) WHERE settled=0;
 CREATE UNIQUE INDEX IF NOT EXISTS closing_command ON fleets(json_extract(closing,'$.command.command_id')) WHERE closing IS NOT NULL;
 
-PRAGMA user_version=2;
+CREATE TABLE IF NOT EXISTS tasks (
+ fleet TEXT NOT NULL REFERENCES fleets(id) ON DELETE CASCADE,
+ id TEXT NOT NULL,
+ title TEXT NOT NULL,
+ description TEXT NOT NULL,
+ creator TEXT NOT NULL,
+ assignee TEXT REFERENCES memberships(id),
+ progress TEXT,
+ status TEXT NOT NULL CHECK(status IN ('pending','in_progress','completed','cancelled')),
+ revision INTEGER NOT NULL,
+ created_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL,
+ PRIMARY KEY(fleet,id),
+ CHECK(status <> 'pending' OR assignee IS NULL),
+ CHECK(status <> 'in_progress' OR assignee IS NOT NULL)
+) STRICT;
+CREATE INDEX IF NOT EXISTS assigned_tasks ON tasks(fleet,assignee) WHERE status='in_progress';
+
+CREATE TABLE IF NOT EXISTS task_receipts (
+ fleet TEXT NOT NULL REFERENCES fleets(id) ON DELETE CASCADE,
+ caller TEXT NOT NULL,
+ operation TEXT NOT NULL,
+ request TEXT NOT NULL,
+ outcome TEXT NOT NULL,
+ PRIMARY KEY(fleet,caller,operation)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS member_claims (
+ membership TEXT PRIMARY KEY REFERENCES memberships(id) ON DELETE CASCADE,
+ name TEXT,
+ duties TEXT,
+ supplemental TEXT
+) STRICT;
+
+PRAGMA user_version=3;
 COMMIT;

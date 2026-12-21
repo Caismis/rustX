@@ -14,6 +14,24 @@ impl SessionRuntimeManager {
         result
     }
 
+    pub(crate) async fn fleet_task(
+        &self,
+        fleet: &str,
+        request: fleet::FleetTaskRequest,
+    ) -> Result<fleet::FleetTaskResult, String> {
+        let root = self.sessions.catalog.lock().await.product.clone();
+        fleet::task_request(&root, fleet, None, request)
+    }
+
+    pub(crate) async fn fleet_card(
+        &self,
+        fleet: &str,
+        request: fleet::FleetCardRequest,
+    ) -> Result<fleet::FleetCardResult, String> {
+        let root = self.sessions.catalog.lock().await.product.clone();
+        fleet::card_request(&root, &self.fleet_observer(), fleet, None, request)
+    }
+
     pub(crate) async fn fleet_board(
         &self,
         fleet: &str,

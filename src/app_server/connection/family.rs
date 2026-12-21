@@ -135,6 +135,8 @@ impl Family<'_> {
             | Method::SessionExportPrepare { .. }
             | Method::FleetList {}
             | Method::FleetBoard { .. }
+            | Method::FleetTask { .. }
+            | Method::FleetCard { .. }
             | Method::FleetCommand { .. }
             | Method::SessionList { .. }
             | Method::SessionCreate { .. }

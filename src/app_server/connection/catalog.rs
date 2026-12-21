@@ -213,6 +213,24 @@ impl AppServerConnection {
                     .map_err(fleet_error)?;
                 Ok(MethodResult::FleetBoard { page })
             }
+            Method::FleetTask { fleet_id, request } => {
+                let result = self
+                    .host
+                    .manager()
+                    .fleet_task(&fleet_id, request)
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::FleetTask { result })
+            }
+            Method::FleetCard { fleet_id, request } => {
+                let result = self
+                    .host
+                    .manager()
+                    .fleet_card(&fleet_id, request)
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::FleetCard { result })
+            }
             Method::FleetCommand { command } => {
                 let outcome = self
                     .host
