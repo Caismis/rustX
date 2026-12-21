@@ -266,6 +266,7 @@ pub struct ConversationToolRuntime {
     durable_binding: ConversationStoreBinding,
     runtime_client: Arc<RuntimeClientBinding>,
     _lifecycle: Option<Arc<crate::runtime::local_storage::ConversationAccess>>,
+    pub(crate) fleet: Arc<std::sync::OnceLock<crate::tools::native::fleet::FleetBinding>>,
 }
 
 impl core::fmt::Debug for ConversationToolRuntime {
@@ -438,6 +439,7 @@ impl ConversationToolRuntime {
             uploads: None,
             workspace_changes: Arc::default(),
             _lifecycle: config.lifecycle,
+            fleet: Arc::default(),
             hooks: None,
             workflows: crate::runtime::workflow::read_model::WorkflowReadModel::new(
                 conversation_id.clone(),

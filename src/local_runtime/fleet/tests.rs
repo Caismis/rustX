@@ -43,6 +43,21 @@ fn unsupported_fleet_schema_is_rejected_before_any_mutation() {
     );
 }
 
+fn start_run(root: &ProductRoot, id: &str) -> String {
+    let team = list(root).unwrap().remove(0);
+    run(
+        root,
+        id,
+        FleetAction::Start {
+            fleet_id: team.fleet_id,
+            expected_revision: team.revision,
+        },
+    )
+    .unwrap()
+    .run_id
+    .unwrap()
+}
+
 #[test]
 fn board_pages_freeze_the_roster_and_reject_expired_runs() {
     let dir = tempfile::tempdir().unwrap();
@@ -55,6 +70,9 @@ fn board_pages_freeze_the_roster_and_reject_expired_runs() {
         conversation_id: ConversationId::generate(),
     };
     run(&root, "one", join()).unwrap();
+    let member = roster().members.remove(0);
+    let active = || authority(&root, &member.session_id, &member.conversation_id).unwrap();
+    assert_eq!(active(), None);
     let publish = |run_id: String, target| FleetAction::Post {
         fleet_id: fleet_id.clone(),
         run_id,
@@ -72,17 +90,12 @@ fn board_pages_freeze_the_roster_and_reject_expired_runs() {
     ] {
         assert!(run(&root, id, publish("stale".into(), target)).is_err());
     }
-    let run_id = run(
-        &root,
-        "start",
-        FleetAction::Start {
-            fleet_id: fleet_id.clone(),
-            expected_revision: roster().revision,
-        },
-    )
-    .unwrap()
-    .run_id
-    .unwrap();
+    let run_id = start_run(&root, "start");
+    let grant = active().unwrap();
+    assert_eq!(
+        authority(&root, &SessionId::generate(), &member.conversation_id).unwrap(),
+        None
+    );
     let post = publish(run_id.clone(), BoardTarget::All);
     let first = run(&root, "first", post.clone()).unwrap();
     run(&root, "two", join()).unwrap();
@@ -98,6 +111,12 @@ fn board_pages_freeze_the_roster_and_reject_expired_runs() {
     assert_eq!(oldest.posts[0].recipients.len(), 1);
     assert_eq!(Some(&oldest.posts[0].message_id), first.message_id.as_ref());
     assert!(oldest.before.is_none());
+    let read =
+        |grant: &FleetAuthority, args| collaborate(&root, grant, "", "fleet_board_read", args);
+    assert_eq!(
+        read(&grant, serde_json::json!({"before":newest.before})).unwrap(),
+        serde_json::json!(oldest)
+    );
     let team = roster();
     let close = Closing {
         command: FleetCommand {
@@ -112,21 +131,160 @@ fn board_pages_freeze_the_roster_and_reject_expired_runs() {
         interruptions: vec![],
     };
     assert!(begin_close(&root, &close, &team.revision).unwrap());
+    assert_eq!(active(), None);
+    assert!(read(&grant, serde_json::json!({})).is_err());
     assert!(run(&root, "late", post.clone()).is_err());
     execute_prepared(&root, &close.command, || Ok(()), Some(vec![])).unwrap();
     assert_eq!(pending(&root, 0, i64::MAX).unwrap(), []);
-    run(
-        &root,
-        "restart",
-        FleetAction::Start {
-            fleet_id: fleet_id.clone(),
-            expected_revision: roster().revision,
-        },
-    )
-    .unwrap();
+    start_run(&root, "restart");
+    let fresh = active().unwrap();
+    assert_ne!(fresh.run, grant.run);
+    assert!(read(&grant, serde_json::json!({})).is_err());
+    assert_eq!(
+        read(&fresh, serde_json::json!({})).unwrap(),
+        serde_json::json!(newest)
+    );
     assert!(run(&root, "expired", post.clone()).is_err());
     assert_eq!(page(&root, &fleet_id, None).unwrap(), newest);
     assert_eq!(run(&root, "first", post).unwrap(), first);
+}
+
+fn running_team(root: &ProductRoot) -> Fleet {
+    let fleet_id = create(root, "team");
+    for id in ["a", "b", "c"] {
+        run(
+            root,
+            id,
+            Join {
+                fleet_id: fleet_id.clone(),
+                session_id: SessionId::generate(),
+                conversation_id: ConversationId::generate(),
+            },
+        )
+        .unwrap();
+    }
+    start_run(root, "start");
+    list(root).unwrap().remove(0)
+}
+
+fn assert_peer_discovery(
+    root: &ProductRoot,
+    sender: &FleetAuthority,
+    a: &FleetMember,
+    b: &FleetMember,
+    c: &FleetMember,
+) {
+    let info = collaborate(root, sender, "", "fleet_info", serde_json::json!({})).unwrap();
+    assert_eq!(info["membership_id"], a.membership_id);
+    let peers = collaborate(root, sender, "", "fleet_peers", serde_json::json!({})).unwrap();
+    assert_eq!(peers["peers"][0]["membership_id"], b.membership_id);
+    assert_eq!(peers["peers"][0]["can_send"], true);
+    assert_eq!(peers["peers"][0]["can_receive"], false);
+    assert_eq!(peers["peers"][1]["membership_id"], c.membership_id);
+    assert_eq!(peers["peers"][1]["can_send"], false);
+}
+
+#[test]
+fn member_publication_freezes_direct_edges_and_replays_only_for_the_original_sender() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let root = ProductRoot::create(dir.path()).unwrap();
+    let team = running_team(&root);
+    let fleet_id = team.fleet_id;
+    let roster = || list(&root).unwrap().remove(0);
+    let [a, b, c]: [FleetMember; 3] = team.members.try_into().unwrap();
+    let grant = |m: &FleetMember| {
+        authority(&root, &m.session_id, &m.conversation_id)
+            .unwrap()
+            .unwrap()
+    };
+    let sender = grant(&a);
+    let edge = |id: &str, from: &FleetMember, to: &FleetMember, enabled| {
+        run(
+            &root,
+            id,
+            SetEdge {
+                fleet_id: fleet_id.clone(),
+                expected_revision: roster().revision,
+                source: from.membership_id.clone(),
+                target: to.membership_id.clone(),
+                enabled,
+            },
+        )
+        .unwrap();
+    };
+    edge("ab", &a, &b, true);
+    edge("bc", &b, &c, true);
+    assert_peer_discovery(&root, &sender, &a, &b, &c);
+    let post = |who: &FleetAuthority, id: &str, target, body: &str| {
+        collaborate(
+            &root,
+            who,
+            id,
+            "fleet_post",
+            json!({"target":target,"body":body}),
+        )
+    };
+    let both = json!({"kind":"members","membership_ids":[b.membership_id,c.membership_id]});
+    let all = json!({"kind":"all"});
+    assert!(post(&sender, "mixed", both.clone(), "note").is_err());
+    assert_eq!(head(&root).unwrap(), 0);
+    let db = open(&root.root().join("fleet.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_receipt BEFORE INSERT ON commands
+         BEGIN SELECT RAISE(ABORT, 'lost receipt'); END;",
+    )
+    .unwrap();
+    assert!(post(&sender, "send", all.clone(), "note").is_err());
+    assert_eq!(head(&root).unwrap(), 0);
+    db.execute_batch("DROP TRIGGER fail_receipt").unwrap();
+    let sent = post(&sender, "send", all.clone(), "note").unwrap();
+    edge("ac", &a, &c, true);
+    assert!(post(&sender, "mixed", both, "note").is_err());
+    edge("unlink", &a, &b, false);
+    assert_eq!(post(&sender, "send", all.clone(), "note").unwrap(), sent);
+    assert!(post(&sender, "send", all.clone(), "changed").is_err());
+    let history = collaborate(&root, &grant(&c), "", "fleet_board_read", json!({})).unwrap();
+    assert_eq!(history["posts"][0]["message_id"], sent["message_id"]);
+    let original = page(&root, &fleet_id, None).unwrap().posts;
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0].recipients, std::slice::from_ref(&b));
+    assert_eq!(original[0].sender, a.membership_id);
+    edge("ba", &b, &a, true);
+    let reply = json!({"kind":"members","membership_ids":[a.membership_id]});
+    assert_ne!(post(&grant(&b), "send", reply, "done").unwrap(), sent);
+    let team = roster();
+    let close = Closing {
+        command: FleetCommand {
+            command_id: "leave".into(),
+            action: Remove {
+                fleet_id: fleet_id.clone(),
+                expected_revision: team.revision.clone(),
+                membership_id: a.membership_id.clone(),
+            },
+        },
+        members: vec![a.clone()],
+        interruptions: vec![],
+    };
+    assert!(begin_close(&root, &close, &team.revision).unwrap());
+    execute_prepared(&root, &close.command, || Ok(()), Some(vec![])).unwrap();
+    assert!(eligible(&root, &original[0], &b).unwrap());
+    run(
+        &root,
+        "rejoin",
+        Join {
+            fleet_id: fleet_id.clone(),
+            session_id: a.session_id.clone(),
+            conversation_id: a.conversation_id.clone(),
+        },
+    )
+    .unwrap();
+    assert_ne!(grant(&a), sender);
+    assert!(post(&sender, "send", all, "note").is_err());
+    let posts = page(&root, &fleet_id, None).unwrap().posts;
+    assert_eq!(posts.len(), 2);
+    assert!(!eligible(&root, &posts[0], &a).unwrap());
+    assert_eq!(posts[0].recipients, vec![a]);
 }
 
 #[test]

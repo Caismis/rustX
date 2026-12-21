@@ -145,7 +145,15 @@ impl Fixture {
         let gates = [HeaderGate::new(), HeaderGate::new()];
         let server_gates = gates.clone();
         let anthropic = anthropic_title.is_some();
-        let provider = FixtureServer::start_with_body(move |_, _, body| {
+        let provider = FixtureServer::start_with_body(move |attempt, _, body| {
+            if tool == Some("fleet") && attempt == 0 && body.contains("Retry the frozen post") {
+                return FixtureReply::body(
+                    503,
+                    "Service Unavailable",
+                    "application/json",
+                    r#"{"error":{"message":"temporarily unavailable","type":"server_error"}}"#,
+                ).with_header_gate(server_gates[0].clone());
+            }
             let request: serde_json::Value = serde_json::from_str(body).unwrap();
             let index = if tool == Some("title") || gate_summary {
                 usize::from(request["tools"].as_array().is_none_or(Vec::is_empty))
@@ -154,6 +162,9 @@ impl Fixture {
             } else {
                 usize::from(body.contains("request-B"))
             };
+            if tool == Some("fleet") && let Some(reply) = fleet_reply(&request) {
+                return reply.with_header_gate(server_gates[0].clone());
+            }
             if let Some(title) = &anthropic_title {
                 let thinking = request["thinking"]["budget_tokens"].as_u64().unwrap();
                 let max_tokens = request["max_tokens"].as_u64().unwrap();
@@ -200,7 +211,7 @@ impl Fixture {
                     .with_header_gate(server_gates[index].clone());
             }
             if let Some(name) = tool
-                && !matches!(name, "review" | "delivery-child" | "title" | "startup_echo")
+                && !matches!(name, "review" | "delivery-child" | "title" | "startup_echo" | "fleet")
                 && !request["messages"].as_array().unwrap().iter().any(|m| m["role"] == "tool") {
                 let arguments = if name == "ask_user_question" {
                     serde_json::json!({"questions":[{"id":"continue","question":"Continue?", "header":"Decision", "options":[
@@ -238,9 +249,14 @@ impl Fixture {
         let workspaces = [root.path().join("a"), root.path().join("b")];
         for (workspace, marker) in workspaces.iter().zip(["A", "B"]) {
             std::fs::create_dir(workspace).unwrap();
+            let mode = if tool == Some("fleet") && marker == "A" {
+                "approval_mode = 'plan'\n"
+            } else {
+                ""
+            };
             std::fs::write(
                 workspace.join("rustx.toml"),
-                format!("[environment]\nRESIDENCY_SESSION = \"{marker}\"\n"),
+                format!("{mode}[environment]\nRESIDENCY_SESSION = \"{marker}\"\n"),
             )
             .unwrap();
         }
@@ -539,6 +555,28 @@ impl Fixture {
         }
         self.manager.shutdown_workspace_machine().await.unwrap();
     }
+}
+
+fn fleet_reply(request: &serde_json::Value) -> Option<FixtureReply> {
+    use crate::local_runtime::fleet::BoardTarget;
+    let messages = request["messages"].as_array()?;
+    for message in messages.iter().rev().take_while(|m| m["role"] == "user") {
+        let text = message["content"].to_string();
+        let (id, body) = if text.contains("Retry the frozen post") {
+            ("frozen", "Stale post")
+        } else if text.contains("Delegate the review") {
+            ("delegate", "Review the manifest")
+        } else if text.contains("Review the manifest") {
+            ("reply", "Manifest approved")
+        } else if text.contains("Manifest approved") {
+            return Some(tool_call_reply("history", "fleet_board_read", "{}"));
+        } else {
+            continue;
+        };
+        let arguments = serde_json::json!({"target": BoardTarget::All, "body": body});
+        return Some(tool_call_reply(id, "fleet_post", &arguments.to_string()));
+    }
+    None
 }
 
 /// One streamed OpenAI-chat completion that proposes a single tool call

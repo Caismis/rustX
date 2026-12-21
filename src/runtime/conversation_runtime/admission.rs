@@ -858,6 +858,23 @@ impl RuntimeInner {
             state.foreground.next_attempt_seq = state.foreground.next_attempt_seq.saturating_add(1);
             id
         };
+        let mut capability = state.config.resources.capability().clone();
+        if !matches!(
+            provenance,
+            AttemptProvenance::RecoveredStop(_) | AttemptProvenance::RecoveredTools(_)
+        ) {
+            match crate::tools::native::fleet::FleetTools::capture(
+                &self.role,
+                &self.tool_runtime,
+                &attempt_id,
+            )
+            .and_then(|tools| tools.map(|tools| capability.with_fleet(tools)).transpose())
+            {
+                Ok(Some(snapshot)) => capability = Arc::new(snapshot),
+                Ok(None) => {}
+                Err(error) => eprintln!("Fleet tools unavailable: {error}"),
+            }
+        }
         // The coordinator-owned cancellation handle is the exact trigger
         // `cancel_current_attempt` requests on: the attempt task runs
         // against the same signal, so protocol cancellation always reaches
@@ -937,7 +954,6 @@ impl RuntimeInner {
         );
         let approval_mode = state.config.effective_approval_mode;
         let resources = state.config.resources.clone();
-        let capability = resources.capability().clone();
         // A configuration change may have published new MCP generations since activation.
         self.prefetch_code_mode(&capability);
         let lease = self

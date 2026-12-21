@@ -677,6 +677,11 @@ impl SessionRuntimeManager {
         } else {
             None
         };
+        let fleet = crate::tools::native::fleet::FleetBinding {
+            root: crate::runtime::local_storage::ProductRoot::clone(&access.allocation),
+            session: access.session.id.clone(),
+            changed: self.fleet_delivery.changed.clone(),
+        };
         let core = LocalConversationCore::compose_with_access(
             &paths,
             &self.dependencies,
@@ -701,6 +706,10 @@ impl SessionRuntimeManager {
             }
             failure => error(failure),
         })?;
+        core.tool_runtime()
+            .fleet
+            .set(fleet)
+            .map_err(|_| error("Fleet binding already installed"))?;
         if access.node.start_hooks {
             Box::pin(core.run_start_gate(initialization.cancellation.clone()))
                 .await

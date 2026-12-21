@@ -41,6 +41,7 @@ pub(crate) use bash::{
 };
 mod edit;
 mod find;
+pub(crate) mod fleet;
 mod goal;
 mod ls;
 mod schedule;

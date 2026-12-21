@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 mod board;
+mod member;
 pub use board::{BoardPage, BoardPost, BoardTarget, InterruptStatus, Interruption};
 pub(crate) use board::{Closing, begin_close, closing, eligible, head, page, pending, settle};
+pub(crate) use member::{BoardRead, FleetAuthority, MemberPost, authority, collaborate};
 
 #[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -132,17 +134,23 @@ fn open(path: &Path) -> Result<Connection, String> {
     Ok(db)
 }
 
-pub(crate) fn binding(
-    root: &ProductRoot,
-    id: &SessionId,
-) -> Result<Option<ConversationId>, String> {
+fn existing(root: &ProductRoot) -> Result<Option<Connection>, String> {
     let path = root.root().join("fleet.sqlite3");
     match path.symlink_metadata() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("Fleet database unavailable".into()),
         Ok(_) => {}
     }
-    let db = open(&path)?;
+    open(&path).map(Some)
+}
+
+pub(crate) fn binding(
+    root: &ProductRoot,
+    id: &SessionId,
+) -> Result<Option<ConversationId>, String> {
+    let Some(db) = existing(root)? else {
+        return Ok(None);
+    };
     db.query_row(
         "SELECT conversation FROM memberships WHERE session=? AND departed=0",
         [id.as_str()],
@@ -238,6 +246,13 @@ pub(crate) fn execute(
     execute_prepared(root, command, validate, None)
 }
 
+fn validate_command_id(id: &str) -> Result<(), String> {
+    if id.trim().is_empty() || id.len() > 256 || id.starts_with(member::POST_PREFIX) {
+        return Err("Invalid Fleet command ID".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn execute_prepared(
     root: &ProductRoot,
     command: &FleetCommand,
@@ -245,9 +260,7 @@ pub(crate) fn execute_prepared(
     interruptions: Option<Vec<Interruption>>,
 ) -> Result<FleetOutcome, String> {
     let id = &command.command_id;
-    if id.trim().is_empty() || id.len() > 256 {
-        return Err("Expected a Fleet command ID of 1–256 bytes".into());
-    }
+    validate_command_id(id)?;
     let mut db = open(&root.root().join("fleet.sqlite3"))?;
     let action = serde_json::to_string(&command.action).map_err(|e| e.to_string())?;
     if let Some(result) = receipt(&db, id, &action)? {
@@ -279,10 +292,20 @@ pub(crate) fn execute_prepared(
             Err(Failure::Database(error)) => return Err(database(error)),
         },
     };
+    record(tx, id, command.action.fleet_id(), &action, outcome)
+}
+
+fn record(
+    tx: rusqlite::Transaction<'_>,
+    id: &str,
+    fleet: Option<&str>,
+    action: &str,
+    outcome: Result<FleetOutcome, String>,
+) -> Result<FleetOutcome, String> {
     let encoded = serde_json::to_string(&outcome).map_err(|_| "Cannot encode Fleet receipt")?;
     tx.execute(
         "INSERT INTO commands(id,fleet,action,outcome) VALUES(?,?,?,?)",
-        params![id, command.action.fleet_id(), action, encoded],
+        params![id, fleet, action, encoded],
     )
     .map_err(database)?;
     tx.commit().map_err(database)?;
@@ -410,7 +433,7 @@ fn apply(db: &Connection, action: &FleetAction) -> Result<FleetOutcome, Failure>
             body,
             ..
         } => {
-            outcome.message_id = Some(board::publish(db, fleet_id, run_id, target, body)?);
+            outcome.message_id = Some(board::publish(db, fleet_id, run_id, None, target, body)?);
             return Ok(outcome);
         }
         Join { .. } | Remove { .. } | SetEdge { .. } | SetLimit { .. } => {

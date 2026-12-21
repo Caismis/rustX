@@ -73,6 +73,9 @@ pub fn classify_tool_kind(
             (BuiltinToolKind::GoalStatusUpdate, None)
         }
         "create_goal" | "update_goal" => (BuiltinToolKind::GoalMutation, None),
+        name if crate::tools::native::fleet::NAMES.contains(&name) => {
+            (BuiltinToolKind::FleetCollaboration, None)
+        }
         "schedule_view" | "schedule_list" => (BuiltinToolKind::ScheduleRead, None),
         "schedule_create" | "schedule_edit" => (BuiltinToolKind::ScheduleMutation, None),
         "job_list" | "job_output" => (BuiltinToolKind::JobObserve, None),
