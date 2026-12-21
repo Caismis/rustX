@@ -254,6 +254,7 @@ test('Session product states stay concise without developer diagnostics', async 
     const ordinary = await page.locator('main').innerText();
     expect(ordinary).not.toMatch(/attempt-A|runtime_incarnation|connection_generation|Attach \/ cold resume|Unload runtime|Detach|Resync/);
     if (mode === 'reconnect' || mode === 'uncertain') {
+      await expect(page.locator('[data-chat-running]')).toHaveCount(0);
       await expect(page.locator('[data-workspace-group="project"] button[data-session-id="A"]')).toBeVisible();
       await expect(page.getByRole('button', { name: 'Reconnect now', exact: true })).toBeVisible();
       await expect(page.getByText('Disconnected. Last confirmed groups are shown.', { exact: true })).toHaveCount(0);
