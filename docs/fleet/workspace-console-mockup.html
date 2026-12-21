@@ -574,6 +574,150 @@
         display: none;
       }
     }
+    .catalog {
+      overflow: auto;
+      flex: 1;
+    }
+    .catalog section {
+      max-width: 832px;
+      margin: 0 auto;
+      padding: 36px 32px;
+    }
+    .catalog h1 {
+      margin: 0;
+      text-align: left;
+    }
+    .catalog .row {
+      flex-wrap: wrap;
+    }
+    .catalog input {
+      width: min(100%, 220px);
+      height: 32px;
+      border-color: var(--border);
+    }
+    .catalog .filters {
+      margin: 24px 0 20px;
+      justify-content: space-between;
+    }
+    .catalog select {
+      border: 1px solid var(--border);
+      height: 32px;
+      padding: 0 8px;
+      border-radius: 8px;
+      max-width: 100%;
+    }
+    .catalog .tabs button {
+      flex: auto;
+      padding: 0 12px;
+    }
+    .entry {
+      padding: 18px 0;
+      border-bottom: 1px solid var(--line);
+      gap: 12px;
+    }
+    .entry:first-child {
+      border-top: 1px solid var(--line);
+    }
+    .entry .mark {
+      display: grid;
+      place-items: center;
+      width: 40px;
+      height: 40px;
+      color: var(--link);
+      background: var(--selected);
+      border-radius: 10px;
+    }
+    .mark svg {
+      width: 20px;
+      height: 20px;
+    }
+    .entry .description {
+      flex: 1;
+      min-width: min(190px, 100%);
+      overflow-wrap: anywhere;
+    }
+    .entry b {
+      font-size: 15px;
+      font-weight: 500;
+    }
+    .entry p {
+      margin: 4px 0 0;
+    }
+    .tag {
+      font-size: 12px;
+      color: var(--dim);
+      background: var(--soft);
+      border-radius: 6px;
+      padding: 2px 6px;
+    }
+    .good {
+      color: var(--green);
+    }
+    .red {
+      color: var(--red);
+    }
+    button.destroy {
+      background: #b91c1c;
+      color: white;
+    }
+    #feedback:not(:empty) {
+      padding: 0 0 16px;
+      color: var(--green);
+    }
+    #source .row {
+      margin: 12px 0 4px;
+    }
+    #source label {
+      margin: 0;
+    }
+    .fields {
+      overflow-wrap: anywhere;
+    }
+    .fields label.row {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+    }
+    input[type="checkbox"] {
+      height: 18px;
+      width: 18px;
+      flex: none;
+      accent-color: var(--blue);
+    }
+    #reviewActions {
+      margin-top: 16px;
+      flex-wrap: wrap;
+    }
+    .bottom {
+      flex-wrap: wrap;
+    }
+    #popup button:disabled {
+      color: var(--dim);
+      opacity: 0.7;
+    }
+    @media (max-width: 780px) {
+      .catalog section {
+        padding: 24px 16px;
+      }
+      .catalog input {
+        width: 100%;
+        order: 3;
+      }
+      .catalog .tabs button {
+        padding: 0 6px;
+      }
+      .catalog .filters {
+        margin: 16px 0;
+      }
+      .entry .row.end {
+        margin-left: 0;
+        width: 100%;
+        justify-content: flex-end;
+      }
+      .entry .description {
+        min-width: 0;
+      }
+    }
   </style>
   <body>
     <!-- Lucide icons, see ../../web-console/public/LICENSE-Lucide.txt -->
@@ -888,7 +1032,7 @@
       function optionsMenu(anchor) {
         pop(
           anchor,
-          '<button onclick="fold(true)">全部收起</button><button onclick="fold(false)">全部展开</button>',
+          '<button class="blue" onclick="manage()">管理工作区</button><hr><button onclick="fold(true)">全部收起</button><button onclick="fold(false)">全部展开</button>',
         );
       }
       function fold(value) {
@@ -979,11 +1123,19 @@
           ["整理上周的销售数据", "可以先按日期和渠道汇总。"],
         ]),
       ];
+      const detached = [];
+      spaces.push({
+        ...project("商城首页", 0),
+        managed: true,
+        eligible: false,
+        origin: "前端开发",
+        path: "~/.rustx/workspaces/ws-1",
+      });
       let current = spaces[0],
         thread = null,
         unsent = { text: "" },
         notice = "",
-        next = 1;
+        next = 2;
       function tree() {
         const query = $("#search").value.trim().toLowerCase();
         $("#tree").innerHTML =
@@ -1008,6 +1160,35 @@
               );
             })
             .join("") || "<p>无匹配会话</p>";
+        if (detached.some((w) => w.threads.length) && !query)
+          $("#tree").innerHTML +=
+            "<details><summary>注册工作区之外的会话</summary>" +
+            detached
+              .map((w, i) =>
+                w.threads
+                  .map(
+                    (t, j) =>
+                      `<button class="session" onclick="past(${i},${j})"><span class="clip">${safe(t.title)}</span></button>`,
+                  )
+                  .join(""),
+              )
+              .join("") +
+            "</details>";
+      }
+      function past(i, j) {
+        const w = detached[i],
+          t = w.threads[j];
+        dialog(
+          "历史会话",
+          `<b>${safe(t.title)}</b><p>${safe(w.path)}</p>` +
+            t.messages
+              .map(
+                ([q, a]) =>
+                  `<div class="bubble">${safe(q)}</div><p>${safe(a)}</p>`,
+              )
+              .join(""),
+          '<button class="outline" onclick="modal.close()">关闭</button>',
+        );
       }
       function spaceMenu(anchor, i) {
         const w = spaces[i];
@@ -1042,6 +1223,7 @@
         render();
       }
       function render() {
+        pending = null;
         popup.hidePopover();
         hideNav();
         current.closed = false;
@@ -1130,9 +1312,152 @@
         const w = spaces[i];
         dialog(
           "工作区详情",
-          `<b>${safe(w.name)}</b><p><code>${safe(w.path)}</code></p><p>${w.origin ? "来源模板 · " + safe(w.origin) : w.eligible ? "已有目录" : "空白创建"} · ${w.eligible ? "可用作模板" : "未发布为模板"}</p>${files(w.profile)}`,
+          `<b>${safe(w.name)}</b><p><code>${safe(w.path)}</code></p><p>${w.origin ? "来源模板 · " + safe(w.origin) : w.managed ? "空白创建" : "已有目录"} · ${w.eligible ? "可用作模板" : "未发布为模板"}</p>${files(w.profile)}`,
           `<button class="outline" onclick="modal.close()">关闭</button><button class="primary" onclick="modal.close();draft(spaces[${i}])">新建会话</button>`,
         );
+      }
+      let templates = false,
+        pending = null;
+      function manage(showTemplates = false) {
+        popup.hidePopover();
+        hideNav();
+        templates = showTemplates;
+        main.innerHTML = `<header>${tool("PanelLeftOpen", "打开侧边栏", "toggleNav()", "mobile")}<button onclick="render()"><span style="transform:rotate(180deg)">${icon("ChevronRight")}</span>返回会话</button>
+ ${pending ? '<button class="end blue" onclick="addWorkspace(spaces.indexOf(pending.source))">继续创建</button>' : '<small class="end">交互原型</small>'}</header>
+ <div class="catalog"><section>
+ <div class="row"><h1 tabindex="-1">管理工作区</h1>
+ <input type="search" id="findSpace" class="end" placeholder="搜索名称或路径…" aria-label="搜索名称或路径">
+ <button class="primary" onclick="addWorkspace()">${icon("Plus")}添加工作区</button></div>
+ <div class="row filters"><div class="row tabs">
+ <button aria-pressed="${!templates}" onclick="manage(false)">工作区 ${spaces.length}</button>
+ <button aria-pressed="${templates}" onclick="manage(true)">工作区模板 ${spaces.filter((w) => w.eligible).length}</button></div>
+ <select id="origin" aria-label="按来源筛选"><option>全部来源</option><option>已有目录</option><option>空白创建</option>${[...new Set(spaces.filter((w) => w.origin).map((w) => w.origin))].map((o) => "<option>模板 · " + safe(o) + "</option>").join("")}</select></div>
+ <div role="status" id="feedback"></div><div id="results"></div>
+ </section></div>`;
+        $("#findSpace").oninput = results;
+        $("#origin").onchange = results;
+        results();
+        main.querySelector("h1").focus({ preventScroll: true });
+      }
+      function originText(w) {
+        return !w.managed
+          ? "已有目录"
+          : w.origin
+            ? "模板 · " + w.origin
+            : "空白创建";
+      }
+      function results() {
+        const q = $("#findSpace").value.trim().toLowerCase(),
+          filter = $("#origin");
+        $("#results").innerHTML =
+          spaces
+            .map((w, i) => {
+              if (
+                (templates && !w.eligible) ||
+                (filter.selectedIndex && originText(w) !== filter.value) ||
+                ![w.name, w.path].some((v) => v.toLowerCase().includes(q))
+              )
+                return "";
+              const info = templates
+                ? w.profile === null
+                  ? "无自定义资源"
+                  : `技能 ${profiles[w.profile][0]} · 智能体 ${profiles[w.profile][1]} · MCP ${profiles[w.profile][2]}`
+                : safe(originText(w)) + " · " + w.threads.length + " 个会话";
+              return `<div class="row entry"><span class="mark">${icon(templates ? "Copy" : w.managed ? "Blocks" : "Folder")}</span>
+ <div class="description"><div class="row"><b>${safe(w.name)}</b>
+ ${templates ? '<small class="good">检查通过</small>' : w.eligible ? '<span class="tag">可用作模板</span>' : '<span class="tag">未发布</span>'}
+ ${w === current ? '<span class="tag blue">当前</span>' : ""}</div>
+ <p>${info}</p><p><code>${safe(w.path)}</code></p></div>
+ <div class="row end"><button onclick="inspect(${i})">${templates ? "检查模板" : "查看详情"}</button>
+ ${templates ? `<button class="outline" onclick="addWorkspace(${i})">使用模板</button>` : `<button class="outline" onclick="draft(spaces[${i}])">新建会话</button>`}
+ ${tool("Ellipsis", "管理「" + safe(w.name) + "」", "actions(this," + i + ")")}</div></div>`;
+            })
+            .join("") ||
+          (templates && !spaces.some((w) => w.eligible)
+            ? '<p>还没有可用模板。请先在工作区中发布一个模板。</p><button class="blue" onclick="manage()">查看工作区</button>'
+            : "<p>没有符合条件的结果</p>");
+      }
+      function actions(anchor, i) {
+        const w = spaces[i];
+        pop(
+          anchor,
+          `<button onclick="publication(${i})">${icon("Copy")}${w.eligible ? "停止发布" : "发布为模板"}</button>
+ ${w.eligible && !templates ? `<button onclick="addWorkspace(${i})">${icon("FolderPlus")}使用模板</button>` : ""}
+ ${!templates ? `<hr><button onclick="removeSpace(${i},false)">取消注册</button>${w.managed ? `<button class="red" onclick="removeSpace(${i},true)">删除目录</button>` : ""}` : ""}`,
+        );
+      }
+      function inspect(i) {
+        const w = spaces[i];
+        dialog(
+          templates ? "检查模板" : "工作区详情",
+          `<b>${safe(w.name)}</b><p>${safe(originText(w))} · ${w.managed ? "托管工作区" : "用户工作区"}</p><p><code>${safe(w.path)}</code></p>
+ ${files(w.profile)}
+ <p class="row explain">${icon("ShieldCheck")}${w.profile === null ? "空目录检查通过。" : "配置、资源路径与依赖检查通过。"}创建后需重新确认工具权限。</p>`,
+          `<button class="${w.eligible ? "red" : "blue"}" onclick="modal.close();publication(${i})">${w.eligible ? "停止发布" : "发布为模板"}</button>
+ <button class="primary" onclick="modal.close();${templates ? "addWorkspace(" + i + ")" : "draft(spaces[" + i + "])"}">${templates ? "使用模板" : "新建会话"}</button>`,
+        );
+      }
+      function changed(message) {
+        modal.close();
+        tree();
+        manage(templates);
+        $("#feedback").textContent = message;
+      }
+      function publication(i) {
+        const w = spaces[i],
+          stop = w.eligible;
+        dialog(
+          stop ? "停止发布模板？" : "发布为模板",
+          `<b>${safe(w.name)}</b>${
+            stop
+              ? "<p>此工作区将从模板列表中移除。已有工作区和会话仍可正常使用。</p>"
+              : `<p>发布后，本机的新工作区可以复制以下资源。</p>${files(w.profile)}
+ <label class="row"><input required type="checkbox" id="reviewed">我已检查配置、文本和脚本，确认不包含凭据或项目数据。</label>`
+          }`,
+          `<button class="outline" onclick="modal.close()">取消</button><button class="${stop ? "destroy" : "primary"}" id="confirm">${stop ? "停止发布" : "确认发布"}</button>`,
+        );
+        $("#confirm").onclick = () => {
+          if (!stop && !$("#reviewed").reportValidity()) return;
+          w.eligible = !stop;
+          changed(
+            "「" + w.name + "」" + (stop ? "已停止发布" : "已发布为模板"),
+          );
+        };
+      }
+      function removeSpace(i, del) {
+        const w = spaces[i];
+        if (del && !w.managed) return;
+        const reason =
+          w === current
+            ? "请先切换到其他工作区。"
+            : del && w.threads.length
+              ? "此工作区仍有关联会话，无法删除目录。"
+              : "";
+        dialog(
+          del ? "删除目录" : "取消注册",
+          `<b>${safe(w.name)}</b><p><code>${safe(w.path)}</code></p>
+ <p>${reason || (del ? "将取消注册并永久删除目录内的所有文件。" : "仅移除注册记录，目录及文件将保留。已有会话将移至注册工作区之外。")}</p>
+ ${reason ? "" : "<p>由此工作区创建的其他实例不受影响。</p>"}`,
+          '<button class="outline" onclick="modal.close()">' +
+            (reason ? "知道了" : "取消") +
+            "</button>" +
+            (reason
+              ? ""
+              : '<button class="destroy" id="confirm">' +
+                (del ? "删除目录" : "取消注册") +
+                "</button>"),
+        );
+        if (reason) return;
+        $("#confirm").onclick = () => {
+          spaces.splice(i, 1);
+          if (!del) detached.push(w);
+          changed(
+            "「" +
+              w.name +
+              "」" +
+              (del ? "目录已删除" : "已取消注册，目录已保留"),
+          );
+        };
       }
       function addWorkspace(
         source = spaces.findIndex((w) => w.name === "前端开发" && w.eligible),
@@ -1142,16 +1467,24 @@
             w.eligible ? `<option value="${i}">${safe(w.name)}</option>` : "",
           )
           .join("");
-        const folders = ["design-system", "reports", "notes"].filter(
-          (name) => !spaces.some((w) => w.path === "~/projects/" + name),
-        );
+        const folders = [
+          ...detached,
+          ...["design-system", "reports", "notes"]
+            .filter(
+              (name) =>
+                ![...spaces, ...detached].some(
+                  (w) => w.path === "~/projects/" + name,
+                ),
+            )
+            .map((name) => project(name, 0)),
+        ];
         dialog(
           "添加工作区",
           `
  <div class="row tabs">${["从模板创建", "空白工作区", "已有目录"].map((t, i) => `<button data-mode="${i}">${t}</button>`).join("")}</div>
- <div id="source"><label for="template">来源工作区</label><select id="template">${choices}</select></div>
+ <div id="source"><div class="row"><label for="template">来源工作区</label><button id="manageTemplates" class="end blue">管理模板</button></div><select id="template" ${choices ? "" : "disabled"}>${choices || "<option>暂无可用模板</option>"}</select></div>
  <div id="managed"><label for="name">工作区名称</label><input id="name" required maxlength="48" placeholder="输入工作区名称"><p>本机 · <code>~/.rustx/workspaces/ws-${next}</code></p></div>
- <div id="existing"><label for="folder">本机目录</label><select id="folder">${folders.map((f) => '<option value="' + f + '">~/projects/' + f + "</option>").join("")}</select><p>${folders.length ? "文件保留在原位置。添加后可用作模板。" : "示例目录均已添加。"}</p></div>
+ <div id="existing"><label for="folder">本机目录</label><select id="folder">${folders.map((f, i) => '<option value="' + i + '">' + safe(f.path) + "</option>").join("")}</select><p>${folders.length ? "文件保留在原位置。用户目录默认可用作模板。" : "示例目录均已添加。"}</p></div>
  <div id="review"></div>`,
           '<button class="outline" onclick="modal.close()">取消</button><button id="submit" class="primary"></button>',
         );
@@ -1160,24 +1493,32 @@
         template.value = spaces[source]?.eligible
           ? source
           : spaces.indexOf(spaces.find((w) => w.eligible));
-        name.value = next === 1 ? "商城后台" : "";
+        name.value = pending?.name ?? (next === 2 ? "商城后台" : "");
+        $("#manageTemplates").onclick = () => {
+          pending = { name: name.value, source: spaces[template.value] };
+          modal.close();
+          manage(true);
+        };
         name.oninput = () => name.setCustomValidity("");
         let mode;
         const switchMode = (i) => {
           mode = i;
-          document
+          modal
             .querySelectorAll(".tabs button")
             .forEach((b, j) => b.setAttribute("aria-pressed", i === j));
           $("#managed").hidden = i === 2;
           $("#existing").hidden = i !== 2;
           $("#source").hidden = i !== 0;
-          $("#submit").disabled = i === 2 && !folders.length;
+          $("#submit").disabled =
+            (i === 2 && !folders.length) || (i === 0 && !choices);
           $("#submit").textContent =
             i === 2 ? "添加并新建会话" : "创建并新建会话";
           $("#review").innerHTML =
             i === 0
-              ? files(spaces[template.value].profile) +
-                `<p class="row explain">${icon("ShieldCheck")}只复制上列配置和资源。项目文件、Git 记录、历史会话和凭据不会复制。工具需重新授权。</p>`
+              ? !choices
+                ? "<p>请在工作区中发布模板，或选择空白工作区。</p>"
+                : files(spaces[template.value].profile) +
+                  `<p class="row explain">${icon("ShieldCheck")}只复制上列配置和资源。项目文件、Git 记录、历史会话和凭据不会复制。工具需重新授权。</p>`
               : i === 1
                 ? '<p class="explain">创建独立空目录，使用本机默认配置。</p>'
                 : "";
@@ -1198,12 +1539,13 @@
             name.reportValidity();
             return;
           }
-          const w = project(
-            existing ? $("#folder").value : name.value.trim(),
-            existing ? 0 : (origin?.profile ?? null),
-          );
+          const w = existing
+            ? folders[$("#folder").value]
+            : project(name.value.trim(), origin?.profile ?? null);
+          if (detached.includes(w)) detached.splice(detached.indexOf(w), 1);
           if (!existing) {
             w.path = "~/.rustx/workspaces/ws-" + next++;
+            w.managed = true;
             w.eligible = false;
             w.origin = origin?.name;
           }
