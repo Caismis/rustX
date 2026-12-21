@@ -404,7 +404,8 @@ It starts off on a new copy. The first enable and Reset section use the center
 of the complete model on Z and retain the positive side. The X, Y and Z
 segmented control centers the plane on that axis and keeps the chosen side.
 The shared slider uses up to 1,000 representable steps over the complete axis extent,
-with exact endpoints, and its value label uses one step's precision. A
+with exact endpoints, and its value label uses one step's precision. Steps
+below 10^−20 use scientific notation so adjacent positions stay distinct. A
 zero-extent axis fixes the plane at its only coordinate. Toggling off and back
 on restores the settings for that copy. Camera and visibility changes leave the
 physical position alone. Enabling Section adds the control row below the

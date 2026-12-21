@@ -5,7 +5,7 @@ import { createSection, createSectionHighlight, pickGeometry, sectionSlider, wit
 it('maps a bounded axis onto exact slider endpoints and readable precision', () => {
   const bounds = new Box3(new Vector3(0, 0, 100), new Vector3(1, 1, 104));
   const slider = sectionSlider(bounds, 'z');
-  expect(slider).toMatchObject({ min: 100, max: 104, steps: 1000, fractionDigits: 3 });
+  expect(slider).toMatchObject({ min: 100, max: 104, steps: 1000, format: { maximumFractionDigits: 3 } });
   expect(slider.offset(0)).toBe(100);
   expect(slider.offset(1000)).toBe(104);
   for (const position of [0, 1, 250, 999, 1000]) expect(slider.position(slider.offset(position))).toBe(position);
@@ -17,15 +17,20 @@ it('maps a bounded axis onto exact slider endpoints and readable precision', () 
   expect(zero.offset(0)).toBe(5);
 
   const million = new Box3(new Vector3(0, 0, 1e6), new Vector3(1, 1, 1e6 + 1));
-  expect(sectionSlider(million, 'z')).toMatchObject({ steps: 1000, fractionDigits: 3 });
+  expect(sectionSlider(million, 'z')).toMatchObject({ steps: 1000, format: { maximumFractionDigits: 3 } });
 
   const large = new Box3(new Vector3(0, 0, 1e12), new Vector3(1, 1, 1e12 + 1e-3));
   const precise = sectionSlider(large, 'z');
   expect(precise.steps).toBe(4);
-  expect(precise.fractionDigits).toBe(4);
-  const format = new Intl.NumberFormat('en', { minimumFractionDigits: precise.fractionDigits, maximumFractionDigits: precise.fractionDigits });
+  expect(precise.format).toMatchObject({ maximumFractionDigits: 4 });
+  const format = new Intl.NumberFormat('en', precise.format);
   const labels = Array.from({ length: precise.steps + 1 }, (_, position) => format.format(precise.offset(position)));
   expect(new Set(labels).size).toBe(precise.steps + 1);
+
+  const tiny = sectionSlider(new Box3(new Vector3(0, 0, 0), new Vector3(1, 1, 1e-22)), 'z');
+  const scientific = new Intl.NumberFormat('en', tiny.format);
+  expect(tiny.steps).toBe(1000);
+  expect(new Set(Array.from({ length: tiny.steps + 1 }, (_, position) => scientific.format(tiny.offset(position)))).size).toBe(tiny.steps + 1);
 
   const crossing = new Box3(new Vector3(0, 0, -1), new Vector3(1, 1, 1e-17));
   expect(sectionSlider(crossing, 'z').offset(1000)).toBe(1e-17);

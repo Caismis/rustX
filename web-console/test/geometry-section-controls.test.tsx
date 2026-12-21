@@ -27,12 +27,23 @@ it('offers X, Y and Z with the current axis pressed and centers a newly chosen a
 it('shows adjacent positions distinctly at step precision with the unit', () => {
   const million = new Box3(new Vector3(0, 0, 1e6), new Vector3(1, 1, 1e6 + 1));
   const ui = setup({ value: { ...value, offset: 1e6 }, bounds: million }), range = sectionSlider(million, 'z');
-  const number = new Intl.NumberFormat('en', { minimumFractionDigits: range.fractionDigits, maximumFractionDigits: range.fractionDigits });
+  const number = new Intl.NumberFormat('en', range.format);
   const first = ui.slider.getAttribute('aria-valuetext');
   expect(first).toBe(`${number.format(range.offset(0))} m`);
   expect(first).not.toBe(`${number.format(range.offset(1))} m`);
   fireEvent.change(ui.slider, { target: { value: '1' } });
   expect(ui.onChange).toHaveBeenLastCalledWith({ ...value, offset: range.offset(1) });
+});
+
+it('distinguishes the endpoints of a sub-1e-20 axis in the label and announcement', () => {
+  const tiny = new Box3(new Vector3(0, 0, 0), new Vector3(1, 1, 1e-22));
+  const start = setup({ value: { ...value, offset: 0 }, bounds: tiny }), first = start.slider.getAttribute('aria-valuetext');
+  const shown = start.container.querySelector('output')!.textContent;
+  cleanup();
+  const end = setup({ value: { ...value, offset: 1e-22 }, bounds: tiny });
+  expect(end.slider.getAttribute('aria-valuetext')).not.toBe(first);
+  expect(end.container.querySelector('output')!.textContent).not.toBe(shown);
+  expect(end.slider.getAttribute('aria-valuetext')).toBe('1.000E-22 m');
 });
 
 it('maps the last slider position to the exact maximum', () => {

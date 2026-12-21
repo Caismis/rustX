@@ -20,9 +20,7 @@ interface SectionControlsProps {
 export function SectionControls({ id, value, bounds, locale, unit, labels, onChange, onReset }: SectionControlsProps) {
   const help = useId();
   const range = useMemo(() => sectionSlider(bounds, value.axis), [bounds, value.axis]);
-  const number = useMemo(() => new Intl.NumberFormat(locale, range.steps
-    ? { minimumFractionDigits: range.fractionDigits, maximumFractionDigits: range.fractionDigits }
-    : { maximumSignificantDigits: 17 }), [locale, range]);
+  const number = useMemo(() => new Intl.NumberFormat(locale, range.format), [locale, range]);
   const text = (offset: number) => unit ? `${number.format(offset)} ${unit}` : number.format(offset);
   const width = `${Math.max(number.format(range.min).length, number.format(range.max).length)}ch`;
   return <div id={id} role="group" aria-label={labels.section} aria-describedby={help} className={css.sectionControls}>

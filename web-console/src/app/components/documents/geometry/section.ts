@@ -14,12 +14,21 @@ export function sectionSlider(bounds: Box3, axis: Section['axis']) {
   const min = bounds.min[axis], max = bounds.max[axis], span = max - min;
   const precision = Number.EPSILON * Math.max(Math.abs(min), Math.abs(max));
   const steps = span > 0 ? Math.max(1, Math.min(maxSliderSteps, Math.floor(span / precision))) : 0;
-  const fractionDigits = steps ? Math.min(20, Math.max(0, Math.ceil(-Math.log10(span / steps)))) : 0;
   return {
-    min, max, steps, fractionDigits,
+    min, max, steps, format: sliderFormat(Math.max(Math.abs(min), Math.abs(max)), steps && span / steps),
     position: (offset: number) => steps ? Math.round(steps * (offset - min) / span) : 0,
     offset: (position: number) => position <= 0 ? min : position >= steps ? max : min + span * position / steps,
   };
+}
+
+// Show one step's precision. Intl allows at most 20 fraction digits, so a
+// smaller step switches to scientific notation with enough significant digits.
+function sliderFormat(magnitude: number, step: number): Intl.NumberFormatOptions {
+  if (!step) return { maximumSignificantDigits: 17 };
+  const fractionDigits = Math.max(0, Math.ceil(-Math.log10(step)));
+  if (fractionDigits <= 20) return { minimumFractionDigits: fractionDigits, maximumFractionDigits: fractionDigits };
+  const digits = Math.min(21, Math.floor(Math.log10(magnitude)) - Math.floor(Math.log10(step)) + 1);
+  return { notation: 'scientific', minimumSignificantDigits: digits, maximumSignificantDigits: digits };
 }
 
 export function withSectionAxis(value: Section, bounds: Box3, axis: Section['axis']): Section {
