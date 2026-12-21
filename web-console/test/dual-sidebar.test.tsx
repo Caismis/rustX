@@ -15,6 +15,7 @@ let server: Server;
 beforeEach(() => {
   localStorage.clear(); server = new Server();
   server.handlers.set('fleet/list', () => ({ type: 'fleets', fleets: [] }));
+  server.handlers.set('fleet/board', () => ({ type: 'fleet_board', page: { posts: [] } }));
   server.handlers.set('workflow/list', () => ({ type: 'workflow_library', library: { target: { kind: 'user' }, directory: '/workflows', absent_revision: 'missing', diagnostic: null, files: [] } }));
 });
 afterEach(() => { cleanup(); server.client.disconnect(); });

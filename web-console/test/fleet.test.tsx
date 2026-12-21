@@ -9,6 +9,7 @@ afterEach(cleanup);
 function rosterServer() {
   const server = new Server();
   server.handlers.set('fleet/card', () => ({ type: 'fleet_card', result: { peers: [] } }));
+  server.handlers.set('fleet/board', () => ({ type: 'fleet_board', page: { posts: [] } }));
   return server;
 }
 
@@ -21,7 +22,6 @@ it('reconciles a lost Board reply with the original operation after navigation',
     server.handlers.set('fleet/board', () => ({ type: 'fleet_board', page: { posts: [] } }));
     server.handlers.set('fleet/command', () => ({ type: 'fleet_command', outcome: { fleet_id: 'team', interruptions: [] } }));
     render(<FleetPage client={server.client} sessions={[]} openSession={() => {}}/>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Board' }));
     await screen.findByText('No posts yet');
     fireEvent.click(screen.getByRole('button', { name: 'Add file reference' }));
     await screen.findByText(/All members can see these paths/);
@@ -35,7 +35,6 @@ it('reconciles a lost Board reply with the original operation after navigation',
     await screen.findByText(/Lost reply/);
     cleanup();
     render(<FleetPage client={server.client} sessions={[]} openSession={() => {}}/>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Board' }));
     await screen.findByText('No posts yet');
     fireEvent.click(screen.getByRole('button', { name: 'Add file reference' }));
     fireEvent.change(screen.getByLabelText('Absolute file path'), { target: { value: '/data/report.json' } });
@@ -88,7 +87,6 @@ it('pages stopped history, targets only current memberships and confirms run cha
       await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
       fireEvent.click(button);
     };
-    await click('Board');
     await screen.findByText('Recent post');
     expect(screen.queryByLabelText('Board message')).toBeNull();
     await click('Older posts');
@@ -148,15 +146,19 @@ it('keeps a closing run readable and requires confirmation before active disband
     });
     render(<FleetPage client={server.client} sessions={[]} openSession={() => {}}/>);
     await screen.findByText('Closure pending');
-    fireEvent.click(screen.getByRole('button', { name: 'Board' }));
     await screen.findByText('No posts yet');
     expect(screen.queryByLabelText('Board message')).toBeNull();
-    const disband = screen.getByRole('button', { name: 'Disband Fleet' });
-    expect(disband.hasAttribute('disabled')).toBe(true);
+    const disband = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Fleet actions' }));
+      return screen.findByRole('menuitem', { name: 'Disband Fleet' });
+    };
+    expect((await disband()).getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Fleet actions' }));
+    await waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull());
     fleet.closing = false;
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await screen.findByText('Running');
-    fireEvent.click(disband);
+    fireEvent.click(await disband());
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByText(/Board and run history/)).toBeTruthy();
     expect(commands).toHaveLength(0);
@@ -189,6 +191,7 @@ it('identifies both directions and isolated peers before removal, then refreshes
       return { type: 'fleet_command', outcome: { fleet_id: 'team', membership_id: 'A1', interruptions: [] } };
     });
     render(<FleetPage client={server.client} sessions={sessions} openSession={() => {}}/>);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Members' }));
     const remove = (await screen.findAllByRole('button', { name: 'Remove member' }))[0]!;
     fireEvent.click(remove);
     const dialog = within(await screen.findByRole('dialog'));
@@ -226,8 +229,8 @@ it.each(['Remove member', 'Disconnect'])('previews the split before %s', async b
       return { type: 'fleet_command', outcome: { fleet_id: 'team', membership_id: null, interruptions: [] } };
     });
     render(<FleetPage client={server.client} sessions={sessions} openSession={() => {}}/>);
-    fireEvent.click((await screen.findAllByText('Outgoing connections (1)'))[0]!);
-    fireEvent.click(screen.getAllByRole('button', { name: button })[0]!);
+    fireEvent.click(await screen.findByRole('tab', { name: button === 'Disconnect' ? 'Connections' : 'Members' }));
+    fireEvent.click((await screen.findAllByRole('button', { name: button }))[0]!);
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByText('A → B')).toBeTruthy();
     expect(dialog.getByText('B, E')).toBeTruthy();
@@ -236,7 +239,7 @@ it.each(['Remove member', 'Disconnect'])('previews the split before %s', async b
     if (button === 'Disconnect') {
       expect(dialog.queryByText('C → A')).toBeNull();
       fireEvent.click(dialog.getByRole('button', { name: button }));
-      await screen.findByText('Outgoing connections (1)');
+      await screen.findByText('Sends to (0)');
       expect(commands.map(command => command.action)).toEqual([
         { kind: 'set_edge', fleet_id: 'team', expected_revision: '7', source: 'A1', target: 'B1', enabled: false },
       ]);
@@ -271,13 +274,15 @@ it('binds the selected catalog conversation and sends directed membership identi
       return { type: 'fleet_command', outcome: { fleet_id: 'team', membership_id: null, interruptions: [] } };
     });
     render(<FleetPage client={server.client} sessions={sessions} openSession={() => {}}/>);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Members' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Add session' }));
     const dialog = within(await screen.findByRole('dialog'));
     fireEvent.click(await dialog.findByRole('button', { name: 'Add session' }));
     await screen.findByText('2 / 2');
-    fireEvent.click(screen.getAllByText('Outgoing connections (0)')[0]!);
-    fireEvent.click(within(screen.getAllByRole('listitem')[0]!).getByRole('button', { name: 'Connect' }));
-    await screen.findByText('Outgoing connections (1)');
+    fireEvent.click(screen.getByRole('tab', { name: 'Connections' }));
+    expect(screen.getByRole('button', { name: 'Session A', pressed: true })).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+    await screen.findByText('Sends to (1)');
     expect(commands.map(command => command.action)).toEqual([
       { kind: 'join', fleet_id: 'team', session_id: 'B', conversation_id: server.summary('B').thread_id },
       { kind: 'set_edge', fleet_id: 'team', expected_revision: '1', source: 'one', target: 'two', enabled: true },

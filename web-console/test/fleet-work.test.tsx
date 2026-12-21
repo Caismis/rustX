@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentCard, Fleet, FleetTask, FleetTaskRequest } from '../../protocol/app-server/v101';
 import { FleetPage } from '../src/app/FleetPage';
@@ -15,11 +15,16 @@ function mount() {
   render(<FleetPage client={server.client} sessions={['A','B'].map(id => server.summary(id))} openSession={open}/>);
   return open;
 }
-async function tasks() {
+async function list() {
   mount();
-  fireEvent.click(await screen.findByRole('button', {name:'Tasks'}));
-  return within((await screen.findByText('Original')).closest('li')!);
+  fireEvent.click(await screen.findByRole('tab', {name:'Tasks'}));
+  return screen.findByRole('button', {name:'Original'});
 }
+async function tasks() {
+  fireEvent.click(await list());
+  return within(await screen.findByRole('dialog'));
+}
+const snapshot = (row: ReturnType<typeof within>, title: string) => row.findByRole('heading', {level:4, name:title});
 beforeEach(async () => {
   server = new Server();
   await server.connect();
@@ -28,6 +33,7 @@ beforeEach(async () => {
   task = {fleet_id:'team', task_id:'work', creator:'user', title:'Original', description:'Initial', status:'pending', revision:1, created_at:1, updated_at:1};
   server.handlers.set('fleet/list', () => ({type:'fleets', fleets:[fleet]}));
   server.handlers.set('fleet/card', () => ({type:'fleet_card', result:{peers:[]}}));
+  server.handlers.set('fleet/board', () => ({type:'fleet_board', page:{posts:[]}}));
 });
 afterEach(() => {cleanup(); server.client.disconnect();});
 
@@ -62,7 +68,7 @@ it('keeps a stale edit beside the latest progress and requires explicit review a
   click('Keep draft for review');
   expect(writes).toHaveLength(1);
   click('Save changes');
-  await row.findByText('My draft');
+  await snapshot(row, 'My draft');
   expect(writes).toMatchObject([{kind:'edit', task_id:'work', expected_revision:1}, {kind:'edit', task_id:'work', expected_revision:2, title:'My draft'}]);
   expect(new Set(writes.map(item => 'operation_id' in item && item.operation_id)).size).toBe(2);
 });
@@ -75,7 +81,7 @@ it('inspects a Board task ID and ignores its delayed reply after returning to th
     if (request.kind !== 'inspect') throw new Error(request.kind);
     return {type:'fleet_task', result:{kind:'task', task:{...task, task_id:request.task_id, title:'Later page'}}};
   });
-  await tasks();
+  await list();
   server.held.add('fleet/task');
   change(screen.getByLabelText('Task ID'), 'other');
   click('Inspect task');
@@ -97,16 +103,18 @@ it('retries a lost create reply with the same operation and payload only on requ
     return {type:'fleet_task', result:{kind:'task', task}};
   });
   mount();
-  fireEvent.click(await screen.findByRole('button', {name:'Tasks'}));
+  fireEvent.click(await screen.findByRole('tab', {name:'Tasks'}));
   await screen.findByText('No tasks yet');
-  change(screen.getByLabelText('Task title'), 'New work');
+  click('New task');
+  change(await screen.findByLabelText('Task title'), 'New work');
   const requests = vi.spyOn(server.client,'request').mockRejectedValueOnce(new Error('Lost reply'));
   click('Create task');
   await screen.findByText(/Lost reply/);
   expect(requests).toHaveBeenCalledTimes(1);
   expect(screen.getByLabelText('Task title')).toHaveProperty('value','New work');
   click('Retry same request');
-  await waitFor(() => expect(screen.getByLabelText('Task title')).toHaveProperty('value',''));
+  await snapshot(within(screen.getByRole('dialog')), 'Original');
+  expect(screen.queryByLabelText('Task title')).toBeNull();
   expect(requests.mock.calls[0][0]).toMatchObject({method:'fleet/task',params:{fleet_id:'team',request:{kind:'create',operation_id:expect.any(String),title:'New work'}}});
   expect(requests.mock.calls[1][0]).toEqual(requests.mock.calls[0][0]);
 });
@@ -129,10 +137,10 @@ it.each(['complete','cancel'])('assigns across disconnected members while stoppe
     await row.findByText(new RegExp(`Assignee Session ${id}`));
   }
   click('Release');
-  await row.findByText(/Unassigned/);
+  await row.findByText('Assignee Unassigned');
   click(terminal === 'complete' ? 'Complete task' : 'Cancel task');
-  await row.findByText(terminal === 'complete' ? /Completed/ : /Cancelled/);
-  expect(row.queryByRole('button')).toBeNull();
+  await row.findByText(terminal === 'complete' ? 'Completed' : 'Cancelled');
+  expect(row.getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Close']);
   expect(row.getByText(/Reviewed/)).toBeTruthy();
   expect(writes).toMatchObject([{kind:'assign',membership_id:'m-A',expected_revision:1},{kind:'assign',membership_id:'m-B',expected_revision:2},{kind:'release',expected_revision:3},{kind:terminal,expected_revision:4}]);
   expect(server.requests.some(({request}) => request.method === 'fleet/command')).toBe(false);
@@ -153,14 +161,17 @@ it('pages cards, separates unavailable capabilities from empty ones, patches cla
     return {type:'fleet_card', result:{peers:[card]}};
   });
   const open = mount();
-  const row = within((await screen.findByText('Reviewer')).closest('li')!);
-  fireEvent.click(row.getByRole('button',{name:'AgentCard'}));
+  fireEvent.click(await screen.findByRole('tab',{name:'Members'}));
+  const reviewer = (await screen.findAllByRole('button',{name:'Reviewer'})).map(button => button.closest<HTMLElement>('[data-member-session]')).find(Boolean)!;
+  expect(reviewer.dataset.memberSession).toBe('B');
+  fireEvent.click(within(reviewer).getByRole('button',{name:'AgentCard'}));
+  const row = within(await screen.findByRole('dialog'));
   await row.findByText('Unavailable');
   change(row.getByLabelText('Duties'),'Review changes');
   click('Save AgentCard');
-  await row.findByText(/Model · Example/);
-  expect(row.getByText(/Skills · None/)).toBeTruthy();
-  expect(row.getByText(/Workflows · Unavailable/)).toBeTruthy();
+  const fact = (term: string) => row.getByText(term, {selector:'dt'}).nextElementSibling?.textContent;
+  await row.findByText('Example');
+  expect([fact('Model'), fact('Skills'), fact('Workflows')]).toEqual(['Example', 'None', 'Unavailable']);
   expect(updates).toEqual([{kind:'update',membership_id:'m-B',duties:'Review changes'}]);
   click('Open session');
   expect(open).toHaveBeenCalledWith('B',server.summary('B').thread_id);
