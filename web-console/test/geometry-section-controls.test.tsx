@@ -12,7 +12,7 @@ function setup(options: { value?: Section; bounds?: Box3; labels?: SectionContro
   const onChange = vi.fn(), onReset = vi.fn(), labels = options.labels ?? en;
   const ui = render(<SectionControls id="section" value={options.value ?? value} bounds={options.bounds ?? bounds} locale={options.locale ?? 'en'}
     unit={options.unit ?? 'm'} labels={labels} onChange={onChange} onReset={onReset}/>);
-  return { ...ui, onChange, onReset, slider: ui.getByRole('slider', { name: labels.sectionOffset }) as HTMLInputElement };
+  return { ...ui, onChange, onReset, slider: ui.getByLabelText(labels.sectionOffset, { selector: 'input' }) as HTMLInputElement };
 }
 
 it('offers X, Y and Z with the current axis pressed and centers a newly chosen axis', () => {

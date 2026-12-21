@@ -80,7 +80,7 @@ for (const entry of ['delivery', 'workspace']) test(`section clips transformed s
   await expect.poll(samples).toEqual([true, true]);
   await expect.poll(() => page.evaluate(() => (window as any).geometryLatency.samples.length)).toBe(2);
   await expect(slider).toBeFocused();
-  const track = (await slider.boundingBox())!;
+  const track = (await page.locator('[data-geometry-format]:visible [data-slot=slider-control]').boundingBox())!;
   const trackY = track.y + track.height / 2;
   await page.mouse.move(track.x + track.width * .8, trackY);
   await page.mouse.down();
@@ -152,7 +152,7 @@ test('section controls keep the canvas height and slider drags leave the selecti
   const cut = (await canvas.boundingBox())!;
   await slider.press('Home'); await refined(page); await expect.poll(async () => (await canvas.boundingBox())!.height).toBe(cut.height);
   await slider.press('End'); await refined(page); await expect.poll(async () => (await canvas.boundingBox())!.height).toBe(cut.height);
-  const track = (await slider.boundingBox())!, target = (await canvas.boundingBox())!;
+  const track = (await page.locator('[data-geometry-format]:visible [data-slot=slider-control]').boundingBox())!, target = (await canvas.boundingBox())!;
   await page.mouse.move(track.x + track.width * .8, track.y + track.height / 2); await page.mouse.down();
   await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 8 }); await page.mouse.up(); await refined(page);
   await expect.poll(async () => (await canvas.boundingBox())!.height).toBe(cut.height); expect((await pose(page)).selected).toBe(selected);
@@ -176,14 +176,6 @@ test('an empty section reports its state and Reset section restores the cut with
   await expect(status).toHaveText('The section hides all visible parts. Move the position or reset the section.');
   await page.getByRole('button', { name: 'Reset section', exact: true }).click();
   await expect(status).toHaveCount(0); expect((await pose(page)).camera).toEqual(camera);
-});
-
-test('the section slider uses the dark native color scheme', async ({ page }) => {
-  await load(page); await page.getByRole('button', { name: 'Dark theme', exact: true }).click(); await expect(page.locator('body')).toHaveAttribute('data-ds-dark-theme', '');
-  await page.getByRole('button', { name: 'Section', exact: true }).click();
-  const slider = page.getByRole('slider', { name: 'Position' });
-  await expect(slider).toBeVisible();
-  await expect.poll(() => slider.evaluate(element => getComputedStyle(element).colorScheme)).toBe('dark');
 });
 
 test('single Pan toggle preserves real drag semantics, pressed styles and geometry ownership', async ({ page }) => {

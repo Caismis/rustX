@@ -130,12 +130,16 @@ export async function observeGeometryLatency(page: Page, startSelector = 'button
       state.pending++;
       waiting.push({ start: event.timeStamp, received: performance.now(),lod:event.target.dataset.geometryCompleteness==='preview' });
     }, { capture: true });
-    if (measureSection) document.addEventListener('input', event => {
-      if (!event.isTrusted || !(event.target instanceof HTMLInputElement) || event.target.type !== 'range'
-        || !event.target.closest('[data-geometry-format]')) return;
+    // The shared slider changes its value from keys and pointer drags, not native input events.
+    const sectionInput = (event: KeyboardEvent | PointerEvent) => {
+      if (!event.isTrusted || !(event.target instanceof Element) || !event.target.closest('[data-geometry-format] [data-slot=slider-control]')) return;
       state.pending++;
       waiting.push({ start: event.timeStamp, received: performance.now(), lod: false });
-    }, { capture: true });
+    };
+    if (measureSection) {
+      document.addEventListener('keydown', event => { if (/^(Arrow|Page)|^(Home|End)$/.test(event.key)) sectionInput(event); }, { capture: true });
+      document.addEventListener('pointermove', event => { if (event.buttons) sectionInput(event); }, { capture: true });
+    }
     Object.assign(window, { geometryLatency: state });
   }, { startSelector, startEvent, measureSection });
 }

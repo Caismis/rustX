@@ -401,9 +401,9 @@ diagnostic states, not GPU-completion or presentation timestamps.
 
 The Section toggle opens controls for one uncapped cut for visual inspection.
 It starts off on a new copy. The first enable and Reset section use the center
-of the complete model on Z and retain the positive side. The X, Y and Z axis
-buttons center the plane on that axis and keep the chosen side. A native range
-control uses up to 1,000 representable steps over the complete axis extent,
+of the complete model on Z and retain the positive side. The X, Y and Z
+segmented control centers the plane on that axis and keeps the chosen side.
+The shared slider uses up to 1,000 representable steps over the complete axis extent,
 with exact endpoints, and its value label uses one step's precision. A
 zero-extent axis fixes the plane at its only coordinate. Toggling off and back
 on restores the settings for that copy. Camera and visibility changes leave the
