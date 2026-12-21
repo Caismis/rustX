@@ -550,11 +550,9 @@ class Workflow(unittest.TestCase):
         self.assertIn("VERIFICATION_PROFILE: fast\n", jobs["rust-platform-core"])
         for job in ("rust-contracts", "rust-boundaries", "rust-platform-boundaries"):
             self.assertIn("VERIFICATION_PROFILE: full", jobs[job])
-        # rust-contracts and its parallel tail are memory-bounded for the same
-        # fresh-compile runner crash signature documented for rust-boundaries in ci.yml.
-        for job in ("rust-contracts", "rust-contracts-post"):
-            self.assertIn('CARGO_BUILD_JOBS: "2"', jobs[job])
-        self.assertIn('CARGO_BUILD_JOBS: "1"', jobs["rust-boundaries"])
+        for job in ("rust-contracts", "rust-boundaries"):
+            self.assertIn('CARGO_BUILD_JOBS: "1"', jobs[job])
+        self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-contracts-post"])
         # macOS lanes overlap two codegen workers; one rustX compilation peaks
         # near 3.5 GB RSS, so -j2 stays under the 7 GB runner (see ci.yml).
         for job in ("rust-platform-core", "rust-platform-boundaries"):
