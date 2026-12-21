@@ -27,6 +27,7 @@ tracing = "0.1"
 tokio-util = { version = "0.7", features = ["rt"] }
 sha2 = "0.10"
 serde = "1"
+serde_yaml_ng = "0.10.0"
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 rustx-execution-protocol = { path = "../execution-protocol" }
 rustx-execution-transport = { path = "../execution-transport" }

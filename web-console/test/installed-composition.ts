@@ -90,6 +90,7 @@ try {
   }
   async function addDirectory(directory: string) {
     await add.click();
+    await page.getByRole('tab', { name: 'Existing folder' }).click();
     await expect(path).toHaveValue(clientHome);
     await path.fill(directory);
     await dialog.getByRole('button', { name: 'Go', exact: true }).click();
@@ -127,6 +128,7 @@ try {
     await expect(async () => {
       if (await dialog.isVisible()) await dialog.getByRole('button', { name: 'Close dialog' }).click();
       await add.click();
+      await page.getByRole('tab', { name: 'Existing folder' }).click();
       await expect(path).toHaveValue(clientHome, { timeout: 1_000 });
     }).toPass({ timeout: 20_000 });
     await expect(dialog.getByRole('button', { name: 'server-only', exact: true })).toHaveCount(0);
@@ -179,6 +181,7 @@ try {
       expect(existsSync(join(cwd, 'written.txt'))).toBe(false);
       await returnHome(page);
       await add.click();
+      await page.getByRole('tab', { name: 'Existing folder' }).click();
       await expect(path).toHaveValue(clientHome);
       await stopRemoteClient();
       let mkdirRequests = 0;

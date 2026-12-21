@@ -2,7 +2,8 @@ import { message, displayText, type Message } from '../../locale/translation';
 import { useTranslation, useNotice } from '../../locale/react';
 import { useClientSelector, transportSelection, sameValue } from '../../client/selectors';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted EmptyHero and WorkspacePicker; see PROVENANCE.md. */
-import { useEffect, useEffectEvent, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
+import { WorkspaceActions } from '../../workspaces/WorkspaceManager';
+import { useContext, useEffect, useEffectEvent, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import type { SessionModelConfig } from '../../../../protocol/app-server/v101';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionView } from '../../client/contracts';
@@ -30,6 +31,7 @@ function passivePermissionUpdate(reason: Message) {
 
 export function ConversationComposer({ visible = true, client, host, authority, initialWorkspace, workspacePicked, current, preparePublication, draftOwner, binding, active, activeView, context, consumed, intakeCommitted = true }: { visible?: boolean; intakeCommitted?: boolean; draftOwner?: ComposerDraft; authority: WorkspaceAuthority; activeView?: SessionView; binding: string; active?: ComponentProps<typeof AgentComposer>; context?: ReactNode; consumed?: { id: string; sequence: number }; client: AppServerClient; host: ProductHostWorkspaces; initialWorkspace?: string; workspacePicked?: (id: string) => void; current: () => boolean; preparePublication: () => ((id: string) => (() => boolean) | void) }) {
   const tx = useTranslation();
+  const manage = useContext(WorkspaceActions);
   const [workspaceId, setWorkspace] = useState(initialWorkspace);
   const [owner, setOwner] = useState(binding);
   const [localDraft] = useState(() => new ComposerDraft());
@@ -77,8 +79,8 @@ export function ConversationComposer({ visible = true, client, host, authority, 
     {!active && <div className={heroShellCss.headline}><h1 className={heroShellCss.titleGroup}>{tx('common:conversation-composer.what-would-you-like-to-build')}</h1></div>}
     {!active && <div className={heroShellCss.workspaceRow}>
       <Menu open={menu} autoFocus selectedId={selected?.id} onClose={() => setMenu(false)}
-        items={(bound ? catalog?.workspaces ?? [] : []).map(w => ({ id: w.id, label: w.displayName, icon: <IconFolderClose16 size={16}/> }))}
-        onSelect={pick}
+        items={[...(bound ? catalog?.workspaces ?? [] : []).map(w => ({ id: w.id, label: w.displayName, icon: <IconFolderClose16 size={16}/> })), ...(bound && manage ? [{id:'add-workspace', label:tx('workspace:workspace-navigation.add-workspace')}] : [])]}
+        onSelect={id => { if (id === 'add-workspace' && manage) { setMenu(false); manage({page:'add', select:pick}); } else pick(id); }}
         anchor={<button type="button" className={heroShellCss.workspace} aria-label={tx('common:conversation-composer.choose-workspace')} aria-haspopup="menu" aria-expanded={menu} disabled={!drafting} onClick={() => setMenu(v => !v)}><IconFolderClose16 size={16}/><span className={heroShellCss.workspaceLabel}>{selected?.displayName ?? tx('common:conversation-composer.choose-workspace')}</span><IconChevronDownOutline14 size={12}/></button>}/>
     </div>}
     <ComposerContextStack todo={context} goal={null} queue={null} composer={<WorkspaceControls visible={visible} presentationKey={binding} client={client} host={host} workspaceId={active ? initialWorkspace : workspaceId}>{(source, approval) => {

@@ -72,7 +72,22 @@ export type WorkflowHostResult =
   | { kind: 'check'; report: WorkflowCheckReport }
   | { kind: 'write'; commit: WorkflowCommit };
 /** Product Host contract. No rustX trust, configuration, or Session ownership. */
-export interface ProductHostWorkspace { id: string; displayName: string; location: string; displayPath: string; removing?: true }
+export interface ManagedWorkspaceRequest {
+  operationId: string;
+  displayName: string;
+  sourceId?: string;
+  revision?: string;
+}
+export type ManagedWorkspaceLookup = { status: 'created'; id: string } | { status: 'missing' | 'pending' | 'removed' };
+export interface ProductHostWorkspace {
+  id: string;
+  displayName: string;
+  location: string;
+  displayPath: string;
+  removing?: true;
+  templateEligible?: boolean;
+  managed?: { operationId: string; sourceId?: string; sourceName?: string };
+}
 export interface WorkspaceAuthorityScope {
   /** Product Host process identity, independent of registration metadata. */
   readonly authorityId: string;
@@ -194,6 +209,11 @@ export interface ProductHostWorkspaces {
   workspaceBrowseInfo?(scope: WorkspaceAuthorityScope, signal?: AbortSignal): Promise<ClientBrowseInfo>;
   listClientDirectory?(scope: WorkspaceAuthorityScope, path: string, filter?: string, signal?: AbortSignal, cursor?: string): Promise<ClientDirectory>;
   createClientDirectory?(scope: WorkspaceAuthorityScope, parent: string, name: string, signal?: AbortSignal): Promise<string>;
+  inspectTemplate?(scope: WorkspaceAuthorityScope, id: string, signal?: AbortSignal): Promise<{ files: string[]; revision: string }>;
+  setTemplateEligibility?(scope: WorkspaceAuthorityScope, id: string, eligible: boolean, revision?: string): Promise<void>;
+  createManagedWorkspace?(scope: WorkspaceAuthorityScope, request: ManagedWorkspaceRequest, signal?: AbortSignal): Promise<string>;
+  lookupManagedWorkspace?(scope: WorkspaceAuthorityScope, operationId: string, signal?: AbortSignal): Promise<ManagedWorkspaceLookup>;
+  deleteManagedWorkspace?(scope: WorkspaceAuthorityScope, id: string): Promise<void>;
   registerClientWorkspace?(scope: WorkspaceAuthorityScope, path: string, displayName?: string, signal?: AbortSignal): Promise<string>;
   /** Each metadata write must validate this expected scope at execution, before changing registrations. */
   renameWorkspace(scope: WorkspaceAuthorityScope, id: string, displayName: string): Promise<void>;

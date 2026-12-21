@@ -10,6 +10,7 @@ export interface SessionNode {
   taskMark?: ReactNode; taskHover?: ReactNode;
 }
 export interface GroupNode {
+  templateEligible?: boolean
   key: string; workspaceId: string | undefined; cwd: string | undefined; createdAt: number | undefined;
   label: string; removing?: true; sessionCount: number; expanded: boolean; containsCurrent: boolean; sessions: readonly SessionNode[];
 }

@@ -6,11 +6,11 @@ import { WorkspaceTerminals, WorkspaceDirectories, withWorkspacePath, type Works
 import { OfficeSettlementError } from './documents/office-cgroup.ts';
 import { closeSync, readFileSync, writeFileSync, renameSync, statSync, fstatSync, existsSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { writeWorkspaceSettings, type SettingsUpload } from '../shared/workspaces/settings-upload.ts';
 import { sameEndpoint } from '../shared/workspaces/endpoint.ts';
 import { settlementFailureKind, WorkspaceHostError, WorkspaceRegisteredElsewhere, type WorkspaceLaunchFailure } from '../shared/workspaces/host.ts';
-import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog,  SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkspacePluginOperation, WorkspacePluginResult, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../shared/workspaces/host.ts';
+import type { ManagedWorkspaceLookup, ManagedWorkspaceRequest, ProductHostWorkspace, ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog,  SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkspacePluginOperation, WorkspacePluginResult, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../shared/workspaces/host.ts';
 import { AppServerClient, AppServerRequestError } from '../../tui/src/app-server/client.ts';
 import { WebSocketTransport } from '../../tui/src/app-server/websocket-transport.ts';
 import { DesktopAdapter } from './desktop.ts';
@@ -52,7 +52,15 @@ export async function startLocalWorkspaceHost(config: LocalHostConfig, desktop?:
   return host;
 }
 type WorkspacePreference = { id: string; displayName?: string; selected?: true };
-type Registration = WorkspacePreference & Pick<ClientWorkspace, 'path' | 'identity' | 'removing'> & { displayName: string; location: string };
+type Registration = WorkspacePreference & Pick<ClientWorkspace, 'path' | 'identity' | 'removing'> & Pick<ProductHostWorkspace, 'managed' | 'templateEligible'> & { displayName: string; location: string };
+function registration(row: ClientWorkspace, preference?: WorkspacePreference): Registration {
+  return {
+    ...preference, id: row.id, location: row.id, path: row.path, identity: row.identity,
+    displayName: preference?.displayName ?? row.display_name, templateEligible: row.template_eligible,
+    ...(row.operation_id ? { managed: { operationId: row.operation_id, sourceId: row.source_workspace_id, sourceName: row.source_name } } : {}),
+    ...(row.removing ? { removing: true } : {}),
+  };
+}
 export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private readonly terminals: WorkspaceTerminals;
   private readonly directories = new WorkspaceDirectories();
@@ -120,7 +128,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     rows.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
     this.registrations = rows.map(row => {
       const preference = this.preferences[order.get(row.id) ?? -1];
-      return { ...preference, id: row.id, location: row.id, path: row.path, identity: row.identity, displayName: preference?.displayName ?? row.display_name, ...(row.removing ? { removing: true as const } : {}) };
+      return registration(row, preference);
     });
     for (const [path, failure] of this.launchFailures) {
       if (failure.registeredPath && !rows.some(row => row.path === failure.registeredPath)) this.launchFailures.delete(path);
@@ -163,7 +171,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     await this.refreshRegistrations(signal);
     const preferredWorkspace = this.registrations.find(row => row.selected && !row.removing)?.id;
     return { authorityId: this.authorityId, endpoint: this.config.endpoint,
-      workspaces: this.registrations.map(({ id, location, displayName, path, removing }) => ({ id, location, displayName, displayPath: path, ...(removing ? { removing } : {}) })),
+      workspaces: this.registrations.map(({ id, location, displayName, path, removing, templateEligible, managed }) => ({ id, location, displayName, displayPath: path, templateEligible, ...(managed ? { managed } : {}), ...(removing ? { removing } : {}) })),
       ...(this.launchFailures.size ? { launchFailures: [...this.launchFailures.values()] } : {}),
       ...(preferredWorkspace ? { preferredWorkspace } : {}),
       ...(this.stepPreview ? { nativeStepPreview: true as const } : {}),
@@ -615,13 +623,42 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   }
   async registerClientWorkspace(scope: WorkspaceAuthorityScope, path: string, displayName?: string, signal?: AbortSignal) {
     this.mutationScope(scope);
-    const registration = await this.requestWorkspace<ClientWorkspace>({ operation: 'register', path, display_name: displayName }, signal);
+    const row = await this.requestWorkspace<ClientWorkspace>({ operation: 'register', path, display_name: displayName }, signal);
     this.launchFailures.delete(path);
-    if (!this.registrations.some(row => row.id === registration.id)) {
-      const { id, path, identity, display_name: displayName } = registration;
-      this.registrations.push({ id, path, identity, displayName, location: id });
-    }
-    return registration.id;
+    return this.remember(row);
+  }
+  private remember(row: ClientWorkspace) {
+    if (!this.registrations.some(existing => existing.id === row.id)) this.registrations.push(registration(row));
+    return row.id;
+  }
+  private get workspaceCaller() {
+    return createHash('sha256').update(resolve(this.config.metadataFile)).digest('hex');
+  }
+  async inspectTemplate(scope: WorkspaceAuthorityScope, id: string, signal?: AbortSignal) {
+    this.mutationScope(scope);
+    this.cwd(id);
+    return this.requestWorkspace<{ files: string[]; revision: string }>({ operation: 'inspect-template', workspace_id: id }, signal);
+  }
+  async setTemplateEligibility(scope: WorkspaceAuthorityScope, id: string, eligible: boolean, revision?: string) {
+    await this.lane(id, async () => {
+      this.mutationScope(scope);
+      this.cwd(id);
+      await this.requestWorkspace<null>({ operation: 'set-template-eligibility', workspace_id: id, eligible, revision });
+    });
+  }
+  async createManagedWorkspace(scope: WorkspaceAuthorityScope, input: ManagedWorkspaceRequest, signal?: AbortSignal) {
+    this.mutationScope(scope);
+    const row = await this.requestWorkspace<ClientWorkspace>({
+      operation: 'create-managed-workspace', caller: this.workspaceCaller, operation_id: input.operationId,
+      display_name: input.displayName, source_workspace_id: input.sourceId, revision: input.revision,
+    }, signal);
+    return this.remember(row);
+  }
+  async lookupManagedWorkspace(scope: WorkspaceAuthorityScope, operationId: string, signal?: AbortSignal) {
+    this.mutationScope(scope);
+    return this.requestWorkspace<ManagedWorkspaceLookup>({
+      operation: 'lookup-managed-workspace', caller: this.workspaceCaller, operation_id: operationId,
+    }, signal);
   }
   async renameWorkspace(scope: WorkspaceAuthorityScope, id: string, displayName: string) {
     this.mutationScope(scope);
@@ -658,11 +695,17 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     this.lanes.set(id, work);
     return work.finally(() => { if (this.lanes.get(id) === work) this.lanes.delete(id); });
   }
-  async removeWorkspace(scope: WorkspaceAuthorityScope, id: string) {
+  removeWorkspace(scope: WorkspaceAuthorityScope, id: string) {
+    return this.retireWorkspace(scope, id, 'remove');
+  }
+  deleteManagedWorkspace(scope: WorkspaceAuthorityScope, id: string) {
+    return this.retireWorkspace(scope, id, 'delete-managed-workspace');
+  }
+  private retireWorkspace(scope: WorkspaceAuthorityScope, id: string, operation: 'remove' | 'delete-managed-workspace') {
     return this.lane(id, async () => {
       this.mutationScope(scope); this.registered(id);
       try {
-        await this.requestWorkspace<null>({ operation: 'remove', workspace_id: id });
+        await this.requestWorkspace<null>({ operation, workspace_id: id });
       } catch (error) {
         if (!(error instanceof WorkspaceHostError && error.uncertain)) throw error;
         try { await this.refreshRegistrations(); } catch { throw error; }

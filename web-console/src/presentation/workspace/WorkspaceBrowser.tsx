@@ -43,7 +43,7 @@ function WorkspaceSessionRows({ sessions, selected, running: runningStore, rende
 
 /** Native adapters supply facts/gestures. This component owns only visual state. */
 export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected, draft, query, search, open, rename, fork, remove, pin, copyId, closeView, closeAllViews,
-  selectWorkspace, create, renameWorkspace, removeWorkspace, workspaceSettings, addWorkspace, addingWorkspace, refresh, previous, next, notices, renderSession = (_node, render) => render(_node), runningSessions = NO_RUNNING }: {
+  selectWorkspace, create, renameWorkspace, removeWorkspace, workspaceSettings, manageWorkspace, addWorkspace, addingWorkspace, refresh, previous, next, notices, renderSession = (_node, render) => render(_node), runningSessions = NO_RUNNING }: {
   draft?: DraftConversation;
   runningSessions?: RunningSessions;
   unclassified?: readonly string[];
@@ -56,6 +56,7 @@ export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected
   closeAllViews?: () => void;
   fork: (id: string) => void; remove: (id: string) => void; selectWorkspace: (id: string) => void; create: (id: string) => void;
   renameWorkspace: (id: string, title: string) => void; removeWorkspace: (id: string, title: string) => void;
+  manageWorkspace?: (page: "manage" | "add" | "details", id?: string) => void;
   addWorkspace?: () => void; addingWorkspace?: boolean; refresh: () => void; previous?: () => void; next?: () => void; notices?: ReactNode;
 }) {
   const tx = useTranslation();
@@ -79,10 +80,10 @@ export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected
       </div></div>}
       <div className={clsx(workspaceBrowserCss.headerActions, searchExpanded && workspaceBrowserCss.headerActionsHidden)}>
         {<Menu open={menu} onClose={() => setMenu(false)} autoFocus listClassName={workspaceBrowserCss.viewOptionsMenu} anchor={<button type="button" className={workspaceBrowserCss.iconButton} aria-label={tx('workspace:workspace-browser.view-options')} onClick={() => setMenu(!menu)}><IconEllipsisOutline16 /></button>}
-          items={[{ id: 'group', label: flat ? tx('workspace:workspace-browser.grouped-view') : tx('workspace:workspace-browser.flat-view') }, { id: 'refresh', label: tx('workspace:workspace-browser.refresh-list') },
+          items={[...(manageWorkspace ? [{id:'manage', label:tx('workspace:managed.manage')}] : []), { id: 'group', label: flat ? tx('workspace:workspace-browser.grouped-view') : tx('workspace:workspace-browser.flat-view') }, { id: 'refresh', label: tx('workspace:workspace-browser.refresh-list') },
             ...(closeView && sessions.some(node => node.viewOpen) ? [{ id: 'close-view', label: tx('workspace:workspace-browser.close-view'), submenu: sessions.filter(node => node.viewOpen).map(node => ({ id: `close:${node.id}`, label: node.title })) }] : []),
             ...(closeAllViews ? [{ id: 'close-views', label: tx('workspace:workspace-browser.close-all-views') }] : [])]}
-          onSelect={id => { setMenu(false); if (id === 'group') setFlat(!flat); else if (id === 'close-views') closeAllViews?.(); else if (id.startsWith('close:')) closeView?.(id.slice(6)); else refresh(); }} />}
+          onSelect={id => { setMenu(false); if (id === 'manage') manageWorkspace?.('manage'); else if (id === 'group') setFlat(!flat); else if (id === 'close-views') closeAllViews?.(); else if (id.startsWith('close:')) closeView?.(id.slice(6)); else refresh(); }} />}
         {addWorkspace && <Tooltip label={tx('workspace:workspace-navigation.add-workspace')}><button type="button" className={workspaceBrowserCss.iconButton} aria-label={tx('workspace:workspace-navigation.add-workspace')} disabled={addingWorkspace} aria-busy={addingWorkspace || undefined} onClick={addWorkspace}><IconProjectAddOutline16 size={16} /></button></Tooltip>}
       </div>
     </div>
@@ -94,7 +95,7 @@ export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected
           expanded: !collapsed.includes(group.key) }} menuFocusOwner={tree} t={tx}
           onToggle={() => setCollapsed(value => value.includes(group.key) ? value.filter(id => id !== group.key) : [...value, group.key])}
           onSelect={() => !group.removing && group.workspaceId && selectWorkspace(group.workspaceId)} onCreate={() => !group.removing && group.workspaceId && create(group.workspaceId)}
-          actions={group.workspaceId ? { settings: !group.removing && workspaceSettings ? () => workspaceSettings(group.workspaceId!, group.label) : undefined, rename: () => renameWorkspace(group.workspaceId!, group.label), delete: () => removeWorkspace(group.workspaceId!, group.label) } : undefined} />
+          actions={group.workspaceId ? { details: manageWorkspace ? () => manageWorkspace('details', group.workspaceId) : undefined, copy: manageWorkspace && group.templateEligible && !group.removing ? () => manageWorkspace('add', group.workspaceId) : undefined, settings: !group.removing && workspaceSettings ? () => workspaceSettings(group.workspaceId!, group.label) : undefined, rename: () => renameWorkspace(group.workspaceId!, group.label), delete: () => removeWorkspace(group.workspaceId!, group.label) } : undefined} />
         {!collapsed.includes(group.key) && <>{group.key === draftGroup && draftRow}<WorkspaceSessionRows sessions={group.sessions} selected={selected} running={runningSessions} renderRow={row} /></>}
       </div>)}
       {!flat && !query && groups.length > 0 && sessions.some(session => !unclassified.includes(session.id) && !groups.some(group => group.sessions.some(member => member.id === session.id))) && <details><summary>{tx('workspace:workspace-browser.sessions-outside-registered-workspaces')}</summary>{sessions.filter(session => !unclassified.includes(session.id) && !groups.some(group => group.sessions.some(member => member.id === session.id))).map(row)}</details>}

@@ -7709,6 +7709,22 @@ Typed Workflow detail retains run and workflow identity even before the first
 node starts, so graph resolution does not depend on display labels or a first
 loaded visit.
 
+## Managed Workspace ownership (#729)
+
+The Product Host sends registration and creation requests through the
+authenticated Workspace picker. Its preferences file identifies the local Host
+profile across restarts. The Host derives the caller namespace from the absolute
+preferences path and checks the browser's current authority before dispatch.
+The browser supplies an operation UUID. The native registry binds that pair to
+the environment, source, reviewed revision, display name and one destination.
+The Execution Client owns the filesystem, including when the Server cannot
+access the destination path. See [Workspace creation](configuration.md#create-an-independent-workspace).
+
+The registry stores the source ID and name as creation history. Each new
+Session uses the existing Workspace admission and configuration capture path.
+The source has no role in subsequent reads. Publication changes eligibility
+on a registration and does not create a second catalog of templates.
+
 ## Execution Client boundary (Issue #576)
 
 The Server owns authorization, the Agent Loop, Session identity and canonical

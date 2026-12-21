@@ -10,12 +10,34 @@ use rustx_execution_protocol::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod creation;
+pub(crate) use creation::{Creation, CreationRequest};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkspaceKind {
+    #[default]
+    User,
+    Managed,
+}
+
+fn eligible_by_default() -> bool {
+    true
+}
+
 pub(crate) const LOCAL_RECOVERY_KEY: &str = "ses_00000000-0000-7000-8000-000000000000";
 pub(crate) const REMOTE_RECOVERY_KEY: &str = "ses_00000000-0000-7000-8000-000000000001";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceRegistration {
+    #[serde(default)]
+    pub(crate) kind: WorkspaceKind,
+    #[serde(default = "eligible_by_default")]
+    pub(crate) template_eligible: bool,
+    pub(crate) operation_id: Option<Uuid>,
+    pub(crate) source_workspace_id: Option<Uuid>,
+    pub(crate) source_name: Option<String>,
     pub(crate) id: Uuid,
     pub(crate) environment_id: EnvironmentId,
     pub(crate) path: PathBuf,
@@ -34,6 +56,7 @@ pub(crate) struct WorkspaceRegisteredElsewhere(pub(crate) PathBuf);
 pub(crate) struct Workspaces {
     path: PathBuf,
     records: Vec<WorkspaceRegistration>,
+    creations: Vec<Creation>,
 }
 
 impl Workspaces {
@@ -56,7 +79,11 @@ impl Workspaces {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (Vec::new(), 0),
             Err(error) => return Err(error),
         };
-        let mut registry = Self { path, records };
+        let mut registry = Self {
+            path,
+            records,
+            creations: Self::read_creations(runtime)?,
+        };
         if discarded_legacy > 0 {
             tracing::info!(
                 discarded_legacy,
@@ -151,6 +178,7 @@ impl Workspaces {
                 "registered directory was replaced",
             ));
         }
+        self.check_registration(&environment_id, &directory)?;
         let display_name = display_name
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| {
@@ -167,6 +195,11 @@ impl Workspaces {
             path: directory.path,
             display_name,
             identity: directory.identity,
+            kind: WorkspaceKind::User,
+            template_eligible: true,
+            operation_id: None,
+            source_workspace_id: None,
+            source_name: None,
             removing: false,
         };
         let mut records = self.records.clone();
@@ -191,19 +224,24 @@ impl Workspaces {
         Ok(registration)
     }
 
-    pub(crate) fn finish_remove(&mut self, id: Uuid) -> io::Result<()> {
+    pub(crate) fn finish_remove(&mut self, id: Uuid, delete: bool) -> io::Result<()> {
+        self.retire_creation(id, delete)?;
         let mut records = self.records.clone();
         records.retain(|row| row.id != id);
         self.publish(records)
     }
 
     fn publish(&mut self, records: Vec<WorkspaceRegistration>) -> io::Result<()> {
-        let directory = self.path.parent().expect("workspace registry has a parent");
+        Self::persist(&self.path, &mut self.records, records)
+    }
+
+    fn persist<T: Serialize>(path: &Path, current: &mut T, value: T) -> io::Result<()> {
+        let directory = path.parent().expect("workspace registry has a parent");
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(file.as_file_mut(), &records)?;
+        serde_json::to_writer(file.as_file_mut(), &value)?;
         file.as_file().sync_all()?;
-        file.persist(&self.path)?;
-        self.records = records;
+        file.persist(path)?;
+        *current = value;
         fs::File::open(directory)?.sync_all()
     }
 }

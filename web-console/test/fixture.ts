@@ -115,6 +115,18 @@ export class Server {
       { id: 'workspace-a', displayName: 'Workspace A', location: '/workspace', displayPath: '/workspace' },
       { id: 'workspace-b', displayName: 'Workspace B', location: '/workspace/B', displayPath: '/workspace/B' },
     ], workspaceManagement: true }),
+    workspaceBrowseInfo: async () => ({
+      environment_id: 'fixture', home: '/workspace', cwd: '/workspace', roots: ['/workspace'], capabilities: ['browse-directories'],
+    }),
+    listClientDirectory: async (_scope, path) => ({
+      path, home: '/workspace', breadcrumbs: path === '/workspace' ? [path] : ['/workspace', path],
+      entries: path === '/workspace' ? [{ name: 'B', hidden: false, symlink: false }] : [], hidden_count: 0,
+    }),
+    registerClientWorkspace: async (_scope, path) => {
+      if (path === '/workspace') return 'workspace-a';
+      if (path === '/workspace/B') return 'workspace-b';
+      throw new Error('Unknown fixture directory');
+    },
     classifyLocations: async cwds => cwds.map(cwd => ['/workspace', '/workspace/A', '/workspace/B', '/workspace/child', '/workspace/created', '/workspace/fork-child'].includes(cwd) ? { authorized: true } : { authorized: false, reason: 'denied' }),
     resolveWorkspace: async () => { throw new Error('No test registration'); },
     renameWorkspace: async () => {}, selectWorkspace: async () => {}, reorderWorkspace: async () => {}, removeWorkspace: async () => {},

@@ -2004,6 +2004,7 @@
         "../../presentation/agent/heroShellCss",
         "../../presentation/primitives/Menu",
         "../../presentation/primitives/icons",
+        "../../workspaces/WorkspaceManager",
         "../../workspaces/authority",
         "../agent/AgentComposer",
         "../agent/AgentControls",
@@ -2023,7 +2024,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "ea346ccd7f85c28e9fc51f867ccc0714c5a2f59589772178caeff7fe7ab52c4e",
+      "local_sha256": "95560c25b81462700cca5292afa7db69a9af42cbd3f9ae1c36a4f739b51f74a5",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workspace/src/client/WorkspacePicker.tsx",
@@ -3410,7 +3411,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "retained_dependencies": [],
-      "local_sha256": "f1ea54d1a009f9d287919dfe0501a0e7e482a55ef8ef3cce8cb196ec2e6f723c",
+      "local_sha256": "8d4acef471eccd5f4a004ace1c4a286ba5e030bd25366bd3c1807f85da406cec",
       "classification": "B",
       "additional_sources": [
         {
@@ -5961,7 +5962,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "ed31d3fdac8b39a2f2a454e3e3e3d7d816686620a0e26e08a97e10e870f3521f",
+      "local_sha256": "8bf3c4ee524dfe2fb0b69476663bbb41b6edb7565cd32a5e3f75ef87cc471d9b",
       "classification": "B",
       "additional_sources": [
         {
@@ -6015,7 +6016,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "138d10175a639210f18eaa9996a6d1dcf4eea13ba7f3b42efb113e73a31e1bcb",
+      "local_sha256": "1b20ecb215c8c92bcb2e2732c1254255af42eeddebe0b9f76e89bdfefb715341",
       "classification": "B",
       "additional_sources": [
         {
@@ -6084,6 +6085,7 @@
         "../presentation/workspace/types",
         "./RenameSession",
         "./WorkspaceFolderDialog",
+        "./WorkspaceManager",
         "./associations",
         "./session-pins",
         "@/components/ui/button",
@@ -6120,7 +6122,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "dea6c4d92b1b5c868829c40c5d4dbb6628eb21fae9deebe12b476fa4cd00a61a"
+      "local_sha256": "a494c3c95d5950a102e547f871aca0b7269f19f689f2ca9502080b47c41a1c0b"
     },
     {
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
