@@ -10041,6 +10041,23 @@
         {
           "type": "object",
           "properties": {
+            "page": {
+              "$ref": "#/$defs/BoardPage"
+            },
+            "type": {
+              "type": "string",
+              "const": "fleet_board"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "page"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "outcome": {
               "$ref": "#/$defs/FleetOutcome"
             },
@@ -12781,6 +12798,15 @@
         "revision": {
           "type": "string"
         },
+        "run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "closing": {
+          "type": "boolean"
+        },
         "fleet_id": {
           "type": "string"
         },
@@ -12809,6 +12835,7 @@
       "additionalProperties": false,
       "required": [
         "revision",
+        "closing",
         "fleet_id",
         "name",
         "max_active_members",
@@ -12856,6 +12883,66 @@
         "target"
       ]
     },
+    "BoardPage": {
+      "type": "object",
+      "properties": {
+        "posts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BoardPost"
+          }
+        },
+        "before": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "posts"
+      ]
+    },
+    "BoardPost": {
+      "type": "object",
+      "properties": {
+        "fleet_id": {
+          "type": "string"
+        },
+        "fleet_name": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "message_id": {
+          "type": "string"
+        },
+        "sender": {
+          "type": "string"
+        },
+        "recipients": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FleetMember"
+          }
+        },
+        "body": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fleet_id",
+        "fleet_name",
+        "run_id",
+        "message_id",
+        "sender",
+        "recipients",
+        "body"
+      ]
+    },
     "FleetOutcome": {
       "type": "object",
       "properties": {
@@ -12867,11 +12954,66 @@
             "string",
             "null"
           ]
+        },
+        "run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interruptions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Interruption"
+          }
         }
       },
       "additionalProperties": false,
       "required": [
-        "fleet_id"
+        "fleet_id",
+        "interruptions"
+      ]
+    },
+    "Interruption": {
+      "type": "object",
+      "properties": {
+        "membership_id": {
+          "type": "string"
+        },
+        "attempt_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttemptId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/InterruptStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "membership_id",
+        "status"
+      ]
+    },
+    "InterruptStatus": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "pending",
+        "failed",
+        "unknown",
+        "finished"
       ]
     },
     "SkillPage": {
@@ -43118,6 +43260,37 @@
           "properties": {
             "method": {
               "type": "string",
+              "const": "fleet/board"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "fleet_id": {
+                  "type": "string"
+                },
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "fleet_id"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
               "const": "fleet/command"
             },
             "params": {
@@ -47725,6 +47898,81 @@
         {
           "type": "object",
           "properties": {
+            "fleet_id": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "start"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fleet_id",
+            "expected_revision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fleet_id": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "type": "string"
+            },
+            "interrupt": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "stop"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fleet_id",
+            "expected_revision",
+            "interrupt"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fleet_id": {
+              "type": "string"
+            },
+            "run_id": {
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/BoardTarget"
+            },
+            "body": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "post"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fleet_id",
+            "run_id",
+            "target",
+            "body"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "name": {
               "type": "string"
             },
@@ -47872,6 +48120,43 @@
             "kind",
             "fleet_id",
             "expected_revision"
+          ]
+        }
+      ]
+    },
+    "BoardTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "all"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "membership_ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "members"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "membership_ids"
           ]
         }
       ]

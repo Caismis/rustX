@@ -7542,7 +7542,13 @@ unused Session. Metadata reads never resolve configuration or compose resources.
 The [durable Session contract](durable-sessions.md) defines explicit input fields,
 schema refusal, settings CAS, allocation exclusion and catalog commit points.
 
-### Stopped Fleet bindings
+### Fleet bindings and Runs
+
+Publication freezes the Run and recipient memberships. Native acceptance is FIFO
+per Run, sender and recipient. Stop and removal fence physical writers before
+closing those identities. A receipt survives closure. Rejoining or restarting
+cannot redirect a pending delivery. A Board post from User has Fleet provenance
+and cannot establish Human-only authority.
 
 A Session belongs to at most one [Fleet](fleets.md) in its ProductRoot.
 Join pins its current unarchived Conversation until removal or disband.

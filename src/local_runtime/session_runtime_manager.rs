@@ -26,6 +26,7 @@ mod client;
 mod configuration;
 mod drain;
 mod execution;
+mod fleet_delivery;
 pub(crate) use execution::standing_plugin_authority;
 mod lifecycle;
 mod model_selection;
@@ -675,6 +676,7 @@ pub struct SessionRuntimeManager {
     dependencies: Arc<LocalRuntimeDependencies>,
     clock: Arc<dyn MonotonicClock>,
     schedule_clock: Arc<dyn crate::runtime::types::RuntimeClock>,
+    fleet_delivery: Arc<fleet_delivery::Delivery>,
     schedule_changed: Arc<tokio::sync::Notify>,
     schedule_catalog_changed: tokio::sync::watch::Sender<()>,
     scheduler: Arc<crate::scheduler::SchedulerStore>,
@@ -920,6 +922,7 @@ impl SessionRuntimeManager {
             interaction_lifecycle: Arc::default(),
             clock: Arc::new(SystemMonotonicClock::new()),
             schedule_clock: Arc::new(crate::runtime::types::SystemClock),
+            fleet_delivery: Arc::default(),
             schedule_changed: Arc::default(),
             schedule_catalog_changed: scheduler.catalog_changed(),
             scheduler,

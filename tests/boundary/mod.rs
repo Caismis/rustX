@@ -73,6 +73,7 @@ mod app_server_model_selection;
 mod app_server_workflow_catalog;
 mod background;
 mod durable;
+mod fleet;
 mod managed_selection;
 #[cfg(feature = "mcp-fixture")]
 mod mcp_mrtr;

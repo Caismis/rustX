@@ -296,10 +296,12 @@ Neither client composes the archive. Execution coordination ends before history
 serialization, compression or transport backpressure. See the exact authority,
 cut, cancellation and safety contracts in [Session archive export](session-archive.md).
 
-## Stopped Fleets
+## Fleet membership and delivery
 
 The [Fleet store](fleets.md#commit-and-recovery) owns membership, directed
-edges, limits, and command receipts in one SQLite database per ProductRoot.
+edges, limits, Run identities, Board publications and command receipts in one
+SQLite database per ProductRoot. Each native Inbox owns its receipt. A canonical
+adoption in the original Conversation can establish delegated task evidence.
 The Session catalog and runtime manager serialize joins with publication and
 residency claims. A Fleet owns no Session resources. Its deletion can commit
 in one transaction without any native file cleanup.

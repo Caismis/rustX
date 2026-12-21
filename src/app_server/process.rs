@@ -530,6 +530,9 @@ async fn run(options: Request) -> Result<(), String> {
             );
         }
     });
+    let fleet_manager = host.manager().clone();
+    let fleet_stop = reaper_stop.clone();
+    let fleet = tokio::spawn(async move { fleet_manager.run_fleet_driver(fleet_stop).await });
     let schedule_manager = host.manager().clone();
     let mut scheduler = tokio::spawn(async move { schedule_manager.run_schedule_driver().await });
     let mut scheduler_early_result = None;
@@ -583,13 +586,15 @@ async fn run(options: Request) -> Result<(), String> {
                 None => (&mut scheduler).await,
             }
         };
-        let (failures, reaper_result, scheduler_result, _, client_result) = tokio::join!(
+        let (failures, reaper_result, scheduler_result, _, client_result, fleet_result) = tokio::join!(
             host.drain(),
             reaper,
             scheduler_completion,
             source_watch,
-            client_exit
+            client_exit,
+            fleet
         );
+        fleet_result.map_err(|error| format!("Fleet driver failed: {error}"))?;
         host.manager().join_local_sessions().await;
         shutdown.cancel();
         if !transport_finished {

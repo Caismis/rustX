@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { RpcFailure } from '../client/errors';
 import { randomUuid } from '../../../protocol/app-server/random';
-import type { Fleet, FleetAction, SessionSummary } from '../../../protocol/app-server/v101';
+import type { Fleet, FleetAction, FleetOutcome, SessionSummary } from '../../../protocol/app-server/v101';
 import type { SessionSummary as CatalogSession } from '../client/contracts';
 import type { AppServerClient } from '../client/app-server';
 import { actionError } from '../bindings/action-error';
@@ -13,6 +14,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
+import { FleetBoard } from './FleetBoard';
 import { useReadSnapshot } from './useReadSnapshot';
 
 type Props = { client: AppServerClient; sessions: readonly CatalogSession[]; openSession: (id: string) => void };
@@ -20,6 +22,11 @@ type Confirmation = { title: string; target: string; fleet: Fleet; action: Fleet
 
 function ConnectivityPreview({ fleet, action }: Confirmation) {
   const tx = useTranslation();
+  if (action.kind === 'stop') return <>
+    <p>{tx('sidebar:fleet.stopImpact')}</p>
+    <p>{action.interrupt ? tx('sidebar:fleet.interrupt') : tx('sidebar:fleet.continue')}</p>
+    {action.interrupt && <ul>{fleet.members.map(member => <li key={member.membership_id}><code>{member.session_id}</code></li>)}</ul>}
+  </>;
   const leaving = action.kind === 'remove' ? action.membership_id : undefined;
   const identities = new Map(fleet.members.map(member => [member.membership_id, member.session_id]));
   const removed = fleet.edges.filter(edge => action.kind === 'set_edge'
@@ -102,7 +109,9 @@ export function FleetPage({ client, sessions, openSession }: Props) {
   const [refresh, reload] = useState(0);
   const [busy, saving] = useState(false);
   const [error, fail] = useState('');
+  const uncertain = useRef(new Map<string, string>());
   const [confirmation, confirm] = useState<Confirmation>();
+  const [outcomes, report] = useState<Record<string, FleetOutcome['interruptions']>>({});
   const [adding, pick] = useState<string>();
   const result = useReadSnapshot<{ fleets: Fleet[]; revision: number } | { error: string }>((signal, publish) => {
     void client.request({ method: 'fleet/list', params: {} }, 'fleets', undefined, () => !signal.aborted, signal)
@@ -111,18 +120,33 @@ export function FleetPage({ client, sessions, openSession }: Props) {
   const fleets = result && 'fleets' in result ? result.fleets : undefined;
   const visible = fleets?.filter(team => team.name.toLowerCase().includes(query.trim().toLowerCase()));
   const loading = !result || ('revision' in result && result.revision !== refresh);
-  const disabled = busy || !!error || !fleets || loading;
+  const unavailable = busy || !!error || !fleets || loading;
   async function send(action: FleetAction) {
-    if (disabled) return;
+    if (unavailable) return false;
     confirm(undefined);
     pick(undefined);
     saving(true);
+    const payload = JSON.stringify(action);
+    const command_id = uncertain.current.get(payload) ?? randomUuid();
     try {
-      await client.request({ method: 'fleet/command', params: { command: { command_id: randomUuid(), action } } }, 'fleet_command');
+      const { outcome } = await client.request({ method: 'fleet/command', params: { command: { command_id, action } } }, 'fleet_command');
+      uncertain.current.delete(payload);
       if (action.kind === 'create') { rename(''); search(''); }
+      if (action.kind === 'stop' || action.kind === 'start' || action.kind === 'disband') {
+        report(previous => {
+          const next = { ...previous };
+          if (action.kind === 'stop' && action.interrupt) next[action.fleet_id] = outcome.interruptions;
+          else delete next[action.fleet_id];
+          return next;
+        });
+      }
       reload(value => value + 1);
+      return true;
     } catch (cause) {
+      if (cause instanceof RpcFailure) uncertain.current.delete(payload);
+      else uncertain.current.set(payload, command_id);
       fail(actionError(cause));
+      return false;
     } finally {
       saving(false);
     }
@@ -137,7 +161,7 @@ export function FleetPage({ client, sessions, openSession }: Props) {
       }}>
         <label>{tx('sidebar:fleet.name')}<Input required value={name} disabled={busy} onChange={event => rename(event.target.value)}/></label>
         <label>{tx('sidebar:fleet.limit')}<Input type="number" max={4294967295} required name="limit" min={1} defaultValue={4} disabled={busy}/></label>
-        <Button type="submit" disabled={disabled || !name.trim()}>{tx('sidebar:fleet.create')}</Button>
+        <Button type="submit" disabled={unavailable || !name.trim()}>{tx('sidebar:fleet.create')}</Button>
       </form>
       {loading && <Spinner aria-label={tx('sidebar:fleet.loading')}/>}
       {result && 'error' in result && <p role="alert">{result.error}</p>}
@@ -146,15 +170,31 @@ export function FleetPage({ client, sessions, openSession }: Props) {
       {visible?.length === 0 && <p className={catalogCss.state}>{tx('sidebar:fleet.empty')}</p>}
       {visible?.map(fleet => {
         const { fleet_id, name, members, edges, max_active_members } = fleet;
+        const disabled = unavailable || fleet.closing;
+        const interruptions = outcomes[fleet_id];
         const label = (id: string) => sessionDisplayTitle(tx, sessions.find(row => row.id === id) ?? { id });
         return <section key={fleet_id} className="grid gap-3 border-t py-6 wrap-anywhere">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold">{name}</h2>
-            <Badge variant="secondary">{tx('sidebar:fleet.stopped')}</Badge>
+            <Badge variant="secondary">{fleet.closing ? tx('sidebar:fleet.closing') : fleet.run_id ? tx('sidebar:fleet.running') : tx('sidebar:fleet.stopped')}</Badge>
             <span>{members.length} / {max_active_members}</span>
+            {fleet.run_id ? [false, true].map(interrupt => {
+              const title = interrupt ? tx('sidebar:fleet.stopAll') : tx('sidebar:fleet.stop');
+              return <Button key={title} variant="outline" disabled={disabled} onClick={() => confirm({ fleet, title, target: [name, fleet.run_id].join(' · '),
+                action: { kind: 'stop', fleet_id, expected_revision: fleet.revision, interrupt } })}>{title}</Button>;
+            }) : <Button disabled={disabled} onClick={() => void send({ kind: 'start', fleet_id, expected_revision: fleet.revision })}>{tx('sidebar:fleet.start')}</Button>}
             <Button className="ms-auto" variant="outline" disabled={disabled || members.length >= max_active_members} onClick={() => pick(fleet_id)}>{tx('sidebar:fleet.join')}</Button>
             <Button variant="outline" disabled={disabled} onClick={() => confirm({ fleet, title: tx('sidebar:fleet.disband'), target: [name, fleet_id].join(' · '), action: { kind: 'disband', fleet_id, expected_revision: fleet.revision } })}>{tx('sidebar:fleet.disband')}</Button>
           </div>
+          {fleet.run_id && <p className={catalogCss.muted}>{tx('sidebar:fleet.run')} <code>{fleet.run_id}</code></p>}
+          {!fleet.run_id && interruptions && <div role="status">
+            <h3>{tx('sidebar:fleet.results')} ({interruptions.length})</h3>
+            <ul>{interruptions.map(({ membership_id, attempt_id, status }) => <li key={membership_id}>
+              <code>{members.find(member => member.membership_id === membership_id)?.session_id ?? membership_id}</code>
+              {attempt_id && <> · <code>{attempt_id}</code></>} · {tx(`sidebar:fleet.${status}`)}
+            </li>)}</ul>
+          </div>}
+          <FleetBoard client={client} fleet={fleet} refresh={refresh} disabled={disabled} label={label} send={send}/>
           <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
             event.preventDefault();
             void send({ kind: 'set_limit', fleet_id, max_active_members: Number(new FormData(event.currentTarget).get('limit')) });

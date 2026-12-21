@@ -19,6 +19,26 @@ one Fleet in a ProductRoot. Remove it before switching nodes, creating a branch,
 archiving its bound Conversation, or deleting the Session. You can still read
 history, fork an independent Session, and unload and reopen the bound Conversation.
 
+## Run a team and post to the Board
+
+Select **Board**, then **Start**. Each start opens a fresh Run. Members keep their
+history and receive no backlog. You can start a Run while every Session is idle
+or unloaded. Opening a Run does not start an Attempt.
+
+Choose **Board only** to leave a public note. Choose **All members** or
+**Selected members** to deliver the post to their Sessions. Select **Post as User**.
+All members can read the post, even if you selected a single recipient. For a private
+Human turn, open that Session directly. Board input uses the receiving Session's
+permissions and cannot grant Human-only Schedule or Goal authority.
+
+**Stop** makes the Board read-only and cancels outstanding deliveries that have
+no native receipt. Accepted input, native approvals and independent work continue.
+**Stop All** also requests interruption of each captured execution, including
+unrelated work. Pending means the native runtime received the request. It can
+still finish work. Unknown means the server could not verify the outcome.
+A retry cannot interrupt a replacement. Disbanding a running Fleet closes it
+and deletes its Board. Accepted posts remain in their receiving Sessions.
+
 ## App Server commands
 
 Read the roster with `fleet/list` and empty parameters. The `fleets` result includes
@@ -42,9 +62,18 @@ send these parameters.
 | `remove` | `fleet_id`, `membership_id`, `expected_revision` |
 | `set_edge` | `fleet_id`, `expected_revision`, distinct membership IDs `source` and `target`, boolean `enabled` |
 | `set_limit` | `fleet_id`, positive `max_active_members` at least as large as the roster |
+| `start` | `fleet_id`, `expected_revision`. Returns a fresh `run_id` on each activation from stopped |
+| `stop` | `fleet_id`, `expected_revision`, `interrupt`. Set `interrupt` to `true` for Stop All and inspect `interruptions` per membership and Attempt |
+| `post` | `fleet_id`, `run_id`, `body`, `target`. Returns a `message_id` |
 | `disband` | `fleet_id`, `expected_revision` |
 
-For edge edits, removal, and disband, pass the `revision` you reviewed as `expected_revision`.
+Use `{"kind":"all"}` to address the current roster. Use
+`{"kind":"members","membership_ids":[]}` for a public note or include distinct
+current membership IDs to route delivery. Read `fleet/board` with `fleet_id`.
+The `fleet_board` result returns `page.posts` newest first. Pass `page.before`
+as `before` to read the next page. A null cursor ends the history.
+
+For activation, stop, edge edits, removal, and disband, pass the `revision` you reviewed as `expected_revision`.
 If another client edits the team first, refresh and review the changes again.
 
 The `fleet_command` result contains an `outcome` with the Fleet ID and, for
@@ -63,7 +92,24 @@ the registry mutex, then releases that mutex before the SQLite write. A writable
 claim checks the stored binding again under catalog protection. The same check
 applies on the first claim after restart.
 
-SQLite commits the command receipt and the edit together. Disband deletes the
-team, memberships, and edges in that transaction. A crash rolls back the entire
-edit or leaves the committed receipt available for replay. No Session cleanup
-runs. Receipts survive disband so a retry cannot recreate a deleted Fleet.
+SQLite commits each command receipt with its edit. Publication freezes the Run,
+User identity, body, order and exact recipient bindings. A single dispatcher
+scans indexed pages of unsettled posts. Each Run, sender and membership has a
+separate queue. A failed lookup blocks that queue. Other recipients can advance.
+The receiver checks `fleet:<fleet_id>:<run_id>:<message_id>:<membership_id>`
+in its own Conversation's inbound channel. Retries reuse the original native
+identity, sequence and timestamp. The Inbox owns acceptance and the canonical
+ledger owns adoption. Only verified local adoption can supply a delegated task.
+The latest Human input takes precedence. Otherwise the current task continues
+or the first eligible delegation supplies it.
+
+A durable close intent bars new writers for the affected memberships. Each
+physical writer retains a membership guard and an operation lease through commit.
+Closure drains writers and reconciles unsettled keys before releasing bindings.
+A lookup error leaves `closing` set for recovery. No Fleet transaction waits on
+native storage. Disband deletes Board rows, edges and memberships atomically.
+The server retains used command IDs to reject stale edits and the disband receipt
+to reconcile a lost reply. No Session file cleanup runs.
+
+Run the [delivery model checks](fleet/verification/README.md) and `cargo test --lib fleet`
+to exercise ordering, process death, cancellation and recovery.

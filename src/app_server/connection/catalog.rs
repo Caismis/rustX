@@ -204,6 +204,15 @@ impl AppServerConnection {
                     .map_err(fleet_error)?;
                 Ok(MethodResult::Fleets { fleets })
             }
+            Method::FleetBoard { fleet_id, before } => {
+                let page = self
+                    .host
+                    .manager()
+                    .fleet_board(&fleet_id, before.as_deref())
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::FleetBoard { page })
+            }
             Method::FleetCommand { command } => {
                 let outcome = self
                     .host

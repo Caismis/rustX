@@ -7,6 +7,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+mod board;
+pub use board::{BoardPage, BoardPost, BoardTarget, InterruptStatus, Interruption};
+pub(crate) use board::{Closing, begin_close, closing, eligible, head, page, pending, settle};
+
 #[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct FleetCommand {
@@ -19,12 +23,17 @@ pub struct FleetCommand {
 pub struct FleetOutcome {
     pub fleet_id: String,
     pub membership_id: Option<String>,
+    pub run_id: Option<String>,
+    pub message_id: Option<String>,
+    pub interruptions: Vec<Interruption>,
 }
 
 #[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Fleet {
     pub revision: String,
+    pub run_id: Option<String>,
+    pub closing: bool,
     pub fleet_id: String,
     pub name: String,
     pub max_active_members: u32,
@@ -50,6 +59,21 @@ pub struct FleetEdge {
 #[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FleetAction {
+    Start {
+        fleet_id: String,
+        expected_revision: String,
+    },
+    Stop {
+        fleet_id: String,
+        expected_revision: String,
+        interrupt: bool,
+    },
+    Post {
+        fleet_id: String,
+        run_id: String,
+        target: BoardTarget,
+        body: String,
+    },
     Create {
         name: String,
         max_active_members: u32,
@@ -91,13 +115,19 @@ fn open(path: &Path) -> Result<Connection, String> {
             .map_err(database)?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")
         .map_err(database)?;
-    if db
+    match db
         .query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))
         .map_err(database)?
-        == 0
     {
-        db.execute_batch(include_str!("fleet/schema.sql"))
-            .map_err(database)?;
+        0 => db
+            .execute_batch(include_str!("fleet/schema.sql"))
+            .map_err(database)?,
+        2 => (),
+        version => {
+            return Err(format!(
+                "Unsupported Fleet database version {version}, expected 2"
+            ));
+        }
     }
     Ok(db)
 }
@@ -129,7 +159,7 @@ pub(crate) fn list(root: &ProductRoot) -> Result<Vec<Fleet>, String> {
     let mut db = open(&root.root().join("fleet.sqlite3"))?;
     let tx = db.transaction().map_err(database)?;
     let mut fleets = tx
-        .prepare("SELECT id,name,member_limit,CAST(revision AS TEXT) FROM fleets ORDER BY rowid")
+        .prepare("SELECT id,name,member_limit,CAST(revision AS TEXT),run,closing IS NOT NULL FROM fleets ORDER BY rowid")
         .map_err(database)?
         .query_map([], |row| {
             Ok(Fleet {
@@ -137,6 +167,8 @@ pub(crate) fn list(root: &ProductRoot) -> Result<Vec<Fleet>, String> {
                 name: row.get(1)?,
                 max_active_members: row.get(2)?,
                 revision: row.get(3)?,
+                run_id: row.get(4)?,
+                closing: row.get(5)?,
                 members: vec![],
                 edges: vec![],
             })
@@ -181,7 +213,7 @@ pub(crate) fn list(root: &ProductRoot) -> Result<Vec<Fleet>, String> {
 fn receipt(db: &Connection, id: &str, action: &str) -> Result<Option<FleetOutcome>, String> {
     let prior = db
         .query_row(
-            "SELECT action,outcome FROM commands WHERE id=?",
+            "SELECT coalesce(action,''),coalesce(outcome,'') FROM commands WHERE id=?",
             [id],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
@@ -203,6 +235,15 @@ pub(crate) fn execute(
     command: &FleetCommand,
     validate: impl FnOnce() -> Result<(), String>,
 ) -> Result<FleetOutcome, String> {
+    execute_prepared(root, command, validate, None)
+}
+
+pub(crate) fn execute_prepared(
+    root: &ProductRoot,
+    command: &FleetCommand,
+    validate: impl FnOnce() -> Result<(), String>,
+    interruptions: Option<Vec<Interruption>>,
+) -> Result<FleetOutcome, String> {
     let id = &command.command_id;
     if id.trim().is_empty() || id.len() > 256 {
         return Err("Expected a Fleet command ID of 1–256 bytes".into());
@@ -219,18 +260,29 @@ pub(crate) fn execute(
     if let Some(result) = receipt(&tx, id, &action)? {
         return Ok(result);
     }
+    board::check_closing(&tx, command, interruptions.is_some())?;
     let outcome = match validation {
         Err(reason) => Err(reason),
         Ok(()) => match apply(&tx, &command.action) {
-            Ok(result) => Ok(result),
+            Ok(mut result) => {
+                if let Some(reports) = interruptions {
+                    result.interruptions = reports;
+                    tx.execute(
+                        "UPDATE fleets SET closing=NULL WHERE id=?",
+                        [&result.fleet_id],
+                    )
+                    .map_err(database)?;
+                }
+                Ok(result)
+            }
             Err(Failure::Rejected(reason)) => Err(reason.to_owned()),
             Err(Failure::Database(error)) => return Err(database(error)),
         },
     };
     let encoded = serde_json::to_string(&outcome).map_err(|_| "Cannot encode Fleet receipt")?;
     tx.execute(
-        "INSERT INTO commands(id,action,outcome) VALUES(?,?,?)",
-        params![id, action, encoded],
+        "INSERT INTO commands(id,fleet,action,outcome) VALUES(?,?,?,?)",
+        params![id, command.action.fleet_id(), action, encoded],
     )
     .map_err(database)?;
     tx.commit().map_err(database)?;
@@ -264,6 +316,9 @@ fn create(db: &Connection, name: &str, max_active_members: u32) -> Result<FleetO
     Ok(FleetOutcome {
         fleet_id: id,
         membership_id: None,
+        run_id: None,
+        message_id: None,
+        interruptions: vec![],
     })
 }
 
@@ -279,7 +334,13 @@ fn occupancy(db: &Connection, fleet_id: &str, action: &FleetAction) -> Result<(u
         )
         .optional()?
         .ok_or(Failure::Rejected("Fleet does not exist"))?;
-    if let FleetAction::Remove {
+    if let FleetAction::Start {
+        expected_revision, ..
+    }
+    | FleetAction::Stop {
+        expected_revision, ..
+    }
+    | FleetAction::Remove {
         expected_revision, ..
     }
     | FleetAction::SetEdge {
@@ -298,27 +359,88 @@ fn occupancy(db: &Connection, fleet_id: &str, action: &FleetAction) -> Result<(u
 }
 
 fn apply(db: &Connection, action: &FleetAction) -> Result<FleetOutcome, Failure> {
-    use FleetAction::{Create, Disband, Join, Remove, SetEdge, SetLimit};
-    let fleet_id = match action {
-        Create {
+    use FleetAction::{Create, Disband, Join, Post, Remove, SetEdge, SetLimit, Start, Stop};
+    let Some(fleet_id) = action.fleet_id() else {
+        let Create {
             name,
             max_active_members,
-        } => {
-            return create(db, name, *max_active_members);
-        }
-        Join { fleet_id, .. }
-        | Remove { fleet_id, .. }
-        | SetEdge { fleet_id, .. }
-        | SetLimit { fleet_id, .. }
-        | Disband { fleet_id, .. } => fleet_id,
+        } = action
+        else {
+            unreachable!()
+        };
+        return create(db, name, *max_active_members);
     };
     let (limit, count) = occupancy(db, fleet_id, action)?;
     let mut outcome = FleetOutcome {
-        fleet_id: fleet_id.clone(),
+        fleet_id: fleet_id.to_owned(),
         membership_id: None,
+        run_id: None,
+        message_id: None,
+        interruptions: vec![],
     };
     match action {
         Create { .. } => unreachable!(),
+        Start { .. } => {
+            let run = uuid::Uuid::now_v7().to_string();
+            if db.execute(
+                "UPDATE fleets SET run=? WHERE id=? AND run IS NULL",
+                [run.as_str(), fleet_id],
+            )? == 0
+            {
+                return Err(Failure::Rejected("Fleet is already running"));
+            }
+            outcome.run_id = Some(run);
+        }
+        Stop { .. } => {
+            if db.execute(
+                "UPDATE fleets SET run=NULL WHERE id=? AND run IS NOT NULL",
+                [fleet_id],
+            )? == 0
+            {
+                return Err(Failure::Rejected("Fleet is stopped"));
+            }
+            db.execute(
+                "UPDATE board SET settled=1 WHERE fleet=? AND settled=0",
+                [fleet_id],
+            )?;
+        }
+        Post {
+            run_id,
+            target,
+            body,
+            ..
+        } => {
+            outcome.message_id = Some(board::publish(db, fleet_id, run_id, target, body)?);
+            return Ok(outcome);
+        }
+        Join { .. } | Remove { .. } | SetEdge { .. } | SetLimit { .. } => {
+            edit_members(db, action, &mut outcome, limit, count)?;
+        }
+        Disband { .. } => {
+            db.execute(
+                "UPDATE commands SET fleet=NULL,action=NULL,outcome=NULL WHERE fleet=?",
+                [fleet_id],
+            )?;
+            db.execute("DELETE FROM fleets WHERE id=?", [fleet_id])?;
+        }
+    }
+    db.execute(
+        "UPDATE fleets SET revision=revision+1 WHERE id=?",
+        [fleet_id],
+    )?;
+    Ok(outcome)
+}
+
+fn edit_members(
+    db: &Connection,
+    action: &FleetAction,
+    outcome: &mut FleetOutcome,
+    limit: u32,
+    count: u32,
+) -> Result<(), Failure> {
+    use FleetAction::{Join, Remove, SetEdge, SetLimit};
+    let fleet_id = &outcome.fleet_id;
+    match action {
         Join {
             session_id,
             conversation_id,
@@ -389,15 +511,9 @@ fn apply(db: &Connection, action: &FleetAction) -> Result<FleetOutcome, Failure>
                 params![max_active_members, fleet_id],
             )?;
         }
-        Disband { .. } => {
-            db.execute("DELETE FROM fleets WHERE id=?", [fleet_id])?;
-        }
+        _ => unreachable!(),
     }
-    db.execute(
-        "UPDATE fleets SET revision=revision+1 WHERE id=?",
-        [fleet_id],
-    )?;
-    Ok(outcome)
+    Ok(())
 }
 
 #[cfg(test)]

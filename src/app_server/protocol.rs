@@ -815,6 +815,11 @@ pub enum Method {
     SessionExportPrepare { session_id: SessionId },
     #[serde(rename = "fleet/list")]
     FleetList {},
+    #[serde(rename = "fleet/board")]
+    FleetBoard {
+        fleet_id: String,
+        before: Option<String>,
+    },
     #[serde(rename = "fleet/command")]
     FleetCommand {
         command: crate::local_runtime::fleet::FleetCommand,
@@ -1588,6 +1593,7 @@ impl Method {
             | Self::ServerInfo { .. }
             | Self::ServerDiagnostics { .. }
             | Self::FleetList {}
+            | Self::FleetBoard { .. }
             | Self::SessionList { .. }
             | Self::SessionRead { .. }
             | Self::SessionHistory { .. }
@@ -2029,6 +2035,7 @@ pub struct ArtifactPage {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MethodResult {
     Fleets { fleets: Vec<crate::local_runtime::fleet::Fleet> },
+    FleetBoard { page: crate::local_runtime::fleet::BoardPage },
     FleetCommand { outcome: crate::local_runtime::fleet::FleetOutcome },
     HostUploadAccepted { duplicate: bool },
     Skills {
