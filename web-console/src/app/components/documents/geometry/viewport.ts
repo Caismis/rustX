@@ -242,10 +242,9 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
   };
   const reset = () => frameBounds(contentBounds.clone().translate(center.clone().negate()), 'isometric', true);
   const focus = () => { if (structure.selectedObject) frameBounds(section.frame(structure.bounds(structure.selectedObject, true))); };
-  const updateSection = (value?: Section) => {
+  const changeSection = (apply: () => void) => {
     if (disposed || !visible || options?.provisional) return;
-    invalidateZoomAnchor();
-    if (value) section.set(value); else section.reset();
+    invalidateZoomAnchor(); apply();
     renderer.clippingPlanes = section.value.enabled ? section.planes : uncutPlanes;
     sectionDrawDeadline = performance.now() + 16;
     updateHighlight();
@@ -253,12 +252,16 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
     else renderMoving(true);
     emit();
   };
-  const visibility = (id: string, visible: boolean) => {
-    if (!structure.visibility(id, visible)) return;
+  const updateSection = (value: Section) => changeSection(() => section.set(value));
+  const resetSection = () => changeSection(section.reset);
+  let visibleBounds: Box3 | undefined;
+  const structureAction = (action: () => boolean) => {
+    if (!action()) return;
+    visibleBounds = undefined;
     invalidateZoomAnchor();
     outlines?.sync(); updateHighlight(); renderMoving(); emit();
   };
-  const structureAction = (action: () => boolean) => { if (action()) { invalidateZoomAnchor(); outlines?.sync(); updateHighlight(); renderMoving(); emit(); } };
+  const visibility = (id: string, visible: boolean) => structureAction(() => structure.visibility(id, visible));
   const toggleIsolation = () => {
     if (options?.provisional) return;
     const target = structure.snapshot().isolation?.target;
@@ -496,7 +499,12 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
     restoring = false; emit();
   } catch (error) { dispose(); throw error; }
   return { parts: structure.parts, fit, reset, focus, select, visibility, setVisible, inspect: structure.inspect,
-    updateSection, get section() { return section.value; },
+    updateSection, resetSection, get section() { return section.value; },
+    get sectionEmpty() {
+      if (!section.value.enabled) return false;
+      visibleBounds ??= structure.bounds(object, true);
+      return !visibleBounds.isEmpty() && section.frame(visibleBounds.clone()).isEmpty();
+    },
     get viewportSize() { return { clientWidth: viewportWidth, clientHeight: viewportHeight }; },
     get focusedAxis() { return navigation.focusedAxis; }, focusAxis: navigation.focusAxis,
     setNavigationMode, get navigationMode() { return navigationMode; },
@@ -506,6 +514,7 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
     refreshContent: (latestBounds: Box3, level: GeometryLodLevel) => {
       if (disposed || !options?.provisional) return;
       invalidateZoomAnchor();
+      visibleBounds = undefined;
       contentBounds.copy(latestBounds); radius = Math.max(contentBounds.getSize(new Vector3()).length() / 2, 1e-6);
       // Keep the presentation origin and active gesture unchanged while the
       // whole-model tier changes. Preserve the current zoom and close limits.
