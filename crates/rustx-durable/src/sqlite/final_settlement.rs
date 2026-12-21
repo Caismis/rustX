@@ -284,11 +284,16 @@ impl SqliteConversationStore {
         }
         let mut adopted_count = 0;
         for item in &items {
-            adopted_count += transaction.execute_cached(
+            let adopt = if item.message.source == rustx_types::message::types::UserSource::Fleet {
+                concat!("UPDATE submissions SET status='adopted', record=json_object('id',record->>'$.id','intent',record->>'$.intent','fleet_verified',1)
+                         WHERE ", queued!(), " AND inbound_sequence=?1 AND record->>'$.fleet_verified'=1")
+            } else {
                 concat!("UPDATE submissions SET status='adopted', record=json_object('id',json_extract(record,'$.id'),'intent',json_extract(record,'$.intent'))
-                         WHERE ", queued!(), " AND inbound_sequence=?1"),
-                params![seq_to_i64(item.sequence.get())?],
-            ).map_err(|error| crate::sqlite::sqlite_error(&error, "adopt inbound submission"))?;
+                         WHERE ", queued!(), " AND inbound_sequence=?1")
+            };
+            adopted_count += transaction
+                .execute_cached(adopt, params![seq_to_i64(item.sequence.get())?])
+                .map_err(|error| crate::sqlite::sqlite_error(&error, "adopt inbound submission"))?;
         }
         if adopted_count != items.len() {
             return Err(ConversationStoreError::InvalidReference(

@@ -1,3 +1,4 @@
+mod board;
 use super::*;
 use crate::app_server::session_deletion::SessionDeletionResult as Deletion;
 use crate::local_runtime::fleet::{FleetAction, FleetCommand, FleetOutcome};

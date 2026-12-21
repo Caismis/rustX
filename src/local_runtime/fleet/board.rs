@@ -1,0 +1,370 @@
+use super::{
+    Connection, ConversationId, Deserialize, Failure, FleetAction, FleetCommand, FleetMember,
+    JsonSchema, OptionalExtension, ProductRoot, Serialize, SessionId, TransactionBehavior,
+    database, open, params, receipt,
+};
+use crate::runtime::identity::AttemptId;
+
+#[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BoardTarget {
+    All,
+    Members { membership_ids: Vec<String> },
+}
+
+#[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BoardPost {
+    pub fleet_id: String,
+    pub fleet_name: String,
+    pub run_id: String,
+    pub message_id: String,
+    pub sender: String,
+    pub recipients: Vec<FleetMember>,
+    pub body: String,
+}
+
+impl BoardPost {
+    pub(crate) fn key(&self, member: &FleetMember) -> String {
+        format!(
+            "fleet:{}:{}:{}:{}",
+            self.fleet_id, self.run_id, self.message_id, member.membership_id
+        )
+    }
+    pub(crate) fn text(&self, member: &FleetMember) -> String {
+        format!(
+            "[Fleet {} ({}) · Run {} · {} · Message {} · Membership {} · Session {} · Conversation {}]\n{}",
+            serde_json::to_string(&self.fleet_name).expect("name"),
+            self.fleet_id,
+            self.run_id,
+            self.sender,
+            self.message_id,
+            member.membership_id,
+            member.session_id,
+            member.conversation_id,
+            self.body
+        )
+    }
+}
+
+#[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BoardPage {
+    pub posts: Vec<BoardPost>,
+    pub before: Option<String>,
+}
+
+#[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptStatus {
+    Idle,
+    Pending,
+    Failed,
+    Unknown,
+    Finished,
+}
+
+#[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Interruption {
+    pub membership_id: String,
+    pub attempt_id: Option<AttemptId>,
+    pub status: InterruptStatus,
+}
+
+pub(super) fn publish(
+    db: &Connection,
+    fleet: &str,
+    run: &str,
+    target: &BoardTarget,
+    body: &str,
+) -> Result<String, Failure> {
+    if body.trim().is_empty() || body.len() > 65536 {
+        return Err(Failure::Rejected(
+            "Expected a Board message of 1–65536 bytes",
+        ));
+    }
+    let name = db
+        .query_row(
+            "SELECT name FROM fleets WHERE id=? AND run=?",
+            [fleet, run],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(Failure::Rejected("Fleet Run is not active"))?;
+    let mut stmt = db.prepare(
+        "SELECT id,session,conversation FROM memberships
+         WHERE fleet=? AND departed=0 ORDER BY rowid",
+    )?;
+    let mut rows = stmt.query([fleet])?;
+    let mut recipients = vec![];
+    while let Some(row) = rows.next()? {
+        let membership_id: String = row.get(0)?;
+        if let BoardTarget::Members { membership_ids } = target
+            && !membership_ids.contains(&membership_id)
+        {
+            continue;
+        }
+        recipients.push(FleetMember {
+            membership_id,
+            session_id: SessionId::parse(row.get::<_, String>(1)?)
+                .map_err(|_| Failure::Rejected("Invalid stored Session"))?,
+            conversation_id: ConversationId::parse(row.get::<_, String>(2)?)
+                .map_err(|_| Failure::Rejected("Invalid stored Conversation"))?,
+        });
+    }
+    if let BoardTarget::Members { membership_ids } = target
+        && membership_ids.len() != recipients.len()
+    {
+        return Err(Failure::Rejected("Expected distinct active Fleet members"));
+    }
+    let post = BoardPost {
+        fleet_id: fleet.into(),
+        fleet_name: name,
+        run_id: run.into(),
+        message_id: uuid::Uuid::now_v7().to_string(),
+        sender: "User".into(),
+        recipients,
+        body: body.into(),
+    };
+    db.execute(
+        "INSERT INTO board(fleet,run,message,published,settled) VALUES(?,?,?,?,?)",
+        params![
+            fleet,
+            run,
+            post.message_id,
+            serde_json::to_string(&post).expect("Board post"),
+            post.recipients.is_empty()
+        ],
+    )?;
+    Ok(post.message_id)
+}
+
+fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, BoardPost)> {
+    let text: String = row.get(1)?;
+    Ok((
+        row.get(0)?,
+        serde_json::from_str(&text).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))
+        })?,
+    ))
+}
+
+pub(crate) fn page(
+    root: &ProductRoot,
+    fleet: &str,
+    before: Option<&str>,
+) -> Result<BoardPage, String> {
+    let db = open(&root.root().join("fleet.sqlite3"))?;
+    let cursor = before
+        .map(str::parse::<i64>)
+        .transpose()
+        .map_err(|_| "Invalid Board cursor")?
+        .unwrap_or(i64::MAX);
+    let mut posts = db
+        .prepare(
+            "SELECT seq,published FROM board WHERE fleet=? AND seq<? ORDER BY seq DESC LIMIT 33",
+        )
+        .map_err(database)?
+        .query_map(params![fleet, cursor], decode)
+        .map_err(database)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(database)?;
+    let before = (posts.len() > 32).then(|| {
+        posts.pop();
+        posts[31].0.to_string()
+    });
+    Ok(BoardPage {
+        posts: posts.into_iter().map(|(_, post)| post).collect(),
+        before,
+    })
+}
+
+pub(crate) fn head(root: &ProductRoot) -> Result<i64, String> {
+    open(&root.root().join("fleet.sqlite3"))?
+        .query_row("SELECT coalesce(max(seq),0) FROM board", [], |row| {
+            row.get(0)
+        })
+        .map_err(database)
+}
+
+pub(crate) fn pending(
+    root: &ProductRoot,
+    after: i64,
+    through: i64,
+) -> Result<Vec<(i64, BoardPost)>, String> {
+    let db = open(&root.root().join("fleet.sqlite3"))?;
+    db.prepare("SELECT seq,published FROM board WHERE settled=0 AND seq>? AND seq<=? ORDER BY seq LIMIT 32")
+        .map_err(database)?
+        .query_map([after,through], decode)
+        .map_err(database)?
+        .collect::<Result<_, _>>()
+        .map_err(database)
+}
+
+pub(crate) fn settle(root: &ProductRoot, seq: i64) -> Result<(), String> {
+    open(&root.root().join("fleet.sqlite3"))?
+        .execute("UPDATE board SET settled=1 WHERE seq=?", [seq])
+        .map_err(database)?;
+    Ok(())
+}
+
+pub(crate) fn eligible(
+    root: &ProductRoot,
+    post: &BoardPost,
+    m: &FleetMember,
+) -> Result<bool, String> {
+    let db = open(&root.root().join("fleet.sqlite3"))?;
+    let closing = db
+        .query_row(
+            "SELECT f.closing FROM fleets f JOIN memberships m ON f.id=m.fleet
+         WHERE f.id=? AND f.run=? AND m.id=? AND m.session=? AND m.conversation=? AND m.departed=0",
+            params![
+                post.fleet_id,
+                post.run_id,
+                m.membership_id,
+                m.session_id.as_str(),
+                m.conversation_id.as_str()
+            ],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(database)?;
+    match closing {
+        None => Ok(false),
+        Some(None) => Ok(true),
+        Some(Some(json)) => {
+            let intent: Closing =
+                serde_json::from_str(&json).map_err(|_| "Invalid Fleet close intent")?;
+            if intent.members.contains(m) {
+                Err("Fleet closure pending".into())
+            } else {
+                Ok(true)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Closing {
+    pub command: FleetCommand,
+    pub members: Vec<FleetMember>,
+    pub interruptions: Vec<Interruption>,
+}
+
+impl Closing {
+    pub(crate) fn persist_targets(&self, root: &ProductRoot) -> Result<(), String> {
+        let db = open(&root.root().join("fleet.sqlite3"))?;
+        let updated=db.execute(
+            "UPDATE fleets SET closing=? WHERE id=? AND json_extract(closing,'$.command.command_id')=?
+             AND json_array_length(closing,'$.interruptions')=0",
+            params![serde_json::to_string(self).expect("Fleet close intent"),self.command.action.fleet_id(),self.command.command_id],
+        ).map_err(database)?;
+        if updated != 1 {
+            return Err("Fleet interruption targets changed".into());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn closing(root: &ProductRoot) -> Result<Vec<Closing>, String> {
+    let db = open(&root.root().join("fleet.sqlite3"))?;
+    db.prepare("SELECT closing FROM fleets WHERE closing IS NOT NULL")
+        .map_err(database)?
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(database)?
+        .map(|row| {
+            serde_json::from_str(&row.map_err(database)?)
+                .map_err(|_| "Invalid Fleet close intent".into())
+        })
+        .collect()
+}
+
+impl FleetAction {
+    pub(crate) fn fleet_id(&self) -> Option<&str> {
+        match self {
+            Self::Create { .. } => None,
+            Self::Join { fleet_id, .. }
+            | Self::Remove { fleet_id, .. }
+            | Self::Disband { fleet_id, .. }
+            | Self::Start { fleet_id, .. }
+            | Self::Stop { fleet_id, .. }
+            | Self::Post { fleet_id, .. }
+            | Self::SetEdge { fleet_id, .. }
+            | Self::SetLimit { fleet_id, .. } => Some(fleet_id),
+        }
+    }
+}
+
+fn conflicting_close(db: &Connection, command: &FleetCommand) -> Result<Option<String>, String> {
+    db.query_row(
+        "SELECT closing FROM fleets WHERE closing IS NOT NULL AND
+         (id=? OR json_extract(closing,'$.command.command_id')=?)",
+        params![command.action.fleet_id(), command.command_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(database)
+}
+
+pub(super) fn check_closing(
+    db: &Connection,
+    command: &FleetCommand,
+    finishing: bool,
+) -> Result<(), String> {
+    if let Some(json) = conflicting_close(db, command)? {
+        let intent: Closing =
+            serde_json::from_str(&json).map_err(|_| "Invalid Fleet close intent")?;
+        if !finishing || &intent.command != command {
+            return Err("Fleet closure pending".into());
+        }
+    } else if finishing {
+        return Err("Missing Fleet close intent".into());
+    } else if matches!(
+        command.action,
+        FleetAction::Stop { .. } | FleetAction::Remove { .. } | FleetAction::Disband { .. }
+    ) && db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM fleets WHERE id=? AND run IS NOT NULL)",
+            [command.action.fleet_id()],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(database)?
+    {
+        return Err("Fleet changed. Refresh before confirming.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn begin_close(
+    root: &ProductRoot,
+    intent: &Closing,
+    revision: &str,
+) -> Result<bool, String> {
+    let command = &intent.command;
+    if command.command_id.trim().is_empty() || command.command_id.len() > 256 {
+        return Err("Invalid Fleet command ID".into());
+    }
+    let mut db = open(&root.root().join("fleet.sqlite3"))?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database)?;
+    if receipt(
+        &tx,
+        &command.command_id,
+        &serde_json::to_string(&command.action).expect("Fleet action"),
+    )?
+    .is_some()
+    {
+        return Ok(false);
+    }
+    if conflicting_close(&tx, command)?.is_some() {
+        return Err("Fleet closure pending".into());
+    }
+    let n = tx.execute(
+        "UPDATE fleets SET closing=? WHERE id=? AND CAST(revision AS TEXT)=? AND run IS NOT NULL",
+        params![serde_json::to_string(intent).expect("close intent"),command.action.fleet_id(),revision],
+    ).map_err(database)?;
+    tx.commit().map_err(database)?;
+    Ok(n == 1)
+}

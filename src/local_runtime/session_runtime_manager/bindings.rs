@@ -9,6 +9,23 @@ impl SessionRuntimeManager {
         &self,
         command: FleetCommand,
     ) -> Result<FleetOutcome, String> {
+        let result = self.apply_fleet_command(command).await;
+        self.fleet_delivery.changed.notify_one();
+        result
+    }
+
+    pub(crate) async fn fleet_board(
+        &self,
+        fleet: &str,
+        before: Option<&str>,
+    ) -> Result<fleet::BoardPage, String> {
+        fleet::page(&self.sessions.catalog.lock().await.product, fleet, before)
+    }
+
+    pub(super) async fn ordinary_fleet_command(
+        &self,
+        command: FleetCommand,
+    ) -> Result<FleetOutcome, String> {
         let catalog = self.sessions.catalog.lock().await;
         fleet::execute(&catalog.product, &command, || {
             let FleetAction::Join {

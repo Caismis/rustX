@@ -95,55 +95,36 @@ impl<'a> AgentExecution<'a> {
     }
 
     fn bind_permission_task(&mut self) {
-        if self.durable_failure.is_none() {
-            let inherited = self
-                .recovered_permission_task_message
-                .take()
-                .or_else(|| self.committed_permission_task_message.clone());
-            let opening = self
-                .store
-                .presentation_frontier()
-                .and_then(|through| self.store.attempt_prompt(&self.request.attempt_id, through))
-                .and_then(|opening| {
-                    let Some(id) = opening else {
-                        return Ok(inherited);
-                    };
-                    if inherited.is_none() {
-                        return Ok(Some(id));
-                    }
-                    let messages = self.store.load_messages(std::slice::from_ref(&id))?;
-                    if matches!(
-                        messages.first(),
-                        Some(crate::message::MessageBlock::User(message))
-                            if message.id == id
-                                && message.kind == crate::message::InboundKind::Message
-                                && message.source == crate::message::UserSource::Human
-                    ) {
-                        Ok(Some(id))
-                    } else {
-                        Ok(inherited)
-                    }
-                });
-            match opening.and_then(|id| {
-                let Some(id) = id else { return Ok(None) };
-                let messages = self.store.load_messages(std::slice::from_ref(&id))?;
-                let task = messages
-                    .first()
-                    .filter(|message| message.id() == &id)
-                    .and_then(crate::runtime::permission::PermissionTaskEvidence::canonical)
-                    .ok_or_else(|| {
-                        crate::durable::ConversationStoreError::InvalidReference(
-                            "native permission task does not name an ordinary canonical input"
-                                .into(),
-                        )
-                    })?;
-                Ok(Some(std::sync::Arc::new(task)))
-            }) {
-                Ok(task) => self.permission_task = task,
-                Err(error) => {
-                    self.durable_failure =
-                        Some(format!("native permission task read failed: {error}"));
-                }
+        if self.durable_failure.is_some() {
+            return;
+        }
+        let Some(id) = self
+            .recovered_permission_task_message
+            .take()
+            .or_else(|| self.committed_permission_task_message.clone())
+        else {
+            return;
+        };
+        let task = self
+            .store
+            .load_messages(std::slice::from_ref(&id))
+            .and_then(|messages| {
+                crate::runtime::permission::PermissionTaskEvidence::select(
+                    &messages,
+                    false,
+                    |id| self.store.verified_fleet(id),
+                )?
+                .filter(|task| task.message_id() == Some(&id))
+                .ok_or_else(|| {
+                    crate::durable::ConversationStoreError::InvalidReference(
+                        "native permission task does not name an ordinary canonical input".into(),
+                    )
+                })
+            });
+        match task {
+            Ok(task) => self.permission_task = Some(std::sync::Arc::new(task)),
+            Err(error) => {
+                self.durable_failure = Some(format!("native permission task read failed: {error}"));
             }
         }
     }

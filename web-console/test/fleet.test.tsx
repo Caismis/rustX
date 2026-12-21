@@ -1,10 +1,153 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { Fleet, FleetCommand } from '../../protocol/app-server/v101';
 import { FleetPage } from '../src/app/FleetPage';
 import { Server, snapshot } from './fixture';
 
 afterEach(cleanup);
+
+it('reconciles a lost Board reply with the original operation after refresh', async () => {
+  const server = new Server();
+  await server.connect();
+  try {
+    const fleet: Fleet = { fleet_id: 'team', name: 'Team', revision: '2', closing: false, run_id: 'run', max_active_members: 1, members: [], edges: [] };
+    server.handlers.set('fleet/list', () => ({ type: 'fleets', fleets: [fleet] }));
+    server.handlers.set('fleet/board', () => ({ type: 'fleet_board', page: { posts: [] } }));
+    server.handlers.set('fleet/command', () => ({ type: 'fleet_command', outcome: { fleet_id: 'team', interruptions: [] } }));
+    render(<FleetPage client={server.client} sessions={[]} openSession={() => {}}/>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Board' }));
+    await screen.findByText('No posts yet');
+    const requests = vi.spyOn(server.client, 'request').mockRejectedValueOnce(new Error('Lost reply'));
+    fireEvent.change(screen.getByLabelText('Board message'), { target: { value: 'Deliver once' } });
+    const post = () => screen.getByRole('button', { name: 'Post as User' });
+    fireEvent.click(post());
+    await screen.findByText(/Lost reply/);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(post().hasAttribute('disabled')).toBe(false));
+    fireEvent.click(post());
+    await waitFor(() => expect((screen.getByLabelText('Board message') as HTMLTextAreaElement).value).toBe(''));
+    const writes = requests.mock.calls.map(([request]) => request).filter(request => request.method === 'fleet/command');
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual(writes[0]);
+  } finally { server.client.disconnect(); }
+});
+
+it('pages stopped history, targets only current memberships and confirms run changes', async () => {
+  const server = new Server();
+  await server.connect();
+  try {
+    const sessions = ['A', 'B'].map(id => server.summary(id));
+    const fleet: Fleet = {
+      name: 'Team', fleet_id: 'team', revision: '1', closing: false, run_id: null, max_active_members: 2, edges: [],
+      members: sessions.map(({ id, thread_id }) => ({ membership_id: id + '1', session_id: id, conversation_id: thread_id })),
+    };
+    const commands: FleetCommand[] = [];
+    server.handlers.set('fleet/list', () => ({ type: 'fleets', fleets: [fleet] }));
+    server.handlers.set('fleet/board', request => {
+      if (request.method !== 'fleet/board') throw new Error(request.method);
+      const older = request.params.before === '9007199254740993';
+      return { type: 'fleet_board', page: { before: older ? null : '9007199254740993', posts: [{
+        fleet_id: 'team', fleet_name: 'Team', run_id: 'old-run', message_id: older ? '1' : '2', sender: 'User',
+        recipients: [], body: older ? 'Earlier post' : 'Recent post',
+      }] } };
+    });
+    server.handlers.set('fleet/command', request => {
+      if (request.method !== 'fleet/command') throw new Error(request.method);
+      const { command } = request.params;
+      commands.push(command);
+      const { action } = command;
+      fleet.revision = String(Number(fleet.revision) + 1);
+      if (action.kind === 'start') fleet.run_id = `run-${fleet.revision}`;
+      if (action.kind === 'stop') fleet.run_id = null;
+      return { type: 'fleet_command', outcome: { fleet_id: 'team', interruptions: action.kind === 'stop' && action.interrupt ? [
+        { membership_id: 'A1', attempt_id: 'attempt-a', status: 'pending' },
+        { membership_id: 'B1', attempt_id: 'attempt-b', status: 'unknown' },
+      ] : [] } };
+    });
+    render(<FleetPage client={server.client} sessions={sessions} openSession={() => {}}/>);
+    const click = async (name: string) => {
+      const button = await screen.findByRole('button', { name });
+      await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
+      fireEvent.click(button);
+    };
+    await click('Board');
+    await screen.findByText('Recent post');
+    expect(screen.queryByLabelText('Board message')).toBeNull();
+    await click('Older posts');
+    await screen.findByText('Earlier post');
+    await click('Latest posts');
+    await screen.findByText('Recent post');
+    await click('Start');
+    const message = await screen.findByLabelText('Board message');
+    for (const mode of ['Board only', 'All members', 'Selected members']) {
+      fireEvent.change(message, { target: { value: mode } });
+      fireEvent.click(screen.getByRole('radio', { name: mode }));
+      if (mode === 'Selected members') {
+        expect(screen.getByRole('button', { name: 'Post as User' }).hasAttribute('disabled')).toBe(true);
+        fireEvent.click(screen.getByRole('checkbox', { name: /Session B/ }));
+      }
+      await click('Post as User');
+      await waitFor(() => expect((message as HTMLTextAreaElement).value).toBe(''));
+    }
+    expect(commands.map(command => command.action)).toEqual([
+      { kind: 'start', fleet_id: 'team', expected_revision: '1' },
+      { kind: 'post', fleet_id: 'team', run_id: 'run-2', body: 'Board only', target: { kind: 'members', membership_ids: [] } },
+      { kind: 'post', fleet_id: 'team', run_id: 'run-2', body: 'All members', target: { kind: 'all' } },
+      { kind: 'post', fleet_id: 'team', run_id: 'run-2', body: 'Selected members', target: { kind: 'members', membership_ids: ['B1'] } },
+    ]);
+    await click('Stop All');
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Stop All' }));
+    expect((await screen.findByText('attempt-a')).parentElement?.textContent).toContain('Interruption pending');
+    expect(screen.getByText('attempt-b').parentElement?.textContent).toContain('Outcome unknown');
+    expect(commands.at(-1)?.action).toEqual({ kind: 'stop', fleet_id: 'team', expected_revision: '5', interrupt: true });
+    await click('Start');
+    await screen.findByText('run-7');
+    await click('Stop');
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Stop' }));
+    await screen.findByText('Stopped');
+    expect(commands.at(-1)?.action).toEqual({ kind: 'stop', fleet_id: 'team', expected_revision: '7', interrupt: false });
+    expect(screen.queryByText('attempt-a')).toBeNull();
+  } finally {
+    server.client.disconnect();
+  }
+});
+
+it('keeps a closing run readable and requires confirmation before active disband', async () => {
+  const server = new Server();
+  await server.connect();
+  try {
+    const fleet: Fleet = {
+      name: 'Team', fleet_id: 'team', revision: '8', closing: true, run_id: 'active', max_active_members: 2, members: [], edges: [],
+    };
+    const commands: FleetCommand[] = [];
+    server.handlers.set('fleet/list', () => ({ type: 'fleets', fleets: commands.length ? [] : [fleet] }));
+    server.handlers.set('fleet/board', () => ({ type: 'fleet_board', page: { posts: [] } }));
+    server.handlers.set('fleet/command', request => {
+      if (request.method !== 'fleet/command') throw new Error(request.method);
+      commands.push(request.params.command);
+      return { type: 'fleet_command', outcome: { fleet_id: 'team', interruptions: [] } };
+    });
+    render(<FleetPage client={server.client} sessions={[]} openSession={() => {}}/>);
+    await screen.findByText('Closure pending');
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }));
+    await screen.findByText('No posts yet');
+    expect(screen.queryByLabelText('Board message')).toBeNull();
+    const disband = screen.getByRole('button', { name: 'Disband Fleet' });
+    expect(disband.hasAttribute('disabled')).toBe(true);
+    fleet.closing = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByText('Running');
+    fireEvent.click(disband);
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(/Board and run history/)).toBeTruthy();
+    expect(commands).toHaveLength(0);
+    fireEvent.click(dialog.getByRole('button', { name: 'Disband Fleet' }));
+    await screen.findByText('No matching fleets');
+    expect(commands.map(command => command.action)).toEqual([{ kind: 'disband', fleet_id: 'team', expected_revision: '8' }]);
+  } finally {
+    server.client.disconnect();
+  }
+});
 
 it('identifies both directions and isolated peers before removal, then refreshes without replay', async () => {
   const server = new Server();
@@ -13,7 +156,7 @@ it('identifies both directions and isolated peers before removal, then refreshes
   try {
     const sessions = ['A', 'B', 'C', 'D'].map(id => ({ ...server.summary(id), name: 'Same name' }));
     const fleet: Fleet = {
-      name: 'Team', fleet_id: 'team', revision: '1', max_active_members: 4,
+      name: 'Team', closing: false, run_id: null, fleet_id: 'team', revision: '1', max_active_members: 4,
       members: sessions.map(({ id, thread_id }) => ({ membership_id: id + '1', session_id: id, conversation_id: thread_id })),
       edges: [{ source: 'A1', target: 'B1' }, { source: 'C1', target: 'A1' }, { source: 'C1', target: 'D1' }],
     };
@@ -24,7 +167,7 @@ it('identifies both directions and isolated peers before removal, then refreshes
       commands.push(request.params.command);
       fleet.members = fleet.members.slice(1);
       fleet.edges = fleet.edges.slice(2);
-      return { type: 'fleet_command', outcome: { fleet_id: 'team', membership_id: 'A1' } };
+      return { type: 'fleet_command', outcome: { fleet_id: 'team', membership_id: 'A1', interruptions: [] } };
     });
     render(<FleetPage client={server.client} sessions={sessions} openSession={() => {}}/>);
     const remove = (await screen.findAllByRole('button', { name: 'Remove member' }))[0]!;
@@ -51,7 +194,7 @@ it.each(['Remove member', 'Disconnect'])('previews the split before %s', async b
   try {
     const sessions = ['A', 'B', 'C', 'D', 'E'].map(id => server.summary(id));
     const fleet: Fleet = {
-      name: 'Team', fleet_id: 'team', revision: '7', max_active_members: 5,
+      name: 'Team', closing: false, run_id: null, fleet_id: 'team', revision: '7', max_active_members: 5,
       members: sessions.map(({ id, thread_id }) => ({ membership_id: id + '1', session_id: id, conversation_id: thread_id })),
       edges: [{ source: 'A1', target: 'B1' }, { source: 'C1', target: 'A1' }, { source: 'C1', target: 'D1' }, { source: 'B1', target: 'E1' }],
     };
@@ -61,7 +204,7 @@ it.each(['Remove member', 'Disconnect'])('previews the split before %s', async b
       if (request.method !== 'fleet/command') throw new Error(request.method);
       commands.push(request.params.command);
       fleet.edges = fleet.edges.slice(1);
-      return { type: 'fleet_command', outcome: { fleet_id: 'team', membership_id: null } };
+      return { type: 'fleet_command', outcome: { fleet_id: 'team', membership_id: null, interruptions: [] } };
     });
     render(<FleetPage client={server.client} sessions={sessions} openSession={() => {}}/>);
     fireEvent.click((await screen.findAllByText('Outgoing connections (1)'))[0]!);
@@ -90,7 +233,7 @@ it('binds the selected catalog conversation and sends directed membership identi
   try {
     const sessions = ['A', 'B'].map(id => server.summary(id));
     const fleet: Fleet = {
-      name: 'Review', fleet_id: 'team', revision: '1', max_active_members: 2,
+      name: 'Review', closing: false, run_id: null, fleet_id: 'team', revision: '1', max_active_members: 2,
       members: [{ membership_id: 'one', session_id: 'A', conversation_id: server.summary('A').thread_id }],
       edges: [],
     };
@@ -106,7 +249,7 @@ it('binds the selected catalog conversation and sends directed membership identi
       } else if (action.kind === 'set_edge') {
         fleet.edges.push({ source: action.source, target: action.target });
       }
-      return { type: 'fleet_command', outcome: { fleet_id: 'team', membership_id: null } };
+      return { type: 'fleet_command', outcome: { fleet_id: 'team', membership_id: null, interruptions: [] } };
     });
     render(<FleetPage client={server.client} sessions={sessions} openSession={() => {}}/>);
     fireEvent.click(await screen.findByRole('button', { name: 'Add session' }));

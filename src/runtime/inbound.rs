@@ -396,9 +396,16 @@ impl ConversationInboundMailbox {
             ));
         }
 
+        self.accept_pending(|| self.inbound.accept_inbound(draft))
+    }
+
+    pub(crate) fn accept_pending(
+        &self,
+        commit: impl FnOnce() -> Result<AcceptedInbound, crate::durable::ConversationStoreError>,
+    ) -> Result<AcceptedInbound, MailboxError> {
         let accepted = self.with_running_commit(|| {
             let _publication = self.publication.lock().expect("inbound publication lock");
-            let accepted = self.inbound.accept_inbound(draft)?;
+            let accepted = commit()?;
             if !accepted.retried {
                 {
                     let state = self.state.lock().expect("inbound mailbox lock poisoned");

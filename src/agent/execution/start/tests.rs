@@ -101,6 +101,82 @@ fn idempotent_start_receipt_does_not_republish_live_facts() {
 }
 
 #[tokio::test]
+async fn fleet_steering_selects_first_delegation_and_only_humans_get_grants() {
+    for mixed in [false, true] {
+        let adapter = Arc::new(ScriptedAdapter::new(Vec::new()));
+        let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+        let tool_runtime = tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
+        let lease = capability_lease(ToolRegistry::new(), &tool_runtime)
+            .await
+            .into_lease();
+        let mut execution = AgentExecution::new(
+            request(&adapter),
+            lease,
+            &cancellation,
+            crate::scripted_suites::support::default_execution_policy(),
+            runtime(&adapter),
+            &tool_runtime,
+            crate::agent::AttemptLifecycle::inert(),
+        )
+        .unwrap();
+        execution.turn = 1;
+        let mailbox = tool_runtime.mailbox();
+        let fleet = |key: &str| {
+            let draft = crate::durable::inbox::InboundDraft {
+                message_id: None,
+                source: UserSource::Fleet,
+                kind: crate::message::InboundKind::Message,
+                content: inbound_message("post", key, UserSource::Fleet).content,
+                timestamp: chrono::Utc::now(),
+                correlation: Some(format!("fleet:team:run:{key}:member")),
+            };
+            execution
+                .store
+                .accept_fleet(draft, None)
+                .unwrap()
+                .0
+                .message_id
+        };
+        let first = fleet("first");
+        let mut human = None;
+        if mixed {
+            for id in ["earlier", "latest"] {
+                let message = inbound_message(id, id, UserSource::Human);
+                human = Some(message.id.clone());
+                mailbox.enqueue(message).unwrap();
+            }
+        }
+        fleet("last");
+        execution.stage_step(mailbox.select_steering_batch().unwrap().unwrap());
+        let Ok(prepared) = execution.prepare_model_turn(0).await else {
+            panic!("prepare Fleet steering");
+        };
+        assert_eq!(
+            prepared.snapshot.permission_task_message.as_ref(),
+            Some(human.as_ref().unwrap_or(&first))
+        );
+        assert_eq!(
+            execution
+                .schedule_authorization
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|grant| &grant.message_id),
+            human.as_ref()
+        );
+        assert_eq!(
+            execution
+                .goal_human_grant
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|grant| &grant.message_id),
+            human.as_ref()
+        );
+    }
+}
+
+#[tokio::test]
 async fn edited_inbound_rejects_stale_start_and_preserves_post_tool_opportunity() {
     let adapter = Arc::new(ScriptedAdapter::new(Vec::new()));
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);

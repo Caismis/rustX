@@ -26,6 +26,110 @@ fn create(root: &ProductRoot, id: &str) -> String {
 }
 
 #[test]
+fn unsupported_fleet_schema_is_rejected_before_any_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fleet.sqlite3");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA user_version=1;").unwrap();
+    assert!(
+        open(&path)
+            .unwrap_err()
+            .contains("Unsupported Fleet database version 1")
+    );
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn board_pages_freeze_the_roster_and_reject_expired_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ProductRoot::create(dir.path()).unwrap();
+    let fleet_id = create(&root, "team");
+    let roster = || list(&root).unwrap().remove(0);
+    let join = || Join {
+        fleet_id: fleet_id.clone(),
+        session_id: SessionId::generate(),
+        conversation_id: ConversationId::generate(),
+    };
+    run(&root, "one", join()).unwrap();
+    let publish = |run_id: String, target| FleetAction::Post {
+        fleet_id: fleet_id.clone(),
+        run_id,
+        target,
+        body: "note".into(),
+    };
+    for (id, target) in [
+        (
+            "note",
+            BoardTarget::Members {
+                membership_ids: vec![],
+            },
+        ),
+        ("all", BoardTarget::All),
+    ] {
+        assert!(run(&root, id, publish("stale".into(), target)).is_err());
+    }
+    let run_id = run(
+        &root,
+        "start",
+        FleetAction::Start {
+            fleet_id: fleet_id.clone(),
+            expected_revision: roster().revision,
+        },
+    )
+    .unwrap()
+    .run_id
+    .unwrap();
+    let post = publish(run_id.clone(), BoardTarget::All);
+    let first = run(&root, "first", post.clone()).unwrap();
+    run(&root, "two", join()).unwrap();
+    assert_eq!(run(&root, "first", post.clone()).unwrap(), first);
+    for i in 0..32 {
+        run(&root, &format!("post-{i}"), post.clone()).unwrap();
+    }
+    let newest = page(&root, &fleet_id, None).unwrap();
+    assert_eq!(newest.posts.len(), 32);
+    assert!(newest.posts.iter().all(|post| post.recipients.len() == 2));
+    let oldest = page(&root, &fleet_id, newest.before.as_deref()).unwrap();
+    assert_eq!(oldest.posts.len(), 1);
+    assert_eq!(oldest.posts[0].recipients.len(), 1);
+    assert_eq!(Some(&oldest.posts[0].message_id), first.message_id.as_ref());
+    assert!(oldest.before.is_none());
+    let team = roster();
+    let close = Closing {
+        command: FleetCommand {
+            command_id: "stop".into(),
+            action: FleetAction::Stop {
+                fleet_id: fleet_id.clone(),
+                expected_revision: team.revision.clone(),
+                interrupt: false,
+            },
+        },
+        members: team.members,
+        interruptions: vec![],
+    };
+    assert!(begin_close(&root, &close, &team.revision).unwrap());
+    assert!(run(&root, "late", post.clone()).is_err());
+    execute_prepared(&root, &close.command, || Ok(()), Some(vec![])).unwrap();
+    assert_eq!(pending(&root, 0, i64::MAX).unwrap(), []);
+    run(
+        &root,
+        "restart",
+        FleetAction::Start {
+            fleet_id: fleet_id.clone(),
+            expected_revision: roster().revision,
+        },
+    )
+    .unwrap();
+    assert!(run(&root, "expired", post.clone()).is_err());
+    assert_eq!(page(&root, &fleet_id, None).unwrap(), newest);
+    assert_eq!(run(&root, "first", post).unwrap(), first);
+}
+
+#[test]
 fn departure_is_local_and_rejoin_does_not_revive_edges() {
     let dir = tempfile::tempdir().unwrap();
     let root = ProductRoot::create(dir.path()).unwrap();

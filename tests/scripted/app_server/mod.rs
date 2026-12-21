@@ -147,6 +147,7 @@ pub(super) struct Probe {
     pub(super) before_resident_publication: AsyncGate,
     pub(super) after_delete_fence: AsyncGate,
     pub(super) before_shutdown: AsyncGate,
+    pub(super) fleet_writer: Arc<crate::runtime::conversation_runtime::Gate>,
     pub(super) before_operation: AsyncGate,
     pub(super) draining_operations: watch::Sender<bool>,
 }
@@ -201,6 +202,7 @@ impl Default for Probe {
             before_resident_publication: AsyncGate::default(),
             after_delete_fence: AsyncGate::default(),
             before_shutdown: AsyncGate::default(),
+            fleet_writer: Arc::default(),
             before_operation: AsyncGate::default(),
             draining_operations: watch::channel(false).0,
         }

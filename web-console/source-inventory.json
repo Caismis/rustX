@@ -3322,7 +3322,7 @@
         "dynamic language registration"
       ],
       "additional_sources": [],
-      "local_sha256": "35bf1a6ae73f68829af8c3eee9686f7628ecb5e3da1205041d75867fb266e1b5"
+      "local_sha256": "914d238f83f5c99efc3f12cb5f196461c3b96e4d0ef4340cead62d74a35368b3"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",

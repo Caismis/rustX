@@ -344,6 +344,15 @@ impl RuntimeInner {
 }
 
 impl ConversationRuntime {
+    pub(crate) fn fleet_attempt(&self) -> Option<AttemptId> {
+        self.inner
+            .lock_state()
+            .foreground
+            .slot
+            .as_attempt()
+            .map(|attempt| attempt.attempt_id.clone())
+    }
+
     /// Requests cancellation of one named current attempt, durably pausing
     /// the Goal when that attempt is an autonomous Goal continuation.
     ///
