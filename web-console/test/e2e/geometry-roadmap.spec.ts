@@ -13,7 +13,6 @@ const pose = (page: Page) => page.evaluate(() => (window as any).geometryContrac
 const reads = (page: Page) => page.evaluate(() => (window as any).geometryContract.reads.filter((read: any) => !read.probe).length);
 const painted = (page: Page) => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 const refined = async (page: Page) => { await expect.poll(() => page.locator('[data-geometry-format]:visible canvas').evaluateAll(canvases => canvases.length > 0 && canvases.every(canvas => canvas.getAttribute('data-geometry-quality') === 'complete'))).toBe(true); await painted(page); };
-
 function assemblyGlb(nodes: object[] = [{ name: 'Assembly', translation: [100,200,300], scale: [2,3,4], children: [1,2] }, { name: 'A', mesh: 0 }, { name: 'B', mesh: 0, translation: [20,0,0] }]) {
   const original = new Uint8Array(readFileSync(new URL('../fixtures/geometry/cube.glb', import.meta.url))), header = new DataView(original.buffer), length = header.getUint32(12, true);
   const json = JSON.parse(new TextDecoder().decode(original.subarray(20, 20 + length)));
@@ -68,10 +67,10 @@ for (const entry of ['delivery', 'workspace']) test(`section clips transformed s
   const toggle = page.getByRole('button', { name: 'Section', exact: true });
   await observeGeometryLatency(page, '[data-geometry-format] button[aria-label="Section"]', 'click', true);
   await toggle.click();
-  const axis = page.getByRole('combobox', { name: 'Axis' }), slider = page.getByRole('slider', { name: 'Position' });
-  await expect(axis).toHaveValue('z');
+  const axis = page.getByRole('group', { name: 'Axis', exact: true }), slider = page.getByRole('slider', { name: 'Position' });
+  await expect(axis.getByRole('button', { name: 'Z', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => page.evaluate(() => (window as any).geometryLatency.first)).toBeGreaterThan(0);
-  await axis.selectOption('x');
+  await axis.getByRole('button', { name: 'X', exact: true }).click();
   await expect.poll(samples).toEqual([false, true]);
   await page.getByRole('button', { name: 'Reverse side', exact: true }).click();
   await expect.poll(samples).toEqual([true, false]);
@@ -81,7 +80,7 @@ for (const entry of ['delivery', 'workspace']) test(`section clips transformed s
   await expect.poll(samples).toEqual([true, true]);
   await expect.poll(() => page.evaluate(() => (window as any).geometryLatency.samples.length)).toBe(2);
   await expect(slider).toBeFocused();
-  const track = (await slider.boundingBox())!;
+  const track = (await page.locator('[data-geometry-format]:visible [data-slot=slider-control]').boundingBox())!;
   const trackY = track.y + track.height / 2;
   await page.mouse.move(track.x + track.width * .8, trackY);
   await page.mouse.down();
@@ -91,11 +90,11 @@ for (const entry of ['delivery', 'workspace']) test(`section clips transformed s
   await expect.poll(samples).toEqual([false, false]);
   await slider.press('End');
   await toggle.click(); await toggle.click();
-  await expect(axis).toHaveValue('x'); await expect(slider).toHaveValue('1000');
-  await axis.selectOption('y');
-  await expect(axis).toHaveValue('y');
+  await expect(axis.getByRole('button', { name: 'X', exact: true })).toHaveAttribute('aria-pressed', 'true'); await expect(slider).toHaveValue('1000');
+  await axis.getByRole('button', { name: 'Y', exact: true }).click();
+  await expect(axis.getByRole('button', { name: 'Y', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Reset section', exact: true }).click();
-  await expect(axis).toHaveValue('z'); await expect(slider).toHaveValue('500');
+  await expect(axis.getByRole('button', { name: 'Z', exact: true })).toHaveAttribute('aria-pressed', 'true'); await expect(slider).toHaveValue('500');
   await expect(page.getByRole('button', { name: 'Reverse side', exact: true })).toHaveAttribute('aria-pressed', 'false');
   await toggle.click(); await refined(page);
   await expect.poll(samples).toEqual([true, true]);
@@ -117,7 +116,7 @@ test('section settings follow the retained copy and reset after refresh', async 
   await load(page);
   const section = page.getByRole('button', { name: 'Section', exact: true });
   await section.click();
-  await page.getByRole('combobox', { name: 'Axis' }).selectOption('y');
+  await page.getByRole('group', { name: 'Axis', exact: true }).getByRole('button', { name: 'Y', exact: true }).click();
   await page.getByRole('slider', { name: 'Position' }).press('End');
   await page.getByRole('button', { name: 'Reverse side', exact: true }).click();
   const original = (await pose(page)).section, originalReads = await reads(page);
@@ -129,8 +128,8 @@ test('section settings follow the retained copy and reset after refresh', async 
   await page.getByRole('button', { name: 'Show delivery', exact: true }).click();
   await ready(page);
   await expect(page.getByRole('button', { name: '剖切', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('combobox', { name: '坐标轴' })).toHaveValue('y');
-  await expect(page.getByRole('slider', { name: '位置' })).toHaveAttribute('aria-valuetext', '230 米');
+  await expect(page.getByRole('group', { name: '坐标轴', exact: true }).getByRole('button', { name: 'Y', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('slider', { name: '位置' })).toHaveAttribute('aria-valuetext', '230.00 米');
   await expect(page.getByRole('button', { name: '反转保留侧', exact: true })).toHaveAttribute('aria-pressed', 'true');
   expect(await reads(page)).toBe(originalReads);
   const refresh = page.getByRole('button', { name: '刷新', exact: true });
@@ -138,6 +137,86 @@ test('section settings follow the retained copy and reset after refresh', async 
   await ready(page);
   await expect(page.getByRole('button', { name: '剖切', exact: true })).toHaveAttribute('aria-pressed', 'false');
   expect((await pose(page)).section).toMatchObject({ enabled: false, axis: 'z', reversed: false });
+});
+
+test('section controls keep the canvas height and slider drags leave the selection alone', async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 900 }); await load(page); await refined(page);
+  const tree = await parts(page), a = tree.getByRole('button', { name: 'A', exact: true });
+  await a.click(); await page.getByRole('button', { name: 'Close parts', exact: true }).click();
+  await expect.poll(async () => (await pose(page)).selected).toBeTruthy();
+  const selected = (await pose(page)).selected;
+  const canvas = page.locator('[data-geometry-format]:visible canvas'), slider = page.getByRole('slider', { name: 'Position' });
+  const before = (await canvas.boundingBox())!;
+  await page.getByRole('button', { name: 'Section', exact: true }).click(); await refined(page);
+  await expect.poll(async () => (await canvas.boundingBox())!.height).toBeLessThan(before.height);
+  const cut = (await canvas.boundingBox())!;
+  await slider.press('Home'); await refined(page); await expect.poll(async () => (await canvas.boundingBox())!.height).toBe(cut.height);
+  await slider.press('End'); await refined(page); await expect.poll(async () => (await canvas.boundingBox())!.height).toBe(cut.height);
+  const track = (await page.locator('[data-geometry-format]:visible [data-slot=slider-control]').boundingBox())!, target = (await canvas.boundingBox())!;
+  await page.mouse.move(track.x + track.width * .8, track.y + track.height / 2); await page.mouse.down();
+  await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 8 }); await page.mouse.up(); await refined(page);
+  await expect.poll(async () => (await canvas.boundingBox())!.height).toBe(cut.height); expect((await pose(page)).selected).toBe(selected);
+  const offset = (await pose(page)).section.offset, center = (await canvas.boundingBox())!, sliderBox = (await slider.boundingBox())!;
+  await page.mouse.move(center.x + center.width / 2, center.y + center.height / 2); await page.mouse.down();
+  await page.mouse.move(sliderBox.x + sliderBox.width / 2, sliderBox.y + sliderBox.height / 2, { steps: 8 }); await page.mouse.up(); await refined(page);
+  expect((await pose(page)).section.offset).toBe(offset);
+});
+
+test('an empty section reports its state and Reset section restores the cut without moving the camera', async ({ page }) => {
+  await load(page); await refined(page);
+  const tree = await parts(page); await tree.getByRole('button', { name: 'A', exact: true }).click();
+  const isolate = page.getByRole('button', { name: 'Isolate', exact: true });
+  await isolate.click(); await expect(isolate).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Close parts', exact: true }).click();
+  await page.getByRole('button', { name: 'Section', exact: true }).click();
+  await page.getByRole('group', { name: 'Axis', exact: true }).getByRole('button', { name: 'X', exact: true }).click();
+  const camera = (await pose(page)).camera;
+  await page.getByRole('slider', { name: 'Position' }).press('End');
+  const status = page.locator('[data-geometry-format]:visible').getByRole('status').filter({ hasText: 'The section hides all visible parts.' });
+  await expect(status).toHaveText('The section hides all visible parts. Move the position or reset the section.');
+  await page.getByRole('button', { name: 'Reset section', exact: true }).click();
+  await expect(status).toHaveCount(0); expect((await pose(page)).camera).toEqual(camera);
+});
+
+test('a thin long sheet draws and picks the same cut surfaces at near and far zoom', async ({ page }) => {
+  await load(page, 'delivery', assemblyGlb([{ name: 'Sheet', mesh: 0, scale: [1e5, 1e5, .01] }])); await refined(page);
+  const canvas = page.locator('[data-geometry-format]:visible canvas'), box = (await canvas.boundingBox())!;
+  await page.getByRole('button', { name: 'Section', exact: true }).click();
+  const slider = page.getByRole('slider', { name: 'Position' });
+  // The sheet spans Z 0 to 0.1. Ten large steps of ten slider steps move the plane 0.01 above its center.
+  for (let step = 0; step < 10; step++) await slider.press('PageUp');
+  await expect.poll(async () => (await pose(page)).section.offset).toBeCloseTo(.06, 6);
+  const drawn = async () => {
+    await refined(page);
+    const image = PNG.sync.read(await canvas.screenshot({ scale: 'css' }));
+    const sample = (x: number, y: number) => { const index = (Math.round(y) * image.width + Math.round(x)) * 4; return image.data.subarray(index, index + 3); };
+    // The sheet can fill the view, so compare with the fixed viewport background.
+    return Math.hypot(...Array.from(sample(image.width / 2, image.height / 2), value => value - 38)) > 35;
+  };
+  // The sheet fills the view once zoomed in, so clear the selection while empty space is still visible.
+  const deselect = async () => {
+    await canvas.click({ position: { x: box.width * .02, y: box.height * .5 } });
+    await expect.poll(async () => (await pose(page)).selected).toBeUndefined();
+  };
+  const picked = async () => {
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2); await painted(page);
+    return (await pose(page)).selected !== undefined;
+  };
+  const results: Record<string, boolean> = {};
+  for (const [label, key] of [['front', 'Numpad1'], ['back', 'Control+Numpad1']] as const) {
+    await canvas.focus(); await canvas.press(key);
+    await deselect();
+    // At the fitted distance, float32 view depth rounds in steps larger than the 0.01 offset.
+    expect(Math.abs((await pose(page)).camera.position[2])).toBeGreaterThan(5e5);
+    results[`${label} far`] = await drawn();
+    expect(await picked(), `${label} far`).toBe(results[`${label} far`]);
+    await canvas.press(key); await deselect();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let wheel = 0; wheel < 40; wheel++) await page.mouse.wheel(0, -400);
+    results[`${label} near`] = await drawn();
+    expect(await picked(), `${label} near`).toBe(results[`${label} near`]);
+  }
+  expect(results).toEqual({ 'front far': true, 'front near': true, 'back far': false, 'back near': false });
 });
 
 test('single Pan toggle preserves real drag semantics, pressed styles and geometry ownership', async ({ page }) => {
