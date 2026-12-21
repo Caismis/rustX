@@ -495,16 +495,20 @@ Preserve stable identities and explicit relationships. Two Sessions sharing X sh
 
 ### Implementation phases
 
-The [implementation plan](implementation-plan.md) assigns each contract, open engineering question and acceptance gate to one of four product Issues across three phases. FLEET-01 and FLEET-03 may span independently verifiable PRs.
+The [implementation plan](implementation-plan.md) divides release one into three phases and eight Issues. Each Issue has exactly one PR, with its own client scenario and [verification gate](verification/README.md#pr-gates).
 
-| Phase | Issue | Usable outcome |
-| --- | --- | --- |
-| 1. Professional environments | [WORKSPACE-01](implementation-plan.md#workspace-01) | Users independently create, reuse and manage native Workspaces |
-| 2. User-assembled teams | [FLEET-01](implementation-plan.md#fleet-01) | Existing Sessions exchange reliable messages under explicit collaboration authority |
-| 2. User-assembled teams | [FLEET-02](implementation-plan.md#fleet-02) | Users coordinate shared work and operate multiple native Sessions |
-| 3. Agent-assembled teams | [FLEET-03](implementation-plan.md#fleet-03) | Roots invite, spawn and recursively organize members with all three Workspace sources |
+| Phase | Implementation | GitHub Issue | Usable outcome | Verification |
+| --- | --- | --- | --- | --- |
+| 1. Professional environments | [WORKSPACE-01](implementation-plan.md#workspace-01) | [#729](https://github.com/Caismis/rustX/issues/729) | Create independent managed Workspaces from native templates | [Gate](verification/README.md#workspace-01) |
+| 2. User-assembled teams | [FLEET-01](implementation-plan.md#fleet-01) | [#730](https://github.com/Caismis/rustX/issues/730) | Bind existing Roots, manage topology and disband a stopped Fleet | [Gate](verification/README.md#fleet-01) |
+| 2. User-assembled teams | [FLEET-02](implementation-plan.md#fleet-02) | [#731](https://github.com/Caismis/rustX/issues/731) | Start Runs and deliver User Board posts through the native Inbox | [Gate](verification/README.md#fleet-02) |
+| 2. User-assembled teams | [FLEET-03](implementation-plan.md#fleet-03) | [#732](https://github.com/Caismis/rustX/issues/732) | Exchange asynchronous messages between authorized Roots | [Gate](verification/README.md#fleet-03) |
+| 2. User-assembled teams | [FLEET-04](implementation-plan.md#fleet-04) | [#733](https://github.com/Caismis/rustX/issues/733) | Coordinate tasks, AgentCards, file references and native Sessions | [Gate](verification/README.md#fleet-04) |
+| 3. Agent-assembled teams | [FLEET-05](implementation-plan.md#fleet-05) | [#734](https://github.com/Caismis/rustX/issues/734) | Let Roots propose a team and invite existing members with approval | [Gate](verification/README.md#fleet-05) |
+| 3. Agent-assembled teams | [FLEET-06](implementation-plan.md#fleet-06) | [#735](https://github.com/Caismis/rustX/issues/735) | Spawn specialists and record native resource origins at creation | [Gate](verification/README.md#fleet-06) |
+| 3. Agent-assembled teams | [FLEET-07](implementation-plan.md#fleet-07) | [#736](https://github.com/Caismis/rustX/issues/736) | Recruit recursively and manage retained resources by origin | [Gate](verification/README.md#fleet-07) |
 
-Deliver Workspace instantiation first for its standalone value. Fleet Core remains usable without it. Template Spawn integrates the two in Phase 3.
+WORKSPACE-01 and FLEET-01 can start independently. The Fleet Issues build on one another in order. FLEET-06 also requires WORKSPACE-01 for template instantiation. Capture immutable origin when each native resource is created in FLEET-06 so FLEET-07 can filter and manage it after disbanding.
 
 ### Engineering precedents
 
