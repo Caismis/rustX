@@ -98,6 +98,10 @@ impl SessionRuntimeManager {
             None
         };
         let retirement = {
+            let catalog = self.sessions.catalog.lock().await;
+            if archived {
+                catalog.require_archivable(&thread).map_err(error)?;
+            }
             let mut registry = self.registry.0.lock().expect("registry mutex");
             registry.check_session(&thread.session_id, &id)?;
             let resident = match (registry.entries.get(&id), candidate.as_ref()) {
@@ -319,6 +323,8 @@ impl SessionRuntimeManager {
             .await
             .map_err(error)?;
         let (residents, endpoint) = {
+            let catalog = self.sessions.catalog.lock().await;
+            catalog.require_unbound(session).map_err(error)?;
             let mut registry = self.registry.0.lock().expect("registry mutex");
             if !registry.retiring_sessions.insert(session.clone()) {
                 return Err(error("Session retirement already owns admission"));

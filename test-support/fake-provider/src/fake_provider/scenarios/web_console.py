@@ -698,6 +698,7 @@ SCENARIOS['web_geometry_streams'] = web_geometry_streams
 
 
 SCENARIOS['web_artifact_document'] = lambda: Scenario('web_artifact_document')
+SCENARIOS["web_fleet"] = lambda: Scenario("web_fleet")
 
 
 def web_model_errors() -> Scenario:

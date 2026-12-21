@@ -296,6 +296,14 @@ Neither client composes the archive. Execution coordination ends before history
 serialization, compression or transport backpressure. See the exact authority,
 cut, cancellation and safety contracts in [Session archive export](session-archive.md).
 
+## Stopped Fleets
+
+The [Fleet store](fleets.md#commit-and-recovery) owns membership, directed
+edges, limits, and command receipts in one SQLite database per ProductRoot.
+The Session catalog and runtime manager serialize joins with publication and
+residency claims. A Fleet owns no Session resources. Its deletion can commit
+in one transaction without any native file cleanup.
+
 ## Session ownership and local lifecycle exclusion (Issue #254)
 
 Session deletion cascades along durable ownership, never provenance. `/tree`

@@ -207,6 +207,7 @@ impl SessionCatalog {
         session_id: &SessionId,
         node_id: Option<&SessionNodeId>,
     ) -> Result<SessionSnapshot, SessionError> {
+        self.require_unbound(session_id)?;
         let next = self.build_current_node_document(session_id, node_id)?;
         self.commit(next)?;
         self.snapshot(session_id)

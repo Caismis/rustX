@@ -1011,6 +1011,7 @@ impl AppServerConnection {
                 | Method::SessionHistoryValueRead { .. }
                 | Method::SessionCreate { .. }
                 | Method::SessionName { .. }
+                | Method::FleetCommand { .. }
                 | Method::SessionDelete { .. }
                 | Method::SessionFork { .. }
                 | Method::SessionForkProjection { .. }

@@ -11,6 +11,8 @@ impl AppServerConnection {
         method: Method,
         request_owner: ServerOperation,
     ) -> Result<MethodResult, RpcError> {
+        let fleet_error =
+            |message: String| rpc_error(-32000, &message, Some(ErrorData::OperationFailed));
         match method {
             Method::ThreadToolsStage {
                 previous,
@@ -143,6 +145,10 @@ impl AppServerConnection {
             Method::SessionSwitchNode { target, node_id } => {
                 let route = self.route(&target)?;
                 let manager = self.host.manager().clone();
+                let switch = manager
+                    .begin_switch(&target.session_id)
+                    .await
+                    .map_err(manager_error)?;
                 let host = self.host.clone();
                 let routes = self.routes.clone();
                 let changed = self.changed.clone();
@@ -150,6 +156,7 @@ impl AppServerConnection {
                 tokio::spawn(async move {
                     let _request = request_owner;
                     let result = async {
+                        let _switch = switch;
                         manager
                             .unload_incarnation(&target.conversation_id, target.runtime_incarnation)
                             .await
@@ -187,6 +194,24 @@ impl AppServerConnection {
                             rpc_error(-32000, &reason.to_string(), Some(data))
                         })?;
                 Ok(MethodResult::SessionArchive { download })
+            }
+            Method::FleetList {} => {
+                let fleets = self
+                    .host
+                    .manager()
+                    .fleet_list()
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::Fleets { fleets })
+            }
+            Method::FleetCommand { command } => {
+                let outcome = self
+                    .host
+                    .manager()
+                    .fleet_command(command)
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::FleetCommand { outcome })
             }
             Method::SessionList {
                 query,

@@ -21,6 +21,7 @@ use crate::credentials::CredentialSnapshot;
 use crate::runtime::conversation_runtime::ConversationRuntime;
 use crate::runtime::identity::ConversationId;
 
+mod bindings;
 mod client;
 mod configuration;
 mod drain;

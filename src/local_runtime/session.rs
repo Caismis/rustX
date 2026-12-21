@@ -408,7 +408,7 @@ pub mod uploads;
 #[derive(Debug, Clone)]
 pub struct SessionCatalog {
     identities: Arc<dyn crate::runtime::identity::UuidV7Generator>,
-    product: crate::runtime::local_storage::ProductRoot,
+    pub(super) product: crate::runtime::local_storage::ProductRoot,
     root: PathBuf,
     path: PathBuf,
     document: CatalogDocument,
@@ -425,6 +425,18 @@ pub struct SessionCatalog {
 }
 
 impl SessionCatalog {
+    pub(super) fn require_unbound(&self, id: &SessionId) -> Result<(), SessionError> {
+        if super::fleet::binding(&self.product, id)
+            .map_err(|detail| SessionError::Catalog { detail })?
+            .is_some()
+        {
+            return Err(SessionError::Catalog {
+                detail: "Remove the Session from its Fleet first".into(),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn uses_workspace(&self, id: uuid::Uuid, path: &std::path::Path) -> bool {
         self.document
             .sessions

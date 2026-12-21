@@ -33,6 +33,7 @@ pub mod config;
 pub mod configuration;
 mod diagnostics;
 pub(crate) mod dispatcher;
+pub mod fleet;
 mod initialization;
 pub mod launch;
 #[cfg(test)]

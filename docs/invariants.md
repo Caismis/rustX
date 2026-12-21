@@ -7542,6 +7542,15 @@ unused Session. Metadata reads never resolve configuration or compose resources.
 The [durable Session contract](durable-sessions.md) defines explicit input fields,
 schema refusal, settings CAS, allocation exclusion and catalog commit points.
 
+### Stopped Fleet bindings
+
+A Session belongs to at most one [Fleet](fleets.md) in its ProductRoot.
+Join pins its current unarchived Conversation until removal or disband.
+The binding survives unload, restart, and client disconnect. Check the exact
+Conversation at writable admission, including retries and replacement.
+Reject branch publication, node selection, archive of the bound Conversation,
+and Session deletion while bound. A Fork inherits no membership.
+
 ### Lineage preserves canonical history and historical projection boundaries
 
 A LineageSeed retains the canonical prefix in commit order, ordinary append

@@ -355,6 +355,7 @@ impl SessionCatalog {
         parent: SessionNodeId,
         origin: SessionNodeOrigin,
     ) -> Result<SessionSnapshot, SessionError> {
+        self.require_unbound(session_id)?;
         let next = self.build_node_document(session_id, prepared, parent, origin)?;
         crate::runtime::process_death::reach("before:publish_node");
         self.commit(next)?;

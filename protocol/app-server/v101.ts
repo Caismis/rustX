@@ -807,6 +807,16 @@ export type Request1 =
       };
     }
   | {
+      method: 'fleet/list';
+      params: {};
+    }
+  | {
+      method: 'fleet/command';
+      params: {
+        command: FleetCommand;
+      };
+    }
+  | {
       method: 'session/list';
       params: {
         query?: string | null;
@@ -2084,6 +2094,46 @@ export type SubagentId = string;
 export type RuntimeClientCursor = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FleetAction".
+ */
+export type FleetAction =
+  | {
+      name: string;
+      max_active_members: number;
+      kind: 'create';
+    }
+  | {
+      fleet_id: string;
+      session_id: SessionId;
+      conversation_id: ConversationId;
+      kind: 'join';
+    }
+  | {
+      fleet_id: string;
+      expected_revision: string;
+      membership_id: string;
+      kind: 'remove';
+    }
+  | {
+      fleet_id: string;
+      expected_revision: string;
+      source: string;
+      target: string;
+      enabled: boolean;
+      kind: 'set_edge';
+    }
+  | {
+      fleet_id: string;
+      max_active_members: number;
+      kind: 'set_limit';
+    }
+  | {
+      fleet_id: string;
+      expected_revision: string;
+      kind: 'disband';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "DynamicTools".
  */
 export type DynamicTools = HostToolDefinition[] | HostCatalog;
@@ -3259,6 +3309,14 @@ export type Response = Success | Failure;
  * via the `definition` "MethodResult".
  */
 export type MethodResult =
+  | {
+      fleets: Fleet[];
+      type: 'fleets';
+    }
+  | {
+      outcome: FleetOutcome;
+      type: 'fleet_command';
+    }
   | {
       duplicate: boolean;
       type: 'host_upload_accepted';
@@ -11315,6 +11373,14 @@ export interface PresentationCapabilities {
   reviews: boolean;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FleetCommand".
+ */
+export interface FleetCommand {
+  command_id: string;
+  action: FleetAction;
+}
+/**
  * Deliberate Session-owned intent. Effective configuration is never persisted.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -12511,6 +12577,43 @@ export interface Success {
   jsonrpc: JsonRpcVersion;
   id: AppServerRequestId;
   result: MethodResult;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Fleet".
+ */
+export interface Fleet {
+  revision: string;
+  fleet_id: string;
+  name: string;
+  max_active_members: number;
+  members: FleetMember[];
+  edges: FleetEdge[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FleetMember".
+ */
+export interface FleetMember {
+  membership_id: string;
+  session_id: SessionId;
+  conversation_id: ConversationId;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FleetEdge".
+ */
+export interface FleetEdge {
+  source: string;
+  target: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FleetOutcome".
+ */
+export interface FleetOutcome {
+  fleet_id: string;
+  membership_id?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

@@ -13,6 +13,7 @@ mod configuration;
 mod control;
 pub(crate) mod delivery;
 pub(crate) mod environment;
+mod fleet;
 mod history;
 mod hosted;
 mod model_catalog;

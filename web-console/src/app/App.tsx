@@ -83,6 +83,8 @@ import { ResourceSurface } from './resources/ResourceSurface';
 import { IconPluginPinwheelOutline16 } from '../presentation/primitives/icons';
 import {McpIcon} from './resources/mcp/McpIcon';
 import { SidebarIcon } from '../presentation/sidebar/SidebarIcon';
+import { NetworkIcon } from 'lucide-react';
+import { FleetPage } from './FleetPage';
 import { TaskManagerPage } from './scheduler/TaskManagerPage';
 import { TaskDetail, TaskTabTitle } from './scheduler/TaskDetail';
 import { TaskNavigationProvider, SchedulerNotices } from './scheduler/SessionTasks';
@@ -318,6 +320,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     else if (!sameValue(owner.route, route)) {
       if (route.kind === 'workflows') shell.send({ type: 'WORKFLOWS' });
       else if (route.kind === 'schedules') shell.send({ type: 'SCHEDULES' });
+      else if (route.kind === 'fleets') shell.send({ type: 'FLEETS' });
       else if (route.kind === 'new-conversation') shell.send({ type: 'DRAFT' });
       else shell.send({ type: 'RESOURCES', module: route.kind });
     }
@@ -401,6 +404,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         { id: 'hooks', label: tx('resources:hooks.title'), icon: <SidebarIcon name="webhook"/>, select: () => shell.send({type:'RESOURCES',module:'hooks'}) },
         { id: 'skills', label: tx('resources:skills.title'), icon: <SidebarIcon name="sparkles"/>, select: () => shell.send({type:'RESOURCES',module:'skills'}) },
         { id: 'plugins', label: tx('resources:plugins.title'), icon: <IconPluginPinwheelOutline16 size={18}/>, select: () => shell.send({type:'RESOURCES',module:'plugins'}) },
+        { id: 'fleets', label: tx('sidebar:navigation.fleets'), icon: <NetworkIcon size={18}/>, select: () => shell.send({ type: 'FLEETS' }) },
         { id: 'schedules', label: tx('sidebar:navigation.schedules'), icon: <SidebarIcon name="clock"/>, select: () => shell.send({ type: 'SCHEDULES' }) },
       ]}
       settings={{ id: 'settings', label: tx('settings:settings.settings'), icon: <SidebarIcon name="settings"/>, select: () => shell.send({ type: 'SETTINGS' }) }}
@@ -445,6 +449,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     <OverlayScope className="primary-page" active={settingsOpen}>
       <Settings openSubagents={() => shell.send({ type: 'RESOURCES', module: 'subagents' })} visible={settingsOpen} associations={associations} navigation={navigationActor} connection={connection} client={client} host={workspaceHost} theme={theme} setTheme={setTheme} />
     </OverlayScope>
+    {primaryRoute.kind === 'fleets' && <FleetPage key={JSON.stringify([state.generation, state.authorityRevision, state.connection])} client={client} sessions={state.sessions} openSession={openTaskSession}/>}
     {primaryRoute.kind === 'schedules' && <TaskManagerPage client={client} sessionId={activeSessionId} openSession={openTaskSession}/>}
     {primaryRoute.kind === 'workflows' && <WorkflowsSurface surface={workflows} authority={workspaceAuthority} />}
     {primaryRoute.kind === 'hooks' && <OverlayScope key={`hooks:${state.authorityRevision}`} className="primary-page" active><HooksPage client={client} session={activeSummary}/></OverlayScope>}

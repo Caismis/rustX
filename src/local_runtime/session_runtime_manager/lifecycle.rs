@@ -120,6 +120,7 @@ impl SessionRuntimeManager {
             .map_err(error)?;
         let id = target.conversation_id;
         let node = target.id;
+        let _binding = self.binding_claim(session, &id).await?;
         let mut registry = self.registry.0.lock().expect("registry mutex");
         registry.check_session(session, &id)?;
         if !registry.failed_submissions.contains_key(&id) {
@@ -157,6 +158,7 @@ impl SessionRuntimeManager {
             .await;
         let start = loop {
             let (start, storage) = {
+                let _binding = self.binding_claim(session, &target.conversation_id).await?;
                 let mut registry = self.registry.0.lock().expect("registry mutex");
                 registry.check_session(session, &target.conversation_id)?;
                 if receipt.accepted.is_cancelled() {
@@ -272,6 +274,7 @@ impl SessionRuntimeManager {
             #[cfg(test)]
             self.probe(&id).before_load_registration.park().await;
             let (flight, conflict) = {
+                let binding = self.binding_claim(session, &id).await?;
                 let mut registry = self.registry.0.lock().expect("registry mutex");
                 if let Err(conflict) = registry.check_session(session, &id) {
                     let RuntimeManagerError::SessionAlreadyResident {
@@ -295,6 +298,7 @@ impl SessionRuntimeManager {
                         Some(Entry::Loaded(runtime)) => {
                             let (identity, resident) = (runtime.identity.clone(), runtime.clone());
                             drop(registry);
+                            drop(binding);
                             self.rebind_configuration_runtime(session, &resident);
                             return Ok(identity);
                         }
@@ -350,6 +354,9 @@ impl SessionRuntimeManager {
     ) -> Result<(), RuntimeManagerError> {
         loop {
             let flight = {
+                let _binding = self
+                    .binding_claim(&binding.session_id, &binding.conversation_id)
+                    .await?;
                 let mut state = self.registry.0.lock().expect("registry mutex");
                 if !state.schedule_open {
                     return Err(error("Scheduler admission is closed"));
@@ -956,6 +963,7 @@ impl SessionRuntimeManager {
                 .map_err(error)?;
             let id = target.conversation_id.clone();
             let (flight, claimed) = {
+                let _binding = self.binding_claim(session, &id).await?;
                 let mut registry = self.registry.0.lock().expect("registry mutex");
                 registry.check_session(session, &id)?;
                 match registry.entries.get(&id) {

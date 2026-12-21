@@ -1,0 +1,240 @@
+use super::*;
+use FleetAction::{Create, Disband, Join, Remove, SetEdge, SetLimit};
+
+fn run(root: &ProductRoot, id: &str, action: FleetAction) -> Result<FleetOutcome, String> {
+    execute(
+        root,
+        &FleetCommand {
+            command_id: id.to_owned(),
+            action,
+        },
+        || Ok(()),
+    )
+}
+
+fn create(root: &ProductRoot, id: &str) -> String {
+    run(
+        root,
+        id,
+        Create {
+            name: id.to_owned(),
+            max_active_members: 3,
+        },
+    )
+    .unwrap()
+    .fleet_id
+}
+
+#[test]
+fn departure_is_local_and_rejoin_does_not_revive_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ProductRoot::create(dir.path()).unwrap();
+    let fleet_id = create(&root, "team");
+    let join = |session_id| Join {
+        fleet_id: fleet_id.clone(),
+        session_id,
+        conversation_id: ConversationId::generate(),
+    };
+    let session = SessionId::generate();
+    let first = join(session.clone());
+    let a = run(&root, "a", first.clone())
+        .unwrap()
+        .membership_id
+        .unwrap();
+    let b = run(&root, "b", join(SessionId::generate()))
+        .unwrap()
+        .membership_id
+        .unwrap();
+    let c = run(&root, "c", join(SessionId::generate()))
+        .unwrap()
+        .membership_id
+        .unwrap();
+    let root = ProductRoot::existing(dir.path()).unwrap();
+    assert!(run(&root, "full", join(SessionId::generate())).is_err());
+    assert!(
+        run(
+            &root,
+            "shrink",
+            SetLimit {
+                fleet_id: fleet_id.clone(),
+                max_active_members: 2
+            }
+        )
+        .is_err()
+    );
+    let edge = |source: &String, target: &String| SetEdge {
+        expected_revision: list(&root).unwrap()[0].revision.clone(),
+        fleet_id: fleet_id.clone(),
+        source: source.clone(),
+        target: target.clone(),
+        enabled: true,
+    };
+    let stale = edge(&a, &b);
+    run(&root, "ab", stale.clone()).unwrap();
+    assert_stale_edits_rejected(&root, &fleet_id, &a, stale);
+    run(&root, "ca", edge(&c, &a)).unwrap();
+    run(&root, "bc", edge(&b, &c)).unwrap();
+    run(
+        &root,
+        "remove",
+        Remove {
+            expected_revision: list(&root).unwrap()[0].revision.clone(),
+            fleet_id: fleet_id.clone(),
+            membership_id: a.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(binding(&root, &session).unwrap(), None);
+    assert!(run(&root, "stale", edge(&a, &b)).is_err());
+    assert_eq!(
+        run(&root, "a", first.clone())
+            .unwrap()
+            .membership_id
+            .as_ref(),
+        Some(&a)
+    );
+    assert_eq!(list(&root).unwrap()[0].members.len(), 2);
+    assert_ne!(run(&root, "again", first).unwrap().membership_id, Some(a));
+    assert_eq!(
+        list(&root).unwrap()[0].edges,
+        [FleetEdge {
+            source: b,
+            target: c
+        }]
+    );
+}
+
+#[test]
+fn concurrent_joins_have_one_winner_across_fleets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ProductRoot::create(dir.path()).unwrap();
+    let session_id = SessionId::generate();
+    let conversation_id = ConversationId::generate();
+    let ids = [create(&root, "one"), create(&root, "two")];
+    let barrier = std::sync::Barrier::new(2);
+    let join = |id: &String| {
+        barrier.wait();
+        run(
+            &root,
+            &format!("join-{id}"),
+            Join {
+                fleet_id: id.clone(),
+                session_id: session_id.clone(),
+                conversation_id: conversation_id.clone(),
+            },
+        )
+    };
+    std::thread::scope(|scope| {
+        let handles = ids.each_ref().map(|id| {
+            let join = &join;
+            scope.spawn(move || join(id))
+        });
+        let results = handles.map(|handle| handle.join().unwrap());
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(
+            results
+                .iter()
+                .any(|r| r.as_ref().is_err_and(|e| e.contains("already belongs")))
+        );
+    });
+    assert_eq!(
+        binding(&ProductRoot::existing(dir.path()).unwrap(), &session_id).unwrap(),
+        Some(conversation_id)
+    );
+}
+
+#[test]
+fn disband_rolls_back_before_commit_and_replays_after_lost_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ProductRoot::create(dir.path()).unwrap();
+    let fleet_id = create(&root, "team");
+    let session_id = SessionId::generate();
+    run(
+        &root,
+        "join",
+        Join {
+            fleet_id: fleet_id.clone(),
+            session_id: session_id.clone(),
+            conversation_id: ConversationId::generate(),
+        },
+    )
+    .unwrap();
+    let action = Disband {
+        expected_revision: list(&root).unwrap()[0].revision.clone(),
+        fleet_id: fleet_id.clone(),
+    };
+    assert!(run(&root, "join", action.clone()).is_err());
+    {
+        let mut db = open(&dir.path().join("fleet.sqlite3")).unwrap();
+        let tx = db.transaction().unwrap();
+        apply(&tx, &action).unwrap();
+    }
+    assert!(binding(&root, &session_id).unwrap().is_some());
+    let result = run(&root, "delete", action.clone()).unwrap();
+    let root = ProductRoot::existing(dir.path()).unwrap();
+    assert_eq!(run(&root, "delete", action).unwrap(), result);
+    assert_eq!(create(&root, "team"), fleet_id);
+    assert_eq!(list(&root).unwrap(), Vec::<Fleet>::new());
+    assert_eq!(binding(&root, &session_id).unwrap(), None);
+}
+
+#[test]
+fn rejected_join_replays_after_validation_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ProductRoot::create(dir.path()).unwrap();
+    let command = FleetCommand {
+        command_id: "join".into(),
+        action: Join {
+            fleet_id: create(&root, "team"),
+            session_id: SessionId::generate(),
+            conversation_id: ConversationId::generate(),
+        },
+    };
+    let rejected = execute(&root, &command, || Err("Busy".into()));
+    assert_eq!(rejected, Err("Busy".into()));
+    assert_eq!(execute(&root, &command, || Ok(())), rejected);
+    assert_eq!(list(&root).unwrap()[0].members, Vec::<FleetMember>::new());
+}
+
+#[test]
+fn interrupted_initialization_does_not_block_session_claims() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ProductRoot::create(dir.path()).unwrap();
+    let db = Connection::open(dir.path().join("fleet.sqlite3")).unwrap();
+    db.execute_batch(include_str!("schema.sql").split_once("COMMIT;").unwrap().0)
+        .unwrap();
+    drop(db);
+    assert_eq!(binding(&root, &SessionId::generate()).unwrap(), None);
+}
+
+fn assert_stale_edits_rejected(
+    root: &ProductRoot,
+    fleet_id: &str,
+    member: &str,
+    stale: FleetAction,
+) {
+    let SetEdge {
+        ref expected_revision,
+        ..
+    } = stale
+    else {
+        unreachable!()
+    };
+    let remove = Remove {
+        fleet_id: fleet_id.into(),
+        membership_id: member.into(),
+        expected_revision: expected_revision.clone(),
+    };
+    let disband = Disband {
+        fleet_id: fleet_id.into(),
+        expected_revision: expected_revision.clone(),
+    };
+    for (id, action) in [
+        ("stale-edge", stale),
+        ("stale-remove", remove),
+        ("stale-disband", disband),
+    ] {
+        assert!(run(root, id, action).unwrap_err().contains("Fleet changed"));
+    }
+    assert_eq!(list(root).unwrap()[0].edges.len(), 1);
+}

@@ -14,6 +14,7 @@ import { statusSource } from './workflow-fixtures';
 let server: Server;
 beforeEach(() => {
   localStorage.clear(); server = new Server();
+  server.handlers.set('fleet/list', () => ({ type: 'fleets', fleets: [] }));
   server.handlers.set('workflow/list', () => ({ type: 'workflow_library', library: { target: { kind: 'user' }, directory: '/workflows', absent_revision: 'missing', diagnostic: null, files: [] } }));
 });
 afterEach(() => { cleanup(); server.client.disconnect(); });
@@ -46,7 +47,7 @@ it('Home is the only secondary sidebar, active Home expands it without replacing
   expect(executableRequests(at)).toEqual([]);
 });
 
-it.each(['Workflows', 'Scheduled Tasks', 'Settings'])('%s is an independent page and Home restores Session, text, files and editor identity', async name => {
+it.each(['Workflows', 'Scheduled Tasks', 'Fleets', 'Settings'])('%s is an independent page and Home restores Session, text, files and editor identity', async name => {
   await mounted();
   const editor = screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
   fireEvent.change(editor, { target: { value: 'Unsent Session draft' } });

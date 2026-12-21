@@ -813,6 +813,12 @@ pub enum Method {
     ServerDiagnostics {},
     #[serde(rename = "session/exportPrepare")]
     SessionExportPrepare { session_id: SessionId },
+    #[serde(rename = "fleet/list")]
+    FleetList {},
+    #[serde(rename = "fleet/command")]
+    FleetCommand {
+        command: crate::local_runtime::fleet::FleetCommand,
+    },
     #[serde(rename = "session/list")]
     SessionList {
         query: Option<String>,
@@ -1581,6 +1587,7 @@ impl Method {
             | Self::AgentTurns { .. }
             | Self::ServerInfo { .. }
             | Self::ServerDiagnostics { .. }
+            | Self::FleetList {}
             | Self::SessionList { .. }
             | Self::SessionRead { .. }
             | Self::SessionHistory { .. }
@@ -1687,6 +1694,7 @@ impl Method {
             | Self::SessionFork { .. }
             | Self::SessionForkProjection { .. }
             | Self::SessionBranch { .. }
+            | Self::FleetCommand { .. }
             | Self::SessionDelete { .. }
             | Self::SessionRecoverDeletion { .. }
             | Self::SessionAttach { .. }
@@ -2020,6 +2028,8 @@ pub struct ArtifactPage {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MethodResult {
+    Fleets { fleets: Vec<crate::local_runtime::fleet::Fleet> },
+    FleetCommand { outcome: crate::local_runtime::fleet::FleetOutcome },
     HostUploadAccepted { duplicate: bool },
     Skills {
         page: crate::local_runtime::skill_management::SkillPage,

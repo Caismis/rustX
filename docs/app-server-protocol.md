@@ -1005,6 +1005,8 @@ clears it. Superseded source completions cannot publish stale tools or failures.
 
 ## Methods and native owners
 
+See [Fleets](fleets.md) for `fleet/list`, `fleet/command`, and the native Session operations that membership restricts.
+
 | Methods | Owner and semantics |
 | --- | --- |
 | `initialize`, `server/info` | Connection negotiation and server capabilities |
