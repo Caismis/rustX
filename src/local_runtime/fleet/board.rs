@@ -14,6 +14,30 @@ pub enum BoardTarget {
 
 #[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub struct BoardFile {
+    pub path: String,
+    pub description: Option<String>,
+}
+
+impl BoardFile {
+    pub(super) fn resolve(&mut self, workspace: &std::path::Path) -> Result<(), String> {
+        if self.path.trim().is_empty() {
+            return Err("Expected a file path".into());
+        }
+        self.path = workspace
+            .join(&self.path)
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "Expected a UTF-8 file path")?;
+        Ok(())
+    }
+}
+
+// Leave room for the RPC envelope, cursor and separators in a 1 MiB record.
+const PAGE_BYTES: usize = 900 * 1024;
+
+#[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct BoardPost {
     pub fleet_id: String,
     pub fleet_name: String,
@@ -22,6 +46,7 @@ pub struct BoardPost {
     pub sender: String,
     pub recipients: Vec<FleetMember>,
     pub body: String,
+    pub files: Vec<BoardFile>,
 }
 
 impl BoardPost {
@@ -32,7 +57,7 @@ impl BoardPost {
         )
     }
     pub(crate) fn text(&self, member: &FleetMember) -> String {
-        format!(
+        let mut text = format!(
             "[Fleet {} ({}) · Run {} · {} · Message {} · Membership {} · Session {} · Conversation {}]\n{}",
             serde_json::to_string(&self.fleet_name).expect("name"),
             self.fleet_id,
@@ -43,7 +68,12 @@ impl BoardPost {
             member.session_id,
             member.conversation_id,
             self.body
-        )
+        );
+        if !self.files.is_empty() {
+            text.push_str("\nShared file references (read on demand with your own permissions): ");
+            text.push_str(&serde_json::to_string(&self.files).expect("Board files"));
+        }
+        text
     }
 }
 
@@ -79,7 +109,20 @@ pub(super) fn publish(
     sender: Option<&str>,
     target: &BoardTarget,
     body: &str,
+    files: Vec<BoardFile>,
 ) -> Result<String, Failure> {
+    if files.len() > 16
+        || files.iter().any(|file| {
+            !std::path::Path::new(&file.path).is_absolute()
+                || file.path.contains('\0')
+                || file.path.len() > 4096
+                || file.description.as_ref().is_some_and(|d| d.len() > 1024)
+        })
+    {
+        return Err(Failure::Rejected(
+            "Expected up to 16 absolute file paths (4096 bytes each) with descriptions up to 1024 bytes",
+        ));
+    }
     if body.trim().is_empty() || body.len() > 65536 {
         return Err(Failure::Rejected(
             "Expected a Board message of 1–65536 bytes",
@@ -131,14 +174,21 @@ pub(super) fn publish(
         sender: sender.unwrap_or("User").into(),
         recipients,
         body: body.into(),
+        files,
     };
+    let published = serde_json::to_string(&post).expect("Board post");
+    if published.len() > PAGE_BYTES {
+        return Err(Failure::Rejected(
+            "Board post and recipients exceed the page limit",
+        ));
+    }
     db.execute(
         "INSERT INTO board(fleet,run,message,published,settled) VALUES(?,?,?,?,?)",
         params![
             fleet,
             run,
             post.message_id,
-            serde_json::to_string(&post).expect("Board post"),
+            published,
             post.recipients.is_empty()
         ],
     )?;
@@ -174,22 +224,29 @@ pub(super) fn read_page(
         .transpose()
         .map_err(|_| "Invalid Board cursor")?
         .unwrap_or(i64::MAX);
-    let mut posts = db
-        .prepare(
-            "SELECT seq,published FROM board WHERE fleet=? AND seq<? ORDER BY seq DESC LIMIT 33",
-        )
-        .map_err(database)?
-        .query_map(params![fleet, cursor], decode)
-        .map_err(database)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(database)?;
-    let before = (posts.len() > 32).then(|| {
-        posts.pop();
-        posts[31].0.to_string()
-    });
+    let mut stmt = db.prepare(
+        "SELECT seq,published,length(CAST(published AS BLOB)) FROM board WHERE fleet=? AND seq<? ORDER BY seq DESC LIMIT 33",
+    ).map_err(database)?;
+    let mut rows = stmt.query(params![fleet, cursor]).map_err(database)?;
+    let mut posts = Vec::new();
+    let mut remaining = PAGE_BYTES;
+    let mut last = None;
+    while let Some(row) = rows.next().map_err(database)? {
+        let size: usize = row.get(2).map_err(database)?;
+        if posts.len() == 32 || size > remaining {
+            return Ok(BoardPage {
+                posts,
+                before: last,
+            });
+        }
+        let (seq, post) = decode(row).map_err(database)?;
+        remaining -= size;
+        last = Some(seq.to_string());
+        posts.push(post);
+    }
     Ok(BoardPage {
-        posts: posts.into_iter().map(|(_, post)| post).collect(),
-        before,
+        posts,
+        before: None,
     })
 }
 

@@ -1,17 +1,20 @@
 # Group existing Sessions in a Fleet
 
-Open **Fleets** in the Web Console. Enter a name and a positive member limit,
+Open **Fleets** in the Web Console and select **New Fleet**. Enter a name and a positive member limit,
 then select **Create Fleet**. The Fleet stays stopped. It does not send messages,
 start work, or grant access to another Session.
 
-1. Select **Add session** and choose an existing Root Session. Repeat to add a second member.
-2. Expand **Outgoing connections** on the sender. Select **Connect** beside the recipient.
-   Add the reverse connection separately if you want both directions.
-3. To change capacity, enter a **Member limit** and select **Save limit**.
+1. Open **Members**, select **Add session** and choose an existing Root Session. Repeat to add a second member.
+2. Open **Connections**. Click a member card to see details and select **Connect** beside the recipient.
+   Double-click the card to open that member's Session. You can also select **Open session** in the details panel.
+   Each curve points from a sender to a recipient. Add the reverse connection separately for two-way delivery.
+   Drag the background to pan or drag a member to move it. Use **Zoom to fit** to bring everyone into view.
+   Moving a member changes only the local layout.
+3. Open **Fleet actions**, select **Member limit** and then **Save limit**.
    Every member counts, including unloaded and disconnected Sessions.
 4. Select **Remove member** to release one Session. Review the connections that will disappear.
    Other members keep their connections to each other. Rejoining creates a fresh membership.
-5. Select **Disband Fleet** to release all members and delete the topology.
+5. Open **Fleet actions** and select **Disband Fleet** to release all members and delete the topology.
    Sessions keep their files, history, settings, and running work.
 
 Use **Refresh** to see edits from another client. A Session can belong to only
@@ -48,7 +51,8 @@ input through native steering. An idle recipient can start a new Attempt.
 
 | Root tool | Use |
 | --- | --- |
-| `fleet_info` | Read the Fleet name and ID, Run ID, and your membership ID. |
+| `fleet_info` | Read the Fleet name and ID, Run ID, your membership ID and your AgentCard. |
+| `fleet_task` | List, inspect, create, claim, assign, edit, report progress, release, complete or cancel shared tasks. |
 | `fleet_peers` | List other members, including disconnected ones. `can_send` means you can address the peer. `can_receive` means the peer can address you. |
 | `fleet_post` | Send `body` and `target`. For `members`, supply distinct `membership_ids` with direct outgoing connections. `all` addresses every outgoing peer once. An empty list leaves a public note. |
 | `fleet_board_read` | Read up to 32 posts across Runs. Pass `before` from the last page to read older posts. A null cursor ends the history. |
@@ -68,7 +72,44 @@ original model input and tool catalog. Stop or removal invalidates outstanding
 calls. Restarting or rejoining requires a new Attempt. A Fork keeps history
 without inheriting executable delegation or the source membership.
 
+## Coordinate work
+
+Open **Tasks** in a Fleet. Create a task, then assign it to a member. You can
+reassign, edit, release, complete or cancel open tasks even when the team is
+stopped. Assignment leaves the Session idle if it was idle. Post the task ID
+to the Board to request action. Session Todos stay separate.
+
+Members can claim pending work or assign it over a direct outgoing edge.
+The creator can edit or cancel pending work. The assignee can replace the
+progress report, release, complete or cancel the task. Removing the assignee
+releases unfinished work. Stop preserves assignments. Closed tasks retain
+attribution and cannot reopen.
+
+Open **AgentCard** to edit a member's name, duties or supplemental description.
+Members can edit only their own supplemental description. Effective capabilities
+come from the loaded Session. Unavailable facts do not imply an empty skill list.
+Choose **Open session** to work in the native conversation. Return through
+**Fleets** in the Session menu.
+
+Use **Add file reference** to include an absolute path and an optional description.
+Every member can see the path. A member's `fleet_post` can also use a path relative
+to its Workspace. The Board records the absolute path at publication. A reader
+needs its own permission to open the current file. Changing or deleting the file
+does not cause another delivery.
+
 ## App Server commands
+
+Send `fleet_id` and a tagged `request` to `fleet/task` or `fleet/card`. The
+corresponding member tools take the request directly. For tasks, use `list`
+with `after` from `next_after`, or `inspect` with `task_id`. Give each mutation
+a unique `operation_id`. Reuse the exact request after a lost response. Except
+for `create`, include `task_id` and `expected_revision`. A `conflict` returns
+the current task. Review it before making a new change.
+
+For cards, use `list` with `after` from `next`, or `describe` with `membership_id`.
+Use `update` with the membership ID and the fields to change. An empty string
+clears a field. On Board posts, `files` accepts up to 16 objects with `path`
+and optional `description`.
 
 Read the roster with `fleet/list` and empty parameters. The `fleets` result includes
 each team's ID, revision, name, limit, members, and directed edges. Send `fleet/command`

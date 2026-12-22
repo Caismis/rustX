@@ -108,6 +108,7 @@ fn fleet_writer_child() {
             fleet_id: fleet_id.clone(),
             run_id,
             target: BoardTarget::All,
+            files: vec![],
             body: "work".into(),
         },
     );

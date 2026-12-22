@@ -14,11 +14,12 @@ use crate::tools::types::{
 use schemars::JsonSchema;
 use std::sync::Arc;
 
-pub(crate) const NAMES: [&str; 4] = [
+pub(crate) const NAMES: [&str; 5] = [
     "fleet_info",
     "fleet_peers",
     "fleet_post",
     "fleet_board_read",
+    "fleet_task",
 ];
 
 #[derive(JsonSchema)]
@@ -27,6 +28,7 @@ struct Empty {}
 
 #[derive(Clone)]
 pub(crate) struct FleetBinding {
+    pub observer: crate::local_runtime::session_runtime_manager::status::FleetObserver,
     pub root: ProductRoot,
     pub session: crate::runtime::identity::SessionId,
     pub changed: Arc<tokio::sync::Notify>,
@@ -75,18 +77,23 @@ impl FleetTools {
             ),
             (
                 NAMES[1],
-                "List all other members. can_send means you can address that membership directly. can_receive means it can address you.",
-                input_schema::<Empty>(),
+                "List peers, describe a membership or update your own supplemental description. Claims do not grant permissions. can_send means direct outgoing reachability.",
+                input_schema::<fleet::FleetCardRequest>(),
             ),
             (
                 NAMES[2],
-                "Publish a public Board message. Use members with exact outgoing membership IDs, or all for every outgoing peer. Delivery is asynchronous. Do not wait for a reply.",
+                "Publish a public Board message. Use members with exact outgoing membership IDs, or all for every outgoing peer. File paths are visible to all members and resolve from your Workspace. Delivery is asynchronous. Do not wait for a reply.",
                 input_schema::<MemberPost>(),
             ),
             (
                 NAMES[3],
                 "Read public Board history newest first across Runs. Pass the returned before cursor for older posts. History does not delegate work.",
                 input_schema::<BoardRead>(),
+            ),
+            (
+                NAMES[4],
+                "List, inspect or change shared tasks. Use a unique operation_id per change and reuse it only for an identical retry. Review conflicts before changing the revision. Claim pending work for yourself or assign to an outgoing peer. Task changes do not notify anyone. Use fleet_post to request action.",
+                input_schema::<fleet::FleetTaskRequest>(),
             ),
         ];
         base.compose(tools.into_iter().map(|(name, description, input_schema)| {
@@ -133,6 +140,8 @@ impl FleetTools {
             .map_err(|error| error.to_string())?;
         let result = fleet::collaborate(
             &self.binding.root,
+            context.workspace.root(),
+            &self.binding.observer,
             &self.grant,
             &operation,
             &invocation.tool_name,

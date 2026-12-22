@@ -1,4 +1,5 @@
 use super::*;
+use crate::local_runtime::session_runtime_manager::status::FleetObserver;
 use FleetAction::{Create, Disband, Join, Remove, SetEdge, SetLimit};
 
 fn run(root: &ProductRoot, id: &str, action: FleetAction) -> Result<FleetOutcome, String> {
@@ -77,6 +78,7 @@ fn board_pages_freeze_the_roster_and_reject_expired_runs() {
         fleet_id: fleet_id.clone(),
         run_id,
         target,
+        files: vec![],
         body: "note".into(),
     };
     for (id, target) in [
@@ -111,8 +113,17 @@ fn board_pages_freeze_the_roster_and_reject_expired_runs() {
     assert_eq!(oldest.posts[0].recipients.len(), 1);
     assert_eq!(Some(&oldest.posts[0].message_id), first.message_id.as_ref());
     assert!(oldest.before.is_none());
-    let read =
-        |grant: &FleetAuthority, args| collaborate(&root, grant, "", "fleet_board_read", args);
+    let read = |grant: &FleetAuthority, args| {
+        collaborate(
+            &root,
+            root.root(),
+            &FleetObserver::default(),
+            grant,
+            "",
+            "fleet_board_read",
+            args,
+        )
+    };
     assert_eq!(
         read(&grant, serde_json::json!({"before":newest.before})).unwrap(),
         serde_json::json!(oldest)
@@ -174,9 +185,27 @@ fn assert_peer_discovery(
     b: &FleetMember,
     c: &FleetMember,
 ) {
-    let info = collaborate(root, sender, "", "fleet_info", serde_json::json!({})).unwrap();
+    let info = collaborate(
+        root,
+        root.root(),
+        &FleetObserver::default(),
+        sender,
+        "",
+        "fleet_info",
+        serde_json::json!({}),
+    )
+    .unwrap();
     assert_eq!(info["membership_id"], a.membership_id);
-    let peers = collaborate(root, sender, "", "fleet_peers", serde_json::json!({})).unwrap();
+    let peers = collaborate(
+        root,
+        root.root(),
+        &FleetObserver::default(),
+        sender,
+        "",
+        "fleet_peers",
+        serde_json::json!({}),
+    )
+    .unwrap();
     assert_eq!(peers["peers"][0]["membership_id"], b.membership_id);
     assert_eq!(peers["peers"][0]["can_send"], true);
     assert_eq!(peers["peers"][0]["can_receive"], false);
@@ -216,14 +245,12 @@ fn member_publication_freezes_direct_edges_and_replays_only_for_the_original_sen
     edge("ab", &a, &b, true);
     edge("bc", &b, &c, true);
     assert_peer_discovery(&root, &sender, &a, &b, &c);
+    let observer = FleetObserver::default();
+    let call = |who: &FleetAuthority, id: &str, tool: &str, args| {
+        collaborate(&root, root.root(), &observer, who, id, tool, args)
+    };
     let post = |who: &FleetAuthority, id: &str, target, body: &str| {
-        collaborate(
-            &root,
-            who,
-            id,
-            "fleet_post",
-            json!({"target":target,"body":body}),
-        )
+        call(who, id, "fleet_post", json!({"target":target,"body":body}))
     };
     let both = json!({"kind":"members","membership_ids":[b.membership_id,c.membership_id]});
     let all = json!({"kind":"all"});
@@ -244,7 +271,7 @@ fn member_publication_freezes_direct_edges_and_replays_only_for_the_original_sen
     edge("unlink", &a, &b, false);
     assert_eq!(post(&sender, "send", all.clone(), "note").unwrap(), sent);
     assert!(post(&sender, "send", all.clone(), "changed").is_err());
-    let history = collaborate(&root, &grant(&c), "", "fleet_board_read", json!({})).unwrap();
+    let history = call(&grant(&c), "", "fleet_board_read", json!({})).unwrap();
     assert_eq!(history["posts"][0]["message_id"], sent["message_id"]);
     let original = page(&root, &fleet_id, None).unwrap().posts;
     assert_eq!(original.len(), 1);
@@ -285,6 +312,54 @@ fn member_publication_freezes_direct_edges_and_replays_only_for_the_original_sen
     assert_eq!(posts.len(), 2);
     assert!(!eligible(&root, &posts[0], &a).unwrap());
     assert_eq!(posts[0].recipients, vec![a]);
+}
+
+#[test]
+fn file_references_use_the_sending_workspace_without_opening_the_file() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let root = ProductRoot::create(dir.path()).unwrap();
+    let team = running_team(&root);
+    let sender = &team.members[0];
+    let grant = authority(&root, &sender.session_id, &sender.conversation_id)
+        .unwrap()
+        .unwrap();
+    let workspace = dir.path().join("sender");
+    let args = json!({"target":{"kind":"all"}, "body":"Review", "files":[{"path":"missing.json"}]});
+    let post = |cwd: &std::path::Path, args| {
+        collaborate(
+            &root,
+            cwd,
+            &FleetObserver::default(),
+            &grant,
+            "publish",
+            "fleet_post",
+            args,
+        )
+    };
+    let sent = post(&workspace, args.clone()).unwrap();
+    assert_eq!(post(&dir.path().join("other"), args.clone()).unwrap(), sent);
+    let mut changed = args;
+    changed["files"][0]["path"] = json!("different.json");
+    assert!(post(&workspace, changed).is_err());
+    let user = FleetAction::Post {
+        fleet_id: team.fleet_id.clone(),
+        run_id: grant.run,
+        target: BoardTarget::All,
+        body: "Review".into(),
+        files: vec![BoardFile {
+            path: "relative".into(),
+            description: None,
+        }],
+    };
+    assert!(run(&root, "user-post", user).is_err());
+    let history = page(&root, &team.fleet_id, None).unwrap();
+    assert_eq!(history.posts.len(), 1);
+    assert_eq!(
+        history.posts[0].files[0].path,
+        workspace.join("missing.json").to_str().unwrap()
+    );
+    assert!(!workspace.exists());
 }
 
 #[test]

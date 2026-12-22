@@ -44,6 +44,11 @@ export class ComposerSubmission {
  * native acceptance and explicit replacement survive disposable rendering. */
 export class ComposerDraft {
   private state?: DraftState;
+  private readonly drafts = new Map<string, DraftState>();
+  private scope?: string;
+  private conversationKey(conversation: ComposerConversation) {
+    return JSON.stringify([conversation.session_id, conversation.conversation_id]);
+  }
   private incarnation = 0;
   private listeners = new Set<() => void>();
   snapshot = () => this.state;
@@ -52,8 +57,27 @@ export class ComposerDraft {
   /** Initial content is admitted once, with a new logical editor key. Native
    * transition publication supplies that key and validates its Conversation.
    * Repeated props, refocus, history Return and Discard never re-seed this key. */
-  activate(key: string, initial: readonly UserInputBlock[], receiptAuthority?: string, conversation?: ComposerConversation) {
+  activate(key: string, initial: readonly UserInputBlock[], receiptAuthority?: string, conversation?: ComposerConversation, scope?: string) {
+    if (scope !== this.scope) {
+      this.scope = scope;
+      this.drafts.clear();
+      this.state = undefined;
+    }
     if (!this.state || this.state.key !== key) {
+      const previous = this.state;
+      if (scope && previous?.conversation && (previous.text || previous.restored.length || this.blocked(previous))) {
+        this.drafts.set(this.conversationKey(previous.conversation), previous.submission?.outcome === 'accepted' ? {...previous, submission: undefined} : previous);
+      }
+      if (scope && conversation) {
+        const id = this.conversationKey(conversation);
+        const saved = this.drafts.get(id);
+        this.drafts.delete(id);
+        if (saved && !initial.length) {
+          this.publish({...saved, key, receiptAuthority, restored: saved.receiptAuthority === receiptAuthority ? saved.restored : []});
+          if (saved.submission?.outcome === 'accepted') this.settle(saved.submission);
+          return this.state!;
+        }
+      }
       const supported = editableContent(initial);
       this.publish({ key, incarnation: ++this.incarnation, revision: 0, conversation,
         supported, text: supported ? initial.flatMap(block => block.type === 'text' ? [block.text] : []).join('') : '',
@@ -115,6 +139,9 @@ export class ComposerDraft {
     if (!['pending', 'uncertain'].includes(submission.outcome)) return;
     submission.outcome = 'accepted'; submission.acceptance = acceptance;
     if (this.state?.incarnation === submission.incarnation) this.observeConversation(this.state.key, conversation);
+    this.settle(submission);
+  }
+  private settle(submission: ComposerSubmission) {
     const state = this.state;
     if (!state || state.incarnation !== submission.incarnation || !sameConversation(state.conversation, submission.conversation)) return;
     const currentRevision = state.revision === submission.revision;

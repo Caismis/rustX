@@ -8,10 +8,16 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 mod board;
+mod card;
 mod member;
-pub use board::{BoardPage, BoardPost, BoardTarget, InterruptStatus, Interruption};
+mod task;
+pub use board::{BoardFile, BoardPage, BoardPost, BoardTarget, InterruptStatus, Interruption};
 pub(crate) use board::{Closing, begin_close, closing, eligible, head, page, pending, settle};
+pub(crate) use card::request as card_request;
+pub use card::{FleetCardRequest, FleetCardResult};
 pub(crate) use member::{BoardRead, FleetAuthority, MemberPost, authority, collaborate};
+pub(crate) use task::request as task_request;
+pub use task::{FleetTaskRequest, FleetTaskResult};
 
 #[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -75,6 +81,8 @@ pub enum FleetAction {
         run_id: String,
         target: BoardTarget,
         body: String,
+        #[serde(default)]
+        files: Vec<BoardFile>,
     },
     Create {
         name: String,
@@ -124,10 +132,10 @@ fn open(path: &Path) -> Result<Connection, String> {
         0 => db
             .execute_batch(include_str!("fleet/schema.sql"))
             .map_err(database)?,
-        2 => (),
+        3 => (),
         version => {
             return Err(format!(
-                "Unsupported Fleet database version {version}, expected 2"
+                "Unsupported Fleet database version {version}, expected 3"
             ));
         }
     }
@@ -431,9 +439,18 @@ fn apply(db: &Connection, action: &FleetAction) -> Result<FleetOutcome, Failure>
             run_id,
             target,
             body,
+            files,
             ..
         } => {
-            outcome.message_id = Some(board::publish(db, fleet_id, run_id, None, target, body)?);
+            outcome.message_id = Some(board::publish(
+                db,
+                fleet_id,
+                run_id,
+                None,
+                target,
+                body,
+                files.clone(),
+            )?);
             return Ok(outcome);
         }
         Join { .. } | Remove { .. } | SetEdge { .. } | SetLimit { .. } => {
@@ -491,6 +508,7 @@ fn edit_members(
             {
                 return Err(Failure::Rejected("Membership is not active in this Fleet"));
             }
+            task::release_departing(db, fleet_id, membership_id)?;
             db.execute(
                 "DELETE FROM edges WHERE fleet=?1 AND (source=?2 OR target=?2)",
                 [fleet_id, membership_id],

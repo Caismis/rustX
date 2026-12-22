@@ -1,8 +1,61 @@
 use super::{Entry, RuntimeIncarnationId, RuntimeRegistry, SessionRuntimeManager};
+use crate::runtime::conversation_runtime::EffectiveConfiguration;
 use crate::runtime::identity::ConversationId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, watch};
+
+type Observation = Option<(ThreadRuntimeStatus, Option<EffectiveConfiguration>)>;
+type Observe = dyn Fn(&super::SessionId, &ConversationId, bool) -> Observation + Send + Sync;
+
+#[derive(Clone, Default)]
+pub(crate) struct FleetObserver(Option<Arc<Observe>>);
+
+impl FleetObserver {
+    pub(crate) fn observe(
+        &self,
+        session: &super::SessionId,
+        id: &ConversationId,
+        detail: bool,
+    ) -> Observation {
+        self.0.as_ref()?(session, id, detail)
+    }
+}
+
+impl SessionRuntimeManager {
+    pub(crate) fn fleet_observer(&self) -> FleetObserver {
+        let registry = Arc::downgrade(&self.registry);
+        let status = Arc::downgrade(&self.status);
+        FleetObserver(Some(Arc::new(move |session, id, detail| {
+            let registry = registry.upgrade()?;
+            let observation = status.upgrade()?.capture(&registry, id).ok()?;
+            if !detail || observation.status == ThreadRuntimeStatus::NotLoaded {
+                return Some((observation.status, None));
+            }
+            let resident = {
+                let state = registry.0.lock().ok()?;
+                if state.by_session.get(session) != Some(id) || state.fenced(id) {
+                    return None;
+                }
+                match state.entries.get(id)? {
+                    Entry::Loaded(resident)
+                        if Some(resident.identity.incarnation) == observation.incarnation =>
+                    {
+                        resident.clone()
+                    }
+                    Entry::Loading(_) | Entry::Unloading { .. } => {
+                        return Some((observation.status, None));
+                    }
+                    _ => return None,
+                }
+            };
+            let configuration = resident
+                .try_observation_runtime()
+                .and_then(|runtime| runtime.try_effective_configuration());
+            Some((observation.status, configuration))
+        })))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ThreadRuntimeStatus {

@@ -680,6 +680,7 @@ impl SessionRuntimeManager {
         let fleet = crate::tools::native::fleet::FleetBinding {
             root: crate::runtime::local_storage::ProductRoot::clone(&access.allocation),
             session: access.session.id.clone(),
+            observer: self.fleet_observer(),
             changed: self.fleet_delivery.changed.clone(),
         };
         let core = LocalConversationCore::compose_with_access(

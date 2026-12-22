@@ -99,6 +99,8 @@ async fn fleet_blocked_user_lane_does_not_stall_member_fifo_to_the_same_recipien
             command(&client, id, post(&team, id)).await;
             fleet::collaborate(
                 &root,
+                root.root(),
+                &f.manager.fleet_observer(),
                 &grant,
                 id,
                 "fleet_post",
@@ -176,6 +178,7 @@ async fn collaborate(deny_reply: bool) {
         "fleet_peers",
         "fleet_post",
         "fleet_board_read",
+        "fleet_task",
     ];
     let initial: Value = serde_json::from_str(&f.provider.request_bodies()[0]).unwrap();
     for tool in tools {

@@ -820,6 +820,16 @@ pub enum Method {
         fleet_id: String,
         before: Option<String>,
     },
+    #[serde(rename = "fleet/task")]
+    FleetTask {
+        fleet_id: String,
+        request: crate::local_runtime::fleet::FleetTaskRequest,
+    },
+    #[serde(rename = "fleet/card")]
+    FleetCard {
+        fleet_id: String,
+        request: crate::local_runtime::fleet::FleetCardRequest,
+    },
     #[serde(rename = "fleet/command")]
     FleetCommand {
         command: crate::local_runtime::fleet::FleetCommand,
@@ -1700,6 +1710,8 @@ impl Method {
             | Self::SessionFork { .. }
             | Self::SessionForkProjection { .. }
             | Self::SessionBranch { .. }
+            | Self::FleetTask { .. }
+            | Self::FleetCard { .. }
             | Self::FleetCommand { .. }
             | Self::SessionDelete { .. }
             | Self::SessionRecoverDeletion { .. }
@@ -2036,6 +2048,8 @@ pub struct ArtifactPage {
 pub enum MethodResult {
     Fleets { fleets: Vec<crate::local_runtime::fleet::Fleet> },
     FleetBoard { page: crate::local_runtime::fleet::BoardPage },
+    FleetTask { result: crate::local_runtime::fleet::FleetTaskResult },
+    FleetCard { result: crate::local_runtime::fleet::FleetCardResult },
     FleetCommand { outcome: crate::local_runtime::fleet::FleetOutcome },
     HostUploadAccepted { duplicate: bool },
     Skills {

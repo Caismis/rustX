@@ -122,19 +122,34 @@ export class AttachmentIntake {
 }
 export class AttachmentIntakes {
   private owners = new Map<string, AttachmentIntake>();
+  private conversations = new Map<string, string>();
   private terminal?: AttachmentIntake;
   get size() { return this.owners.size; }
-  release(key: string) { const owner = this.owners.get(key); this.owners.delete(key); owner?.retire(); }
+  release(key: string) {
+    const owner = this.owners.get(key);
+    this.owners.delete(key);
+    this.conversations.delete(key);
+    owner?.retire();
+  }
   retireAll() { for (const key of this.owners.keys()) this.release(key); }
   dispose() { this.retireAll(); this.terminal = new AttachmentIntake(); this.terminal.retire(); }
   /** Render may inspect an owner, but never registers, rebinds or retires one. */
-  lookup(key: string) { return this.terminal ?? this.owners.get(key); }
-  /** Only committed semantic navigation replaces the selected Composer owner.
-   * Transient unmount has no release: the same binding can recover this owner. */
-  activate(key: string, binding: string, candidate: AttachmentIntake, receiptScope?: string) {
+  lookup(key: string, conversation?: string) {
+    const selected = this.terminal ?? this.owners.get(key);
+    if (selected || !conversation) return selected;
+    for (const [previous, id] of this.conversations) if (id === conversation) return this.owners.get(previous);
+  }
+  activate(key: string, binding: string, candidate: AttachmentIntake, receiptScope?: string, conversation?: string) {
     if (this.terminal) { if (candidate !== this.terminal) candidate.retire(); return this.terminal; }
-    for (const previous of this.owners.keys()) if (previous !== key) this.release(previous);
-    const owner = this.owners.get(key) ?? candidate;
+    const owner = this.lookup(key, conversation) ?? candidate;
+    for (const [previous, intake] of this.owners) {
+      if (previous === key) continue;
+      if (intake === owner) {
+        this.owners.delete(previous);
+        this.conversations.delete(previous);
+      } else if (!this.conversations.has(previous) || !intake.snapshot().length) this.release(previous);
+    }
+    if (conversation) this.conversations.set(key, conversation);
     if (owner !== candidate) candidate.retire();
     this.owners.set(key, owner);
     owner.bind(binding, receiptScope);
