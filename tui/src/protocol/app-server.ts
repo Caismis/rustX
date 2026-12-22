@@ -527,6 +527,7 @@ export function describeRpcError(error: RpcError): string {
       return `Job ${data.job_id} is unavailable`;
     case "job_settlement_unconfirmed":
       return `Termination of Job ${data.job_id} could not be confirmed`;
+    case "fleet_task_rejected": return `Fleet task rejected: ${error.message}`;
     case "operation_failed":
       return `the operation failed: ${error.message}`;
     default: {

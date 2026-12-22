@@ -140,6 +140,7 @@ impl Team {
             member.map(|i| &self.members[i]),
             serde_json::from_value(args).unwrap(),
         )
+        .map_err(Into::into)
     }
     fn task(&self, member: Option<usize>, args: Value) -> FleetTask {
         let FleetTaskResult::Task { task } = self.call(member, args).unwrap() else {
@@ -421,6 +422,26 @@ fn progress_survives_stop_user_overrides_departure_and_terminal_history() {
         cancelled
     );
     assert_eq!(super::super::board::head(&team.root).unwrap(), 0);
+}
+
+#[test]
+fn only_a_stored_task_rejection_settles_an_operation() {
+    let team = Team::new();
+    let submit = |fleet: &str| {
+        request(
+            &team.root,
+            fleet,
+            None,
+            serde_json::from_value(json!({
+                "kind":"create", "operation_id":"invalid-title", "title":""
+            }))
+            .unwrap(),
+        )
+    };
+    assert!(matches!(submit("missing"), Err(TaskError::Unconfirmed(_))));
+    for _ in 0..2 {
+        assert!(matches!(submit(&team.fleet), Err(TaskError::Rejected(_))));
+    }
 }
 
 #[test]

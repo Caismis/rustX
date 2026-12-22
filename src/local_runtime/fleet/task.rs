@@ -151,16 +151,36 @@ fn page(db: &Connection, fleet: &str, after: Option<&str>) -> rusqlite::Result<F
     Ok(FleetTaskResult::List { tasks, next_after })
 }
 
+#[derive(Debug)]
+pub(crate) enum TaskError {
+    Unconfirmed(String),
+    Rejected(String),
+}
+
+impl From<String> for TaskError {
+    fn from(message: String) -> Self {
+        Self::Unconfirmed(message)
+    }
+}
+
+impl From<TaskError> for String {
+    fn from(error: TaskError) -> Self {
+        match error {
+            TaskError::Unconfirmed(message) | TaskError::Rejected(message) => message,
+        }
+    }
+}
+
 pub(crate) fn request(
     root: &ProductRoot,
     fleet_id: &str,
     grant: Option<&FleetAuthority>,
     request: FleetTaskRequest,
-) -> Result<FleetTaskResult, String> {
+) -> Result<FleetTaskResult, TaskError> {
     use FleetTaskRequest::{
         Assign, Cancel, Claim, Complete, Create, Edit, Inspect, List, Progress, Release,
     };
-    let mut db = existing(root)?.ok_or("Fleet unavailable")?;
+    let mut db = existing(root)?.ok_or_else(|| "Fleet unavailable".to_owned())?;
     let behavior = match request {
         List { .. } | Inspect { .. } => TransactionBehavior::Deferred,
         _ => TransactionBehavior::Immediate,
@@ -168,7 +188,7 @@ pub(crate) fn request(
     let tx = db.transaction_with_behavior(behavior).map_err(database)?;
     let caller = if let Some(grant) = grant {
         if grant.fleet != fleet_id {
-            return Err("Fleet authority expired".into());
+            return Err(TaskError::Unconfirmed("Fleet authority expired".into()));
         }
         super::member::check_grant(&tx, grant)?;
         grant.membership.as_str()
@@ -181,16 +201,17 @@ pub(crate) fn request(
             )
             .map_err(database)?
         {
-            return Err("Fleet unavailable".into());
+            return Err(TaskError::Unconfirmed("Fleet unavailable".into()));
         }
         "user"
     };
     match request {
-        List { after } => return page(&tx, fleet_id, after.as_deref()).map_err(database),
+        List { after } => return Ok(page(&tx, fleet_id, after.as_deref()).map_err(database)?),
         Inspect { task_id } => {
             return inspect(&tx, fleet_id, &task_id)
                 .map(|task| FleetTaskResult::Task { task })
-                .map_err(error);
+                .map_err(error)
+                .map_err(Into::into);
         }
         _ => {}
     }
@@ -246,10 +267,12 @@ fn write(
     operation: &str,
     target: Option<(&str, i64)>,
     request: &FleetTaskRequest,
-) -> Result<FleetTaskResult, String> {
+) -> Result<FleetTaskResult, TaskError> {
     use sha2::{Digest, Sha256};
     if operation.trim().is_empty() || operation.len() > 256 {
-        return Err("Invalid Fleet task operation ID".into());
+        return Err(TaskError::Unconfirmed(
+            "Invalid Fleet task operation ID".into(),
+        ));
     }
     let payload = format!(
         "{:x}",
@@ -265,14 +288,18 @@ fn write(
         .map_err(database)?;
     if let Some((original, outcome)) = prior {
         if original != payload {
-            return Err("Fleet task operation ID already used".into());
+            return Err(TaskError::Unconfirmed(
+                "Fleet task operation ID already used".into(),
+            ));
         }
-        return serde_json::from_str(&outcome).map_err(|_| "Invalid Fleet task receipt")?;
+        let stored: Result<FleetTaskResult, String> =
+            serde_json::from_str(&outcome).map_err(|_| "Invalid Fleet task receipt".to_owned())?;
+        return stored.map_err(TaskError::Rejected);
     }
     let outcome = match mutate(&tx, fleet_id, caller, target, request) {
         Ok(result) => Ok(result),
         Err(Failure::Rejected(reason)) => Err(reason.to_owned()),
-        Err(Failure::Database(e)) => return Err(database(e)),
+        Err(Failure::Database(e)) => return Err(database(e).into()),
     };
     let encoded = serde_json::to_string(&outcome).expect("Fleet task outcome");
     tx.execute(
@@ -281,7 +308,7 @@ fn write(
     )
     .map_err(database)?;
     tx.commit().map_err(database)?;
-    outcome
+    outcome.map_err(TaskError::Rejected)
 }
 
 fn error(failure: Failure) -> String {

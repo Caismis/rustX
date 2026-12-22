@@ -13,7 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { actionError } from '../bindings/action-error';
 import type { AppServerClient } from '../client/app-server';
-import { RpcFailure, isOutcomeUncertain } from '../client/errors';
+import { RpcFailure } from '../client/errors';
 import { useTranslation } from '../locale/react';
 import { fleetCss } from './fleetCss';
 import { useReadSnapshot } from './useReadSnapshot';
@@ -99,7 +99,7 @@ function TaskEditor({ client, fleet, disabled, name, task, changed, created }: O
       changed();
       if (request.kind === 'create') created(result.task);
     } catch (cause) {
-      report({ kind: 'error', message: actionError(cause), retry: cause instanceof RpcFailure && !isOutcomeUncertain(cause) ? undefined : request });
+      report({ kind: 'error', message: actionError(cause), retry: cause instanceof RpcFailure && cause.error.data?.kind === 'fleet_task_rejected' ? undefined : request });
     }
   }
   function review(keep: boolean) {

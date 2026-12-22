@@ -455,8 +455,16 @@ async fn fleet_board_freezes_catalog_labels_before_rename_and_departure() {
     tokio::pin!(driver);
     tokio::select! {biased; () = &mut driver => panic!("driver stopped"), () = tokio::task::yield_now() => {}}
     let (base, destination) = spawn_workspaces(dir.path());
-    let (grant, reader, _) = recruit_reader(&manager, base, &destination).await;
+    let (grant, reader, creator) = recruit_reader(&manager, base, &destination).await;
     let root = manager.sessions.catalog.lock().await.product.clone();
+    let private = "private-human-message-43857";
+    {
+        let mut catalog = manager.sessions.catalog.lock().await;
+        assert!(catalog.publish_display_preview(&creator, private).unwrap());
+        let summary = catalog.summary(&creator).unwrap();
+        assert!(summary.name.is_none() && summary.generated_title.is_none());
+        assert_eq!(summary.preview.as_deref(), Some(private));
+    }
     manager
         .sessions
         .catalog
@@ -477,6 +485,20 @@ async fn fleet_board_freezes_catalog_labels_before_rename_and_departure() {
         })
         .await
         .unwrap();
+    let reader_grant = fleet::authority(&root, &reader.session_id, &reader.conversation_id)
+        .unwrap()
+        .unwrap();
+    let history = fleet::collaborate(
+        fleet::FleetContext::without_catalog(&root),
+        root.root(),
+        &manager.fleet_observer(),
+        &reader_grant,
+        "read",
+        "fleet_board_read",
+        serde_json::json!({}),
+    )
+    .unwrap();
+    assert!(!history.to_string().contains(private));
     manager
         .fleet_command(FleetCommand {
             command_id: "remove".into(),
@@ -489,6 +511,14 @@ async fn fleet_board_freezes_catalog_labels_before_rename_and_departure() {
         .await
         .unwrap();
     let posts = fleet::page(&root, &grant.fleet, None).unwrap().posts;
+    assert_eq!(
+        posts[0].recipient_names[&grant.membership],
+        creator.to_string()
+    );
+    assert!(!serde_json::to_string(&posts).unwrap().contains(private));
+    for member in &posts[0].recipients {
+        assert!(!posts[0].text(member).contains(private));
+    }
     assert_eq!(posts[0].recipient_names[&reader.membership_id], "Reviewer");
     assert_eq!(posts[1].recipient_names[&reader.membership_id], "Reader");
     stop.cancel();

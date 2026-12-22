@@ -228,7 +228,14 @@ impl AppServerConnection {
                     .manager()
                     .fleet_task(&fleet_id, request)
                     .await
-                    .map_err(fleet_error)?;
+                    .map_err(|error| match error {
+                        crate::local_runtime::fleet::TaskError::Rejected(message) => {
+                            rpc_error(-32000, &message, Some(ErrorData::FleetTaskRejected))
+                        }
+                        crate::local_runtime::fleet::TaskError::Unconfirmed(message) => {
+                            fleet_error(message)
+                        }
+                    })?;
                 Ok(MethodResult::FleetTask { result })
             }
             Method::FleetCard { fleet_id, request } => {

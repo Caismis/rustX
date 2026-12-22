@@ -1,5 +1,7 @@
 # Group existing Sessions in a Fleet
 
+Board history uses an explicit AgentCard name or a manually assigned Session name, then the Session ID. Generated titles and first-message previews stay private. A `fleet_task_rejected` error confirms a stored rejection. Other failures during a retry cannot settle an earlier lost response. Reuse the original operation ID when checking that task again.
+
 Open **Fleets** in the Web Console and select **New Fleet**. Enter a name and a positive member limit,
 then select **Create Fleet**. The Fleet stays stopped. It does not send messages,
 start work, or grant access to another Session.

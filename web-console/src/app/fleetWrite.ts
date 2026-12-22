@@ -36,7 +36,8 @@ export async function fleetWrite<T>(client: AppServerClient, payload: unknown, s
     if (pending.get(key)?.id === id) pending.delete(key);
     return result;
   } catch (cause) {
-    if (pending.get(key) === operation && cause instanceof RequestNotDispatched) {
+    const rejected = cause instanceof RpcFailure && cause.error.data?.kind === 'fleet_task_rejected';
+    if (pending.get(key) === operation && !rejected && (previous || cause instanceof RequestNotDispatched)) {
       if (previous) pending.set(key, previous);
       else pending.delete(key);
     } else if (cause instanceof RpcFailure && !isOutcomeUncertain(cause) && pending.get(key)?.id === id) {

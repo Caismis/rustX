@@ -144,7 +144,8 @@ it('keeps the original create ID after a lost result and a capacity refusal', as
       await dispatch(...args);
       throw new RpcFailure({code:-32000, message:'Lost reply', data:{kind:'outcome_unknown'}});
     })
-    .mockRejectedValueOnce(new RequestAdmissionDeferred(1));
+    .mockRejectedValueOnce(new RequestAdmissionDeferred(1))
+    .mockRejectedValueOnce(new RpcFailure({code:-32000, message:'Database unavailable', data:{kind:'operation_failed'}}));
   click('Create task');
   await screen.findByText(/Lost reply/);
   expect(requests).toHaveBeenCalledTimes(1);
@@ -152,11 +153,14 @@ it('keeps the original create ID after a lost result and a capacity refusal', as
   click('Retry same request');
   await screen.findByText(/Client request capacity reached/);
   click('Retry same request');
+  await screen.findByText(/Database unavailable/);
+  click('Retry same request');
   await snapshot(within(screen.getByRole('dialog')), 'Original');
   expect(screen.queryByLabelText('Task title')).toBeNull();
   expect(requests.mock.calls[0][0]).toMatchObject({method:'fleet/task',params:{fleet_id:'team',request:{kind:'create',operation_id:expect.any(String),title:'New work'}}});
   expect(requests.mock.calls[1][0]).toEqual(requests.mock.calls[0][0]);
   expect(requests.mock.calls[2][0]).toEqual(requests.mock.calls[0][0]);
+  expect(requests.mock.calls[3][0]).toEqual(requests.mock.calls[0][0]);
   expect(committed.size).toBe(1);
 });
 

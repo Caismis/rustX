@@ -39565,6 +39565,19 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "fleet_task_rejected"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "operation_failed"
             }
           },

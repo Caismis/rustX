@@ -1880,6 +1880,7 @@ pub enum ErrorData {
         reason: super::host_upload::HostUploadRefusal,
     },
     ResyncRequired,
+    FleetTaskRejected,
     OperationFailed,
 }
 

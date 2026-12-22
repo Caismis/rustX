@@ -8363,6 +8363,9 @@ export type ErrorData =
       kind: 'resync_required';
     }
   | {
+      kind: 'fleet_task_rejected';
+    }
+  | {
       kind: 'operation_failed';
     };
 /**

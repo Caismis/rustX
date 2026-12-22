@@ -38,8 +38,8 @@ pub(crate) use management::{
     manage, management_review,
 };
 pub(crate) use member::{BoardRead, FleetAuthority, MemberPost, authority, collaborate};
-pub(crate) use task::request as task_request;
 pub use task::{FleetTaskRequest, FleetTaskResult};
+pub(crate) use task::{TaskError, request as task_request};
 
 #[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]

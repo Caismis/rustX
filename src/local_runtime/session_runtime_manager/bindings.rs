@@ -118,7 +118,7 @@ impl SessionRuntimeManager {
         &self,
         fleet: &str,
         request: fleet::FleetTaskRequest,
-    ) -> Result<fleet::FleetTaskResult, String> {
+    ) -> Result<fleet::FleetTaskResult, fleet::TaskError> {
         let root = self.sessions.catalog.lock().await.product.clone();
         fleet::task_request(&root, fleet, None, request)
     }

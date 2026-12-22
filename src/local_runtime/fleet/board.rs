@@ -131,10 +131,7 @@ impl Publication<'_> {
         claim
             .or_else(|| {
                 let summary = self.catalog?.summary(session).ok()?;
-                summary
-                    .name
-                    .or_else(|| summary.generated_title.map(|title| title.text))
-                    .or(summary.preview)
+                summary.name
             })
             .unwrap_or_else(|| session.to_string())
     }
