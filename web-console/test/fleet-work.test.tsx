@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentCard, Fleet, FleetTask, FleetTaskRequest } from '../../protocol/app-server/v103';
+import { fleetWrite } from '../src/app/fleetWrite';
 import { FleetPage } from '../src/app/FleetPage';
 import { chooseCossOption } from './coss-select';
 import { RequestAdmissionDeferred, RpcFailure } from '../src/client/errors';
@@ -123,42 +124,54 @@ it('keeps the next task draft when the previous creation finishes after dismissa
   expect(screen.getByLabelText('Task title')).toHaveProperty('value','Keep my draft');
 });
 
-it('keeps one task identity when an older request fails after reopening the drawer', async () => {
-  const committed = new Set<string>();
+it('shares the held creation result with a reopened drawer', async () => {
+  const created: string[] = [];
   server.handlers.set('fleet/task', operation => {
     if (operation.method !== 'fleet/task') throw new Error(operation.method);
     const {request} = operation.params;
     if (request.kind === 'list') return {type:'fleet_task', result:{kind:'list', tasks:[task]}};
     if (request.kind !== 'create') throw new Error(request.kind);
-    committed.add(request.operation_id);
+    created.push(request.operation_id);
     return {type:'fleet_task', result:{kind:'task', task}};
   });
   await list();
-  let failFirst!: (error: Error) => void;
-  let releaseSecond!: () => void;
-  const dispatch = server.client.request.bind(server.client);
-  const requests = vi.spyOn(server.client, 'request')
-    .mockImplementationOnce(() => new Promise<never>((_, reject) => { failFirst = reject; }))
-    .mockImplementationOnce(async (...args) => {
-      await new Promise<void>(resolve => { releaseSecond = resolve; });
-      await dispatch(...args);
-      throw new Error('Lost reply');
-    });
+  server.held.add('fleet/task');
   for (let attempt = 0; attempt < 2; attempt++) {
     click('New task');
     change(await screen.findByLabelText('Task title'), 'Same task');
     click('Create task');
     if (!attempt) click('Close');
   }
-  expect(requests).toHaveBeenCalledTimes(2);
-  await act(async () => failFirst(new RpcFailure({code:-32000, message:'Busy', data:{kind:'operation_failed'}})));
-  await act(async () => releaseSecond());
-  await screen.findByText(/Lost reply/);
-  click('Retry same request');
+  const pending = await server.waitFor('fleet/task', 2);
+  server.held.delete('fleet/task');
+  await act(async () => server.reply(pending));
   await snapshot(within(screen.getByRole('dialog')), 'Original');
-  expect(requests.mock.calls[1][0]).toEqual(requests.mock.calls[0][0]);
-  expect(requests.mock.calls[2][0]).toEqual(requests.mock.calls[0][0]);
-  expect(committed.size).toBe(1);
+  expect(screen.queryByLabelText('Task title')).toBeNull();
+  expect(created).toHaveLength(1);
+});
+
+it.each([
+  ['success', undefined],
+  ['stored rejection', new RpcFailure({code:-32000, message:'Rejected', data:{kind:'fleet_task_rejected'}})],
+  ['pre-receipt failure', new RpcFailure({code:-32000, message:'Busy', data:{kind:'operation_failed'}})],
+  ['capacity refusal', new RequestAdmissionDeferred(1)],
+  ['unknown reply', new Error('Lost reply')],
+] as const)('shares %s across callers and retires only settled identities', async (_, failure) => {
+  const ids: string[] = [];
+  const send = async (id: string) => {
+    ids.push(id);
+    if (ids.length === 1 && failure) throw failure;
+    return id;
+  };
+  const create = () => fleetWrite(server.client, {title:'Shared'}, send);
+  const [first, second] = await Promise.allSettled([create(), create()]);
+  expect(first).toEqual(second);
+  expect(first.status).toBe(failure ? 'rejected' : 'fulfilled');
+  expect(ids).toHaveLength(1);
+  const next = await create();
+  if (failure?.message === 'Lost reply') expect(next).toBe(ids[0]);
+  else expect(next).not.toBe(ids[0]);
+  expect(await create()).not.toBe(next);
 });
 
 it('keeps the original create ID after a lost result and a capacity refusal', async () => {
