@@ -217,69 +217,12 @@ fn query(
         .optional()
         .map_err(database)?
         .ok_or("Fleet authority expired")?;
-    let (target, after, limit) = match &request {
-        FleetCardRequest::List { after, limit } => (None, after.as_deref(), limit.unwrap_or(50)),
+    let (target, after, limit) = match request {
+        FleetCardRequest::List { after, limit } => (None, after, limit.unwrap_or(50)),
         FleetCardRequest::Empty {} => (None, None, 50),
-        FleetCardRequest::Describe { membership_id } => (Some(membership_id.as_str()), None, 1),
-        FleetCardRequest::Update {
-            operation_id,
-            expected_revision,
-            membership_id,
-            name: display_name,
-            duties,
-            supplemental,
-        } => {
-            if viewer
-                .is_some_and(|id| id != membership_id || display_name.is_some() || duties.is_some())
-            {
-                return Err("Members may only update their own supplemental description".into());
-            }
-            if display_name.is_none() && duties.is_none() && supplemental.is_none() {
-                return Err("Missing card changes".into());
-            }
-            super::validate_command_id(operation_id)?;
-            let caller = viewer.unwrap_or("User");
-            let payload = serde_json::to_string(&request).expect("card request");
-            let prior: Option<(String, String)> = tx.query_row(
-                "SELECT request,outcome FROM card_receipts WHERE fleet=? AND caller=? AND operation=?",
-                params![fleet_id,caller,operation_id], |row| Ok((row.get(0)?,row.get(1)?)),
-            ).optional().map_err(database)?;
-            if let Some((original, outcome)) = prior {
-                if original != payload {
-                    return Err("Card operation already used".into());
-                }
-                return Ok((
-                    name,
-                    revision,
-                    serde_json::from_str(&outcome).map_err(|_| "Invalid card receipt")?,
-                ));
-            }
-            let current: u32 = tx
-                .query_row(
-                    "SELECT COALESCE((SELECT revision FROM member_claims WHERE membership=?),0)",
-                    [membership_id],
-                    |row| row.get(0),
-                )
-                .map_err(database)?;
-            if current != *expected_revision {
-                return Err("Card changed. Refresh before saving.".into());
-            }
-            update_claims(
-                &tx,
-                fleet_id,
-                membership_id,
-                display_name.as_deref(),
-                duties.as_deref(),
-                supplemental.as_deref(),
-            )
-            .map_err(|err| match err {
-                Failure::Rejected(reason) => reason.into(),
-                Failure::Database(error) => database(error),
-            })?;
-            let result = roster(&tx, fleet_id, viewer, Some(membership_id), None, 1)?;
-            tx.execute("INSERT INTO card_receipts(fleet,caller,operation,request,outcome) VALUES(?,?,?,?,?)",
-                params![fleet_id,caller,operation_id,payload,serde_json::to_string(&result).expect("card receipt")]).map_err(database)?;
-            tx.commit().map_err(database)?;
+        FleetCardRequest::Describe { membership_id } => (Some(membership_id), None, 1),
+        update @ FleetCardRequest::Update { .. } => {
+            let result = save_card(tx, fleet_id, viewer, &update)?;
             return Ok((name, revision, result));
         }
     };
@@ -288,7 +231,14 @@ fn query(
     }
     // Bound escaped claims even when the caller asks for a larger page.
     let limit = limit.min(40);
-    let mut result = roster(&tx, fleet_id, viewer, target, after, limit)?;
+    let mut result = roster(
+        &tx,
+        fleet_id,
+        viewer,
+        target.as_deref(),
+        after.as_deref(),
+        limit,
+    )?;
     tx.commit().map_err(database)?;
     for card in &mut result.peers {
         card.observe(observer, target.is_some());
@@ -315,6 +265,84 @@ fn query(
         return Err("Fleet changed. Refresh before reading cards.".into());
     }
     Ok((name, revision, result))
+}
+
+fn save_card(
+    tx: rusqlite::Transaction<'_>,
+    fleet_id: &str,
+    viewer: Option<&str>,
+    request: &FleetCardRequest,
+) -> Result<FleetCardResult, String> {
+    let FleetCardRequest::Update {
+        operation_id,
+        expected_revision,
+        membership_id,
+        name: display_name,
+        duties,
+        supplemental,
+    } = request
+    else {
+        unreachable!()
+    };
+    if viewer.is_some_and(|id| id != membership_id || display_name.is_some() || duties.is_some()) {
+        return Err("Members may only update their own supplemental description".into());
+    }
+    if display_name.is_none() && duties.is_none() && supplemental.is_none() {
+        return Err("Missing card changes".into());
+    }
+    super::validate_command_id(operation_id)?;
+    let caller = viewer.unwrap_or("User");
+    let payload = serde_json::to_string(request).expect("card request");
+    let prior: Option<(String, String)> = tx
+        .query_row(
+            "SELECT request,outcome FROM card_receipts WHERE fleet=? AND caller=? AND operation=?",
+            params![fleet_id, caller, operation_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(database)?;
+    if let Some((original, outcome)) = prior {
+        if original != payload {
+            return Err("Card operation already used".into());
+        }
+        return serde_json::from_str(&outcome).map_err(|_| "Invalid card receipt".into());
+    }
+    let current: u32 = tx
+        .query_row(
+            "SELECT COALESCE((SELECT revision FROM member_claims WHERE membership=?),0)",
+            [membership_id],
+            |row| row.get(0),
+        )
+        .map_err(database)?;
+    if current != *expected_revision {
+        return Err("Card changed. Refresh before saving.".into());
+    }
+    update_claims(
+        &tx,
+        fleet_id,
+        membership_id,
+        display_name.as_deref(),
+        duties.as_deref(),
+        supplemental.as_deref(),
+    )
+    .map_err(|err| match err {
+        Failure::Rejected(reason) => reason.into(),
+        Failure::Database(error) => database(error),
+    })?;
+    let result = roster(&tx, fleet_id, viewer, Some(membership_id), None, 1)?;
+    tx.execute(
+        "INSERT INTO card_receipts(fleet,caller,operation,request,outcome) VALUES(?,?,?,?,?)",
+        params![
+            fleet_id,
+            caller,
+            operation_id,
+            payload,
+            serde_json::to_string(&result).expect("card receipt")
+        ],
+    )
+    .map_err(database)?;
+    tx.commit().map_err(database)?;
+    Ok(result)
 }
 
 pub(super) fn update_claims(

@@ -227,6 +227,18 @@ model = "local/a"
     workspace_manager(SessionController::open(&runtime).unwrap(), home, runtime)
 }
 
+fn crash_after_spawn_commits(root: &Path) {
+    for phase in ["workspace", "session", "binding"] {
+        let exit = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("fleet_spawn_reopens_after_each_commit")
+            .env("RUSTX_TEST_SPAWN_ROOT", root)
+            .env("RUSTX_TEST_SPAWN_EXIT", phase)
+            .status()
+            .unwrap();
+        assert_eq!(exit.code(), Some(78), "{phase}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fleet_spawn_reopens_after_each_commit() {
     use crate::local_runtime::{
@@ -239,15 +251,7 @@ async fn fleet_spawn_reopens_after_each_commit() {
     let child = std::env::var_os("RUSTX_TEST_SPAWN_ROOT");
     let root = child.as_deref().map_or(dir.path(), Path::new);
     if child.is_none() {
-        for phase in ["workspace", "session", "binding"] {
-            let exit = std::process::Command::new(std::env::current_exe().unwrap())
-                .arg("fleet_spawn_reopens_after_each_commit")
-                .env("RUSTX_TEST_SPAWN_ROOT", root)
-                .env("RUSTX_TEST_SPAWN_EXIT", phase)
-                .status()
-                .unwrap();
-            assert_eq!(exit.code(), Some(78), "{phase}");
-        }
+        crash_after_spawn_commits(root);
     }
     let manager = spawn_manager(root);
     let agent = manager.fleet_manager();
@@ -292,11 +296,8 @@ async fn fleet_spawn_reopens_after_each_commit() {
         .unwrap()
         .unwrap();
     if std::env::var("RUSTX_TEST_SPAWN_EXIT").as_deref() == Ok("session") {
-        manager
-            .sessions
-            .catalog
-            .lock()
-            .await
+        let mut catalog = manager.sessions.catalog.lock().await;
+        catalog
             .rename(&caller.session_id, "Renamed creator")
             .unwrap();
     }

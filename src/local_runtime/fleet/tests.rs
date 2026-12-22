@@ -27,7 +27,7 @@ fn receipt_read_never_dispatches_an_uncommitted_command() {
         },
     };
     assert_eq!(command_receipt(&root, &command).unwrap(), None);
-    assert!(list(&root).unwrap().is_empty());
+    assert_eq!(list(&root).unwrap(), []);
     let committed = execute(&root, &command, || Ok(())).unwrap();
     assert_eq!(command_receipt(&root, &command).unwrap(), Some(committed));
     command.action = Create {

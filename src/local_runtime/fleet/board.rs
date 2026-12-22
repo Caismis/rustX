@@ -44,6 +44,7 @@ pub enum BoardSender {
 }
 
 impl BoardSender {
+    #[must_use]
     pub fn id(&self) -> &str {
         match self {
             Self::User => "User",
@@ -119,6 +120,32 @@ pub struct Interruption {
     pub status: InterruptStatus,
 }
 
+fn board_sender(
+    db: &Connection,
+    fleet: &str,
+    sender: Option<&str>,
+) -> Result<BoardSender, Failure> {
+    let sender = match sender {
+        None => BoardSender::User,
+        Some(id) => {
+            let (session, conversation, name): (String, String, String) = db.query_row(
+                "SELECT m.session,m.conversation,COALESCE(c.name,m.session) FROM memberships m LEFT JOIN member_claims c ON c.membership=m.id WHERE m.id=? AND m.fleet=? AND m.departed=0",
+                [id, fleet], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            BoardSender::Member {
+                binding: FleetMember {
+                    membership_id: id.to_owned(),
+                    session_id: SessionId::parse(session)
+                        .map_err(|_| Failure::Rejected("Invalid stored Session"))?,
+                    conversation_id: ConversationId::parse(conversation)
+                        .map_err(|_| Failure::Rejected("Invalid stored Conversation"))?,
+                },
+                name,
+            }
+        }
+    };
+    Ok(sender)
+}
+
 pub(super) fn publish(
     db: &Connection,
     fleet: &str,
@@ -189,24 +216,7 @@ pub(super) fn publish(
             "Expected distinct reachable Fleet members",
         ));
     }
-    let sender = match sender {
-        None => BoardSender::User,
-        Some(id) => {
-            let (session, conversation, name): (String, String, String) = db.query_row(
-                "SELECT m.session,m.conversation,COALESCE(c.name,m.session) FROM memberships m LEFT JOIN member_claims c ON c.membership=m.id WHERE m.id=? AND m.fleet=? AND m.departed=0",
-                [id, fleet], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-            BoardSender::Member {
-                binding: FleetMember {
-                    membership_id: id.to_owned(),
-                    session_id: SessionId::parse(session)
-                        .map_err(|_| Failure::Rejected("Invalid stored Session"))?,
-                    conversation_id: ConversationId::parse(conversation)
-                        .map_err(|_| Failure::Rejected("Invalid stored Conversation"))?,
-                },
-                name,
-            }
-        }
-    };
+    let sender = board_sender(db, fleet, sender)?;
     let post = BoardPost {
         fleet_id: fleet.into(),
         fleet_name: name,
