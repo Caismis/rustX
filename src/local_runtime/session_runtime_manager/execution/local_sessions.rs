@@ -77,7 +77,13 @@ impl SessionRuntimeManager {
                     return Ok(binding);
                 }
                 let created = owner
-                    .create_session_inner(settings, Vec::new(), None, Some((&id, workspace_id)))
+                    .create_session_inner(
+                        settings,
+                        Vec::new(),
+                        None,
+                        Some((&id, workspace_id)),
+                        None,
+                    )
                     .await
                     .map_err(error)?;
                 if created.durability_diagnostic.is_some() {

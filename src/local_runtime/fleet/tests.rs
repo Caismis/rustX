@@ -1,3 +1,5 @@
+mod spawn;
+
 use super::*;
 use crate::local_runtime::session_runtime_manager::status::FleetObserver;
 use FleetAction::{Create, Disband, Join, Remove, SetEdge, SetLimit};

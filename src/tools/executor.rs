@@ -705,6 +705,7 @@ pub struct PreparedInvocation {
     /// Native Write/Edit mutation target prepared before authorization and
     /// held through execute/commit. Absent for non-mutation tools.
     pub mutation_target: Option<crate::tools::native::support::BoundMutationTarget>,
+    pub(crate) spawn: Option<crate::tools::native::fleet::ReviewedSpawn>,
     pub(crate) agent_target: Option<crate::runtime::subagent::BoundAgentTarget>,
 }
 
@@ -1345,6 +1346,7 @@ impl ToolRegistry {
             resource_permissions: entry.resource_permissions,
             resource_permission_targets: entry.resource_permission_targets.clone(),
             mutation_target: None,
+            spawn: None,
             agent_target: None,
         };
         if !matches!(

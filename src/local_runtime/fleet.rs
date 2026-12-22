@@ -8,9 +8,23 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 mod board;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SpawnOrigin {
+    pub id: uuid::Uuid,
+    pub operation_id: String,
+    pub fleet_id: String,
+    pub fleet_name: String,
+    pub creator_id: String,
+    pub creator_name: String,
+    pub creator_session: SessionId,
+    pub created_at_ms: u64,
+    pub template_id: Option<uuid::Uuid>,
+}
 mod card;
 mod management;
 mod member;
+pub(crate) mod spawn;
 mod task;
 pub use board::{BoardFile, BoardPage, BoardPost, BoardTarget, InterruptStatus, Interruption};
 pub(crate) use board::{Closing, begin_close, closing, eligible, head, page, pending, settle};
@@ -18,7 +32,8 @@ pub(crate) use card::request as card_request;
 pub use card::{FleetCardRequest, FleetCardResult};
 pub use management::{FleetCreation, FleetManagement};
 pub(crate) use management::{
-    ManagementResult, ManagementReview, create_and_join, manage, management_review,
+    ManagementResult, ManagementReview, create_and_join, creation_receipt, has_creation_receipt,
+    manage, management_review,
 };
 pub(crate) use member::{BoardRead, FleetAuthority, MemberPost, authority, collaborate};
 pub(crate) use task::request as task_request;
@@ -137,10 +152,10 @@ fn open(path: &Path) -> Result<Connection, String> {
         0 => db
             .execute_batch(include_str!("fleet/schema.sql"))
             .map_err(database)?,
-        3 => (),
+        4 => (),
         version => {
             return Err(format!(
-                "Unsupported Fleet database version {version}, expected 3"
+                "Unsupported Fleet database version {version}, expected 4"
             ));
         }
     }
@@ -391,18 +406,21 @@ fn create(db: &Connection, name: &str, max_active_members: u32) -> Result<FleetO
     })
 }
 
-fn occupancy(db: &Connection, fleet_id: &str, action: &FleetAction) -> Result<(u32, u32), Failure> {
-    let (limit, count, revision) = db
-        .query_row(
-            "SELECT member_limit,
-                (SELECT count(*) FROM memberships WHERE fleet=?1 AND departed=0),
+fn occupancy(db: &Connection, fleet_id: &str) -> Result<(u32, u32, String), Failure> {
+    db.query_row(
+        "SELECT member_limit,
+                (SELECT count(*) FROM memberships WHERE fleet=?1 AND departed=0) +
+                (SELECT count(*) FROM spawns WHERE fleet=?1 AND lease IS NOT NULL),
                 CAST(revision AS TEXT)
          FROM fleets WHERE id=?1",
-            [fleet_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?)),
-        )
-        .optional()?
-        .ok_or(Failure::Rejected("Fleet does not exist"))?;
+        [fleet_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?)),
+    )
+    .optional()?
+    .ok_or(Failure::Rejected("Fleet does not exist"))
+}
+
+fn check_revision(action: &FleetAction, revision: &str) -> Result<(), Failure> {
     if let FleetAction::Start {
         expected_revision, ..
     }
@@ -424,7 +442,7 @@ fn occupancy(db: &Connection, fleet_id: &str, action: &FleetAction) -> Result<(u
             "Fleet changed. Refresh before confirming.",
         ));
     }
-    Ok((limit, count))
+    Ok(())
 }
 
 fn apply(db: &Connection, action: &FleetAction) -> Result<FleetOutcome, Failure> {
@@ -439,7 +457,8 @@ fn apply(db: &Connection, action: &FleetAction) -> Result<FleetOutcome, Failure>
         };
         return create(db, name, *max_active_members);
     };
-    let (limit, count) = occupancy(db, fleet_id, action)?;
+    let (limit, count, revision) = occupancy(db, fleet_id)?;
+    check_revision(action, &revision)?;
     let mut outcome = FleetOutcome {
         fleet_id: fleet_id.to_owned(),
         membership_id: None,
@@ -468,6 +487,7 @@ fn apply(db: &Connection, action: &FleetAction) -> Result<FleetOutcome, Failure>
             {
                 return Err(Failure::Rejected("Fleet is stopped"));
             }
+            db.execute("UPDATE spawns SET lease=NULL WHERE fleet=?", [fleet_id])?;
             db.execute(
                 "UPDATE board SET settled=1 WHERE fleet=? AND settled=0",
                 [fleet_id],
@@ -546,6 +566,10 @@ fn edit_members(
             {
                 return Err(Failure::Rejected("Membership is not active in this Fleet"));
             }
+            db.execute(
+                "UPDATE spawns SET lease=NULL WHERE creator=?",
+                [membership_id],
+            )?;
             task::release_departing(db, fleet_id, membership_id)?;
             db.execute(
                 "DELETE FROM edges WHERE fleet=?1 AND (source=?2 OR target=?2)",

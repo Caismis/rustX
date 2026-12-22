@@ -723,6 +723,29 @@ def web_fleet_management() -> Scenario:
 SCENARIOS["web_fleet_management"] = web_fleet_management
 
 
+def web_fleet_spawn() -> Scenario:
+    def expected(*needles: str, tools: tuple[str, ...] = ()) -> Expect:
+        return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=needles, tools_include=tools)
+
+    create = json.dumps({"operation_id": "create-team", "name": "Launch", "max_active_members": 2})
+    spawn = json.dumps({"operation_id": "recruit", "expected_revision": "3", "name": "Reviewer",
+                        "brief": "Check the manifest", "approval_mode": "full_access"})
+    return Scenario(
+        "web_fleet_spawn",
+        Step(expected("Create Launch", tools=("fleet_create",)),
+             Stream(ToolCall("create", "fleet_create", create), Finish("tool_calls"))),
+        Step(expected("Created stopped"), Stream(Text("Launch is ready."), Finish())),
+        Step(expected("Recruit a reviewer", tools=("fleet_spawn",)),
+             Stream(ToolCall("recruit", "fleet_spawn", spawn), Finish("tool_calls"))),
+        # Either the creator's continuation or the recruit's first request can arrive first.
+        Step(expected(), Stream(Text("Acknowledged."), Finish())),
+        Step(expected(), Stream(Text("Acknowledged."), Finish())),
+    )
+
+
+SCENARIOS["web_fleet_spawn"] = web_fleet_spawn
+
+
 def web_model_errors() -> Scenario:
     expected = Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model")
     return Scenario("web_model_errors",

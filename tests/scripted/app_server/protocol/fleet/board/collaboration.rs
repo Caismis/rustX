@@ -67,7 +67,9 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
                     );
                     assert_eq!(
                         has(snapshot.script_registry()),
-                        available && name != "fleet_manage" && mode != CodeMode::Direct,
+                        available
+                            && !matches!(name, "fleet_manage" | "fleet_spawn")
+                            && mode != CodeMode::Direct,
                         "{mode:?} script {name}"
                     );
                 }

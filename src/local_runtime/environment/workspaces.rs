@@ -38,6 +38,7 @@ pub(crate) struct WorkspaceRegistration {
     pub(crate) operation_id: Option<Uuid>,
     pub(crate) source_workspace_id: Option<Uuid>,
     pub(crate) source_name: Option<String>,
+    pub(crate) origin: Option<crate::local_runtime::fleet::SpawnOrigin>,
     pub(crate) id: Uuid,
     pub(crate) environment_id: EnvironmentId,
     pub(crate) path: PathBuf,
@@ -199,6 +200,7 @@ impl Workspaces {
             template_eligible: true,
             operation_id: None,
             source_workspace_id: None,
+            origin: None,
             source_name: None,
             removing: false,
         };

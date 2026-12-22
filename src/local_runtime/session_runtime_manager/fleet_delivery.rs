@@ -15,11 +15,13 @@ use tokio_util::sync::CancellationToken;
 #[derive(Default)]
 pub(super) struct Delivery {
     pub(super) changed: Arc<Notify>,
+    pub(super) driver:
+        std::sync::OnceLock<Box<dyn Fn() -> Option<Arc<SessionRuntimeManager>> + Send + Sync>>,
     gates: Mutex<HashMap<String, Weak<Gate<()>>>>,
 }
 
 impl Delivery {
-    fn gate(&self, id: &str) -> Arc<Gate<()>> {
+    pub(super) fn gate(&self, id: &str) -> Arc<Gate<()>> {
         let mut gates = self.gates.lock().expect("Fleet gates");
         if let Some(gate) = gates.get(id).and_then(Weak::upgrade) {
             return gate;
@@ -358,6 +360,16 @@ impl SessionRuntimeManager {
 
     pub(crate) async fn run_fleet_driver(&self, stop: CancellationToken) {
         let root = self.sessions.catalog.lock().await.product.clone();
+        let driver = Arc::new(self.clone());
+        if let Err(error) = fleet::spawn::recover(&root) {
+            eprintln!("Fleet reservation recovery failed: {error}");
+        } else {
+            let weak = Arc::downgrade(&driver);
+            let _ = self
+                .fleet_delivery
+                .driver
+                .set(Box::new(move || weak.upgrade()));
+        }
         let mut lanes = Lanes::new();
         let mut closing = HashMap::<String, tokio::task::JoinHandle<()>>::new();
         while !stop.is_cancelled() {

@@ -66,7 +66,7 @@ impl FleetManager {
     }
 }
 
-fn validate_join(
+pub(super) fn validate_join(
     catalog: &super::super::session::SessionCatalog,
     registry: &RuntimeRegistry,
     session: &SessionId,

@@ -90,7 +90,7 @@ fn scheduled_creation_refuses_both_deletion_phases_across_reopen() {
     assert_retired();
 }
 
-fn manager(root: &std::path::Path) -> SessionRuntimeManager {
+fn user_config(root: &std::path::Path) -> UserConfigManager {
     let home = root.join("home");
     let runtime_root = root.join("runtime");
     fs::create_dir_all(home.join("rustx")).unwrap();
@@ -114,14 +114,19 @@ model = "local/a"
 "#,
     )
     .unwrap();
+    UserConfigManager::new(UserConfigSources {
+        home_directory: home,
+        config_path,
+        runtime_root,
+    })
+    .unwrap()
+}
+
+fn manager(root: &std::path::Path) -> SessionRuntimeManager {
+    let config = user_config(root);
     SessionRuntimeManager::new(
-        SessionController::open(&runtime_root).unwrap(),
-        UserConfigManager::new(UserConfigSources {
-            home_directory: home,
-            config_path,
-            runtime_root,
-        })
-        .unwrap(),
+        SessionController::open(&root.join("runtime")).unwrap(),
+        config,
         crate::credentials::CredentialSnapshot::default(),
         LocalRuntimeDependencies::default(),
         RuntimeResidencyPolicy {
@@ -130,6 +135,101 @@ model = "local/a"
         },
     )
     .unwrap()
+}
+
+#[test]
+fn spawn_recovers_the_original_root_after_reply_loss_and_deletion() {
+    use crate::local_runtime::{fleet::SpawnOrigin, session::SpawnSettings};
+    use crate::runtime::ApprovalMode;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let config = user_config(root);
+    let runtime = root.join("runtime");
+    let mut catalog = SessionCatalog::create(&runtime, &state()).unwrap();
+    let origin = SpawnOrigin {
+        id: uuid::Uuid::new_v4(),
+        operation_id: "recruit".into(),
+        fleet_id: "fleet".into(),
+        fleet_name: "Team".into(),
+        creator_id: "creator".into(),
+        creator_name: "Leader".into(),
+        creator_session: first_session(&catalog),
+        created_at_ms: 123,
+        template_id: None,
+    };
+    let mut settings = SpawnSettings {
+        name: "Reviewer".into(),
+        model: None,
+        profile: None,
+        reasoning: None,
+        approval_mode: None,
+    };
+    let workspace = root.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let project = workspace.join("rustx.toml");
+    let capture = |input: &crate::local_runtime::configuration::SessionConfigInput| {
+        config.resolve_session(input).map_err(|e| e.to_string())
+    };
+    let resolve = |s: &SpawnSettings| s.resolve(&workspace, capture).unwrap().0;
+    let baseline = resolve(&settings);
+    assert_eq!(baseline.mode, ApprovalMode::Plan);
+    let authored = "approval_mode = 'full_access'\n";
+    fs::write(&project, authored).unwrap();
+    let changed = resolve(&settings);
+    assert_eq!(changed.mode, ApprovalMode::FullAccess);
+    assert_ne!(baseline.fingerprint, changed.fingerprint);
+    let copy = root.join("copy");
+    fs::create_dir(&copy).unwrap();
+    fs::write(copy.join("rustx.toml"), authored).unwrap();
+    assert_eq!(
+        settings.resolve(&copy, capture).unwrap().0.fingerprint,
+        changed.fingerprint
+    );
+    settings.approval_mode = Some(ApprovalMode::Automatic);
+    assert_eq!(resolve(&settings).mode, ApprovalMode::Automatic);
+    settings.profile = Some("unknown-agent".into());
+    assert!(settings.resolve(&workspace, capture).is_err());
+    settings.profile = None;
+    let (_, state, name) = settings.resolve(&workspace, capture).unwrap();
+    let publish = |catalog: &mut SessionCatalog| {
+        let mut prepared = catalog.prepare_session(&state, &[]).unwrap();
+        prepared.spawn = Some(Box::new(origin.clone()));
+        prepared.name = Some(name.clone());
+        catalog.publish_session(&prepared, SessionNodeOrigin::New)
+    };
+    catalog.arm_write_fault_before_rename();
+    assert!(publish(&mut catalog).is_err());
+    let mut catalog = reopen_catalog(&runtime);
+    assert_eq!(catalog.lookup_spawn(origin.id), None);
+    catalog.arm_write_fault_after_rename();
+    assert!(publish(&mut catalog).is_err());
+    let mut catalog = reopen_catalog(&runtime);
+    let ids = catalog.lookup_spawn(origin.id).unwrap();
+    let snapshot = catalog.snapshot(&ids.0).unwrap();
+    assert_eq!(snapshot.active_conversation_id, ids.1);
+    assert_eq!(snapshot.name.as_deref(), Some("Reviewer"));
+    assert_eq!(fs::read_to_string(project).unwrap(), authored);
+    let (state, _) = catalog.schedule_settings(&ids.0).unwrap();
+    assert!(state.session_resources.is_none());
+    assert_eq!(
+        config
+            .resolve_session(&state.input())
+            .unwrap()
+            .config
+            .approval_mode,
+        ApprovalMode::Automatic
+    );
+    let SessionDeleteResult::Preview { preview } = catalog.delete_preview(&ids.0) else {
+        panic!("delete preview")
+    };
+    catalog
+        .commit_delete(&ids.0, &preview.target_revision)
+        .unwrap()
+        .unwrap();
+    let catalog = reopen_catalog(&runtime);
+    assert_eq!(catalog.lookup_spawn(origin.id), Some(ids.clone()));
+    assert_eq!(catalog.spawn_origin(&ids.0), Some(&origin));
+    assert!(catalog.snapshot(&ids.0).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -3934,6 +3934,7 @@ impl StandaloneExecution {
                         template_eligible: true,
                         operation_id: None,
                         source_workspace_id: None,
+                        origin: None,
                         source_name: None,
                         removing: false,
                     };
@@ -5429,6 +5430,7 @@ mod tests {
             template_eligible: true,
             operation_id: None,
             source_workspace_id: None,
+            origin: None,
             source_name: None,
             removing: false,
         };

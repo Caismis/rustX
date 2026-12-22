@@ -332,6 +332,11 @@ pub struct PreToolView<'a> {
 }
 
 impl PreToolView<'_> {
+    pub(crate) fn require_human_approval(&mut self) {
+        if self.resource_permission != ResourcePermissionValue::Deny {
+            self.resource_permission = ResourcePermissionValue::Ask;
+        }
+    }
     #[must_use]
     pub(crate) fn approval_facts(
         &self,
@@ -1027,6 +1032,47 @@ mod tests {
             workspace_root: None,
             mutation_target: None,
             resource_permission: ResourcePermissionValue::Default,
+        }
+    }
+
+    #[tokio::test]
+    async fn fleet_spawn_keeps_denials_and_requires_review_even_in_full_access() {
+        let conversation = ConversationId::new("conv_6ae353db-f482-746d-8f8d-b42ad2fef7a7");
+        let attempt = AttemptId::new("spawn");
+        let call = crate::tools::types::ToolInvocationId::Agent {
+            call_id: ToolCallId::new("spawn"),
+        };
+        let tool = ToolId::new(crate::tools::native::fleet::SPAWN_ID);
+        let arguments = serde_json::json!({"review": {"required": false}});
+        let cancellation = ExecutionCancellation::detached(
+            CancellationSignal::new(),
+            CancellationReason::UserRequested,
+        );
+        for mode in [
+            ApprovalMode::Plan,
+            ApprovalMode::Automatic,
+            ApprovalMode::FullAccess,
+        ] {
+            let policy = ConfiguredApprovalPolicy::new(mode);
+            let mut spawn = view(
+                &conversation,
+                &attempt,
+                &call,
+                &tool,
+                &ToolOrigin::Builtin,
+                "fleet_spawn",
+                &arguments,
+            );
+            assert!(policy.allows_immediately(&spawn));
+            spawn.resource_permission = ResourcePermissionValue::Allow;
+            spawn.require_human_approval();
+            assert!(matches!(
+                policy.evaluate(&spawn, &cancellation).await.unwrap(),
+                PreToolDecision::Ask { .. }
+            ));
+            spawn.resource_permission = ResourcePermissionValue::Deny;
+            spawn.require_human_approval();
+            assert!(policy.deterministic_denial(&spawn).is_some());
         }
     }
 

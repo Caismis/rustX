@@ -1,6 +1,8 @@
 use super::registration::input_schema;
 use super::support::{failed_result, render_list};
 use crate::local_runtime::fleet::{self, BoardRead, FleetAuthority, MemberPost};
+use crate::local_runtime::session_runtime_manager::{SpawnRequest, SpawnReview};
+use crate::runtime::ApprovalMode;
 use crate::runtime::identity::{AttemptId, ConversationId, ToolId};
 use crate::runtime::local_storage::ProductRoot;
 use crate::tools::executor::{
@@ -17,7 +19,8 @@ use std::sync::Arc;
 mod management;
 use management::{Create, Manage};
 pub(crate) const MANAGE_ID: &str = "native.fleet_manage";
-pub(crate) const NAMES: [&str; 7] = [
+pub(crate) const SPAWN_ID: &str = "native.fleet_spawn";
+pub(crate) const NAMES: [&str; 8] = [
     "fleet_info",
     "fleet_peers",
     "fleet_post",
@@ -25,6 +28,7 @@ pub(crate) const NAMES: [&str; 7] = [
     "fleet_task",
     "fleet_create",
     "fleet_manage",
+    "fleet_spawn",
 ];
 
 #[derive(JsonSchema)]
@@ -40,10 +44,19 @@ pub(crate) struct FleetBinding {
     pub changed: Arc<tokio::sync::Notify>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReviewedSpawn {
+    pub creator_mode: ApprovalMode,
+    pub review: serde_json::Value,
+}
+
+#[derive(Clone)]
 pub(crate) struct FleetTools {
+    spawn: Option<ReviewedSpawn>,
     binding: FleetBinding,
     conversation: ConversationId,
     attempt: AttemptId,
+    replay_creation: bool,
     grant: Option<FleetAuthority>,
 }
 
@@ -61,10 +74,15 @@ impl FleetTools {
         };
         let conversation = runtime.conversation_id();
         let grant = fleet::authority(&binding.root, &binding.session, conversation)?;
-        if grant.is_none() && fleet::binding(&binding.root, &binding.session)?.is_some() {
+        let bound = grant.is_some() || fleet::binding(&binding.root, &binding.session)?.is_some();
+        let replay_creation =
+            bound && fleet::has_creation_receipt(&binding.root, &binding.session, conversation)?;
+        if grant.is_none() && bound && !replay_creation {
             return Ok(None);
         }
         Ok(Some(Self {
+            replay_creation,
+            spawn: None,
             binding: binding.clone(),
             conversation: conversation.clone(),
             attempt: attempt.clone(),
@@ -72,8 +90,35 @@ impl FleetTools {
         }))
     }
 
+    pub(crate) async fn review_spawn(
+        &self,
+        arguments: &serde_json::Value,
+        mode: ApprovalMode,
+    ) -> Result<SpawnReview, String> {
+        let grant = self.grant.as_ref().ok_or("Missing Fleet membership")?;
+        let request =
+            serde_json::from_value(arguments.clone()).map_err(|error| error.to_string())?;
+        self.binding
+            .manager
+            .review_spawn(grant, &request, mode)
+            .await
+    }
+
+    pub(crate) fn for_spawn(&self, spawn: ReviewedSpawn) -> Arc<dyn ToolExecutor> {
+        Arc::new(Self {
+            spawn: Some(spawn),
+            ..self.clone()
+        })
+    }
+
     pub(crate) fn current(&self) -> bool {
         match &self.grant {
+            None if self.replay_creation => fleet::has_creation_receipt(
+                &self.binding.root,
+                &self.binding.session,
+                &self.conversation,
+            )
+            .unwrap_or(false),
             None => matches!(
                 fleet::binding(&self.binding.root, &self.binding.session),
                 Ok(None)
@@ -89,12 +134,14 @@ impl FleetTools {
         base: &ToolRegistry,
         script: bool,
     ) -> Result<ToolRegistry, String> {
-        let tools = if self.grant.is_none() {
+        let mut tools = if self.grant.is_none() && !self.replay_creation {
             vec![(
                 "fleet_create",
                 "Create a stopped Fleet and join this Root in place. Use a unique operation_id. Ask the user to start it in Fleet. Only the user can activate it.",
                 input_schema::<Create>(),
             )]
+        } else if self.grant.is_none() {
+            Vec::new()
         } else {
             let mut tools = vec![
                 (
@@ -124,10 +171,14 @@ impl FleetTools {
                 ),
             ];
             if !script {
+                tools.push(("fleet_spawn", "Recruit a Root specialist with a name and initial brief. Use a unique operation_id and reuse it only for an identical retry. You and the recruit can message each other. Higher approval modes and extra connections require human approval.", input_schema::<SpawnRequest>()));
                 tools.push(("fleet_manage", "Propose one change for human approval. Use the latest fleet_info revision and a unique operation_id. Invite an existing exact Session and Conversation, leave, retire a peer, stop collaboration, or change one edge, member limit or peer's duties. No Session is interrupted. Use fleet_peers for your own description.", input_schema::<Manage>()));
             }
             tools
         };
+        if self.replay_creation {
+            tools.push(("fleet_create", "Recover this Fleet's creation receipt. Repeat the original operation_id, name and member limit exactly. No new team can be created.", input_schema::<Create>()));
+        }
         base.compose(tools.into_iter().map(|(name, description, input_schema)| {
             (
                 ToolDefinition {
@@ -154,7 +205,7 @@ impl FleetTools {
         if context.attempt_id != Some(&self.attempt)
             || context.conversation_id != &self.conversation
             || context.cancellation.is_cancelled()
-            || !self.current()
+            || (invocation.tool_name != "fleet_create" && !self.current())
         {
             return Err("Fleet collaboration is unavailable for this Attempt".into());
         }
@@ -167,8 +218,19 @@ impl FleetTools {
                 attempt_id, parent, ..
             } if attempt_id == &self.attempt
                 && parent == occurrence
-                && invocation.tool_id.as_str() != MANAGE_ID => {}
+                && !matches!(invocation.tool_id.as_str(), MANAGE_ID | SPAWN_ID) => {}
             _ => return Err("Fleet tools require a Root invocation".into()),
+        }
+        if invocation.tool_id.as_str() == SPAWN_ID {
+            let spawn = self.spawn.as_ref().ok_or("Missing Fleet spawn review")?;
+            let grant = self.grant.as_ref().ok_or("Missing Fleet membership")?;
+            let request =
+                serde_json::from_value(invocation.arguments).map_err(|error| error.to_string())?;
+            return self
+                .binding
+                .manager
+                .spawn(grant, request, spawn.creator_mode, spawn.review.clone())
+                .await;
         }
         if invocation.tool_name == "fleet_create" || invocation.tool_id.as_str() == MANAGE_ID {
             // Cancel while queued for the catalog. Once a close intent commits,

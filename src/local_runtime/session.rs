@@ -347,6 +347,8 @@ struct RetiredIdentities {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct CatalogDocument {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    spawns: BTreeMap<uuid::Uuid, spawn::SpawnReceipt>,
     retired: RetiredIdentities,
     private_sessions: BTreeSet<SessionId>,
     generation: u64,
@@ -388,6 +390,14 @@ pub use rustx_types::local_runtime::session::invalidations;
 mod lineage;
 mod metadata;
 mod projection;
+mod spawn;
+pub(crate) use spawn::SpawnSettings;
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SpawnEnvironment {
+    pub mode: crate::runtime::ApprovalMode,
+    pub fingerprint: String,
+}
 pub mod threads;
 mod title;
 pub use catalog_commit::CatalogCommitError;
@@ -512,6 +522,7 @@ impl SessionCatalog {
             root,
             node_observation_index: Arc::default(),
             document: CatalogDocument {
+                spawns: BTreeMap::new(),
                 retired: RetiredIdentities::default(),
                 generation: 0,
                 deletions: BTreeMap::new(),

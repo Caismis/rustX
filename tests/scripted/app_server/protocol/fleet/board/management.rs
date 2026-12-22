@@ -60,15 +60,24 @@ async fn fleet_create_joins_the_root_and_waits_for_native_activation() {
         assert_eq!(outcome.membership_id.as_ref(), Some(&member.membership_id));
         assert_eq!(outcome.run_id, None);
 
+        turn(&client, &target, &format!("fleet_create {args}")).await;
+        let replay = runtime.attempt_settlement(created.ordinal).await;
+        let recovered: Value = serde_json::from_str(&tool_result(&f, "fleet_create-call")).unwrap();
+        assert_eq!(recovered["fleet_id"], fleet.fleet_id);
+        assert_eq!(recovered["membership_id"], member.membership_id);
+        let changed = json!({"operation_id":"new-team","name":"Other","max_active_members":3});
+        turn(&client, &target, &format!("fleet_create {changed}")).await;
+        let rejected = runtime.attempt_settlement(replay.ordinal).await;
+        assert!(tool_result(&f, "fleet_create-call").contains("different action"));
         let next = f.provider.request_bodies().len();
         let start = json!({"operation_id":"model-start","expected_revision":fleet.revision,
             "action":{"kind":"start"}});
         turn(&client, &target, &format!("fleet_manage {start}")).await;
-        let stopped = runtime.attempt_settlement(created.ordinal).await;
+        let stopped = runtime.attempt_settlement(rejected.ordinal).await;
         assert!(matches!(stopped.outcome, NativeAttemptOutcome::Completed));
         let request: Value = serde_json::from_str(&f.provider.request_bodies()[next]).unwrap();
         for name in NAMES {
-            assert!(!offers(&request, name), "{name}");
+            assert_eq!(offers(&request, name), name == "fleet_create", "{name}");
         }
         assert_eq!(team(&f).await, fleet);
         let started = command(
