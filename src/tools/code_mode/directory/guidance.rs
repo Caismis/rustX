@@ -44,8 +44,14 @@ impl Directory {
         declared: &[crate::tools::types::ModelToolDefinition],
     ) -> CodeModeDirectory {
         let direct = declared.iter().map(|tool| &tool.id).collect();
+        let expired = snapshot
+            .fleet
+            .as_ref()
+            .is_some_and(|grant| !grant.current());
         guidance(
-            snapshot.script_definitions(),
+            snapshot.script_definitions().filter(|definition| {
+                !expired || !crate::tools::native::fleet::NAMES.contains(&definition.name.as_str())
+            }),
             pending_grants(snapshot).map(source_entry),
             &direct,
             |_, definition| {
@@ -59,8 +65,7 @@ impl Directory {
 
     pub(crate) fn guidance(&self, direct: &BTreeSet<&ToolId>) -> CodeModeDirectory {
         guidance(
-            self.prepared
-                .iter()
+            self.visible_tools()
                 .map(|tool| &tool.registration().definition),
             self.sources.iter().map(|source| {
                 let description = source.bound.get().map_or_else(

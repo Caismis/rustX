@@ -142,6 +142,8 @@ impl Fixture {
     ) -> Self {
         let mut phases = FixturePhase::new("Session fixture construction");
         phases.enter("provider listener");
+        let automatic_fleet = tool == Some("fleet_automatic");
+        let tool = if automatic_fleet { Some("fleet") } else { tool };
         let gates = [HeaderGate::new(), HeaderGate::new()];
         let server_gates = gates.clone();
         let anthropic = anthropic_title.is_some();
@@ -249,7 +251,9 @@ impl Fixture {
         let workspaces = [root.path().join("a"), root.path().join("b")];
         for (workspace, marker) in workspaces.iter().zip(["A", "B"]) {
             std::fs::create_dir(workspace).unwrap();
-            let mode = if tool == Some("fleet") && marker == "A" {
+            let mode = if automatic_fleet {
+                "approval_mode = 'automatic'\n"
+            } else if tool == Some("fleet") && marker == "A" {
                 "approval_mode = 'plan'\n"
             } else {
                 ""
@@ -561,7 +565,19 @@ fn fleet_reply(request: &serde_json::Value) -> Option<FixtureReply> {
     use crate::local_runtime::fleet::BoardTarget;
     let messages = request["messages"].as_array()?;
     for message in messages.iter().rev().take_while(|m| m["role"] == "user") {
-        let text = message["content"].to_string();
+        let content = &message["content"];
+        let prompt = content.as_str().or_else(|| {
+            content
+                .as_array()?
+                .iter()
+                .find_map(|part| part["text"].as_str())
+        });
+        if let Some((name @ ("fleet_create" | "fleet_manage"), arguments)) =
+            prompt.and_then(|text| text.split_once(' '))
+        {
+            return Some(tool_call_reply(name, name, arguments));
+        }
+        let text = content.to_string();
         let (id, body) = if text.contains("Retry the frozen post") {
             ("frozen", "Stale post")
         } else if text.contains("Delegate the review") {

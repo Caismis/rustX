@@ -42,6 +42,32 @@ still finish work. Unknown means the server could not verify the outcome.
 A retry cannot interrupt a replacement. Disbanding a running Fleet closes it
 and deletes its Board. Accepted posts remain in their receiving Sessions.
 
+## Review a Root’s proposed changes
+
+Ask an independent Root to create a team. It joins in its current Session and
+returns the Fleet ID. Open **Fleets**, refresh, select the team and choose
+**Start** when you want collaboration to begin. Only a user can start or
+restart a team, choose **Stop All**, or disband it.
+
+During a Run, a member can propose one change at a time. Open its Session to
+review the proposal. Check the caller, Run, target and parameters before
+choosing **Allow once** or **Deny**. The preview lists affected directed
+connections. The group count treats a connection in either direction as a
+link. Two members in one group may still lack permission to message each other.
+
+- An invitation binds the exact existing Session and Conversation without
+  changing history, settings or working directory. The new member starts
+  disconnected and counts against the member limit.
+- Leaving removes the caller. Retiring removes a peer. Both release unfinished
+  assignments and remove only that member’s connections. Other members keep
+  their work. Rejoining creates a new membership with no connections.
+- Stopping ends collaboration and leaves native work and approvals intact.
+  Members can also propose a directed connection change, a new member limit
+  or a change to a peer’s duties. Duties confer no extra permissions.
+
+If the team changes during review, read the current state and review a new
+proposal. An earlier decision cannot authorize a replacement member or Run.
+
 ## Delegate work between Root Sessions
 
 Connect A to B and B to A, then start the Fleet. Open A and ask it to delegate
@@ -51,7 +77,7 @@ input through native steering. An idle recipient can start a new Attempt.
 
 | Root tool | Use |
 | --- | --- |
-| `fleet_info` | Read the Fleet name and ID, Run ID, your membership ID and your AgentCard. |
+| `fleet_info` | Read the Fleet name, ID and revision, Run ID, your membership ID and your AgentCard. |
 | `fleet_task` | List, inspect, create, claim, assign, edit, report progress, release, complete or cancel shared tasks. |
 | `fleet_peers` | List other members, including disconnected ones. `can_send` means you can address the peer. `can_receive` means the peer can address you. |
 | `fleet_post` | Send `body` and `target`. For `members`, supply distinct `membership_ids` with direct outgoing connections. `all` addresses every outgoing peer once. An empty list leaves a public note. |
@@ -151,8 +177,8 @@ a join, the new membership ID. Read the roster again after a change.
 If a reply is lost, resend the same command with the same ID. A JSON-RPC request
 ID only correlates the reply. The ProductRoot user shares command IDs across
 clients. Reusing an ID for a different action fails. Use a fresh ID for a new
-decision after a rejection. The server reserves the `fleet-member:` prefix
-for native tool calls.
+decision after a rejection. The server reserves the `fleet-member:` and
+`fleet-agent:` prefixes for native tool calls.
 
 ## Commit and recovery
 

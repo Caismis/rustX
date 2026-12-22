@@ -349,8 +349,9 @@ fn mutate(
         }
         Assign { membership_id, .. } if user || pending => {
             let eligible = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM memberships m
+                "SELECT EXISTS(SELECT 1 FROM memberships m JOIN fleets f ON f.id=m.fleet
                  WHERE m.fleet=? AND m.id=? AND m.departed=0 AND
+                   (f.closing IS NULL OR json_extract(f.closing,'$.command.action.membership_id')<>m.id) AND
                    (? OR EXISTS(SELECT 1 FROM edges e
                                 WHERE e.fleet=m.fleet AND e.source=? AND e.target=m.id)))",
                 params![fleet, membership_id, user, caller],

@@ -280,3 +280,62 @@ it('detach releases delivered interactions across more than 128 sequential subsc
    expect(current.client.getSnapshot().connection).toBe('connected');
  }
 });
+
+it('fleet management approval previews the exact action, caller, relations and connectivity before consent', async () => {
+  const current = server = new Server(), original = interaction('approval');
+  if (!original.body || original.body.kind.type !== 'approval') throw new Error('Expected approval fixture.');
+  const args = { operation_id: 'op-7', expected_revision: 'rev-12',
+    action: { kind: 'set_edge', source: 'member-a', target: 'member-b', enabled: false },
+    review: { fleet_id: 'fleet-1', name: 'Release team', run_id: 'run-3', membership_id: 'member-c',
+      affected_edges: [{ source: 'member-a', target: 'member-b' }], groups_before: 1, groups_after: 2 } };
+  const kind = { ...original.body.kind, tool_id: 'native.fleet_manage', tool_name: 'fleet_manage', arguments: args };
+  current.snapshots.get('A')!.pending_interactions = [{ ...original, body: { ...original.body, kind } }];
+  await current.attached('A');
+  function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
+  render(<Pending/>);
+  const preview = screen.getByRole('group', { name: 'Fleet change' });
+  for (const line of ['Action · Change connection', 'Sender · member-a', 'Receiver · member-b', 'Connection · Disconnect',
+    'Requested by member · member-c', 'Fleet · Release team · fleet-1', 'Run · run-3', 'Expected revision · rev-12', 'Operation ID · op-7',
+    'Connected groups · 1 → 2']) expect(preview.textContent).toContain(line);
+  expect(screen.getByRole('list', { name: 'Affected connections (sender → receiver)' }).textContent).toBe('member-a → member-b');
+  expect(screen.getByRole('note').textContent).toContain('splits connected members');
+  const details = screen.getByRole('group', { name: 'Approval details' });
+  expect(JSON.parse(details.querySelector('pre:last-of-type')!.textContent!)).toEqual(args);
+  expect(current.replies).toHaveLength(0);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Deny' })));
+  const request = await current.waitForReply();
+  expect('result' in request ? request.result : undefined).toMatchObject({ type: 'approval', decision: { type: 'deny' } });
+});
+
+it('fleet management approval without reviewed connectivity keeps only the complete input', async () => {
+  const current = server = new Server(), original = interaction('approval');
+  if (!original.body || original.body.kind.type !== 'approval') throw new Error('Expected approval fixture.');
+  const args = { operation_id: 'op-8', expected_revision: 'rev-1', action: { kind: 'leave', membership_id: 'member-a' } };
+  const kind = { ...original.body.kind, tool_id: 'native.fleet_manage', tool_name: 'fleet_manage', arguments: args };
+  current.snapshots.get('A')!.pending_interactions = [{ ...original, body: { ...original.body, kind } }];
+  await current.attached('A');
+  function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
+  render(<Pending/>);
+  const details = screen.getByRole('group', { name: 'Approval details' });
+  expect(screen.queryByRole('group', { name: 'Fleet change' })).toBeNull();
+  expect(JSON.parse(details.querySelector('pre:last-of-type')!.textContent!)).toEqual(args);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })));
+  const request = await current.waitForReply();
+  expect('result' in request ? request.result : undefined).toMatchObject({ type: 'approval', decision: { type: 'allow' } });
+});
+
+it('fleet invitation approval names the invited session without a split warning', async () => {
+  const current = server = new Server(), original = interaction('approval');
+  if (!original.body || original.body.kind.type !== 'approval') throw new Error('Expected approval fixture.');
+  const args = { operation_id: 'op-9', expected_revision: 'rev-2', action: { kind: 'invite', session_id: 'session-9', conversation_id: 'conversation-9' },
+    review: { fleet_id: 'fleet-1', name: 'Release team', run_id: 'run-3', membership_id: 'member-c', affected_edges: [], groups_before: 1, groups_after: 2 } };
+  const kind = { ...original.body.kind, tool_id: 'native.fleet_manage', tool_name: 'fleet_manage', arguments: args };
+  current.snapshots.get('A')!.pending_interactions = [{ ...original, body: { ...original.body, kind } }];
+  await current.attached('A');
+  function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
+  render(<Pending/>);
+  const preview = screen.getByRole('group', { name: 'Fleet change' });
+  for (const line of ['Action · Invite session', 'Session · session-9', 'Conversation · conversation-9', 'No connections change', 'Connected groups · 1 → 2'])
+    expect(preview.textContent).toContain(line);
+  expect(screen.queryByRole('note')).toBeNull();
+});

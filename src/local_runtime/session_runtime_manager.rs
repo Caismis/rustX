@@ -26,6 +26,7 @@ mod client;
 mod configuration;
 mod drain;
 mod execution;
+pub(crate) use bindings::FleetManager;
 mod fleet_delivery;
 pub(crate) use execution::standing_plugin_authority;
 mod lifecycle;

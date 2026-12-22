@@ -1,4 +1,7 @@
 import { expect, test } from '@playwright/test';
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { startDogfood } from './dogfood-server';
 import { connectRemote, openEmptySession, openExistingSession } from './shell-actions';
 import { routeWorkspaceHost } from './workspace-host';
@@ -195,3 +198,62 @@ test('stopped Fleet keeps both native sessions through directed edits, departure
     await fixture.stop(passed);
   }
 });
+
+test('model creates a stopped Fleet and stops the user-started Run only after reviewed approval', async ({ page }) => {
+  const fixture = await startDogfood('web_fleet_management');
+  let passed = false;
+  try {
+    await routeWorkspaceHost(page, fixture);
+    await page.goto('/');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    const session = await openEmptySession(page, fixture, 'Workspace A');
+    const send = async (text: string) => {
+      await page.getByRole('textbox', { name: 'Message', exact: true }).fill(text);
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
+    };
+    await send('Create the Launch Fleet');
+    await expect(page.getByText('Launch is ready. Start it in Fleets.')).toBeVisible();
+    await page.getByRole('button', { name: 'Fleets', exact: true }).click();
+    const fleet = page.getByRole('region', { name: 'Fleets', exact: true });
+    const team = (state: string) => fleet.getByRole('button', { name: `Launch · ${state}`, exact: true });
+    await team('Stopped').click();
+    await expect(fleet.getByText('1 / 2')).toBeVisible();
+    await expect(fleet.getByRole('list', { name: 'Members of Launch' })).toHaveCount(1);
+    const revision = () => {
+      const database = new DatabaseSync(findFile(fixture.directory, 'fleet.sqlite3'), { readOnly: true });
+      try { return (database.prepare('SELECT CAST(revision AS TEXT) AS revision FROM fleets').all() as { revision: string }[]).map(row => row.revision); }
+      finally { database.close(); }
+    };
+    expect(revision()).toEqual(['2']);
+    await fleet.getByRole('button', { name: 'Start', exact: true }).click();
+    await expect(team('Running')).toBeVisible();
+    expect(revision()).toEqual(['3']);
+    await openExistingSession(page, session);
+    await send('Stop the Launch Fleet');
+    const preview = page.getByRole('group', { name: 'Fleet change', exact: true });
+    await expect(preview).toContainText('Action · Stop Fleet run');
+    await expect(preview).toContainText('Fleet · Launch');
+    await expect(preview).toContainText('Expected revision · 3');
+    await expect(preview).toContainText('Operation ID · stop-launch');
+    await expect(preview).toContainText('No connections change');
+    await expect(preview).toContainText('Connected groups · 1 → 1');
+    expect(revision()).toEqual(['3']);
+    await page.getByRole('button', { name: 'Allow once', exact: true }).click();
+    await expect(page.getByText('Launch is stopped.')).toBeVisible();
+    expect(revision()).toEqual(['4']);
+    await page.getByRole('button', { name: 'Fleets', exact: true }).click();
+    await expect(team('Stopped')).toBeVisible();
+    await expect(fleet.getByRole('button', { name: 'Start', exact: true })).toBeEnabled();
+    expect((await fixture.control('requests')).requests).toHaveLength(4);
+    passed = true;
+  } finally {
+    await page.close();
+    await fixture.stop(passed);
+  }
+});
+
+function findFile(directory: string, name: string): string {
+  for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true }))
+    if (entry.isFile() && entry.name === name) return join(entry.parentPath, entry.name);
+  throw new Error(`${name} is missing under ${directory}`);
+}

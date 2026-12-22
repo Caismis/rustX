@@ -19,6 +19,7 @@ fn command(root: &ProductRoot, action: FleetAction) -> FleetOutcome {
     if matches!(command.action, FleetAction::Stop { .. }) {
         let team = list(root).unwrap().remove(0);
         let close = Closing {
+            agent_payload: None,
             command,
             members: team.members,
             interruptions: vec![],
@@ -75,7 +76,7 @@ fn start_pair(root: &ProductRoot, fleet: &str) -> (FleetAction, FleetAuthority, 
 }
 
 #[test]
-fn claims_belong_to_one_membership_and_only_the_user_assigns_duties() {
+fn claims_belong_to_one_membership_and_card_edits_cannot_assign_duties_as_a_member() {
     let dir = tempfile::tempdir().unwrap();
     let root = ProductRoot::create(dir.path()).unwrap();
     let fleet = create(&root);
@@ -93,7 +94,9 @@ fn claims_belong_to_one_membership_and_only_the_user_assigns_duties() {
     };
     let update = json!({"kind":"update","membership_id":id,"name":"Ada","duties":"Review"});
     assert!(call(Some(&grant), update.clone()).is_err());
+    let before = revision();
     call(None, update).unwrap();
+    assert_ne!(before, revision());
     assert!(
         call(
             Some(&grant),
@@ -104,6 +107,7 @@ fn claims_belong_to_one_membership_and_only_the_user_assigns_duties() {
     let edit = json!({"kind":"update","membership_id":id,"supplemental":"Testing"});
     call(Some(&grant), edit.clone()).unwrap();
     let me = info(&root, &FleetObserver::default(), &grant).unwrap();
+    assert_eq!(me["revision"], revision());
     assert_eq!(me["card"]["name"], "Ada");
     assert_eq!(
         me["card"]["claims"],
@@ -222,6 +226,131 @@ model = "local/a"
         },
     )
     .unwrap()
+}
+
+async fn load_pair(
+    manager: &SessionRuntimeManager,
+    workspace: &Path,
+) -> Vec<(SessionId, ConversationId)> {
+    fs::create_dir(workspace).unwrap();
+    let cwd = workspace.canonicalize().unwrap();
+    manager
+        .seed_workspaces(std::slice::from_ref(&cwd))
+        .await
+        .unwrap();
+    let mut sessions = Vec::new();
+    for _ in 0..2 {
+        let session = manager
+            .create_session(SessionPersistentState {
+                cwd: cwd.clone(),
+                model: None,
+                session_config: None,
+                session_resources: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        let runtime = manager.load(&session.id, None).await.unwrap();
+        sessions.push((session.id, runtime.conversation_id().clone()));
+    }
+    sessions
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_creation_and_invite_bind_only_the_current_session_and_replay_once() {
+    use super::super::{FleetCreation, FleetManagement, authority};
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(dir.path());
+    let root = ProductRoot::existing(&dir.path().join("runtime")).unwrap();
+    let sessions = load_pair(&manager, &dir.path().join("workspace")).await;
+    let (caller, conversation) = &sessions[0];
+    let (target, current) = &sessions[1];
+    let agent = manager.fleet_manager();
+    let creation = FleetCreation {
+        name: "Team".into(),
+        max_active_members: 2,
+    };
+    let created = agent
+        .create(caller, conversation, "create", creation.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        agent
+            .create(caller, conversation, "create", creation.clone())
+            .await
+            .unwrap(),
+        created
+    );
+    assert!(
+        agent
+            .create(caller, conversation, "duplicate", creation)
+            .await
+            .is_err()
+    );
+    let teams = list(&root).unwrap();
+    assert_eq!(teams.len(), 1);
+    assert!(teams[0].run_id.is_none());
+    assert_eq!(teams[0].members.len(), 1);
+    command(
+        &root,
+        FleetAction::Start {
+            fleet_id: created.fleet_id,
+            expected_revision: teams[0].revision.clone(),
+        },
+    );
+    let grant = authority(&root, caller, conversation).unwrap().unwrap();
+    let revision = list(&root).unwrap().remove(0).revision;
+    let invite = |conversation_id| FleetManagement::Invite {
+        session_id: target.clone(),
+        conversation_id,
+    };
+    assert!(
+        agent
+            .manage(
+                &grant,
+                "wrong",
+                &revision,
+                invite(ConversationId::generate())
+            )
+            .await
+            .is_err()
+    );
+    let joined = agent
+        .manage(&grant, "invite", &revision, invite(current.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        agent
+            .manage(&grant, "invite", &revision, invite(current.clone()))
+            .await
+            .unwrap(),
+        joined
+    );
+    assert!(
+        agent
+            .manage(&grant, "invite", &revision, FleetManagement::Stop)
+            .await
+            .is_err()
+    );
+    let peer = authority(&root, target, current).unwrap().unwrap();
+    let revision = list(&root).unwrap().remove(0).revision;
+    let leave = agent
+        .manage(&peer, "leave", &revision, FleetManagement::Leave)
+        .await
+        .unwrap();
+    assert_eq!(leave.interruptions, []);
+    assert_eq!(
+        agent
+            .manage(&peer, "leave", &revision, FleetManagement::Leave)
+            .await
+            .unwrap(),
+        leave
+    );
+    assert!(authority(&root, target, current).unwrap().is_none());
+    assert_eq!(
+        manager.load(target, None).await.unwrap().conversation_id(),
+        current
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

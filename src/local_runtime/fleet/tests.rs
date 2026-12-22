@@ -130,6 +130,7 @@ fn board_pages_freeze_the_roster_and_reject_expired_runs() {
     );
     let team = roster();
     let close = Closing {
+        agent_payload: None,
         command: FleetCommand {
             command_id: "stop".into(),
             action: FleetAction::Stop {
@@ -176,6 +177,129 @@ fn running_team(root: &ProductRoot) -> Fleet {
     }
     start_run(root, "start");
     list(root).unwrap().remove(0)
+}
+
+fn reject_capacity_changes(root: &ProductRoot, actor: &FleetAuthority, revision: &str) {
+    let change = |id, action| manage(root, actor, id, revision, action, Ok(()));
+    assert!(
+        change(
+            "limit",
+            FleetManagement::SetLimit {
+                max_active_members: 2
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        change(
+            "full",
+            FleetManagement::Invite {
+                session_id: SessionId::generate(),
+                conversation_id: ConversationId::generate()
+            }
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn approved_changes_bind_the_revision_and_recover_only_the_original_closure() {
+    use FleetManagement::*;
+    let dir = tempfile::tempdir().unwrap();
+    let root = ProductRoot::create(dir.path()).unwrap();
+    let team = running_team(&root);
+    let caller = &team.members[0];
+    let peer = &team.members[1];
+    let grant = |m: &FleetMember| authority(&root, &m.session_id, &m.conversation_id).unwrap();
+    let actor = grant(caller).unwrap();
+    let peer_grant = grant(peer).unwrap();
+    let current = || list(&root).unwrap().remove(0);
+    let change =
+        |id: &str, revision: &str, action| manage(&root, &actor, id, revision, action, Ok(()));
+    reject_capacity_changes(&root, &actor, &team.revision);
+    let duties = SetDuties {
+        membership_id: peer.membership_id.clone(),
+        duties: "Review".into(),
+    };
+    change("duties", &team.revision, duties.clone()).unwrap();
+    let edited = current();
+    assert_ne!(edited.revision, team.revision);
+    change("duties", &team.revision, duties).unwrap();
+    assert_eq!(current(), edited);
+    assert!(change("stale", &team.revision, Stop).is_err());
+    let info = card::info(&root, &FleetObserver::default(), &peer_grant).unwrap();
+    assert_eq!(info["card"]["claims"]["duties"], "Review");
+    change(
+        "edge",
+        &edited.revision,
+        SetEdge {
+            source: actor.membership.clone(),
+            target: peer.membership_id.clone(),
+            enabled: true,
+        },
+    )
+    .unwrap();
+    let revision = current().revision;
+    let retire = Retire {
+        membership_id: peer.membership_id.clone(),
+    };
+    assert!(matches!(
+        change("remove", &revision, retire.clone()),
+        Ok(ManagementResult::Closing(_))
+    ));
+    assert!(grant(peer).is_none());
+    assert_eq!(grant(caller).as_ref(), Some(&actor));
+    assert!(card::info(&root, &FleetObserver::default(), &actor).is_ok());
+    assert!(card::info(&root, &FleetObserver::default(), &peer_grant).is_err());
+    let publish = |operation, target| {
+        collaborate(
+            &root,
+            root.root(),
+            &FleetObserver::default(),
+            &actor,
+            operation,
+            "fleet_post",
+            serde_json::json!({"target":target,"body":"Update"}),
+        )
+    };
+    assert!(
+        publish(
+            "direct",
+            serde_json::json!({"kind":"members","membership_ids":[peer.membership_id]})
+        )
+        .is_err()
+    );
+    publish("broadcast", serde_json::json!({"kind":"all"})).unwrap();
+    assert_eq!(
+        page(&root, &actor.fleet, None).unwrap().posts[0].recipients,
+        []
+    );
+    assert!(change("remove", &revision, Leave).is_err());
+    assert!(matches!(
+        change("remove", &revision, retire.clone()),
+        Ok(ManagementResult::Closing(_))
+    ));
+    let recovered = closing(&root).unwrap().remove(0);
+    assert_eq!(recovered.members, vec![peer.clone()]);
+    let outcome = finish_intent(&root, recovered).unwrap();
+    assert_eq!(outcome.interruptions, []);
+    assert_eq!(current().edges, []);
+    assert!(
+        matches!(change("remove", &revision, retire), Ok(ManagementResult::Committed(prior)) if prior == outcome)
+    );
+    let revision = current().revision;
+    assert!(manage(&root, &peer_grant, "expired", &revision, Stop, Ok(())).is_err());
+    change("stop", &revision, Stop).unwrap();
+    assert!(grant(caller).is_none());
+    let stop = finish_intent(&root, closing(&root).unwrap().remove(0)).unwrap();
+    assert_eq!(stop.interruptions, []);
+    assert!(current().run_id.is_none());
+    assert_eq!(current().members.len(), 2);
+    assert!(
+        matches!(change("stop", &revision, Stop), Ok(ManagementResult::Committed(prior)) if prior == stop)
+    );
+    start_run(&root, "restart");
+    assert!(change("expired-run", &current().revision, Stop).is_err());
 }
 
 fn assert_peer_discovery(
@@ -282,6 +406,7 @@ fn member_publication_freezes_direct_edges_and_replays_only_for_the_original_sen
     assert_ne!(post(&grant(&b), "send", reply, "done").unwrap(), sent);
     let team = roster();
     let close = Closing {
+        agent_payload: None,
         command: FleetCommand {
             command_id: "leave".into(),
             action: Remove {

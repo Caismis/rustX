@@ -846,6 +846,10 @@ impl AgentExecution<'_> {
                                         slots[slot_index].result = Some(result);
                                     }
                                     Ok(Authorization::Granted(review)) => {
+                                        if slots[slot_index].tool_id.as_str() == crate::tools::native::fleet::MANAGE_ID && review != Review::HumanApproved {
+                                            slots[slot_index].result = Some(failed_result("Fleet management requires human approval"));
+                                            continue;
+                                        }
                                         if self.cancellation.is_cancelled() {
                                             let reason = self.cancellation.reason();
                                             slots[slot_index].result = Some(if slots[slot_index].executor_started {
@@ -1772,6 +1776,7 @@ impl AgentExecution<'_> {
 }
 
 struct ParallelAuthFacts {
+    fleet: Option<Arc<crate::tools::native::fleet::FleetTools>>,
     task: Option<Arc<crate::runtime::permission::PermissionTaskEvidence>>,
     slot_index: usize,
     conversation_id: crate::runtime::identity::ConversationId,
@@ -1826,6 +1831,7 @@ impl ParallelAuthFacts {
             execution.permission_reminder.mode,
         );
         Self {
+            fleet: execution.capability.snapshot().fleet.clone(),
             task: execution.permission_task.clone(),
             slot_index,
             conversation_id: execution.request.conversation_id.clone(),
@@ -1870,7 +1876,7 @@ async fn authorize_owned(
         )>,
     >,
 ) -> Result<Authorization, CanonicalCommitError> {
-    let view = facts.view();
+    let mut view = facts.view();
     if let Some((hooks, plan)) = hook {
         let call = facts
             .invocation_id
@@ -1918,6 +1924,29 @@ async fn authorize_owned(
             return Ok(Authorization::Stopped(crate::tools::invocation::terminal(
                 ToolExecutionStatus::Denied { reason },
             )));
+        }
+    }
+    let mut proposal;
+    if facts.tool_id.as_str() == crate::tools::native::fleet::MANAGE_ID
+        && lifecycle
+            .pre_tool_policy()
+            .deterministic_denial(&view)
+            .is_none()
+    {
+        proposal = facts.arguments.clone();
+        let review = facts
+            .fleet
+            .as_ref()
+            .ok_or_else(|| "Missing Fleet membership".to_string())
+            .and_then(|tools| tools.review(&mut proposal));
+        match review {
+            Ok(None) => view.arguments = &proposal,
+            Ok(Some(prior)) => {
+                return Ok(Authorization::Stopped(
+                    crate::tools::native::support::success_json(prior),
+                ));
+            }
+            Err(error) => return Ok(Authorization::Stopped(failed_result(&error))),
         }
     }
     crate::tools::invocation::authorize(lifecycle, &view, cancellation)

@@ -217,6 +217,29 @@ stays in the inbox.
 | `user_input` or `timed_out` | Targeted waits include `agent_id`, `activation_id`, and observed `state`. User input can end either wait early |
 | `no_activation` | The specified `agent_id` has no waitable Activation |
 
+## Fleet
+
+`fleet_create` takes `operation_id`, `name` and a positive `max_active_members`.
+An independent Root creates a stopped team and joins in place. The result
+includes `fleet_id`, `membership_id` and instructions for user activation.
+
+During a Run, use [the collaboration tools](fleets.md#delegate-work-between-root-sessions)
+to read `fleet_info.revision`, find membership IDs and update your own supplemental
+description. `fleet_manage` takes `operation_id`, `expected_revision` (a string)
+and one `action` object. Use a unique operation ID for each proposal.
+
+| `action.kind` | Additional fields |
+| --- | --- |
+| `invite` | `session_id`, `conversation_id` |
+| `leave`, `stop` | None |
+| `retire` | `membership_id` of a peer |
+| `set_edge` | `source`, `target` membership IDs and boolean `enabled` |
+| `set_limit` | `max_active_members` at least as large as the current roster |
+| `set_duties` | `membership_id` of a peer and `duties` |
+
+Each proposal needs [human approval](fleets.md#review-a-roots-proposed-changes).
+The result identifies the Fleet and any membership created or removed.
+
 ## Interaction, delivery, and MCP Resources
 
 | Tool | Fields | Result |

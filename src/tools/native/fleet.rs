@@ -14,12 +14,17 @@ use crate::tools::types::{
 use schemars::JsonSchema;
 use std::sync::Arc;
 
-pub(crate) const NAMES: [&str; 5] = [
+mod management;
+use management::{Create, Manage};
+pub(crate) const MANAGE_ID: &str = "native.fleet_manage";
+pub(crate) const NAMES: [&str; 7] = [
     "fleet_info",
     "fleet_peers",
     "fleet_post",
     "fleet_board_read",
     "fleet_task",
+    "fleet_create",
+    "fleet_manage",
 ];
 
 #[derive(JsonSchema)]
@@ -28,6 +33,7 @@ struct Empty {}
 
 #[derive(Clone)]
 pub(crate) struct FleetBinding {
+    pub manager: crate::local_runtime::session_runtime_manager::FleetManager,
     pub observer: crate::local_runtime::session_runtime_manager::status::FleetObserver,
     pub root: ProductRoot,
     pub session: crate::runtime::identity::SessionId,
@@ -38,7 +44,7 @@ pub(crate) struct FleetTools {
     binding: FleetBinding,
     conversation: ConversationId,
     attempt: AttemptId,
-    grant: FleetAuthority,
+    grant: Option<FleetAuthority>,
 }
 
 impl FleetTools {
@@ -54,48 +60,74 @@ impl FleetTools {
             return Ok(None);
         };
         let conversation = runtime.conversation_id();
-        Ok(
-            fleet::authority(&binding.root, &binding.session, conversation)?.map(|grant| Self {
-                binding: binding.clone(),
-                conversation: conversation.clone(),
-                attempt: attempt.clone(),
-                grant,
-            }),
-        )
+        let grant = fleet::authority(&binding.root, &binding.session, conversation)?;
+        if grant.is_none() && fleet::binding(&binding.root, &binding.session)?.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            binding: binding.clone(),
+            conversation: conversation.clone(),
+            attempt: attempt.clone(),
+            grant,
+        }))
     }
 
     pub(crate) fn current(&self) -> bool {
-        matches!(fleet::authority(&self.binding.root, &self.binding.session, &self.conversation), Ok(Some(grant)) if grant == self.grant)
+        match &self.grant {
+            None => matches!(
+                fleet::binding(&self.binding.root, &self.binding.session),
+                Ok(None)
+            ),
+            Some(expected) => {
+                matches!(fleet::authority(&self.binding.root, &self.binding.session, &self.conversation), Ok(Some(grant)) if grant == *expected)
+            }
+        }
     }
 
-    pub(crate) fn registry(self: &Arc<Self>, base: &ToolRegistry) -> Result<ToolRegistry, String> {
-        let tools = [
-            (
-                NAMES[0],
-                "Get your Fleet, active Run and membership ID.",
-                input_schema::<Empty>(),
-            ),
-            (
-                NAMES[1],
-                "List peers, describe a membership or update your own supplemental description. Claims do not grant permissions. can_send means direct outgoing reachability.",
-                input_schema::<fleet::FleetCardRequest>(),
-            ),
-            (
-                NAMES[2],
-                "Publish a public Board message. Use members with exact outgoing membership IDs, or all for every outgoing peer. File paths are visible to all members and resolve from your Workspace. Delivery is asynchronous. Do not wait for a reply.",
-                input_schema::<MemberPost>(),
-            ),
-            (
-                NAMES[3],
-                "Read public Board history newest first across Runs. Pass the returned before cursor for older posts. History does not delegate work.",
-                input_schema::<BoardRead>(),
-            ),
-            (
-                NAMES[4],
-                "List, inspect or change shared tasks. Use a unique operation_id per change and reuse it only for an identical retry. Review conflicts before changing the revision. Claim pending work for yourself or assign to an outgoing peer. Task changes do not notify anyone. Use fleet_post to request action.",
-                input_schema::<fleet::FleetTaskRequest>(),
-            ),
-        ];
+    pub(crate) fn registry(
+        self: &Arc<Self>,
+        base: &ToolRegistry,
+        script: bool,
+    ) -> Result<ToolRegistry, String> {
+        let tools = if self.grant.is_none() {
+            vec![(
+                "fleet_create",
+                "Create a stopped Fleet and join this Root in place. Use a unique operation_id. Ask the user to start it in Fleet. Only the user can activate it.",
+                input_schema::<Create>(),
+            )]
+        } else {
+            let mut tools = vec![
+                (
+                    NAMES[0],
+                    "Get your Fleet, revision, active Run and membership ID.",
+                    input_schema::<Empty>(),
+                ),
+                (
+                    NAMES[1],
+                    "List peers, describe a membership or update your own supplemental description. Claims do not grant permissions. can_send means direct outgoing reachability.",
+                    input_schema::<fleet::FleetCardRequest>(),
+                ),
+                (
+                    NAMES[2],
+                    "Publish a public Board message. Use members with exact outgoing membership IDs, or all for every outgoing peer. File paths are visible to all members and resolve from your Workspace. Delivery is asynchronous. Do not wait for a reply.",
+                    input_schema::<MemberPost>(),
+                ),
+                (
+                    NAMES[3],
+                    "Read public Board history newest first across Runs. Pass the returned before cursor for older posts. History does not delegate work.",
+                    input_schema::<BoardRead>(),
+                ),
+                (
+                    NAMES[4],
+                    "List, inspect or change shared tasks. Use a unique operation_id per change and reuse it only for an identical retry. Review conflicts before changing the revision. Claim pending work for yourself or assign to an outgoing peer. Task changes do not notify anyone. Use fleet_post to request action.",
+                    input_schema::<fleet::FleetTaskRequest>(),
+                ),
+            ];
+            if !script {
+                tools.push(("fleet_manage", "Propose one change for human approval. Use the latest fleet_info revision and a unique operation_id. Invite an existing exact Session and Conversation, leave, retire a peer, stop collaboration, or change one edge, member limit or peer's duties. No Session is interrupted. Use fleet_peers for your own description.", input_schema::<Manage>()));
+            }
+            tools
+        };
         base.compose(tools.into_iter().map(|(name, description, input_schema)| {
             (
                 ToolDefinition {
@@ -114,7 +146,7 @@ impl FleetTools {
         .map_err(|error| error.to_string())
     }
 
-    fn execute(
+    async fn execute(
         &self,
         invocation: ToolInvocation,
         context: &ToolExecutionContext<'_>,
@@ -133,16 +165,35 @@ impl FleetTools {
             ToolInvocationId::Agent { .. } => {}
             ToolInvocationId::Programmatic {
                 attempt_id, parent, ..
-            } if attempt_id == &self.attempt && parent == occurrence => {}
+            } if attempt_id == &self.attempt
+                && parent == occurrence
+                && invocation.tool_id.as_str() != MANAGE_ID => {}
             _ => return Err("Fleet tools require a Root invocation".into()),
         }
+        if invocation.tool_name == "fleet_create" || invocation.tool_id.as_str() == MANAGE_ID {
+            // Cancel while queued for the catalog. Once a close intent commits,
+            // the delivery driver can finish it even if this call is dropped.
+            return tokio::select! {
+                biased;
+                () = context.cancellation.cancelled() => Err("Fleet operation cancelled".into()),
+                outcome = async {
+                    if invocation.tool_name == "fleet_create" {
+                        self.create(invocation.arguments).await
+                    } else {
+                        let grant = self.grant.as_ref().ok_or("Missing Fleet membership")?;
+                        self.manage(grant, invocation.arguments).await
+                    }
+                } => outcome,
+            };
+        }
+        let grant = self.grant.as_ref().ok_or("Missing Fleet membership")?;
         let operation = serde_json::to_string(&(occurrence, &invocation.id))
             .map_err(|error| error.to_string())?;
         let result = fleet::collaborate(
             &self.binding.root,
             context.workspace.root(),
             &self.binding.observer,
-            &self.grant,
+            grant,
             &operation,
             &invocation.tool_name,
             invocation.arguments,
@@ -163,7 +214,7 @@ impl ToolExecutor for FleetTools {
         let cancellation = context.cancellation.clone();
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
-                match self.execute(invocation, &context) {
+                match self.execute(invocation, &context).await {
                     Ok(value) => render_list(
                         value,
                         crate::tools::managed_import::BufferedImport::new(&context),

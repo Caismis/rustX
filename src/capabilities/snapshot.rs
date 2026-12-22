@@ -100,11 +100,11 @@ impl CapabilitySnapshot {
         let tools = Arc::new(tools);
         let mut snapshot = self.clone();
         if mode != CodeMode::CodeOnly {
-            snapshot.tool_registry = Arc::new(tools.registry(&self.tool_registry)?);
+            snapshot.tool_registry = Arc::new(tools.registry(&self.tool_registry, false)?);
         }
         if mode != CodeMode::Direct {
             Arc::make_mut(&mut snapshot.available_tools).script_registry =
-                Arc::new(tools.registry(self.script_registry())?);
+                Arc::new(tools.registry(self.script_registry(), true)?);
         }
         snapshot.fleet = Some(tools);
         Ok(snapshot)

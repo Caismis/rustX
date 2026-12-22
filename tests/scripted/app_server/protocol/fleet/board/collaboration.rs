@@ -35,34 +35,58 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
         let f = Fixture::new().await;
         let client = AppServerConnection::new(f.host.clone());
         initialize(&client).await;
-        running(&f, &client).await;
         let runtime = f.load(0).await.unwrap().unwrap().inspect_runtime().unwrap();
         let base = runtime.capability().current_snapshot();
         let attempt = crate::runtime::identity::AttemptId::new("test-attempt");
         let capture = |role| FleetTools::capture(&role, runtime.tool_runtime(), &attempt).unwrap();
-        for role in [
-            ConversationRole::SubagentChild,
-            ConversationRole::WorkflowAgentRun { output: None },
-        ] {
-            assert!(capture(role).is_none());
-        }
-        for mode in [CodeMode::Direct, CodeMode::Hybrid, CodeMode::CodeOnly] {
-            let mut profile = base.resolved_profile().unwrap().clone();
-            profile.tool_selection.mode = mode;
-            let snapshot = (*base)
-                .clone()
-                .with_resolved_profile(Some(Arc::new(profile)))
-                .with_fleet(capture(ConversationRole::Root).unwrap())
-                .unwrap();
-            for name in NAMES {
-                let has = |registry: &crate::tools::executor::ToolRegistry| {
-                    registry.definition_refs().any(|tool| tool.name == name)
-                };
-                assert!(!has(base.tool_registry()) && !has(base.script_registry()));
-                assert_eq!(has(snapshot.tool_registry()), mode != CodeMode::CodeOnly);
-                assert_eq!(has(snapshot.script_registry()), mode != CodeMode::Direct);
+        let check_routes = |independent: bool| {
+            for role in [
+                ConversationRole::SubagentChild,
+                ConversationRole::WorkflowAgentRun { output: None },
+            ] {
+                assert!(capture(role).is_none());
             }
-        }
+            for mode in [CodeMode::Direct, CodeMode::Hybrid, CodeMode::CodeOnly] {
+                let mut profile = base.resolved_profile().unwrap().clone();
+                profile.tool_selection.mode = mode;
+                let snapshot = (*base)
+                    .clone()
+                    .with_resolved_profile(Some(Arc::new(profile)))
+                    .with_fleet(capture(ConversationRole::Root).unwrap())
+                    .unwrap();
+                for name in NAMES {
+                    let has = |registry: &crate::tools::executor::ToolRegistry| {
+                        registry.definition_refs().any(|tool| tool.name == name)
+                    };
+                    assert!(!has(base.tool_registry()) && !has(base.script_registry()));
+                    let available = (name == "fleet_create") == independent;
+                    assert_eq!(
+                        has(snapshot.tool_registry()),
+                        available && mode != CodeMode::CodeOnly,
+                        "{mode:?} direct {name}"
+                    );
+                    assert_eq!(
+                        has(snapshot.script_registry()),
+                        available && name != "fleet_manage" && mode != CodeMode::Direct,
+                        "{mode:?} script {name}"
+                    );
+                }
+            }
+        };
+        check_routes(true);
+        let fleet = running(&f, &client).await;
+        check_routes(false);
+        command(
+            &client,
+            "stop",
+            FleetAction::Stop {
+                fleet_id: fleet.fleet_id,
+                expected_revision: fleet.revision,
+                interrupt: false,
+            },
+        )
+        .await;
+        assert!(capture(ConversationRole::Root).is_none());
         drop(runtime);
         f.close().await;
     })
@@ -290,6 +314,8 @@ async fn collaborate(deny_reply: bool) {
         let body = requests.last().unwrap();
         assert!(body.contains(text) && !body.contains(other));
         let request: Value = serde_json::from_str(body).unwrap();
+        assert!(offers(&request, "fleet_create"));
+        assert!(!offers(&request, "fleet_manage"));
         for tool in tools {
             assert!(!offers(&request, tool), "still offering {tool}");
         }

@@ -1,5 +1,5 @@
 use super::{
-    Connection, ConversationId, FleetAuthority, OptionalExtension, ProductRoot, SessionId,
+    Connection, ConversationId, Failure, FleetAuthority, OptionalExtension, ProductRoot, SessionId,
     TransactionBehavior, database, existing, params,
 };
 use crate::local_runtime::session_runtime_manager::status::{FleetObserver, ThreadRuntimeStatus};
@@ -159,7 +159,7 @@ pub(crate) fn info(
     observer: &FleetObserver,
     grant: &FleetAuthority,
 ) -> Result<Value, String> {
-    let (name, result) = query(
+    let (name, revision, result) = query(
         root,
         observer,
         &grant.fleet,
@@ -169,7 +169,7 @@ pub(crate) fn info(
         },
     )?;
     Ok(
-        json!({"fleet_id":grant.fleet, "fleet_name":name, "run_id":grant.run,
+        json!({"fleet_id":grant.fleet, "fleet_name":name, "revision":revision.to_string(), "run_id":grant.run,
         "membership_id":grant.membership, "role":Role::Member, "card":result.peers[0]}),
     )
 }
@@ -181,7 +181,7 @@ pub(crate) fn request(
     grant: Option<&FleetAuthority>,
     request: FleetCardRequest,
 ) -> Result<FleetCardResult, String> {
-    query(root, observer, fleet_id, grant, request).map(|(_, result)| result)
+    query(root, observer, fleet_id, grant, request).map(|(_, _, result)| result)
 }
 
 fn query(
@@ -190,7 +190,7 @@ fn query(
     fleet_id: &str,
     grant: Option<&FleetAuthority>,
     request: FleetCardRequest,
-) -> Result<(String, FleetCardResult), String> {
+) -> Result<(String, i64, FleetCardResult), String> {
     let mut db = existing(root)?.ok_or("Fleet unavailable")?;
     let behavior = if matches!(request, FleetCardRequest::Update { .. }) {
         TransactionBehavior::Immediate
@@ -199,17 +199,16 @@ fn query(
     };
     let tx = db.transaction_with_behavior(behavior).map_err(database)?;
     let viewer = grant.map(|g| g.membership.as_str());
-    let (name, revision): (String, i64) = tx
+    if let Some(grant) = grant {
+        super::member::check_grant(&tx, grant)?;
+        if grant.fleet != fleet_id {
+            return Err("Fleet authority expired".into());
+        }
+    }
+    let (name, mut revision): (String, i64) = tx
         .query_row(
-            "SELECT name,revision FROM fleets f WHERE id=?1 AND closing IS NULL AND
-         (?2 IS NULL OR (f.id=?3 AND f.run=?4 AND EXISTS(
-            SELECT 1 FROM memberships WHERE fleet=f.id AND id=?2 AND departed=0)))",
-            params![
-                fleet_id,
-                viewer,
-                grant.map(|g| &g.fleet),
-                grant.map(|g| &g.run)
-            ],
+            "SELECT name,revision FROM fleets WHERE id=? AND (closing IS NULL OR ?)",
+            params![fleet_id, grant.is_some()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
@@ -231,31 +230,21 @@ fn query(
             if name.is_none() && duties.is_none() && supplemental.is_none() {
                 return Err("Missing card changes".into());
             }
-            for (value, max) in [(&name, 128), (&duties, 1024), (&supplemental, 2048)] {
-                if value
-                    .as_ref()
-                    .is_some_and(|text| text.chars().count() > max || text.contains('\0'))
-                {
-                    return Err("Invalid card field".into());
-                }
-            }
-            tx.execute(
-                "INSERT INTO member_claims(membership,name,duties,supplemental)
-                SELECT id,NULLIF(?3,''),NULLIF(?4,''),NULLIF(?5,'') FROM memberships
-                WHERE fleet=?1 AND id=?2 AND departed=0
-                ON CONFLICT(membership) DO UPDATE SET
-                name=CASE WHEN ?3 IS NULL THEN name ELSE excluded.name END,
-                duties=CASE WHEN ?4 IS NULL THEN duties ELSE excluded.duties END,
-                supplemental=CASE WHEN ?5 IS NULL THEN supplemental ELSE excluded.supplemental END",
-                params![
-                    fleet_id,
-                    membership_id,
-                    name.as_deref().map(str::trim),
-                    duties.as_deref().map(str::trim),
-                    supplemental.as_deref().map(str::trim)
-                ],
+            update_claims(
+                &tx,
+                fleet_id,
+                &membership_id,
+                name.as_deref(),
+                duties.as_deref(),
+                supplemental.as_deref(),
             )
-            .map_err(database)?;
+            .map_err(|err| match err {
+                Failure::Rejected(reason) => reason.into(),
+                Failure::Database(error) => database(error),
+            })?;
+            if duties.is_some() {
+                revision += 1;
+            }
             (Some(membership_id), None, 1)
         }
     };
@@ -283,17 +272,62 @@ fn query(
     }
     // Membership and Run changes advance the Fleet revision. Never hold SQLite locks
     // while reading native state, or release facts collected across a change.
-    let current: bool = db
+    let read = db.transaction().map_err(database)?;
+    if let Some(grant) = grant {
+        super::member::check_grant(&read, grant)?;
+    }
+    let current: bool = read
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM fleets WHERE id=? AND revision=? AND closing IS NULL)",
-            params![fleet_id, revision],
+            "SELECT EXISTS(SELECT 1 FROM fleets WHERE id=? AND revision=? AND (closing IS NULL OR ?))",
+            params![fleet_id, revision, grant.is_some()],
             |row| row.get(0),
         )
         .map_err(database)?;
     if !current {
         return Err("Fleet changed. Refresh before reading cards.".into());
     }
-    Ok((name, result))
+    Ok((name, revision, result))
+}
+
+pub(super) fn update_claims(
+    db: &Connection,
+    fleet_id: &str,
+    membership_id: &str,
+    name: Option<&str>,
+    duties: Option<&str>,
+    supplemental: Option<&str>,
+) -> Result<(), Failure> {
+    for (value, max) in [(name, 128), (duties, 1024), (supplemental, 2048)] {
+        if value.is_some_and(|text| text.chars().count() > max || text.contains('\0')) {
+            return Err(Failure::Rejected("Invalid card field"));
+        }
+    }
+    if db.execute(
+        "INSERT INTO member_claims(membership,name,duties,supplemental)
+         SELECT id,NULLIF(?3,''),NULLIF(?4,''),NULLIF(?5,'') FROM memberships
+         WHERE fleet=?1 AND id=?2 AND departed=0
+         ON CONFLICT(membership) DO UPDATE SET
+         name=CASE WHEN ?3 IS NULL THEN name ELSE excluded.name END,
+         duties=CASE WHEN ?4 IS NULL THEN duties ELSE excluded.duties END,
+         supplemental=CASE WHEN ?5 IS NULL THEN supplemental ELSE excluded.supplemental END",
+        params![
+            fleet_id,
+            membership_id,
+            name.map(str::trim),
+            duties.map(str::trim),
+            supplemental.map(str::trim)
+        ],
+    )? == 0
+    {
+        return Err(Failure::Rejected("Membership is not active in this Fleet"));
+    }
+    if duties.is_some() {
+        db.execute(
+            "UPDATE fleets SET revision=revision+1 WHERE id=?",
+            [fleet_id],
+        )?;
+    }
+    Ok(())
 }
 
 fn roster(
@@ -319,8 +353,9 @@ fn roster(
     let mut stmt = db.prepare("SELECT m.id,m.session,m.conversation,COALESCE(c.name,m.session),c.duties,c.supplemental,
         EXISTS(SELECT 1 FROM edges WHERE fleet=?1 AND source=?2 AND target=m.id),
         EXISTS(SELECT 1 FROM edges WHERE fleet=?1 AND source=m.id AND target=?2)
-        FROM memberships m LEFT JOIN member_claims c ON c.membership=m.id
+        FROM memberships m JOIN fleets f ON f.id=m.fleet LEFT JOIN member_claims c ON c.membership=m.id
         WHERE m.fleet=?1 AND m.departed=0 AND m.rowid>?3
+        AND (f.closing IS NULL OR json_extract(f.closing,'$.command.action.membership_id')<>m.id)
         AND ((?4 IS NULL AND m.id IS NOT ?2) OR m.id=?4) ORDER BY m.rowid LIMIT ?5").map_err(database)?;
     let mut rows = stmt
         .query(params![fleet, viewer, cursor, target, limit + 1])

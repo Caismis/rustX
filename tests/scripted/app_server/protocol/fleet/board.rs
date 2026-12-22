@@ -1,5 +1,6 @@
 mod collaboration;
 mod frozen;
+mod management;
 mod workspace;
 use super::*;
 use crate::local_runtime::fleet::{self, BoardPost, BoardTarget, Fleet, InterruptStatus};
