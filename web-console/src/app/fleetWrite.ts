@@ -4,7 +4,7 @@ import type { FleetAction, FleetCommand } from '../../../protocol/app-server/v10
 import { RpcFailure, RequestNotDispatched, isOutcomeUncertain } from '../client/errors';
 
 // A lost reply can outlive the page. Reconcile only identical writes on the same authority.
-const operations = new WeakMap<AppServerClient, Map<string, { id: string; action?: FleetAction }>>();
+const operations = new WeakMap<AppServerClient, Map<string, { id: string; action?: FleetAction; active: number; uncertain: boolean }>>();
 
 export function pendingCommands(client: AppServerClient): FleetCommand[] {
   return Array.from(operations.get(client)?.values() ?? []).flatMap(({id, action}) => action ? [{command_id:id, action}] : []);
@@ -27,22 +27,22 @@ export async function fleetWrite<T>(client: AppServerClient, payload: unknown, s
     client.onAuthorityRetired(pending.clear.bind(pending));
   }
   const key = JSON.stringify(payload);
-  const previous = pending.get(key);
-  const id = previous?.id ?? randomUuid();
-  const operation = { id, action };
+  const operation = pending.get(key) ?? { id: randomUuid(), action, active: 0, uncertain: false };
   pending.set(key, operation);
+  operation.active++;
   try {
-    const result = await send(id);
-    if (pending.get(key)?.id === id) pending.delete(key);
+    const result = await send(operation.id);
+    if (pending.get(key) === operation) pending.delete(key);
     return result;
   } catch (cause) {
-    const rejected = cause instanceof RpcFailure && cause.error.data?.kind === 'fleet_task_rejected';
-    if (pending.get(key) === operation && !rejected && (previous || cause instanceof RequestNotDispatched)) {
-      if (previous) pending.set(key, previous);
-      else pending.delete(key);
-    } else if (cause instanceof RpcFailure && !isOutcomeUncertain(cause) && pending.get(key)?.id === id) {
-      pending.delete(key);
+    if (cause instanceof RpcFailure && cause.error.data?.kind === 'fleet_task_rejected') {
+      if (pending.get(key) === operation) pending.delete(key);
+    } else if (isOutcomeUncertain(cause) || !(cause instanceof RpcFailure || cause instanceof RequestNotDispatched)) {
+      operation.uncertain = true;
     }
     throw cause;
+  } finally {
+    operation.active--;
+    if (!operation.active && !operation.uncertain && pending.get(key) === operation) pending.delete(key);
   }
 }

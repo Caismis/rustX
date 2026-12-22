@@ -123,6 +123,44 @@ it('keeps the next task draft when the previous creation finishes after dismissa
   expect(screen.getByLabelText('Task title')).toHaveProperty('value','Keep my draft');
 });
 
+it('keeps one task identity when an older request fails after reopening the drawer', async () => {
+  const committed = new Set<string>();
+  server.handlers.set('fleet/task', operation => {
+    if (operation.method !== 'fleet/task') throw new Error(operation.method);
+    const {request} = operation.params;
+    if (request.kind === 'list') return {type:'fleet_task', result:{kind:'list', tasks:[task]}};
+    if (request.kind !== 'create') throw new Error(request.kind);
+    committed.add(request.operation_id);
+    return {type:'fleet_task', result:{kind:'task', task}};
+  });
+  await list();
+  let failFirst!: (error: Error) => void;
+  let releaseSecond!: () => void;
+  const dispatch = server.client.request.bind(server.client);
+  const requests = vi.spyOn(server.client, 'request')
+    .mockImplementationOnce(() => new Promise<never>((_, reject) => { failFirst = reject; }))
+    .mockImplementationOnce(async (...args) => {
+      await new Promise<void>(resolve => { releaseSecond = resolve; });
+      await dispatch(...args);
+      throw new Error('Lost reply');
+    });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    click('New task');
+    change(await screen.findByLabelText('Task title'), 'Same task');
+    click('Create task');
+    if (!attempt) click('Close');
+  }
+  expect(requests).toHaveBeenCalledTimes(2);
+  await act(async () => failFirst(new RpcFailure({code:-32000, message:'Busy', data:{kind:'operation_failed'}})));
+  await act(async () => releaseSecond());
+  await screen.findByText(/Lost reply/);
+  click('Retry same request');
+  await snapshot(within(screen.getByRole('dialog')), 'Original');
+  expect(requests.mock.calls[1][0]).toEqual(requests.mock.calls[0][0]);
+  expect(requests.mock.calls[2][0]).toEqual(requests.mock.calls[0][0]);
+  expect(committed.size).toBe(1);
+});
+
 it('keeps the original create ID after a lost result and a capacity refusal', async () => {
   const committed = new Map<string, FleetTask>();
   server.handlers.set('fleet/task', operation => {
