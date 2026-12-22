@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import type { RuntimeClientToolOccurrence } from '../../../protocol/app-server/v102';
+import type { RuntimeClientToolOccurrence } from '../../../protocol/app-server/v103';
 import type { FileReference } from '../presentation/markdown/FileLinks';
 import { toolFileReader } from '../client/tool-file';
 import type { AppServerClient } from '../client/app-server';

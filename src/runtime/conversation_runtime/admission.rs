@@ -858,6 +858,23 @@ impl RuntimeInner {
             state.foreground.next_attempt_seq = state.foreground.next_attempt_seq.saturating_add(1);
             id
         };
+        let mut capability = state.config.resources.capability().clone();
+        if !matches!(
+            provenance,
+            AttemptProvenance::RecoveredStop(_) | AttemptProvenance::RecoveredTools(_)
+        ) {
+            match crate::tools::native::fleet::FleetTools::capture(
+                &self.role,
+                &self.tool_runtime,
+                &attempt_id,
+            )
+            .and_then(|tools| tools.map(|tools| capability.with_fleet(tools)).transpose())
+            {
+                Ok(Some(snapshot)) => capability = Arc::new(snapshot),
+                Ok(None) => {}
+                Err(error) => eprintln!("Fleet tools unavailable: {error}"),
+            }
+        }
         // The coordinator-owned cancellation handle is the exact trigger
         // `cancel_current_attempt` requests on: the attempt task runs
         // against the same signal, so protocol cancellation always reaches
@@ -937,7 +954,6 @@ impl RuntimeInner {
         );
         let approval_mode = state.config.effective_approval_mode;
         let resources = state.config.resources.clone();
-        let capability = resources.capability().clone();
         // A configuration change may have published new MCP generations since activation.
         self.prefetch_code_mode(&capability);
         let lease = self
@@ -1069,6 +1085,38 @@ impl ConversationRuntime {
         self.finish_vetted(vetted.as_ref(), result)
     }
 
+    pub(crate) fn lookup_fleet(
+        &self,
+        key: &str,
+        text: &str,
+    ) -> Result<Option<InboundAdmission>, String> {
+        self.inner
+            .store
+            .lookup_fleet(key, text)
+            .map(|receipt| {
+                receipt.map(|receipt| InboundAdmission {
+                    message_id: receipt.message_id,
+                    inbound_sequence: receipt.inbound_sequence,
+                })
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn accept_fleet(&self, key: &str, text: &str) -> Result<InboundAdmission, String> {
+        if let Some(receipt) = self.lookup_fleet(key, text)? {
+            return Ok(receipt);
+        }
+        self.submit_or_queue(
+            UserSource::Fleet,
+            vec![UserContentBlock::Text(crate::message::content::TextBlock {
+                text: text.to_owned(),
+            })],
+            SemanticInboundClass::Ordinary,
+            Some(key.to_owned()),
+        )
+        .map_err(|error| error.to_string())
+    }
+
     pub(crate) fn submit_sourced_inbound(
         &self,
         source: UserSource,
@@ -1084,6 +1132,9 @@ impl ConversationRuntime {
         class: SemanticInboundClass,
         correlation: Option<String>,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
+        if source == UserSource::Fleet {
+            return Err(InboundAdmissionError::InvalidInputId);
+        }
         if content.is_empty() {
             return Err(InboundAdmissionError::EmptyContent);
         }
@@ -1171,23 +1222,24 @@ impl ConversationRuntime {
             .pending
             .get()
             .map(|fanout| fanout.admission_publication());
-        let (accepted, started) = self
-            .inner
-            .store
-            .accept_and_start_attempt(
-                InboundDraft {
-                    message_id: None,
-                    source,
-                    kind: InboundKind::Message,
-                    content,
-                    timestamp: self.inner.clock.now(),
-                    correlation,
-                },
-                attempt_id,
-            )
-            .map_err(|error| InboundAdmissionError::Mailbox(MailboxError::Durable(error)))?;
+        let draft = InboundDraft {
+            message_id: None,
+            source,
+            kind: InboundKind::Message,
+            content,
+            timestamp: self.inner.clock.now(),
+            correlation,
+        };
+        let (accepted, started) = if draft.source == UserSource::Fleet {
+            self.inner.store.accept_fleet(draft, Some(attempt_id))
+        } else {
+            self.inner.store.accept_and_start_attempt(draft, attempt_id)
+        }
+        .map_err(|error| InboundAdmissionError::Mailbox(MailboxError::Durable(error)))?;
         let Some((adopted, events)) = started else {
-            if accepted.transcript_cursor.is_none() {
+            if accepted.transcript_cursor.is_none()
+                && !(accepted.retried && accepted.message.source == UserSource::Fleet)
+            {
                 publication.publish_acceptance(&accepted);
                 self.inner.mailbox.wake().notify_one();
             }
@@ -1216,6 +1268,9 @@ impl ConversationRuntime {
         kind: InboundKind,
         correlation: Option<String>,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
+        if source == UserSource::Fleet {
+            return Err(InboundAdmissionError::InvalidInputId);
+        }
         let permission = self.allow_inbound(state, class, &content)?;
         self.accept_permitted_inbound_locked(source, content, kind, correlation, permission)
     }
@@ -1228,18 +1283,25 @@ impl ConversationRuntime {
         correlation: Option<String>,
         permission: crate::runtime::types::DurabilityCommitGuard,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
-        let accepted = self
-            .inner
-            .mailbox
-            .accept_draft(InboundDraft {
-                message_id: None,
-                source,
-                kind,
-                content,
-                timestamp: self.inner.clock.now(),
-                correlation,
+        let draft = InboundDraft {
+            message_id: None,
+            source,
+            kind,
+            content,
+            timestamp: self.inner.clock.now(),
+            correlation,
+        };
+        let accepted = if draft.source == UserSource::Fleet {
+            self.inner.mailbox.accept_pending(|| {
+                self.inner
+                    .store
+                    .accept_fleet(draft, None)
+                    .map(|(accepted, _)| accepted)
             })
-            .map_err(InboundAdmissionError::Mailbox)?;
+        } else {
+            self.inner.mailbox.accept_draft(draft)
+        }
+        .map_err(InboundAdmissionError::Mailbox)?;
         drop(permission);
         Ok(InboundAdmission {
             message_id: accepted.message_id,

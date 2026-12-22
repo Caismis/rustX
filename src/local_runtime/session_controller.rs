@@ -218,6 +218,7 @@ pub(crate) enum SessionCreationId {
     Allocate,
     Client(SessionId),
     Scheduled(SessionId),
+    Spawn(SessionId, Box<super::fleet::SpawnOrigin>, String),
 }
 
 impl SessionController {
@@ -360,6 +361,9 @@ impl SessionController {
                 SessionCreationId::Client(id) => {
                     snapshot.prepare_session_for(&settings, &[], Some(&id))
                 }
+                SessionCreationId::Spawn(id, origin, name) => snapshot
+                    .prepare_session_for(&settings, &[], Some(&id))
+                    .map(|prepared| prepared.with_spawn(origin, name)),
                 SessionCreationId::Scheduled(id) => {
                     snapshot.prepare_scheduled_session(&settings, &id)
                 }

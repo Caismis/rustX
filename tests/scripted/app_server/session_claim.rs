@@ -2,7 +2,12 @@
 use super::*;
 use crate::durable::CanonicalStore;
 
-pub(super) async fn second_node(f: &Fixture) -> SessionSnapshot {
+async fn seed_branch(
+    f: &Fixture,
+) -> (
+    crate::conversation::SurfaceRevision,
+    crate::runtime::identity::MessageId,
+) {
     use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
     let a = &f.sessions[0];
     let access = f
@@ -27,6 +32,12 @@ pub(super) async fn second_node(f: &Fixture) -> SessionSnapshot {
         }))
         .unwrap();
     let revision = store.load_head().unwrap().revision;
+    (revision, boundary)
+}
+
+pub(super) async fn second_node(f: &Fixture) -> SessionSnapshot {
+    let a = &f.sessions[0];
+    let (revision, boundary) = seed_branch(f).await;
     let branch = f
         .manager
         .sessions
@@ -853,5 +864,408 @@ async fn installed_resume_drain_cancels_every_admission_phase_and_settles_cleanl
             );
         }
     }))
+    .await;
+}
+
+async fn fleet_join(f: &Fixture, name: &str) -> crate::local_runtime::fleet::FleetCommand {
+    use crate::local_runtime::fleet::{FleetAction, FleetCommand};
+    let fleet = f
+        .manager
+        .fleet_command(FleetCommand {
+            command_id: format!("create-{name}"),
+            action: FleetAction::Create {
+                name: name.into(),
+                max_active_members: 1,
+            },
+        })
+        .await
+        .unwrap();
+    let root = &f.sessions[0];
+    FleetCommand {
+        command_id: format!("join-{name}"),
+        action: FleetAction::Join {
+            fleet_id: fleet.fleet_id,
+            session_id: root.id.clone(),
+            conversation_id: root.active_conversation_id.clone(),
+        },
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_join_fences_stale_load_deletion_and_native_operations() {
+    use crate::local_runtime::session::deletion::SessionDeleteResult;
+    bounded(async {
+        let f = Fixture::new().await;
+        let branch = second_node(&f).await;
+        let root = &f.sessions[0];
+        let manager = &f.manager;
+        let revision = super::deletion::deletion_revision(&f, 0).await;
+        let probe = manager.probe(&branch.active_conversation_id);
+        probe.before_load_registration.arm();
+        let stale = tokio::spawn({
+            let manager = manager.clone();
+            let branch = branch.clone();
+            async move { manager.load(&branch.id, Some(&branch.active_node)).await }
+        });
+        probe.before_load_registration.entered().await;
+        let a = fleet_join(&f, "alpha").await;
+        let b = fleet_join(&f, "beta").await;
+        let (first, second) = tokio::join!(manager.fleet_command(a), manager.fleet_command(b));
+        assert_ne!(first.is_ok(), second.is_ok());
+        probe.before_load_registration.release();
+        assert!(stale.await.unwrap().is_err());
+        assert!(
+            manager
+                .replace(&root.id, Some(&branch.active_node))
+                .await
+                .is_err()
+        );
+        assert!(
+            manager
+                .retry_failed_initialization(
+                    &root.id,
+                    Some(&branch.active_node),
+                    crate::local_runtime::composition::SubmissionIntent::now()
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            manager
+                .sessions
+                .set_current_node(&root.id, &branch.active_node)
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            manager.delete_session(&root.id, &revision).await.unwrap(),
+            SessionDeleteResult::Blocked { .. }
+        ));
+        let loaded = manager.load(&root.id, None).await.unwrap();
+        assert!(manager.begin_switch(&root.id).await.is_err());
+        assert!(
+            manager
+                .archive_thread(root.active_conversation_id.clone(), true)
+                .await
+                .is_err()
+        );
+        assert!(manager.is_current(loaded.conversation_id(), loaded.incarnation_id()));
+        manager.unload(loaded.conversation_id()).await.unwrap();
+        manager.load(&root.id, None).await.unwrap();
+        f.close().await;
+    })
+    .await;
+}
+
+async fn invitation(
+    f: &Fixture,
+) -> (
+    crate::local_runtime::fleet::FleetAuthority,
+    String,
+    crate::local_runtime::fleet::FleetManagement,
+) {
+    use crate::local_runtime::fleet::{
+        FleetAction, FleetAuthority, FleetCommand, FleetCreation, FleetManagement,
+    };
+    let caller = &f.sessions[1];
+    let team = f
+        .manager
+        .fleet_manager()
+        .create(
+            &caller.id,
+            &caller.active_conversation_id,
+            "organize",
+            FleetCreation {
+                name: "Team".into(),
+                max_active_members: 2,
+            },
+        )
+        .await
+        .unwrap();
+    let started = f
+        .manager
+        .fleet_command(FleetCommand {
+            command_id: "activate".into(),
+            action: FleetAction::Start {
+                fleet_id: team.fleet_id.clone(),
+                expected_revision: f.manager.fleet_list().await.unwrap()[0].revision.clone(),
+            },
+        })
+        .await
+        .unwrap();
+    let target = &f.sessions[0];
+    (
+        FleetAuthority {
+            fleet: team.fleet_id,
+            run: started.run_id.unwrap(),
+            membership: team.membership_id.unwrap(),
+        },
+        f.manager.fleet_list().await.unwrap()[0].revision.clone(),
+        FleetManagement::Invite {
+            session_id: target.id.clone(),
+            conversation_id: target.active_conversation_id.clone(),
+        },
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_join_loses_to_storage_residency_and_switch_claims() {
+    bounded(async {
+        let f = Fixture::new().await;
+        let (grant, revision, invite) = invitation(&f).await;
+        let agent = f.manager.fleet_manager();
+        let branch = second_node(&f).await;
+        let manager = &f.manager;
+        let probe = manager.probe(&branch.active_conversation_id);
+        probe.storage_before_close.arm();
+        let storage = tokio::spawn({
+            let manager = manager.clone();
+            let branch = branch.clone();
+            async move {
+                manager
+                    .schedule_operation(
+                        &branch.id,
+                        &branch.active_node,
+                        crate::scheduler::ScheduleOperation::Recover,
+                    )
+                    .await
+            }
+        });
+        probe.storage_before_close.entered().await;
+        assert!(
+            agent
+                .manage(&grant, "storage", &revision, invite.clone())
+                .await
+                .is_err()
+        );
+        assert!(
+            manager
+                .fleet_command(fleet_join(&f, "storage").await)
+                .await
+                .is_err()
+        );
+        probe.storage_before_close.release();
+        storage.await.unwrap().unwrap();
+        manager
+            .load(&branch.id, Some(&branch.active_node))
+            .await
+            .unwrap();
+        assert!(
+            manager
+                .fleet_command(fleet_join(&f, "resident").await)
+                .await
+                .is_err()
+        );
+        manager
+            .unload(&branch.active_conversation_id)
+            .await
+            .unwrap();
+        let switch = manager.begin_switch(&branch.id).await.unwrap();
+        assert!(
+            agent
+                .manage(&grant, "switch", &revision, invite.clone())
+                .await
+                .is_err()
+        );
+        assert!(
+            manager
+                .fleet_command(fleet_join(&f, "switch").await)
+                .await
+                .is_err()
+        );
+        drop(switch);
+        manager
+            .fleet_command(fleet_join(&f, "available").await)
+            .await
+            .unwrap();
+        assert!(
+            agent
+                .manage(&grant, "competing", &revision, invite)
+                .await
+                .is_err()
+        );
+        assert!(
+            manager
+                .schedule_operation(
+                    &branch.id,
+                    &branch.active_node,
+                    crate::scheduler::ScheduleOperation::Recover
+                )
+                .await
+                .is_err()
+        );
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_join_blocks_prepared_branch_publication_but_preserves_fork() {
+    bounded(async {
+        let f = Fixture::new().await;
+        let root = &f.sessions[0];
+        let (revision, boundary) = seed_branch(&f).await;
+        let sessions = &f.manager.sessions;
+        let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let release = gate.arm_scoped();
+        *sessions.copy_publication_gate.lock().unwrap() = Some(gate.clone());
+        let branch = tokio::spawn({
+            let worker = sessions.clone();
+            let root = root.clone();
+            let boundary = boundary.clone();
+            async move {
+                worker
+                    .branch_session_node(&root.id, &root.active_node, revision, &boundary)
+                    .await
+            }
+        });
+        tokio::task::spawn_blocking(move || gate.wait_entered())
+            .await
+            .unwrap();
+        f.manager
+            .fleet_command(fleet_join(&f, "branch").await)
+            .await
+            .unwrap();
+        drop(release);
+        assert!(
+            branch
+                .await
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("Fleet")
+        );
+        let fork = sessions
+            .fork_session(&root.id, None, revision, &boundary)
+            .await
+            .unwrap()
+            .session;
+        assert_ne!(fork.id, root.id);
+        assert_ne!(fork.active_conversation_id, root.active_conversation_id);
+        assert_eq!(f.manager.fleet_list().await.unwrap()[0].members.len(), 1);
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_join_loses_to_archive_and_deletion_before_commit() {
+    bounded(async {
+        let f = Fixture::new().await;
+        let (grant, proposal, invite) = invitation(&f).await;
+        let agent = f.manager.fleet_manager();
+        let id = f.id(0).await;
+        let manager = &f.manager;
+        let probe = manager.probe(&id);
+        f.load(0).await.unwrap().unwrap();
+        probe.before_shutdown.arm();
+        let archive = tokio::spawn({
+            let manager = manager.clone();
+            let id = id.clone();
+            async move { manager.archive_thread(id, true).await }
+        });
+        probe.before_shutdown.entered().await;
+        assert!(
+            agent
+                .manage(&grant, "archiving", &proposal, invite.clone())
+                .await
+                .is_err()
+        );
+        assert!(
+            manager
+                .fleet_command(fleet_join(&f, "archiving").await)
+                .await
+                .is_err()
+        );
+        probe.before_shutdown.release();
+        archive.await.unwrap().unwrap();
+        assert!(
+            manager
+                .fleet_command(fleet_join(&f, "archived").await)
+                .await
+                .is_err()
+        );
+        manager.archive_thread(id, false).await.unwrap();
+        let revision = super::deletion::deletion_revision(&f, 0).await;
+        probe.after_delete_fence.arm();
+        let deletion = super::deletion::delete_task(&f, 0, revision);
+        probe.after_delete_fence.entered().await;
+        assert!(
+            agent
+                .manage(&grant, "deleting", &proposal, invite.clone())
+                .await
+                .is_err()
+        );
+        assert!(
+            manager
+                .fleet_command(fleet_join(&f, "deleting").await)
+                .await
+                .is_err()
+        );
+        probe.after_delete_fence.release();
+        assert!(matches!(
+            deletion.await.unwrap().unwrap(),
+            crate::local_runtime::session::deletion::SessionDeleteResult::Deleted { .. }
+        ));
+        assert!(
+            agent
+                .manage(&grant, "deleted", &proposal, invite)
+                .await
+                .is_err()
+        );
+        assert!(
+            manager
+                .fleet_command(fleet_join(&f, "deleted").await)
+                .await
+                .is_err()
+        );
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_join_restores_exact_claim_on_reopen() {
+    bounded(async {
+        let f = Fixture::new().await;
+        let branch = second_node(&f).await;
+        f.manager
+            .fleet_command(fleet_join(&f, "reopen").await)
+            .await
+            .unwrap();
+        let configuration = f.manager.configuration.clone();
+        let credentials = f.manager.credentials.clone();
+        f.close().await;
+        drop(f.host);
+        drop(f.manager);
+        let controller =
+            crate::local_runtime::session_controller::SessionController::open(&f.archive_root)
+                .unwrap();
+        let manager = SessionRuntimeManager::new(
+            controller,
+            configuration,
+            credentials,
+            crate::local_runtime::composition::LocalRuntimeDependencies::default(),
+            RuntimeResidencyPolicy {
+                max_resident_runtimes: None,
+                idle_grace: std::time::Duration::from_secs(300),
+            },
+        )
+        .unwrap();
+        manager.seed_workspaces(&f.workspaces).await.unwrap();
+        assert!(
+            manager
+                .load(&branch.id, Some(&branch.active_node))
+                .await
+                .is_err()
+        );
+        let runtime = manager.load(&branch.id, None).await.unwrap();
+        assert_eq!(
+            runtime.conversation_id(),
+            &f.sessions[0].active_conversation_id
+        );
+        manager.unload(runtime.conversation_id()).await.unwrap();
+        manager.shutdown_workspace_machine().await.unwrap();
+    })
     .await;
 }

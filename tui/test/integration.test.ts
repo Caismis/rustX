@@ -350,7 +350,7 @@ it('early TUI startup waits for live MCP discovery before its first provider req
     const requests = await startupWait(() => provider.requests(), t.signal);
     assert.equal(requests.length, 1);
     const body = requests[0]!.body as { tools: { function: { name: string; parameters: unknown } }[] };
-    assert.deepEqual(body.tools.map(tool => tool.function.name), ['startup_echo']);
+    assert.deepEqual(body.tools.map(tool => tool.function.name), ['startup_echo', 'fleet_create']);
     assert.deepEqual(body.tools[0]!.function.parameters, startupToolSchema);
     assert.equal(gate.calls, 1, 'first admission does not rediscover the prepared source');
     await startupWait(() => provider.releaseGate('startup-request'), t.signal);

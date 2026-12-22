@@ -140,8 +140,8 @@ Every case asserts terminal ownership/uniqueness/order, exact output and request
 count. Oracle version 2 independently constructs the **complete ordered input**
 for every request from the bounded workload: all prior user/reply pairs, the
 first generated time context, and the Read call/result when present. The pinned
-`expected_tools.json` is a normative fixture for the seven declared native tool
-definitions, rather than an expected value learned from the current run.
+`expected_tools.json` pins the seven selected native tools, the Code Mode
+wrapper and `fleet_create` for the independent Root.
 
 The oracle compares captured HTTP bodies with an independent projection of the
 reconstructed provider-neutral request, without calling the production adapter

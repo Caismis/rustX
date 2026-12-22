@@ -92,6 +92,7 @@ impl SessionRuntimeManager {
         source_workspace_id: Option<Uuid>,
         display_name: String,
         revision: Option<String>,
+        origin: Option<crate::local_runtime::fleet::SpawnOrigin>,
     ) -> io::Result<WorkspaceRegistration> {
         if caller.is_empty()
             || operation_id.is_nil()
@@ -114,6 +115,7 @@ impl SessionRuntimeManager {
             .user_root
             .join("workspaces");
         let request = CreationRequest {
+            origin,
             caller,
             operation_id,
             source_workspace_id,

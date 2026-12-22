@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import type { SourceMutation } from '../../protocol/app-server/v102';
+import type { SourceMutation } from '../../protocol/app-server/v103';
 import { localeController } from '../src/locale/controller';
 import { ConnectionController } from '../src/connection/controller';
 import { userSettingsTarget } from '../src/app/settings/projection';

@@ -185,7 +185,7 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       const retryInput = frozenInput.locator(retryButton);
       await expect(frozenInput).toContainText(copy('Request input unavailable', '无法读取本次输入'));
       await retryInput.click();
-      const history = frozenInput.getByText(copy('Retained history · 5', '保留的历史 · 5 条'), { exact: true });
+      const history = frozenInput.getByText(copy('Retained history · 6', '保留的历史 · 6 条'), { exact: true });
       await expect(history).toBeVisible();
       await expect(frozenInput.locator('[data-input-role="tool"]')).toHaveCount(0);
       failInput = 'block';

@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import type { ObservedTurn, ObservedTurnPage, ObservedTurnIdentity } from '../../../../protocol/app-server/v102';
+import type { ObservedTurn, ObservedTurnPage, ObservedTurnIdentity } from '../../../../protocol/app-server/v103';
 import type { AppServerClient } from '../../client/app-server';
 import { shallowEqual, useClientSelector } from '../../client/selectors';
 import { turnKey } from '../../client/transcript';

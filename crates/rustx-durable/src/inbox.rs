@@ -1159,6 +1159,23 @@ pub trait InboxStore: Send + Sync + 'static {
     /// Recover pending obligations before a new runtime starts accepting work.
     fn reconcile_inbound(&self) -> Result<(), ConversationStoreError>;
 
+    /// Trusted Board admission. A retry never starts an attempt, even if still queued.
+    fn accept_fleet(
+        &self,
+        draft: InboundDraft,
+        attempt_id: Option<AttemptId>,
+    ) -> Result<(AcceptedInbound, Option<AttemptStart>), ConversationStoreError>;
+    fn lookup_fleet(
+        &self,
+        key: &str,
+        text: &str,
+    ) -> Result<Option<InboundAcceptance>, ConversationStoreError>;
+    fn verified_fleet(&self, message_id: &MessageId) -> Result<bool, ConversationStoreError>;
+    fn verified_pending_fleet(
+        &self,
+        message_id: &MessageId,
+    ) -> Result<bool, ConversationStoreError>;
+
     /// Starts immediately unless passive input requires request-time adoption.
     /// Already-adopted retries return their receipt without a new transition.
     fn accept_and_start_attempt(

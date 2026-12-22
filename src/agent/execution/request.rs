@@ -141,34 +141,26 @@ impl AgentExecution<'_> {
             )));
         }
         self.logical_step.deferred_compaction = None;
-        if let Err(error) = self.validate_pending_fresh_inbound() {
-            return Err(Self::context_failure_terminal(&error));
-        }
-        if self.permission_task.is_none() {
-            self.permission_task = self
-                .pending_fresh_inbound
-                .as_ref()
-                .and_then(|fresh| {
-                    fresh.message_ids().iter().rev().find_map(|id| {
-                        self.preparation_message(id).and_then(|message| {
-                            crate::runtime::permission::PermissionTaskEvidence::canonical(&message)
-                        })
-                    })
-                })
-                .map(Arc::new);
-        }
-        if let Some(message_id) = self.pending_fresh_inbound.as_ref().and_then(|fresh| {
-            fresh.message_ids().iter().rev().find(|id| {
-                matches!(self.preparation_message(id).as_deref(), Some(MessageBlock::User(user))
-                    if user.source == crate::message::UserSource::Human
-                        && user.kind == crate::message::InboundKind::Message)
-            })
-        }) {
-            if let Some(message) = self.preparation_message(message_id) {
-                self.permission_task =
-                    crate::runtime::permission::PermissionTaskEvidence::canonical(&message)
-                        .map(Arc::new);
-            }
+        let claimed_inbound = self
+            .validate_pending_fresh_inbound()
+            .map_err(|error| Self::context_failure_terminal(&error))?;
+        let replacement = crate::runtime::permission::PermissionTaskEvidence::select(
+            &claimed_inbound,
+            self.permission_task.is_some(),
+            |id| {
+                if self.staged_inbound.is_some() {
+                    self.store.verified_pending_fleet(id)
+                } else {
+                    self.store.verified_fleet(id)
+                }
+            },
+        )
+        .map_err(|error| self.durable_failure_terminal("verify Fleet task", &error))?;
+        if let Some(crate::runtime::permission::PermissionTaskEvidence::CanonicalInput { message }) =
+            &replacement
+            && message.source == crate::message::UserSource::Human
+        {
+            let message_id = &message.id;
             let attempt_id = &self.request.attempt_id;
             *self
                 .schedule_authorization
@@ -187,10 +179,10 @@ impl AgentExecution<'_> {
                 created: false,
             });
         }
-        let mut input = match self.contributor_input_snapshot() {
-            Ok(input) => input,
-            Err(terminal) => return Err(terminal),
-        };
+        if let Some(task) = replacement {
+            self.permission_task = Some(Arc::new(task));
+        }
+        let mut input = self.contributor_input_snapshot(claimed_inbound);
         let mut native = self.context_runtime.native_system.clone();
         let previous = self.store.direct_declarations().map_err(|error| {
             Self::context_failure_terminal(&ContextError::new(
@@ -209,6 +201,13 @@ impl AgentExecution<'_> {
                 .iter()
                 .filter_map(|old| admitted.remove(&old.name))
                 .collect();
+            if self.capability.snapshot().fleet.is_some() {
+                for name in crate::tools::native::fleet::NAMES {
+                    if let Some(tool) = admitted.remove(name) {
+                        tools.push(tool);
+                    }
+                }
+            }
             if let Some(output) =
                 admitted.remove(crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME)
             {
@@ -429,9 +428,9 @@ impl AgentExecution<'_> {
         self.finalize_model_turn(&staged_context, staged)
     }
 
-    fn validate_pending_fresh_inbound(&self) -> Result<(), ContextError> {
+    fn validate_pending_fresh_inbound(&self) -> Result<Vec<MessageBlock>, ContextError> {
         let Some(fresh) = self.pending_fresh_inbound.as_ref() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let active = self
             .claimed_model_input(fresh.message_ids())
@@ -443,7 +442,8 @@ impl AgentExecution<'_> {
                 ContextErrorKind::MalformedHistory,
                 format!("pending fresh inbound turn is inconsistent: {error}"),
             )
-        })
+        })?;
+        Ok(active)
     }
 
     async fn freeze_model_media(
@@ -797,18 +797,6 @@ impl AgentExecution<'_> {
             .map(|item| crate::durable::canonical_block(item.message()))
     }
 
-    fn preparation_message(&self, id: &MessageId) -> Option<std::borrow::Cow<'_, MessageBlock>> {
-        self.conversation
-            .ledger()
-            .get(id)
-            .map(std::borrow::Cow::Borrowed)
-            .or_else(|| {
-                self.staged_inbound_blocks()
-                    .find(|block| block.id() == id)
-                    .map(std::borrow::Cow::Owned)
-            })
-    }
-
     fn preparation_surface_revision(&self) -> crate::conversation::SurfaceRevision {
         self.staged_inbound
             .iter()
@@ -863,19 +851,10 @@ impl AgentExecution<'_> {
         Ok(selected)
     }
 
-    fn contributor_input_snapshot(&self) -> Result<ContributorInputSnapshot, Terminal> {
-        let claimed_inbound = self
-            .claimed_model_input(
-                self.pending_fresh_inbound
-                    .as_ref()
-                    .map_or(&[], |fresh| fresh.message_ids()),
-            )
-            .map_err(|error| {
-                Self::context_failure_terminal(&ContextError::new(
-                    ContextErrorKind::MalformedHistory,
-                    error.to_string(),
-                ))
-            })?;
+    fn contributor_input_snapshot(
+        &self,
+        claimed_inbound: Vec<MessageBlock>,
+    ) -> ContributorInputSnapshot {
         let mut surface = self.conversation.freeze_active_surface();
         surface.revision = self.preparation_surface_revision();
         for block in self.staged_inbound_blocks() {
@@ -883,7 +862,7 @@ impl AgentExecution<'_> {
                 .messages
                 .append(Arc::new(ModelInputMessage::Canonical(block)));
         }
-        Ok(ContributorInputSnapshot {
+        ContributorInputSnapshot {
             restoring: surface.compaction_generation > 0
                 && self.permission_reminder.consumed_mode().is_none(),
             pending_direct: Vec::new(),
@@ -911,7 +890,7 @@ impl AgentExecution<'_> {
             claimed_inbound,
             workspace_root: self.capability.snapshot().workspace_root().to_path_buf(),
             capability_revision: self.capability.snapshot().revision(),
-        })
+        }
     }
 
     fn stage_context(
@@ -1005,6 +984,15 @@ impl AgentExecution<'_> {
 
     pub(super) fn admitted_tools(&self) -> Vec<ModelToolDefinition> {
         let mut tools = self.tool_registry().model_definitions();
+        if self
+            .capability
+            .snapshot()
+            .fleet
+            .as_ref()
+            .is_some_and(|fleet| !fleet.current())
+        {
+            tools.retain(|tool| !crate::tools::native::fleet::NAMES.contains(&tool.name.as_str()));
+        }
         if let Some(workflow_output) = self.workflow_output.as_ref() {
             tools.push(crate::tools::types::ModelToolDefinition {
                 id: ToolId::new("runtime-workflow-output"),

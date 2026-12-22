@@ -11,6 +11,8 @@ impl AppServerConnection {
         method: Method,
         request_owner: ServerOperation,
     ) -> Result<MethodResult, RpcError> {
+        let fleet_error =
+            |message: String| rpc_error(-32000, &message, Some(ErrorData::OperationFailed));
         match method {
             Method::ThreadToolsStage {
                 previous,
@@ -143,6 +145,10 @@ impl AppServerConnection {
             Method::SessionSwitchNode { target, node_id } => {
                 let route = self.route(&target)?;
                 let manager = self.host.manager().clone();
+                let switch = manager
+                    .begin_switch(&target.session_id)
+                    .await
+                    .map_err(manager_error)?;
                 let host = self.host.clone();
                 let routes = self.routes.clone();
                 let changed = self.changed.clone();
@@ -150,6 +156,7 @@ impl AppServerConnection {
                 tokio::spawn(async move {
                     let _request = request_owner;
                     let result = async {
+                        let _switch = switch;
                         manager
                             .unload_incarnation(&target.conversation_id, target.runtime_incarnation)
                             .await
@@ -187,6 +194,67 @@ impl AppServerConnection {
                             rpc_error(-32000, &reason.to_string(), Some(data))
                         })?;
                 Ok(MethodResult::SessionArchive { download })
+            }
+            Method::FleetReceipt { command } => {
+                let outcome = self
+                    .host
+                    .manager()
+                    .fleet_receipt(&command)
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::FleetReceipt { outcome })
+            }
+            Method::FleetList {} => {
+                let fleets = self
+                    .host
+                    .manager()
+                    .fleet_list()
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::Fleets { fleets })
+            }
+            Method::FleetBoard { fleet_id, before } => {
+                let page = self
+                    .host
+                    .manager()
+                    .fleet_board(&fleet_id, before.as_deref())
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::FleetBoard { page })
+            }
+            Method::FleetTask { fleet_id, request } => {
+                let result = self
+                    .host
+                    .manager()
+                    .fleet_task(&fleet_id, request)
+                    .await
+                    .map_err(|error| match error {
+                        crate::local_runtime::fleet::TaskError::Rejected(message) => {
+                            rpc_error(-32000, &message, Some(ErrorData::FleetTaskRejected))
+                        }
+                        crate::local_runtime::fleet::TaskError::Unconfirmed(message) => {
+                            fleet_error(message)
+                        }
+                    })?;
+                Ok(MethodResult::FleetTask { result })
+            }
+            Method::FleetCard { fleet_id, request } => {
+                let result = self
+                    .host
+                    .manager()
+                    .fleet_card(&fleet_id, request)
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::FleetCard { result })
+            }
+            Method::FleetCommand { command } => {
+                let outcome = self
+                    .host
+                    .manager()
+                    .fleet_command(command)
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::FleetCommand { outcome })
             }
             Method::SessionList {
                 query,

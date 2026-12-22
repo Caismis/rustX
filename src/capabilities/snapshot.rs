@@ -30,6 +30,7 @@ pub struct CapabilitySnapshot {
     workspace_root: PathBuf,
     revision: CapabilityRevision,
     tool_registry: Arc<ToolRegistry>,
+    pub(crate) fleet: Option<Arc<crate::tools::native::fleet::FleetTools>>,
     available_tools: Arc<AvailableToolCatalog>,
     skills: Arc<SkillSnapshot>,
     resolved_profile: Option<Arc<crate::runtime::agent_profile::ResolvedAgentProfile>>,
@@ -88,6 +89,26 @@ impl core::fmt::Debug for CapabilitySnapshot {
 }
 
 impl CapabilitySnapshot {
+    pub(crate) fn with_fleet(
+        &self,
+        tools: crate::tools::native::fleet::FleetTools,
+    ) -> Result<Self, String> {
+        use super::selection::CodeMode;
+        let mode = self
+            .resolved_profile()
+            .map_or(CodeMode::Direct, |profile| profile.tool_selection.mode);
+        let tools = Arc::new(tools);
+        let mut snapshot = self.clone();
+        if mode != CodeMode::CodeOnly {
+            snapshot.tool_registry = Arc::new(tools.registry(&self.tool_registry, false)?);
+        }
+        if mode != CodeMode::Direct {
+            Arc::make_mut(&mut snapshot.available_tools).script_registry =
+                Arc::new(tools.registry(self.script_registry(), true)?);
+        }
+        snapshot.fleet = Some(tools);
+        Ok(snapshot)
+    }
     pub(crate) fn with_skills(mut self, skills: Arc<SkillSnapshot>) -> Self {
         if self.skills == skills {
             return self;
@@ -138,6 +159,7 @@ impl CapabilitySnapshot {
             workspace_root,
             revision,
             tool_registry,
+            fleet: None,
             available_tools,
             selected_skill_entries: skills.catalog_entries().into(),
             skills,

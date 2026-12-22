@@ -4,7 +4,7 @@ import { OriginalViewer } from '../../src/app/agent/OriginalViewer';
 import { ToolPresentation } from '../../src/app/agent/ToolPresentation';
 import { PagedOriginal, TEXT_PAGE } from '../../src/client/content-text';
 import { Tool } from '../../src/app/agent/Tool';
-import type { ForegroundToolExecution } from '../../../protocol/app-server/v102';
+import type { ForegroundToolExecution } from '../../../protocol/app-server/v103';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/typography.css';

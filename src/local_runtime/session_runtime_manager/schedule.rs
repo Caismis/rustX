@@ -547,6 +547,9 @@ impl SessionRuntimeManager {
                 .controller()
                 .map_err(error)?;
             let selected = {
+                let _binding = self
+                    .binding_claim(session, &binding.conversation_id)
+                    .await?;
                 let mut state = self.registry.0.lock().expect("registry mutex");
                 if !state.schedule_open || state.retiring_sessions.contains(session) {
                     return Err(error("Scheduler admission is closed"));

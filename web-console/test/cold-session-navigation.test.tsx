@@ -54,7 +54,6 @@ for (const origin of ['session', 'workflows'] as const) for (const settlement of
       ticket = f.sourceOwner.snapshot()!.submission;
       expect(ticket?.outcome).toBe('pending');
     }
-    const consumeA = vi.spyOn(f.sourceIntake, 'consume');
     const sourceFiles = f.sourceIntake.snapshot();
     if (origin === 'workflows') {
       await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Workflows' })));
@@ -91,7 +90,7 @@ for (const origin of ['session', 'workflows'] as const) for (const settlement of
       else await waitFor(() => expect(f.sourceIntake.snapshot()[0]?.status).toBe('ready'));
       expect(f.editor().value).toBe('');
       expect(firstSubmissions(server.client).session('B')?.phase ?? firstSubmissions(server.client).draft('1')?.phase).toBe('attaching');
-      expect(consumeA).not.toHaveBeenCalled();
+      expect(f.sourceIntake.snapshot()).toHaveLength(ticket ? 0 : 1);
     }
     await act(async () => server.reply(attached));
     const sent = await server.waitFor('turn/start', 1);
@@ -113,7 +112,7 @@ for (const origin of ['session', 'workflows'] as const) for (const settlement of
     await waitFor(() => expect(firstSubmissions(server.client).session('B')?.phase).toBe('admitted'));
     if (settlement !== 'B-before-A') fireEvent.change(f.editor(), { target: { value: 'Later B typing is independent of every ACK' } });
     expect(f.editor().value).toBe('Later B typing is independent of every ACK');
-    expect(consumeA).not.toHaveBeenCalled();
+    expect(f.sourceIntake.snapshot()).toHaveLength(ticket ? 0 : 1);
     expect(server.client.target('A')).toBe(f.target);
     expect(server.client.getSnapshot().views.A.snapshot?.attempt).toBe(f.attempt);
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(2);

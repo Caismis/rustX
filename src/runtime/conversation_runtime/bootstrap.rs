@@ -770,12 +770,10 @@ impl ConversationRuntime {
                             "recovered permission task does not name a canonical input".into(),
                         ));
                     };
-                    if message.kind != crate::message::InboundKind::Message
-                        || !matches!(
-                            message.source,
-                            crate::message::UserSource::Human
-                                | crate::message::UserSource::Agent { .. }
-                        )
+                    if crate::durable::recovery_frontier::message_task_kind(message, |id| {
+                        store.verified_fleet(id)
+                    })?
+                    .is_none()
                     {
                         return Err(crate::durable::ConversationStoreError::InvalidReference(
                             "recovered permission task has no Human or delegated provenance".into(),

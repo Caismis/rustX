@@ -34,6 +34,19 @@ pub(crate) enum ThreadUpdate {
 }
 
 impl SessionCatalog {
+    pub(crate) fn require_archivable(&self, thread: &Thread) -> Result<(), SessionError> {
+        if super::super::fleet::binding(&self.product, &thread.session_id)
+            .map_err(|detail| SessionError::Catalog { detail })?
+            .as_ref()
+            == Some(&thread.id)
+        {
+            return Err(SessionError::Catalog {
+                detail: "Cannot archive a Fleet member".into(),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn thread(&self, id: &ConversationId) -> Result<Thread, SessionError> {
         for session in self.document.sessions.values() {
             if let Some(node) = session
@@ -101,6 +114,9 @@ impl SessionCatalog {
         update: ThreadUpdate,
     ) -> Result<Thread, SessionError> {
         let thread = self.thread(id)?;
+        if matches!(&update, ThreadUpdate::Archive(true)) {
+            self.require_archivable(&thread)?;
+        }
         if matches!(&update, ThreadUpdate::Name(Some(name)) if name.trim().is_empty() || name.len() > 512)
         {
             return Err(SessionError::Catalog {

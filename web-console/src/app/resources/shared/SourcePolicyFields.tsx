@@ -2,7 +2,7 @@ import { Switch } from '@/components/ui/switch';
 import { selectTools, setExposure, toggleSource } from './sourcePolicy';
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDownIcon } from 'lucide-react';
-import type { McpIcon, SourceExposure, SourcePolicyDocument, WorkflowToolSource } from '../../../../../protocol/app-server/v102';
+import type { McpIcon, SourceExposure, SourcePolicyDocument, WorkflowToolSource } from '../../../../../protocol/app-server/v103';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';

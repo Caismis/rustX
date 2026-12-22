@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from ui-jobs JobsSection.tsx; see PROVENANCE.md. */
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import type { RuntimeClientJob, RuntimeClientJobPage, TraceRecord } from '../../../../protocol/app-server/v102';
+import type { RuntimeClientJob, RuntimeClientJobPage, TraceRecord } from '../../../../protocol/app-server/v103';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
 import { useTranslation } from '../../locale/react';

@@ -1,5 +1,22 @@
 use super::*;
 
+pub(crate) struct EffectiveConfiguration {
+    pub resources: Arc<RuntimeResourceSnapshot>,
+    pub model: SessionModelView,
+    pub mode: ApprovalMode,
+}
+
+impl ConversationRuntime {
+    pub(crate) fn try_effective_configuration(&self) -> Option<EffectiveConfiguration> {
+        let state = self.inner.state.try_lock().ok()?;
+        Some(EffectiveConfiguration {
+            resources: state.config.resources.clone(),
+            model: state.config.model.view(),
+            mode: state.config.effective_approval_mode,
+        })
+    }
+}
+
 pub(crate) struct PreparedModelSelection {
     pub(super) owner: Arc<()>,
     pub(crate) baseline: u64,

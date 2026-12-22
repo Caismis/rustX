@@ -37,7 +37,7 @@ mod job_timeout {
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 102;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 103;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -813,6 +813,31 @@ pub enum Method {
     ServerDiagnostics {},
     #[serde(rename = "session/exportPrepare")]
     SessionExportPrepare { session_id: SessionId },
+    #[serde(rename = "fleet/receipt")]
+    FleetReceipt {
+        command: crate::local_runtime::fleet::FleetCommand,
+    },
+    #[serde(rename = "fleet/list")]
+    FleetList {},
+    #[serde(rename = "fleet/board")]
+    FleetBoard {
+        fleet_id: String,
+        before: Option<String>,
+    },
+    #[serde(rename = "fleet/task")]
+    FleetTask {
+        fleet_id: String,
+        request: crate::local_runtime::fleet::FleetTaskRequest,
+    },
+    #[serde(rename = "fleet/card")]
+    FleetCard {
+        fleet_id: String,
+        request: crate::local_runtime::fleet::FleetCardRequest,
+    },
+    #[serde(rename = "fleet/command")]
+    FleetCommand {
+        command: crate::local_runtime::fleet::FleetCommand,
+    },
     #[serde(rename = "session/list")]
     SessionList {
         query: Option<String>,
@@ -1581,6 +1606,9 @@ impl Method {
             | Self::AgentTurns { .. }
             | Self::ServerInfo { .. }
             | Self::ServerDiagnostics { .. }
+            | Self::FleetReceipt { .. }
+            | Self::FleetList {}
+            | Self::FleetBoard { .. }
             | Self::SessionList { .. }
             | Self::SessionRead { .. }
             | Self::SessionHistory { .. }
@@ -1687,6 +1715,9 @@ impl Method {
             | Self::SessionFork { .. }
             | Self::SessionForkProjection { .. }
             | Self::SessionBranch { .. }
+            | Self::FleetTask { .. }
+            | Self::FleetCard { .. }
+            | Self::FleetCommand { .. }
             | Self::SessionDelete { .. }
             | Self::SessionRecoverDeletion { .. }
             | Self::SessionAttach { .. }
@@ -1849,6 +1880,7 @@ pub enum ErrorData {
         reason: super::host_upload::HostUploadRefusal,
     },
     ResyncRequired,
+    FleetTaskRejected,
     OperationFailed,
 }
 
@@ -2020,6 +2052,12 @@ pub struct ArtifactPage {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MethodResult {
+    FleetReceipt { outcome: Option<crate::local_runtime::fleet::FleetOutcome> },
+    Fleets { fleets: Vec<crate::local_runtime::fleet::Fleet> },
+    FleetBoard { page: crate::local_runtime::fleet::BoardPage },
+    FleetTask { result: crate::local_runtime::fleet::FleetTaskResult },
+    FleetCard { result: crate::local_runtime::fleet::FleetCardResult },
+    FleetCommand { outcome: crate::local_runtime::fleet::FleetOutcome },
     HostUploadAccepted { duplicate: bool },
     Skills {
         page: crate::local_runtime::skill_management::SkillPage,

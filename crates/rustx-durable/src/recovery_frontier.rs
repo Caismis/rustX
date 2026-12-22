@@ -21,8 +21,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ConversationStoreError;
 use crate::store::canonical::CanonicalToolResultOwner;
 use rustx_types::events::types::{AttemptFailure, RuntimeEvent, RuntimeEventEnvelope};
+use rustx_types::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
 use rustx_types::runtime::identity::{
     AttemptId, ConversationId, EventId, MessageId, RequestId, SubagentId, ToolCallId,
     ToolExecutionId, ToolId,
@@ -132,46 +134,41 @@ pub struct ContinuationTaskPointer {
     pub source_sequence: u64,
 }
 
-#[must_use]
 pub fn message_task_kind(
-    message: &rustx_types::message::types::MessageBlock,
-) -> Option<TaskProvenanceKind> {
-    use rustx_types::message::types::{InboundKind, MessageBlock, UserSource};
-    match message {
-        MessageBlock::User(message) if message.kind == InboundKind::Message => match message.source
-        {
-            UserSource::Human => Some(TaskProvenanceKind::Human),
-            UserSource::Agent { .. } => Some(TaskProvenanceKind::Delegated),
-            _ => None,
-        },
-        _ => None,
+    message: &UserMessageBlock,
+    verified_fleet: impl FnOnce(&MessageId) -> Result<bool, ConversationStoreError>,
+) -> Result<Option<TaskProvenanceKind>, ConversationStoreError> {
+    if message.kind != InboundKind::Message {
+        return Ok(None);
     }
+    Ok(match message.source {
+        UserSource::Human => Some(TaskProvenanceKind::Human),
+        UserSource::Agent { .. } => Some(TaskProvenanceKind::Delegated),
+        UserSource::Fleet if verified_fleet(&message.id)? => Some(TaskProvenanceKind::Delegated),
+        _ => None,
+    })
 }
 
-fn batch_task(
-    adopted: &[rustx_types::message::types::MessageBlock],
-) -> Option<(MessageId, TaskProvenanceKind)> {
-    adopted
-        .iter()
-        .rev()
-        .find_map(|message| {
-            (message_task_kind(message) == Some(TaskProvenanceKind::Human)).then(|| {
-                (
-                    rustx_conversation::message_id_of(message),
-                    TaskProvenanceKind::Human,
-                )
-            })
-        })
-        .or_else(|| {
-            adopted.iter().find_map(|message| {
-                (message_task_kind(message) == Some(TaskProvenanceKind::Delegated)).then(|| {
-                    (
-                        rustx_conversation::message_id_of(message),
-                        TaskProvenanceKind::Delegated,
-                    )
-                })
-            })
-        })
+/// Select a replacement in canonical adoption order. Only Human input can
+/// replace an established task, including a delegation earlier in this batch.
+pub fn batch_task(
+    adopted: &[MessageBlock],
+    has_task: bool,
+    verified_fleet: impl Fn(&MessageId) -> Result<bool, ConversationStoreError>,
+) -> Result<Option<&UserMessageBlock>, ConversationStoreError> {
+    let mut winner = None;
+    for block in adopted {
+        let MessageBlock::User(message) = block else {
+            continue;
+        };
+        if (has_task || winner.is_some()) && message.source != UserSource::Human {
+            continue;
+        }
+        if message_task_kind(message, &verified_fleet)?.is_some() {
+            winner = Some(message);
+        }
+    }
+    Ok(winner)
 }
 
 impl RecoveryFrontier {
@@ -195,19 +192,23 @@ impl RecoveryFrontier {
     pub fn reduce_adoption_task(
         &mut self,
         source_sequence: u64,
-        adopted: &[rustx_types::message::types::MessageBlock],
-    ) {
-        let Some((message_id, kind)) = batch_task(adopted) else {
-            return;
-        };
-        if kind == TaskProvenanceKind::Delegated && self.continuation_task.is_some() {
-            return;
+        adopted: &[MessageBlock],
+        verified_fleet: impl Fn(&MessageId) -> Result<bool, ConversationStoreError>,
+    ) -> Result<(), ConversationStoreError> {
+        if let Some(message) =
+            batch_task(adopted, self.continuation_task.is_some(), verified_fleet)?
+        {
+            self.continuation_task = Some(ContinuationTaskPointer {
+                message_id: message.id.clone(),
+                kind: if message.source == UserSource::Human {
+                    TaskProvenanceKind::Human
+                } else {
+                    TaskProvenanceKind::Delegated
+                },
+                source_sequence,
+            });
         }
-        self.continuation_task = Some(ContinuationTaskPointer {
-            message_id,
-            kind,
-            source_sequence,
-        });
+        Ok(())
     }
 
     /// Encodes the frontier for its durable column.

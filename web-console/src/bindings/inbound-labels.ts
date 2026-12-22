@@ -1,4 +1,4 @@
-import type { ProducerTrigger, UserMessageBlock } from '../../../protocol/app-server/v102';
+import type { ProducerTrigger, UserMessageBlock } from '../../../protocol/app-server/v103';
 import type { Translate } from '../locale/translation';
 import { backgroundNotice } from './jobs';
 

@@ -141,7 +141,7 @@ for (const width of [1440, 390]) {
       await expect(page.getByText('Removed capabilities are absent from this request.', { exact: true })).toBeVisible();
       const requests = (await fixture.control('requests')).requests;
       expect(requests).toHaveLength(4);
-      expect(requests.at(-1).body.tools ?? []).toEqual([]);
+      expect(requests.at(-1).body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['fleet_create']);
 
       await page.reload();
       await expect(page).toHaveTitle(/rustX$/);

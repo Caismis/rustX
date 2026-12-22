@@ -42,7 +42,7 @@ import { navigationPreferencesKey, readNavigationPreferences, restoreRoute, resu
 import { RecentInactiveViews, recentViewSnapshot } from './navigation/recent-views';
 import { SessionPins } from '../workspaces/session-pins';
 import type { AppServerClient } from '../client/app-server';
-import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v102';
+import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v103';
 import { CommandPanel, type CommandRequest } from './commands/CommandPanel';
 import { type ResponseAction } from './commands/native';
 import { available, commands } from './commands/registry';
@@ -83,6 +83,8 @@ import { ResourceSurface } from './resources/ResourceSurface';
 import { IconPluginPinwheelOutline16 } from '../presentation/primitives/icons';
 import {McpIcon} from './resources/mcp/McpIcon';
 import { SidebarIcon } from '../presentation/sidebar/SidebarIcon';
+import { NetworkIcon } from 'lucide-react';
+import { FleetPage } from './FleetPage';
 import { TaskManagerPage } from './scheduler/TaskManagerPage';
 import { TaskDetail, TaskTabTitle } from './scheduler/TaskDetail';
 import { TaskNavigationProvider, SchedulerNotices } from './scheduler/SessionTasks';
@@ -318,6 +320,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     else if (!sameValue(owner.route, route)) {
       if (route.kind === 'workflows') shell.send({ type: 'WORKFLOWS' });
       else if (route.kind === 'schedules') shell.send({ type: 'SCHEDULES' });
+      else if (route.kind === 'fleets') shell.send({ type: 'FLEETS' });
       else if (route.kind === 'new-conversation') shell.send({ type: 'DRAFT' });
       else shell.send({ type: 'RESOURCES', module: route.kind });
     }
@@ -343,7 +346,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     if (id) shell.send({ type: 'OPEN', destination: { kind: 'session', sessionId: id, sidebar: false } });
     else shell.send({ type: 'DRAFT' });
   };
-  const open = (id: string, command?: CommandRequest, sidebar?: SidebarGeometry, node?: { nodeId: string; conversationId: string }) => {
+  const open = (id: string, command?: CommandRequest, sidebar?: SidebarGeometry, node?: { nodeId?: string; conversationId: string }) => {
     shell.send({ type: 'OPEN', destination: { kind: 'session', sessionId: id, sidebar: !!sidebar?.overlay, command, ...node } });
     if (navigationSession(shell) === id) recent.show(id);
   };
@@ -401,6 +404,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         { id: 'hooks', label: tx('resources:hooks.title'), icon: <SidebarIcon name="webhook"/>, select: () => shell.send({type:'RESOURCES',module:'hooks'}) },
         { id: 'skills', label: tx('resources:skills.title'), icon: <SidebarIcon name="sparkles"/>, select: () => shell.send({type:'RESOURCES',module:'skills'}) },
         { id: 'plugins', label: tx('resources:plugins.title'), icon: <IconPluginPinwheelOutline16 size={18}/>, select: () => shell.send({type:'RESOURCES',module:'plugins'}) },
+        { id: 'fleets', label: tx('sidebar:navigation.fleets'), icon: <NetworkIcon size={18}/>, select: () => shell.send({ type: 'FLEETS' }) },
         { id: 'schedules', label: tx('sidebar:navigation.schedules'), icon: <SidebarIcon name="clock"/>, select: () => shell.send({ type: 'SCHEDULES' }) },
       ]}
       settings={{ id: 'settings', label: tx('settings:settings.settings'), icon: <SidebarIcon name="settings"/>, select: () => shell.send({ type: 'SETTINGS' }) }}
@@ -445,6 +449,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     <OverlayScope className="primary-page" active={settingsOpen}>
       <Settings openSubagents={() => shell.send({ type: 'RESOURCES', module: 'subagents' })} visible={settingsOpen} associations={associations} navigation={navigationActor} connection={connection} client={client} host={workspaceHost} theme={theme} setTheme={setTheme} />
     </OverlayScope>
+    {primaryRoute.kind === 'fleets' && <FleetPage key={JSON.stringify([state.generation, state.authorityRevision, state.connection])} client={client} sessions={state.sessions} currentSession={activeSessionId} openSession={(id, conversationId) => open(id, undefined, undefined, {conversationId})}/>}
     {primaryRoute.kind === 'schedules' && <TaskManagerPage client={client} sessionId={activeSessionId} openSession={openTaskSession}/>}
     {primaryRoute.kind === 'workflows' && <WorkflowsSurface surface={workflows} authority={workspaceAuthority} />}
     {primaryRoute.kind === 'hooks' && <OverlayScope key={`hooks:${state.authorityRevision}`} className="primary-page" active><HooksPage client={client} session={activeSummary}/></OverlayScope>}
@@ -454,7 +459,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     {managerOpen && manager && catalog && <WorkspaceManager key={manager.key} current={manager.current} panel={manager.panel} showPanel={() => setManager({...manager,panel:true})} request={manager.request} host={workspaceHost} associations={associations} rows={catalog.workspaces} active={selected ? associatedWorkspace : undefined}
       close={() => setManager(undefined)} removed={id => { if (center.kind === 'new-conversation' && center.workspaceId === id) shell.send({ type: 'DRAFT' }); }} />}
     <div className="primary-page" hidden={!conversationVisible} inert={!conversationVisible}><FileLinks.Provider value={file => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line); }}><SessionPanelProvider><section className={`session-panel ${conversationCss.root}`} data-phase={activeSessionId ? 'active' : 'hero'} data-shell-route={center.kind} id="session-view" role="region" aria-labelledby={activeSessionId ? 'session-title' : undefined} aria-label={activeSessionId ? undefined : tx('agent:conversation-header.product-title')}>
-      <ConversationHeader host={workspaceHost} authority={workspaceAuthority} client={client} sessionId={activeSessionId} summary={activeSummary} view={view} authorityRevision={state.authorityRevision}
+      <ConversationHeader openFleets={() => shell.send({ type: 'FLEETS' })} host={workspaceHost} authority={workspaceAuthority} client={client} sessionId={activeSessionId} summary={activeSummary} view={view} authorityRevision={state.authorityRevision}
         connected={connected} attached={attached} commandOpen={commandOpen}
         previewToggle={previews.mode === 'collapsed' && <>{sideQuestionAvailable && <Button variant="ghost" size="sm" className={conversationCss.iconButton} data-side-question-toggle aria-label={tx('agent:btw.title')} title={tx('agent:btw.title')} onClick={openSideQuestion}><IconQuestionOutline14/></Button>}<Button variant="ghost" size="sm" className={conversationCss.iconButton} data-preview-toggle aria-label={tx(previews.workspace ? 'artifacts:workspace.reopen' : 'artifacts:workbench.toggle')} title={tx('artifacts:workbench.toggle')} aria-expanded={false} onClick={event => { previewOpener.current = event.currentTarget; if (previews.workspace) previewOwner.reveal(); else previewOwner.showWorkbench(); setPreviewFocus(value => value + 1); }}><IconPanelLeftOutline16 className={conversationCss.mirrored} /></Button></>} invokeCommand={invokeCommand}
         openOwningSettings={openOwningSettings} conversationMode={conversationMode} setConversationMode={setConversationMode}/>

@@ -133,6 +133,12 @@ impl Family<'_> {
             | Method::ThreadArchive { .. }
             | Method::ThreadUnarchive { .. }
             | Method::SessionExportPrepare { .. }
+            | Method::FleetReceipt { .. }
+            | Method::FleetList {}
+            | Method::FleetBoard { .. }
+            | Method::FleetTask { .. }
+            | Method::FleetCard { .. }
+            | Method::FleetCommand { .. }
             | Method::SessionList { .. }
             | Method::SessionCreate { .. }
             | Method::SessionRead { .. }

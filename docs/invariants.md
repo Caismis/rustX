@@ -3367,7 +3367,7 @@ Runtime Client snapshot identity is never a configuration invalidation signal.
 Ordinary streaming Runtime Client deltas cause no Session-configuration RPC.
 ```
 
-See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v102).
+See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v103).
 
 Session/Node/Conversation/ToolExecution identities are typed UUIDv7, allocated with
 collision/no-overwrite checks. Semantic order uses explicit metadata. The fixed
@@ -7544,6 +7544,28 @@ Sessions. No catalog-global active Session exists. Creation never replaces an
 unused Session. Metadata reads never resolve configuration or compose resources.
 The [durable Session contract](durable-sessions.md) defines explicit input fields,
 schema refusal, settings CAS, allocation exclusion and catalog commit points.
+
+### Fleet bindings and Runs
+
+Creation binds the independent Root and creates the stopped Fleet atomically.
+Only the user activates a Run. Management approval covers one caller, Run,
+membership, revision, operation ID, action and exact targets. A changed roster,
+edge, limit or duties invalidates pending proposals. Removal fences only the
+departing member and releases its unfinished assignments without interrupting
+Session execution. Rejoining restores no connections.
+
+Publication freezes the Run and recipient memberships. Native acceptance is FIFO
+per Run, sender and recipient. Stop and removal fence physical writers before
+closing those identities. A receipt survives closure. Rejoining or restarting
+cannot redirect a pending delivery. A Board post from User has Fleet provenance
+and cannot establish Human-only authority.
+
+A Session belongs to at most one [Fleet](fleets.md) in its ProductRoot.
+Join pins its current unarchived Conversation until removal or disband.
+The binding survives unload, restart, and client disconnect. Check the exact
+Conversation at writable admission, including retries and replacement.
+Reject branch publication, node selection, archive of the bound Conversation,
+and Session deletion while bound. A Fork inherits no membership.
 
 ### Lineage preserves canonical history and historical projection boundaries
 

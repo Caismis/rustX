@@ -16,6 +16,14 @@ Allow in every mode.
 - Questions, file delivery, and Todo replacement
 - Goal reads and authorized completion or blocker reports
 - Schedule reads, Job observations, Agent lists, and Agent waits
+- Fleet creation and ordinary collaboration within the Root’s current authority
+
+`fleet_manage` requires a human decision on each exact proposal in all three
+modes, including `full_access`. A resource denial still blocks the call.
+Only `direct` and the direct route in `hybrid` expose it. Script approval
+covers the outer program and cannot approve a management action whose target
+or arguments may be computed later. `fleet_create` is available through
+Code Mode because activation remains a separate user decision.
 
 Other file mutations, unproven Bash commands, Goal creation and changes to
 objective or pursuit, schedule changes, stops, delegation, messaging, and

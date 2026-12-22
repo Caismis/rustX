@@ -1,5 +1,5 @@
 import { parseTree, type ParseError } from 'jsonc-parser';
-import type { TracePreview } from '../../../../protocol/app-server/v102';
+import type { TracePreview } from '../../../../protocol/app-server/v103';
 
 /** Slicing the original JSON preserves numeric tokens and incomplete value prefixes. */
 export function modelToolArgumentPreview(preview: TracePreview | null | undefined): string | undefined {

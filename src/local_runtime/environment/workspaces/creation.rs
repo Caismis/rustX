@@ -8,6 +8,7 @@ const FILE: &str = "workspace-creations.json";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CreationRequest {
     pub caller: String,
+    pub origin: Option<crate::local_runtime::fleet::SpawnOrigin>,
     pub operation_id: Uuid,
     pub environment_id: EnvironmentId,
     pub source_workspace_id: Option<Uuid>,
@@ -202,6 +203,7 @@ impl Workspaces {
             template_eligible: false,
             operation_id: Some(c.request.operation_id),
             source_workspace_id: c.request.source_workspace_id,
+            origin: c.request.origin,
             source_name: c.source_name,
             removing: false,
         };
@@ -296,6 +298,7 @@ mod tests {
         let mut request = CreationRequest {
             environment_id: EnvironmentId::new("local"),
             caller: "owner".into(),
+            origin: None,
             operation_id: Uuid::now_v7(),
             source_workspace_id: Some(source.id),
             revision: Some("reviewed".into()),

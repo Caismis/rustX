@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { CableIcon, MoreHorizontalIcon, SlidersHorizontalIcon, ShieldIcon } from 'lucide-react';
-import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v102';
+import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v103';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';

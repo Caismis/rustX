@@ -347,6 +347,8 @@ struct RetiredIdentities {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct CatalogDocument {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    spawns: BTreeMap<uuid::Uuid, spawn::SpawnReceipt>,
     retired: RetiredIdentities,
     private_sessions: BTreeSet<SessionId>,
     generation: u64,
@@ -388,6 +390,14 @@ pub use rustx_types::local_runtime::session::invalidations;
 mod lineage;
 mod metadata;
 mod projection;
+mod spawn;
+pub(crate) use spawn::SpawnSettings;
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SpawnEnvironment {
+    pub mode: crate::runtime::ApprovalMode,
+    pub fingerprint: String,
+}
 pub mod threads;
 mod title;
 pub use catalog_commit::CatalogCommitError;
@@ -408,7 +418,7 @@ pub mod uploads;
 #[derive(Debug, Clone)]
 pub struct SessionCatalog {
     identities: Arc<dyn crate::runtime::identity::UuidV7Generator>,
-    product: crate::runtime::local_storage::ProductRoot,
+    pub(super) product: crate::runtime::local_storage::ProductRoot,
     root: PathBuf,
     path: PathBuf,
     document: CatalogDocument,
@@ -425,6 +435,18 @@ pub struct SessionCatalog {
 }
 
 impl SessionCatalog {
+    pub(super) fn require_unbound(&self, id: &SessionId) -> Result<(), SessionError> {
+        if super::fleet::binding(&self.product, id)
+            .map_err(|detail| SessionError::Catalog { detail })?
+            .is_some()
+        {
+            return Err(SessionError::Catalog {
+                detail: "Remove the Session from its Fleet first".into(),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn uses_workspace(&self, id: uuid::Uuid, path: &std::path::Path) -> bool {
         self.document
             .sessions
@@ -500,6 +522,7 @@ impl SessionCatalog {
             root,
             node_observation_index: Arc::default(),
             document: CatalogDocument {
+                spawns: BTreeMap::new(),
                 retired: RetiredIdentities::default(),
                 generation: 0,
                 deletions: BTreeMap::new(),

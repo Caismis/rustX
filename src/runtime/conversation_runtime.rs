@@ -398,8 +398,8 @@ pub(crate) use foreground::{
     AttemptTaskPoisonGuard, CurrentAttempt, CurrentManualCompaction, ManualTail, ManualTailState,
     ScheduledCancellation,
 };
-pub(crate) use model_selection::validate_model_context;
 pub use model_selection::{ApprovalModeUpdateError, ModelUpdateError};
+pub(crate) use model_selection::{EffectiveConfiguration, validate_model_context};
 pub(crate) use observer::RuntimeObserver;
 #[cfg(test)]
 pub(crate) use probe::{CoordinatorProbe, Gate, runtime_with_recovered_registry_for_test};

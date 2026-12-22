@@ -1,4 +1,4 @@
-import type { SourceTarget } from '../../../protocol/app-server/v102';
+import type { SourceTarget } from '../../../protocol/app-server/v103';
 import type { AppServerClient } from '../client/app-server';
 
 type Family = 'workflow' | 'plugin';

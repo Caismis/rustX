@@ -44,6 +44,25 @@ it('native receipt authority replacement cannot consume replacement selections o
   expect(f.intake.snapshot()).toBe(replacement); expect(f.owner.snapshot()?.restored).toEqual([]);
 });
 
+it('settles a hidden accepted upload before reconnect replaces its receipt authority', async () => {
+  const owner = new ComposerDraft(), intake = new AttachmentIntake();
+  const a = { session_id: 'A', conversation_id: 'C1' };
+  const state = owner.activate('A', [], 'first', a, 'server');
+  owner.edit(state.incarnation, 'File');
+  intake.bind('A', 'first');
+  intake.add([{ file: new File(['file'], 'document.md') }], capabilities.upload_policy);
+  await intake.upload(intake.snapshot()[0].id, {
+    upload: async () => [{ receipt: { session_id: 'A', batch_id: 'original', name: 'document.md', token: 'original' }, file: { batch_id: 'original', name: 'document.md' }, path: '/native/document.md' }],
+    status: async () => ({ state: 'absent' }),
+  });
+  expect(intake.snapshot()[0].status).toBe('ready');
+  const ticket = owner.submit(state.incarnation, intake, 'send')!;
+  owner.activate('B', [], 'first', { session_id: 'B', conversation_id: 'C2' }, 'server');
+  ticket.accepted(accepted);
+  intake.bind('A', 'second');
+  expect(owner.activate('A', [], 'second', a, 'server').text).toBe('');
+  expect(intake.snapshot()).toEqual([]);
+});
 it('older acceptance cannot unblock a newer already submitted revision', () => {
   const f = editor(), first = f.owner.submit(f.incarnation, f.intake, 'send')!;
   f.owner.edit(f.incarnation, 'R2'); const second = f.owner.submit(f.incarnation, f.intake, 'send')!;

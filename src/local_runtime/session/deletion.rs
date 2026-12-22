@@ -273,6 +273,9 @@ impl SessionCatalog {
                 session_id: id.clone(),
             });
         }
+        if self.require_unbound(id).is_err() {
+            return Err(blocked(DeletionBlocker::ResourceConflict));
+        }
         let preflight = self.inspect_deletion(id).map_err(|e| {
             blocked(if e.kind() == std::io::ErrorKind::WouldBlock {
                 DeletionBlocker::ResourceConflict

@@ -1100,6 +1100,7 @@ async fn live_read_retention_excludes_destructive_allocation_and_allows_metadata
     .await;
 }
 
+mod fleet;
 mod workflow;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

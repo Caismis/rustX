@@ -32,6 +32,7 @@ pub(crate) struct Directory {
     instructions: BTreeMap<String, Arc<str>>,
     sources: Vec<Source>,
     slots: Arc<Semaphore>,
+    fleet: Option<Arc<crate::tools::native::fleet::FleetTools>>,
     agent_store: Option<Arc<SqliteConversationStore>>,
 }
 
@@ -224,11 +225,13 @@ impl Directory {
             instructions: BTreeMap::new(),
             sources,
             slots,
+            fleet: None,
             agent_store: None,
         }
     }
 
     fn with_instructions(mut self, snapshot: &crate::capabilities::CapabilitySnapshot) -> Self {
+        self.fleet.clone_from(&snapshot.fleet);
         for tool in &self.prepared {
             if self.instructions.contains_key(&tool.namespace) {
                 continue;
@@ -248,8 +251,15 @@ impl Directory {
         self.agent_store = Some(store);
     }
 
+    fn visible_tools(&self) -> impl Iterator<Item = &Tool> {
+        let expired = self.fleet.as_ref().is_some_and(|grant| !grant.current());
+        self.prepared
+            .iter()
+            .filter(move |tool| !expired || tool.namespace != "fleet")
+    }
+
     fn catalog(&self) -> Catalog<'_> {
-        let mut tools = self.prepared.iter().collect::<Vec<_>>();
+        let mut tools = self.visible_tools().collect::<Vec<_>>();
         let mut namespaces = BTreeMap::new();
         for tool in &tools {
             if !tool.namespace.is_empty() {

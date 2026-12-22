@@ -21,11 +21,16 @@ use crate::credentials::CredentialSnapshot;
 use crate::runtime::conversation_runtime::ConversationRuntime;
 use crate::runtime::identity::ConversationId;
 
+mod bindings;
 mod client;
 mod configuration;
 mod drain;
 mod execution;
+pub(crate) use bindings::FleetManager;
+mod fleet_delivery;
+mod fleet_spawn;
 pub(crate) use execution::standing_plugin_authority;
+pub(crate) use fleet_spawn::{SpawnRequest, SpawnReview};
 mod lifecycle;
 mod model_selection;
 #[cfg(feature = "issue-387-profile")]
@@ -674,6 +679,7 @@ pub struct SessionRuntimeManager {
     dependencies: Arc<LocalRuntimeDependencies>,
     clock: Arc<dyn MonotonicClock>,
     schedule_clock: Arc<dyn crate::runtime::types::RuntimeClock>,
+    fleet_delivery: Arc<fleet_delivery::Delivery>,
     schedule_changed: Arc<tokio::sync::Notify>,
     schedule_catalog_changed: tokio::sync::watch::Sender<()>,
     scheduler: Arc<crate::scheduler::SchedulerStore>,
@@ -919,6 +925,7 @@ impl SessionRuntimeManager {
             interaction_lifecycle: Arc::default(),
             clock: Arc::new(SystemMonotonicClock::new()),
             schedule_clock: Arc::new(crate::runtime::types::SystemClock),
+            fleet_delivery: Arc::default(),
             schedule_changed: Arc::default(),
             schedule_catalog_changed: scheduler.catalog_changed(),
             scheduler,

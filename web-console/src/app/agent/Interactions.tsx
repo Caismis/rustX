@@ -4,7 +4,7 @@ import type { AppServerClient } from '../../client/app-server';
 import type { ClientView, SessionView } from '../../client/contracts';
 import { interactionKey } from '../../client/contracts';
 import { validateInteractionBody } from '../../../../protocol/app-server/interaction';
-import type { InteractionKind, RoutedInteraction, RuntimeClientInteractionHeader, RuntimeClientApprovalSummary } from '../../../../protocol/app-server/v102';
+import type { InteractionKind, RoutedInteraction, RuntimeClientInteractionHeader, RuntimeClientApprovalSummary } from '../../../../protocol/app-server/v103';
 import { CODE_MODE_TOOL_ID } from '../../../../protocol/app-server/code-mode';
 import { parseJson } from '../../presentation/primitives/json';
 import { json } from '../../bindings/projection';
@@ -114,6 +114,86 @@ function PendingQuestionnaire({ panelKeys, ...props }: QuestionnaireProps & { pa
   useEffect(() => register?.(JSON.parse(key), () => panel.current?.reveal()), [register, key]);
   return <Questionnaire {...props} ref={panel}/>;
 }
+const FLEET_SPAWN_TOOL_ID = 'native.fleet_spawn';
+const FLEET_MANAGE_TOOL_ID = 'native.fleet_manage';
+const fleetActionKinds = ['invite', 'leave', 'retire', 'stop', 'set_edge', 'set_limit', 'set_duties'] as const;
+const fleetActionFields = ['membership_id', 'session_id', 'conversation_id', 'source', 'target', 'enabled', 'max_active_members', 'duties'] as const;
+type FleetManageInput = {
+  operation_id: string; expected_revision: string;
+  action: { kind: typeof fleetActionKinds[number] } & Partial<Record<typeof fleetActionFields[number], unknown>>;
+  review: { fleet_id: string; name: string; run_id: string; membership_id: string;
+    affected_edges: { source: string; target: string }[]; groups_before: number; groups_after: number };
+};
+const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const strings = (value: Record<string, unknown>, ...keys: string[]) => keys.every(key => typeof value[key] === 'string');
+/** Narrows reviewed native.fleet_manage arguments; anything else keeps only the complete input. */
+function parseFleetManage(input: unknown): FleetManageInput | undefined {
+  if (!record(input) || !strings(input, 'operation_id', 'expected_revision')) return undefined;
+  const { action, review } = input;
+  if (!record(action) || !fleetActionKinds.includes(action.kind as never)) return undefined;
+  if (!record(review) || !strings(review, 'fleet_id', 'name', 'run_id', 'membership_id')
+    || !Number.isSafeInteger(review.groups_before) || !Number.isSafeInteger(review.groups_after)
+    || !Array.isArray(review.affected_edges) || !review.affected_edges.every(edge => record(edge) && strings(edge, 'source', 'target'))) return undefined;
+  return input as FleetManageInput;
+}
+function FleetManagePreview({ input }: { input: unknown }) {
+  const tx = useTranslation(), change = parseFleetManage(input);
+  if (!change) return null;
+  const { action, review } = change;
+  const value = (field: typeof fleetActionFields[number], item: unknown) => field === 'enabled' && typeof item === 'boolean'
+    ? tx(item ? 'interactions:fleet-approval.enabled' : 'interactions:fleet-approval.disabled')
+    : typeof item === 'string' ? item : JSON.stringify(item);
+  return <div role="group" aria-label={tx('interactions:fleet-approval.preview')} className="flex flex-col gap-[4px] py-[4px]">
+    <div>{tx('interactions:fleet-approval.action')} · {tx(`interactions:fleet-approval.kind.${action.kind}`)}</div>
+    {fleetActionFields.filter(field => action[field] !== undefined).map(field =>
+      <div key={field}>{tx(`interactions:fleet-approval.field.${field}`)} · {value(field, action[field])}</div>)}
+    <div>{tx('interactions:fleet-approval.caller')} · {review.membership_id}</div>
+    <div>{tx('interactions:fleet-approval.fleet')} · {review.name} · {review.fleet_id}</div>
+    <div>{tx('interactions:fleet-approval.run')} · {review.run_id}</div>
+    <div>{tx('interactions:fleet-approval.revision')} · {change.expected_revision}</div>
+    <div>{tx('interactions:fleet-approval.operation')} · {change.operation_id}</div>
+    <div>{tx('interactions:fleet-approval.edges')}</div>
+    {review.affected_edges.length > 0
+      ? <ul aria-label={tx('interactions:fleet-approval.edges')}>{review.affected_edges.map(({ source, target }) =>
+        <li key={JSON.stringify([source, target])}>{source} → {target}</li>)}</ul>
+      : <div>{tx('interactions:fleet-approval.no-edges')}</div>}
+    <div>{tx('interactions:fleet-approval.groups', { before: review.groups_before, after: review.groups_after })}</div>
+    {action.kind !== 'invite' && review.groups_after > review.groups_before && <p role="note" className="m-0 text-warning-foreground">{tx('interactions:fleet-approval.split')}</p>}
+  </div>;
+}
+type FleetSpawnInput = {
+  operation_id: string; expected_revision: string; name: string; brief: string;
+  workspace?: { kind: 'inherit' | 'existing' | 'template' };
+  review: { fleet: string; creator_name: string; creator_mode: string; target_mode: string;
+    workspace_name: string; workspace_id: string; bidirectional_with: string; incoming: string[]; outgoing: string[] };
+};
+function parseFleetSpawn(input: unknown): FleetSpawnInput | undefined {
+  if (!record(input) || !strings(input, 'operation_id', 'expected_revision', 'name', 'brief')) return undefined;
+  const { workspace, review } = input;
+  if (workspace !== undefined && (!record(workspace) || (workspace.kind !== 'inherit' && workspace.kind !== 'existing' && workspace.kind !== 'template'))) return undefined;
+  if (!record(review) || !strings(review, 'fleet', 'creator_name', 'creator_mode', 'target_mode', 'workspace_name', 'workspace_id', 'bidirectional_with')
+    || ![review.incoming, review.outgoing].every(peers => Array.isArray(peers) && peers.every(peer => typeof peer === 'string'))) return undefined;
+  return input as FleetSpawnInput;
+}
+function FleetSpawnPreview({ input }: { input: unknown }) {
+  const tx = useTranslation(), spawn = parseFleetSpawn(input);
+  if (!spawn) return null;
+  const { review } = spawn;
+  const source = spawn.workspace?.kind ?? 'inherit';
+  return <div role="group" aria-label={tx('interactions:fleet-spawn.preview')} className="flex flex-col gap-[4px] py-[4px]">
+    <div>{tx('interactions:fleet-approval.fleet')} · {review.fleet}</div>
+    <div>{tx('interactions:fleet-spawn.creator')} · {review.creator_name} · {review.bidirectional_with}</div>
+    <div>{tx('interactions:fleet-spawn.creator-mode')} · {review.creator_mode}</div>
+    <div>{tx('interactions:fleet-spawn.target-mode')} · {review.target_mode}</div>
+    <div>{tx('interactions:fleet-spawn.workspace')} · {tx(`interactions:fleet-spawn.source.${source}`)} · {review.workspace_name} · {review.workspace_id}</div>
+    <div>{tx('interactions:fleet-spawn.name')} · {spawn.name}</div>
+    <div className="whitespace-pre-wrap">{tx('interactions:fleet-spawn.brief')} · {spawn.brief}</div>
+    <div>{tx('interactions:fleet-spawn.incoming')} · {review.incoming.join(', ') || tx('interactions:fleet-spawn.none')}</div>
+    <div>{tx('interactions:fleet-spawn.outgoing')} · {review.outgoing.join(', ') || tx('interactions:fleet-spawn.none')}</div>
+    <div>{tx('interactions:fleet-approval.revision')} · {spawn.expected_revision}</div>
+    <div>{tx('interactions:fleet-approval.operation')} · {spawn.operation_id}</div>
+  </div>;
+}
 type ApprovalRequest = Extract<InteractionKind, { type: 'approval' }> | RuntimeClientApprovalSummary;
 function Approval({ client, view, index, identity, header, approval, disabled, status, respond }: {
   client: AppServerClient; view: SessionView; index: number; identity: string; header: RuntimeClientInteractionHeader; approval: ApprovalRequest;
@@ -159,6 +239,8 @@ function Approval({ client, view, index, identity, header, approval, disabled, s
       {mode && <div>{tx('interactions:approval-takeover.mode')} · {tx(mode === 'plan' ? 'agent:permission-select.plan' : mode === 'automatic' ? 'agent:permission-select.automatic' : 'agent:permission-select.full-access')}</div>}
       {request?.elevation_reason && <div className="whitespace-pre-wrap">{tx('interactions:approval-takeover.elevation')} · {request?.elevation_reason}</div>}
       {typeof program === 'string' && <pre>{program}</pre>}
+      {ready && request?.tool_id === FLEET_MANAGE_TOOL_ID && <FleetManagePreview input={input}/>}
+      {ready && request?.tool_id === FLEET_SPAWN_TOOL_ID && <FleetSpawnPreview input={input}/>}
       {input !== undefined && <><div>{tx('interactions:approval-takeover.input')}</div><pre aria-busy={!ready}>{json(input)}</pre></>}
       {!ready && input === undefined && !error && <p role="status">{tx('common:activity.loading')}</p>}
       {error && <><p role="alert">{error}</p><Button variant="ghost" onClick={() => setRetry(value => value + 1)}>{tx('interactions:interactions.retry-details')}</Button></>}

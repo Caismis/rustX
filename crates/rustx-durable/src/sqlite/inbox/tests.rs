@@ -18,6 +18,123 @@ use rustx_types::runtime::identity::{AttemptId, ConversationId};
 mod pending_transaction;
 
 #[test]
+fn fleet_retries_preserve_queued_and_adopted_receipts_across_reopen() {
+    let key = "fleet:team:run:post:member";
+    let body = "[Fleet team]\nexact body \n";
+    for immediate in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("fleet.db");
+        let id = ConversationId::new("conv_129ce50d-d90b-7244-8587-63d3f10932a9");
+        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+        assert!(store.lookup_fleet(key, body).unwrap().is_none());
+        let mut input = draft(body);
+        input.source = UserSource::Fleet;
+        input.correlation = Some(key.into());
+        let (first, start) = store
+            .accept_fleet(input.clone(), immediate.then(|| AttemptId::new("first")))
+            .unwrap();
+        assert_eq!(start.is_some(), immediate);
+        assert_eq!(first.message.timestamp, Some(input.timestamp));
+        assert_eq!(
+            store.verified_pending_fleet(&first.message_id).unwrap(),
+            !immediate
+        );
+        assert_eq!(store.verified_fleet(&first.message_id).unwrap(), immediate);
+        drop(store);
+        let store = SqliteConversationStore::open(id, &path).unwrap();
+        input.timestamp += chrono::Duration::days(1);
+        for adopted in [immediate, true] {
+            if adopted && !immediate {
+                store.adopt_pending_batch(first.sequence, None).unwrap();
+            }
+            let before = store.read_events(None, 32).unwrap().events.len();
+            let receipt = store.lookup_fleet(key, body).unwrap().unwrap();
+            assert_eq!(receipt.message_id, first.message_id);
+            assert_eq!(receipt.inbound_sequence, first.sequence);
+            let (retry, started) = store
+                .accept_fleet(input.clone(), Some(AttemptId::new("retry")))
+                .unwrap();
+            assert!(retry.retried && started.is_none());
+            assert_eq!(retry.message, first.message);
+            assert_eq!(retry.sequence, first.sequence);
+            assert_eq!(store.verified_fleet(&first.message_id).unwrap(), adopted);
+            assert_eq!(store.load_pending().unwrap().len(), usize::from(!adopted));
+            assert_eq!(store.read_events(None, 32).unwrap().events.len(), before);
+            let mut changed = input.clone();
+            changed.content = draft(body.trim_end()).content;
+            assert!(matches!(
+                store.accept_fleet(changed, None),
+                Err(ConversationStoreError::CorrelationConflict { .. })
+            ));
+            assert!(matches!(
+                store.lookup_fleet(key, body.trim_end()),
+                Err(ConversationStoreError::CorrelationConflict { .. })
+            ));
+        }
+    }
+}
+
+#[test]
+fn concurrent_fleet_retries_allocate_one_native_sequence() {
+    let store = store();
+    let barrier = Arc::new(Barrier::new(2));
+    let writers = [0, 1].map(|seconds| {
+        let store = store.clone();
+        let barrier = barrier.clone();
+        thread::spawn(move || {
+            let mut input = draft("same post");
+            input.source = UserSource::Fleet;
+            input.correlation = Some("fleet:team:run:post:member".into());
+            input.timestamp += chrono::Duration::seconds(seconds);
+            barrier.wait();
+            store.accept_fleet(input, None).unwrap().0
+        })
+    });
+    let [left, right] = writers.map(|writer| writer.join().unwrap());
+    assert_ne!(left.retried, right.retried);
+    assert_eq!(left.message, right.message);
+    assert_eq!(left.sequence, right.sequence);
+    assert_eq!(store.load_pending().unwrap().len(), 1);
+    assert_eq!(
+        store.accept_inbound(draft("next")).unwrap().sequence.get(),
+        2
+    );
+}
+
+#[test]
+fn ordinary_admission_cannot_claim_fleet_source_key_or_identity() {
+    let store = store();
+    let key = "fleet:team:run:post:member";
+    let mut tag = draft("copy");
+    tag.source = UserSource::Fleet;
+    let mut correlation = draft("copy");
+    correlation.correlation = Some(key.into());
+    let mut identity = draft("copy");
+    identity.message_id = Some(rustx_types::runtime::identity::MessageId::new(key));
+    for malformed in [
+        "fleet:post",
+        "fleet:team:run::member",
+        "fleet:team:run:post:member:extra",
+    ] {
+        let mut invalid = tag.clone();
+        invalid.correlation = Some(malformed.into());
+        assert!(store.accept_fleet(invalid, None).is_err());
+        assert!(store.lookup_fleet(malformed, "copy").is_err());
+    }
+    for input in [tag, correlation, identity] {
+        assert!(matches!(
+            store.accept_inbound(input.clone()),
+            Err(ConversationStoreError::InvalidReference(_))
+        ));
+        assert!(matches!(
+            store.accept_and_start_attempt(input, AttemptId::new("spoof")),
+            Err(ConversationStoreError::InvalidReference(_))
+        ));
+    }
+    assert!(!store.has_accepted_inbound().unwrap());
+}
+
+#[test]
 fn correlated_attempt_admission_retry_returns_the_existing_acceptance() {
     let store = store();
     let mut correlated = draft("once");

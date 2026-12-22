@@ -21,7 +21,7 @@
  *
  * Pure and browser-safe: generated types only.
  */
-import type { Request1 } from './v102.ts';
+import type { Request1 } from './v103.ts';
 
 export type MethodName = Request1['method'];
 export type MethodEffect = 'read' | 'side_effecting' | 'connection_local';
@@ -165,6 +165,12 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   initialize: { effect: 'connection_local' },
   'server/info': { effect: 'read' },
   'server/diagnostics': { effect: 'read' },
+  'fleet/receipt': { effect: 'read' },
+  'fleet/list': { effect: 'read' },
+  'fleet/board': { effect: 'read' },
+  'fleet/task': { effect: 'side_effecting' },
+  'fleet/card': { effect: 'side_effecting' },
+  'fleet/command': { effect: 'side_effecting' },
   'session/list': { effect: 'read' },
   'session/exportPrepare': { effect: 'connection_local' },
   'session/summary': { effect: 'read' },

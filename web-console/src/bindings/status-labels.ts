@@ -1,4 +1,4 @@
-import type { RuntimeClientJob, TraceState } from '../../../protocol/app-server/v102';
+import type { RuntimeClientJob, TraceState } from '../../../protocol/app-server/v103';
 import type { Translate, TranslationKey } from '../locale/translation';
 
 const jobStates = {

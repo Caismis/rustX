@@ -1,7 +1,7 @@
 import { nativeTool } from './native-tool-cases';
 import { jobReceipt, compactReceipt, readingWindow } from './fixture';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult, Request1 } from '../../protocol/app-server/v102';
+import type { MethodResult, Request1 } from '../../protocol/app-server/v103';
 import { ConnectionClosedError, OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched } from '../src/client/errors';
 import { Server, snapshot } from './fixture';
 import { firstSubmitPort } from '../src/app/new-conversation/port';

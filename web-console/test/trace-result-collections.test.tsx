@@ -1,6 +1,6 @@
 import {act,cleanup,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
-import type {CheckpointPage,ContentChunk,ContentRef,TraceInspectionHead,TraceRecord} from '../../protocol/app-server/v102';
+import type {CheckpointPage,ContentChunk,ContentRef,TraceInspectionHead,TraceRecord} from '../../protocol/app-server/v103';
 import {TrajectoryInspector,type TrajectoryInspectorProps} from '../src/app/trajectory/TrajectoryInspector';
 import {bindTraceDetailReader} from '../src/client/trace';
 import {traceTool} from './trace-fixture';

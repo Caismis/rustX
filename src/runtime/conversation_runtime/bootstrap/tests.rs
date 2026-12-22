@@ -292,103 +292,112 @@ async fn permission_task_commits_only_when_the_primary_request_starts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn permission_task_recovery_uses_the_exact_unanswered_adoption() {
     for source in [
+        UserSource::Fleet,
         UserSource::Human,
         UserSource::Agent {
             agent_id: AgentId::new("delegating-parent"),
         },
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let conversation = "conv_d9e0ddde-2c51-755b-8a4e-1932c402870e";
-        let old = seed_user("old-bootstrap-task", "This older task must not be selected");
-        let mut task_id = None;
-        seed_crash_prefix(
-            &dir,
-            conversation,
-            std::slice::from_ref(&old),
-            |store, id| {
-                let accepted = store
-                    .accept_inbound(crate::durable::inbox::InboundDraft {
-                        message_id: None,
-                        source: source.clone(),
-                        kind: InboundKind::Message,
-                        content: text_content("Continue this exact adopted task"),
-                        timestamp: fixed_time(),
-                        correlation: None,
-                    })
-                    .unwrap();
-                let notice = store
-                    .accept_inbound(crate::durable::inbox::InboundDraft {
-                        message_id: None,
-                        source: UserSource::Runtime,
-                        kind: InboundKind::Message,
-                        content: text_content("A trailing native notice is not the task"),
-                        timestamp: fixed_time(),
-                        correlation: None,
-                    })
-                    .unwrap();
-                adopt_accepted(store, &notice);
-                task_id = Some(accepted.message_id);
-                let attempt = AttemptId::for_conversation(id, 0);
-                store
-                    .append_event(attempt_event(
-                        id,
-                        "task-before-restart",
-                        &attempt,
-                        RuntimeEvent::AttemptStarted {
-                            attempt_id: attempt.clone(),
-                        },
-                    ))
-                    .unwrap();
-            },
-        );
-        let task_id = task_id.unwrap();
-        let (runtime, _) = headless_runtime_with_options(
-            &dir,
-            vec![one_turn_script()],
-            None,
-            None,
-            HeadlessRuntimeOptions {
-                approval_mode: ApprovalMode::Automatic,
-                initial_messages: vec![old],
-                ..HeadlessRuntimeOptions::default()
-            },
-        )
-        .await;
-        assert!(
-            runtime
-                .inner
-                .lock_state()
-                .config
-                .permission_task_message
-                .is_none()
-        );
-        assert_eq!(
-            runtime
-                .inner
-                .lock_state()
-                .foreground
-                .recovered_permission_task_message
-                .as_ref(),
-            Some(&task_id)
-        );
-        runtime.activate();
-        runtime.attempt_settlement(0).await;
-        let snapshots = request_snapshots(&runtime.request_history());
-        assert_eq!(snapshots.len(), 1);
-        assert_eq!(
-            snapshots[0].permission_task_message.as_ref(),
-            Some(&task_id)
-        );
-        let messages = runtime.inner.store.load_messages(&[task_id]).unwrap();
-        let MessageBlock::User(task) = &messages[0] else {
-            panic!("canonical task")
-        };
-        assert_eq!(
-            task.source, source,
-            "delegation never becomes Human authority"
-        );
-        runtime.shutdown().await.unwrap();
+        check_unanswered_adoption(source).await;
     }
+}
+
+async fn check_unanswered_adoption(source: UserSource) {
+    let dir = tempfile::tempdir().unwrap();
+    let conversation = "conv_d9e0ddde-2c51-755b-8a4e-1932c402870e";
+    let old = seed_user("old-bootstrap-task", "This older task must not be selected");
+    let mut task_id = None;
+    seed_crash_prefix(
+        &dir,
+        conversation,
+        std::slice::from_ref(&old),
+        |store, id| {
+            let mut draft = crate::durable::inbox::InboundDraft {
+                message_id: None,
+                source: source.clone(),
+                kind: InboundKind::Message,
+                content: text_content("Continue this exact adopted task"),
+                timestamp: fixed_time(),
+                correlation: None,
+            };
+            let accepted = if source == UserSource::Fleet {
+                draft.correlation = Some("fleet:team:run:before-crash:member".into());
+                store.accept_fleet(draft, None).unwrap().0
+            } else {
+                store.accept_inbound(draft).unwrap()
+            };
+            let notice = store
+                .accept_inbound(crate::durable::inbox::InboundDraft {
+                    message_id: None,
+                    source: UserSource::Runtime,
+                    kind: InboundKind::Message,
+                    content: text_content("A trailing native notice is not the task"),
+                    timestamp: fixed_time(),
+                    correlation: None,
+                })
+                .unwrap();
+            adopt_accepted(store, &notice);
+            task_id = Some(accepted.message_id);
+            let attempt = AttemptId::for_conversation(id, 0);
+            store
+                .append_event(attempt_event(
+                    id,
+                    "task-before-restart",
+                    &attempt,
+                    RuntimeEvent::AttemptStarted {
+                        attempt_id: attempt.clone(),
+                    },
+                ))
+                .unwrap();
+        },
+    );
+    let task_id = task_id.unwrap();
+    let (runtime, _) = headless_runtime_with_options(
+        &dir,
+        vec![one_turn_script()],
+        None,
+        None,
+        HeadlessRuntimeOptions {
+            approval_mode: ApprovalMode::Automatic,
+            initial_messages: vec![old],
+            ..HeadlessRuntimeOptions::default()
+        },
+    )
+    .await;
+    assert!(
+        runtime
+            .inner
+            .lock_state()
+            .config
+            .permission_task_message
+            .is_none()
+    );
+    assert_eq!(
+        runtime
+            .inner
+            .lock_state()
+            .foreground
+            .recovered_permission_task_message
+            .as_ref(),
+        Some(&task_id)
+    );
+    runtime.activate();
+    runtime.attempt_settlement(0).await;
+    let snapshots = request_snapshots(&runtime.request_history());
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        snapshots[0].permission_task_message.as_ref(),
+        Some(&task_id)
+    );
+    let messages = runtime.inner.store.load_messages(&[task_id]).unwrap();
+    let MessageBlock::User(task) = &messages[0] else {
+        panic!("canonical task")
+    };
+    assert_eq!(
+        task.source, source,
+        "delegation never becomes Human authority"
+    );
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -603,6 +612,93 @@ async fn permission_task_recovery_preserves_an_established_task_across_agent_ado
         assert_eq!(task.source, source);
         reopened.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_task_survives_compaction_and_reopen_until_direct_human_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let (initial_tool, _, _) = CauseProbeTool::new();
+    let (initial_registry, _) = cause_probe_registry_and_script(Arc::new(initial_tool));
+    let (runtime, _) = headless_runtime(
+        &dir,
+        vec![one_turn_script(), summary_turn_script("Copied Board post")],
+        Some(initial_registry),
+        None,
+    )
+    .await;
+    runtime.activate();
+    let first = runtime
+        .accept_fleet(
+            "fleet:team:run:first:member",
+            &"Original Board post. ".repeat(128),
+        )
+        .unwrap();
+    await_settled_ledger(&runtime, 0).await;
+    assert_eq!(
+        request_snapshots(&runtime.request_history())[0]
+            .permission_task_message
+            .as_ref(),
+        Some(&first.message_id)
+    );
+    runtime.compact_context(None, None).await.unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let (tool, _, _) = CauseProbeTool::new();
+    let (registry, tool_script) = cause_probe_registry_and_script(Arc::new(tool));
+    let (runtime, _) = headless_runtime(
+        &dir,
+        vec![tool_script, one_turn_script(), one_turn_script()],
+        Some(registry),
+        None,
+    )
+    .await;
+    let capture = Arc::new(PermissionTaskCapture::default());
+    runtime.install_test_pre_tool_policy(capture.clone());
+    runtime.activate();
+    runtime
+        .accept_fleet("fleet:team:run:second:member", "Later delegation")
+        .unwrap();
+    let ledger = await_settled_ledger(&runtime, 0).await;
+    assert!(
+        ledger
+            .iter()
+            .any(|block| matches!(block, MessageBlock::Tool(tool)
+        if matches!(&tool.result.status, crate::tools::types::ToolExecutionStatus::Denied { reason }
+            if reason == "permission task identity capture")))
+    );
+    let human = runtime
+        .submit_inbound(text_content("Direct Human task"))
+        .await
+        .unwrap();
+    await_settled_ledger(&runtime, 1).await;
+    let snapshots = request_snapshots(&runtime.request_history());
+    assert_eq!(snapshots.len(), 4);
+    for snapshot in &snapshots[1..3] {
+        assert_eq!(
+            snapshot.permission_task_message.as_ref(),
+            Some(&first.message_id)
+        );
+    }
+    assert_eq!(
+        snapshots[3].permission_task_message.as_ref(),
+        Some(&human.message_id)
+    );
+    {
+        let tasks = capture.tasks.lock().unwrap();
+        let [crate::runtime::permission::PermissionTaskEvidence::CanonicalInput { message }] =
+            tasks.as_slice()
+        else {
+            panic!("expected one canonical task at the receiver's pre-tool policy, got {tasks:?}")
+        };
+        assert_eq!(message.id, first.message_id);
+        assert_eq!(message.source, UserSource::Fleet);
+        assert_eq!(
+            message.content,
+            text_content(&"Original Board post. ".repeat(128))
+        );
+    }
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

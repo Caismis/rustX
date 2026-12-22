@@ -296,6 +296,24 @@ Neither client composes the archive. Execution coordination ends before history
 serialization, compression or transport backpressure. See the exact authority,
 cut, cancellation and safety contracts in [Session archive export](session-archive.md).
 
+## Fleet membership and delivery
+
+Root tool admission captures independent status or an active membership.
+Native approval presents the [management proposal](tool-reference.md#fleet)
+with the server’s view of affected connections. The runtime manager holds the
+Session catalog lock through creation and invitation. A Fleet write transaction
+checks the caller, Run and revision and commits the change with its receipt.
+Stop and departure first persist a closing intent so the delivery driver can
+finish draining writers after a disconnect or restart.
+
+The [Fleet store](fleets.md#commit-and-recovery) owns membership, directed
+edges, limits, Run identities, Board publications and command receipts in one
+SQLite database per ProductRoot. Each native Inbox owns its receipt. A canonical
+adoption in the original Conversation can establish delegated task evidence.
+The Session catalog and runtime manager serialize joins with publication and
+residency claims. A Fleet owns no Session resources. Its deletion can commit
+in one transaction without any native file cleanup.
+
 ## Session ownership and local lifecycle exclusion (Issue #254)
 
 Session deletion cascades along durable ownership, never provenance. `/tree`
@@ -4875,14 +4893,14 @@ carry optional Model-owned reasoning Profile order; selection ordinals and froze
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v102 records first-submission intent
+source state; App Server v103 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v102, the only external product control protocol, and
+console speak App Server v103, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -7576,7 +7594,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v102 carries references to Workflow documents.
+App Server v103 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the

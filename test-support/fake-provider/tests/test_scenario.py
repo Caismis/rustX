@@ -274,7 +274,7 @@ def test_every_registered_scenario_builds():
     for name in SCENARIOS:
         scenario = build(name, "/tmp/rustx-test-workspace")
         assert scenario.name == name
-        if name in {"web_artifact_document", "web_config_repair", "mcp_submission_refused"}:
+        if name in {"web_artifact_document", "web_config_repair", "web_fleet", "mcp_submission_refused"}:
             assert scenario.steps == ()
         elif not isinstance(scenario, AdaptiveScenario):
             assert scenario.steps
