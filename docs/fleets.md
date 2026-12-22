@@ -179,7 +179,9 @@ for `create`, include `task_id` and `expected_revision`. A `conflict` returns
 the current task. Review it before making a new change.
 
 For cards, use `list` with `after` from `next`, or `describe` with `membership_id`.
-Use `update` with the membership ID and the fields to change. An empty string
+Use `update` with the membership ID, a unique `operation_id`, the card's `revision`
+as `expected_revision`, and the fields to change. Repeat the same request to retrieve
+its saved result. Use `describe` for current capabilities. An empty string
 clears a field. On Board posts, `files` accepts up to 16 objects with `path`
 and optional `description`.
 
@@ -203,7 +205,7 @@ send these parameters.
 | `join` | `fleet_id`, `session_id`, `conversation_id` of the current unarchived node |
 | `remove` | `fleet_id`, `membership_id`, `expected_revision` |
 | `set_edge` | `fleet_id`, `expected_revision`, distinct membership IDs `source` and `target`, boolean `enabled` |
-| `set_limit` | `fleet_id`, positive `max_active_members` at least as large as the roster |
+| `set_limit` | `fleet_id`, `expected_revision`, positive `max_active_members` at least as large as the roster |
 | `start` | `fleet_id`, `expected_revision`. Returns a fresh `run_id` on each activation from stopped |
 | `stop` | `fleet_id`, `expected_revision`, `interrupt`. Set `interrupt` to `true` for Stop All and inspect `interruptions` per membership and Attempt |
 | `post` | `fleet_id`, `run_id`, `body`, `target`. Returns a `message_id` |
@@ -215,8 +217,15 @@ current membership IDs to route delivery. Read `fleet/board` with `fleet_id`.
 The `fleet_board` result returns `page.posts` newest first. Pass `page.before`
 as `before` to read the next page. A null cursor ends the history.
 
-For activation, stop, edge edits, removal, and disband, pass the `revision` you reviewed as `expected_revision`.
+For activation, stop, limit changes, edge edits, removal, and disband, pass the `revision` you reviewed as `expected_revision`.
 If another client edits the team first, refresh and review the changes again.
+
+If a reply is lost, select **Check command result**. The client sends the original
+`command` to `fleet/receipt`. This read returns the recorded outcome or no result
+if the command has yet to settle. It cannot start a command or interrupt another Attempt.
+
+Board posts keep the sender's original membership, Session, Conversation, and label.
+The displayed recipient labels also stay fixed when members rename their cards.
 
 The `fleet_command` result contains an `outcome` with the Fleet ID and, for
 a join, the new membership ID. Read the roster again after a change.

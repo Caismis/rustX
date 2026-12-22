@@ -19,6 +19,8 @@ pub enum FleetCardRequest {
         membership_id: String,
     },
     Update {
+        operation_id: String,
+        expected_revision: u32,
         membership_id: String,
         name: Option<String>,
         duties: Option<String>,
@@ -36,6 +38,7 @@ pub struct FleetCardResult {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentCard {
+    pub revision: u32,
     pub membership_id: String,
     pub session_id: SessionId,
     pub conversation_id: ConversationId,
@@ -205,7 +208,7 @@ fn query(
             return Err("Fleet authority expired".into());
         }
     }
-    let (name, mut revision): (String, i64) = tx
+    let (name, revision): (String, i64) = tx
         .query_row(
             "SELECT name,revision FROM fleets WHERE id=? AND (closing IS NULL OR ?)",
             params![fleet_id, grant.is_some()],
@@ -214,27 +217,58 @@ fn query(
         .optional()
         .map_err(database)?
         .ok_or("Fleet authority expired")?;
-    let (target, after, limit) = match request {
-        FleetCardRequest::List { after, limit } => (None, after, limit.unwrap_or(50)),
+    let (target, after, limit) = match &request {
+        FleetCardRequest::List { after, limit } => (None, after.as_deref(), limit.unwrap_or(50)),
         FleetCardRequest::Empty {} => (None, None, 50),
-        FleetCardRequest::Describe { membership_id } => (Some(membership_id), None, 1),
+        FleetCardRequest::Describe { membership_id } => (Some(membership_id.as_str()), None, 1),
         FleetCardRequest::Update {
+            operation_id,
+            expected_revision,
             membership_id,
-            name,
+            name: display_name,
             duties,
             supplemental,
         } => {
-            if viewer.is_some_and(|id| id != membership_id || name.is_some() || duties.is_some()) {
+            if viewer
+                .is_some_and(|id| id != membership_id || display_name.is_some() || duties.is_some())
+            {
                 return Err("Members may only update their own supplemental description".into());
             }
-            if name.is_none() && duties.is_none() && supplemental.is_none() {
+            if display_name.is_none() && duties.is_none() && supplemental.is_none() {
                 return Err("Missing card changes".into());
+            }
+            super::validate_command_id(operation_id)?;
+            let caller = viewer.unwrap_or("User");
+            let payload = serde_json::to_string(&request).expect("card request");
+            let prior: Option<(String, String)> = tx.query_row(
+                "SELECT request,outcome FROM card_receipts WHERE fleet=? AND caller=? AND operation=?",
+                params![fleet_id,caller,operation_id], |row| Ok((row.get(0)?,row.get(1)?)),
+            ).optional().map_err(database)?;
+            if let Some((original, outcome)) = prior {
+                if original != payload {
+                    return Err("Card operation already used".into());
+                }
+                return Ok((
+                    name,
+                    revision,
+                    serde_json::from_str(&outcome).map_err(|_| "Invalid card receipt")?,
+                ));
+            }
+            let current: u32 = tx
+                .query_row(
+                    "SELECT COALESCE((SELECT revision FROM member_claims WHERE membership=?),0)",
+                    [membership_id],
+                    |row| row.get(0),
+                )
+                .map_err(database)?;
+            if current != *expected_revision {
+                return Err("Card changed. Refresh before saving.".into());
             }
             update_claims(
                 &tx,
                 fleet_id,
-                &membership_id,
-                name.as_deref(),
+                membership_id,
+                display_name.as_deref(),
                 duties.as_deref(),
                 supplemental.as_deref(),
             )
@@ -242,10 +276,11 @@ fn query(
                 Failure::Rejected(reason) => reason.into(),
                 Failure::Database(error) => database(error),
             })?;
-            if duties.is_some() {
-                revision += 1;
-            }
-            (Some(membership_id), None, 1)
+            let result = roster(&tx, fleet_id, viewer, Some(membership_id), None, 1)?;
+            tx.execute("INSERT INTO card_receipts(fleet,caller,operation,request,outcome) VALUES(?,?,?,?,?)",
+                params![fleet_id,caller,operation_id,payload,serde_json::to_string(&result).expect("card receipt")]).map_err(database)?;
+            tx.commit().map_err(database)?;
+            return Ok((name, revision, result));
         }
     };
     if !(1..=100).contains(&limit) {
@@ -253,14 +288,7 @@ fn query(
     }
     // Bound escaped claims even when the caller asks for a larger page.
     let limit = limit.min(40);
-    let mut result = roster(
-        &tx,
-        fleet_id,
-        viewer,
-        target.as_deref(),
-        after.as_deref(),
-        limit,
-    )?;
+    let mut result = roster(&tx, fleet_id, viewer, target, after, limit)?;
     tx.commit().map_err(database)?;
     for card in &mut result.peers {
         card.observe(observer, target.is_some());
@@ -307,6 +335,7 @@ pub(super) fn update_claims(
          SELECT id,NULLIF(?3,''),NULLIF(?4,''),NULLIF(?5,'') FROM memberships
          WHERE fleet=?1 AND id=?2 AND departed=0
          ON CONFLICT(membership) DO UPDATE SET
+         revision=revision+1,
          name=CASE WHEN ?3 IS NULL THEN name ELSE excluded.name END,
          duties=CASE WHEN ?4 IS NULL THEN duties ELSE excluded.duties END,
          supplemental=CASE WHEN ?5 IS NULL THEN supplemental ELSE excluded.supplemental END",
@@ -352,7 +381,7 @@ fn roster(
     };
     let mut stmt = db.prepare("SELECT m.id,m.session,m.conversation,COALESCE(c.name,m.session),c.duties,c.supplemental,
         EXISTS(SELECT 1 FROM edges WHERE fleet=?1 AND source=?2 AND target=m.id),
-        EXISTS(SELECT 1 FROM edges WHERE fleet=?1 AND source=m.id AND target=?2)
+        EXISTS(SELECT 1 FROM edges WHERE fleet=?1 AND source=m.id AND target=?2), COALESCE(c.revision,0)
         FROM memberships m JOIN fleets f ON f.id=m.fleet LEFT JOIN member_claims c ON c.membership=m.id
         WHERE m.fleet=?1 AND m.departed=0 AND m.rowid>?3
         AND (f.closing IS NULL OR json_extract(f.closing,'$.command.action.membership_id')<>m.id)
@@ -363,6 +392,7 @@ fn roster(
     let mut peers = Vec::new();
     while let Some(row) = rows.next().map_err(database)? {
         peers.push(AgentCard {
+            revision: row.get(8).map_err(database)?,
             membership_id: row.get(0).map_err(database)?,
             session_id: SessionId::parse(row.get::<_, String>(1).map_err(database)?)
                 .map_err(|_| "Invalid stored binding")?,

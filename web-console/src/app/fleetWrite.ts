@@ -1,11 +1,25 @@
 import { randomUuid } from '../../../protocol/app-server/random';
 import type { AppServerClient } from '../client/app-server';
-import { RpcFailure } from '../client/errors';
+import type { FleetAction, FleetCommand } from '../../../protocol/app-server/v103';
+import { RpcFailure, RequestNotDispatched } from '../client/errors';
 
 // A lost reply can outlive the page. Reconcile only identical writes on the same authority.
-const operations = new WeakMap<AppServerClient, Map<string, string>>();
+const operations = new WeakMap<AppServerClient, Map<string, { id: string; action?: FleetAction }>>();
 
-export async function fleetWrite<T>(client: AppServerClient, payload: unknown, send: (id: string) => Promise<T>) {
+export function pendingCommands(client: AppServerClient): FleetCommand[] {
+  return Array.from(operations.get(client)?.values() ?? []).flatMap(({id, action}) => action ? [{command_id:id, action}] : []);
+}
+
+export async function readReceipt(client: AppServerClient, command: FleetCommand) {
+  const pending = operations.get(client);
+  const key = JSON.stringify(command.action);
+  if (pending?.get(key)?.id !== command.command_id) return;
+  const { outcome } = await client.request({method:'fleet/receipt', params:{command}}, 'fleet_receipt');
+  if (outcome && pending.get(key)?.id === command.command_id) pending.delete(key);
+  return outcome;
+}
+
+export async function fleetWrite<T>(client: AppServerClient, payload: unknown, send: (id: string) => Promise<T>, action?: FleetAction) {
   let pending = operations.get(client);
   if (!pending) {
     pending = new Map();
@@ -13,14 +27,14 @@ export async function fleetWrite<T>(client: AppServerClient, payload: unknown, s
     client.onAuthorityRetired(pending.clear.bind(pending));
   }
   const key = JSON.stringify(payload);
-  const id = pending.get(key) ?? randomUuid();
-  pending.set(key, id);
+  const id = pending.get(key)?.id ?? randomUuid();
+  pending.set(key, { id, action });
   try {
     const result = await send(id);
-    if (pending.get(key) === id) pending.delete(key);
+    if (pending.get(key)?.id === id) pending.delete(key);
     return result;
   } catch (cause) {
-    if (cause instanceof RpcFailure && pending.get(key) === id) pending.delete(key);
+    if ((cause instanceof RpcFailure || cause instanceof RequestNotDispatched) && pending.get(key)?.id === id) pending.delete(key);
     throw cause;
   }
 }

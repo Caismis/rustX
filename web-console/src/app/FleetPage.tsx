@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { EllipsisIcon, ListTodoIcon, MessagesSquareIcon, NetworkIcon, PlayIcon, PlusIcon, RefreshCwIcon, SearchIcon, SquareIcon, UsersIcon } from 'lucide-react';
-import { fleetWrite } from './fleetWrite';
+import { fleetWrite, pendingCommands, readReceipt } from './fleetWrite';
 import type { Fleet, FleetAction, FleetOutcome, SessionSummary } from '../../../protocol/app-server/v103';
 import type { SessionSummary as CatalogSession } from '../client/contracts';
 import type { AppServerClient } from '../client/app-server';
@@ -180,7 +180,7 @@ export function FleetPage({ client, sessions, openSession, currentSession }: Pro
     saving(true);
     try {
       const { outcome } = await fleetWrite(client, action, command_id =>
-        client.request({ method: 'fleet/command', params: { command: { command_id, action } } }, 'fleet_command'));
+        client.request({ method: 'fleet/command', params: { command: { command_id, action } } }, 'fleet_command'), action);
       if (action.kind === 'create') { create(false); search(''); select(outcome.fleet_id); }
       if (action.kind === 'set_limit') limit(false);
       if (action.kind === 'stop' || action.kind === 'start' || action.kind === 'disband') {
@@ -289,6 +289,20 @@ export function FleetPage({ client, sessions, openSession, currentSession }: Pro
         {result && 'error' in result && <Alert variant="error"><AlertDescription>{result.error}</AlertDescription></Alert>}
         {busy && <p role="status" className={fleetCss.hint}>{tx('sidebar:fleet.saving')}</p>}
         {error && <Alert variant="error"><AlertDescription>{error} {tx('sidebar:fleet.review')}</AlertDescription></Alert>}
+        {!busy && pendingCommands(client).map(command => <Button key={command.command_id} size="sm" variant="outline" onClick={async () => {
+          saving(true);
+          try {
+            const outcome = await readReceipt(client, command);
+            if (!outcome) { fail(tx('sidebar:fleet.noReceipt')); return; }
+            fail('');
+            select(outcome.fleet_id);
+            if (command.action.kind === 'stop' && command.action.interrupt) {
+              report(previous => ({ ...previous, [outcome.fleet_id]: outcome.interruptions }));
+            }
+            reload(value => value + 1);
+          } catch (cause) { fail(actionError(cause)); }
+          finally { saving(false); }
+        }}>{tx('sidebar:fleet.receipt')} · {command.action.kind} · {command.command_id}</Button>)}
         {fleet && !fleet.run_id && interruptions && <Alert variant="info" role="status">
           <AlertTitle>{tx('sidebar:fleet.results')} ({interruptions.length})</AlertTitle>
           <AlertDescription>
@@ -359,7 +373,7 @@ export function FleetPage({ client, sessions, openSession, currentSession }: Pro
     {limiting && fleet && <Modal open title={tx('sidebar:fleet.limit')} closeLabel={tx('sidebar:fleet.cancel')} onClose={() => limit(false)}>
       <form className="grid gap-3" onSubmit={event => {
         event.preventDefault();
-        void send({ kind: 'set_limit', fleet_id: fleet.fleet_id, max_active_members: Number(new FormData(event.currentTarget).get('limit')) });
+        void send({ kind: 'set_limit', expected_revision: fleet.revision, fleet_id: fleet.fleet_id, max_active_members: Number(new FormData(event.currentTarget).get('limit')) });
       }}>
         <label className="grid gap-1">{tx('sidebar:fleet.limit')}<Input key={fleet.max_active_members} data-modal-autofocus disabled={disabled} type="number" max={4294967295} min={Math.max(1, fleet.members.length)} name="limit" required defaultValue={fleet.max_active_members}/></label>
         <p className={fleetCss.hint}>{tx('sidebar:fleet.limitHint')}</p>

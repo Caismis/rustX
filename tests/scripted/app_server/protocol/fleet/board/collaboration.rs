@@ -196,7 +196,7 @@ async fn collaborate(deny_reply: bool) {
     assert!(matches!(first.outcome, NativeAttemptOutcome::Completed));
     let posts = history(&client, &fleet).await;
     assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].sender, fleet.members[0].membership_id);
+    assert_eq!(posts[0].sender.id(), fleet.members[0].membership_id);
     assert_eq!(posts[0].recipients, fleet.members[1..]);
     assert_eq!(posts[0].body, "Review the manifest");
     let tools = [
@@ -263,7 +263,7 @@ async fn collaborate(deny_reply: bool) {
         assert_eq!(board, posts);
     } else {
         assert_eq!(board.len(), 2);
-        assert_eq!(board[0].sender, fleet.members[1].membership_id);
+        assert_eq!(board[0].sender.id(), fleet.members[1].membership_id);
         assert_eq!(board[0].recipients, fleet.members[..1]);
         assert_eq!(board[0].body, "Manifest approved");
         let reply = sender.attempt_settlement(first.ordinal).await;

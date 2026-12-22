@@ -154,6 +154,13 @@ impl SessionRuntimeManager {
         })
     }
 
+    pub(crate) async fn fleet_receipt(
+        &self,
+        command: &FleetCommand,
+    ) -> Result<Option<FleetOutcome>, String> {
+        fleet::command_receipt(&self.sessions.catalog.lock().await.product, command)
+    }
+
     pub(crate) async fn fleet_list(&self) -> Result<Vec<Fleet>, String> {
         fleet::list(&self.sessions.catalog.lock().await.product)
     }

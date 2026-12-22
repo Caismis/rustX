@@ -165,6 +165,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   initialize: { effect: 'connection_local' },
   'server/info': { effect: 'read' },
   'server/diagnostics': { effect: 'read' },
+  'fleet/receipt': { effect: 'read' },
   'fleet/list': { effect: 'read' },
   'fleet/board': { effect: 'read' },
   'fleet/task': { effect: 'side_effecting' },

@@ -15,6 +15,29 @@ fn run(root: &ProductRoot, id: &str, action: FleetAction) -> Result<FleetOutcome
     )
 }
 
+#[test]
+fn receipt_read_never_dispatches_an_uncommitted_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ProductRoot::create(dir.path()).unwrap();
+    let mut command = FleetCommand {
+        command_id: "once".into(),
+        action: Create {
+            name: "first".into(),
+            max_active_members: 2,
+        },
+    };
+    assert_eq!(command_receipt(&root, &command).unwrap(), None);
+    assert!(list(&root).unwrap().is_empty());
+    let committed = execute(&root, &command, || Ok(())).unwrap();
+    assert_eq!(command_receipt(&root, &command).unwrap(), Some(committed));
+    command.action = Create {
+        name: "second".into(),
+        max_active_members: 2,
+    };
+    assert!(command_receipt(&root, &command).is_err());
+    assert_eq!(list(&root).unwrap().len(), 1);
+}
+
 fn create(root: &ProductRoot, id: &str) -> String {
     run(
         root,
@@ -402,7 +425,7 @@ fn member_publication_freezes_direct_edges_and_replays_only_for_the_original_sen
     let original = page(&root, &fleet_id, None).unwrap().posts;
     assert_eq!(original.len(), 1);
     assert_eq!(original[0].recipients, std::slice::from_ref(&b));
-    assert_eq!(original[0].sender, a.membership_id);
+    assert_eq!(original[0].sender.id(), a.membership_id);
     edge("ba", &b, &a, true);
     let reply = json!({"kind":"members","membership_ids":[a.membership_id]});
     assert_ne!(post(&grant(&b), "send", reply, "done").unwrap(), sent);
@@ -520,6 +543,7 @@ fn departure_is_local_and_rejoin_does_not_revive_edges() {
             &root,
             "shrink",
             SetLimit {
+                expected_revision: list(&root).unwrap()[0].revision.clone(),
                 fleet_id: fleet_id.clone(),
                 max_active_members: 2
             }
@@ -694,6 +718,14 @@ fn assert_stale_edits_rejected(
         expected_revision: expected_revision.clone(),
     };
     for (id, action) in [
+        (
+            "stale-limit",
+            SetLimit {
+                fleet_id: fleet_id.to_owned(),
+                expected_revision: expected_revision.clone(),
+                max_active_members: 10,
+            },
+        ),
         ("stale-edge", stale),
         ("stale-remove", remove),
         ("stale-disband", disband),

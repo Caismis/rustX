@@ -26,7 +26,7 @@ type Props = {
   send: (action: FleetAction) => Promise<boolean>;
 };
 
-function History({ client, fleet: { fleet_id }, active, name }: Pick<Props, 'client' | 'fleet' | 'active' | 'name'>) {
+function History({ client, fleet: { fleet_id }, active }: Pick<Props, 'client' | 'fleet' | 'active'>) {
   const tx = useTranslation();
   const [before, page] = useState<string | null>(null);
   const result = useReadSnapshot<BoardPage | { error: string }>((signal, publish) => {
@@ -44,8 +44,8 @@ function History({ client, fleet: { fleet_id }, active, name }: Pick<Props, 'cli
     </li>}
     {!posts.length && <li className="py-10 text-center text-muted-foreground">{tx('sidebar:fleet.noPosts')}</li>}
     {posts.map((post, index) => {
-      const user = post.sender === 'User';
-      const author = user ? tx('sidebar:fleet.user') : name(post.sender);
+      const user = post.sender.kind === 'user';
+      const author = post.sender.kind === 'user' ? tx('sidebar:fleet.user') : post.sender.name;
       return <Fragment key={post.message_id}>
         {posts[index - 1]?.run_id !== post.run_id && <li className={fleetCss.runDivider} aria-hidden="true">
           <span>{tx('sidebar:fleet.run')} <code>{post.run_id}</code></span>
@@ -57,7 +57,7 @@ function History({ client, fleet: { fleet_id }, active, name }: Pick<Props, 'cli
               <div className={fleetCss.postHead}>
                 <span className="font-semibold text-foreground">{author}</span>
                 <span>→</span>
-                {post.recipients.length ? post.recipients.map(member => <Badge key={member.membership_id} variant="secondary" data-member-session={member.session_id}>{name(member.membership_id)}</Badge>)
+                {post.recipients.length ? post.recipients.map(member => <Badge key={member.membership_id} variant="secondary" data-member-session={member.session_id}>{post.recipient_names[member.membership_id]}</Badge>)
                   : <Badge variant="outline">{tx('sidebar:fleet.untargeted')}</Badge>}
               </div>
               <p className="m-0 whitespace-pre-wrap wrap-anywhere text-sm leading-6">{post.body}</p>
@@ -86,7 +86,7 @@ export function FleetBoard({ client, fleet, refresh, disabled, active, name, sen
   const blocked = disabled || files.some(file => invalidPath(file.path)) || !body.trim() || (mode === 'selected' && !ids.length);
   return <>
     <div className={fleetCss.boardScroll}>
-      <History key={refresh} client={client} fleet={fleet} active={active} name={name}/>
+      <History key={refresh} client={client} fleet={fleet} active={active}/>
     </div>
     {fleet.closing ? null : run_id ? <form className={fleetCss.composer} aria-label={tx('sidebar:fleet.composer')} onSubmit={async event => {
       event.preventDefault();

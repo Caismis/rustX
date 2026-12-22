@@ -37,13 +37,30 @@ impl BoardFile {
 const PAGE_BYTES: usize = 900 * 1024;
 
 #[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BoardSender {
+    User,
+    Member { binding: FleetMember, name: String },
+}
+
+impl BoardSender {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::User => "User",
+            Self::Member { binding, .. } => &binding.membership_id,
+        }
+    }
+}
+
+#[derive(JsonSchema, Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BoardPost {
     pub fleet_id: String,
     pub fleet_name: String,
     pub run_id: String,
     pub message_id: String,
-    pub sender: String,
+    pub sender: BoardSender,
+    pub recipient_names: std::collections::BTreeMap<String, String>,
     pub recipients: Vec<FleetMember>,
     pub body: String,
     pub files: Vec<BoardFile>,
@@ -62,7 +79,7 @@ impl BoardPost {
             serde_json::to_string(&self.fleet_name).expect("name"),
             self.fleet_id,
             self.run_id,
-            self.sender,
+            serde_json::to_string(&self.sender).expect("sender"),
             self.message_id,
             member.membership_id,
             member.session_id,
@@ -137,7 +154,8 @@ pub(super) fn publish(
         .optional()?
         .ok_or(Failure::Rejected("Fleet Run is not active"))?;
     let mut stmt = db.prepare(
-        "SELECT m.id,m.session,m.conversation FROM memberships m
+        "SELECT m.id,m.session,m.conversation,COALESCE(c.name,m.session) FROM memberships m
+         LEFT JOIN member_claims c ON c.membership=m.id
          JOIN fleets f ON f.id=m.fleet
          WHERE m.fleet=?1 AND m.departed=0
          AND (f.closing IS NULL OR json_extract(f.closing,'$.command.action.membership_id')<>m.id)
@@ -146,6 +164,7 @@ pub(super) fn publish(
          )) ORDER BY m.rowid",
     )?;
     let mut rows = stmt.query(params![fleet, sender])?;
+    let mut recipient_names = std::collections::BTreeMap::new();
     let mut recipients = vec![];
     while let Some(row) = rows.next()? {
         let membership_id: String = row.get(0)?;
@@ -154,6 +173,7 @@ pub(super) fn publish(
         {
             continue;
         }
+        recipient_names.insert(membership_id.clone(), row.get(3)?);
         recipients.push(FleetMember {
             membership_id,
             session_id: SessionId::parse(row.get::<_, String>(1)?)
@@ -169,12 +189,31 @@ pub(super) fn publish(
             "Expected distinct reachable Fleet members",
         ));
     }
+    let sender = match sender {
+        None => BoardSender::User,
+        Some(id) => {
+            let (session, conversation, name): (String, String, String) = db.query_row(
+                "SELECT m.session,m.conversation,COALESCE(c.name,m.session) FROM memberships m LEFT JOIN member_claims c ON c.membership=m.id WHERE m.id=? AND m.fleet=? AND m.departed=0",
+                [id, fleet], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            BoardSender::Member {
+                binding: FleetMember {
+                    membership_id: id.to_owned(),
+                    session_id: SessionId::parse(session)
+                        .map_err(|_| Failure::Rejected("Invalid stored Session"))?,
+                    conversation_id: ConversationId::parse(conversation)
+                        .map_err(|_| Failure::Rejected("Invalid stored Conversation"))?,
+                },
+                name,
+            }
+        }
+    };
     let post = BoardPost {
         fleet_id: fleet.into(),
         fleet_name: name,
         run_id: run.into(),
         message_id: uuid::Uuid::now_v7().to_string(),
-        sender: sender.unwrap_or("User").into(),
+        sender,
+        recipient_names,
         recipients,
         body: body.into(),
         files,

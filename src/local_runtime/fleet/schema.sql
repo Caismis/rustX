@@ -75,7 +75,17 @@ CREATE TABLE IF NOT EXISTS task_receipts (
  PRIMARY KEY(fleet,caller,operation)
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS card_receipts (
+ fleet TEXT NOT NULL REFERENCES fleets(id) ON DELETE CASCADE,
+ caller TEXT NOT NULL,
+ operation TEXT NOT NULL,
+ request TEXT NOT NULL,
+ outcome TEXT NOT NULL,
+ PRIMARY KEY(fleet,caller,operation)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS member_claims (
+ revision INTEGER NOT NULL DEFAULT 1,
  membership TEXT PRIMARY KEY REFERENCES memberships(id) ON DELETE CASCADE,
  name TEXT,
  duties TEXT,
@@ -90,6 +100,8 @@ CREATE TABLE IF NOT EXISTS spawns (
  run TEXT NOT NULL,
  payload TEXT NOT NULL,
  environment TEXT NOT NULL,
+ creator_name TEXT NOT NULL,
+ fleet_name TEXT NOT NULL,
  lease TEXT,
  outcome TEXT,
  UNIQUE(creator,operation),
@@ -97,5 +109,5 @@ CREATE TABLE IF NOT EXISTS spawns (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS spawn_capacity ON spawns(fleet) WHERE lease IS NOT NULL;
 
-PRAGMA user_version=4;
+PRAGMA user_version=5;
 COMMIT;

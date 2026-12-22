@@ -95,6 +95,33 @@ it('inspects a Board task ID and ignores its delayed reply after returning to th
   expect(screen.getByText('Original')).toBeTruthy();
 });
 
+it('keeps the next task draft when the previous creation finishes after dismissal', async () => {
+  const rows = [task];
+  server.handlers.set('fleet/task', operation => {
+    if (operation.method !== 'fleet/task') throw new Error(operation.method);
+    const {request} = operation.params;
+    if (request.kind === 'list') return {type:'fleet_task', result:{kind:'list', tasks:[...rows]}};
+    if (request.kind !== 'create') throw new Error(request.kind);
+    const created = {...task, task_id:'second', title:request.title};
+    rows.push(created);
+    return {type:'fleet_task', result:{kind:'task', task:created}};
+  });
+  const original = await list();
+  click('New task');
+  change(await screen.findByLabelText('Task title'), 'Created in background');
+  server.held.add('fleet/task');
+  click('Create task');
+  const pending = await server.waitFor('fleet/task', 2);
+  server.held.delete('fleet/task');
+  click('Close');
+  fireEvent.click(original);
+  fireEvent.click(await screen.findByRole('button', {name:'Edit task'}));
+  change(screen.getByLabelText('Task title'), 'Keep my draft');
+  await act(async () => server.reply(pending));
+  await screen.findByText('Created in background');
+  expect(screen.getByLabelText('Task title')).toHaveProperty('value','Keep my draft');
+});
+
 it('retries a lost create reply with the same operation and payload only on request', async () => {
   server.handlers.set('fleet/task', operation => {
     if (operation.method !== 'fleet/task') throw new Error(operation.method);
@@ -147,7 +174,7 @@ it.each(['complete','cancel'])('assigns across disconnected members while stoppe
 });
 
 it('pages cards, separates unavailable capabilities from empty ones, patches claims and opens the exact session', async () => {
-  let card: AgentCard = {...fleet.members[1], role:'member', name:'Reviewer', status:'idle', claims:{duties:'Read reports'}, can_receive:false, can_send:false};
+  let card: AgentCard = {...fleet.members[1], revision:2, role:'member', name:'Reviewer', status:'idle', claims:{duties:'Read reports'}, can_receive:false, can_send:false};
   const updates: unknown[] = [];
   server.handlers.set('fleet/card', operation => {
     if (operation.method !== 'fleet/card') throw new Error(operation.method);
@@ -172,7 +199,7 @@ it('pages cards, separates unavailable capabilities from empty ones, patches cla
   const fact = (term: string) => row.getByText(term, {selector:'dt'}).nextElementSibling?.textContent;
   await row.findByText('Example');
   expect([fact('Model'), fact('Skills'), fact('Workflows')]).toEqual(['Example', 'None', 'Unavailable']);
-  expect(updates).toEqual([{kind:'update',membership_id:'m-B',duties:'Review changes'}]);
+  expect(updates).toEqual([{kind:'update',membership_id:'m-B',duties:'Review changes',expected_revision:2,operation_id:expect.any(String)}]);
   click('Open session');
   expect(open).toHaveBeenCalledWith('B',server.summary('B').thread_id);
 });

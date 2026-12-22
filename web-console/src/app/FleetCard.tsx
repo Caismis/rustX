@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { fleetWrite } from './fleetWrite';
 import { IdCardIcon, PlusIcon, UserMinusIcon } from 'lucide-react';
 import type { AgentCard, Fleet, FleetCardResult } from '../../../protocol/app-server/v103';
 import { Badge } from '@/components/ui/badge';
@@ -154,7 +155,7 @@ export function MemberDrawer({ client, fleet, member, refresh, disabled, name, c
   const tx = useTranslation();
   const { fleet_id, edges } = fleet;
   const { membership_id, session_id } = member;
-  const [draft, edit] = useState<{ name?: string; duties?: string; supplemental?: string }>({});
+  const [draft, edit] = useState<{ expected_revision?: number; name?: string; duties?: string; supplemental?: string }>({});
   const [busy, saving] = useState(false);
   const [error, fail] = useState('');
   const card = useReadSnapshot<AgentCard | { error: string }>((signal, publish) => {
@@ -162,10 +163,13 @@ export function MemberDrawer({ client, fleet, member, refresh, disabled, name, c
       .then(({ result }) => publish(result.peers[0] ?? { error: tx('sidebar:fleet.unavailable') }), cause => publish({ error: actionError(cause) }));
   }, [client, fleet_id, membership_id], true, String(refresh));
   async function save() {
+    if (draft.expected_revision === undefined) return;
+    const request = { kind: 'update' as const, membership_id, ...draft, expected_revision: draft.expected_revision };
     saving(true);
     fail('');
     try {
-      await client.request({ method: 'fleet/card', params: { fleet_id, request: { kind: 'update', membership_id, ...draft } } }, 'fleet_card');
+      await fleetWrite(client, { fleet_id, request }, operation_id =>
+        client.request({ method: 'fleet/card', params: { fleet_id, request: { ...request, operation_id } } }, 'fleet_card'));
       edit({});
       changed();
     } catch (cause) { fail(actionError(cause)); }
@@ -219,9 +223,9 @@ export function MemberDrawer({ client, fleet, member, refresh, disabled, name, c
         <form className="grid gap-3" aria-label={tx('sidebar:fleet.claims')} onSubmit={event => { event.preventDefault(); void save(); }}>
           <h3 className={fleetCss.sectionTitle}>{tx('sidebar:fleet.claims')}</h3>
           <p className={fleetCss.hint}>{tx('sidebar:fleet.claimsHint')}</p>
-          <label className="grid gap-1">{tx('sidebar:fleet.cardName')}<Input disabled={disabled || busy} value={draft.name ?? card.name} onChange={event => edit({ ...draft, name: event.target.value })}/></label>
+          <label className="grid gap-1">{tx('sidebar:fleet.cardName')}<Input disabled={disabled || busy} value={draft.name ?? card.name} onChange={event => edit({ expected_revision: card.revision, ...draft, name: event.target.value })}/></label>
           {(['duties', 'supplemental'] as const).map(field => <label key={field} className="grid gap-1">{tx(`sidebar:fleet.${field}`)}
-            <Textarea disabled={disabled || busy} value={draft[field] ?? card.claims[field] ?? ''} onChange={event => edit({ ...draft, [field]: event.target.value })}/>
+            <Textarea disabled={disabled || busy} value={draft[field] ?? card.claims[field] ?? ''} onChange={event => edit({ expected_revision: card.revision, ...draft, [field]: event.target.value })}/>
           </label>)}
           {error && <p role="alert" className="m-0 text-destructive-foreground">{error}</p>}
           <div className="flex flex-wrap gap-2">

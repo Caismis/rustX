@@ -291,6 +291,15 @@ async fn fleet_spawn_reopens_after_each_commit() {
     let grant = fleet::authority(&product, &caller.session_id, &caller.conversation_id)
         .unwrap()
         .unwrap();
+    if std::env::var("RUSTX_TEST_SPAWN_EXIT").as_deref() == Ok("session") {
+        manager
+            .sessions
+            .catalog
+            .lock()
+            .await
+            .rename(&caller.session_id, "Renamed creator")
+            .unwrap();
+    }
     let source = manager.require_registered_workspace(&workspace).unwrap();
     let request: SpawnRequest = serde_json::from_value(serde_json::json!({
         "operation_id":"recruit", "expected_revision":"3", "name":"Reviewer", "brief":"Inspect",
@@ -318,6 +327,7 @@ async fn fleet_spawn_reopens_after_each_commit() {
             assert_eq!(receipt["message_id"], posts[0].message_id);
             let catalog = manager.sessions.catalog.lock().await;
             let origin = catalog.spawn_origin(&recruit.session_id).unwrap();
+            assert_eq!(origin.creator_name, caller.session_id.to_string());
             assert_eq!(origin.template_id, Some(source.id));
             assert_eq!(
                 catalog.lookup_spawn(origin.id),

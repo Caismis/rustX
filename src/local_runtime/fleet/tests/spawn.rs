@@ -7,6 +7,7 @@ fn setup(root: &ProductRoot) -> (Fleet, FleetAuthority) {
         root,
         "expand",
         SetLimit {
+            expected_revision: team.revision,
             fleet_id: team.fleet_id,
             max_active_members: 4,
         },
@@ -25,7 +26,17 @@ fn retry_fences_old_leases_and_replays_one_direct_brief() {
     let dir = tempfile::tempdir().unwrap();
     let root = ProductRoot::create(dir.path()).unwrap();
     let (team, grant) = setup(&root);
-    let reserve = |env| reserve(&root, &grant, "op", &team.revision, "request", env);
+    let reserve = |env| {
+        reserve(
+            &root,
+            &grant,
+            "op",
+            &team.revision,
+            "request",
+            env,
+            ("A", "Team"),
+        )
+    };
     let review = |payload| review(&root, &grant, "op", &team.revision, payload);
     assert_eq!(review("request").unwrap().unwrap(), team);
     let first = reserve("env").unwrap();
@@ -80,7 +91,7 @@ fn retry_fences_old_leases_and_replays_one_direct_brief() {
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0].message_id, result.message_id);
     assert_eq!(posts[0].body, "brief");
-    assert_eq!(posts[0].sender, grant.membership);
+    assert_eq!(posts[0].sender.id(), grant.membership);
     assert_eq!(posts[0].recipients, vec![recruit.clone()]);
 }
 
@@ -109,7 +120,15 @@ fn invite_and_spawn_compete_for_one_slot() {
             )
         });
         barrier.wait();
-        let slot = reserve(&root, &grant, "op", &team.revision, "request", "env");
+        let slot = reserve(
+            &root,
+            &grant,
+            "op",
+            &team.revision,
+            "request",
+            "env",
+            ("A", "Team"),
+        );
         assert_ne!(slot.is_ok(), invite.join().unwrap().is_ok());
         if let Ok(slot) = slot {
             bind(
@@ -134,8 +153,18 @@ fn stop_and_departure_revoke_capacity_and_late_binding() {
         let dir = tempfile::tempdir().unwrap();
         let root = ProductRoot::create(dir.path()).unwrap();
         let (team, grant) = setup(&root);
-        let slot = reserve(&root, &grant, "op", &team.revision, "request", "env").unwrap();
+        let slot = reserve(
+            &root,
+            &grant,
+            "op",
+            &team.revision,
+            "request",
+            "env",
+            ("A", "Team"),
+        )
+        .unwrap();
         let limit = SetLimit {
+            expected_revision: team.revision.clone(),
             fleet_id: team.fleet_id.clone(),
             max_active_members: 3,
         };
@@ -170,6 +199,7 @@ fn stop_and_departure_revoke_capacity_and_late_binding() {
             "after",
             SetLimit {
                 fleet_id: team.fleet_id,
+                expected_revision: list(&root).unwrap()[0].revision.clone(),
                 max_active_members: if stop { 3 } else { 2 },
             },
         )

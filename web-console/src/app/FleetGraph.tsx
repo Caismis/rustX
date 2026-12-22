@@ -15,6 +15,7 @@ type Actions = {
 };
 
 type MemberNode = Node<Actions & {
+  click: React.RefObject<number | undefined>;
   client: AppServerClient;
   member: Fleet['members'][number];
   card?: AgentCard;
@@ -27,7 +28,7 @@ type MemberNode = Node<Actions & {
 
 function Member({ data }: NodeProps<MemberNode>) {
   const tx = useTranslation();
-  const click = useRef<number | undefined>(undefined);
+  const { click } = data;
   const duties = data.card?.claims.duties;
   return <div className={`relative grid w-68 grid-cols-1 gap-2 rounded-lg border bg-card px-3.5 py-3 shadow-xs ${data.active ? 'border-primary ring-2 ring-primary/15' : 'border-input'}`}>
     <div className="flex items-center gap-2">
@@ -81,11 +82,12 @@ export function FleetGraph({ fleet, selected, name, inspect, openSession, client
   client: AppServerClient; cards: FleetCards; fleet: Fleet; selected?: string; name: (id: string) => string;
 }) {
   const tx = useTranslation();
+  const click = useRef<number | undefined>(undefined);
   const { members, edges } = fleet;
   const [positions, move] = useState<Record<string, { x: number; y: number }>>({});
   const nodes: MemberNode[] = members.map(member => ({
     id: member.membership_id, type: 'member', position: { x: 0, y: 0 }, ariaLabel: name(member.membership_id),
-    data: { client, member, inspect, openSession, card: cards.cards?.get(member.membership_id), name: name(member.membership_id), active: selected === member.membership_id, incoming: 0, outgoing: 0, ports: new Set<string>() },
+    data: { client, click, member, inspect, openSession, card: cards.cards?.get(member.membership_id), name: name(member.membership_id), active: selected === member.membership_id, incoming: 0, outgoing: 0, ports: new Set<string>() },
   }));
   const byId = new Map(nodes.map(node => [node.id, node]));
   for (const { source, target } of edges) {
@@ -122,6 +124,7 @@ export function FleetGraph({ fleet, selected, name, inspect, openSession, client
     className="min-h-0 flex-1 overflow-hidden bg-background">
     <ReactFlow nodes={nodes} edges={links} nodeTypes={nodeTypes} fitView fitViewOptions={fit} minZoom={0.1}
       nodesConnectable={false} edgesFocusable={false} deleteKeyCode={null} multiSelectionKeyCode={null}
+      onNodeDragStart={() => window.clearTimeout(click.current)}
       onNodesChange={changes => {
         const moved = changes.filter(change => change.type === 'position');
         if (moved.length) move(previous => {

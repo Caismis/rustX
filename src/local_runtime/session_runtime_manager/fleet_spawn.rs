@@ -198,6 +198,11 @@ impl FleetManager {
         if proposal.review != review {
             return Err("Spawn configuration changed. Review the new destination.".into());
         }
+        let mut environment = review;
+        let fields = environment.as_object_mut().expect("Spawn review object");
+        for label in ["creator_name", "fleet", "workspace_name"] {
+            fields.remove(label);
+        }
         let slot = Slot {
             root: &root,
             reservation: spawn::reserve(
@@ -206,11 +211,12 @@ impl FleetManager {
                 &request.operation_id,
                 &request.expected_revision,
                 &request.payload(),
-                &review.to_string(),
+                &environment.to_string(),
+                (&proposal.creator_name, &proposal.fleet_name),
             )?,
         };
         let (current, session, conversation) = self
-            .ensure_recruit(&manager, grant, &request, proposal, slot.reservation.id)
+            .ensure_recruit(&manager, grant, &request, proposal, &slot.reservation)
             .await?;
         let catalog = self.catalog.lock().await;
         let latest = manager
@@ -257,7 +263,7 @@ impl FleetManager {
         grant: &FleetAuthority,
         request: &SpawnRequest,
         proposal: Proposal,
-        id: Uuid,
+        reservation: &spawn::Reservation,
     ) -> Result<
         (
             WorkspaceRegistration,
@@ -266,6 +272,7 @@ impl FleetManager {
         ),
         String,
     > {
+        let id = reservation.id;
         let (seconds, nanos) = id
             .get_timestamp()
             .ok_or("Missing Spawn timestamp")?
@@ -274,9 +281,9 @@ impl FleetManager {
             id,
             operation_id: request.operation_id.clone(),
             fleet_id: grant.fleet.clone(),
-            fleet_name: proposal.fleet_name,
+            fleet_name: reservation.fleet_name.clone(),
             creator_id: grant.membership.clone(),
-            creator_name: proposal.creator_name,
+            creator_name: reservation.creator_name.clone(),
             creator_session: proposal.creator.session_id.clone(),
             created_at_ms: seconds * 1000 + u64::from(nanos / 1_000_000),
             template_id: proposal

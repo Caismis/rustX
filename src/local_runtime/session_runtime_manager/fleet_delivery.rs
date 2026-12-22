@@ -195,7 +195,6 @@ impl super::FleetManager {
         root: &ProductRoot,
         member: &FleetMember,
     ) -> Result<(), String> {
-        use crate::durable::{InboxStore, SqliteConversationStore};
         let mut after = 0;
         let through = fleet::head(root)?;
         loop {
@@ -212,30 +211,40 @@ impl super::FleetManager {
             if checks.is_empty() {
                 continue;
             }
-            let access = self
-                .catalog
-                .lock()
-                .await
-                .acquire_read(&member.session_id, None)
-                .map_err(|e| e.to_string())?;
-            if access.conversation_id != member.conversation_id {
-                return Err("Fleet target changed".into());
-            }
-            tokio::task::spawn_blocking(move || {
-                let store = SqliteConversationStore::open_existing(
-                    access.conversation_id,
-                    &access.database_path,
-                )?
-                .with_lifecycle(access.allocation);
-                for (key, text) in checks {
-                    store.lookup_fleet(&key, &text)?;
-                }
-                Ok::<(), crate::durable::ConversationStoreError>(())
-            })
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
+            self.has_receipts(member, checks).await?;
         }
+    }
+
+    async fn has_receipts(
+        &self,
+        member: &FleetMember,
+        checks: Vec<(String, String)>,
+    ) -> Result<bool, String> {
+        use crate::durable::{InboxStore, SqliteConversationStore};
+        let access = self
+            .catalog
+            .lock()
+            .await
+            .acquire_read(&member.session_id, None)
+            .map_err(|e| e.to_string())?;
+        if access.conversation_id != member.conversation_id {
+            return Err("Fleet target changed".into());
+        }
+        tokio::task::spawn_blocking(move || {
+            let store = SqliteConversationStore::open_existing(
+                access.conversation_id,
+                &access.database_path,
+            )?
+            .with_lifecycle(access.allocation);
+            let mut complete = true;
+            for (key, text) in checks {
+                complete &= store.lookup_fleet(&key, &text)?.is_some();
+            }
+            Ok::<_, crate::durable::ConversationStoreError>(complete)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -247,8 +256,18 @@ impl SessionRuntimeManager {
         member: FleetMember,
         seq: i64,
     ) -> Result<i64, String> {
-        if !fleet::eligible(&root, &post, &member)? {
-            return Ok(seq);
+        {
+            let gate = self.fleet_delivery.gate(&member.membership_id);
+            let _right = gate.lock().await;
+            if !fleet::eligible(&root, &post, &member)?
+                || self
+                    .fleet_manager()
+                    .has_receipts(&member, vec![(post.key(&member), post.text(&member))])
+                    .await?
+                || !fleet::eligible(&root, &post, &member)?
+            {
+                return Ok(seq);
+            }
         }
         let identity = self
             .load(&member.session_id, None)
@@ -327,7 +346,7 @@ impl SessionRuntimeManager {
                 for member in &post.recipients {
                     let key = (
                         post.run_id.clone(),
-                        post.sender.clone(),
+                        post.sender.id().to_owned(),
                         member.membership_id.clone(),
                     );
                     active.insert(key.clone());

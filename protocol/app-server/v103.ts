@@ -807,6 +807,12 @@ export type Request1 =
       };
     }
   | {
+      method: 'fleet/receipt';
+      params: {
+        command: FleetCommand;
+      };
+    }
+  | {
       method: 'fleet/list';
       params: {};
     }
@@ -2115,6 +2121,78 @@ export type SubagentId = string;
 export type RuntimeClientCursor = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FleetAction".
+ */
+export type FleetAction =
+  | {
+      fleet_id: string;
+      expected_revision: string;
+      kind: 'start';
+    }
+  | {
+      fleet_id: string;
+      expected_revision: string;
+      interrupt: boolean;
+      kind: 'stop';
+    }
+  | {
+      fleet_id: string;
+      run_id: string;
+      target: BoardTarget;
+      body: string;
+      files?: BoardFile[];
+      kind: 'post';
+    }
+  | {
+      name: string;
+      max_active_members: number;
+      kind: 'create';
+    }
+  | {
+      fleet_id: string;
+      session_id: SessionId;
+      conversation_id: ConversationId;
+      kind: 'join';
+    }
+  | {
+      fleet_id: string;
+      expected_revision: string;
+      membership_id: string;
+      kind: 'remove';
+    }
+  | {
+      fleet_id: string;
+      expected_revision: string;
+      source: string;
+      target: string;
+      enabled: boolean;
+      kind: 'set_edge';
+    }
+  | {
+      fleet_id: string;
+      expected_revision: string;
+      max_active_members: number;
+      kind: 'set_limit';
+    }
+  | {
+      fleet_id: string;
+      expected_revision: string;
+      kind: 'disband';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BoardTarget".
+ */
+export type BoardTarget =
+  | {
+      kind: 'all';
+    }
+  | {
+      membership_ids: string[];
+      kind: 'members';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "FleetTaskRequest".
  */
 export type FleetTaskRequest =
@@ -2193,6 +2271,8 @@ export type FleetCardRequest =
       kind: 'describe';
     }
   | {
+      operation_id: string;
+      expected_revision: number;
       membership_id: string;
       name?: string | null;
       duties?: string | null;
@@ -2200,77 +2280,6 @@ export type FleetCardRequest =
       kind: 'update';
     }
   | {};
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "FleetAction".
- */
-export type FleetAction =
-  | {
-      fleet_id: string;
-      expected_revision: string;
-      kind: 'start';
-    }
-  | {
-      fleet_id: string;
-      expected_revision: string;
-      interrupt: boolean;
-      kind: 'stop';
-    }
-  | {
-      fleet_id: string;
-      run_id: string;
-      target: BoardTarget;
-      body: string;
-      files?: BoardFile[];
-      kind: 'post';
-    }
-  | {
-      name: string;
-      max_active_members: number;
-      kind: 'create';
-    }
-  | {
-      fleet_id: string;
-      session_id: SessionId;
-      conversation_id: ConversationId;
-      kind: 'join';
-    }
-  | {
-      fleet_id: string;
-      expected_revision: string;
-      membership_id: string;
-      kind: 'remove';
-    }
-  | {
-      fleet_id: string;
-      expected_revision: string;
-      source: string;
-      target: string;
-      enabled: boolean;
-      kind: 'set_edge';
-    }
-  | {
-      fleet_id: string;
-      max_active_members: number;
-      kind: 'set_limit';
-    }
-  | {
-      fleet_id: string;
-      expected_revision: string;
-      kind: 'disband';
-    };
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "BoardTarget".
- */
-export type BoardTarget =
-  | {
-      kind: 'all';
-    }
-  | {
-      membership_ids: string[];
-      kind: 'members';
-    };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "DynamicTools".
@@ -3449,6 +3458,10 @@ export type Response = Success | Failure;
  */
 export type MethodResult =
   | {
+      outcome?: FleetOutcome | null;
+      type: 'fleet_receipt';
+    }
+  | {
       fleets: Fleet[];
       type: 'fleets';
     }
@@ -4080,6 +4093,24 @@ export type MethodResult =
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "InterruptStatus".
+ */
+export type InterruptStatus = 'idle' | 'pending' | 'failed' | 'unknown' | 'finished';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BoardSender".
+ */
+export type BoardSender =
+  | {
+      kind: 'user';
+    }
+  | {
+      binding: FleetMember;
+      name: string;
+      kind: 'member';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "FleetTaskResult".
  */
 export type FleetTaskResult =
@@ -4118,11 +4149,6 @@ export type NativeStatus =
         user_input: boolean;
       };
     };
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "InterruptStatus".
- */
-export type InterruptStatus = 'idle' | 'pending' | 'failed' | 'unknown' | 'finished';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SkillDisplayIcon".
@@ -12784,6 +12810,26 @@ export interface Success {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FleetOutcome".
+ */
+export interface FleetOutcome {
+  fleet_id: string;
+  membership_id?: string | null;
+  run_id?: string | null;
+  message_id?: string | null;
+  interruptions: Interruption[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Interruption".
+ */
+export interface Interruption {
+  membership_id: string;
+  attempt_id?: AttemptId | null;
+  status: InterruptStatus;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Fleet".
  */
 export interface Fleet {
@@ -12830,7 +12876,10 @@ export interface BoardPost {
   fleet_name: string;
   run_id: string;
   message_id: string;
-  sender: string;
+  sender: BoardSender;
+  recipient_names: {
+    [k: string]: string;
+  };
   recipients: FleetMember[];
   body: string;
   files: BoardFile[];
@@ -12865,6 +12914,7 @@ export interface FleetCardResult {
  * via the `definition` "AgentCard".
  */
 export interface AgentCard {
+  revision: number;
   membership_id: string;
   session_id: SessionId;
   conversation_id: ConversationId;
@@ -12903,26 +12953,6 @@ export interface EffectiveFacts {
 export interface Capability {
   name: string;
   description: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "FleetOutcome".
- */
-export interface FleetOutcome {
-  fleet_id: string;
-  membership_id?: string | null;
-  run_id?: string | null;
-  message_id?: string | null;
-  interruptions: Interruption[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Interruption".
- */
-export interface Interruption {
-  membership_id: string;
-  attempt_id?: AttemptId | null;
-  status: InterruptStatus;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

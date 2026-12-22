@@ -195,6 +195,15 @@ impl AppServerConnection {
                         })?;
                 Ok(MethodResult::SessionArchive { download })
             }
+            Method::FleetReceipt { command } => {
+                let outcome = self
+                    .host
+                    .manager()
+                    .fleet_receipt(&command)
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::FleetReceipt { outcome })
+            }
             Method::FleetList {} => {
                 let fleets = self
                     .host

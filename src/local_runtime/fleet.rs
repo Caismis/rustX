@@ -26,7 +26,9 @@ mod management;
 mod member;
 pub(crate) mod spawn;
 mod task;
-pub use board::{BoardFile, BoardPage, BoardPost, BoardTarget, InterruptStatus, Interruption};
+pub use board::{
+    BoardFile, BoardPage, BoardPost, BoardSender, BoardTarget, InterruptStatus, Interruption,
+};
 pub(crate) use board::{Closing, begin_close, closing, eligible, head, page, pending, settle};
 pub(crate) use card::request as card_request;
 pub use card::{FleetCardRequest, FleetCardResult};
@@ -127,6 +129,7 @@ pub enum FleetAction {
     },
     SetLimit {
         fleet_id: String,
+        expected_revision: String,
         max_active_members: u32,
     },
     Disband {
@@ -152,10 +155,10 @@ fn open(path: &Path) -> Result<Connection, String> {
         0 => db
             .execute_batch(include_str!("fleet/schema.sql"))
             .map_err(database)?,
-        4 => (),
+        5 => (),
         version => {
             return Err(format!(
-                "Unsupported Fleet database version {version}, expected 4"
+                "Unsupported Fleet database version {version}, expected 5"
             ));
         }
     }
@@ -288,6 +291,21 @@ fn validate_command_id(id: &str) -> Result<(), String> {
         return Err("Invalid Fleet command ID".into());
     }
     Ok(())
+}
+
+pub(crate) fn command_receipt(
+    root: &ProductRoot,
+    command: &FleetCommand,
+) -> Result<Option<FleetOutcome>, String> {
+    validate_command_id(&command.command_id)?;
+    let Some(db) = existing(root)? else {
+        return Ok(None);
+    };
+    receipt(
+        &db,
+        &command.command_id,
+        &serde_json::to_string(&command.action).map_err(|e| e.to_string())?,
+    )
 }
 
 pub(crate) fn execute_prepared(
@@ -431,6 +449,9 @@ fn check_revision(action: &FleetAction, revision: &str) -> Result<(), Failure> {
         expected_revision, ..
     }
     | FleetAction::SetEdge {
+        expected_revision, ..
+    }
+    | FleetAction::SetLimit {
         expected_revision, ..
     }
     | FleetAction::Disband {

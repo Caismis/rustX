@@ -92,20 +92,26 @@ fn claims_belong_to_one_membership_and_card_edits_cannot_assign_duties_as_a_memb
             serde_json::from_value(args).unwrap(),
         )
     };
-    let update = json!({"kind":"update","membership_id":id,"name":"Ada","duties":"Review"});
+    let update = json!({"kind":"update","membership_id":id,"operation_id":"name","expected_revision":0,"name":"Ada","duties":"Review"});
     assert!(call(Some(&grant), update.clone()).is_err());
     let before = revision();
-    call(None, update).unwrap();
+    let receipt = call(None, update.clone()).unwrap();
     assert_ne!(before, revision());
     assert!(
         call(
             Some(&grant),
-            json!({"kind":"update","membership_id":other,"supplemental":"Override"})
+            json!({"kind":"update","operation_id":"other","expected_revision":0,"membership_id":other,"supplemental":"Override"})
         )
         .is_err()
     );
-    let edit = json!({"kind":"update","membership_id":id,"supplemental":"Testing"});
+    let edit = json!({"kind":"update","operation_id":"me","expected_revision":1,"membership_id":id,"supplemental":"Testing"});
     call(Some(&grant), edit.clone()).unwrap();
+    assert_eq!(call(None, update.clone()).unwrap(), receipt);
+    let mut stale = update;
+    stale["name"] = json!("Changed");
+    assert!(call(None, stale.clone()).is_err());
+    stale["operation_id"] = json!("competing");
+    assert!(call(None, stale).is_err());
     let me = info(&root, &FleetObserver::default(), &grant).unwrap();
     assert_eq!(me["revision"], revision());
     assert_eq!(me["card"]["name"], "Ada");
@@ -129,7 +135,7 @@ fn claims_belong_to_one_membership_and_card_edits_cannot_assign_duties_as_a_memb
     assert!(
         call(
             None,
-            json!({"kind":"update","membership_id":id,"name":"n".repeat(129)})
+            json!({"kind":"update","operation_id":"long","expected_revision":2,"membership_id":id,"name":"n".repeat(129)})
         )
         .is_err()
     );

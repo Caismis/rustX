@@ -244,7 +244,7 @@ export function FleetTasks(props: Props) {
       <DrawerPopup className="p-0" showCloseButton closeLabel={tx('sidebar:fleet.close')} finalFocus={() => invoker.current ?? false}>
         {selected && <div className={fleetCss.drawer}>
           <TaskEditor key={detail?.task_id ?? 'new'} {...props} disabled={props.disabled || !!result?.error} task={detail}
-            changed={changed} created={task => choose({ task })}/>
+            changed={changed} created={task => choose(owner => owner === selected ? { task } : owner)}/>
         </div>}
       </DrawerPopup>
     </Drawer>

@@ -112,7 +112,7 @@ async fn frozen_retry(change: Change) {
         .iter()
         .find(|member| member.session_id == target.session_id)
         .unwrap();
-    assert_eq!(posts[0].sender, sender.membership_id);
+    assert_eq!(posts[0].sender.id(), sender.membership_id);
     assert_eq!(posts[0].run_id, current.run_id.unwrap());
     assert_eq!(posts[0].body, "Review the manifest");
     f.close().await;

@@ -137,6 +137,10 @@ export class ComposerDraft {
   }
   accept(submission: ComposerSubmission, acceptance?: InputAcceptance, conversation?: ComposerConversation) {
     if (!['pending', 'uncertain'].includes(submission.outcome)) return;
+    const source = this.state?.incarnation === submission.incarnation ? this.state
+      : submission.conversation && this.drafts.get(this.conversationKey(submission.conversation));
+    if (source?.incarnation === submission.incarnation && source.receiptAuthority === submission.receiptAuthority
+      && sameConversation(source.conversation, submission.conversation)) submission.intake.consume(submission.files);
     submission.outcome = 'accepted'; submission.acceptance = acceptance;
     if (this.state?.incarnation === submission.incarnation) this.observeConversation(this.state.key, conversation);
     this.settle(submission);
@@ -146,7 +150,6 @@ export class ComposerDraft {
     if (!state || state.incarnation !== submission.incarnation || !sameConversation(state.conversation, submission.conversation)) return;
     const currentRevision = state.revision === submission.revision;
     const sameReceipts = state.receiptAuthority === submission.receiptAuthority;
-    if (sameReceipts) submission.intake.consume(submission.files);
     this.publish({ ...state, text: currentRevision ? '' : state.text,
       restored: sameReceipts ? state.restored.filter(receipt => !submission.restored.includes(receipt)) : state.restored,
       revision: currentRevision ? state.revision + 1 : state.revision, selection: currentRevision ? undefined : state.selection });

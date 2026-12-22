@@ -243,6 +243,7 @@ pub(crate) fn manage(
             enabled,
         },
         SetLimit { max_active_members } => FleetAction::SetLimit {
+            expected_revision: revision,
             fleet_id,
             max_active_members,
         },

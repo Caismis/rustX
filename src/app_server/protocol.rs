@@ -813,6 +813,10 @@ pub enum Method {
     ServerDiagnostics {},
     #[serde(rename = "session/exportPrepare")]
     SessionExportPrepare { session_id: SessionId },
+    #[serde(rename = "fleet/receipt")]
+    FleetReceipt {
+        command: crate::local_runtime::fleet::FleetCommand,
+    },
     #[serde(rename = "fleet/list")]
     FleetList {},
     #[serde(rename = "fleet/board")]
@@ -1602,6 +1606,7 @@ impl Method {
             | Self::AgentTurns { .. }
             | Self::ServerInfo { .. }
             | Self::ServerDiagnostics { .. }
+            | Self::FleetReceipt { .. }
             | Self::FleetList {}
             | Self::FleetBoard { .. }
             | Self::SessionList { .. }
@@ -2046,6 +2051,7 @@ pub struct ArtifactPage {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MethodResult {
+    FleetReceipt { outcome: Option<crate::local_runtime::fleet::FleetOutcome> },
     Fleets { fleets: Vec<crate::local_runtime::fleet::Fleet> },
     FleetBoard { page: crate::local_runtime::fleet::BoardPage },
     FleetTask { result: crate::local_runtime::fleet::FleetTaskResult },

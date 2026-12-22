@@ -8,6 +8,8 @@ use uuid::Uuid;
 #[derive(Debug)]
 pub(crate) struct Reservation {
     pub id: Uuid,
+    pub creator_name: String,
+    pub fleet_name: String,
     lease: String,
     revision: String,
 }
@@ -40,6 +42,8 @@ fn check(db: &Connection, grant: &FleetAuthority, revision: &str) -> Result<Flee
 struct Intent {
     id: String,
     environment: String,
+    creator_name: String,
+    fleet_name: String,
     active: bool,
     outcome: Option<String>,
 }
@@ -55,9 +59,9 @@ fn lookup(
         return Err("Missing Spawn operation ID".into());
     }
     let prior = db.query_row(
-        "SELECT id,environment,lease IS NOT NULL,outcome,run=? AND payload=? FROM spawns WHERE creator=? AND operation=?",
+        "SELECT id,environment,lease IS NOT NULL,outcome,run=? AND payload=?,creator_name,fleet_name FROM spawns WHERE creator=? AND operation=?",
         params![grant.run,payload,grant.membership,operation],
-        |row| Ok((Intent { id: row.get(0)?, environment: row.get(1)?, active: row.get(2)?, outcome: row.get(3)? },row.get::<_,bool>(4)?)),
+        |row| Ok((Intent { creator_name:row.get(5)?,fleet_name:row.get(6)?,id: row.get(0)?, environment: row.get(1)?, active: row.get(2)?, outcome: row.get(3)? },row.get::<_,bool>(4)?)),
     ).optional().map_err(database)?;
     match prior {
         Some((_, false)) => Err("Spawn operation ID already used for a different request".into()),
@@ -94,6 +98,7 @@ pub(crate) fn reserve(
     revision: &str,
     payload: &str,
     environment: &str,
+    (creator_name, fleet_name): (&str, &str),
 ) -> Result<Reservation, String> {
     let mut db = existing(root)?.ok_or("Fleet authority expired")?;
     let tx = db
@@ -106,7 +111,7 @@ pub(crate) fn reserve(
         return Err("Fleet member limit reached".into());
     }
     let lease = Uuid::now_v7().to_string();
-    let id = if let Some(intent) = prior {
+    let (id, creator_name, fleet_name) = if let Some(intent) = prior {
         if intent.active || intent.outcome.is_some() {
             return Err("Spawn already reserved or committed".into());
         }
@@ -119,15 +124,17 @@ pub(crate) fn reserve(
             params![lease, intent.id],
         )
         .map_err(database)?;
-        id
+        (id, intent.creator_name, intent.fleet_name)
     } else {
         let id = Uuid::now_v7();
-        tx.execute("INSERT INTO spawns(id,fleet,creator,operation,run,payload,environment,lease) VALUES(?,?,?,?,?,?,?,?)",params![id.to_string(),grant.fleet,grant.membership,operation,grant.run,payload,environment,lease]).map_err(database)?;
-        id
+        tx.execute("INSERT INTO spawns(id,fleet,creator,operation,run,payload,environment,lease,creator_name,fleet_name) VALUES(?,?,?,?,?,?,?,?,?,?)",params![id.to_string(),grant.fleet,grant.membership,operation,grant.run,payload,environment,lease,creator_name,fleet_name]).map_err(database)?;
+        (id, creator_name.to_owned(), fleet_name.to_owned())
     };
     tx.commit().map_err(database)?;
     Ok(Reservation {
         id,
+        creator_name,
+        fleet_name,
         lease,
         revision: revision.into(),
     })

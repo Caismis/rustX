@@ -49,6 +49,36 @@ it('reconciles a lost Board reply with the original operation after navigation',
   } finally { server.client.disconnect(); }
 });
 
+it('reads a lost Stop All result after remount without issuing another stop', async () => {
+  const server = rosterServer();
+  await server.connect();
+  try {
+    const fleet: Fleet = { fleet_id: 'team', name: 'Team', revision: '2', closing: false, run_id: 'run', max_active_members: 1, members: [], edges: [] };
+    server.handlers.set('fleet/list', () => ({ type: 'fleets', fleets: [fleet] }));
+    const mount = () => render(<FleetPage client={server.client} sessions={[]} openSession={() => {}}/>);
+    mount();
+    fireEvent.click(await screen.findByRole('button', {name:'Stop All'}));
+    const dialog = within(await screen.findByRole('dialog'));
+    const requests = vi.spyOn(server.client,'request').mockRejectedValueOnce(new Error('Lost result'));
+    fireEvent.click(dialog.getByRole('button', {name:'Stop All'}));
+    await screen.findByText(/Lost result/);
+    const original = requests.mock.calls[0][0];
+    if (original.method !== 'fleet/command') throw new Error(original.method);
+    cleanup();
+    fleet.run_id = null;
+    fleet.revision = '3';
+    server.handlers.set('fleet/receipt', request => {
+      expect(request.params).toEqual(original.params);
+      return {type:'fleet_receipt', outcome:{fleet_id:'team',interruptions:[{membership_id:'A',attempt_id:'interrupted-a',status:'pending'}]}};
+    });
+    mount();
+    await screen.findByRole('button', {name:'Start'});
+    fireEvent.click(screen.getByRole('button', {name:/Check command result/}));
+    await screen.findByText('interrupted-a');
+    expect(requests.mock.calls.filter(([request]) => request.method === 'fleet/command')).toHaveLength(1);
+  } finally { server.client.disconnect(); }
+});
+
 it('pages stopped history, targets only current memberships and confirms run changes', async () => {
   const server = rosterServer();
   await server.connect();
@@ -64,7 +94,7 @@ it('pages stopped history, targets only current memberships and confirms run cha
       if (request.method !== 'fleet/board') throw new Error(request.method);
       const older = request.params.before === '9007199254740993';
       return { type: 'fleet_board', page: { before: older ? null : '9007199254740993', posts: [{
-        fleet_id: 'team', fleet_name: 'Team', run_id: 'old-run', message_id: older ? '1' : '2', sender: 'User',
+        fleet_id: 'team', fleet_name: 'Team', run_id: 'old-run', message_id: older ? '1' : '2', sender: {kind:'user'}, recipient_names: {},
         files: [{path: '/archive/input.json', description: 'Original input'}], recipients: [], body: older ? 'Earlier post' : 'Recent post',
       }] } };
     });
