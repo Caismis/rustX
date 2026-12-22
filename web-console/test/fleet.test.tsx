@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { Fleet, FleetCommand } from '../../protocol/app-server/v103';
+import type { Fleet, FleetCommand } from '../../protocol/app-server/v104';
 import { FleetPage } from '../src/app/FleetPage';
 import { Server, snapshot } from './fixture';
 
@@ -12,6 +12,23 @@ function rosterServer() {
   server.handlers.set('fleet/board', () => ({ type: 'fleet_board', page: { posts: [] } }));
   return server;
 }
+
+it('combines roster fragments before showing member counts', async () => {
+  const server = rosterServer();
+  await server.connect();
+  try {
+    server.handlers.set('fleet/list', operation => {
+      if (operation.method !== 'fleet/list') throw new Error(operation.method);
+      const id = operation.params.after === 'second' ? 'B' : 'A';
+      return { type: 'fleets', next: id === 'A' ? 'second' : null, fleets: [{
+        fleet_id: 'team', name: 'Team', revision: '1', closing: false, max_active_members: 3,
+        members: [{ membership_id: id, session_id: id, conversation_id: id }], edges: [],
+      }] };
+    });
+    render(<FleetPage client={server.client} sessions={[]} openSession={() => {}}/>);
+    await screen.findByText('2 of 3 member slots used');
+  } finally { server.client.disconnect(); }
+});
 
 it('reconciles a lost Board reply with the original operation after navigation', async () => {
   const server = new Server();

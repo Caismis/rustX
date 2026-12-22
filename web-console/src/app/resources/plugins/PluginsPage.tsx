@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ListFilterIcon } from 'lucide-react';
 import type { ComponentProps } from 'react';
-import type { PluginDiagnostic, PluginDirectoryOperation, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v103';
+import type { PluginDiagnostic, PluginDirectoryOperation, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v104';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';

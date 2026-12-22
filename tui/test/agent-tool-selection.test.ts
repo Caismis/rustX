@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readSourceSettings } from '../../protocol/app-server/source-observation.ts';
-import type { SourceTarget, ToolSelectionDocument } from '../../protocol/app-server/v103.ts';
+import type { SourceTarget, ToolSelectionDocument } from '../../protocol/app-server/v104.ts';
 import { readWorkflowSource, type WorkflowRequest } from '../../protocol/app-server/workflow-documents.ts';
 import { AppServerHost } from '../src/app-server/host.ts';
 import { CommandDispatcher } from '../src/commands/dispatcher.ts';

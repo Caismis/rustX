@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
-import { EllipsisIcon, ListTodoIcon, MessagesSquareIcon, NetworkIcon, PlayIcon, PlusIcon, RefreshCwIcon, SearchIcon, SquareIcon, UsersIcon } from 'lucide-react';
+import { ArchiveIcon, EllipsisIcon, ListTodoIcon, MessagesSquareIcon, NetworkIcon, PlayIcon, PlusIcon, RefreshCwIcon, SearchIcon, SquareIcon, UsersIcon } from 'lucide-react';
 import { fleetWrite, pendingCommands, readReceipt } from './fleetWrite';
-import type { Fleet, FleetAction, FleetOutcome, SessionSummary } from '../../../protocol/app-server/v103';
+import type { Fleet, FleetAction, FleetOutcome, SessionSummary } from '../../../protocol/app-server/v104';
 import type { SessionSummary as CatalogSession } from '../client/contracts';
 import type { AppServerClient } from '../client/app-server';
 import { actionError } from '../bindings/action-error';
@@ -24,10 +24,11 @@ import { FleetMembers, MemberDot, MemberDrawer, useFleetCards } from './FleetCar
 import { FleetBoard } from './FleetBoard';
 import { FleetConnections } from './FleetConnections';
 import { FleetGraph } from './FleetGraph';
+import { FleetResources, type FleetWorkspaces } from './FleetResources';
 import { fleetCss } from './fleetCss';
 import { useReadSnapshot } from './useReadSnapshot';
 
-type Props = { currentSession?: string; client: AppServerClient; sessions: readonly CatalogSession[]; openSession: (id: string, conversationId: string) => void };
+type Props = { currentSession?: string; client: AppServerClient; sessions: readonly CatalogSession[]; openSession: (id: string, conversationId: string) => void; workspaces?: FleetWorkspaces };
 type Member = Fleet['members'][number];
 type Confirmation = { title: string; target: string; fleet: Fleet; action: FleetAction };
 type Tab = 'board' | 'members' | 'tasks' | 'connections';
@@ -133,7 +134,24 @@ function Capacity({ used, limit }: { used: number; limit: number }) {
   </span>;
 }
 
-export function FleetPage({ client, sessions, openSession, currentSession }: Props) {
+async function readRoster(client: AppServerClient, signal: AbortSignal) {
+  const fleets: Fleet[] = [];
+  let after: string | null = null;
+  do {
+    const page: { fleets: Fleet[]; next?: string | null } = await client.request({ method: 'fleet/list', params: { after } }, 'fleets', undefined, () => !signal.aborted, signal);
+    for (const team of page.fleets) {
+      const last = fleets.at(-1);
+      if (last?.fleet_id === team.fleet_id) {
+        last.members.push(...team.members);
+        last.edges.push(...team.edges);
+      } else fleets.push({ ...team, members: [...team.members], edges: [...team.edges] });
+    }
+    after = page.next ?? null;
+  } while (after);
+  return fleets;
+}
+
+export function FleetPage({ client, sessions, openSession, currentSession, workspaces }: Props) {
   const tx = useTranslation();
   const memory = remembered.get(client);
   const [query, search] = useState('');
@@ -147,14 +165,15 @@ export function FleetPage({ client, sessions, openSession, currentSession }: Pro
   const [limiting, limit] = useState(false);
   const [menu, setMenu] = useState(false);
   const [picked, select] = useState(memory?.fleet);
+  const [retained, showRetained] = useState(false);
   const [tab, setTab] = useState<Tab>(memory?.tab ?? 'board');
   // React Flow needs a visible viewport for the initial fit. Keep its viewport after that.
   const [canvasFleet, showCanvas] = useState<string>();
   const [inspecting, inspect] = useState<string>();
   const invoker = useRef<HTMLElement | null>(null);
   const result = useReadSnapshot<{ fleets: Fleet[]; revision: number } | { error: string }>((signal, publish) => {
-    void client.request({ method: 'fleet/list', params: {} }, 'fleets', undefined, () => !signal.aborted, signal)
-      .then(({ fleets }) => publish({ fleets, revision: refresh }), cause => publish({ error: actionError(cause) }));
+    void readRoster(client, signal)
+      .then(fleets => publish({ fleets, revision: refresh }), cause => publish({ error: actionError(cause) }));
   }, [client], true, String(refresh));
   const fleets = result && 'fleets' in result ? result.fleets : undefined;
   const visible = fleets?.filter(team => team.name.toLowerCase().includes(query.trim().toLowerCase()));
@@ -181,7 +200,7 @@ export function FleetPage({ client, sessions, openSession, currentSession }: Pro
     try {
       const { outcome } = await fleetWrite(client, action, command_id =>
         client.request({ method: 'fleet/command', params: { command: { command_id, action } } }, 'fleet_command'), action);
-      if (action.kind === 'create') { create(false); search(''); select(outcome.fleet_id); }
+      if (action.kind === 'create') { showRetained(false); create(false); search(''); select(outcome.fleet_id); }
       if (action.kind === 'set_limit') limit(false);
       if (action.kind === 'stop' || action.kind === 'start' || action.kind === 'disband') {
         report(previous => {
@@ -231,8 +250,8 @@ export function FleetPage({ client, sessions, openSession, currentSession }: Pro
         <ul className={fleetCss.paneList}>{visible?.map(team => {
           const selected = team === fleet;
           return <li key={team.fleet_id}>
-            <button type="button" className={fleetCss.paneRow} aria-current={selected} aria-label={`${team.name} · ${status(team)}`}
-              onClick={() => { select(team.fleet_id); remembered.set(client, { fleet: team.fleet_id, tab }); }}>
+            <button type="button" className={fleetCss.paneRow} aria-current={selected && !retained} aria-label={`${team.name} · ${status(team)}`}
+              onClick={() => { showRetained(false); select(team.fleet_id); remembered.set(client, { fleet: team.fleet_id, tab }); }}>
               <StateDot state={team.closing ? 'warning' : team.run_id ? 'done' : 'idle'} size={8}/>
               <span className="min-w-0 truncate">{team.name}</span>
               <span className={fleetCss.count} aria-hidden="true">{team.members.length}/{team.max_active_members}</span>
@@ -248,8 +267,14 @@ export function FleetPage({ client, sessions, openSession, currentSession }: Pro
           </li>;
         })}</ul>
       </div>
+      <div className="flex-none border-t border-border p-2">
+        <button type="button" className={fleetCss.paneRow} aria-current={retained} onClick={() => showRetained(true)}>
+          <ArchiveIcon className="size-4 text-muted-foreground" aria-hidden="true"/>
+          <span className="min-w-0 truncate">{tx('sidebar:fleet.resources.open')}</span>
+        </button>
+      </div>
     </nav>
-    <div className={fleetCss.main}>
+    {retained ? <div className={fleetCss.main}><FleetResources client={client} fleets={fleets} workspaces={workspaces}/></div> : <div className={fleetCss.main}>
       {fleet ? <header className={fleetCss.header}>
         <div className={fleetCss.heading}>
           <div className={fleetCss.titleRow}>
@@ -340,7 +365,7 @@ export function FleetPage({ client, sessions, openSession, currentSession }: Pro
             : <p className="m-auto text-muted-foreground">{tx('sidebar:fleet.noMembers')}</p>}
         </TabsPanel>
       </Tabs>}
-    </div>
+    </div>}
     {fleet && <Drawer open={!!inspected} onOpenChange={open => { if (!open) inspect(undefined); }}>
       <DrawerPopup className="p-0" showCloseButton closeLabel={tx('sidebar:fleet.close')} finalFocus={() => invoker.current ?? false}>
         {inspected && <MemberDrawer key={inspected.membership_id} client={client} fleet={fleet} member={inspected} refresh={refresh} disabled={disabled} name={name}

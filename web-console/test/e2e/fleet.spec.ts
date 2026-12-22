@@ -31,6 +31,7 @@ test('Fleet Board keeps paged history across Stop, Start, Stop All and active di
     for (const id of [first, second]) {
       await button('Add session').click();
       await dialog.getByRole('listitem').filter({ hasText: id }).getByRole('button', { name: 'Add session' }).click();
+      await expect(fleet.locator(`li[data-member-session="${id}"]`)).toBeVisible({ timeout: 20_000 });
     }
     await tab('Board').click();
     await expect(fleet.getByText('No posts yet')).toBeVisible();
@@ -40,7 +41,7 @@ test('Fleet Board keeps paged history across Stop, Start, Stop All and active di
       await message.fill(body);
       await button('Post as User').click();
       const row = fleet.getByRole('listitem').filter({ has: page.getByText(body, { exact: true }) });
-      await expect(row).toBeVisible();
+      await expect(row).toBeVisible({ timeout: 20_000 });
       return row;
     };
     await expect(await post('First public note')).toContainText('Board only');
@@ -123,7 +124,7 @@ test('stopped Fleet keeps both native sessions through directed edits, departure
     for (const id of [first, second]) {
       await button('Add session').click();
       await dialog.getByRole('listitem').filter({ hasText: id }).getByRole('button', { name: 'Add session' }).click();
-      await expect(member(id)).toBeVisible();
+      await expect(member(id)).toBeVisible({ timeout: 20_000 });
     }
     await expect(button('Add session')).toBeDisabled();
     const visit = async (id: string, draft: string) => {
@@ -252,7 +253,8 @@ test('model creates a stopped Fleet and stops the user-started Run only after re
   }
 });
 
-test('Spawn reviews elevation before reserving a slot and delivers one brief', async ({ page }) => {
+test('review and retry recruitment, delegate through a recruit and clean up after restart', async ({ page }) => {
+  test.setTimeout(120_000);
   const fixture = await startDogfood('web_fleet_spawn');
   let passed = false;
   try {
@@ -284,10 +286,61 @@ test('Spawn reviews elevation before reserving a slot and delivers one brief', a
       } finally { db.close(); }
     };
     expect(counts()).toEqual([1, 0, 0, 0]);
+    await page.getByRole('button', { name: 'Deny', exact: true }).click();
+    await expect(page.getByText('Recruitment cancelled.')).toBeVisible({ timeout: 20_000 });
+    expect(counts()).toEqual([1, 0, 0, 0]);
+    await send('Try recruitment again');
     await page.getByRole('button', { name: 'Allow once', exact: true }).click();
-    await expect(page.getByText('Acknowledged.')).toBeVisible();
+    await expect(page.getByText('Acknowledged.')).toBeVisible({ timeout: 20_000 });
     await expect.poll(counts).toEqual([2, 2, 1, 1]);
-    await expect.poll(async () => (await fixture.control('requests')).requests.length).toBe(5);
+    await expect.poll(async () => (await fixture.control("requests")).requests.length, { timeout: 20_000 }).toBe(7);
+    const teams = () => page.getByRole('button', { name: 'Fleets', exact: true }).click();
+    const button = (name: string) => fleet.getByRole('button', { name, exact: true });
+    const dialog = page.getByRole('dialog');
+    const reviewer = fleet.locator('li[data-member-session]').filter({has:page.getByRole('button', {name:'Reviewer',exact:true})});
+    await teams();
+    await fleet.getByRole('tab', {name:'Members'}).click();
+    await reviewer.locator('[data-card-open]').click();
+    await expect(page.getByText('Acknowledged.')).toBeVisible({ timeout: 20_000 });
+    await send('Recruit a writer');
+    await expect(page.getByText('Ready.', {exact:true})).toBeVisible({ timeout: 20_000 });
+    await expect.poll(counts).toEqual([3, 4, 2, 2]);
+    await expect.poll(async () => (await fixture.control("requests")).requests.length, { timeout: 20_000 }).toBe(10);
+    await teams();
+    await fleet.getByRole('tab', {name:'Tasks'}).click();
+    await button('New task').click();
+    await dialog.getByLabel('Task title').fill('Publish notes');
+    await dialog.getByRole('button', {name:'Create task'}).click();
+    await expect(dialog.getByRole('heading', {name:'Publish notes',level:4})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await fleet.getByRole('tab', {name:'Members'}).click();
+    await reviewer.getByRole('button', {name:'Remove member'}).click();
+    await dialog.getByRole('button', {name:'Remove member',exact:true}).click();
+    await expect(fleet.getByText('2 / 3')).toBeVisible();
+    await expect(fleet.getByRole('tabpanel', {name:'Members'}).getByRole('button', {name:'Writer',exact:true})).toBeVisible();
+    await button('Fleet actions').click();
+    await page.getByRole('menuitem', {name:'Disband Fleet'}).click();
+    await dialog.getByRole('button', {name:'Disband Fleet',exact:true}).click();
+    await expect(fleet.getByText('No matching fleets')).toBeVisible();
+    await openExistingSession(page, session);
+    await expect(page.getByText('Recruitment cancelled.')).toBeVisible();
+    await page.goto('about:blank');
+    await fixture.restartApp();
+    await page.goto('/');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    await teams();
+    await button('Retained resources').click();
+    const rows = fleet.getByRole('list', {name:'Retained resources'});
+    await expect(rows.getByText('Created by Reviewer in Launch')).toBeVisible();
+    const creator = rows.getByRole('checkbox', {name:'Select Reviewer',exact:true});
+    await expect(creator).toBeEnabled();
+    await creator.click();
+    await button('Review cleanup (1)').click();
+    await dialog.getByRole('button', {name:'Delete 1',exact:true}).click();
+    await expect(fleet.getByRole('list', {name:'Cleanup results'})).toContainText('Deleted');
+    await expect(rows.getByText('Created by Reviewer in Launch')).toBeVisible();
+    await expect(rows.getByText('Reviewer', {exact:true})).toHaveCount(0);
+    await openExistingSession(page, session);
     passed = true;
   } finally {
     await page.close();

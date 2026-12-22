@@ -1,4 +1,4 @@
-import type { RuntimeClientCompactionOperation, RuntimeClientContextView } from '../../../protocol/app-server/v103';
+import type { RuntimeClientCompactionOperation, RuntimeClientContextView } from '../../../protocol/app-server/v104';
 
 export interface CompactionNoticeEvidence {
   activation?: string;

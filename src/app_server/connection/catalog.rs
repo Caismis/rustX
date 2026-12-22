@@ -204,14 +204,42 @@ impl AppServerConnection {
                     .map_err(fleet_error)?;
                 Ok(MethodResult::FleetReceipt { outcome })
             }
-            Method::FleetList {} => {
+            Method::FleetResources { after } => {
+                let page = self
+                    .host
+                    .manager()
+                    .resource_page(after)
+                    .await
+                    .map_err(manager_error)?;
+                Ok(MethodResult::FleetResources { page })
+            }
+            Method::FleetCleanupSession {
+                session_id,
+                expected_target_revision,
+            } => {
+                let manager = self.host.manager().clone();
+                tokio::spawn(async move {
+                    let _request = request_owner;
+                    manager
+                        .cleanup_session(session_id, expected_target_revision)
+                        .await
+                        .map(deletion)
+                        .map_err(manager_error)
+                })
+                .await
+                .map_err(|_| domain(ErrorData::OperationFailed))?
+            }
+            Method::FleetList { after } => {
                 let fleets = self
                     .host
                     .manager()
                     .fleet_list()
                     .await
                     .map_err(fleet_error)?;
-                Ok(MethodResult::Fleets { fleets })
+                let (fleets, next) =
+                    crate::local_runtime::fleet::roster::page(fleets, after.as_deref())
+                        .map_err(fleet_error)?;
+                Ok(MethodResult::Fleets { fleets, next })
             }
             Method::FleetBoard { fleet_id, before } => {
                 let page = self

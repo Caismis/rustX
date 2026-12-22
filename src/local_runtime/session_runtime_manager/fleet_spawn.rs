@@ -453,9 +453,6 @@ impl SessionRuntimeManager {
                 row
             }
         };
-        if catalog.spawn_origin(&creator.session_id).is_some() {
-            return Err("Recursive recruitment is unavailable".into());
-        }
         drop(catalog);
         let (environment, _, _) = self.resolve_recruit(&source, request.settings()).await?;
         let template_revision = if matches!(request.workspace, WorkspaceSource::Template { .. }) {

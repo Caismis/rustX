@@ -1,7 +1,10 @@
 use super::*;
 use crate::local_runtime::fleet::{FleetAuthority, spawn::SpawnResult};
 use std::slice::from_ref;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+mod recursive;
 
 async fn create(
     manager: &SessionRuntimeManager,
@@ -227,6 +230,15 @@ model = "local/a"
     workspace_manager(SessionController::open(&runtime).unwrap(), home, runtime)
 }
 
+async fn paused_driver(
+    manager: &SessionRuntimeManager,
+) -> (CancellationToken, impl Future<Output = ()>) {
+    let stop = CancellationToken::new();
+    let mut driver = Box::pin(manager.run_fleet_driver(stop.clone()));
+    tokio::select! {biased; () = &mut driver => panic!("driver stopped"), () = tokio::task::yield_now() => {}}
+    (stop, driver)
+}
+
 fn crash_after_spawn_commits(root: &Path) {
     for phase in ["workspace", "session", "binding"] {
         let exit = std::process::Command::new(std::env::current_exe().unwrap())
@@ -242,56 +254,30 @@ fn crash_after_spawn_commits(root: &Path) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fleet_spawn_reopens_after_each_commit() {
     use crate::local_runtime::{
-        fleet::{self, FleetAction, FleetCommand, FleetCreation},
+        fleet,
         session_runtime_manager::{SpawnRequest, SpawnReview},
     };
-    use crate::runtime::ApprovalMode::Plan;
-    use tokio_util::sync::CancellationToken;
+    use crate::runtime::ApprovalMode::FullAccess;
     let dir = tempfile::tempdir().unwrap();
     let child = std::env::var_os("RUSTX_TEST_SPAWN_ROOT");
     let root = child.as_deref().map_or(dir.path(), Path::new);
+    let workspace = root.join("destination");
     if child.is_none() {
+        {
+            let manager = spawn_manager(root);
+            let (stop, driver) = paused_driver(&manager).await;
+            recruit_reader(&manager, root.join("base"), &workspace).await;
+            stop.cancel();
+            driver.await;
+            manager.shutdown_workspace_machine().await.unwrap();
+        }
         crash_after_spawn_commits(root);
     }
     let manager = spawn_manager(root);
     let agent = manager.fleet_manager();
     let product = manager.sessions.catalog.lock().await.product.clone();
-    let workspace = root.join("source");
-    if !workspace.exists() {
-        std::fs::create_dir(&workspace).unwrap();
-        manager.seed_workspaces(from_ref(&workspace)).await.unwrap();
-        let creator = manager
-            .create_session(SessionPersistentState::from_input(
-                &SessionConfigInput::new(workspace.clone()),
-            ))
-            .await
-            .unwrap()
-            .session;
-        let team = agent
-            .create(
-                &creator.id,
-                &creator.active_conversation_id,
-                "team",
-                FleetCreation {
-                    name: "Review".into(),
-                    max_active_members: 2,
-                },
-            )
-            .await
-            .unwrap();
-        manager
-            .fleet_command(FleetCommand {
-                command_id: "start".into(),
-                action: FleetAction::Start {
-                    fleet_id: team.fleet_id,
-                    expected_revision: "2".into(),
-                },
-            })
-            .await
-            .unwrap();
-    }
     let team = fleet::list(&product).unwrap().remove(0);
-    let caller = &team.members[0];
+    let caller = &team.members[1];
     let grant = fleet::authority(&product, &caller.session_id, &caller.conversation_id)
         .unwrap()
         .unwrap();
@@ -303,32 +289,44 @@ async fn fleet_spawn_reopens_after_each_commit() {
     }
     let source = manager.require_registered_workspace(&workspace).unwrap();
     let request: SpawnRequest = serde_json::from_value(serde_json::json!({
-        "operation_id":"recruit", "expected_revision":"3", "name":"Reviewer", "brief":"Inspect",
+        "operation_id":"recruit", "expected_revision":"4", "name":"Reviewer", "brief":"Inspect",
         "workspace":{"kind":"template", "workspace_id":source.id}
     }))
     .unwrap();
-    let stop = CancellationToken::new();
-    let driver = manager.run_fleet_driver(stop.clone());
-    tokio::pin!(driver);
-    tokio::select! {biased; () = &mut driver => panic!("driver stopped"), () = tokio::task::yield_now() => {}}
-    match agent.review_spawn(&grant, &request, Plan).await.unwrap() {
-        SpawnReview::Pending { review, .. } => {
-            agent.spawn(&grant, request, Plan, review).await.unwrap();
+    let (stop, driver) = paused_driver(&manager).await;
+    match agent
+        .review_spawn(&grant, &request, FullAccess)
+        .await
+        .unwrap()
+    {
+        SpawnReview::Pending { review, required } => {
+            assert!(!required);
+            agent
+                .spawn(&grant, request, FullAccess, review)
+                .await
+                .unwrap();
             panic!("missed crash checkpoint")
         }
         SpawnReview::Committed(receipt) => {
             assert!(child.is_none());
-            assert_eq!(manager.list_workspaces().unwrap().len(), 2);
-            assert_eq!(team.members.len(), 2);
-            assert_eq!(team.edges.len(), 2);
-            let recruit = &team.members[1];
+            assert_eq!(manager.list_workspaces().unwrap().len(), 3);
+            assert_eq!(team.members.len(), 3);
+            assert_eq!(team.edges.len(), 4);
+            let recruit = &team.members[2];
             assert_eq!(receipt["session_id"], recruit.session_id.as_str());
             let posts = fleet::page(&product, &team.fleet_id, None).unwrap().posts;
-            assert_eq!(posts.len(), 1);
-            assert_eq!(receipt["message_id"], posts[0].message_id);
+            assert_eq!(posts.len(), 2);
+            let brief = posts
+                .iter()
+                .find(|post| post.message_id == receipt["message_id"])
+                .unwrap();
+            assert_eq!(brief.sender.id(), caller.membership_id);
+            assert_eq!(brief.recipients, from_ref(recruit));
             let catalog = manager.sessions.catalog.lock().await;
             let origin = catalog.spawn_origin(&recruit.session_id).unwrap();
-            assert_eq!(origin.creator_name, caller.session_id.to_string());
+            assert_eq!(origin.creator_name, "Reader");
+            assert_eq!(origin.creator_session, caller.session_id);
+            assert_eq!(origin.creator_id, caller.membership_id);
             assert_eq!(origin.template_id, Some(source.id));
             assert_eq!(
                 catalog.lookup_spawn(origin.id),
@@ -352,6 +350,14 @@ async fn recruit_reader(
     };
     use crate::runtime::ApprovalMode::{FullAccess, Plan};
     use serde_json::json;
+    std::fs::create_dir(&base).unwrap();
+    std::fs::create_dir(destination).unwrap();
+    std::fs::write(
+        destination.join("rustx.toml"),
+        "approval_mode = \"full_access\"\n",
+    )
+    .unwrap();
+    std::fs::write(destination.join("AGENTS.md"), "original").unwrap();
     manager
         .seed_workspaces(&[base.clone(), destination.to_owned()])
         .await
@@ -434,14 +440,6 @@ async fn recruit_reader(
 fn spawn_workspaces(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let base = dir.join("base");
     let destination = dir.join("destination");
-    std::fs::create_dir(&base).unwrap();
-    std::fs::create_dir(&destination).unwrap();
-    std::fs::write(
-        destination.join("rustx.toml"),
-        "approval_mode = \"full_access\"\n",
-    )
-    .unwrap();
-    std::fs::write(destination.join("AGENTS.md"), "original").unwrap();
     (base, destination)
 }
 

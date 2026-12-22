@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 mod board;
+pub(crate) mod roster;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub(crate) struct SpawnOrigin {
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpawnOrigin {
+    #[schemars(with = "String")]
     pub id: uuid::Uuid,
     pub operation_id: String,
     pub fleet_id: String,
@@ -19,6 +21,7 @@ pub(crate) struct SpawnOrigin {
     pub creator_name: String,
     pub creator_session: SessionId,
     pub created_at_ms: u64,
+    #[schemars(with = "Option<String>")]
     pub template_id: Option<uuid::Uuid>,
 }
 mod card;
@@ -173,6 +176,20 @@ fn existing(root: &ProductRoot) -> Result<Option<Connection>, String> {
         Ok(_) => {}
     }
     open(&path).map(Some)
+}
+
+pub(crate) fn current_fleets(
+    root: &ProductRoot,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let Some(db) = existing(root)? else {
+        return Ok(std::collections::HashMap::new());
+    };
+    db.prepare("SELECT session, fleet FROM memberships WHERE departed=0")
+        .map_err(database)?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(database)?
+        .collect::<Result<_, _>>()
+        .map_err(database)
 }
 
 pub(crate) fn binding(

@@ -42,7 +42,7 @@ import { navigationPreferencesKey, readNavigationPreferences, restoreRoute, resu
 import { RecentInactiveViews, recentViewSnapshot } from './navigation/recent-views';
 import { SessionPins } from '../workspaces/session-pins';
 import type { AppServerClient } from '../client/app-server';
-import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v103';
+import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v104';
 import { CommandPanel, type CommandRequest } from './commands/CommandPanel';
 import { type ResponseAction } from './commands/native';
 import { available, commands } from './commands/registry';
@@ -449,7 +449,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     <OverlayScope className="primary-page" active={settingsOpen}>
       <Settings openSubagents={() => shell.send({ type: 'RESOURCES', module: 'subagents' })} visible={settingsOpen} associations={associations} navigation={navigationActor} connection={connection} client={client} host={workspaceHost} theme={theme} setTheme={setTheme} />
     </OverlayScope>
-    {primaryRoute.kind === 'fleets' && <FleetPage key={JSON.stringify([state.generation, state.authorityRevision, state.connection])} client={client} sessions={state.sessions} currentSession={activeSessionId} openSession={(id, conversationId) => open(id, undefined, undefined, {conversationId})}/>}
+    {primaryRoute.kind === 'fleets' && <FleetPage key={JSON.stringify([state.generation, state.authorityRevision, state.connection])} client={client} sessions={state.sessions} currentSession={activeSessionId} workspaces={{ host: workspaceHost, associations }} openSession={(id, conversationId) => open(id, undefined, undefined, {conversationId})}/>}
     {primaryRoute.kind === 'schedules' && <TaskManagerPage client={client} sessionId={activeSessionId} openSession={openTaskSession}/>}
     {primaryRoute.kind === 'workflows' && <WorkflowsSurface surface={workflows} authority={workspaceAuthority} />}
     {primaryRoute.kind === 'hooks' && <OverlayScope key={`hooks:${state.authorityRevision}`} className="primary-page" active><HooksPage client={client} session={activeSummary}/></OverlayScope>}

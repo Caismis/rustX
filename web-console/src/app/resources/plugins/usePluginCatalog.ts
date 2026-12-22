@@ -1,6 +1,6 @@
 import { packageActivation, packageEnabled } from '../../../../../protocol/app-server/plugin-activation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { PluginInventoryPage, PluginList, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v103';
+import type { PluginInventoryPage, PluginList, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v104';
 import type { AppServerClient } from '../../../client/app-server';
 import { isOutcomeUncertain, RpcFailure } from '../../../client/errors';
 import { WorkspaceHostError, type PluginSourceMutation } from '../../../../shared/workspaces/host';

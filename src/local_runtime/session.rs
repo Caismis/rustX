@@ -447,6 +447,22 @@ impl SessionCatalog {
         Ok(())
     }
 
+    pub(super) fn resource_sessions(&self) -> impl Iterator<Item = (&SessionId, &str)> {
+        self.document.sessions.iter().map(|(id, session)| {
+            let name = session
+                .name
+                .as_deref()
+                .or_else(|| {
+                    session
+                        .generated_title
+                        .as_ref()
+                        .map(|title| title.text.as_str())
+                })
+                .unwrap_or(id.as_str());
+            (id, name)
+        })
+    }
+
     pub(crate) fn uses_workspace(&self, id: uuid::Uuid, path: &std::path::Path) -> bool {
         self.document
             .sessions

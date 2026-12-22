@@ -806,6 +806,28 @@ impl SessionRuntimeManager {
         })
     }
 
+    pub(in crate::local_runtime::session_runtime_manager) fn require_unused_workspace(
+        &self,
+        catalog: &crate::local_runtime::session::SessionCatalog,
+        row: &WorkspaceRegistration,
+    ) -> io::Result<()> {
+        if catalog.uses_workspace(row.id, &row.path)
+            || self
+                .execution
+                .slots
+                .lock()
+                .expect("execution slots")
+                .values()
+                .any(|slot| slot.workspace.starts_with(&row.path))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "workspace is in use by a session",
+            ));
+        }
+        Ok(())
+    }
+
     fn begin_workspace_removal(
         &self,
         id: Uuid,
@@ -820,20 +842,7 @@ impl SessionRuntimeManager {
             check_cancelled(cancelled)?;
             if let Some(catalog) = &catalog {
                 let row = records.require_deletable(&environment.id(), id)?;
-                if catalog.uses_workspace(id, &row.path)
-                    || self
-                        .execution
-                        .slots
-                        .lock()
-                        .expect("execution slots")
-                        .values()
-                        .any(|slot| slot.workspace.starts_with(&row.path))
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "workspace is in use by a session",
-                    ));
-                }
+                self.require_unused_workspace(catalog, row)?;
             }
             let registration = records.begin_remove(&environment.id(), id)?;
             if !machine_reserved {

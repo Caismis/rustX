@@ -727,7 +727,9 @@ def web_fleet_spawn() -> Scenario:
     def expected(*needles: str, tools: tuple[str, ...] = ()) -> Expect:
         return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=needles, tools_include=tools)
 
-    create = json.dumps({"operation_id": "create-team", "name": "Launch", "max_active_members": 2})
+    create = json.dumps({"operation_id": "create-team", "name": "Launch", "max_active_members": 3})
+    nested = json.dumps({"operation_id": "recruit", "expected_revision": "4", "name": "Writer",
+                         "brief": "Write release notes", "approval_mode": "plan"})
     spawn = json.dumps({"operation_id": "recruit", "expected_revision": "3", "name": "Reviewer",
                         "brief": "Check the manifest", "approval_mode": "full_access"})
     return Scenario(
@@ -737,9 +739,16 @@ def web_fleet_spawn() -> Scenario:
         Step(expected("Created stopped"), Stream(Text("Launch is ready."), Finish())),
         Step(expected("Recruit a reviewer", tools=("fleet_spawn",)),
              Stream(ToolCall("recruit", "fleet_spawn", spawn), Finish("tool_calls"))),
+        Step(expected(), Stream(Text("Recruitment cancelled."), Finish())),
+        Step(expected("Try recruitment again", tools=("fleet_spawn",)),
+             Stream(ToolCall("retry", "fleet_spawn", spawn), Finish("tool_calls"))),
         # Either the creator's continuation or the recruit's first request can arrive first.
         Step(expected(), Stream(Text("Acknowledged."), Finish())),
         Step(expected(), Stream(Text("Acknowledged."), Finish())),
+        Step(expected("Recruit a writer", tools=("fleet_spawn",)),
+             Stream(ToolCall("writer", "fleet_spawn", nested), Finish("tool_calls"))),
+        Step(expected(), Stream(Text("Ready."), Finish())),
+        Step(expected(), Stream(Text("Ready."), Finish())),
     )
 
 

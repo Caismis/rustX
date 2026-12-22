@@ -134,7 +134,9 @@ impl Family<'_> {
             | Method::ThreadUnarchive { .. }
             | Method::SessionExportPrepare { .. }
             | Method::FleetReceipt { .. }
-            | Method::FleetList {}
+            | Method::FleetResources { .. }
+            | Method::FleetCleanupSession { .. }
+            | Method::FleetList { .. }
             | Method::FleetBoard { .. }
             | Method::FleetTask { .. }
             | Method::FleetCard { .. }

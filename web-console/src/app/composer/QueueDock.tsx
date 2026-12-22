@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Modal } from '../../presentation/primitives/Modal';
 import { useSubagents } from '../agent/subagent-context';
 import { sourceLabel, triggerLabel } from '../../bindings/inbound-labels';
-import type { ConversationReadCut1, PendingInboundRef, UserContentBlock, UserInputBlock } from '../../../../protocol/app-server/v103';
+import type { ConversationReadCut1, PendingInboundRef, UserContentBlock, UserInputBlock } from '../../../../protocol/app-server/v104';
 import { contentPreview, type InboundRow } from '../../bindings/composer-context';
 import type { InboundControlOutcome, SessionView, Submission } from '../../client/contracts';
 import type { UploadAttachmentKey, UploadedAttachmentMetadata } from '../../client/session-uploads';

@@ -124,7 +124,7 @@ dual read or automatic removal of legacy Session directories.
 
 ## Protocol and schema boundaries
 
-App Server v103 is mandatory (`rustx.app-server.v103`). The Session catalog retains
+App Server v104 is mandatory (`rustx.app-server.v104`). The Session catalog retains
 native upload operation correlation and known pre-ready failures alongside each
 allocation, and carries the execution-ownership generation described in
 [the App Server contract](app-server-protocol.md). The catalog remains versionless. The durable

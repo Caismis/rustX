@@ -4,7 +4,7 @@ import { materializeFields } from '../../../protocol/app-server/field-observatio
 import { materializeEffective } from '../../../protocol/app-server/effective-observation';
 import { domainItems, domainValue, type DomainReader } from '../../../protocol/app-server/domain-observation';
 import { materializeSettings } from '../../../protocol/app-server/settings-observation';
-import type { AttachmentTarget, CatalogModelView, CheckpointPage, ModelProfileView } from '../../../protocol/app-server/v103';
+import type { AttachmentTarget, CatalogModelView, CheckpointPage, ModelProfileView } from '../../../protocol/app-server/v104';
 import type { ConnectionRequest } from './contracts';
 
 /** Bounded, exactly fenced native reads of Session domains, models, settings,
@@ -19,9 +19,9 @@ export class SessionReads {
   }
   async modelRead(target: AttachmentTarget, current: () => boolean) {
     const {page}=await this.request({method:'session/model',params:{target}},'domain_page',undefined,current);
-    return domainValue<import('../../../protocol/app-server/v103').SessionModelView>(page,this.domainReader(target,current));
+    return domainValue<import('../../../protocol/app-server/v104').SessionModelView>(page,this.domainReader(target,current));
   }
-  async modelCatalogRead(target: AttachmentTarget, current: () => boolean, previous?: import('../../../protocol/app-server/v103').CheckpointPage) {
+  async modelCatalogRead(target: AttachmentTarget, current: () => boolean, previous?: import('../../../protocol/app-server/v104').CheckpointPage) {
     const reader=this.domainReader(target,current);
     const page=previous?.next_offset!=null ? await reader.page(previous,Number(previous.next_offset)) : (await this.request({method:'session/models',params:{target}},'domain_page',undefined,current)).page;
     if (!current() || page.items.length > 32) throw new Error('Model catalog observation was replaced or exceeded its bound.');
@@ -45,15 +45,15 @@ export class SessionReads {
     if (!current()) throw new Error('Profile observation was replaced.');
     return profiles;
   }
-  async sourceModelCatalogRead(source: import('../../../protocol/app-server/v103').SourceSettings, current: () => boolean, offset = 0) {
+  async sourceModelCatalogRead(source: import('../../../protocol/app-server/v104').SourceSettings, current: () => boolean, offset = 0) {
     const cut = sourceObservation(source);
     if (!cut || !current()) throw new Error('Model source observation is unavailable.');
     const {page} = await this.request({method:'configuration/sourcePage',params:{target:cut.target,revision:cut.revision,field:'session_models',offset,limit:32}},'source_page',undefined,current);
     if (page.revision !== cut.revision || page.field !== 'session_models' || page.items.length > 32) throw new Error('Model source page cut changed.');
-    const models: import('../../../protocol/app-server/v103').CatalogModelView[] = [];
+    const models: import('../../../protocol/app-server/v104').CatalogModelView[] = [];
     for (const [index,item] of page.items.entries()) {
       if (Number(item.index) !== offset + index || !current()) throw new Error('Model source page failed to advance.');
-      const value = await materializeFields<{model:import('../../../protocol/app-server/v103').CatalogModelView},import('../../../protocol/app-server/v103').SourceFieldRef>(
+      const value = await materializeFields<{model:import('../../../protocol/app-server/v104').CatalogModelView},import('../../../protocol/app-server/v104').SourceFieldRef>(
         {revision:cut.revision,fields:[{name:'model',value:item.value,reference:item.reference}]},
         async(reference,offset)=>(await this.request({method:'configuration/sourceValueRead',params:{target:cut.target,reference,offset,max_bytes:65536}},'source_value_chunk',undefined,current)).chunk,current);
       models.push(value.model);
@@ -74,7 +74,7 @@ export class SessionReads {
     const settings = await materializeSettings(projection, async(reference,offset)=>(await this.request({method:'session/settingsValueRead',params:{session_id:id,reference,offset,max_bytes:65_536}},'settings_value_chunk',undefined,current)).chunk, current);
     return {revision:projection.revision,settings};
   }
-  async readContent(target: AttachmentTarget, agentId: string | undefined, content_ref: import('../../../protocol/app-server/v103').ContentRef, offset: number, current: () => boolean) {
+  async readContent(target: AttachmentTarget, agentId: string | undefined, content_ref: import('../../../protocol/app-server/v104').ContentRef, offset: number, current: () => boolean) {
     return (await this.request({ method: 'conversation/contentRead', params: { target, agent_id: agentId ?? null, content_ref, offset, max_bytes: 65_536 } }, 'content_chunk', undefined, current)).chunk;
   }
 }
