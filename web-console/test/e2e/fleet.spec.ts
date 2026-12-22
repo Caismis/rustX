@@ -220,7 +220,7 @@ test('model creates a stopped Fleet and stops the user-started Run only after re
     await expect(fleet.getByText('1 / 2')).toBeVisible();
     await expect(fleet.getByRole('list', { name: 'Members of Launch' })).toHaveCount(1);
     const revision = () => {
-      const database = new DatabaseSync(findFile(fixture.directory, 'fleet.sqlite3'), { readOnly: true });
+      const database = new DatabaseSync(findFile(fixture.directory, 'fleet.sqlite3'), { readOnly: true, timeout: 5000 });
       try { return (database.prepare('SELECT CAST(revision AS TEXT) AS revision FROM fleets').all() as { revision: string }[]).map(row => row.revision); }
       finally { database.close(); }
     };
@@ -277,9 +277,10 @@ test('Spawn reviews elevation before reserving a slot and delivers one brief', a
     await expect(preview).toContainText('New member mode · full_access');
     await expect(preview).toContainText('Check the manifest');
     const counts = () => {
-      const db = new DatabaseSync(findFile(fixture.directory, 'fleet.sqlite3'), { readOnly: true });
+      const db = new DatabaseSync(findFile(fixture.directory, 'fleet.sqlite3'), { readOnly: true, timeout: 5000 });
       try {
-        return ['memberships', 'edges', 'spawns', 'board'].map(table => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n);
+        const row = db.prepare(`SELECT (SELECT count(*) FROM memberships) AS members, (SELECT count(*) FROM edges) AS edges, (SELECT count(*) FROM spawns) AS spawns, (SELECT count(*) FROM board) AS posts`).get()!;
+        return [row.members, row.edges, row.spawns, row.posts];
       } finally { db.close(); }
     };
     expect(counts()).toEqual([1, 0, 0, 0]);
