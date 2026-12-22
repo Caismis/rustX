@@ -587,6 +587,7 @@ impl AgentExecution<'_> {
             };
             if self.workflow_output.is_some()
                 || self.cancellation.is_cancelled()
+                || prepared.invocation.tool_id.as_str() == crate::tools::native::fleet::SPAWN_ID
                 || (matches!(prepared.origin, ToolOrigin::Builtin)
                     && matches!(prepared.invocation.tool_name.as_str(), "write" | "edit"))
                 || hooks.pre.as_ref().is_some_and(|plan| {
@@ -824,7 +825,10 @@ impl AgentExecution<'_> {
                                 }
                             }
                             let outcome =
-                                authorize_owned(&lifecycle, &cancellation, &facts, runtime.zip(pre),store,phase_started,gates).await;
+                                authorize_owned(&lifecycle, &cancellation, &mut facts, runtime.zip(pre),store,phase_started,gates).await;
+                            if let Some(prepared) = prepared_opt.as_mut() {
+                                prepared.spawn = facts.spawn;
+                            }
                             (facts.slot_index, prepared_opt, outcome)
                         }));
                     }
@@ -1473,7 +1477,10 @@ impl AgentExecution<'_> {
             .id
             .canonical_call_id()
             .expect("Agent-owned invocation");
-        let executor = self.tool_registry().executor(&invocation.tool_id);
+        let executor = match (&prepared.spawn, &self.capability.snapshot().fleet) {
+            (Some(spawn), Some(fleet)) => fleet.for_spawn(spawn.clone()),
+            _ => self.tool_registry().executor(&invocation.tool_id),
+        };
         let buffer = ForegroundProgressBuffer::new(call_id.clone(), invocation.tool_id.clone());
         let progress = ForegroundProgressFanout {
             buffer: &buffer,
@@ -1776,6 +1783,7 @@ impl AgentExecution<'_> {
 }
 
 struct ParallelAuthFacts {
+    spawn: Option<crate::tools::native::fleet::ReviewedSpawn>,
     fleet: Option<Arc<crate::tools::native::fleet::FleetTools>>,
     task: Option<Arc<crate::runtime::permission::PermissionTaskEvidence>>,
     slot_index: usize,
@@ -1831,6 +1839,7 @@ impl ParallelAuthFacts {
             execution.permission_reminder.mode,
         );
         Self {
+            spawn: None,
             fleet: execution.capability.snapshot().fleet.clone(),
             task: execution.permission_task.clone(),
             slot_index,
@@ -1862,7 +1871,7 @@ impl ParallelAuthFacts {
 async fn authorize_owned(
     lifecycle: &crate::agent::AttemptLifecycle,
     cancellation: &crate::runtime::cancellation::ExecutionCancellation,
-    facts: &ParallelAuthFacts,
+    facts: &mut ParallelAuthFacts,
     hook: Option<(
         &crate::runtime::hooks::lifecycle::LifecycleHooks,
         &crate::durable::hooks::HookOccurrence,
@@ -1876,7 +1885,7 @@ async fn authorize_owned(
         )>,
     >,
 ) -> Result<Authorization, CanonicalCommitError> {
-    let mut view = facts.view();
+    let view = facts.view();
     if let Some((hooks, plan)) = hook {
         let call = facts
             .invocation_id
@@ -1926,8 +1935,58 @@ async fn authorize_owned(
             )));
         }
     }
+    authorize_reviewed(lifecycle, cancellation, facts).await
+}
+
+async fn authorize_reviewed(
+    lifecycle: &crate::agent::AttemptLifecycle,
+    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    facts: &mut ParallelAuthFacts,
+) -> Result<Authorization, CanonicalCommitError> {
+    use crate::local_runtime::session_runtime_manager::SpawnReview;
+    use crate::runtime::permission::ResourcePermissionValue;
+    use crate::tools::native::fleet::{ReviewedSpawn, SPAWN_ID};
+    let mut view = facts.view();
     let mut proposal;
-    if facts.tool_id.as_str() == crate::tools::native::fleet::MANAGE_ID
+    let mut spawn = None;
+    if facts.tool_id.as_str() == SPAWN_ID {
+        if view.resource_permission == ResourcePermissionValue::Deny
+            || lifecycle
+                .pre_tool_policy()
+                .deterministic_denial(&view)
+                .is_some()
+        {
+            return crate::tools::invocation::authorize(lifecycle, &view, cancellation)
+                .await
+                .map_err(CanonicalCommitError::Interaction);
+        }
+        let Some(fleet) = &facts.fleet else {
+            return Ok(Authorization::Stopped(failed_result(
+                "Missing Fleet membership",
+            )));
+        };
+        let creator_mode = lifecycle.approval_mode();
+        match fleet.review_spawn(&facts.arguments, creator_mode).await {
+            Ok(SpawnReview::Committed(prior)) => {
+                return Ok(Authorization::Stopped(
+                    crate::tools::native::support::success_json(prior),
+                ));
+            }
+            Err(error) => return Ok(Authorization::Stopped(failed_result(&error))),
+            Ok(SpawnReview::Pending { review, required }) => {
+                proposal = facts.arguments.clone();
+                proposal["review"] = review.clone();
+                view.arguments = &proposal;
+                if required {
+                    view.require_human_approval();
+                }
+                spawn = Some(ReviewedSpawn {
+                    creator_mode,
+                    review,
+                });
+            }
+        }
+    } else if facts.tool_id.as_str() == crate::tools::native::fleet::MANAGE_ID
         && lifecycle
             .pre_tool_policy()
             .deterministic_denial(&view)
@@ -1949,9 +2008,22 @@ async fn authorize_owned(
             Err(error) => return Ok(Authorization::Stopped(failed_result(&error))),
         }
     }
-    crate::tools::invocation::authorize(lifecycle, &view, cancellation)
+    let outcome = crate::tools::invocation::authorize(lifecycle, &view, cancellation)
         .await
-        .map_err(CanonicalCommitError::Interaction)
+        .map_err(CanonicalCommitError::Interaction)?;
+    if let Authorization::Granted(review) = &outcome
+        && spawn.is_some()
+    {
+        if view.resource_permission == ResourcePermissionValue::Ask
+            && *review != Review::HumanApproved
+        {
+            return Ok(Authorization::Stopped(failed_result(
+                "Fleet spawn requires human approval",
+            )));
+        }
+        facts.spawn = spawn;
+    }
+    Ok(outcome)
 }
 
 #[cfg(test)]

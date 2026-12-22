@@ -572,7 +572,7 @@ fn fleet_reply(request: &serde_json::Value) -> Option<FixtureReply> {
                 .iter()
                 .find_map(|part| part["text"].as_str())
         });
-        if let Some((name @ ("fleet_create" | "fleet_manage"), arguments)) =
+        if let Some((name @ ("fleet_create" | "fleet_manage" | "fleet_spawn"), arguments)) =
             prompt.and_then(|text| text.split_once(' '))
         {
             return Some(tool_call_reply(name, name, arguments));

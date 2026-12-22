@@ -45,7 +45,9 @@ and deletes its Board. Accepted posts remain in their receiving Sessions.
 ## Review a Root’s proposed changes
 
 Ask an independent Root to create a team. It joins in its current Session and
-returns the Fleet ID. Open **Fleets**, refresh, select the team and choose
+returns the Fleet ID. If the reply is lost, the creator can repeat the exact
+`fleet_create` request to retrieve the receipt while still bound. Open
+**Fleets**, refresh, select the team and choose
 **Start** when you want collaboration to begin. Only a user can start or
 restart a team, choose **Stop All**, or disband it.
 
@@ -67,6 +69,50 @@ link. Two members in one group may still lack permission to message each other.
 
 If the team changes during review, read the current state and review a new
 proposal. An earlier decision cannot authorize a replacement member or Run.
+
+## Recruit a specialist
+
+Ask a running Root to create a reviewer. In Direct or Hybrid mode it can call
+`fleet_spawn` with the current `fleet_info` revision and a new operation ID.
+
+```json
+{
+  "operation_id": "review-17",
+  "expected_revision": "3",
+  "name": "Reviewer",
+  "brief": "Check the manifest and report missing files.",
+  "approval_mode": "plan"
+}
+```
+
+Omit `workspace` or use `{"kind":"inherit"}` to share the creator’s directory.
+Use `{"kind":"existing","workspace_id":"…"}` to share another eligible
+Workspace. Use `{"kind":"template","workspace_id":"…"}` for an independent
+managed copy of the reviewed template. Only the new copy receives a Workspace
+origin. Each new Session records its own origin, including the Fleet, direct
+creator, operation, time and template source when applicable.
+
+A recruit starts a fresh Conversation. To use existing context, create a native
+Session Fork separately and invite it. Spawn does not accept a Fork, raw TOML,
+creator grants or a Named Subagent Profile. Optional `model` selects a model
+reference. `profile` selects a Root model profile. `reasoning` selects a profile
+in that model’s reasoning order. If both are supplied they must agree.
+
+The destination supplies omitted settings. Plan to Automatic or Full Access,
+and Automatic to Full Access, require approval. By default only the creator
+and recruit can message each other. `incoming` lists additional membership IDs
+that can send to the recruit. `outgoing` lists additional recipients. One
+approval covers all extra connections and any increase in permissions.
+
+Review holds no slot. After review, invitations and recruits compete for the
+same capacity. A successful binding publishes one direct Board post containing
+the brief. An identical retry in the same Run returns the original identities.
+After a revision conflict, check the roster and refresh `expected_revision`
+without changing the operation ID. Repeat any required approval. Changing the
+recruit or destination requires a new operation ID. If the destination
+changes before binding, inspect retained native resources before trying again.
+Disbanding leaves those Sessions and Workspaces in place. Recruits cannot
+recruit further specialists in this release.
 
 ## Delegate work between Root Sessions
 

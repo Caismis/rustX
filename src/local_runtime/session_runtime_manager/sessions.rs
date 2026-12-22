@@ -166,7 +166,7 @@ impl SessionRuntimeManager {
         super::super::session_controller::SessionTransitionResult,
         super::super::session::SessionError,
     > {
-        self.create_session_inner(settings, Vec::new(), None, None)
+        self.create_session_inner(settings, Vec::new(), None, None, None)
             .await
     }
     pub(crate) async fn create_thread(
@@ -177,7 +177,7 @@ impl SessionRuntimeManager {
         super::super::session_controller::SessionTransitionResult,
         super::super::session::SessionError,
     > {
-        self.create_session_inner(settings, dynamic_tools, None, None)
+        self.create_session_inner(settings, dynamic_tools, None, None, None)
             .await
     }
     pub(crate) async fn create_session_submitted(
@@ -189,7 +189,7 @@ impl SessionRuntimeManager {
         super::super::session_controller::SessionTransitionResult,
         super::super::session::SessionError,
     > {
-        self.create_session_inner(settings, dynamic_tools, Some(receipt), None)
+        self.create_session_inner(settings, dynamic_tools, Some(receipt), None, None)
             .await
     }
     #[cfg(test)]
@@ -208,6 +208,7 @@ impl SessionRuntimeManager {
         dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
         receipt: Option<super::super::composition::SubmissionIntent>,
         scheduled: Option<(&SessionId, Option<uuid::Uuid>)>,
+        spawn: Option<super::fleet_spawn::Creation>,
     ) -> Result<
         super::super::session_controller::SessionTransitionResult,
         super::super::session::SessionError,
@@ -228,7 +229,15 @@ impl SessionRuntimeManager {
             .transpose()?;
         let input = settings.input();
         let (local, capture) = self.prepare_local_session(&input, scheduled).await?;
-        let identity = if scheduled.is_some() {
+        let identity = if let Some(spawn) = spawn {
+            if let Err(detail) =
+                spawn.validate(&capture, local.endpoint().workspace_registration_id())
+            {
+                self.discard_local_session(local).await;
+                return Err(SessionError::Catalog { detail });
+            }
+            SessionCreationId::Spawn(local.session.clone(), Box::new(spawn.origin), spawn.name)
+        } else if scheduled.is_some() {
             SessionCreationId::Scheduled(local.session.clone())
         } else {
             SessionCreationId::Client(local.session.clone())

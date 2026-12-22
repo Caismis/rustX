@@ -281,6 +281,29 @@ it('detach releases delivered interactions across more than 128 sequential subsc
  }
 });
 
+it('fleet spawn previews the reviewed modes, workspace and both messaging directions before consent', async () => {
+  const current = server = new Server(), original = interaction('approval');
+  if (!original.body || original.body.kind.type !== 'approval') throw new Error('Expected approval fixture.');
+  const args = { operation_id: 'op-10', expected_revision: 'rev-4', name: 'Reviewer', brief: 'Check the release.\nReport blockers.',
+    workspace: { kind: 'template', workspace_id: 'workspace-2' }, incoming: ['member-b', 'member-c'], outgoing: ['member-d'],
+    review: { fleet: 'Release team', creator_name: 'Lead', creator: { membership_id: 'member-a', session_id: 'session-a', conversation_id: 'conversation-a' },
+      creator_mode: 'plan', target_mode: 'automatic', workspace_name: 'Staging', workspace_id: 'workspace-2',
+      bidirectional_with: 'member-a', incoming: ['member-b', 'member-c'], outgoing: ['member-d'] } };
+  const kind = { ...original.body.kind, tool_id: 'native.fleet_spawn', tool_name: 'fleet_spawn', arguments: args };
+  current.snapshots.get('A')!.pending_interactions = [{ ...original, body: { ...original.body, kind } }];
+  await current.attached('A');
+  function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
+  render(<Pending/>);
+  const preview = screen.getByRole('group', { name: 'Fleet spawn' });
+  for (const line of ['Fleet · Release team', 'Creator (two-way messaging) · Lead · member-a', 'Creator mode · plan', 'New member mode · automatic',
+    'Workspace · Independent copy of template · Staging · workspace-2', 'New member name · Reviewer', 'Initial brief · Check the release.\nReport blockers.',
+    'Additional senders to the new member · member-b, member-c', 'Additional recipients from the new member · member-d',
+    'Expected revision · rev-4', 'Operation ID · op-10']) expect(preview.textContent).toContain(line);
+  const details = screen.getByRole('group', { name: 'Approval details' });
+  expect(JSON.parse(details.querySelector('pre:last-of-type')!.textContent!)).toEqual(args);
+  expect(current.replies).toHaveLength(0);
+});
+
 it('fleet management approval previews the exact action, caller, relations and connectivity before consent', async () => {
   const current = server = new Server(), original = interaction('approval');
   if (!original.body || original.body.kind.type !== 'approval') throw new Error('Expected approval fixture.');

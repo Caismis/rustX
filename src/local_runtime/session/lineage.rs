@@ -52,6 +52,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedLineage {
+    pub(crate) spawn: Option<Box<super::super::fleet::SpawnOrigin>>,
     pub(crate) start_hooks: bool,
     pub(crate) dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
     pub(crate) uploads: uploads::UploadRegistry,
@@ -250,6 +251,7 @@ impl SessionCatalog {
             })?;
         let retained = source.whole_prefix(selected + usize::from(side == LineageSide::After));
         let prepared = PreparedLineage {
+            spawn: None,
             start_hooks: false,
             dynamic_tools: Vec::new(),
             uploads: uploads::UploadRegistry::default(),
@@ -298,6 +300,7 @@ impl SessionCatalog {
         let database_path = self.database_path(&session_id);
         let allocation_path = self.allocation_path(&session_id, &conversation_id);
         let prepared = PreparedLineage {
+            spawn: None,
             start_hooks: false,
             dynamic_tools: Vec::new(),
             uploads: uploads::UploadRegistry::default(),
@@ -341,7 +344,10 @@ impl SessionCatalog {
         origin: SessionNodeOrigin,
     ) -> Result<SessionSnapshot, SessionError> {
         let session_id = prepared.session_id.clone();
-        let next = self.build_session_document(prepared, origin)?;
+        let mut next = self.build_session_document(prepared, origin)?;
+        if let Some(spawn) = &prepared.spawn {
+            next.record_spawn(spawn, prepared)?;
+        }
         crate::runtime::process_death::reach("before:publish_session");
         self.commit(next)?;
         crate::runtime::process_death::reach("after:publish_session");

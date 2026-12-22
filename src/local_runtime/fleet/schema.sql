@@ -82,5 +82,20 @@ CREATE TABLE IF NOT EXISTS member_claims (
  supplemental TEXT
 ) STRICT;
 
-PRAGMA user_version=3;
+CREATE TABLE IF NOT EXISTS spawns (
+ id TEXT PRIMARY KEY,
+ fleet TEXT NOT NULL REFERENCES fleets(id) ON DELETE CASCADE,
+ creator TEXT NOT NULL REFERENCES memberships(id),
+ operation TEXT NOT NULL,
+ run TEXT NOT NULL,
+ payload TEXT NOT NULL,
+ environment TEXT NOT NULL,
+ lease TEXT,
+ outcome TEXT,
+ UNIQUE(creator,operation),
+ CHECK(lease IS NULL OR outcome IS NULL)
+) STRICT;
+CREATE INDEX IF NOT EXISTS spawn_capacity ON spawns(fleet) WHERE lease IS NOT NULL;
+
+PRAGMA user_version=4;
 COMMIT;

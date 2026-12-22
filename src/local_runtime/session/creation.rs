@@ -163,6 +163,7 @@ impl SessionCatalog {
             },
         );
         let document = CatalogDocument {
+            spawns: BTreeMap::new(),
             retired: RetiredIdentities::default(),
             private_sessions: BTreeSet::new(),
             deletions: BTreeMap::new(),

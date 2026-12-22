@@ -252,6 +252,48 @@ test('model creates a stopped Fleet and stops the user-started Run only after re
   }
 });
 
+test('Spawn reviews elevation before reserving a slot and delivers one brief', async ({ page }) => {
+  const fixture = await startDogfood('web_fleet_spawn');
+  let passed = false;
+  try {
+    await routeWorkspaceHost(page, fixture);
+    await page.goto('/');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    const session = await openEmptySession(page, fixture, 'Workspace A');
+    const send = async (text: string) => {
+      await page.getByRole('textbox', { name: 'Message', exact: true }).fill(text);
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
+    };
+    await send('Create Launch');
+    await expect(page.getByText('Launch is ready.')).toBeVisible();
+    await page.getByRole('button', { name: 'Fleets', exact: true }).click();
+    const fleet = page.getByRole('region', { name: 'Fleets', exact: true });
+    await fleet.getByRole('button', { name: 'Launch · Stopped', exact: true }).click();
+    await fleet.getByRole('button', { name: 'Start', exact: true }).click();
+    await expect(fleet.getByRole('button', { name: 'Launch · Running', exact: true })).toBeVisible();
+    await openExistingSession(page, session);
+    await send('Recruit a reviewer');
+    const preview = page.getByRole('group', { name: 'Fleet spawn', exact: true });
+    await expect(preview).toContainText('New member mode · full_access');
+    await expect(preview).toContainText('Check the manifest');
+    const counts = () => {
+      const db = new DatabaseSync(findFile(fixture.directory, 'fleet.sqlite3'), { readOnly: true });
+      try {
+        return ['memberships', 'edges', 'spawns', 'board'].map(table => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n);
+      } finally { db.close(); }
+    };
+    expect(counts()).toEqual([1, 0, 0, 0]);
+    await page.getByRole('button', { name: 'Allow once', exact: true }).click();
+    await expect(page.getByText('Acknowledged.')).toBeVisible();
+    await expect.poll(counts).toEqual([2, 2, 1, 1]);
+    await expect.poll(async () => (await fixture.control('requests')).requests.length).toBe(5);
+    passed = true;
+  } finally {
+    await page.close();
+    await fixture.stop(passed);
+  }
+});
+
 function findFile(directory: string, name: string): string {
   for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true }))
     if (entry.isFile() && entry.name === name) return join(entry.parentPath, entry.name);

@@ -23,27 +23,34 @@ pub(super) struct Manage {
 
 impl FleetTools {
     pub(super) async fn create(&self, arguments: Value) -> Result<Value, String> {
-        if self.grant.is_some() {
-            return Err("Only an independent Root can create a Fleet".into());
-        }
         let Create {
             operation_id,
             name,
             max_active_members,
         } = serde_json::from_value(arguments).map_err(|e| e.to_string())?;
-        let outcome = self
-            .binding
-            .manager
-            .create(
+        let creation = FleetCreation {
+            name,
+            max_active_members,
+        };
+        let outcome = if self.replay_creation || self.grant.is_some() || !self.current() {
+            fleet::creation_receipt(
+                &self.binding.root,
                 &self.binding.session,
                 &self.conversation,
                 &operation_id,
-                FleetCreation {
-                    name,
-                    max_active_members,
-                },
-            )
-            .await?;
+                &creation,
+            )?
+        } else {
+            self.binding
+                .manager
+                .create(
+                    &self.binding.session,
+                    &self.conversation,
+                    &operation_id,
+                    creation,
+                )
+                .await?
+        };
         let mut result = json!(outcome);
         result["activation"] =
             json!("Created stopped. Ask the user to select this team in Fleet and choose Start.");

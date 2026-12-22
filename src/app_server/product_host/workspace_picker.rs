@@ -336,6 +336,7 @@ async fn manage_instance(
                     source_workspace_id,
                     display_name,
                     revision,
+                    None,
                 )
                 .await?;
             serde_json::to_value(Workspace::from(registration))?

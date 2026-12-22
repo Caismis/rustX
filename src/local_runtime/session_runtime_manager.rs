@@ -28,7 +28,9 @@ mod drain;
 mod execution;
 pub(crate) use bindings::FleetManager;
 mod fleet_delivery;
+mod fleet_spawn;
 pub(crate) use execution::standing_plugin_authority;
+pub(crate) use fleet_spawn::{SpawnRequest, SpawnReview};
 mod lifecycle;
 mod model_selection;
 #[cfg(feature = "issue-387-profile")]

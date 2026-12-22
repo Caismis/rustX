@@ -50,6 +50,46 @@ fn operation_id(caller: &str, operation: &str) -> Result<String, String> {
     ))
 }
 
+fn creation_key(
+    session: &SessionId,
+    conversation: &ConversationId,
+    operation: &str,
+    creation: &FleetCreation,
+) -> Result<(String, String), String> {
+    Ok((
+        operation_id(session.as_str(), operation)?,
+        serde_json::to_string(&(session, conversation, creation)).expect("Fleet creation"),
+    ))
+}
+
+pub(crate) fn has_creation_receipt(
+    root: &ProductRoot,
+    session: &SessionId,
+    conversation: &ConversationId,
+) -> Result<bool, String> {
+    let Some(db) = existing(root)? else {
+        return Ok(false);
+    };
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM memberships m JOIN commands c ON c.fleet=m.fleet
+         WHERE m.session=?1 AND m.conversation=?2 AND m.departed=0
+           AND c.id GLOB 'fleet-agent:*' AND json_extract(c.action,'$[0]')=?1
+           AND json_extract(c.action,'$[1]')=?2 AND json_extract(c.outcome,'$.Ok.membership_id')=m.id)",
+        params![session.as_str(),conversation.as_str()], |row| row.get(0)).map_err(database)
+}
+
+pub(crate) fn creation_receipt(
+    root: &ProductRoot,
+    session: &SessionId,
+    conversation: &ConversationId,
+    operation: &str,
+    creation: &FleetCreation,
+) -> Result<FleetOutcome, String> {
+    let (id, payload) = creation_key(session, conversation, operation, creation)?;
+    receipt(&open(&root.root().join("fleet.sqlite3"))?, &id, &payload)?
+        .ok_or_else(|| "Only an independent Root can create a Fleet".into())
+}
+
 pub(crate) fn create_and_join(
     root: &ProductRoot,
     session: &SessionId,
@@ -58,9 +98,7 @@ pub(crate) fn create_and_join(
     creation: &FleetCreation,
     validation: Result<(), String>,
 ) -> Result<FleetOutcome, String> {
-    let id = operation_id(session.as_str(), operation)?;
-    let payload =
-        serde_json::to_string(&(session, conversation, &creation)).expect("Fleet creation");
+    let (id, payload) = creation_key(session, conversation, operation, creation)?;
     let mut db = open(&root.root().join("fleet.sqlite3"))?;
     let mut tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
