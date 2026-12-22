@@ -55,7 +55,7 @@ test('first Send acknowledges creation during Session-owned MCP discovery and se
     await fixture.gate('startup-request');
     const requests = (await fixture.control('requests')).requests;
     expect(requests).toHaveLength(1);
-    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo']);
+    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo', 'fleet_create']);
     expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
     expect(gate.calls).toBe(1);
     expect(wire.requests.filter(row => row.method === 'thread/start')).toHaveLength(1);
@@ -272,7 +272,7 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
     await fixture.gate('startup-request');
     const requests = (await fixture.control('requests')).requests;
     expect(requests).toHaveLength(1);
-    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo']);
+    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo', 'fleet_create']);
     expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
     expect(submissionGate.counts).toMatchObject({ lists: 1, completedLists: 1 });
     if (destination === 'existing') {
@@ -363,7 +363,7 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     await fixture.gate('startup-request');
     const requests = (await fixture.control('requests')).requests;
     expect(requests).toHaveLength(1);
-    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo']);
+    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo', 'fleet_create']);
     expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
     expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(1);
     const nextTarget = wire.responses.filter(row => row.method === 'thread/resume')[1]!.result.target;

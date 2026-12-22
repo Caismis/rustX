@@ -378,7 +378,7 @@ def web_removed_capability_history() -> Scenario:
                     body_contains=("Saved HISTORY_WORKFLOW_INPUT_v1",)),
              Stream(Text("Original capabilities executed."), Finish())),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
-                    body_contains=("Continue after capability removal",), no_direct_tools=True),
+                    body_contains=("Continue after capability removal",), tools_include=("fleet_create",)),
              Stream(Text("Removed capabilities are absent from this request."), Finish())),
     )
 
