@@ -298,6 +298,14 @@ cut, cancellation and safety contracts in [Session archive export](session-archi
 
 ## Fleet membership and delivery
 
+Root tool admission captures independent status or an active membership.
+Native approval presents the [management proposal](tool-reference.md#fleet)
+with the server’s view of affected connections. The runtime manager holds the
+Session catalog lock through creation and invitation. A Fleet write transaction
+checks the caller, Run and revision and commits the change with its receipt.
+Stop and departure first persist a closing intent so the delivery driver can
+finish draining writers after a disconnect or restart.
+
 The [Fleet store](fleets.md#commit-and-recovery) owns membership, directed
 edges, limits, Run identities, Board publications and command receipts in one
 SQLite database per ProductRoot. Each native Inbox owns its receipt. A canonical

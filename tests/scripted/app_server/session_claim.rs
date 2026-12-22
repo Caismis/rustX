@@ -957,10 +957,63 @@ async fn fleet_join_fences_stale_load_deletion_and_native_operations() {
     .await;
 }
 
+async fn invitation(
+    f: &Fixture,
+) -> (
+    crate::local_runtime::fleet::FleetAuthority,
+    String,
+    crate::local_runtime::fleet::FleetManagement,
+) {
+    use crate::local_runtime::fleet::{
+        FleetAction, FleetAuthority, FleetCommand, FleetCreation, FleetManagement,
+    };
+    let caller = &f.sessions[1];
+    let team = f
+        .manager
+        .fleet_manager()
+        .create(
+            &caller.id,
+            &caller.active_conversation_id,
+            "organize",
+            FleetCreation {
+                name: "Team".into(),
+                max_active_members: 2,
+            },
+        )
+        .await
+        .unwrap();
+    let started = f
+        .manager
+        .fleet_command(FleetCommand {
+            command_id: "activate".into(),
+            action: FleetAction::Start {
+                fleet_id: team.fleet_id.clone(),
+                expected_revision: f.manager.fleet_list().await.unwrap()[0].revision.clone(),
+            },
+        })
+        .await
+        .unwrap();
+    let target = &f.sessions[0];
+    (
+        FleetAuthority {
+            fleet: team.fleet_id,
+            run: started.run_id.unwrap(),
+            membership: team.membership_id.unwrap(),
+        },
+        f.manager.fleet_list().await.unwrap()[0].revision.clone(),
+        FleetManagement::Invite {
+            session_id: target.id.clone(),
+            conversation_id: target.active_conversation_id.clone(),
+        },
+    )
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fleet_join_loses_to_storage_residency_and_switch_claims() {
     bounded(async {
         let f = Fixture::new().await;
+        let (grant, revision, invite) = invitation(&f).await;
+        let agent = f.manager.fleet_manager();
         let branch = second_node(&f).await;
         let manager = &f.manager;
         let probe = manager.probe(&branch.active_conversation_id);
@@ -979,6 +1032,12 @@ async fn fleet_join_loses_to_storage_residency_and_switch_claims() {
             }
         });
         probe.storage_before_close.entered().await;
+        assert!(
+            agent
+                .manage(&grant, "storage", &revision, invite.clone())
+                .await
+                .is_err()
+        );
         assert!(
             manager
                 .fleet_command(fleet_join(&f, "storage").await)
@@ -1003,6 +1062,12 @@ async fn fleet_join_loses_to_storage_residency_and_switch_claims() {
             .unwrap();
         let switch = manager.begin_switch(&branch.id).await.unwrap();
         assert!(
+            agent
+                .manage(&grant, "switch", &revision, invite.clone())
+                .await
+                .is_err()
+        );
+        assert!(
             manager
                 .fleet_command(fleet_join(&f, "switch").await)
                 .await
@@ -1013,6 +1078,12 @@ async fn fleet_join_loses_to_storage_residency_and_switch_claims() {
             .fleet_command(fleet_join(&f, "available").await)
             .await
             .unwrap();
+        assert!(
+            agent
+                .manage(&grant, "competing", &revision, invite)
+                .await
+                .is_err()
+        );
         assert!(
             manager
                 .schedule_operation(
@@ -1081,6 +1152,8 @@ async fn fleet_join_blocks_prepared_branch_publication_but_preserves_fork() {
 async fn fleet_join_loses_to_archive_and_deletion_before_commit() {
     bounded(async {
         let f = Fixture::new().await;
+        let (grant, proposal, invite) = invitation(&f).await;
+        let agent = f.manager.fleet_manager();
         let id = f.id(0).await;
         let manager = &f.manager;
         let probe = manager.probe(&id);
@@ -1092,6 +1165,12 @@ async fn fleet_join_loses_to_archive_and_deletion_before_commit() {
             async move { manager.archive_thread(id, true).await }
         });
         probe.before_shutdown.entered().await;
+        assert!(
+            agent
+                .manage(&grant, "archiving", &proposal, invite.clone())
+                .await
+                .is_err()
+        );
         assert!(
             manager
                 .fleet_command(fleet_join(&f, "archiving").await)
@@ -1112,6 +1191,12 @@ async fn fleet_join_loses_to_archive_and_deletion_before_commit() {
         let deletion = super::deletion::delete_task(&f, 0, revision);
         probe.after_delete_fence.entered().await;
         assert!(
+            agent
+                .manage(&grant, "deleting", &proposal, invite.clone())
+                .await
+                .is_err()
+        );
+        assert!(
             manager
                 .fleet_command(fleet_join(&f, "deleting").await)
                 .await
@@ -1122,6 +1207,12 @@ async fn fleet_join_loses_to_archive_and_deletion_before_commit() {
             deletion.await.unwrap().unwrap(),
             crate::local_runtime::session::deletion::SessionDeleteResult::Deleted { .. }
         ));
+        assert!(
+            agent
+                .manage(&grant, "deleted", &proposal, invite)
+                .await
+                .is_err()
+        );
         assert!(
             manager
                 .fleet_command(fleet_join(&f, "deleted").await)

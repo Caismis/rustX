@@ -17,6 +17,7 @@ fn command(root: &ProductRoot, action: FleetAction) -> FleetOutcome {
     ) {
         let team = list(root).unwrap().remove(0);
         let close = Closing {
+            agent_payload: None,
             command,
             members: team.members,
             interruptions: vec![],

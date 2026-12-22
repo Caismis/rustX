@@ -132,6 +132,7 @@ fn fleet_writer_child() {
         .unwrap();
     cut("adopted");
     let intent = Closing {
+        agent_payload: None,
         command: FleetCommand {
             command_id: "stop".into(),
             action: FleetAction::Stop {
@@ -156,6 +157,7 @@ fn fleet_writer_child() {
     );
     cut("restart");
     let deletion = Closing {
+        agent_payload: None,
         command: FleetCommand {
             command_id: "delete".into(),
             action: FleetAction::Disband {

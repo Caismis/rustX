@@ -94,6 +94,7 @@ pub(crate) fn resource_permission(
     subagent: Option<&crate::runtime::subagent::NativeExecutionContext>,
     mode: crate::runtime::permission::ExecutionPermissionMode,
 ) -> crate::runtime::permission::ResourcePermissionValue {
+    use crate::runtime::permission::ResourcePermissionValue::{Ask, Deny};
     let mut permission_arguments = prepared.invocation.arguments.clone();
     if prepared.invocation.tool_name == crate::tools::native::agents::NAMES[1]
         && let Some(target) = &prepared.agent_target
@@ -108,6 +109,11 @@ pub(crate) fn resource_permission(
         &permission_arguments,
         mode,
     );
+    if prepared.invocation.tool_id.as_str() == crate::tools::native::fleet::MANAGE_ID
+        && resource != Deny
+    {
+        return Ask;
+    }
     crate::runtime::permission::annotated_permission(&prepared.origin, mode, resource)
 }
 

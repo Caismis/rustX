@@ -45,6 +45,7 @@ fn tool_names(resources: &crate::runtime::resources::RuntimeResourceSnapshot) ->
         .into_iter()
         .map(|tool| tool.name)
         .collect::<Vec<_>>();
+    names.push("fleet_create".into());
     names.sort();
     names
 }

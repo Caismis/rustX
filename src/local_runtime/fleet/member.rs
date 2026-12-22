@@ -27,7 +27,8 @@ pub(crate) fn authority(
     };
     db.query_row(
         "SELECT f.id,f.run,m.id FROM memberships m JOIN fleets f ON f.id=m.fleet
-         WHERE m.session=? AND m.conversation=? AND m.departed=0 AND f.run IS NOT NULL AND f.closing IS NULL",
+         WHERE m.session=? AND m.conversation=? AND m.departed=0 AND f.run IS NOT NULL
+         AND (f.closing IS NULL OR json_extract(f.closing,'$.command.action.membership_id')<>m.id)",
         params![session.as_str(), conversation.as_str()],
         |row| {
             Ok(FleetAuthority {
@@ -105,7 +106,8 @@ pub(crate) fn collaborate(
 pub(super) fn check_grant(db: &Connection, grant: &FleetAuthority) -> Result<String, String> {
     db.query_row(
         "SELECT f.name FROM fleets f JOIN memberships m ON m.fleet=f.id
-         WHERE f.id=? AND f.run=? AND f.closing IS NULL AND m.id=? AND m.departed=0",
+         WHERE f.id=? AND f.run=? AND m.id=? AND m.departed=0
+         AND (f.closing IS NULL OR json_extract(f.closing,'$.command.action.membership_id')<>m.id)",
         params![grant.fleet, grant.run, grant.membership],
         |row| row.get(0),
     )

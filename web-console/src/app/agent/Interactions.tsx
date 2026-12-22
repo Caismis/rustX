@@ -114,6 +114,52 @@ function PendingQuestionnaire({ panelKeys, ...props }: QuestionnaireProps & { pa
   useEffect(() => register?.(JSON.parse(key), () => panel.current?.reveal()), [register, key]);
   return <Questionnaire {...props} ref={panel}/>;
 }
+const FLEET_MANAGE_TOOL_ID = 'native.fleet_manage';
+const fleetActionKinds = ['invite', 'leave', 'retire', 'stop', 'set_edge', 'set_limit', 'set_duties'] as const;
+const fleetActionFields = ['membership_id', 'session_id', 'conversation_id', 'source', 'target', 'enabled', 'max_active_members', 'duties'] as const;
+type FleetManageInput = {
+  operation_id: string; expected_revision: string;
+  action: { kind: typeof fleetActionKinds[number] } & Partial<Record<typeof fleetActionFields[number], unknown>>;
+  review: { fleet_id: string; name: string; run_id: string; membership_id: string;
+    affected_edges: { source: string; target: string }[]; groups_before: number; groups_after: number };
+};
+/** Narrows reviewed native.fleet_manage arguments; anything else keeps only the complete input. */
+function parseFleetManage(input: unknown): FleetManageInput | undefined {
+  const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+  const strings = (value: Record<string, unknown>, ...keys: string[]) => keys.every(key => typeof value[key] === 'string');
+  if (!record(input) || !strings(input, 'operation_id', 'expected_revision')) return undefined;
+  const { action, review } = input;
+  if (!record(action) || !fleetActionKinds.includes(action.kind as never)) return undefined;
+  if (!record(review) || !strings(review, 'fleet_id', 'name', 'run_id', 'membership_id')
+    || !Number.isSafeInteger(review.groups_before) || !Number.isSafeInteger(review.groups_after)
+    || !Array.isArray(review.affected_edges) || !review.affected_edges.every(edge => record(edge) && strings(edge, 'source', 'target'))) return undefined;
+  return input as FleetManageInput;
+}
+function FleetManagePreview({ input }: { input: unknown }) {
+  const tx = useTranslation(), change = parseFleetManage(input);
+  if (!change) return null;
+  const { action, review } = change;
+  const value = (field: typeof fleetActionFields[number], item: unknown) => field === 'enabled' && typeof item === 'boolean'
+    ? tx(item ? 'interactions:fleet-approval.enabled' : 'interactions:fleet-approval.disabled')
+    : typeof item === 'string' ? item : JSON.stringify(item);
+  return <div role="group" aria-label={tx('interactions:fleet-approval.preview')} className="flex flex-col gap-[4px] py-[4px]">
+    <div>{tx('interactions:fleet-approval.action')} · {tx(`interactions:fleet-approval.kind.${action.kind}`)}</div>
+    {fleetActionFields.filter(field => action[field] !== undefined).map(field =>
+      <div key={field}>{tx(`interactions:fleet-approval.field.${field}`)} · {value(field, action[field])}</div>)}
+    <div>{tx('interactions:fleet-approval.caller')} · {review.membership_id}</div>
+    <div>{tx('interactions:fleet-approval.fleet')} · {review.name} · {review.fleet_id}</div>
+    <div>{tx('interactions:fleet-approval.run')} · {review.run_id}</div>
+    <div>{tx('interactions:fleet-approval.revision')} · {change.expected_revision}</div>
+    <div>{tx('interactions:fleet-approval.operation')} · {change.operation_id}</div>
+    <div>{tx('interactions:fleet-approval.edges')}</div>
+    {review.affected_edges.length > 0
+      ? <ul aria-label={tx('interactions:fleet-approval.edges')}>{review.affected_edges.map(({ source, target }) =>
+        <li key={JSON.stringify([source, target])}>{source} → {target}</li>)}</ul>
+      : <div>{tx('interactions:fleet-approval.no-edges')}</div>}
+    <div>{tx('interactions:fleet-approval.groups', { before: review.groups_before, after: review.groups_after })}</div>
+    {action.kind !== 'invite' && review.groups_after > review.groups_before && <p role="note" className="m-0 text-warning-foreground">{tx('interactions:fleet-approval.split')}</p>}
+  </div>;
+}
 type ApprovalRequest = Extract<InteractionKind, { type: 'approval' }> | RuntimeClientApprovalSummary;
 function Approval({ client, view, index, identity, header, approval, disabled, status, respond }: {
   client: AppServerClient; view: SessionView; index: number; identity: string; header: RuntimeClientInteractionHeader; approval: ApprovalRequest;
@@ -159,6 +205,7 @@ function Approval({ client, view, index, identity, header, approval, disabled, s
       {mode && <div>{tx('interactions:approval-takeover.mode')} · {tx(mode === 'plan' ? 'agent:permission-select.plan' : mode === 'automatic' ? 'agent:permission-select.automatic' : 'agent:permission-select.full-access')}</div>}
       {request?.elevation_reason && <div className="whitespace-pre-wrap">{tx('interactions:approval-takeover.elevation')} · {request?.elevation_reason}</div>}
       {typeof program === 'string' && <pre>{program}</pre>}
+      {ready && request?.tool_id === FLEET_MANAGE_TOOL_ID && <FleetManagePreview input={input}/>}
       {input !== undefined && <><div>{tx('interactions:approval-takeover.input')}</div><pre aria-busy={!ready}>{json(input)}</pre></>}
       {!ready && input === undefined && !error && <p role="status">{tx('common:activity.loading')}</p>}
       {error && <><p role="alert">{error}</p><Button variant="ghost" onClick={() => setRetry(value => value + 1)}>{tx('interactions:interactions.retry-details')}</Button></>}

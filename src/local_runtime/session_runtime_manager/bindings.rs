@@ -4,7 +4,103 @@ use super::{
 };
 use std::sync::Arc;
 
+#[derive(Clone)]
+pub(crate) struct FleetManager {
+    pub(super) catalog: Arc<tokio::sync::Mutex<super::super::session::SessionCatalog>>,
+    pub(super) registry: Arc<dyn Fn() -> Option<Arc<RuntimeRegistry>> + Send + Sync>,
+    pub(super) fleet_delivery: Arc<super::fleet_delivery::Delivery>,
+}
+
+impl FleetManager {
+    pub(crate) async fn create(
+        &self,
+        session: &SessionId,
+        conversation: &ConversationId,
+        operation: &str,
+        creation: fleet::FleetCreation,
+    ) -> Result<FleetOutcome, String> {
+        let registry = (self.registry)().ok_or("Fleet runtime unavailable")?;
+        let catalog = self.catalog.lock().await;
+        let validation = validate_join(&catalog, &registry, session, conversation);
+        fleet::create_and_join(
+            &catalog.product,
+            session,
+            conversation,
+            operation,
+            &creation,
+            validation,
+        )
+    }
+
+    pub(crate) async fn manage(
+        &self,
+        grant: &fleet::FleetAuthority,
+        operation: &str,
+        expected_revision: &str,
+        management: fleet::FleetManagement,
+    ) -> Result<FleetOutcome, String> {
+        let registry = (self.registry)().ok_or("Fleet runtime unavailable")?;
+        let catalog = self.catalog.lock().await;
+        let validation = match &management {
+            fleet::FleetManagement::Invite {
+                session_id,
+                conversation_id,
+            } => validate_join(&catalog, &registry, session_id, conversation_id),
+            _ => Ok(()),
+        };
+        let root = catalog.product.clone();
+        let result = fleet::manage(
+            &root,
+            grant,
+            operation,
+            expected_revision,
+            management,
+            validation,
+        )?;
+        drop(catalog);
+        self.fleet_delivery.changed.notify_one();
+        match result {
+            fleet::ManagementResult::Committed(outcome) => Ok(outcome),
+            fleet::ManagementResult::Closing(intent) => self.finish_close(&root, intent).await,
+        }
+    }
+}
+
+fn validate_join(
+    catalog: &super::super::session::SessionCatalog,
+    registry: &RuntimeRegistry,
+    session: &SessionId,
+    conversation: &ConversationId,
+) -> Result<(), String> {
+    let (node, _) = catalog
+        .lineage(session, None)
+        .map_err(|_| "Session is unavailable")?;
+    if node.archived || &node.conversation_id != conversation {
+        return Err("Fleet membership requires the current unarchived Conversation".into());
+    }
+    let state = registry.0.lock().expect("registry mutex");
+    state
+        .check_session(session, conversation)
+        .map_err(|_| "Session is unavailable")?;
+    if state
+        .session_entries(session)
+        .iter()
+        .any(|id| id != conversation)
+    {
+        return Err("Another Conversation holds storage access".into());
+    }
+    Ok(())
+}
+
 impl SessionRuntimeManager {
+    pub(crate) fn fleet_manager(&self) -> FleetManager {
+        let registry = Arc::downgrade(&self.registry);
+        FleetManager {
+            catalog: self.sessions.catalog.clone(),
+            registry: Arc::new(move || registry.upgrade()),
+            fleet_delivery: self.fleet_delivery.clone(),
+        }
+    }
     pub(crate) async fn fleet_command(
         &self,
         command: FleetCommand,
@@ -54,24 +150,7 @@ impl SessionRuntimeManager {
             else {
                 return Ok(());
             };
-            let (node, _) = catalog
-                .lineage(session, None)
-                .map_err(|_| "Session is unavailable")?;
-            if node.archived || &node.conversation_id != conversation {
-                return Err("Fleet membership requires the current unarchived Conversation".into());
-            }
-            let state = self.registry.0.lock().expect("registry mutex");
-            state
-                .check_session(session, conversation)
-                .map_err(|_| "Session is unavailable")?;
-            if state
-                .session_entries(session)
-                .iter()
-                .any(|id| id != conversation)
-            {
-                return Err("Another Conversation holds storage access".into());
-            }
-            Ok(())
+            validate_join(&catalog, &self.registry, session, conversation)
         })
     }
 

@@ -1,5 +1,6 @@
 Code Mode
 Agent Status updates supersede this initial directory. Use return await api() for the current overview, api('tool') for signatures and api('namespace') to discover tools. MCP connects in the background. Named calls and scoped lookups wait for the source. Unscoped searchTools(query) and ALL_TOOLS cover resolved tools only. Emit results with return, text or image. Inspect returned business errors, including MCP isError, content and structuredContent. Text blocks remain text.
 Namespaces
+- fleet — Create a stopped Fleet or collaborate with peers during an active Run.
 - jobs — Inspect and control background jobs.
 - todo — Track the current task list.

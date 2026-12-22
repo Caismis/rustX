@@ -7544,6 +7544,13 @@ schema refusal, settings CAS, allocation exclusion and catalog commit points.
 
 ### Fleet bindings and Runs
 
+Creation binds the independent Root and creates the stopped Fleet atomically.
+Only the user activates a Run. Management approval covers one caller, Run,
+membership, revision, operation ID, action and exact targets. A changed roster,
+edge, limit or duties invalidates pending proposals. Removal fences only the
+departing member and releases its unfinished assignments without interrupting
+Session execution. Rejoining restores no connections.
+
 Publication freezes the Run and recipient memberships. Native acceptance is FIFO
 per Run, sender and recipient. Stop and removal fence physical writers before
 closing those identities. A receipt survives closure. Rejoining or restarting

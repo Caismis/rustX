@@ -66,7 +66,7 @@ impl SessionRuntimeManager {
             .into_iter()
             .find(|c| c.command == command)
         {
-            return self.finish_close(&root, intent).await;
+            return self.fleet_manager().finish_close(&root, intent).await;
         }
         let Some(mut team) = fleet::list(&root)?
             .into_iter()
@@ -81,6 +81,7 @@ impl SessionRuntimeManager {
             }
         }
         let intent = Closing {
+            agent_payload: None,
             command,
             members: team.members,
             interruptions: vec![],
@@ -89,17 +90,19 @@ impl SessionRuntimeManager {
             return self.ordinary_fleet_command(intent.command).await;
         }
         self.fleet_delivery.changed.notify_one();
-        self.finish_close(&root, intent).await
+        self.fleet_manager().finish_close(&root, intent).await
     }
+}
 
-    fn capture(&self, m: &FleetMember) -> Interruption {
+impl super::FleetManager {
+    fn capture(registry: &super::RuntimeRegistry, m: &FleetMember) -> Interruption {
         let mut report = Interruption {
             membership_id: m.membership_id.clone(),
             attempt_id: None,
             status: InterruptStatus::Unknown,
         };
         let resident = {
-            let registry = self.registry.0.lock().expect("registry mutex");
+            let registry = registry.0.lock().expect("registry mutex");
             match registry.entries.get(&m.conversation_id) {
                 Some(Entry::Loaded(resident)) => resident.clone(),
                 None => {
@@ -118,12 +121,12 @@ impl SessionRuntimeManager {
         report
     }
 
-    fn interrupt(&self, m: &FleetMember, report: &mut Interruption) {
+    fn interrupt(registry: &super::RuntimeRegistry, m: &FleetMember, report: &mut Interruption) {
         let Some(attempt) = &report.attempt_id else {
             return;
         };
         let resident = {
-            let registry = self.registry.0.lock().expect("registry mutex");
+            let registry = registry.0.lock().expect("registry mutex");
             let Some(Entry::Loaded(resident)) = registry.entries.get(&m.conversation_id) else {
                 return;
             };
@@ -142,7 +145,7 @@ impl SessionRuntimeManager {
         };
     }
 
-    async fn finish_close(
+    pub(super) async fn finish_close(
         &self,
         root: &ProductRoot,
         intent: Closing,
@@ -155,8 +158,9 @@ impl SessionRuntimeManager {
             .into_iter()
             .find(|c| c.command == intent.command)
         else {
-            return self.ordinary_fleet_command(intent.command).await;
+            return fleet::finish_intent(root, intent);
         };
+        let registry = (self.registry)().ok_or("Fleet runtime unavailable")?;
         for m in &intent.members {
             let gate = self.fleet_delivery.gate(&m.membership_id);
             let _fence = gate.lock().await;
@@ -170,19 +174,18 @@ impl SessionRuntimeManager {
             }
         ) && intent.interruptions.is_empty()
         {
-            intent.interruptions = intent.members.iter().map(|m| self.capture(m)).collect();
+            intent.interruptions = intent
+                .members
+                .iter()
+                .map(|m| Self::capture(&registry, m))
+                .collect();
             intent.persist_targets(root)?;
         }
         for (member, report) in intent.members.iter().zip(&mut intent.interruptions) {
-            self.interrupt(member, report);
+            Self::interrupt(&registry, member, report);
         }
-        let catalog = self.sessions.catalog.lock().await;
-        fleet::execute_prepared(
-            &catalog.product,
-            &intent.command,
-            || Ok(()),
-            Some(intent.interruptions),
-        )
+        let catalog = self.catalog.lock().await;
+        fleet::finish_intent(&catalog.product, intent)
     }
 
     async fn reconcile_member(
@@ -208,9 +211,10 @@ impl SessionRuntimeManager {
                 continue;
             }
             let access = self
-                .sessions
-                .acquire_read(&member.session_id, None)
+                .catalog
+                .lock()
                 .await
+                .acquire_read(&member.session_id, None)
                 .map_err(|e| e.to_string())?;
             if access.conversation_id != member.conversation_id {
                 return Err("Fleet target changed".into());
@@ -231,7 +235,9 @@ impl SessionRuntimeManager {
             .map_err(|e| e.to_string())?;
         }
     }
+}
 
+impl SessionRuntimeManager {
     async fn deliver(
         &self,
         root: ProductRoot,
@@ -367,7 +373,9 @@ impl SessionRuntimeManager {
                                 let manager = self.clone();
                                 let root = root.clone();
                                 tokio::spawn(async move {
-                                    if let Err(error) = manager.finish_close(&root, intent).await {
+                                    if let Err(error) =
+                                        manager.fleet_manager().finish_close(&root, intent).await
+                                    {
                                         eprintln!("Fleet closure pending: {error}");
                                     }
                                 })

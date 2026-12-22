@@ -9,12 +9,17 @@ use std::path::Path;
 
 mod board;
 mod card;
+mod management;
 mod member;
 mod task;
 pub use board::{BoardFile, BoardPage, BoardPost, BoardTarget, InterruptStatus, Interruption};
 pub(crate) use board::{Closing, begin_close, closing, eligible, head, page, pending, settle};
 pub(crate) use card::request as card_request;
 pub use card::{FleetCardRequest, FleetCardResult};
+pub use management::{FleetCreation, FleetManagement};
+pub(crate) use management::{
+    ManagementResult, ManagementReview, create_and_join, manage, management_review,
+};
 pub(crate) use member::{BoardRead, FleetAuthority, MemberPost, authority, collaborate};
 pub(crate) use task::request as task_request;
 pub use task::{FleetTaskRequest, FleetTaskResult};
@@ -174,10 +179,14 @@ pub(crate) fn binding(
 pub(crate) fn list(root: &ProductRoot) -> Result<Vec<Fleet>, String> {
     let mut db = open(&root.root().join("fleet.sqlite3"))?;
     let tx = db.transaction().map_err(database)?;
+    fleets(&tx, None)
+}
+
+fn fleets(tx: &Connection, selected: Option<&str>) -> Result<Vec<Fleet>, String> {
     let mut fleets = tx
-        .prepare("SELECT id,name,member_limit,CAST(revision AS TEXT),run,closing IS NOT NULL FROM fleets ORDER BY rowid")
+        .prepare("SELECT id,name,member_limit,CAST(revision AS TEXT),run,closing IS NOT NULL FROM fleets WHERE ?1 IS NULL OR id=?1 ORDER BY rowid")
         .map_err(database)?
-        .query_map([], |row| {
+        .query_map([selected], |row| {
             Ok(Fleet {
                 fleet_id: row.get(0)?,
                 name: row.get(1)?,
@@ -192,26 +201,11 @@ pub(crate) fn list(root: &ProductRoot) -> Result<Vec<Fleet>, String> {
         .map_err(database)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(database)?;
-    let mut members = tx
-        .prepare(
-            "SELECT id,session,conversation FROM memberships
-         WHERE fleet=? AND departed=0 ORDER BY rowid",
-        )
-        .map_err(database)?;
     let mut edges = tx
         .prepare("SELECT source,target FROM edges WHERE fleet=? ORDER BY source,target")
         .map_err(database)?;
     for fleet in &mut fleets {
-        let mut rows = members.query([&fleet.fleet_id]).map_err(database)?;
-        while let Some(row) = rows.next().map_err(database)? {
-            fleet.members.push(FleetMember {
-                membership_id: row.get(0).map_err(database)?,
-                session_id: SessionId::parse(row.get::<_, String>(1).map_err(database)?)
-                    .map_err(|_| "Invalid stored binding")?,
-                conversation_id: ConversationId::parse(row.get::<_, String>(2).map_err(database)?)
-                    .map_err(|_| "Invalid stored binding")?,
-            });
-        }
+        fleet.members = members(tx, &fleet.fleet_id)?;
         fleet.edges = edges
             .query_map([&fleet.fleet_id], |row| {
                 Ok(FleetEdge {
@@ -224,6 +218,22 @@ pub(crate) fn list(root: &ProductRoot) -> Result<Vec<Fleet>, String> {
             .map_err(database)?;
     }
     Ok(fleets)
+}
+
+fn members(db: &Connection, fleet: &str) -> Result<Vec<FleetMember>, String> {
+    let mut stmt = db.prepare_cached("SELECT id,session,conversation FROM memberships WHERE fleet=? AND departed=0 ORDER BY rowid").map_err(database)?;
+    let mut rows = stmt.query([fleet]).map_err(database)?;
+    let mut members = Vec::new();
+    while let Some(row) = rows.next().map_err(database)? {
+        members.push(FleetMember {
+            membership_id: row.get(0).map_err(database)?,
+            session_id: SessionId::parse(row.get::<_, String>(1).map_err(database)?)
+                .map_err(|_| "Invalid stored binding")?,
+            conversation_id: ConversationId::parse(row.get::<_, String>(2).map_err(database)?)
+                .map_err(|_| "Invalid stored binding")?,
+        });
+    }
+    Ok(members)
 }
 
 fn receipt(db: &Connection, id: &str, action: &str) -> Result<Option<FleetOutcome>, String> {
@@ -255,7 +265,11 @@ pub(crate) fn execute(
 }
 
 fn validate_command_id(id: &str) -> Result<(), String> {
-    if id.trim().is_empty() || id.len() > 256 || id.starts_with(member::POST_PREFIX) {
+    if id.trim().is_empty()
+        || id.len() > 256
+        || id.starts_with(member::POST_PREFIX)
+        || id.starts_with(management::PREFIX)
+    {
         return Err("Invalid Fleet command ID".into());
     }
     Ok(())
@@ -267,18 +281,42 @@ pub(crate) fn execute_prepared(
     validate: impl FnOnce() -> Result<(), String>,
     interruptions: Option<Vec<Interruption>>,
 ) -> Result<FleetOutcome, String> {
-    let id = &command.command_id;
-    validate_command_id(id)?;
-    let mut db = open(&root.root().join("fleet.sqlite3"))?;
+    validate_command_id(&command.command_id)?;
     let action = serde_json::to_string(&command.action).map_err(|e| e.to_string())?;
-    if let Some(result) = receipt(&db, id, &action)? {
+    execute_action(root, command, validate, interruptions, &action)
+}
+
+pub(crate) fn finish_intent(root: &ProductRoot, intent: Closing) -> Result<FleetOutcome, String> {
+    if let Some(payload) = intent.agent_payload {
+        execute_action(
+            root,
+            &intent.command,
+            || Ok(()),
+            Some(intent.interruptions),
+            &payload,
+        )
+    } else {
+        execute_prepared(root, &intent.command, || Ok(()), Some(intent.interruptions))
+    }
+}
+
+fn execute_action(
+    root: &ProductRoot,
+    command: &FleetCommand,
+    validate: impl FnOnce() -> Result<(), String>,
+    interruptions: Option<Vec<Interruption>>,
+    action: &str,
+) -> Result<FleetOutcome, String> {
+    let id = &command.command_id;
+    let mut db = open(&root.root().join("fleet.sqlite3"))?;
+    if let Some(result) = receipt(&db, id, action)? {
         return Ok(result);
     }
     let validation = validate();
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database)?;
-    if let Some(result) = receipt(&tx, id, &action)? {
+    if let Some(result) = receipt(&tx, id, action)? {
         return Ok(result);
     }
     board::check_closing(&tx, command, interruptions.is_some())?;
@@ -300,7 +338,7 @@ pub(crate) fn execute_prepared(
             Err(Failure::Database(error)) => return Err(database(error)),
         },
     };
-    record(tx, id, command.action.fleet_id(), &action, outcome)
+    record(tx, id, command.action.fleet_id(), action, outcome)
 }
 
 fn record(

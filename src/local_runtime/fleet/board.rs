@@ -138,7 +138,10 @@ pub(super) fn publish(
         .ok_or(Failure::Rejected("Fleet Run is not active"))?;
     let mut stmt = db.prepare(
         "SELECT m.id,m.session,m.conversation FROM memberships m
-         WHERE m.fleet=?1 AND m.departed=0 AND (?2 IS NULL OR EXISTS (
+         JOIN fleets f ON f.id=m.fleet
+         WHERE m.fleet=?1 AND m.departed=0
+         AND (f.closing IS NULL OR json_extract(f.closing,'$.command.action.membership_id')<>m.id)
+         AND (?2 IS NULL OR EXISTS (
              SELECT 1 FROM edges WHERE fleet=?1 AND source=?2 AND target=m.id
          )) ORDER BY m.rowid",
     )?;
@@ -317,6 +320,7 @@ pub(crate) fn eligible(
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Closing {
+    pub agent_payload: Option<String>,
     pub command: FleetCommand,
     pub members: Vec<FleetMember>,
     pub interruptions: Vec<Interruption>,

@@ -378,7 +378,7 @@ def web_removed_capability_history() -> Scenario:
                     body_contains=("Saved HISTORY_WORKFLOW_INPUT_v1",)),
              Stream(Text("Original capabilities executed."), Finish())),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
-                    body_contains=("Continue after capability removal",), no_direct_tools=True),
+                    body_contains=("Continue after capability removal",), tools_include=("fleet_create",)),
              Stream(Text("Removed capabilities are absent from this request."), Finish())),
     )
 
@@ -699,6 +699,28 @@ SCENARIOS['web_geometry_streams'] = web_geometry_streams
 
 SCENARIOS['web_artifact_document'] = lambda: Scenario('web_artifact_document')
 SCENARIOS["web_fleet"] = lambda: Scenario("web_fleet")
+
+
+def web_fleet_management() -> Scenario:
+    """The model creates a stopped Fleet, then proposes stopping the user-started Run."""
+    def expected(*needles: str, tools: tuple[str, ...] = ()) -> Expect:
+        return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=needles, tools_include=tools)
+
+    create = json.dumps({"operation_id": "create-launch", "name": "Launch", "max_active_members": 2})
+    # Creation writes revision 1, the creator's join makes it 2 and the user's Start makes it 3.
+    stop = json.dumps({"operation_id": "stop-launch", "expected_revision": "3", "action": {"kind": "stop"}})
+    return Scenario(
+        "web_fleet_management",
+        Step(expected("Create the Launch Fleet", tools=("fleet_create",)),
+             Stream(ToolCall("fleet-create", "fleet_create", create), Finish("tool_calls"))),
+        Step(expected("Created stopped"), Stream(Text("Launch is ready. Start it in Fleets."), Finish())),
+        Step(expected("Stop the Launch Fleet", tools=("fleet_manage",)),
+             Stream(ToolCall("fleet-stop", "fleet_manage", stop), Finish("tool_calls"))),
+        Step(expected("interruptions"), Stream(Text("Launch is stopped."), Finish())),
+    )
+
+
+SCENARIOS["web_fleet_management"] = web_fleet_management
 
 
 def web_model_errors() -> Scenario:

@@ -27,7 +27,7 @@ pub(crate) fn group_description(group: &str) -> Option<&'static str> {
         "jobs" => "Inspect and control background jobs.",
         "agent" => "Delegate work to named agents and coordinate their progress.",
         "goal" => "Manage the active conversation goal.",
-        "fleet" => "Contact directly connected Root Sessions and read public Board posts.",
+        "fleet" => "Create a stopped Fleet or collaborate with peers during an active Run.",
         "scheduler" => "Manage scheduled tasks.",
         "todo" => "Track the current task list.",
         "mcp_resources" => "Browse and read MCP resources.",
