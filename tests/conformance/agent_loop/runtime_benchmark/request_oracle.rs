@@ -7,7 +7,7 @@
 //! - Core system prompt: `src/context/system_prompt.rs` (`DEFAULT_SYSTEM_PROMPT`)
 //! - Full-access reminder: `src/runtime/permission/reminder.rs`
 //! - Provider replay binding: `SHA256(provider_bytes || 0x00 || endpoint_bytes)`
-//! - Native contracts in `src/tools/native/{read,write,edit,find,grep,bash,todo}` and `src/tools/code_mode`
+//! - Native contracts in `src/tools/native/{read,write,edit,find,grep,bash,todo,fleet}` and `src/tools/code_mode`
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -46,7 +46,7 @@ Working guidelines:
 const FULL_ACCESS_PERMISSION_REMINDER: &str = "Execution permission mode: full_access. All selected tools remain visible. \
 Defaults are allowed without Auxiliary or ordinary human review. Effective explicit deny and ask resource settings still apply.";
 
-const EXPECTED_TOOL_NAMES: [&str; 8] = [
+const EXPECTED_TOOL_NAMES: [&str; 9] = [
     "read",
     "write",
     "edit",
@@ -55,9 +55,13 @@ const EXPECTED_TOOL_NAMES: [&str; 8] = [
     "bash",
     "todo_write",
     "codemode",
+    "fleet_create",
 ];
 
 fn expected_tool_id(name: &str) -> String {
+    if name == "fleet_create" {
+        return "native.fleet_create".into();
+    }
     format!("tool-{}", name.replace('_', "-"))
 }
 
@@ -115,6 +119,7 @@ fn assert_flat_tool_contract(tools: &[Value]) {
             "bash" => "command",
             "todo_write" => "todos",
             "codemode" => "code",
+            "fleet_create" => "operation_id",
             _ => unreachable!(),
         };
         assert!(

@@ -349,5 +349,34 @@
         ]
       }
     }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "fleet_create",
+      "description": "Create a stopped Fleet and join this Root in place. Use a unique operation_id. Ask the user to start it in Fleet. Only the user can activate it.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "max_active_members": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "operation_id",
+          "name",
+          "max_active_members"
+        ]
+      }
+    }
   }
 ]

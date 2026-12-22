@@ -47,6 +47,9 @@ async fn first_request(fixture: &Fixture, session: &SessionSnapshot, expected: &
         .map(|tool| tool["function"]["name"].as_str().unwrap())
         .collect();
     names.sort_unstable();
+    let mut expected = expected.to_vec();
+    expected.push("fleet_create");
+    expected.sort_unstable();
     assert_eq!(
         names,
         expected,
