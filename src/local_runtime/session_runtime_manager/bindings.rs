@@ -12,6 +12,10 @@ pub(crate) struct FleetManager {
 }
 
 impl FleetManager {
+    pub(crate) async fn publication_catalog(&self) -> super::super::session::SessionCatalog {
+        self.catalog.lock().await.clone()
+    }
+
     pub(crate) async fn create(
         &self,
         session: &SessionId,
@@ -141,17 +145,24 @@ impl SessionRuntimeManager {
         command: FleetCommand,
     ) -> Result<FleetOutcome, String> {
         let catalog = self.sessions.catalog.lock().await;
-        fleet::execute(&catalog.product, &command, || {
-            let FleetAction::Join {
-                session_id: session,
-                conversation_id: conversation,
-                ..
-            } = &command.action
-            else {
-                return Ok(());
-            };
-            validate_join(&catalog, &self.registry, session, conversation)
-        })
+        fleet::execute(
+            fleet::FleetContext {
+                root: &catalog.product,
+                catalog: Some(&catalog),
+            },
+            &command,
+            || {
+                let FleetAction::Join {
+                    session_id: session,
+                    conversation_id: conversation,
+                    ..
+                } = &command.action
+                else {
+                    return Ok(());
+                };
+                validate_join(&catalog, &self.registry, session, conversation)
+            },
+        )
     }
 
     pub(crate) async fn fleet_receipt(

@@ -431,6 +431,71 @@ async fn recruit_reader(
     (grant, reader, creator.id)
 }
 
+fn spawn_workspaces(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let base = dir.join("base");
+    let destination = dir.join("destination");
+    std::fs::create_dir(&base).unwrap();
+    std::fs::create_dir(&destination).unwrap();
+    std::fs::write(
+        destination.join("rustx.toml"),
+        "approval_mode = \"full_access\"\n",
+    )
+    .unwrap();
+    std::fs::write(destination.join("AGENTS.md"), "original").unwrap();
+    (base, destination)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fleet_board_freezes_catalog_labels_before_rename_and_departure() {
+    use crate::local_runtime::fleet::{self, BoardTarget, FleetAction, FleetCommand};
+    let dir = tempfile::tempdir().unwrap();
+    let manager = spawn_manager(dir.path());
+    let stop = tokio_util::sync::CancellationToken::new();
+    let driver = manager.run_fleet_driver(stop.clone());
+    tokio::pin!(driver);
+    tokio::select! {biased; () = &mut driver => panic!("driver stopped"), () = tokio::task::yield_now() => {}}
+    let (base, destination) = spawn_workspaces(dir.path());
+    let (grant, reader, _) = recruit_reader(&manager, base, &destination).await;
+    let root = manager.sessions.catalog.lock().await.product.clone();
+    manager
+        .sessions
+        .catalog
+        .lock()
+        .await
+        .rename(&reader.session_id, "Reviewer")
+        .unwrap();
+    manager
+        .fleet_command(FleetCommand {
+            command_id: "after-rename".into(),
+            action: FleetAction::Post {
+                fleet_id: grant.fleet.clone(),
+                run_id: grant.run.clone(),
+                body: "Review now".into(),
+                files: vec![],
+                target: BoardTarget::All,
+            },
+        })
+        .await
+        .unwrap();
+    manager
+        .fleet_command(FleetCommand {
+            command_id: "remove".into(),
+            action: FleetAction::Remove {
+                fleet_id: grant.fleet.clone(),
+                membership_id: reader.membership_id.clone(),
+                expected_revision: fleet::list(&root).unwrap()[0].revision.clone(),
+            },
+        })
+        .await
+        .unwrap();
+    let posts = fleet::page(&root, &grant.fleet, None).unwrap().posts;
+    assert_eq!(posts[0].recipient_names[&reader.membership_id], "Reviewer");
+    assert_eq!(posts[1].recipient_names[&reader.membership_id], "Reader");
+    stop.cancel();
+    driver.await;
+    manager.shutdown_workspace_machine().await.unwrap();
+}
+
 async fn recruit_writer(
     manager: &SessionRuntimeManager,
     grant: &FleetAuthority,
@@ -531,16 +596,7 @@ async fn recruit_writer(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fleet_spawn_reviews_registered_destinations_and_replays_the_bound_recruit() {
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().join("base");
-    let destination = dir.path().join("destination");
-    std::fs::create_dir(&base).unwrap();
-    std::fs::create_dir(&destination).unwrap();
-    std::fs::write(
-        destination.join("rustx.toml"),
-        "approval_mode = \"full_access\"\n",
-    )
-    .unwrap();
-    std::fs::write(destination.join("AGENTS.md"), "original").unwrap();
+    let (base, destination) = spawn_workspaces(dir.path());
     let manager = spawn_manager(dir.path());
     let stop = tokio_util::sync::CancellationToken::new();
     let driver = tokio::spawn({

@@ -6,7 +6,7 @@ use FleetAction::{Create, Disband, Join, Remove, SetEdge, SetLimit};
 
 fn run(root: &ProductRoot, id: &str, action: FleetAction) -> Result<FleetOutcome, String> {
     execute(
-        root,
+        FleetContext::without_catalog(root),
         &FleetCommand {
             command_id: id.to_owned(),
             action,
@@ -28,7 +28,7 @@ fn receipt_read_never_dispatches_an_uncommitted_command() {
     };
     assert_eq!(command_receipt(&root, &command).unwrap(), None);
     assert_eq!(list(&root).unwrap(), []);
-    let committed = execute(&root, &command, || Ok(())).unwrap();
+    let committed = execute(FleetContext::without_catalog(&root), &command, || Ok(())).unwrap();
     assert_eq!(command_receipt(&root, &command).unwrap(), Some(committed));
     command.action = Create {
         name: "second".into(),
@@ -140,7 +140,7 @@ fn board_pages_freeze_the_roster_and_reject_expired_runs() {
     assert!(oldest.before.is_none());
     let read = |grant: &FleetAuthority, args| {
         collaborate(
-            &root,
+            FleetContext::without_catalog(&root),
             root.root(),
             &FleetObserver::default(),
             grant,
@@ -171,7 +171,7 @@ fn board_pages_freeze_the_roster_and_reject_expired_runs() {
     assert_eq!(active(), None);
     assert!(read(&grant, serde_json::json!({})).is_err());
     assert!(run(&root, "late", post.clone()).is_err());
-    execute_prepared(&root, &close.command, || Ok(()), Some(vec![])).unwrap();
+    finish_intent(&root, close).unwrap();
     assert_eq!(pending(&root, 0, i64::MAX).unwrap(), []);
     start_run(&root, "restart");
     let fresh = active().unwrap();
@@ -278,7 +278,7 @@ fn approved_changes_bind_the_revision_and_recover_only_the_original_closure() {
     assert!(card::info(&root, &FleetObserver::default(), &peer_grant).is_err());
     let publish = |operation, target| {
         collaborate(
-            &root,
+            FleetContext::without_catalog(&root),
             root.root(),
             &FleetObserver::default(),
             &actor,
@@ -335,7 +335,7 @@ fn assert_peer_discovery(
     c: &FleetMember,
 ) {
     let info = collaborate(
-        root,
+        FleetContext::without_catalog(root),
         root.root(),
         &FleetObserver::default(),
         sender,
@@ -346,7 +346,7 @@ fn assert_peer_discovery(
     .unwrap();
     assert_eq!(info["membership_id"], a.membership_id);
     let peers = collaborate(
-        root,
+        FleetContext::without_catalog(root),
         root.root(),
         &FleetObserver::default(),
         sender,
@@ -395,8 +395,9 @@ fn member_publication_freezes_direct_edges_and_replays_only_for_the_original_sen
     edge("bc", &b, &c, true);
     assert_peer_discovery(&root, &sender, &a, &b, &c);
     let observer = FleetObserver::default();
+    let context = FleetContext::without_catalog(&root);
     let call = |who: &FleetAuthority, id: &str, tool: &str, args| {
-        collaborate(&root, root.root(), &observer, who, id, tool, args)
+        collaborate(context, root.root(), &observer, who, id, tool, args)
     };
     let post = |who: &FleetAuthority, id: &str, target, body: &str| {
         call(who, id, "fleet_post", json!({"target":target,"body":body}))
@@ -444,7 +445,7 @@ fn member_publication_freezes_direct_edges_and_replays_only_for_the_original_sen
         interruptions: vec![],
     };
     assert!(begin_close(&root, &close, &team.revision).unwrap());
-    execute_prepared(&root, &close.command, || Ok(()), Some(vec![])).unwrap();
+    finish_intent(&root, close).unwrap();
     assert!(eligible(&root, &original[0], &b).unwrap());
     run(
         &root,
@@ -478,7 +479,7 @@ fn file_references_use_the_sending_workspace_without_opening_the_file() {
     let args = json!({"target":{"kind":"all"}, "body":"Review", "files":[{"path":"missing.json"}]});
     let post = |cwd: &std::path::Path, args| {
         collaborate(
-            &root,
+            FleetContext::without_catalog(&root),
             cwd,
             &FleetObserver::default(),
             &grant,
@@ -655,7 +656,7 @@ fn disband_rolls_back_before_commit_and_replays_after_lost_reply() {
     {
         let mut db = open(&dir.path().join("fleet.sqlite3")).unwrap();
         let tx = db.transaction().unwrap();
-        apply(&tx, &action).unwrap();
+        apply(&tx, &action, None).unwrap();
     }
     assert!(binding(&root, &session_id).unwrap().is_some());
     let result = run(&root, "delete", action.clone()).unwrap();
@@ -678,9 +679,14 @@ fn rejected_join_replays_after_validation_changes() {
             conversation_id: ConversationId::generate(),
         },
     };
-    let rejected = execute(&root, &command, || Err("Busy".into()));
+    let rejected = execute(FleetContext::without_catalog(&root), &command, || {
+        Err("Busy".into())
+    });
     assert_eq!(rejected, Err("Busy".into()));
-    assert_eq!(execute(&root, &command, || Ok(())), rejected);
+    assert_eq!(
+        execute(FleetContext::without_catalog(&root), &command, || Ok(())),
+        rejected
+    );
     assert_eq!(list(&root).unwrap()[0].members, Vec::<FleetMember>::new());
 }
 

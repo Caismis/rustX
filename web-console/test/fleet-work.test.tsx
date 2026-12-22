@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentCard, Fleet, FleetTask, FleetTaskRequest } from '../../protocol/app-server/v103';
 import { FleetPage } from '../src/app/FleetPage';
 import { chooseCossOption } from './coss-select';
+import { RequestAdmissionDeferred, RpcFailure } from '../src/client/errors';
 import { Server } from './fixture';
 
 let server: Server;
@@ -122,11 +123,14 @@ it('keeps the next task draft when the previous creation finishes after dismissa
   expect(screen.getByLabelText('Task title')).toHaveProperty('value','Keep my draft');
 });
 
-it('retries a lost create reply with the same operation and payload only on request', async () => {
+it('keeps the original create ID after a lost result and a capacity refusal', async () => {
+  const committed = new Map<string, FleetTask>();
   server.handlers.set('fleet/task', operation => {
     if (operation.method !== 'fleet/task') throw new Error(operation.method);
     const {request} = operation.params;
-    if (request.kind === 'list') return {type:'fleet_task', result:{kind:'list', tasks:[]}};
+    if (request.kind === 'list') return {type:'fleet_task', result:{kind:'list', tasks:[...committed.values()]}};
+    if (request.kind !== 'create') throw new Error(request.kind);
+    if (!committed.has(request.operation_id)) committed.set(request.operation_id, task);
     return {type:'fleet_task', result:{kind:'task', task}};
   });
   mount();
@@ -134,16 +138,26 @@ it('retries a lost create reply with the same operation and payload only on requ
   await screen.findByText('No tasks yet');
   click('New task');
   change(await screen.findByLabelText('Task title'), 'New work');
-  const requests = vi.spyOn(server.client,'request').mockRejectedValueOnce(new Error('Lost reply'));
+  const dispatch = server.client.request.bind(server.client);
+  const requests = vi.spyOn(server.client,'request')
+    .mockImplementationOnce(async (...args) => {
+      await dispatch(...args);
+      throw new RpcFailure({code:-32000, message:'Lost reply', data:{kind:'outcome_unknown'}});
+    })
+    .mockRejectedValueOnce(new RequestAdmissionDeferred(1));
   click('Create task');
   await screen.findByText(/Lost reply/);
   expect(requests).toHaveBeenCalledTimes(1);
   expect(screen.getByLabelText('Task title')).toHaveProperty('value','New work');
   click('Retry same request');
+  await screen.findByText(/Client request capacity reached/);
+  click('Retry same request');
   await snapshot(within(screen.getByRole('dialog')), 'Original');
   expect(screen.queryByLabelText('Task title')).toBeNull();
   expect(requests.mock.calls[0][0]).toMatchObject({method:'fleet/task',params:{fleet_id:'team',request:{kind:'create',operation_id:expect.any(String),title:'New work'}}});
   expect(requests.mock.calls[1][0]).toEqual(requests.mock.calls[0][0]);
+  expect(requests.mock.calls[2][0]).toEqual(requests.mock.calls[0][0]);
+  expect(committed.size).toBe(1);
 });
 
 it.each(['complete','cancel'])('assigns across disconnected members while stopped and preserves terminal progress on %s', async terminal => {

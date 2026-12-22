@@ -274,12 +274,27 @@ fn receipt(db: &Connection, id: &str, action: &str) -> Result<Option<FleetOutcom
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct FleetContext<'a> {
+    pub root: &'a ProductRoot,
+    pub catalog: Option<&'a super::session::SessionCatalog>,
+}
+
+impl<'a> FleetContext<'a> {
+    pub(crate) fn without_catalog(root: &'a ProductRoot) -> Self {
+        Self {
+            root,
+            catalog: None,
+        }
+    }
+}
+
 pub(crate) fn execute(
-    root: &ProductRoot,
+    context: FleetContext<'_>,
     command: &FleetCommand,
     validate: impl FnOnce() -> Result<(), String>,
 ) -> Result<FleetOutcome, String> {
-    execute_prepared(root, command, validate, None)
+    execute_prepared(context, command, validate, None)
 }
 
 fn validate_command_id(id: &str) -> Result<(), String> {
@@ -309,39 +324,45 @@ pub(crate) fn command_receipt(
 }
 
 pub(crate) fn execute_prepared(
-    root: &ProductRoot,
+    context: FleetContext<'_>,
     command: &FleetCommand,
     validate: impl FnOnce() -> Result<(), String>,
     interruptions: Option<Vec<Interruption>>,
 ) -> Result<FleetOutcome, String> {
     validate_command_id(&command.command_id)?;
     let action = serde_json::to_string(&command.action).map_err(|e| e.to_string())?;
-    execute_action(root, command, validate, interruptions, &action)
+    execute_action(context, command, validate, interruptions, &action)
 }
 
 pub(crate) fn finish_intent(root: &ProductRoot, intent: Closing) -> Result<FleetOutcome, String> {
+    let context = FleetContext::without_catalog(root);
     if let Some(payload) = intent.agent_payload {
         execute_action(
-            root,
+            context,
             &intent.command,
             || Ok(()),
             Some(intent.interruptions),
             &payload,
         )
     } else {
-        execute_prepared(root, &intent.command, || Ok(()), Some(intent.interruptions))
+        execute_prepared(
+            context,
+            &intent.command,
+            || Ok(()),
+            Some(intent.interruptions),
+        )
     }
 }
 
 fn execute_action(
-    root: &ProductRoot,
+    context: FleetContext<'_>,
     command: &FleetCommand,
     validate: impl FnOnce() -> Result<(), String>,
     interruptions: Option<Vec<Interruption>>,
     action: &str,
 ) -> Result<FleetOutcome, String> {
     let id = &command.command_id;
-    let mut db = open(&root.root().join("fleet.sqlite3"))?;
+    let mut db = open(&context.root.root().join("fleet.sqlite3"))?;
     if let Some(result) = receipt(&db, id, action)? {
         return Ok(result);
     }
@@ -355,7 +376,7 @@ fn execute_action(
     board::check_closing(&tx, command, interruptions.is_some())?;
     let outcome = match validation {
         Err(reason) => Err(reason),
-        Ok(()) => match apply(&tx, &command.action) {
+        Ok(()) => match apply(&tx, &command.action, context.catalog) {
             Ok(mut result) => {
                 if let Some(reports) = interruptions {
                     result.interruptions = reports;
@@ -466,7 +487,11 @@ fn check_revision(action: &FleetAction, revision: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-fn apply(db: &Connection, action: &FleetAction) -> Result<FleetOutcome, Failure> {
+fn apply(
+    db: &Connection,
+    action: &FleetAction,
+    catalog: Option<&super::session::SessionCatalog>,
+) -> Result<FleetOutcome, Failure> {
     use FleetAction::{Create, Disband, Join, Post, Remove, SetEdge, SetLimit, Start, Stop};
     let Some(fleet_id) = action.fleet_id() else {
         let Create {
@@ -522,7 +547,7 @@ fn apply(db: &Connection, action: &FleetAction) -> Result<FleetOutcome, Failure>
             ..
         } => {
             outcome.message_id = Some(board::publish(
-                db,
+                board::Publication { db, catalog },
                 fleet_id,
                 run_id,
                 None,

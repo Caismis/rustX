@@ -124,7 +124,7 @@ async fn fleet_blocked_user_lane_does_not_stall_member_fifo_to_the_same_recipien
         for id in ["first", "second"] {
             command(&client, id, post(&team, id)).await;
             fleet::collaborate(
-                &root,
+                fleet::FleetContext::without_catalog(&root),
                 root.root(),
                 &f.manager.fleet_observer(),
                 &grant,

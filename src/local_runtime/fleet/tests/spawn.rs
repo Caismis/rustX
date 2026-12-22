@@ -53,7 +53,7 @@ fn retry_fences_old_leases_and_replays_one_direct_brief() {
     let conversation = ConversationId::generate();
     let bind = |reservation, brief| {
         bind(
-            &root,
+            crate::local_runtime::fleet::FleetContext::without_catalog(&root),
             &grant,
             reservation,
             &session,
@@ -132,7 +132,7 @@ fn invite_and_spawn_compete_for_one_slot() {
         assert_ne!(slot.is_ok(), invite.join().unwrap().is_ok());
         if let Ok(slot) = slot {
             bind(
-                &root,
+                crate::local_runtime::fleet::FleetContext::without_catalog(&root),
                 &grant,
                 &slot,
                 &SessionId::generate(),
@@ -206,7 +206,7 @@ fn stop_and_departure_revoke_capacity_and_late_binding() {
         .unwrap();
         assert!(
             bind(
-                &root,
+                crate::local_runtime::fleet::FleetContext::without_catalog(&root),
                 &grant,
                 &slot,
                 &SessionId::generate(),

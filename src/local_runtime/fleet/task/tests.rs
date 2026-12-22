@@ -23,9 +23,20 @@ fn command(root: &ProductRoot, action: FleetAction) -> FleetOutcome {
             interruptions: vec![],
         };
         assert!(begin_close(root, &close, &team.revision).unwrap());
-        return execute_prepared(root, &close.command, || Ok(()), Some(vec![])).unwrap();
+        return execute_prepared(
+            crate::local_runtime::fleet::FleetContext::without_catalog(root),
+            &close.command,
+            || Ok(()),
+            Some(vec![]),
+        )
+        .unwrap();
     }
-    execute(root, &command, || Ok(())).unwrap()
+    execute(
+        crate::local_runtime::fleet::FleetContext::without_catalog(root),
+        &command,
+        || Ok(()),
+    )
+    .unwrap()
 }
 
 struct Team {

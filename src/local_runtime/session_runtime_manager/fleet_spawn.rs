@@ -242,7 +242,10 @@ impl FleetManager {
             .map_err(|e| e.to_string())?;
         validate_join(&catalog, &manager.registry, &session, &conversation)?;
         let result = spawn::bind(
-            &root,
+            crate::local_runtime::fleet::FleetContext {
+                root: &root,
+                catalog: Some(&catalog),
+            },
             grant,
             &slot.reservation,
             &session,

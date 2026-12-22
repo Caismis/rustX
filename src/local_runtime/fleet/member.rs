@@ -58,7 +58,7 @@ pub(crate) struct BoardRead {
 }
 
 pub(crate) fn collaborate(
-    root: &ProductRoot,
+    context: super::FleetContext<'_>,
     workspace: &Path,
     observer: &crate::local_runtime::session_runtime_manager::status::FleetObserver,
     grant: &FleetAuthority,
@@ -66,6 +66,7 @@ pub(crate) fn collaborate(
     tool: &str,
     args: Value,
 ) -> Result<Value, String> {
+    let root = context.root;
     if !args.is_object() {
         return Err("Expected Fleet tool arguments".into());
     }
@@ -97,7 +98,7 @@ pub(crate) fn collaborate(
         }
         "fleet_post" => {
             let post = serde_json::from_value(args).map_err(|e| e.to_string())?;
-            publish(root, workspace, grant, operation, post)
+            publish(context, workspace, grant, operation, post)
         }
         _ => Err("Invalid Fleet tool or arguments".into()),
     }
@@ -117,7 +118,7 @@ pub(super) fn check_grant(db: &Connection, grant: &FleetAuthority) -> Result<Str
 }
 
 fn publish(
-    root: &ProductRoot,
+    context: super::FleetContext<'_>,
     workspace: &Path,
     grant: &FleetAuthority,
     operation: &str,
@@ -135,7 +136,7 @@ fn publish(
     }
     let id = format!("{POST_PREFIX}{}:{operation}", grant.membership);
     let action = serde_json::to_string(&(grant, &target, &body, &files)).expect("Member post");
-    let mut db = existing(root)?.ok_or("Fleet authority expired")?;
+    let mut db = existing(context.root)?.ok_or("Fleet authority expired")?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database)?;
@@ -147,7 +148,10 @@ fn publish(
         file.resolve(workspace)?;
     }
     let outcome = match board::publish(
-        &tx,
+        board::Publication {
+            db: &tx,
+            catalog: context.catalog,
+        },
         &grant.fleet,
         &grant.run,
         Some(&grant.membership),

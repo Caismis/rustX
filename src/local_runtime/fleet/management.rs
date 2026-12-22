@@ -118,6 +118,7 @@ pub(crate) fn create_and_join(
                 session_id: session.clone(),
                 conversation_id: conversation.clone(),
             },
+            None,
         )
     });
     let outcome = match result {
@@ -278,7 +279,7 @@ pub(crate) fn manage(
     ) {
         return close(tx, grant, id, payload, action);
     }
-    let result = match apply(&tx, &action) {
+    let result = match apply(&tx, &action, None) {
         Ok(outcome) => Ok(outcome),
         Err(Failure::Rejected(reason)) => Err(reason.into()),
         Err(Failure::Database(error)) => return Err(database(error)),

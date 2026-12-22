@@ -82,7 +82,7 @@ async fn fleet_workspace_reads_resident_facts_and_shares_the_task_revision_with_
         let MethodResult::FleetTask { result: FleetTaskResult::Task { task: created } } = call(&client, 32, task(create)).await else { panic!() };
         let root = ProductRoot::existing(&f.archive_root).unwrap();
         let grant = fleet::authority(&root, &member.session_id, &member.conversation_id).unwrap().unwrap();
-        let claimed = fleet::collaborate(&root, root.root(), &f.manager.fleet_observer(), &grant, "call", "fleet_task", serde_json::json!({
+        let claimed = fleet::collaborate(fleet::FleetContext::without_catalog(&root), root.root(), &f.manager.fleet_observer(), &grant, "call", "fleet_task", serde_json::json!({
             "kind":"claim", "operation_id":"claim", "task_id":created.task_id, "expected_revision":created.revision,
         })).unwrap();
         assert_eq!(claimed["task"]["assignee"], member.membership_id);

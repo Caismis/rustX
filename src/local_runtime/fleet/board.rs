@@ -120,22 +120,44 @@ pub struct Interruption {
     pub status: InterruptStatus,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Publication<'a> {
+    pub db: &'a Connection,
+    pub catalog: Option<&'a crate::local_runtime::session::SessionCatalog>,
+}
+
+impl Publication<'_> {
+    fn label(&self, session: &SessionId, claim: Option<String>) -> String {
+        claim
+            .or_else(|| {
+                let summary = self.catalog?.summary(session).ok()?;
+                summary
+                    .name
+                    .or_else(|| summary.generated_title.map(|title| title.text))
+                    .or(summary.preview)
+            })
+            .unwrap_or_else(|| session.to_string())
+    }
+}
+
 fn board_sender(
-    db: &Connection,
+    publication: &Publication<'_>,
     fleet: &str,
     sender: Option<&str>,
 ) -> Result<BoardSender, Failure> {
     let sender = match sender {
         None => BoardSender::User,
         Some(id) => {
-            let (session, conversation, name): (String, String, String) = db.query_row(
-                "SELECT m.session,m.conversation,COALESCE(c.name,m.session) FROM memberships m LEFT JOIN member_claims c ON c.membership=m.id WHERE m.id=? AND m.fleet=? AND m.departed=0",
+            let (session, conversation, name): (String, String, Option<String>) = publication.db.query_row(
+                "SELECT m.session,m.conversation,c.name FROM memberships m LEFT JOIN member_claims c ON c.membership=m.id WHERE m.id=? AND m.fleet=? AND m.departed=0",
                 [id, fleet], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            let session_id = SessionId::parse(session)
+                .map_err(|_| Failure::Rejected("Invalid stored Session"))?;
+            let name = publication.label(&session_id, name);
             BoardSender::Member {
                 binding: FleetMember {
                     membership_id: id.to_owned(),
-                    session_id: SessionId::parse(session)
-                        .map_err(|_| Failure::Rejected("Invalid stored Session"))?,
+                    session_id,
                     conversation_id: ConversationId::parse(conversation)
                         .map_err(|_| Failure::Rejected("Invalid stored Conversation"))?,
                 },
@@ -147,7 +169,7 @@ fn board_sender(
 }
 
 pub(super) fn publish(
-    db: &Connection,
+    publication: Publication<'_>,
     fleet: &str,
     run: &str,
     sender: Option<&str>,
@@ -155,6 +177,7 @@ pub(super) fn publish(
     body: &str,
     files: Vec<BoardFile>,
 ) -> Result<String, Failure> {
+    let db = publication.db;
     if files.len() > 16
         || files.iter().any(|file| {
             !std::path::Path::new(&file.path).is_absolute()
@@ -181,7 +204,7 @@ pub(super) fn publish(
         .optional()?
         .ok_or(Failure::Rejected("Fleet Run is not active"))?;
     let mut stmt = db.prepare(
-        "SELECT m.id,m.session,m.conversation,COALESCE(c.name,m.session) FROM memberships m
+        "SELECT m.id,m.session,m.conversation,c.name FROM memberships m
          LEFT JOIN member_claims c ON c.membership=m.id
          JOIN fleets f ON f.id=m.fleet
          WHERE m.fleet=?1 AND m.departed=0
@@ -200,11 +223,15 @@ pub(super) fn publish(
         {
             continue;
         }
-        recipient_names.insert(membership_id.clone(), row.get(3)?);
+        let session_id = SessionId::parse(row.get::<_, String>(1)?)
+            .map_err(|_| Failure::Rejected("Invalid stored Session"))?;
+        recipient_names.insert(
+            membership_id.clone(),
+            publication.label(&session_id, row.get(3)?),
+        );
         recipients.push(FleetMember {
             membership_id,
-            session_id: SessionId::parse(row.get::<_, String>(1)?)
-                .map_err(|_| Failure::Rejected("Invalid stored Session"))?,
+            session_id,
             conversation_id: ConversationId::parse(row.get::<_, String>(2)?)
                 .map_err(|_| Failure::Rejected("Invalid stored Conversation"))?,
         });
@@ -216,7 +243,7 @@ pub(super) fn publish(
             "Expected distinct reachable Fleet members",
         ));
     }
-    let sender = board_sender(db, fleet, sender)?;
+    let sender = board_sender(&publication, fleet, sender)?;
     let post = BoardPost {
         fleet_id: fleet.into(),
         fleet_name: name,

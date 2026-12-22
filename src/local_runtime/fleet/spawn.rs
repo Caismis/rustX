@@ -161,7 +161,7 @@ pub(crate) fn recover(root: &ProductRoot) -> Result<(), String> {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bind(
-    root: &ProductRoot,
+    context: super::FleetContext<'_>,
     grant: &FleetAuthority,
     reservation: &Reservation,
     session: &SessionId,
@@ -170,7 +170,7 @@ pub(crate) fn bind(
     incoming: &[String],
     outgoing: &[String],
 ) -> Result<SpawnResult, String> {
-    let mut db = existing(root)?.ok_or("Fleet authority expired")?;
+    let mut db = existing(context.root)?.ok_or("Fleet authority expired")?;
     let mut tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database)?;
@@ -189,6 +189,7 @@ pub(crate) fn bind(
                 session_id: session.clone(),
                 conversation_id: conversation.clone(),
             },
+            None,
         )
         .map_err(failure)?;
         let recruit = joined.membership_id.expect("Join creates a membership");
@@ -211,7 +212,10 @@ pub(crate) fn bind(
                 .map_err(database)?;
         }
         let message_id = board::publish(
-            &savepoint,
+            board::Publication {
+                db: &savepoint,
+                catalog: context.catalog,
+            },
             &grant.fleet,
             &grant.run,
             Some(&grant.membership),

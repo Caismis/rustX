@@ -14,7 +14,7 @@ use std::{os::unix::process::ExitStatusExt, process::Command};
 
 fn execute(root: &ProductRoot, id: &str, action: FleetAction) -> FleetOutcome {
     fleet::execute(
-        root,
+        fleet::FleetContext::without_catalog(root),
         &FleetCommand {
             command_id: id.into(),
             action,
@@ -146,7 +146,13 @@ fn fleet_writer_child() {
     };
     assert!(fleet::begin_close(&root, &intent, &revision()).unwrap());
     cut("closing");
-    fleet::execute_prepared(&root, &intent.command, || Ok(()), Some(vec![])).unwrap();
+    fleet::execute_prepared(
+        fleet::FleetContext::without_catalog(&root),
+        &intent.command,
+        || Ok(()),
+        Some(vec![]),
+    )
+    .unwrap();
     execute(
         &root,
         "restart",
@@ -174,7 +180,13 @@ fn fleet_writer_child() {
     )
     .unwrap();
     assert!(fleet::begin_close(&root, &deletion, &revision()).unwrap());
-    fleet::execute_prepared(&root, &deletion.command, || Ok(()), Some(vec![])).unwrap();
+    fleet::execute_prepared(
+        fleet::FleetContext::without_catalog(&root),
+        &deletion.command,
+        || Ok(()),
+        Some(vec![]),
+    )
+    .unwrap();
     cut("deleted");
 }
 
@@ -233,7 +245,13 @@ fn fleet_process_death_preserves_publication_and_exact_native_receipts() {
         if stage == "closing" {
             let intent = fleet::closing(&root).unwrap().remove(0);
             assert!(fleet::eligible(&root, &p, &p.recipients[0]).is_err());
-            fleet::execute_prepared(&root, &intent.command, || Ok(()), Some(vec![])).unwrap();
+            fleet::execute_prepared(
+                fleet::FleetContext::without_catalog(&root),
+                &intent.command,
+                || Ok(()),
+                Some(vec![]),
+            )
+            .unwrap();
         }
         for (index, m) in p.recipients.iter().enumerate() {
             let store = SqliteConversationStore::open(

@@ -251,8 +251,16 @@ impl FleetTools {
         let grant = self.grant.as_ref().ok_or("Missing Fleet membership")?;
         let operation = serde_json::to_string(&(occurrence, &invocation.id))
             .map_err(|error| error.to_string())?;
+        let catalog = if invocation.tool_name == "fleet_post" {
+            Some(self.binding.manager.publication_catalog().await)
+        } else {
+            None
+        };
         let result = fleet::collaborate(
-            &self.binding.root,
+            fleet::FleetContext {
+                root: &self.binding.root,
+                catalog: catalog.as_ref(),
+            },
             context.workspace.root(),
             &self.binding.observer,
             grant,

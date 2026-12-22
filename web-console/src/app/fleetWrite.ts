@@ -1,7 +1,7 @@
 import { randomUuid } from '../../../protocol/app-server/random';
 import type { AppServerClient } from '../client/app-server';
 import type { FleetAction, FleetCommand } from '../../../protocol/app-server/v103';
-import { RpcFailure, RequestNotDispatched } from '../client/errors';
+import { RpcFailure, RequestNotDispatched, isOutcomeUncertain } from '../client/errors';
 
 // A lost reply can outlive the page. Reconcile only identical writes on the same authority.
 const operations = new WeakMap<AppServerClient, Map<string, { id: string; action?: FleetAction }>>();
@@ -27,14 +27,21 @@ export async function fleetWrite<T>(client: AppServerClient, payload: unknown, s
     client.onAuthorityRetired(pending.clear.bind(pending));
   }
   const key = JSON.stringify(payload);
-  const id = pending.get(key)?.id ?? randomUuid();
-  pending.set(key, { id, action });
+  const previous = pending.get(key);
+  const id = previous?.id ?? randomUuid();
+  const operation = { id, action };
+  pending.set(key, operation);
   try {
     const result = await send(id);
     if (pending.get(key)?.id === id) pending.delete(key);
     return result;
   } catch (cause) {
-    if ((cause instanceof RpcFailure || cause instanceof RequestNotDispatched) && pending.get(key)?.id === id) pending.delete(key);
+    if (pending.get(key) === operation && cause instanceof RequestNotDispatched) {
+      if (previous) pending.set(key, previous);
+      else pending.delete(key);
+    } else if (cause instanceof RpcFailure && !isOutcomeUncertain(cause) && pending.get(key)?.id === id) {
+      pending.delete(key);
+    }
     throw cause;
   }
 }
