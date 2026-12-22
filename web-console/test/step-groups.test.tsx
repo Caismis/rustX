@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { AssistantContentBlock, ForegroundToolExecution, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v101';
+import type { AssistantContentBlock, ForegroundToolExecution, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v103';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { stepGroups } from '../src/bindings/step-groups';
 import { localeController } from '../src/locale/controller';
@@ -61,6 +61,11 @@ it.each(['standard', 'compact'] as const)('keeps a live process expanded with it
   act(() => conversationPreferences().update({ transcriptMode: mode }));
   const process = owner('running'), live = { ...snapshot(), conversation_id: 'c', attempt: { attempt_id: 'a', phase: { type: 'running' as const }, turn: 1, in_flight: { message_id: 'live-message', blocks: [{ type: 'reasoning' as const, block_index: 0, text: 'Thinking through the change' }] } } };
   const ui = render(<AgentTranscript snapshot={live}/>);
+  const liveLabel = '[data-step-process] > button [data-shimmer]';
+  expect(ui.container.querySelector(liveLabel)).toBeTruthy();
+  ui.rerender(<AgentTranscript snapshot={live} liveAttempt={false}/>);
+  expect(ui.container.querySelector(liveLabel)).toBeNull();
+  ui.rerender(<AgentTranscript snapshot={live}/>);
   const toggle = ui.container.querySelector('[data-step-process] > button') as HTMLButtonElement;
   fireEvent.click(toggle);
   const reasoning = ui.container.querySelector('[data-variant="think"]')!;

@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v101';
+import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v103';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';

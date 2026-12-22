@@ -263,3 +263,18 @@ it('header, sidebar and transcript agree on waiting and stopping without a work 
   expect(row.querySelector('[data-state]')?.getAttribute('data-state')).toBe('warning');
   expect(server.requests.filter(entry => entry.request.method === 'turn/interrupt')).toHaveLength(1);
 });
+
+it('stops timing a cached running attempt until its live subscription recovers', async () => {
+  const s = server = new Server();
+  s.snapshots.get('A')!.attempt = running();
+  await s.attached('A');
+  localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
+  await act(async () => { render(<App client={s.client} workspaceHost={s.workspaceHost} />); });
+  const target = s.target('A'), registration_id = s.registrations.get(JSON.stringify(target))!;
+  expect(document.querySelector('[data-chat-running]')).toBeTruthy();
+  await act(async () => s.socket.deliver({ jsonrpc: '2.0', method: 'session/observationUnavailable', params: { target, registration_id, message: 'unavailable' } }));
+  expect(document.querySelector('[data-chat-running]')).toBeNull();
+  expect(s.client.getSnapshot().views.A.snapshot?.attempt).toEqual(running());
+  await act(async () => s.client.refresh('A'));
+  expect(document.querySelector('[data-chat-running]')).toBeTruthy();
+});

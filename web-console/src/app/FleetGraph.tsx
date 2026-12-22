@@ -1,7 +1,7 @@
 import '@xyflow/react/dist/base.css';
 import { Background, BackgroundVariant, Handle, MarkerType, Panel, Position, ReactFlow, useReactFlow, type Node, type NodeProps } from '@xyflow/react';
 import { MaximizeIcon, MinusIcon, PlusIcon } from 'lucide-react';
-import type { AgentCard, Fleet } from '../../../protocol/app-server/v101';
+import type { AgentCard, Fleet } from '../../../protocol/app-server/v103';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../locale/react';
 import { useRef, useState } from 'react';

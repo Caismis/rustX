@@ -675,9 +675,9 @@ impl ClientInner {
                     binding.resolve(&Arc::new(reference));
             }
         }
-        self.materialize_trace(&mut checkpoint.snapshot, &checkpoint.read_cut, records)?;
         self.materialize_auxiliary_audit_frontier(&mut checkpoint, deadline)?;
         if !records.is_empty() {
+            self.materialize_trace(&mut checkpoint.snapshot, &checkpoint.read_cut, records)?;
             let collections = Arc::make_mut(&mut checkpoint.collections);
             collections.retain(|frontier| frontier.domain != "trace_updates");
             collections.push(
@@ -763,10 +763,6 @@ impl ClientInner {
         cut: &crate::observation::cut::CheckpointReadCut,
         records: &[crate::observation::trace::TraceCursor],
     ) -> Result<(), RuntimeClientError> {
-        #[cfg(test)]
-        if let Some(hook) = self.trace_cut_hook.lock().unwrap().take() {
-            hook();
-        }
         snapshot.trace_updates = super::super::trace::TraceProjection::at_cut(
             self.store.as_ref(),
             cut.source_cut

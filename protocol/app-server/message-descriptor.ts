@@ -1,4 +1,4 @@
-import type { RuntimeClientMessageDescriptor } from './v101.ts';
+import type { RuntimeClientMessageDescriptor } from './v103.ts';
 
 /** A Source-created descriptor carries positive process facts independently of its deferred body. */
 export function messageDescriptor(value: unknown): RuntimeClientMessageDescriptor | undefined {

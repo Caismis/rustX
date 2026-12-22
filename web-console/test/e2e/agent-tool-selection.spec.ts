@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AgentInspection, EffectiveToolRoute, ToolSelectionDocument } from '../../../protocol/app-server/v101';
+import type { AgentInspection, EffectiveToolRoute, ToolSelectionDocument } from '../../../protocol/app-server/v103';
 import { en } from '../../src/locale/dictionaries/settings';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { choose, connectRemote, openResourceModule } from './shell-actions';

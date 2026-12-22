@@ -311,8 +311,21 @@ async fn active_profile_selection_is_durable_and_reconnect_preserves_frozen_atte
         let (target, snapshot) = reattach(&reloaded, &target.session_id).await;
         assert_eq!(snapshot.model.as_ref().unwrap().configured, low);
         assert!(snapshot.attempt.is_none());
-        let historical: Vec<_> = snapshot
-            .trace
+        let MethodResult::Trace { page, .. } = call(
+            &reloaded,
+            105,
+            Method::Trace {
+                target: target.clone(),
+                before: None,
+                limit: 32,
+                records: Vec::new(),
+            },
+        )
+        .await
+        else {
+            panic!("historical request Trace page")
+        };
+        let historical: Vec<_> = page
             .records
             .iter()
             .filter(|record| record.kind == crate::observation::trace::TraceKind::Request)

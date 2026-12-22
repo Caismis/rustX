@@ -1,16 +1,17 @@
 import { JobItemHarness } from './job-item-harness';
-import { BackgroundJobs } from '../src/app/agent/BackgroundJobs';
+import { BackgroundJobs, JobsRunningIndicator } from '../src/app/agent/BackgroundJobs';
 import { localeController } from '../src/locale/controller';
 import { translator } from '../src/locale/translation';
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it } from 'vitest';
-import type { RuntimeClientAgent, RuntimeClientJob } from '../../protocol/app-server/v101';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { RuntimeClientAgent, RuntimeClientJob } from '../../protocol/app-server/v103';
 import { RpcFailure } from '../src/client/errors';
 import { RuntimeFacts as OtherActivity } from './runtime-facts';
 import { AgentCard } from '../src/app/components/ActivityCards';
 function RuntimeFacts(props: { snapshot: ReturnType<typeof snapshot>; client?: Server['client']; sessionId?: string }) { return <><OtherActivity snapshot={props.snapshot}/>{props.snapshot.jobs?.map(job => <JobItemHarness key={job.job_id} job={job} client={props.client} sessionId={props.sessionId}/>)}{props.snapshot.agents?.map(agent => <AgentCard key={agent.agent_id} agent={agent} client={props.client} sessionId={props.sessionId}/>)}</>; }
-import { Server, snapshot, childConversation } from './fixture';
+import { traceRecord } from './trace-fixture';
+import { Server, snapshot, childConversation, checkpoint } from './fixture';
 import { cfg3Effective } from './cfg3-data';
 import { Tool } from '../src/app/agent/Tool';
 beforeEach(() => { const host = document.createElement('div'); host.id = 'subagent-header-actions'; document.body.append(host); });
@@ -564,4 +565,65 @@ it('a running child keeps independent Send and Stop, and double Escape targets i
   expect(input.value).toBe('Keep this child draft'); expect(ui.container.querySelector('[data-agent-state="active"]')).toBeTruthy();
   expect(server.requests.filter(row => row.request.method === 'agent/interrupt')).toHaveLength(1);
   expect(server.requests.some(row => row.request.method === 'agent/sendMessage')).toBe(false);
+});
+
+it('recovers job ordering from the deferred Trace head when opening the panel', async () => {
+  const server = new Server(); servers.push(server);
+  const jobs = ['earlier', 'later'].map((job_id, i) => ({ handle: String(1000 + i), job_id, tool_name: 'bash', state: 'running' as const }));
+  const source = { ...snapshot(), jobs };
+  server.snapshots.set('A', source);
+  const deferred = checkpoint(source);
+  deferred.collections.push({ domain: 'trace.records', revision: deferred.cursor, total: '2', loaded: '0', next_offset: '0' });
+  server.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: deferred }));
+  await server.attached('A');
+  const records = jobs.map((job, i) => traceRecord(i + 1, { kind: 'background', native_id: job.job_id, timing: { started_at: `2026-10-19T12:00:0${i}Z` } }));
+  server.handlers.set('session/trace', () => ({ type: 'trace', refreshed: 0, page: { records, read_cut: checkpoint(source).read_cut } }));
+  const ui = render(<BackgroundJobs client={server.client} sessionId="A"/>);
+  await act(async () => {});
+  expect(ui.container.querySelector('[data-job-id]')?.getAttribute('data-job-id')).toBe('later');
+  expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(1);
+});
+
+it.each(['unavailable', 'disconnect', 'release'])('stops live jobs on %s and recovers the terminal duration', async loss => {
+  const server = new Server(); servers.push(server);
+  const job = { handle: '1000', job_id: 'build', tool_name: 'Build', state: 'running' as const };
+  const records = [traceRecord(1, { kind: 'background', native_id: job.job_id, timing: { started_at: '2026-10-19T12:00:00Z' } })];
+  const source = { ...snapshot(), jobs: [job], trace: { records } };
+  server.snapshots.set('A', source);
+  await server.attached('A');
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date('2026-10-19T12:00:05Z'));
+    const ui = render(<><JobsRunningIndicator client={server.client} sessionId="A" panelShown={false}/><BackgroundJobs client={server.client} sessionId="A"/></>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(ui.getByText('6s')).toBeTruthy();
+    expect(ui.container.querySelector('[data-jobs-running]')).toBeTruthy();
+    const target = server.target('A'), registration_id = server.registrations.get(JSON.stringify(target))!;
+    if (loss === 'unavailable') {
+      server.held.add('session/checkpoint');
+      act(() => server.socket.deliver({ jsonrpc: '2.0', method: 'session/observationUnavailable', params: { target, registration_id, message: 'offline' } }));
+    } else if (loss === 'disconnect') act(() => server.socket.close());
+    else await act(async () => { await server.client.release('A'); });
+    expect(ui.container.querySelector('[data-jobs-running]')).toBeNull();
+    expect(ui.getByText('Observation unavailable')).toBeTruthy();
+    expect(ui.container.querySelector('[data-state="ongoing"]')).toBeNull();
+    const frozen = ui.container.textContent;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(ui.container.textContent).toBe(frozen);
+    const finished = { ...source, jobs: [{ ...job, state: 'succeeded' as const, result: { status: { type: 'success' as const }, duration_ms: '8000' } }] };
+    if (loss === 'unavailable') {
+      expect(ui.getByText('6s')).toBeTruthy();
+      const request = await server.waitFor('session/checkpoint', 2);
+      await act(async () => server.socket.success(request, { type: 'checkpoint', checkpoint: checkpoint(finished, '2') }));
+    } else {
+      server.loaded.delete('A');
+      server.snapshots.set('A', finished);
+      await act(async () => {
+        if (loss === 'disconnect') await server.connect();
+        await server.client.attach('A');
+      });
+    }
+    expect(ui.queryByText('Observation unavailable')).toBeNull();
+    expect(ui.getByText('8s')).toBeTruthy();
+  } finally { vi.useRealTimers(); }
 });

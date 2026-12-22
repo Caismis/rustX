@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { IdCardIcon, PlusIcon, UserMinusIcon } from 'lucide-react';
-import type { AgentCard, Fleet, FleetCardResult } from '../../../protocol/app-server/v101';
+import type { AgentCard, Fleet, FleetCardResult } from '../../../protocol/app-server/v103';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DrawerDescription, DrawerFooter, DrawerHeader, DrawerPanel, DrawerTitle } from '@/components/ui/drawer';

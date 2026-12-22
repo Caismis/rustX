@@ -149,7 +149,7 @@ async fn t18_live_durable_only_and_reactivation_preserve_source_and_execution_id
     ));
 
     let retained =
-        assert_embedded_durable_trace(&host, &agent, &checkpoint, child.store.as_ref()).await;
+        assert_deferred_durable_trace(&host, &agent, &checkpoint, child.store.as_ref()).await;
     assert_reactivation(&directory, &parent, &attachment, old, &host, retained).await;
     parent.runtime.shutdown().await.unwrap();
 }
@@ -198,12 +198,12 @@ async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bo
         );
     let mut release = Some(release);
     let mut serve = Some(wired.serve);
-    let record_id = child
-        .host
-        .checkpoint()
-        .unwrap()
-        .snapshot
-        .trace
+    let RuntimeClientResult::TracePage { page, .. } =
+        child.host.inner.trace_page(None, 32, Vec::new()).unwrap()
+    else {
+        panic!("parked child Trace page");
+    };
+    let record_id = page
         .records
         .iter()
         .find(|record| record.kind == crate::observation::trace::TraceKind::Request)
@@ -410,7 +410,7 @@ fn original_terminal_field(trace: &crate::observation::trace::TracePage) -> Reta
         .records
         .iter()
         .find(|record| record.kind == TraceKind::Attempt && record.state == TraceState::Completed)
-        .expect("original Child terminal in the cold checkpoint Trace head");
+        .expect("original Child terminal in the cold Trace page");
     let TraceFieldSource::Value {
         domain,
         item_offset,
@@ -442,7 +442,7 @@ fn original_terminal_field(trace: &crate::observation::trace::TracePage) -> Reta
     }
 }
 
-async fn assert_embedded_durable_trace(
+async fn assert_deferred_durable_trace(
     host: &crate::runtime_client::RuntimeClientHost,
     agent: &AgentId,
     checkpoint: &crate::runtime_client::checkpoint::RuntimeClientCheckpoint,
@@ -451,17 +451,28 @@ async fn assert_embedded_durable_trace(
     use crate::observation::trace::TraceKind;
     use base64::Engine as _;
     let before = store.observation_read_cut().unwrap();
-    let trace = &checkpoint.snapshot.trace;
+    assert_eq!(
+        checkpoint.snapshot.trace.records,
+        [] as [crate::observation::trace::TraceRecord; 0]
+    );
+    let RuntimeClientResult::TracePage { page: trace, .. } = host
+        .inner
+        .agent_trace_via_inspection(agent, None, 32, Vec::new())
+        .await
+        .unwrap()
+    else {
+        panic!("durable agent Trace page");
+    };
     let cut = trace
         .read_cut
         .as_ref()
-        .expect("embedded Trace owns its original read cut");
+        .expect("durable Trace owns its original read cut");
     assert_eq!(cut.conversation_id, checkpoint.snapshot.conversation_id);
     assert_eq!(cut.activation_id, checkpoint.read_cut.activation_id);
     assert!(cut.activation_id.is_some());
     assert_eq!(cut.revision, 0);
     assert_eq!(cut.through, cut.source_cut.as_ref().unwrap().read.journal);
-    let field = original_terminal_field(trace);
+    let field = original_terminal_field(&trace);
     let chunk = host
         .inner
         .agent_checkpoint_value_read(

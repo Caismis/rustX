@@ -1828,7 +1828,7 @@ both clients require the current version.
 CFG3 intentionally replaces the previous development configuration and durable
 formats. There are no compatibility readers, aliases, trust commands, migration
 shims or persisted-effective-config fallbacks. Old split configuration files are
-not read. The durable store requires [Session format 3](durable-sessions.md). The catalog remains versionless. Author the
+not read. The durable store requires [Session format 4](durable-sessions.md). The catalog remains versionless. Author the
 current layout explicitly; retain old development data separately if needed.
 
 ## Child authority across activation boundaries

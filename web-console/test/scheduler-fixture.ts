@@ -1,4 +1,4 @@
-import type { ScheduleValue, ScheduleCommandResult, SessionTarget } from '../../protocol/app-server/v101';
+import type { ScheduleValue, ScheduleCommandResult, SessionTarget } from '../../protocol/app-server/v103';
 import { Server } from './fixture';
 import { cfg3Source } from './cfg3-data';
 export const nodeA = 'node_00000000-0000-7000-8000-000000000001';

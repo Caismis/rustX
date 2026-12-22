@@ -491,7 +491,7 @@ pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
     ),
 ];
 
-const SESSION_FORMAT: i32 = 3;
+const SESSION_FORMAT: i32 = 4;
 
 fn check_session_format(
     connection: &Connection,
@@ -510,7 +510,7 @@ fn check_session_format(
         return Ok(fresh);
     }
     Err(storage(format!(
-        "Unsupported Session store format {version} (expected {SESSION_FORMAT} for Agent Status reminder evidence). Open this Session with its original rustX build or start a new Session."
+        "Unsupported Session store format {version} (expected {SESSION_FORMAT}). Open this Session with its original rustX build or start a new Session."
     )))
 }
 

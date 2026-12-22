@@ -25,7 +25,7 @@ import { recordedToolDetails } from '../../bindings/recorded-tool-details';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness ui-trajectory/TrajectoryTable.tsx inspector; see PROVENANCE.md. */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { structuredPatch } from 'diff';
-import type { InFlightAssistantMessage, TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceLiveInspection, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v101';
+import type { InFlightAssistantMessage, TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceLiveInspection, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v103';
 import { writeClipboard } from '../../presentation/primitives/clipboard';
 import { jsonLabels } from './json-labels';
 import { JsonTree } from '../../presentation/primitives/JsonTree';
@@ -584,9 +584,9 @@ export interface TrajectoryInspectorProps {
   facet: TrajectoryFacet;
   onFacet: (facet: TrajectoryFacet) => void;
   detail?: TraceDetail | undefined;
-  inputCut?:import('../../../../protocol/app-server/v101').CheckpointReadCut;
+  inputCut?:import('../../../../protocol/app-server/v103').CheckpointReadCut;
   inputReader?:import('../../client/trace').TraceFieldReader;
-  detailPage?:import('../../../../protocol/app-server/v101').CheckpointPage;
+  detailPage?:import('../../../../protocol/app-server/v103').CheckpointPage;
   detailReader?:import('../../client/trace').TraceFieldReader;
   messageHistory?: TrajectoryRowActions['messageHistory'];
   loading?: boolean | undefined;

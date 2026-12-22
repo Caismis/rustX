@@ -1,7 +1,7 @@
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import { Braces, HardDrive } from 'lucide-react';
-import type { PythonAction, PythonOutcome, SourceScope } from '../../../../../protocol/app-server/v101';
+import type { PythonAction, PythonOutcome, SourceScope } from '../../../../../protocol/app-server/v103';
 import type { ProductHostWorkspaces } from '../../../../shared/workspaces/host';
 import { sameEndpoint } from '../../../../shared/workspaces/endpoint';
 import type { AppServerClient } from '../../../client/app-server';

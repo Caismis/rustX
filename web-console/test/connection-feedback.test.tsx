@@ -38,8 +38,9 @@ it('a new outage retires recovery confirmation and the rail retains its accessib
   act(() => server!.socket.close());
   expect(screen.getByRole('button', { name: 'Reconnect now' })).toBeTruthy();
   expect(screen.queryByRole('status', { name: 'Connected' })).toBeNull();
-  await act(async () => vi.advanceTimersByTime(3000));
-  expect(screen.getByRole('button', { name: 'Reconnect now' })).toBeTruthy();
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(server.sockets).toHaveLength(3);
+  expect(server.client.getSnapshot().connection).toBe('connected');
 });
 
 it('App exposes one physical outage control without a conversation-blocking banner or request replay', async () => {

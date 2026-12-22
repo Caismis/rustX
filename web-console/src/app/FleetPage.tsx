@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { EllipsisIcon, ListTodoIcon, MessagesSquareIcon, NetworkIcon, PlayIcon, PlusIcon, RefreshCwIcon, SearchIcon, SquareIcon, UsersIcon } from 'lucide-react';
 import { fleetWrite } from './fleetWrite';
-import type { Fleet, FleetAction, FleetOutcome, SessionSummary } from '../../../protocol/app-server/v101';
+import type { Fleet, FleetAction, FleetOutcome, SessionSummary } from '../../../protocol/app-server/v103';
 import type { SessionSummary as CatalogSession } from '../client/contracts';
 import type { AppServerClient } from '../client/app-server';
 import { actionError } from '../bindings/action-error';

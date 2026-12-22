@@ -336,7 +336,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       throw error;
     }
   }
-  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../shared/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v101.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
+  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../shared/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v103.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
     this.mutationScope(scope); validateDeliveryObservation(read, file);
     if (this.config.nativeFilesystem !== 'shared') throw new Error('Native filesystem observation unavailable on this Product Host');
     const probe = async (signal: AbortSignal) => {
@@ -798,7 +798,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   }
 
   private readSettings(id: string, approvalRevision?: string) {
-    return this.requestWorkspace<import('../../protocol/app-server/v101.ts').SourceSettings>({
+    return this.requestWorkspace<import('../../protocol/app-server/v103.ts').SourceSettings>({
       operation: 'read-settings', workspace_id: id, ...(approvalRevision && { approval_revision: approvalRevision }),
     });
   }
@@ -940,7 +940,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
           return { kind: 'check', report };
         }
         case 'write': {
-          const commit = (edit: import('../../protocol/app-server/v101.ts').WorkflowEdit) => client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: { kind: 'workflow', id: operation.id, edit } }, 'sources_written');
+          const commit = (edit: import('../../protocol/app-server/v103.ts').WorkflowEdit) => client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: { kind: 'workflow', id: operation.id, edit } }, 'sources_written');
           const acknowledgement = operation.edit.operation === 'replace' ? await withWorkflowDocument(client, request, target, operation.edit.document, reference => commit({ operation: 'replace', document: reference })) : await commit(operation.edit);
           let reread: WorkflowReread;
           try {

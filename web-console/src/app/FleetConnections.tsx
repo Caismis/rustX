@@ -1,4 +1,4 @@
-import type { Fleet, FleetAction } from '../../../protocol/app-server/v101';
+import type { Fleet, FleetAction } from '../../../protocol/app-server/v103';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../locale/react';
 import { fleetCss } from './fleetCss';

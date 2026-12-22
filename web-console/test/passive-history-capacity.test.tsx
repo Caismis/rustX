@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { waitFor as waitIdle } from 'xstate';
-import type { RuntimeClientTranscriptEntry, TraceRecord } from '../../protocol/app-server/v101';
+import type { RuntimeClientTranscriptEntry, TraceRecord } from '../../protocol/app-server/v103';
 import { isDurableColdRead } from '../src/client/cold-reads';
 import { RpcFailure } from '../src/client/errors';
 import { deriveSessionProductState } from '../src/bindings/session-product';
@@ -177,9 +177,8 @@ it.each(['residency_capacity', 'attachment_capacity'] as const)('%s supports pas
   });
 
   const opening = server.client.attach('A');
-  const attachingTrace = await server.waitFor('session/traceHistory', 1);
   await expect(opening).rejects.toThrow(/Operation rejected/);
-  server.reply(attachingTrace);
+  expect(server.requests.some(row => row.request.method === 'session/traceHistory')).toBe(false);
   await Promise.resolve();
   expect(isDurableColdRead(server.client.getSnapshot().views.A)).toBe(true);
   expect(server.client.getSnapshot().views.A.tracePreview).toBeUndefined();
@@ -295,9 +294,8 @@ it('passive Trajectory UI loads initial trace, paginates, selects and opens deta
   const navigation = routeFixture(server.client, server.workspaceHost);
   navigation.actor.send({ type: 'OPEN', destination: { kind: 'session', sessionId: 'B', sidebar: false } });
   await waitIdle(navigation.actor, snapshot => snapshot.matches('idle'));
-  server.reply(await server.waitFor('session/traceHistory', 1));
   await vi.waitFor(() => expect(server.client.getSnapshot().views.B.preview?.history.page.entries?.map(entry => entry.cursor)).toEqual(['1', '2']));
-  await vi.waitFor(() => expect(server.client.getSnapshot().views.B.tracePreview?.cache.page.records).toHaveLength(51));
+  expect(server.client.getSnapshot().views.B.tracePreview).toBeUndefined();
 
   const ui = await act(async () => render(<ConversationLive client={server.client} sessionId="B" mode="chat" disabled={false} onHistorical={() => {}}/>));
   await waitFor(() => expect(ui.getByLabelText('Canonical conversation').textContent).toContain('Completed fork answer.'));
@@ -305,6 +303,7 @@ it('passive Trajectory UI loads initial trace, paginates, selects and opens deta
   await act(async () => ui.rerender(<ConversationLive client={server.client} sessionId="B" mode="trajectory" disabled={false} onHistorical={() => {}}/>));
   expect(server.requests.filter(row => row.request.method === 'session/traceHistory')).toHaveLength(1);
   expect(ui.queryByLabelText('Canonical conversation')).toBeNull();
+  server.reply(await server.waitFor('session/traceHistory', 1));
   server.held.delete('session/traceHistory');
   await waitFor(() => expect(ui.getByRole('table', { name: 'Trace ledger' })).toBeTruthy());
   expect(ui.queryByLabelText('Canonical conversation')).toBeNull();
@@ -328,4 +327,36 @@ it('passive Trajectory UI loads initial trace, paginates, selects and opens deta
   expect(server.client.getSnapshot().views.B.tracePreview?.cache.selection?.id).toBe('trace:70');
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
   server.client.disconnect();
+});
+
+it('defers Trace across attach, native publication and reconnect until the first Trace request', async () => {
+  const server = new Server();
+  const initial = checkpoint(snapshot());
+  initial.snapshot.trace = { records: [], next_cursor: null };
+  server.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: initial }));
+  await server.attached('A');
+  const conversation = (mode: 'chat' | 'trajectory') =>
+    <ConversationLive client={server.client} sessionId="A" mode={mode} disabled={false} onHistorical={() => {}}/>;
+  const ui = await act(async () => render(conversation('chat')));
+  const published = checkpoint(snapshot(), '1');
+  await act(async () => {
+    server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: {
+      target: server.target('A'), cursor: '1', event: {
+        type: 'projection_transition', events: [{ type: 'trace_changed' }],
+        metadata: { read_cut: published.read_cut, content: published.content, collections: published.collections },
+      },
+    } });
+  });
+  expect(server.client.getSnapshot().views.A.cursor).toBe('1');
+  await act(async () => { await server.connect(); await server.client.attach('A'); });
+  expect(server.client.getSnapshot().views.A).toMatchObject({ cursor: '1', observationState: 'following' });
+  const reads = () => server.requests.filter(row => row.request.method.startsWith('session/trace'));
+  expect(reads()).toHaveLength(0);
+  const page = { read_cut: published.read_cut, records: [traceRecord(11, { has_detail: false })], next_cursor: null };
+  server.handlers.set('session/trace', () => ({ type: 'trace', refreshed: 0, page }));
+  await act(async () => ui.rerender(conversation('trajectory')));
+  await waitFor(() => expect(ui.getByRole('table', { name: 'Trace ledger' })).toBeTruthy());
+  expect(reads().map(row => row.request.method)).toEqual(['session/trace']);
+  expect(server.client.getSnapshot().views.A.trace?.page).toEqual(page);
+  expect(server.client.getSnapshot().views.A.trace?.readCuts?.['trace:11']).toEqual(published.read_cut);
 });

@@ -67,10 +67,10 @@ it('resumed Session replay repairs its independent Trace head without a new chec
   server = new Server();
   await server.attached('A');
   server.held.add('session/trace');
-  const published=checkpoint(snapshot(),'1');
+  const published = checkpoint(snapshot(), '1');
   server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:'1',event:{type:'projection_transition',events:[{type:'trace_changed'}],metadata:{read_cut:published.read_cut,content:published.content,collections:published.collections}}}});
+  const firstWork = server.client.loadInitialTrace('A');
   const first=await server.waitFor('session/trace',1);
-  const firstWork=server.client['traces']['traceReads'].get('A')!.work;
   const page={read_cut:{...rootCut(),revision:'1',through:'1'},records:[entry(10),entry(11,{state:'running'})]};
   server.socket.success(first,{refreshed:traceRefreshed(first),type:'trace',page});await firstWork;
   expect(server.client.getSnapshot().views.A.snapshot?.trace.records).toEqual([]);
@@ -489,10 +489,10 @@ it('native TraceChanged coalesces burst reads independently of Session enrichmen
   server = new Server(); await server.attached('A');
   server.held.add('session/trace');
   let cursor = 0;
-  const emit = (event: import('../../protocol/app-server/v101').RuntimeClientEvent) => server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(++cursor), event } });
+  const emit = (event: import('../../protocol/app-server/v103').RuntimeClientEvent) => server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(++cursor), event } });
   emit({ type: 'read_domains_updated', transcript: { entries: [] }, trace: {records:[],next_cursor:null} });
   expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(0);
-  emit({ type: 'trace_changed' });
+  const initial = server.client.loadInitialTrace('A');
   const first = await server.waitFor('session/trace', 1);
   for (let i = 0; i < 100; i++) emit({ type: 'trace_changed' });
   expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(1);
@@ -502,6 +502,7 @@ it('native TraceChanged coalesces burst reads independently of Session enrichmen
     if (server.client.getSnapshot().views.A.trace?.page.records.some(row => row.id === 'trace:2')) { stop(); resolve(); }
   }); });
   server.socket.success(second, {refreshed:traceRefreshed(second), type: 'trace', page: {read_cut:rootCut(), records: [entry(1), entry(2)] } });
+  await initial;
   await observed;
   expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(2);
   expect(server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(1);
@@ -568,10 +569,8 @@ it('cold trace supports paging and details without runtime attachment, and retir
   server.handlers.set('session/traceHistoryDetail', request => {if(request.method!=='session/traceHistoryDetail')throw Error('method');return {type:'session_trace_history_detail',conversation_id:'conversation-A',page:traceReceipt(detail(Number(request.params.record_id.slice(6)))).page};});
   const attach = server.client.attach('A');
   const opening = await server.waitFor('thread/resume', 1);
-  await new Promise(resolve => setTimeout(resolve, 0));
-  expect(server.client.getSnapshot().views.A.tracePreview?.cache.page.records).toEqual([entry(10)]);
+  await server.client.loadInitialTrace('A');
   expect(server.client.getSnapshot().views.A.target).toBeUndefined();
-  await server.client.loadEarlierTrace('A');
   expect(server.client.getSnapshot().views.A.tracePreview?.cache.page.records).toEqual([entry(9), entry(10)]);
   await server.client.loadTraceDetail('A', 'trace:9');
   expect(server.client.getSnapshot().views.A.tracePreview?.cache.details['trace:9']?.detail).toEqual(detail(9));

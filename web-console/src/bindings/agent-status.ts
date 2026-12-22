@@ -2,7 +2,7 @@ import { backgroundWork } from '../../../protocol/app-server/work-evidence';
 import { statusIdentity } from '../../../protocol/app-server/projection';
 import { jobStateLabel } from './status-labels';
 import type { Translate } from '../locale/translation';
-import type { AgentStatusView, RuntimeClientStatusSection, RuntimeClientProjectionHeadView, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v101';
+import type { AgentStatusView, RuntimeClientStatusSection, RuntimeClientProjectionHeadView, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v103';
 
 /** Where one composed Agent Status belongs, per the runtime's own published facts.
  *

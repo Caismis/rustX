@@ -15,7 +15,7 @@ import { modelPreferences, NewSessionModelPreference, selectSessionModel } from 
 import { inputTrigger } from '../src/app/composer/input-trigger';
 import { cfg3Source, cfg3Effective } from './cfg3-data';
 import { Server, snapshot, endpoint } from './fixture';
-import type { CatalogModelView, RuntimeClientEvent, RuntimeClientSnapshot, SessionModelConfig, SourceSettings } from '../../protocol/app-server/v101';
+import type { CatalogModelView, RuntimeClientEvent, RuntimeClientSnapshot, SessionModelConfig, SourceSettings } from '../../protocol/app-server/v103';
 import { firstSubmissions } from '../src/app/new-conversation/first-submit';
 
 vi.mock('../src/app/agent/AgentComposer', async original => {
@@ -382,7 +382,7 @@ it('restoring a cold selected view does not retire its own in-flight admission',
   await server.waitFor('thread/resume', 1);
   expect(input().disabled).toBe(false);
   expect(server.client.getSnapshot().views.A.preview?.conversationId).toBe('conversation-A');
-  expect(server.client.getSnapshot().views.A.tracePreview?.conversationId).toBe('conversation-A');
+  expect(server.client.getSnapshot().views.A.tracePreview).toBeUndefined();
 });
 
 it('cold composer reads native model and whole-conversation usage before runtime is ready', async () => {

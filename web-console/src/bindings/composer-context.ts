@@ -1,5 +1,5 @@
 import type { Translate } from '../locale/translation';
-import type { CollectionFrontier, RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask, UserContentBlock, UserInputBlock } from '../../../protocol/app-server/v101';
+import type { CollectionFrontier, RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask, UserContentBlock, UserInputBlock } from '../../../protocol/app-server/v103';
 
 /** `todos` is present exactly when the attached runtime composes Todo. An
  * empty list under a composed runtime is a current fact, not an absence. */

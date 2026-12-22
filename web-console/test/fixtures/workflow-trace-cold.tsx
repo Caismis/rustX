@@ -28,7 +28,9 @@ server.handlers.set('session/traceHistory', request => {
   return { type: 'session_trace_history', conversation_id: source.cut.conversation_id,
     page: { read_cut: source.cut, records: request.params.before
       ? [traceRecord(2, { kind: 'user', request: null, location: {}, preview: { text: 'Earlier cold history', truncated: false } })]
-      : [root], next_cursor: request.params.before ? null : 'trace:30' } };
+      : [root, ...Array.from({ length: 50 }, (_, index) => traceRecord(index + 100, {
+          kind: 'user', request: null, location: { attempt_id: index < 25 ? 'first' : 'second' },
+        }))], next_cursor: request.params.before ? null : 'trace:30' } };
 });
 const waiting = new Map<number, (failed?: boolean) => void>();
 let rounds = 0;
@@ -85,5 +87,7 @@ function Fixture() {
 createRoot(document.getElementById('root')!).render(<Fixture />);
 await server.connect();
 void server.client.attach('A');
+await server.waitFor('thread/resume', 1);
+await server.client.loadInitialTrace('A');
 
 declare global { interface Window { workflowColdTrace: { waiting(): number[]; epoch(): number | undefined; release(offset: number): void; reject(offset: number): void } } }

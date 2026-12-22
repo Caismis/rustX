@@ -6,7 +6,7 @@ use super::{
     RuntimeClientContextView, RuntimeClientCursor, RuntimeClientError, RuntimeClientSnapshot,
     bounded_diagnostic, bounded_outcome, deferred_live_block, inline_block_bytes,
 };
-use super::{ReadDomainValues, deferred_foreground_tool, merge_source_frontiers, stamp_trace_cut};
+use super::{ReadDomainValues, deferred_foreground_tool, merge_source_frontiers};
 
 impl CheckpointSeed {
     pub(crate) fn live_workflows_at(
@@ -212,31 +212,22 @@ impl CheckpointSeed {
             transcript,
             transcript_rows,
             occupancy,
-            trace,
             trace_total,
+            ..
         } = cut
-            .read(store)
+            .read_checkpoint(store)
             .map_err(RuntimeClientError::observation_store_error)?;
-        let mut trace = trace.ok_or_else(|| RuntimeClientError::ObservationUnavailable {
-            message: "complete checkpoint Trace head unavailable".into(),
-        })?;
         let mut seed = self.clone();
-        super::trace::repair_records(&mut trace.records, &seed.snapshot);
-        stamp_trace_cut(&mut trace, &seed.read_cut);
-        seed.source_frontiers.insert(
-            "trace.records".into(),
-            super::trace::checkpoint_frontier(
-                trace_total,
-                trace.records.len() as u64,
-                trace.next_cursor.as_ref(),
-            ),
-        );
+        let mut frontier = super::trace::checkpoint_frontier(trace_total, 0, None);
+        frontier.next_offset = (trace_total > 0).then_some(0);
+        seed.source_frontiers
+            .insert("trace.records".into(), frontier);
         seed.transcript_bindings = transcript.content.clone().into();
         seed.snapshot.transcript = (transcript).into();
         seed.transcript_head = transcript_rows;
         seed.snapshot.context.occupancy = occupancy;
         seed.snapshot.context.projection_head = projection_head;
-        seed.snapshot.trace = (trace).into();
+        seed.snapshot.trace = crate::observation::trace::TracePage::default().into();
         seed.trace_head = super::checkpoint::PreparedTraceHead::default();
         seed.prepared = prepared_capture::PreparedCaptures::default();
         seed.checkpoint_candidate()

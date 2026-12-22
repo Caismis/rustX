@@ -29,9 +29,13 @@ async fn completed_trace_fixture() -> (HostFixture, RuntimeClientCheckpoint, Che
     }
     fixture.host.projection_settled().await;
     let checkpoint = fixture.host.checkpoint().unwrap();
-    let record = checkpoint
-        .snapshot
-        .trace
+    let RuntimeClientResult::TracePage { page, .. } =
+        fixture.host.inner.trace_page(None, 32, Vec::new()).unwrap()
+    else {
+        panic!("explicit Trace page");
+    };
+    assert_eq!(page.read_cut.as_ref(), Some(&checkpoint.read_cut));
+    let record = page
         .records
         .iter()
         .find(|record| record.kind == crate::observation::trace::TraceKind::Request)
@@ -368,7 +372,22 @@ async fn trace_only_page_fault_defers_to_explicit_reads_and_same_cut_retry_succe
     let expected = RuntimeClientError::ObservationUnavailable {
         message: "native durable observation source is unavailable".into(),
     };
-    assert_eq!(inner.checkpoint().unwrap_err(), expected);
+    let checkpoint = inner.checkpoint().unwrap();
+    assert_eq!(checkpoint.read_cut.source_cut, before.source_cut);
+    assert_eq!(checkpoint.snapshot.trace.records, [] as [crate::observation::trace::TraceRecord; 0]);
+    let frontier = checkpoint
+        .collections
+        .iter()
+        .find(|item| item.domain == "trace.records")
+        .unwrap();
+    assert!(frontier.total > 0);
+    assert_eq!((frontier.loaded, frontier.next_offset), (0, Some(0)));
+    let (attachment, _) = fixture
+        .host
+        .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
+        .unwrap();
+    let subscription = attachment.subscribe_events(checkpoint.cursor).unwrap();
+    assert!(matches!(subscription.try_next(), EventDelivery::Pending));
     for _ in 0..2 {
         assert_eq!(
             inner.trace_page(None, 32, Vec::new()).unwrap_err(),

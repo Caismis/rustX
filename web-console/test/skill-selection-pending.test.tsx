@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import type { MethodResult, SourceSettings } from '../../protocol/app-server/v101';
+import type { MethodResult, SourceSettings } from '../../protocol/app-server/v103';
 import { AgentResources } from '../src/app/resources/subagents/AgentResources';
 import { ResourceBrowser } from '../src/app/resources/shared/ResourceBrowser';
 import { useSkillCatalog } from '../src/app/resources/skills/useSkillCatalog';

@@ -131,8 +131,6 @@ impl RuntimeClientHost {
             worker: tokio::sync::Mutex::new(ProjectionWorker::default()),
             projection_read: Arc::new(tokio::sync::Mutex::new(None)),
             #[cfg(test)]
-            trace_cut_hook: Mutex::new(None),
-            #[cfg(test)]
             publication_commit_hook: Mutex::new(None),
             #[cfg(test)]
             snapshot_read_hook: Mutex::new(None),
@@ -194,8 +192,6 @@ impl RuntimeClientHost {
             worker_started: AtomicBool::new(false),
             worker: tokio::sync::Mutex::new(ProjectionWorker::default()),
             projection_read: Arc::new(tokio::sync::Mutex::new(None)),
-            #[cfg(test)]
-            trace_cut_hook: Mutex::new(None),
             #[cfg(test)]
             publication_commit_hook: Mutex::new(None),
             #[cfg(test)]

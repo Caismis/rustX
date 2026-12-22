@@ -62,7 +62,7 @@ import { CommandDispatcher } from "../commands/dispatcher.ts";
 import type { ExpandTarget, PreferenceChange } from "../commands/outcome.ts";
 import type { DebugDiagnostics } from "../commands/presentation.ts";
 import { CODE_MODE_PAGE_SIZE, codeModeChild, codeModeDomain } from '../../../protocol/app-server/code-mode.ts';
-import type { CheckpointReadCut, CodeModeObservation } from '../../../protocol/app-server/v101.ts';
+import type { CheckpointReadCut, CodeModeObservation } from '../../../protocol/app-server/v103.ts';
 import { correlateTools } from "../presentation/tools.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import type { AppServerHost } from "../app-server/host.ts";
@@ -447,7 +447,7 @@ export class RustxTuiApp {
     this.#session = session;
     this.#sessionInfo = undefined;
     const checkpoint = session?.checkpoint;
-    const trace = checkpoint?.snapshot.trace;
+    const trace = session?.traceHead;
     this.#inputBoundaries = trace ? inputBoundaries(trace.records, requestSelections(trace, checkpoint?.read_cut)) : [];
     this.#dispatcher.setSession(session);
     const deletion = new SessionDeletionWorkflow(
@@ -476,6 +476,9 @@ export class RustxTuiApp {
         keepRequestInput: this.#requestInput !== undefined,
       });
       if (child !== undefined) this.#openChildTranscript(child);
+      requestCount = session.state.statistics?.model_requests;
+      this.#inputBoundaries = [];
+      loadDeferredBoundaries();
     });
     let requestCount = session.state.statistics?.model_requests;
     const refreshBoundaries = async (count: typeof requestCount) => {
@@ -486,6 +489,12 @@ export class RustxTuiApp {
       this.#inputBoundaries = [...rows.values()].slice(-32);
       this.#renderState(session.state);
     };
+    const loadDeferredBoundaries = () => {
+      if (!session.traceHead?.records.length && session.checkpoint?.collections.some(row => row.domain === 'trace.records' && row.next_offset != null)) {
+        void refreshBoundaries(requestCount).catch(() => {});
+      }
+    };
+    loadDeferredBoundaries();
     let configurationNotice:string|undefined;
     let observationNotice:string|undefined;
     this.#removeStateListener = session.onState((state) => {

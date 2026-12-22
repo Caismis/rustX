@@ -1,6 +1,6 @@
 import{traceReceipt}from'./fixture';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult } from '../../protocol/app-server/v101';
+import type { MethodResult } from '../../protocol/app-server/v103';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
 import { checkpoint, Server, snapshot } from './fixture';
 import { traceRecord, requestDetail } from './trace-fixture';
@@ -142,7 +142,12 @@ it('a mismatched native Conversation cannot gain observation authority or retarg
 
 it.each(['session/statistics', 'session/history', 'session/traceHistory'] as const)('cold scope rejects another Conversation from %s', async method => {
   const s = await setup(); s.held.add('thread/resume'); s.held.add(method); const finished = readBarrier(s, method);
-  const open = s.client.attach('A', 'left'); const request = await s.waitFor(method, 1);
+  const open = s.client.attach('A', 'left');
+  if (method === 'session/traceHistory') {
+    await s.waitFor('thread/resume', 1);
+    void s.client.loadInitialTrace('A');
+  }
+  const request = await s.waitFor(method, 1);
   expect(request.params).toMatchObject({session_id:'A',node_id:'left'});
   const result: MethodResult = method === 'session/statistics' ? { type: 'session_statistics', conversation_id: 'wrong', read_cut: checkpoint({...snapshot(),conversation_id:'wrong'}).read_cut, statistics: { turns: '99', steps: '0', completed_responses: '0', model_requests: '0', requests_with_usage: '0' } }
     : method === 'session/traceHistory' ? { type: 'session_trace_history', conversation_id: 'wrong', page: { records: [traceRecord(99)] } }
@@ -159,7 +164,7 @@ it('late cold A statistics and Trace detail cannot overwrite B evidence', async 
   const s = await setup(); s.held.add('thread/resume'); s.held.add('session/statistics'); s.held.add('session/traceHistoryDetail');
   const finished = readBarrier(s, 'session/statistics'), a = s.client.attach('A', 'left');
   const oldStatistics = await s.waitFor('session/statistics', 1);
-  await published(s, () => !!s.client.getSnapshot().views.A.tracePreview);
+  await s.client.loadInitialTrace('A');
   const detail = s.client.loadTraceDetail('A', 'trace:1'), oldDetail = await s.waitFor('session/traceHistoryDetail', 1);
   const release = s.client.release('A'), b = s.client.attach('A', 'right');
   const refused = expect(b).rejects.toThrow('already resident');

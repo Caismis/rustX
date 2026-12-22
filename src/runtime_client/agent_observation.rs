@@ -1208,10 +1208,6 @@ impl ClientInner {
             {
                 return Err(RuntimeClientError::ReadCutExpired);
             }
-            let trace = &mut checkpoint.snapshot.trace;
-            if trace.read_cut.is_some() || !trace.records.is_empty() || !trace.updates.is_empty() {
-                bind_cold_agent_trace(trace, &captured)?;
-            }
             checkpoint.read_cut.activation_id = Some(captured.activation_id);
             Ok(checkpoint)
         })

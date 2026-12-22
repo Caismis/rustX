@@ -730,7 +730,7 @@ pub(super) fn journal_witness(
             if value.owner == Some(crate::observation::RequestOwnerKind::Agent) =>
         {
             "SELECT max(c.message_ordinal) FROM request_documents r
-             CROSS JOIN json_each(r.content, '$.snapshot.request_context_ids') ids
+             CROSS JOIN json_each(r.request_context_ids) ids
              CROSS JOIN conversation_entries c ON c.message_id=ids.value
              WHERE r.wire_sequence=?1"
         }

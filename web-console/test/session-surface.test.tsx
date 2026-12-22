@@ -11,7 +11,7 @@ import { sessionDeletionNotice } from '../src/bindings/session-deletion';
 import { deriveSessionProductState } from '../src/bindings/session-product';
 import { Server, endpoint, interaction, snapshot } from './fixture';
 import { cfg3Effective, cfg3Source } from './cfg3-data';
-import type { RuntimeClientSnapshot, RuntimeClientSessionDeletionResult } from '../../protocol/app-server/v101';
+import type { RuntimeClientSnapshot, RuntimeClientSessionDeletionResult } from '../../protocol/app-server/v103';
 
 let server: Server;
 beforeEach(() => {
@@ -660,7 +660,7 @@ it('routes metadata invalidation by Session identity alone', async () => {
 const previews = () => Object.fromEntries(server.client.getSnapshot().sessions.map(row => [row.id, row.preview ?? null]));
 const reads = (id?: string) => server.requests.filter(({ request }) => request.method === 'session/summary'
   && (!id || ('session_id' in request.params && request.params.session_id === id))).length;
-function freeze(request: import('../../protocol/app-server/v101').Request) { server.commit(request); return request; }
+function freeze(request: import('../../protocol/app-server/v103').Request) { server.commit(request); return request; }
 async function settle() { for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); }); }
 
 it('A1 an invalidation observed before an initial list introduces its row still converges', async () => {

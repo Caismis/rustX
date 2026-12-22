@@ -5,7 +5,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { BookOpenIcon, BotIcon, ChevronRightIcon, MoreHorizontalIcon, WebhookIcon, WorkflowIcon, WrenchIcon } from 'lucide-react';
 import type { AppServerClient } from '../../../client/app-server';
 import { HookReview } from '../HooksPage';
-import type { MethodResult, PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, PluginSourceId, ResourcePermissionSet } from '../../../../../protocol/app-server/v101';
+import type { MethodResult, PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, PluginSourceId, ResourcePermissionSet } from '../../../../../protocol/app-server/v103';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';

@@ -324,11 +324,15 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await expect(goal.getByRole('button', { name: 'Resume goal' })).toBeVisible();
     await page.screenshot({ path: 'test-results/composer-mobile.png', fullPage: true });
     await page.setViewportSize({ width: 1440, height: 1000 });
+    const beforeTrajectory = wire.responses.length;
     await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();
     const trajectory = page.getByRole('region', { name: 'Trajectory', exact: true });
-    const history = (await checkpoint()).checkpoint.snapshot.trace.records;
-    const request = history.find((row: any) => row.request?.context_additions.some((context: any) => context.context_kind === 'agent_status'));
-    expect(request).toBeTruthy();
+    const statusRequest = () => wire.responses.slice(beforeTrajectory)
+      .filter(row => row.method === 'session/trace')
+      .flatMap(row => row.result.page.records)
+      .find(row => row.request?.context_additions.some((context: any) => context.context_kind === 'agent_status'));
+    await expect.poll(statusRequest).toBeTruthy();
+    const request = statusRequest();
     if (!request?.request) throw new Error('Native Trace lacks the historical Agent Status request.');
     const requestModel = request.request.model;
     expect(typeof requestModel).toBe('string');

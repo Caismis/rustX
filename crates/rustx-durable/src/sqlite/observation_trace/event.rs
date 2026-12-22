@@ -490,7 +490,7 @@ fn core_data(
                 request_id.as_str(),
             )?;
             let frozen: Option<(u32, String)> = connection.query_row_cached(
-                "SELECT content->>'$.snapshot.identity.retry_number', content->>'$.snapshot.provisional_message_id'
+                "SELECT request_retry_number, request_provisional_id
                    FROM request_documents WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='request' AND key=?2 AND wire_sequence=?3",
                 params![event.conversation_id.as_str(), request_id.as_str(), event.sequence],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -1110,7 +1110,7 @@ pub fn producing_request(
             crate::sqlite::event_owner_key::attempt_parameter!("?1"),
             " AND e.turn_key = (", crate::sqlite::event_owner_key::turn!("?2"),
             ") AND e.event_kind='model_request_started' AND e.wire_sequence<?3 ",
-            "AND r.content->>'$.snapshot.provisional_message_id'=?4"
+            "AND r.request_provisional_id=?4"
         ),
         params![attempt.as_str(), step.as_str(), event.sequence, message_id.as_str()],
         |row| row.get(0),

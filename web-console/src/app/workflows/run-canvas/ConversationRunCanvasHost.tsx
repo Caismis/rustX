@@ -7,7 +7,7 @@ import type {
   RuntimeClientInteractionHeader,
   WorkflowRunView,
   WorkflowRunId,
-} from '../../../../../protocol/app-server/v101';
+} from '../../../../../protocol/app-server/v103';
 import { checkpointReadCutKey } from '../../../../../protocol/app-server/content-identity';
 import type { AppServerClient } from '../../../client/app-server';
 import type { Observation } from '../../../client/session-lifecycle/port';

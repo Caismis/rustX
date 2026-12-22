@@ -1,5 +1,5 @@
 import { checkpointReadCutKey } from './content-identity.ts';
-import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, ForegroundToolExecution } from './v101.ts';
+import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, ForegroundToolExecution } from './v103.ts';
 
 export const liveDomains = { blocks: 'attempt.in_flight.blocks', calls: 'attempt.foreground' } as const;
 

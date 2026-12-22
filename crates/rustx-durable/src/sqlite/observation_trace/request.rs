@@ -98,7 +98,7 @@ pub fn context(
     }
     let total: Option<u64> = connection
         .query_row(
-            "SELECT json_array_length(content,'$.snapshot.request_context_ids') FROM request_documents WHERE kind='request' AND wire_sequence=?1",
+            "SELECT json_array_length(request_context_ids) FROM request_documents WHERE kind='request' AND wire_sequence=?1",
             [start],
             |row| row.get(0),
         )
@@ -116,9 +116,9 @@ pub fn context(
         "SELECT ids.key, c.message_ordinal, metadata.value->'$.producer',
                 EXISTS(SELECT 1 FROM conversation_entries WHERE event_message_id=ids.value AND event_kind='context_contribution_emitted' AND event_request_id=r.key AND wire_sequence<=?4)
          FROM request_documents r
-         JOIN json_each(r.content, '$.snapshot.request_context_ids') ids
+         JOIN json_each(r.request_context_ids) ids
          LEFT JOIN conversation_entries c ON c.message_id = ids.value
-         LEFT JOIN json_each(r.content, '$.snapshot.contributions') metadata
+         LEFT JOIN json_each(r.request_contributions) metadata
            ON metadata.value->>'$.message_id' = ids.value
          WHERE r.kind = 'request' AND r.wire_sequence = ?1 AND ids.key >= ?2 AND ids.key < ?3
          ORDER BY ids.key",
