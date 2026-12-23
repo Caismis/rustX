@@ -1,4 +1,4 @@
-import type { ContentRef } from '../../../protocol/app-server/v103';
+import type { ContentRef } from '../../../protocol/app-server/v104';
 import type { ContentCache } from '../../../protocol/app-server/content-cache';
 import type { ByteReader } from '../../../protocol/app-server/stream-original';
 

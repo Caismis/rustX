@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import type { PythonAction, PythonOutcome } from '../../protocol/app-server/v103';
+import type { PythonAction, PythonOutcome } from '../../protocol/app-server/v104';
 import { useChecks } from '../src/app/resources/python/useChecks';
 import { PythonDetail } from '../src/app/resources/python/PythonDetail';
 import { argumentsFor } from '../src/app/resources/python/Trial';

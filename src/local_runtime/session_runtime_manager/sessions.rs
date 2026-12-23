@@ -66,6 +66,11 @@ impl Drop for CreationReservation {
     }
 }
 
+enum DeletionMode {
+    RetireResidents,
+    UnusedOnly,
+}
+
 impl SessionRuntimeManager {
     pub(crate) async fn archive_thread(
         &self,
@@ -307,22 +312,62 @@ impl SessionRuntimeManager {
         session: &SessionId,
         revision: &str,
     ) -> Result<super::super::session::deletion::SessionDeleteResult, RuntimeManagerError> {
+        self.delete_with_mode(session, revision, DeletionMode::RetireResidents)
+            .await
+    }
+
+    pub(super) fn cleanup_busy(registry: &super::RegistryState, session: &SessionId) -> bool {
+        registry.retiring_sessions.contains(session)
+            || !registry.session_entries(session).is_empty()
+    }
+
+    fn reserve_cleanup(
+        &self,
+        registry: &super::RegistryState,
+        session: &SessionId,
+    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, RuntimeManagerError> {
+        if Self::cleanup_busy(registry, session) {
+            return Err(error("Session is resident or busy"));
+        }
+        self.execution.reserve_idle_execution(session)
+    }
+
+    pub(crate) async fn cleanup_session(
+        &self,
+        session_id: SessionId,
+        revision: String,
+    ) -> Result<super::super::session::deletion::SessionDeleteResult, RuntimeManagerError> {
+        self.delete_with_mode(&session_id, &revision, DeletionMode::UnusedOnly)
+            .await
+    }
+
+    async fn deletion_conflict(
+        &self,
+        session: &SessionId,
+        revision: &str,
+    ) -> Option<super::super::session::deletion::SessionDeleteResult> {
+        use super::super::session::deletion::SessionDeleteResult;
         match self.sessions.delete_preview(session).await {
-            result @ (super::super::session::deletion::SessionDeleteResult::Blocked { .. }
-            | super::super::session::deletion::SessionDeleteResult::NotFound { .. }) => {
-                return Ok(result);
+            result @ (SessionDeleteResult::Blocked { .. }
+            | SessionDeleteResult::NotFound { .. }) => Some(result),
+            SessionDeleteResult::Preview { preview } if preview.target_revision != revision => {
+                Some(SessionDeleteResult::Stale {
+                    session_id: preview.session_id,
+                    actual_revision: preview.target_revision,
+                })
             }
-            super::super::session::deletion::SessionDeleteResult::Preview { preview }
-                if preview.target_revision != revision =>
-            {
-                return Ok(
-                    super::super::session::deletion::SessionDeleteResult::Stale {
-                        session_id: preview.session_id,
-                        actual_revision: preview.target_revision,
-                    },
-                );
-            }
-            _ => {}
+            _ => None,
+        }
+    }
+
+    async fn delete_with_mode(
+        &self,
+        session: &SessionId,
+        revision: &str,
+        mode: DeletionMode,
+    ) -> Result<super::super::session::deletion::SessionDeleteResult, RuntimeManagerError> {
+        if let Some(result) = self.deletion_conflict(session, revision).await {
+            return Ok(result);
         }
         let workspace = self
             .execution_session_workspace(session)
@@ -335,10 +380,26 @@ impl SessionRuntimeManager {
             let catalog = self.sessions.catalog.lock().await;
             catalog.require_unbound(session).map_err(error)?;
             let mut registry = self.registry.0.lock().expect("registry mutex");
+            let admission_permits = match mode {
+                DeletionMode::RetireResidents => None,
+                DeletionMode::UnusedOnly => {
+                    let Ok(permit) = self.reserve_cleanup(&registry, session) else {
+                        use super::super::session::deletion::{
+                            DeletionBlocker, SessionDeleteResult,
+                        };
+                        return Ok(SessionDeleteResult::Blocked {
+                            session_id: session.clone(),
+                            reason: DeletionBlocker::ResourceConflict,
+                        });
+                    };
+                    permit
+                }
+            };
             if !registry.retiring_sessions.insert(session.clone()) {
                 return Err(error("Session retirement already owns admission"));
             }
             let endpoint = self.execution.close_session_admission(session);
+            drop(admission_permits);
             registry.failed_submissions.retain(|_, flight| {
                 let (owner, _) = flight.target.get().expect("failed initialization target");
                 owner != session

@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
-import type { SourcePolicyDocument, SourceSettings, SourceScope, WorkflowToolChoice } from '../../../../../protocol/app-server/v103';
+import type { SourcePolicyDocument, SourceSettings, SourceScope, WorkflowToolChoice } from '../../../../../protocol/app-server/v104';
 import { mcpCss } from '../mcp/mcpCss';
 import { toggleSource } from './sourcePolicy';
 import { Switch } from '@/components/ui/switch';

@@ -46,7 +46,7 @@ async fn fleet_binding_survives_detach_and_invalidates_another_clients_deletion_
                 conversation_id: session.active_conversation_id.clone(),
             }).await;
         }
-        let MethodResult::Fleets { fleets } = call(&b, 2, Method::FleetList {}).await else { panic!("expected roster") };
+        let MethodResult::Fleets { fleets, next: None } = call(&b, 2, Method::FleetList { after: None }).await else { panic!("expected roster") };
         assert_eq!(fleets[0].members.len(), 2);
         for method in [
             Method::SessionSwitchNode { target: target.clone(), node_id: root.active_node.clone() },
@@ -64,7 +64,7 @@ async fn fleet_binding_survives_detach_and_invalidates_another_clients_deletion_
         assert_eq!(reloaded.conversation_id, target.conversation_id);
         assert_ne!(reloaded.runtime_incarnation, target.runtime_incarnation);
         command(&a, "disband", FleetAction::Disband { fleet_id, expected_revision: fleets[0].revision.clone() }).await;
-        assert!(matches!(call(&b, 5, Method::FleetList {}).await, MethodResult::Fleets { fleets } if fleets.is_empty()));
+        assert!(matches!(call(&b, 5, Method::FleetList { after: None }).await, MethodResult::Fleets { fleets, next: None } if fleets.is_empty()));
         call(&b, 6, Method::SessionCheckpoint { target: reloaded, trace_records: vec![] }).await;
         for session in &f.sessions[..2] {
             let current = f.manager.session_controller().read_session(&session.id).await.unwrap();

@@ -1014,6 +1014,7 @@ impl AppServerConnection {
                 | Method::FleetTask { .. }
                 | Method::FleetCard { .. }
                 | Method::FleetCommand { .. }
+                | Method::FleetCleanupSession { .. }
                 | Method::SessionDelete { .. }
                 | Method::SessionFork { .. }
                 | Method::SessionForkProjection { .. }

@@ -1,4 +1,4 @@
-import type { AttachmentTarget, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v103';
+import type { AttachmentTarget, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v104';
 import { FILE_PREVIEW_LIMITS, type FileBytes, type FileReadOptions } from '../../shared/file-preview';
 import { WorkspaceHostError } from '../../shared/workspaces/host';
 import type { ConnectionRequest } from './contracts';

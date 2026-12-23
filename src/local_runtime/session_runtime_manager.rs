@@ -29,6 +29,7 @@ mod execution;
 pub(crate) use bindings::FleetManager;
 mod fleet_delivery;
 mod fleet_spawn;
+pub mod resources;
 pub(crate) use execution::standing_plugin_authority;
 pub(crate) use fleet_spawn::{SpawnRequest, SpawnReview};
 mod lifecycle;

@@ -3,7 +3,7 @@ import {applicationReceipt} from './fixture';
 import {readCut} from './fixture';
 import { checkpoint } from "./fixture";
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v103';
+import type { RuntimeClientSnapshot } from '../../protocol/app-server/v104';
 import { interactionKey } from '../src/client/contracts';
 import { OutcomeUncertain, RequestNotDispatched, RpcFailure } from '../src/client/errors';
 import { conversation } from '../src/bindings/projection';
@@ -51,10 +51,10 @@ describe('native App Server connection', () => {
     const s = server(); await s.connect();
     expect(s.client.getSnapshot().connection).toBe('connected');
     expect(s.client.getSnapshot().capabilities).toEqual(s.capabilities);
-    expect(s.requests[0].request).toMatchObject({ method: 'initialize', params: { protocol_version: 103 } });
+    expect(s.requests[0].request).toMatchObject({ method: 'initialize', params: { protocol_version: 104 } });
     expect(JSON.stringify(s.client.getSnapshot())).not.toContain(TOKEN);
   });
-  it.each([101, 102])('rejects v%i before sending Fleet requests', async version => {
+  it.each([101, 102, 103])('rejects v%i before sending Fleet requests', async version => {
     const s = server(); s.version = version;
     await expect(s.connect()).rejects.toThrow('Incompatible');
     expect(s.client.getSnapshot().connection).toBe('incompatible');

@@ -1,5 +1,5 @@
 import bounds from './fixtures/workflow-run-bounds.json';
-import type { WorkflowFileDocument, WorkflowRunId, WorkflowTraceNode } from '../../protocol/app-server/v103';
+import type { WorkflowFileDocument, WorkflowRunId, WorkflowTraceNode } from '../../protocol/app-server/v104';
 
 export function runBoundsDocument(kind: 'maximum' | 'long_history'): WorkflowFileDocument {
   return structuredClone(bounds[kind]) as WorkflowFileDocument;

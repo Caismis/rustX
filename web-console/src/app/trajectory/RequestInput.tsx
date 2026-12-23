@@ -1,7 +1,7 @@
 import { useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { requestInputMessage, retainedAfterSummary } from '../../../../protocol/app-server/request-input';
 import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
-import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, TraceContentBlock, TraceRecord, TraceRequestDetail, TraceRequestMessage, TraceRequestSummary } from '../../../../protocol/app-server/v103';
+import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, TraceContentBlock, TraceRecord, TraceRequestDetail, TraceRequestMessage, TraceRequestSummary } from '../../../../protocol/app-server/v104';
 import { PagedOriginal } from '../../client/content-text';
 import { OriginalViewer } from '../agent/OriginalViewer';
 import { readRequestField, readTracePage, readTraceValue, runWithCutRecovery } from '../../client/trace-content';

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { AgentCard, Fleet, FleetTask, FleetTaskRequest } from '../../protocol/app-server/v103';
+import type { AgentCard, Fleet, FleetTask, FleetTaskRequest } from '../../protocol/app-server/v104';
 import { fleetWrite } from '../src/app/fleetWrite';
 import { FleetPage } from '../src/app/FleetPage';
 import { chooseCossOption } from './coss-select';

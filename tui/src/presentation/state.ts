@@ -146,8 +146,8 @@ export interface PresentationState {
   attempt?: AttemptPresentation;
   inbound: InboundDiagnostics;
   pendingInteractions: DisplayInteraction[];
-  deferredTranscriptEntries: import("../../../protocol/app-server/v103.ts").CheckpointPageItem[];
-  messageDescriptors: import("../../../protocol/app-server/v103.ts").RuntimeClientMessageDescriptor[];
+  deferredTranscriptEntries: import("../../../protocol/app-server/v104.ts").CheckpointPageItem[];
+  messageDescriptors: import("../../../protocol/app-server/v104.ts").RuntimeClientMessageDescriptor[];
   jobs: RuntimeClientJob[];
   agents: RuntimeClientAgent[];
   /**
@@ -166,9 +166,9 @@ export interface PresentationState {
   dismissedCompactionNotices?: readonly string[];
   capabilities: CapabilityView;
   resources: RuntimeClientResourcesView;
-  pluginSkillOrigins?: readonly import('../../../protocol/app-server/v103.ts').SkillProvenance[];
+  pluginSkillOrigins?: readonly import('../../../protocol/app-server/v104.ts').SkillProvenance[];
   sessionModel: SessionModelView | null;
-  modelStatus: import("../../../protocol/app-server/v103.ts").RuntimeClientModelStatus | null;
+  modelStatus: import("../../../protocol/app-server/v104.ts").RuntimeClientModelStatus | null;
   effectivePlugins: import("../protocol/app-server.ts").EffectivePlugins | null;
   runtimeShutdown: boolean;
   durabilityFailure: import("../protocol/app-server.ts").RuntimeDurabilityFailure | null;

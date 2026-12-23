@@ -814,7 +814,22 @@ export type Request1 =
     }
   | {
       method: 'fleet/list';
-      params: {};
+      params: {
+        after?: string | null;
+      };
+    }
+  | {
+      method: 'fleet/resources';
+      params: {
+        after?: string | null;
+      };
+    }
+  | {
+      method: 'fleet/cleanupSession';
+      params: {
+        session_id: SessionId;
+        expected_target_revision: string;
+      };
     }
   | {
       method: 'fleet/board';
@@ -3462,7 +3477,12 @@ export type MethodResult =
       type: 'fleet_receipt';
     }
   | {
+      page: ResourcePage;
+      type: 'fleet_resources';
+    }
+  | {
       fleets: Fleet[];
+      next?: string | null;
       type: 'fleets';
     }
   | {
@@ -4096,6 +4116,11 @@ export type MethodResult =
  * via the `definition` "InterruptStatus".
  */
 export type InterruptStatus = 'idle' | 'pending' | 'failed' | 'unknown' | 'finished';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ResourceKind".
+ */
+export type ResourceKind = 'session' | 'workspace';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "BoardSender".
@@ -12830,6 +12855,43 @@ export interface Interruption {
   membership_id: string;
   attempt_id?: AttemptId | null;
   status: InterruptStatus;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ResourcePage".
+ */
+export interface ResourcePage {
+  items: ResourceRow[];
+  next?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ResourceRow".
+ */
+export interface ResourceRow {
+  kind: ResourceKind;
+  id: string;
+  name: string;
+  workspace_id?: string | null;
+  origin?: SpawnOrigin | null;
+  current_fleet_id?: string | null;
+  blocked?: string | null;
+  revision?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SpawnOrigin".
+ */
+export interface SpawnOrigin {
+  id: string;
+  operation_id: string;
+  fleet_id: string;
+  fleet_name: string;
+  creator_id: string;
+  creator_name: string;
+  creator_session: SessionId;
+  created_at_ms: string;
+  template_id?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

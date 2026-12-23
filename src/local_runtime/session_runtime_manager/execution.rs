@@ -4056,6 +4056,34 @@ impl SessionExecutionRegistry {
         }
     }
 
+    pub(super) fn session_execution_busy(&self, session: &SessionId) -> bool {
+        match self.configuration_endpoint(session) {
+            Ok(None) => false,
+            Ok(Some(endpoint)) => {
+                endpoint.data_slots.available_permits() != MAX_DATA_RECORDS_PER_CONNECTION
+            }
+            Err(_) => true,
+        }
+    }
+
+    pub(super) fn reserve_idle_execution(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<OwnedSemaphorePermit>, RuntimeManagerError> {
+        self.configuration_endpoint(session)?
+            .map(|endpoint| {
+                endpoint
+                    .data_slots
+                    .clone()
+                    .try_acquire_many_owned(
+                        u32::try_from(MAX_DATA_RECORDS_PER_CONNECTION)
+                            .expect("execution data limit fits u32"),
+                    )
+                    .map_err(error)
+            })
+            .transpose()
+    }
+
     pub(super) fn close_session_admission(
         &self,
         session: &SessionId,
@@ -4815,6 +4843,7 @@ mod tests {
     }
 
     mod managed;
+    mod resource_inventory;
 
     async fn fixture(count: usize) -> (tempfile::TempDir, SessionRuntimeManager, Vec<SessionId>) {
         let root = tempfile::tempdir().unwrap();

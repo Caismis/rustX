@@ -37,7 +37,7 @@ mod job_timeout {
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 103;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 104;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -818,7 +818,14 @@ pub enum Method {
         command: crate::local_runtime::fleet::FleetCommand,
     },
     #[serde(rename = "fleet/list")]
-    FleetList {},
+    FleetList { after: Option<String> },
+    #[serde(rename = "fleet/resources")]
+    FleetResources { after: Option<String> },
+    #[serde(rename = "fleet/cleanupSession")]
+    FleetCleanupSession {
+        session_id: SessionId,
+        expected_target_revision: String,
+    },
     #[serde(rename = "fleet/board")]
     FleetBoard {
         fleet_id: String,
@@ -1607,7 +1614,8 @@ impl Method {
             | Self::ServerInfo { .. }
             | Self::ServerDiagnostics { .. }
             | Self::FleetReceipt { .. }
-            | Self::FleetList {}
+            | Self::FleetList { .. }
+            | Self::FleetResources { .. }
             | Self::FleetBoard { .. }
             | Self::SessionList { .. }
             | Self::SessionRead { .. }
@@ -1718,6 +1726,7 @@ impl Method {
             | Self::FleetTask { .. }
             | Self::FleetCard { .. }
             | Self::FleetCommand { .. }
+            | Self::FleetCleanupSession { .. }
             | Self::SessionDelete { .. }
             | Self::SessionRecoverDeletion { .. }
             | Self::SessionAttach { .. }
@@ -2053,7 +2062,8 @@ pub struct ArtifactPage {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MethodResult {
     FleetReceipt { outcome: Option<crate::local_runtime::fleet::FleetOutcome> },
-    Fleets { fleets: Vec<crate::local_runtime::fleet::Fleet> },
+    FleetResources { page: crate::local_runtime::session_runtime_manager::resources::ResourcePage },
+    Fleets { fleets: Vec<crate::local_runtime::fleet::Fleet>, next: Option<String> },
     FleetBoard { page: crate::local_runtime::fleet::BoardPage },
     FleetTask { result: crate::local_runtime::fleet::FleetTaskResult },
     FleetCard { result: crate::local_runtime::fleet::FleetCardResult },

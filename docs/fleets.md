@@ -113,8 +113,41 @@ After a revision conflict, check the roster and refresh `expected_revision`
 without changing the operation ID. Repeat any required approval. Changing the
 recruit or destination requires a new operation ID. If the destination
 changes before binding, inspect retained native resources before trying again.
-Disbanding leaves those Sessions and Workspaces in place. Recruits cannot
-recruit further specialists in this release.
+Disbanding leaves those Sessions and Workspaces in place.
+
+A recruit can recruit another Root. Each request uses the caller's current
+membership, Run, permissions and destination configuration. The same capacity
+and approval checks apply at every step. If A recruits B and B recruits C,
+removing B removes its connections. C keeps its Session, assigned work and any
+approved direct connection to A. A gains no authority over C through B.
+
+## Clean up retained resources
+
+1. Open **Fleets** and select **Retained resources**, even if no teams remain.
+2. Filter by **Created in Fleet**, **Created by**, **Current membership** or **Workspace**.
+   The first two filters use names and IDs recorded at creation. A rename, departure
+   or disband does not change those records. A shared Workspace keeps its own origin.
+3. Select unused Sessions or managed Workspaces. Review each name and ID before deletion.
+   Remove a bound Session from its Fleet separately. A resident Session or a Session
+   with work in progress stays protected. A Workspace stays protected while any Session uses it.
+4. Select **Review cleanup** and confirm the listed items. Each deletion has its own result.
+   Deleting a Session leaves the directory in place. Deleting a managed Workspace removes
+   its files. Select it separately after the last user releases it.
+5. If a reply is lost, refresh the inventory. Review the remaining items before retrying.
+   A new request checks current use again. No background task deletes resources based
+   on age, origin or the departure of a creator.
+
+### Resource methods
+
+Read `fleet/resources` with an optional `after` cursor. Pass `page.next` to read the
+next page. Each row identifies a Session or managed Workspace. `origin` records the
+direct creator and original Fleet. `current_fleet_id` and `workspace_id` describe
+current associations. `blocked` explains why a resource cannot be selected.
+
+Send `fleet/cleanupSession` with `session_id` and the reviewed `revision` as
+`expected_target_revision`. The response uses the `session/delete` result type.
+The Product Host handles each managed Workspace deletion. A missing Workspace
+management capability leaves that action unavailable.
 
 ## Delegate work between Root Sessions
 
@@ -187,7 +220,7 @@ its saved result. Use `describe` for current capabilities. An empty string
 clears a field. On Board posts, `files` accepts up to 16 objects with `path`
 and optional `description`.
 
-Read the roster with `fleet/list` and empty parameters. The `fleets` result includes
+Start `fleet/list` with empty parameters. Pass each non-null `next` as `after` until the response has no cursor. A large team can span pages. Append consecutive fragments with the same Fleet ID in order, combining both `members` and `edges`. If the roster changes during the read, discard the partial result and refresh from the first page. The `fleets` result includes
 each team's ID, revision, name, limit, members, and directed edges. Send `fleet/command`
 with a unique `command_id` and a tagged action. For example, to create a team,
 send these parameters.
