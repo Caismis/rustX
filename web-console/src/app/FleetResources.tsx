@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore } from 'react';
-import { FolderIcon, MessageSquareIcon, RefreshCwIcon } from 'lucide-react';
+import { FolderIcon, MessageSquareIcon, RefreshCwIcon, SearchIcon } from 'lucide-react';
 import type { Fleet } from '../../../protocol/app-server/v104';
 import type { AppServerClient } from '../client/app-server';
 import { actionError } from '../bindings/action-error';
@@ -14,6 +14,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { Spinner } from '@/components/ui/spinner';
 import { cleanup, outcome, readResources, resourceKey, type Attempt, type Outcome, type ResourceKey, type ResourceRow } from './fleet-resources';
 import { fleetCss } from './fleetCss';
@@ -28,8 +29,9 @@ const badge: Record<Outcome, 'success' | 'warning' | 'error' | 'secondary'> = {
   removed: 'success', cleanup_pending: 'warning', unverified: 'warning', failed: /* i18n-raw: badge variant identity */ 'error', uncertain: 'warning', retryable: 'secondary', review: 'secondary',
 };
 
-export function FleetResources({ client, fleets, workspaces }: { client: AppServerClient; fleets?: readonly Fleet[]; workspaces?: FleetWorkspaces }) {
+export function FleetResources({ client, fleets, workspaces, openFleet }: { client: AppServerClient; fleets?: readonly Fleet[]; workspaces?: FleetWorkspaces; openFleet: (id: string) => void }) {
   const tx = useTranslation();
+  const [query, search] = useState('');
   const [refresh, reload] = useState(0);
   const [filters, filter] = useState(unfiltered);
   const [selected, select] = useState<ReadonlyMap<ResourceKey, ResourceRow>>(new Map());
@@ -70,7 +72,8 @@ export function FleetResources({ client, fleets, workspaces }: { client: AppServ
     && (filters.creator === ANY || (row.origin?.creator_session ?? NONE) === filters.creator)
     && (filters.membership === ANY || (filters.membership === NONE) === (!row.current_fleet_id))
     && (filters.workspace === ANY || (row.workspace_id ?? NONE) === filters.workspace);
-  const visible = all.filter(matches);
+  const needle = query.trim().toLowerCase();
+  const visible = all.filter(row => matches(row) && (!needle || row.name.toLowerCase().includes(needle) || row.id.toLowerCase().startsWith(needle)));
   const selectable = visible.filter(canDelete);
   const allSelected = selectable.length > 0 && selectable.every(row => chosenKeys.has(resourceKey(row)));
   const toggle = (rowsToChange: ResourceRow[], on: boolean) => select(previous => {
@@ -114,9 +117,12 @@ export function FleetResources({ client, fleets, workspaces }: { client: AppServ
     <header className={fleetCss.header}>
       <div className={fleetCss.heading}>
         <h2 id="fleet-resources-title" className={fleetCss.title}>{tx('sidebar:fleet.resources.title')}</h2>
-        <p className={fleetCss.hint}>{tx('sidebar:fleet.resources.hint')}</p>
       </div>
       <div className={fleetCss.actions}>
+        <InputGroup className="w-60 max-sm:w-full">
+          <InputGroupAddon align="inline-start"><SearchIcon className="size-3.5 text-muted-foreground" aria-hidden="true"/></InputGroupAddon>
+          <InputGroupInput type="search" size="sm" aria-label={tx('sidebar:fleet.resources.search')} placeholder={tx('sidebar:fleet.resources.search')} value={query} onChange={event => search(event.target.value)}/>
+        </InputGroup>
         <Button variant="outline" aria-label={tx('sidebar:fleet.resources.refresh')} disabled={running || loading} onClick={() => reload(value => value + 1)}><RefreshCwIcon aria-hidden="true"/>{tx('resources:refresh')}</Button>
         <Button disabled={running || loading || !chosen.length} onClick={() => review(true)}>{tx('sidebar:fleet.resources.review', { count: chosen.length })}</Button>
       </div>
@@ -158,7 +164,9 @@ export function FleetResources({ client, fleets, workspaces }: { client: AppServ
           <label className="mb-2 flex items-center gap-2 px-2 text-[13px] text-muted-foreground">
             <Checkbox checked={allSelected} disabled={running || !selectable.length} onCheckedChange={checked => toggle(selectable, !!checked)}/>{tx('sidebar:fleet.resources.selectAll')}
           </label>
-          <ul className={fleetCss.rows} aria-label={tx('sidebar:fleet.resources.title')}>{visible.map(row => {
+          {(['session', 'workspace'] as const).map(kind => visible.some(row => row.kind === kind) && <section key={kind} className="mb-6 grid gap-2" aria-labelledby={`fleet-resources-${kind}`}>
+          <h3 id={`fleet-resources-${kind}`} className={fleetCss.groupTitle}>{tx(kind === 'session' ? 'sidebar:fleet.resources.sessions' : 'sidebar:fleet.resources.workspaces')}<span className="text-muted-foreground">{visible.filter(row => row.kind === kind).length}</span></h3>
+          <ul className={fleetCss.rows}>{visible.filter(row => row.kind === kind).map(row => {
             const key = resourceKey(row);
             const Icon = row.kind === 'session' ? MessageSquareIcon : FolderIcon;
             const unavailable = !row.blocked && !hostDeletes(row) ? tx('sidebar:fleet.resources.workspaceUnavailable') : undefined;
@@ -169,16 +177,17 @@ export function FleetResources({ client, fleets, workspaces }: { client: AppServ
               <div className="min-w-0 flex-1">
                 <div className="truncate font-semibold">{row.name}</div>
                 <div className="flex min-w-0 flex-wrap gap-x-2 text-[13px] leading-5 text-muted-foreground">
-                  <span>{kindLabel(row)}</span>
                   <span>{originLabel(row)}</span>
                   {row.current_fleet_id && <span>{tx('sidebar:fleet.resources.memberOf', { fleet: fleetName(row.current_fleet_id) })}</span>}
                   {row.kind === 'session' && row.workspace_id && <span>{workspaceName(row.workspace_id)}</span>}
-                  <code className="truncate text-xs">{row.id}</code>
                 </div>
-                {(row.blocked || unavailable) && <div className="text-[13px] leading-5 text-warning-foreground wrap-anywhere">{row.blocked ?? unavailable}</div>}
+                {(row.blocked || unavailable) && <div className="flex flex-wrap items-center gap-2 text-[13px] leading-5 text-warning-foreground wrap-anywhere">{row.blocked ?? unavailable}
+                  {row.blocked && row.current_fleet_id && <Button size="xs" variant="ghost" onClick={() => openFleet(row.current_fleet_id!)}>{tx('sidebar:fleet.resources.openFleet')}</Button>}
+                </div>}
               </div>
             </li>;
           })}</ul>
+          </section>)}
         </>}
     </div>
     {reviewing && <Modal open title={tx('sidebar:fleet.resources.confirmTitle', { count: chosen.length })} closeLabel={tx('sidebar:fleet.cancel')} onClose={() => review(false)}
@@ -187,7 +196,6 @@ export function FleetResources({ client, fleets, workspaces }: { client: AppServ
         <Button variant="destructive" disabled={!chosen.length} onClick={() => void run(chosen)}>{tx('sidebar:fleet.resources.confirm', { count: chosen.length })}</Button></>}>
       <ul className="m-0 grid max-h-80 list-none gap-2 overflow-y-auto p-0" aria-label={tx('sidebar:fleet.resources.preview')}>{chosen.map(row => <li key={resourceKey(row)} className="min-w-0">
         <div className="truncate font-medium">{kindLabel(row)} · {row.name}</div>
-        <code className="block text-xs text-muted-foreground wrap-anywhere">{row.id}{!!row.revision && ` · ${tx('sidebar:fleet.resources.revision', { revision: row.revision })}`}</code>
       </li>)}</ul>
     </Modal>}
   </section>;

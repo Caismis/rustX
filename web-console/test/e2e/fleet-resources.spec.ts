@@ -41,13 +41,14 @@ test('Retained resources stay reachable without a Fleet and reconcile a lost cle
     await connectRemote(page, fixture.endpoint, fixture.token);
     await page.getByRole('button', { name: 'Fleets', exact: true }).click();
     const fleets = page.getByRole('region', { name: 'Fleets', exact: true });
-    await expect(fleets.getByText('No matching fleets')).toBeVisible();
-    await fleets.getByRole('button', { name: 'Retained resources', exact: true }).click();
-    const list = fleets.getByRole('list', { name: 'Retained resources' });
+    await expect(fleets.getByText('No Fleets yet').first()).toBeVisible();
+    await fleets.getByRole('button', { name: 'Retained resources', exact: true }).first().click();
+    const list = fleets.getByRole('region', { name: 'Retained resources' }).getByRole('region', { name: /^Sessions/ });
     await expect(list.getByRole('listitem')).toHaveCount(3);
     await expect(list.getByText('Session is resident or busy')).toBeVisible();
     await expect(list.getByRole('checkbox', { name: 'Select Resident' })).toBeDisabled();
 
+    await expect(list.getByText(/session-|Revision/)).toHaveCount(0);
     await fleets.getByRole('combobox', { name: 'Created by' }).click();
     await page.getByRole('option', { name: 'Root Two' }).click();
     await expect(list.getByRole('listitem')).toHaveCount(1);
@@ -60,7 +61,7 @@ test('Retained resources stay reachable without a Fleet and reconcile a lost cle
     }
     await fleets.getByRole('button', { name: 'Review cleanup (2)' }).click();
     const dialog = page.getByRole('dialog');
-    await expect(dialog.getByRole('listitem')).toHaveText([/Planner[\s\S]*session-planner · Revision p1/, /Reviewer[\s\S]*session-reviewer · Revision r1/]);
+    await expect(dialog.getByRole('listitem')).toHaveText(['Session · Planner', 'Session · Reviewer']);
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     expect(writes).toHaveLength(0);
@@ -75,7 +76,7 @@ test('Retained resources stay reachable without a Fleet and reconcile a lost cle
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await fleets.getByRole('button', { name: 'Review retry (1)' }).click();
-    await expect(dialog.getByRole('listitem')).toHaveText([/session-planner · Revision p1/]);
+    await expect(dialog.getByRole('listitem')).toHaveText(['Session · Planner']);
     await dialog.getByRole('button', { name: 'Delete 1' }).click();
     await expect(results.getByRole('listitem').filter({ hasText: 'Planner' })).toContainText('Deleted');
     await expect(list.getByRole('listitem')).toHaveCount(1);

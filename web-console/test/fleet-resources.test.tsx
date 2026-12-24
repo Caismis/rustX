@@ -31,6 +31,7 @@ async function mount() {
   server.handlers.set('fleet/list', () => ({ type: 'fleets', fleets: [{ fleet_id: 'team', name: 'Team', revision: '1', closing: false, run_id: null, max_active_members: 2, members: [], edges: [] }] }));
   server.handlers.set('fleet/board', () => ({ type: 'fleet_board', page: { posts: [] } }));
   server.handlers.set('fleet/card', () => ({ type: 'fleet_card', result: { peers: [] } }));
+  server.handlers.set('fleet/task', () => ({ type: 'fleet_task', result: { kind: 'list', tasks: [] } }));
   server.handlers.set('fleet/resources', request => {
     if (request.method !== 'fleet/resources') throw new Error(request.method);
     if (readFailure) throw readFailure;
@@ -68,7 +69,7 @@ async function mount() {
   const requests = vi.spyOn(server.client, 'request');
   render(<FleetPage client={server.client} sessions={[]} openSession={() => {}} workspaces={{ host, associations }}/>);
   fireEvent.click(await screen.findByRole('button', { name: 'Retained resources' }));
-  const list = await screen.findByRole('list', { name: 'Retained resources' });
+  const list = await screen.findByRole('region', { name: 'Retained resources' });
   await within(list).findByText('Foreign');
   const writes = () => requests.mock.calls.map(([request]) => request as Request).filter(request => request.method === 'fleet/cleanupSession');
   return {
@@ -79,14 +80,29 @@ async function mount() {
   };
 }
 
-const visibleNames = (list: HTMLElement) => within(list).getAllByRole('listitem').map(item => within(item).getAllByText(/./)[0]!.textContent);
+/** Names in the Sessions group, then the Managed Workspaces group. */
+const visibleNames = (list: HTMLElement) => ['Sessions', 'Managed Workspaces'].flatMap(group => {
+  const section = within(list).queryByRole('region', { name: new RegExp(`^${group}`) });
+  return section ? within(section).getAllByRole('listitem').map(item => within(item).getAllByText(/./)[0]!.textContent) : [];
+});
 const results = () => within(screen.getByRole('list', { name: 'Cleanup results' }));
 
 it('reaches every Root’s retained resources and filters origin Fleet, creator, membership and Workspace independently', async () => {
   const subject = await mount();
   try {
-    const { list } = subject;
+    let { list } = subject;
     expect(visibleNames(list)).toEqual(['Planner', 'Builder', 'Notes', 'Scratch', 'Foreign']);
+    expect(within(list).queryByText(/planner|origin-|workspace-a|p1/)).toBeNull();
+    fireEvent.click(within(list).getByRole('button', { name: 'Open Fleet' }));
+    await screen.findByRole('tab', { name: 'Board' });
+    fireEvent.click(screen.getByRole('button', { name: 'Retained resources' }));
+    await within(await screen.findByRole('region', { name: 'Retained resources' })).findByText('Foreign');
+    list = screen.getByRole('region', { name: 'Retained resources' });
+    fireEvent.change(within(list).getByRole('searchbox', { name: 'Search by name or ID' }), { target: { value: 'build' } });
+    expect(visibleNames(list)).toEqual(['Builder']);
+    fireEvent.change(within(list).getByRole('searchbox', { name: 'Search by name or ID' }), { target: { value: 'scr' } });
+    expect(visibleNames(list)).toEqual(['Scratch']);
+    fireEvent.change(within(list).getByRole('searchbox', { name: 'Search by name or ID' }), { target: { value: '' } });
     expect(within(list).getByText('Created by Root One in Alpha')).toBeTruthy();
     expect(within(list).getByText('Member of Team')).toBeTruthy();
     expect(within(list).getByText('Remove the Session from its Fleet first')).toBeTruthy();
@@ -109,10 +125,10 @@ it('reaches every Root’s retained resources and filters origin Fleet, creator,
     await chooseCossOption(screen.getByRole('combobox', { name: 'Created in Fleet' }), 'Any origin Fleet');
     await chooseCossOption(screen.getByRole('combobox', { name: 'Workspace' }), 'Any Workspace');
     await chooseCossOption(screen.getByRole('combobox', { name: 'Current membership' }), 'In a Fleet');
-    expect(visibleNames(screen.getByRole('list', { name: 'Retained resources' }))).toEqual(['Builder']);
+    expect(visibleNames(screen.getByRole('region', { name: 'Retained resources' }))).toEqual(['Builder']);
     await chooseCossOption(screen.getByRole('combobox', { name: 'Current membership' }), 'Not in a Fleet');
     await chooseCossOption(screen.getByRole('combobox', { name: 'Created by' }), 'Created directly');
-    expect(visibleNames(screen.getByRole('list', { name: 'Retained resources' }))).toEqual(['Notes', 'Foreign']);
+    expect(visibleNames(screen.getByRole('region', { name: 'Retained resources' }))).toEqual(['Notes', 'Foreign']);
     expect(subject.writes()).toHaveLength(0);
   } finally { subject.dispose(); }
 });
@@ -134,7 +150,7 @@ it('previews the exact selection, reports each item and reconciles lost replies 
     const dialog = await screen.findByRole('dialog');
     const preview = within(within(dialog).getByRole('list', { name: 'Items to delete' }));
     expect(preview.getAllByRole('listitem').map(item => item.textContent)).toEqual([
-      'Session · Plannerplanner · Revision p1', 'Session · Notesnotes · Revision n1', 'Workspace · Scratchscratch',
+      'Session · Planner', 'Session · Notes', 'Workspace · Scratch',
     ]);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete 3' }));
     await waitFor(() => expect(results().getAllByRole('listitem')).toHaveLength(3));
@@ -145,12 +161,12 @@ it('previews the exact selection, reports each item and reconciles lost replies 
     expect(outcome('Planner')).toContain('Lost reply');
     expect(subject.writes()).toHaveLength(2);
     expect(subject.deleted).toEqual(['scratch']);
-    expect(visibleNames(screen.getByRole('list', { name: 'Retained resources' }))).toEqual(['Planner', 'Builder', 'Foreign']);
+    expect(visibleNames(screen.getByRole('region', { name: 'Retained resources' }))).toEqual(['Planner', 'Builder', 'Foreign']);
 
     fireEvent.click(screen.getByRole('button', { name: 'Review retry (1)' }));
     const retry = await screen.findByRole('dialog');
     expect(within(within(retry).getByRole('list', { name: 'Items to delete' })).getAllByRole('listitem').map(item => item.textContent))
-      .toEqual(['Session · Plannerplanner · Revision p1']);
+      .toEqual(['Session · Planner']);
     fireEvent.click(within(retry).getByRole('button', { name: 'Delete 1' }));
     await waitFor(() => expect(outcome('Planner')).toContain('Deleted'));
     expect(subject.writes().map(request => request.params)).toEqual([
@@ -188,7 +204,7 @@ it('keeps an unknown outcome locked until a successful read, and asks for review
     fireEvent.click(screen.getByRole('button', { name: 'Refresh retained resources' }));
     await screen.findByText('Changed · review again');
     expect(screen.queryByRole('button', { name: /Review retry/ })).toBeNull();
-    const box = within(screen.getByRole('list', { name: 'Retained resources' })).getByRole('checkbox', { name: 'Select Planner' });
+    const box = within(screen.getByRole('region', { name: 'Retained resources' })).getByRole('checkbox', { name: 'Select Planner' });
     expect(box.hasAttribute('data-disabled')).toBe(false);
     expect(subject.writes()).toHaveLength(1);
   } finally { subject.dispose(); }

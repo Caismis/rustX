@@ -7,6 +7,15 @@ import { Interactions } from '../src/app/agent/Interactions';
 import { Server, checkpoint, interaction } from './fixture';
 
 let server:Server|undefined;
+
+/** Native roster reads that resolve Fleet member names for approval previews. */
+function fleetNames(current: Server, names: Record<string, string>) {
+  const members = Object.keys(names).map(id => ({ membership_id: id, session_id: `session-${id}`, conversation_id: `conversation-${id}` }));
+  current.handlers.set('fleet/list', () => ({ type: 'fleets', fleets: [{ fleet_id: 'fleet-1', name: 'Release team', revision: '1', closing: false, run_id: 'run-3', max_active_members: 8, members, edges: [] }] }));
+  current.handlers.set('fleet/card', () => ({ type: 'fleet_card', result: { peers: members.map(member => ({
+    ...member, revision: 1, role: 'member' as const, name: names[member.membership_id]!, status: 'idle' as const, claims: {}, can_receive: true, can_send: true,
+  })) } }));
+}
 afterEach(()=>{cleanup();server?.client.disconnect();});
 
 it.each(['reordered', 'revision', 'through', 'activation', 'domain', 'collection'] as const)(
@@ -291,14 +300,17 @@ it('fleet spawn previews the reviewed modes, workspace and both messaging direct
       bidirectional_with: 'member-a', incoming: ['member-b', 'member-c'], outgoing: ['member-d'] } };
   const kind = { ...original.body.kind, tool_id: 'native.fleet_spawn', tool_name: 'fleet_spawn', arguments: args };
   current.snapshots.get('A')!.pending_interactions = [{ ...original, body: { ...original.body, kind } }];
+  fleetNames(current, { 'member-a': 'Lead', 'member-b': 'Builder', 'member-c': 'Checker' });
   await current.attached('A');
   function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
   render(<Pending/>);
   const preview = screen.getByRole('group', { name: 'Fleet spawn' });
-  for (const line of ['Fleet · Release team', 'Creator (two-way messaging) · Lead · member-a', 'Creator mode · plan', 'New member mode · automatic',
-    'Workspace · Independent copy of template · Staging · workspace-2', 'New member name · Reviewer', 'Initial brief · Check the release.\nReport blockers.',
-    'Additional senders to the new member · member-b, member-c', 'Additional recipients from the new member · member-d',
-    'Expected revision · rev-4', 'Operation ID · op-10']) expect(preview.textContent).toContain(line);
+  await waitFor(() => expect(preview.textContent).toContain('Additional senders to the new member · Builder, Checker'));
+  for (const line of ['Fleet · Release team', 'Creator (two-way messaging) · Lead', 'Creator mode · Plan', 'New member mode · Automatic',
+    'Workspace · Independent copy of template · Staging', 'New member name · Reviewer', 'Initial brief · Check the release.\nReport blockers.',
+    // member-d is not on the roster, so it stays unnamed instead of showing its ID.
+    'Additional recipients from the new member · Unknown member']) expect(preview.textContent).toContain(line);
+  for (const id of ['member-', 'workspace-2', 'rev-4', 'op-10']) expect(preview.textContent).not.toContain(id);
   const details = screen.getByRole('group', { name: 'Approval details' });
   expect(JSON.parse(details.querySelector('pre:last-of-type')!.textContent!)).toEqual(args);
   expect(current.replies).toHaveLength(0);
@@ -313,14 +325,16 @@ it('fleet management approval previews the exact action, caller, relations and c
       affected_edges: [{ source: 'member-a', target: 'member-b' }], groups_before: 1, groups_after: 2 } };
   const kind = { ...original.body.kind, tool_id: 'native.fleet_manage', tool_name: 'fleet_manage', arguments: args };
   current.snapshots.get('A')!.pending_interactions = [{ ...original, body: { ...original.body, kind } }];
+  fleetNames(current, { 'member-a': 'Planner', 'member-b': 'Builder', 'member-c': 'Lead' });
   await current.attached('A');
   function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
   render(<Pending/>);
   const preview = screen.getByRole('group', { name: 'Fleet change' });
-  for (const line of ['Action · Change connection', 'Sender · member-a', 'Receiver · member-b', 'Connection · Disconnect',
-    'Requested by member · member-c', 'Fleet · Release team · fleet-1', 'Run · run-3', 'Expected revision · rev-12', 'Operation ID · op-7',
-    'Connected groups · 1 → 2']) expect(preview.textContent).toContain(line);
-  expect(screen.getByRole('list', { name: 'Affected connections (sender → receiver)' }).textContent).toBe('member-a → member-b');
+  await waitFor(() => expect(preview.textContent).toContain('Sender · Planner'));
+  for (const line of ['Action · Change connection', 'Receiver · Builder', 'Connection · Disconnect',
+    'Requested by member · Lead', 'Fleet · Release team', 'Connected groups · 1 → 2']) expect(preview.textContent).toContain(line);
+  for (const id of ['member-', 'fleet-1', 'run-3', 'rev-12', 'op-7']) expect(preview.textContent).not.toContain(id);
+  expect(screen.getByRole('list', { name: 'Affected connections (sender → receiver)' }).textContent).toBe('Planner → Builder');
   expect(screen.getByRole('note').textContent).toContain('splits connected members');
   const details = screen.getByRole('group', { name: 'Approval details' });
   expect(JSON.parse(details.querySelector('pre:last-of-type')!.textContent!)).toEqual(args);
@@ -336,6 +350,7 @@ it('fleet management approval without reviewed connectivity keeps only the compl
   const args = { operation_id: 'op-8', expected_revision: 'rev-1', action: { kind: 'leave', membership_id: 'member-a' } };
   const kind = { ...original.body.kind, tool_id: 'native.fleet_manage', tool_name: 'fleet_manage', arguments: args };
   current.snapshots.get('A')!.pending_interactions = [{ ...original, body: { ...original.body, kind } }];
+  fleetNames(current, {});
   await current.attached('A');
   function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
   render(<Pending/>);
@@ -350,15 +365,18 @@ it('fleet management approval without reviewed connectivity keeps only the compl
 it('fleet invitation approval names the invited session without a split warning', async () => {
   const current = server = new Server(), original = interaction('approval');
   if (!original.body || original.body.kind.type !== 'approval') throw new Error('Expected approval fixture.');
-  const args = { operation_id: 'op-9', expected_revision: 'rev-2', action: { kind: 'invite', session_id: 'session-9', conversation_id: 'conversation-9' },
+  const args = { operation_id: 'op-9', expected_revision: 'rev-2', action: { kind: 'invite', session_id: 'B', conversation_id: 'conversation-9' },
     review: { fleet_id: 'fleet-1', name: 'Release team', run_id: 'run-3', membership_id: 'member-c', affected_edges: [], groups_before: 1, groups_after: 2 } };
   const kind = { ...original.body.kind, tool_id: 'native.fleet_manage', tool_name: 'fleet_manage', arguments: args };
   current.snapshots.get('A')!.pending_interactions = [{ ...original, body: { ...original.body, kind } }];
+  fleetNames(current, { 'member-c': 'Lead' });
   await current.attached('A');
   function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
   render(<Pending/>);
   const preview = screen.getByRole('group', { name: 'Fleet change' });
-  for (const line of ['Action · Invite session', 'Session · session-9', 'Conversation · conversation-9', 'No connections change', 'Connected groups · 1 → 2'])
+  await waitFor(() => expect(preview.textContent).toContain('Requested by member · Lead'));
+  for (const line of ['Action · Invite session', `Session · ${current.summary('B').name}`, 'No connections change', 'Connected groups · 1 → 2'])
     expect(preview.textContent).toContain(line);
+  for (const id of ['conversation-9', 'session-B', 'member-c', 'run-3', 'rev-2', 'op-9']) expect(preview.textContent).not.toContain(id);
   expect(screen.queryByRole('note')).toBeNull();
 });

@@ -3,7 +3,7 @@ import { randomUuid } from '../../../../../../protocol/app-server/random';
 import type { WorkflowNote, WorkflowToolChoice } from '../../../../../../protocol/app-server/v104';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { Background, BackgroundVariant, MiniMap, ReactFlow, applyNodeChanges, useReactFlow, useViewport, useNodesInitialized, type Connection, type EdgeChange, type NodeChange, type Viewport } from '@xyflow/react';
+import { Background, BackgroundVariant, MiniMap, ReactFlow, applyNodeChanges, useReactFlow, useNodesInitialized, type Connection, type EdgeChange, type NodeChange, type Viewport } from '@xyflow/react';
 import clsx from 'clsx';
 import { useTranslation } from '../../../../locale/react';
 import { ShortcutKeys } from '../../../../presentation/primitives/ShortcutKeys';
@@ -14,7 +14,8 @@ import { copyFragment, fragmentOwnsField, parseFragment, pasteFragment } from '.
 import { freshNote, putNote, removeNotes, setNodePresentation } from '../../document/geometry';
 import { blockAt, blockKey as keyOfBlock, deepNodeCount, edgesOf, sameBlockPath, sameDocument, unavailableKinds, type Block, type BlockPath, type WorkflowDocument } from '../../document/model';
 import { type ControlPort } from '../../document/ports';
-import { IconAddCircle, IconCursor, IconHand, IconMinus, IconNoteAdd, IconOrganize, IconPlus } from '../icons';
+import { IconAddCircle, IconCursor, IconHand, IconNoteAdd, IconOrganize } from '../icons';
+import { CanvasTool, CanvasZoom } from './CanvasChrome';
 import { LayoutSession, organizeDocument, type LayoutOwner, type Point } from './layout';
 import { Palette } from './Palette';
 import { chosenNode, NodeChooser, type NodeChoice } from './NodeChooser';
@@ -28,7 +29,6 @@ import { WorkflowEdge } from './WorkflowEdge';
 import { viewId, type Duplicate, type Selection } from './selection';
 import { COPY_KEYS, DELETE_KEYS, DUPLICATE_KEYS } from './shortcuts';
 import type { NodeRunOverlay } from '../../run-canvas/aggregation';
-import { Menu, MenuCheckboxItem, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
 import { editorCss } from './editorCss';
 
 export type { Selection } from './selection';
@@ -404,18 +404,18 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
       {/* As Dify's operator bar: add, then the pointer modes, then layout. */}
       <div className={editorCss.rail} role="toolbar" aria-label={tx('workflows:canvas.tools')} aria-orientation="vertical">
         {!readOnly && <>
-          <Tool label={tx('workflows:canvas.add')} disabled={!effectiveEditable} onClick={addBelow}><IconAddCircle /></Tool>
-          <Tool label={tx('workflows:canvas.add-note')} disabled={!effectiveEditable} onClick={addNote}><IconNoteAdd /></Tool>
+          <CanvasTool label={tx('workflows:canvas.add')} disabled={!effectiveEditable} onClick={addBelow}><IconAddCircle /></CanvasTool>
+          <CanvasTool label={tx('workflows:canvas.add-note')} disabled={!effectiveEditable} onClick={addNote}><IconNoteAdd /></CanvasTool>
           <span className={editorCss.railSeparator} aria-hidden />
         </>}
-        <Tool label={tx('workflows:canvas.select')} active={mode === 'select'} onClick={() => setMode('select')}><IconCursor /></Tool>
-        <Tool label={tx('workflows:canvas.pan')} active={mode === 'pan'} onClick={() => setMode('pan')}><IconHand /></Tool>
+        <CanvasTool label={tx('workflows:canvas.select')} active={mode === 'select'} onClick={() => setMode('select')}><IconCursor /></CanvasTool>
+        <CanvasTool label={tx('workflows:canvas.pan')} active={mode === 'pan'} onClick={() => setMode('pan')}><IconHand /></CanvasTool>
         {!readOnly && <>
           <span className={editorCss.railSeparator} aria-hidden />
-          <Tool label={tx('workflows:canvas.organize')} disabled={!effectiveEditable || organizing} onClick={() => void organize()}><IconOrganize /></Tool>
+          <CanvasTool label={tx('workflows:canvas.organize')} disabled={!effectiveEditable || organizing} onClick={() => void organize()}><IconOrganize /></CanvasTool>
         </>}
       </div>
-      <Zoom minimap={minimap} toggleMinimap={() => setMinimap(value => !value)} />
+      <CanvasZoom minimap={minimap} toggleMinimap={() => setMinimap(value => !value)} />
       <p className={editorCss.canvasStatus} aria-live="polite">{message ?? (organizing ? tx('workflows:canvas.organizing') : tx('workflows:canvas.status', { p0: deepNodeCount(document.block) }))}</p>
       {palette && <Palette at={palette.at} tools={tools} omit={unavailableKinds(document, palette.path)} insertion={!!palette.insertion} onChoose={add} onClose={() => { setPalette(undefined); container.current?.focus(); }} />}
       {/* As Dify's node menu: change, then copy and duplicate, then delete. */}
@@ -453,25 +453,4 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
   </div>;
 });
 
-import type { ReactNode } from 'react';
 import { Input as TextInput } from '@/presentation/primitives/Input';
-function Tool({ label, active, disabled, onClick, children }: { label: string; active?: boolean; disabled?: boolean; onClick: () => void; children: ReactNode }) {
-  return <button type="button" className={clsx(editorCss.tool, active && editorCss.toolActive)} aria-pressed={active} aria-label={label} title={label} disabled={disabled} onClick={onClick}>{children}</button>;
-}
-function Zoom({ minimap, toggleMinimap }: { minimap: boolean; toggleMinimap: () => void }) {
-  const tx = useTranslation(), flow = useReactFlow(), { zoom } = useViewport();
-  return <div className={editorCss.zoom} role="group" aria-label={tx('workflows:canvas.zoom')}>
-    <button type="button" aria-label={tx('workflows:canvas.zoom-out')} title={tx('workflows:canvas.zoom-out')} onClick={() => void flow.zoomOut({ duration: 120 })}><IconMinus size={13} /></button>
-    <Menu modal={false}>
-      <MenuTrigger className={editorCss.zoomLevel} aria-label={tx('workflows:canvas.zoom')}>{Math.round(zoom * 100)}%</MenuTrigger>
-      <MenuPopup side="top" align="end" sideOffset={6} className={editorCss.zoomMenu}>
-        {[2, 1, 0.75, 0.5, 0.25].map(level => <MenuItem key={level} className={editorCss.zoomItem} onClick={() => void flow.zoomTo(level, { duration: 120 })}>{`${level * 100}%`}</MenuItem>)}
-        <MenuSeparator className={editorCss.zoomSeparator} />
-        <MenuItem className={editorCss.zoomItem} onClick={() => void flow.fitView({ padding: 0.15, maxZoom: 1, duration: 150 })}>{tx('workflows:canvas.fit')}</MenuItem>
-        <MenuSeparator className={editorCss.zoomSeparator} />
-        <MenuCheckboxItem className={editorCss.zoomItem} checked={minimap} onCheckedChange={toggleMinimap}>{tx('workflows:canvas.minimap')}</MenuCheckboxItem>
-      </MenuPopup>
-    </Menu>
-    <button type="button" aria-label={tx('workflows:canvas.zoom-in')} title={tx('workflows:canvas.zoom-in')} onClick={() => void flow.zoomIn({ duration: 120 })}><IconPlus size={13} /></button>
-  </div>;
-}
