@@ -3251,7 +3251,7 @@
         "dynamic language registration"
       ],
       "additional_sources": [],
-      "local_sha256": "6176c65fa31d0de50f90e73bb6fb7282846ed903f7a1bfe77a18970e5b390f15"
+      "local_sha256": "86b5694d476b1a5a9840189133e7452bdba11bf26f44dda222909db8e06fafc8"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -3322,7 +3322,7 @@
         "dynamic language registration"
       ],
       "additional_sources": [],
-      "local_sha256": "6b0fbcb996402dad0c39e7422020ce7e9649ca1722df0775f1b4cd68ce7d0f8b"
+      "local_sha256": "9e4ebebd78e3afea9e537bc22aae9e7f1864842ebc073894767505116a8d272e"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",

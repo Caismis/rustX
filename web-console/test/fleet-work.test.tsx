@@ -20,6 +20,7 @@ function mount() {
 async function list() {
   mount();
   fireEvent.click(await screen.findByRole('tab', {name:'Tasks'}));
+  await server.waitFor('fleet/task', 2);
   return screen.findByRole('button', {name:'Original'});
 }
 async function tasks() {
@@ -36,6 +37,7 @@ beforeEach(async () => {
   server.handlers.set('fleet/list', () => ({type:'fleets', fleets:[fleet]}));
   server.handlers.set('fleet/card', () => ({type:'fleet_card', result:{peers:[]}}));
   server.handlers.set('fleet/board', () => ({type:'fleet_board', page:{posts:[]}}));
+  server.handlers.set('fleet/task', () => ({type:'fleet_task', result:{kind:'list', tasks:[task]}}));
 });
 afterEach(() => {cleanup(); server.client.disconnect();});
 
@@ -59,11 +61,11 @@ it('keeps a stale edit beside the latest progress and requires explicit review a
   change(row.getByLabelText('Task title'), 'My draft');
   server.held.add('fleet/task');
   click('Save changes');
-  const request = await server.waitFor('fleet/task', 2);
+  const request = await server.waitFor('fleet/task', 3);
   expect(row.getByRole('button', {name:'Save changes'})).toHaveProperty('disabled',true);
   server.held.delete('fleet/task');
   await act(async () => server.reply(request));
-  expect(row.getByRole('alert').textContent).toContain('This task changed');
+  expect(row.getByRole('alert').textContent).toContain('Save failed. Review the latest version.');
   expect(row.getByText('Concurrent title')).toBeTruthy();
   expect(row.getByText(/Reviewing input/)).toBeTruthy();
   expect(row.getByLabelText('Task title')).toHaveProperty('value','My draft');
@@ -75,26 +77,61 @@ it('keeps a stale edit beside the latest progress and requires explicit review a
   expect(new Set(writes.map(item => 'operation_id' in item && item.operation_id)).size).toBe(2);
 });
 
-it('inspects a Board task ID and ignores its delayed reply after returning to the current page', async () => {
+it('reads every task page before the Tasks tab opens and filters the whole list client-side', async () => {
+  const later = {...task, task_id:'later-page', title:'Later page', status:'completed' as const};
   server.handlers.set('fleet/task', operation => {
     if (operation.method !== 'fleet/task') throw new Error(operation.method);
     const {request} = operation.params;
-    if (request.kind === 'list') return {type:'fleet_task', result:{kind:'list', tasks:[task], next_after:'work'}};
-    if (request.kind !== 'inspect') throw new Error(request.kind);
-    return {type:'fleet_task', result:{kind:'task', task:{...task, task_id:request.task_id, title:'Later page'}}};
+    if (request.kind !== 'list') throw new Error(request.kind);
+    return {type:'fleet_task', result:request.after === 'work' ? {kind:'list', tasks:[later]} : {kind:'list', tasks:[task], next_after:'work'}};
   });
-  await list();
-  server.held.add('fleet/task');
-  change(screen.getByLabelText('Task ID'), 'other');
-  click('Inspect task');
-  const pending = await server.waitFor('fleet/task', 2);
-  expect(pending.params).toEqual({fleet_id:'team', request:{kind:'inspect', task_id:'other'}});
-  server.held.delete('fleet/task');
-  click('All tasks');
-  await screen.findByText('Original');
-  await act(async () => server.reply(pending));
+  mount();
+  await screen.findByRole('tab', {name:/^Tasks/});
+  await vi.waitFor(() => expect(server.requests.filter(({request}) => request.method === 'fleet/task')).toHaveLength(2));
+  expect(server.requests.filter(({request}) => request.method === 'fleet/task').map(({request}) => request.params))
+    .toEqual([{fleet_id:'team', request:{kind:'list', after:null}}, {fleet_id:'team', request:{kind:'list', after:'work'}}]);
+  fireEvent.click(screen.getByRole('tab', {name:/^Tasks/}));
+  // Opening the tab reads the list again so other members' changes appear.
+  await vi.waitFor(() => expect(server.requests.filter(({request}) => request.method === 'fleet/task')).toHaveLength(4));
+  const filter = within(screen.getByRole('group', {name:'Task status'}));
+  expect(filter.getAllByRole('button').map(button => [button.textContent, button.getAttribute('aria-pressed')]))
+    .toEqual([['Open1','true'], ['Closed1','false'], ['All2','false']]);
+  await screen.findByRole('button', {name:'Original'});
   expect(screen.queryByText('Later page')).toBeNull();
-  expect(screen.getByText('Original')).toBeTruthy();
+  fireEvent.click(filter.getByRole('button', {name:/^Closed/}));
+  await screen.findByRole('button', {name:'Later page'});
+  expect(screen.queryByRole('button', {name:'Original'})).toBeNull();
+  fireEvent.click(filter.getByRole('button', {name:/^All/}));
+  change(screen.getByRole('searchbox', {name:'Find by title or task ID'}), 'later-');
+  await screen.findByRole('button', {name:'Later page'});
+  expect(screen.queryByRole('button', {name:'Original'})).toBeNull();
+  change(screen.getByRole('searchbox', {name:'Find by title or task ID'}), 'orig');
+  await screen.findByRole('button', {name:'Original'});
+  expect(screen.queryByRole('button', {name:'Later page'})).toBeNull();
+  change(screen.getByRole('searchbox', {name:'Find by title or task ID'}), 'nothing');
+  await screen.findByText('No tasks match');
+  expect(screen.queryByLabelText('Task ID')).toBeNull();
+  expect(server.requests.filter(({request}) => request.method === 'fleet/task')).toHaveLength(4);
+});
+
+it('keeps an Ask on Board draft in its own Fleet and clears it once posted', async () => {
+  const [a, b] = fleet.members;
+  fleet = {...fleet, run_id:'run-1', members:[a!]};
+  task = {...task, status:'in_progress', assignee:'m-A'};
+  const other: Fleet = {fleet_id:'other', name:'Other', revision:'2', closing:false, run_id:'run-2', max_active_members:2, edges:[], members:[b!]};
+  server.handlers.set('fleet/list', () => ({type:'fleets', fleets:[fleet, other]}));
+  server.handlers.set('fleet/command', () => ({type:'fleet_command', outcome:{fleet_id:'team', run_id:'run-1', message_id:'post-1', interruptions:[]}}));
+  fireEvent.click(await list());
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', {name:'Ask on Board'}));
+  const message = () => screen.getByRole('textbox', {name:'Board message'}) as HTMLTextAreaElement;
+  await vi.waitFor(() => expect(message().value).toContain('Original'));
+  fireEvent.click(screen.getByRole('button', {name:/^Other · /}));
+  await vi.waitFor(() => expect(message().value).toBe(''));
+  fireEvent.click(screen.getByRole('button', {name:/^Team · /}));
+  await vi.waitFor(() => expect(message().value).toContain('Original'));
+  click('Post as User');
+  await vi.waitFor(() => expect(message().value).toBe(''));
+  expect(server.requests.filter(({request}) => request.method === 'fleet/command')).toHaveLength(1);
 });
 
 it('keeps the next task draft when the previous creation finishes after dismissal', async () => {
@@ -113,14 +150,14 @@ it('keeps the next task draft when the previous creation finishes after dismissa
   change(await screen.findByLabelText('Task title'), 'Created in background');
   server.held.add('fleet/task');
   click('Create task');
-  const pending = await server.waitFor('fleet/task', 2);
+  const pending = await server.waitFor('fleet/task', 3);
   server.held.delete('fleet/task');
   click('Close');
   fireEvent.click(original);
   fireEvent.click(await screen.findByRole('button', {name:'Edit task'}));
   change(screen.getByLabelText('Task title'), 'Keep my draft');
   await act(async () => server.reply(pending));
-  await screen.findByText('Created in background');
+  await screen.findByRole('button', {name:'Created in background', hidden:true});
   expect(screen.getByLabelText('Task title')).toHaveProperty('value','Keep my draft');
 });
 
@@ -142,7 +179,7 @@ it('shares the held creation result with a reopened drawer', async () => {
     click('Create task');
     if (!attempt) click('Close');
   }
-  const pending = await server.waitFor('fleet/task', 2);
+  const pending = await server.waitFor('fleet/task', 3);
   server.held.delete('fleet/task');
   await act(async () => server.reply(pending));
   await snapshot(within(screen.getByRole('dialog')), 'Original');
@@ -227,16 +264,18 @@ it.each(['complete','cancel'])('assigns across disconnected members while stoppe
     return {type:'fleet_task', result:{kind:'task', task}};
   });
   const row = await tasks();
+  const assignee = (value: string) => vi.waitFor(() => expect(row.getByText('Assignee', {selector:'dt'}).nextElementSibling?.textContent).toBe(value));
   for (const id of ['A','B']) {
-    await chooseCossOption(row.getByRole('combobox',{name:'Assignee'}), `Session ${id} · ${id}`);
+    await chooseCossOption(row.getByRole('combobox',{name:'Assignee'}), `Session ${id}`);
     click(id === 'A' ? 'Assign' : 'Reassign');
-    await row.findByText(new RegExp(`Assignee Session ${id}`));
+    await assignee(`Session ${id}`);
   }
   click('Release');
-  await row.findByText('Assignee Unassigned');
+  await assignee('Unassigned');
   click(terminal === 'complete' ? 'Complete task' : 'Cancel task');
-  await row.findByText(terminal === 'complete' ? 'Completed' : 'Cancelled');
-  expect(row.getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Close']);
+  await row.findAllByText(terminal === 'complete' ? 'Completed' : 'Cancelled');
+  expect(row.getAllByRole('button').map(button => button.getAttribute('aria-label') ?? button.textContent).sort()).toEqual(['Close', 'Copy task ID']);
+  expect(row.queryByText('work')).toBeNull();
   expect(row.getByText(/Reviewed/)).toBeTruthy();
   expect(writes).toMatchObject([{kind:'assign',membership_id:'m-A',expected_revision:1},{kind:'assign',membership_id:'m-B',expected_revision:2},{kind:'release',expected_revision:3},{kind:terminal,expected_revision:4}]);
   expect(server.requests.some(({request}) => request.method === 'fleet/command')).toBe(false);
@@ -257,12 +296,12 @@ it('pages cards, separates unavailable capabilities from empty ones, patches cla
     return {type:'fleet_card', result:{peers:[card]}};
   });
   const open = mount();
-  fireEvent.click(await screen.findByRole('tab',{name:'Members'}));
+  fireEvent.click(await screen.findByRole('tab',{name:/^Members/}));
   const reviewer = (await screen.findAllByRole('button',{name:'Reviewer'})).map(button => button.closest<HTMLElement>('[data-member-session]')).find(Boolean)!;
   expect(reviewer.dataset.memberSession).toBe('B');
   fireEvent.click(within(reviewer).getByRole('button',{name:'AgentCard'}));
   const row = within(await screen.findByRole('dialog'));
-  await row.findByText('Unavailable');
+  await row.findByText(/Unavailable until the Session loads/);
   change(row.getByLabelText('Duties'),'Review changes');
   click('Save AgentCard');
   const fact = (term: string) => row.getByText(term, {selector:'dt'}).nextElementSibling?.textContent;
