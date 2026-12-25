@@ -308,9 +308,9 @@ it('fleet spawn previews the reviewed modes, workspace and both messaging direct
   await waitFor(() => expect(preview.textContent).toContain('Additional senders to the new member · Builder, Checker'));
   for (const line of ['Fleet · Release team', 'Creator (two-way messaging) · Lead', 'Creator mode · Plan', 'New member mode · Automatic',
     'Workspace · Independent copy of template · Staging', 'New member name · Reviewer', 'Initial brief · Check the release.\nReport blockers.',
-    // member-d is not on the roster, so it stays unnamed instead of showing its ID.
-    'Additional recipients from the new member · Unknown member']) expect(preview.textContent).toContain(line);
-  for (const id of ['member-', 'workspace-2', 'rev-4', 'op-10']) expect(preview.textContent).not.toContain(id);
+    // member-d is not on the roster, so a short ID still tells it apart.
+    'Additional recipients from the new member · Member member-d']) expect(preview.textContent).toContain(line);
+  for (const id of ['member-a', 'member-b', 'member-c', 'workspace-2', 'rev-4', 'op-10']) expect(preview.textContent).not.toContain(id);
   const details = screen.getByRole('group', { name: 'Approval details' });
   expect(JSON.parse(details.querySelector('pre:last-of-type')!.textContent!)).toEqual(args);
   expect(current.replies).toHaveLength(0);

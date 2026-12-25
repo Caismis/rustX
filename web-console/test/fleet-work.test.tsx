@@ -20,6 +20,7 @@ function mount() {
 async function list() {
   mount();
   fireEvent.click(await screen.findByRole('tab', {name:'Tasks'}));
+  await server.waitFor('fleet/task', 2);
   return screen.findByRole('button', {name:'Original'});
 }
 async function tasks() {
@@ -60,7 +61,7 @@ it('keeps a stale edit beside the latest progress and requires explicit review a
   change(row.getByLabelText('Task title'), 'My draft');
   server.held.add('fleet/task');
   click('Save changes');
-  const request = await server.waitFor('fleet/task', 2);
+  const request = await server.waitFor('fleet/task', 3);
   expect(row.getByRole('button', {name:'Save changes'})).toHaveProperty('disabled',true);
   server.held.delete('fleet/task');
   await act(async () => server.reply(request));
@@ -90,6 +91,8 @@ it('reads every task page before the Tasks tab opens and filters the whole list 
   expect(server.requests.filter(({request}) => request.method === 'fleet/task').map(({request}) => request.params))
     .toEqual([{fleet_id:'team', request:{kind:'list', after:null}}, {fleet_id:'team', request:{kind:'list', after:'work'}}]);
   fireEvent.click(screen.getByRole('tab', {name:/^Tasks/}));
+  // Opening the tab reads the list again so other members' changes appear.
+  await vi.waitFor(() => expect(server.requests.filter(({request}) => request.method === 'fleet/task')).toHaveLength(4));
   const filter = within(screen.getByRole('group', {name:'Task status'}));
   expect(filter.getAllByRole('button').map(button => [button.textContent, button.getAttribute('aria-pressed')]))
     .toEqual([['Open1','true'], ['Closed1','false'], ['All2','false']]);
@@ -108,7 +111,27 @@ it('reads every task page before the Tasks tab opens and filters the whole list 
   change(screen.getByRole('searchbox', {name:'Find by title or task ID'}), 'nothing');
   await screen.findByText('No tasks match');
   expect(screen.queryByLabelText('Task ID')).toBeNull();
-  expect(server.requests.filter(({request}) => request.method === 'fleet/task')).toHaveLength(2);
+  expect(server.requests.filter(({request}) => request.method === 'fleet/task')).toHaveLength(4);
+});
+
+it('keeps an Ask on Board draft in its own Fleet and clears it once posted', async () => {
+  const [a, b] = fleet.members;
+  fleet = {...fleet, run_id:'run-1', members:[a!]};
+  task = {...task, status:'in_progress', assignee:'m-A'};
+  const other: Fleet = {fleet_id:'other', name:'Other', revision:'2', closing:false, run_id:'run-2', max_active_members:2, edges:[], members:[b!]};
+  server.handlers.set('fleet/list', () => ({type:'fleets', fleets:[fleet, other]}));
+  server.handlers.set('fleet/command', () => ({type:'fleet_command', outcome:{fleet_id:'team', run_id:'run-1', message_id:'post-1', interruptions:[]}}));
+  fireEvent.click(await list());
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', {name:'Ask on Board'}));
+  const message = () => screen.getByRole('textbox', {name:'Board message'}) as HTMLTextAreaElement;
+  await vi.waitFor(() => expect(message().value).toContain('Original'));
+  fireEvent.click(screen.getByRole('button', {name:/^Other · /}));
+  await vi.waitFor(() => expect(message().value).toBe(''));
+  fireEvent.click(screen.getByRole('button', {name:/^Team · /}));
+  await vi.waitFor(() => expect(message().value).toContain('Original'));
+  click('Post as User');
+  await vi.waitFor(() => expect(message().value).toBe(''));
+  expect(server.requests.filter(({request}) => request.method === 'fleet/command')).toHaveLength(1);
 });
 
 it('keeps the next task draft when the previous creation finishes after dismissal', async () => {
@@ -127,7 +150,7 @@ it('keeps the next task draft when the previous creation finishes after dismissa
   change(await screen.findByLabelText('Task title'), 'Created in background');
   server.held.add('fleet/task');
   click('Create task');
-  const pending = await server.waitFor('fleet/task', 2);
+  const pending = await server.waitFor('fleet/task', 3);
   server.held.delete('fleet/task');
   click('Close');
   fireEvent.click(original);
@@ -156,7 +179,7 @@ it('shares the held creation result with a reopened drawer', async () => {
     click('Create task');
     if (!attempt) click('Close');
   }
-  const pending = await server.waitFor('fleet/task', 2);
+  const pending = await server.waitFor('fleet/task', 3);
   server.held.delete('fleet/task');
   await act(async () => server.reply(pending));
   await snapshot(within(screen.getByRole('dialog')), 'Original');

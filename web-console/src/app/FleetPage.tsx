@@ -151,7 +151,7 @@ export function FleetPage({ client, sessions, openSession, currentSession, works
   const [inspecting, inspect] = useState<string>();
   const [task, chooseTask] = useState<TaskSelection>();
   const [taskVersion, reloadTasks] = useState(0);
-  const [prefill, setPrefill] = useState<{ key: number; body: string; recipient?: string }>();
+  const [prefill, setPrefill] = useState<{ key: number; fleet: string; run?: string | null; body: string; recipient?: string }>();
   const [notice, setNotice] = useState<Notice>();
   const invoker = useRef<HTMLElement | null>(null);
   const result = useReadSnapshot<{ fleets: Fleet[]; revision: number } | { error: string }>((signal, publish) => {
@@ -181,6 +181,7 @@ export function FleetPage({ client, sessions, openSession, currentSession, works
   const enter = (member: Member) => { remember({}); openSession(member.session_id, member.conversation_id); };
   const changeTab = (value: Tab) => {
     if (value === 'connections' && fleet) showCanvas(fleet.fleet_id);
+    if (value === 'tasks' && value !== tab) reloadTasks(version => version + 1);
     setTab(value);
     remember({ tab: value });
   };
@@ -196,6 +197,7 @@ export function FleetPage({ client, sessions, openSession, currentSession, works
     try {
       const outcome = await command(action);
       if (action.kind === 'create') { showRetained(false); search(''); select(outcome.fleet_id); }
+      if (action.kind === 'post') setPrefill(undefined);
       if (action.kind === 'stop' || action.kind === 'start' || action.kind === 'disband') {
         report(previous => {
           const next = { ...previous };
@@ -447,7 +449,7 @@ export function FleetPage({ client, sessions, openSession, currentSession, works
         </div>
         <TabsPanel keepMounted value="board" className={panel('board')}>
           <FleetBoard client={client} fleet={fleet} refresh={refresh} disabled={disabled} active={tab === 'board'} activities={activities} tasks={tasks.tasks}
-            prefill={prefill} name={name} send={send} start={() => void send({ kind: 'start', fleet_id: fleet.fleet_id, expected_revision: fleet.revision })}
+            prefill={prefill?.fleet === fleet.fleet_id && prefill.run === fleet.run_id ? prefill : undefined} name={name} send={send} start={() => void send({ kind: 'start', fleet_id: fleet.fleet_id, expected_revision: fleet.revision })}
             addMembers={() => show({ kind: 'join' })} openTask={task => openTaskDrawer({ task })}/>
         </TabsPanel>
         <TabsPanel keepMounted value="members" className={panel('members')}>
@@ -461,7 +463,7 @@ export function FleetPage({ client, sessions, openSession, currentSession, works
             changed={() => reloadTasks(value => value + 1)}
             ask={item => {
               chooseTask(undefined);
-              setPrefill({ key: Date.now(), body: tx('sidebar:fleet.askBody', { title: item.title, id: item.task_id }), recipient: item.assignee ?? undefined });
+              setPrefill({ key: Date.now(), fleet: fleet.fleet_id, run: fleet.run_id, body: tx('sidebar:fleet.askBody', { title: item.title, id: item.task_id }), recipient: item.assignee ?? undefined });
               changeTab('board');
             }}/>
         </TabsPanel>

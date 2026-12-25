@@ -164,7 +164,7 @@ function FleetManagePreview({ client, input }: { client: AppServerClient; input:
   const names = useFleetNames(client, change?.review.membership_id, change?.review.fleet_id);
   if (!change) return null;
   const { action, review } = change;
-  const member = (id: string) => names?.get(id) ?? tx('interactions:fleet-approval.member');
+  const member = (id: string) => names?.get(id) ?? tx('interactions:fleet-approval.member', { id: id.slice(0, 8) });
   const value = (field: typeof fleetActionFields[number], item: unknown) => field === 'enabled' && typeof item === 'boolean'
     ? tx(item ? 'interactions:fleet-approval.enabled' : 'interactions:fleet-approval.disabled')
     : (field === 'membership_id' || field === 'source' || field === 'target') && typeof item === 'string' ? member(item)
@@ -205,7 +205,7 @@ function FleetSpawnPreview({ client, input }: { client: AppServerClient; input: 
   if (!spawn) return null;
   const { review } = spawn;
   const source = spawn.workspace?.kind ?? 'inherit';
-  const member = (id: string) => names?.get(id) ?? tx('interactions:fleet-approval.member');
+  const member = (id: string) => names?.get(id) ?? tx('interactions:fleet-approval.member', { id: id.slice(0, 8) });
   const mode = (value: string) => ['plan', 'automatic', 'full_access'].includes(value) ? tx(`settings:permission.${value === 'full_access' ? 'full-access' : value as 'plan' | 'automatic'}`) : value;
   return <div role="group" aria-label={tx('interactions:fleet-spawn.preview')} className="flex flex-col gap-[4px] py-[4px]">
     <div>{tx('interactions:fleet-approval.fleet')} · {review.fleet}</div>
