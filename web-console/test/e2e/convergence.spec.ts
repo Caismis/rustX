@@ -1,3 +1,5 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
@@ -11,8 +13,16 @@ import type { Notification, RuntimeClientEvent } from '../../../protocol/app-ser
 
 function gate() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
 
+async function permissionFixture(scenario: string) {
+  const fixture = await startDogfood(scenario);
+  const user = readFileSync(fixture.settings, 'utf8');
+  writeFileSync(fixture.settings, user.replace('approval_mode = "plan"', 'approval_mode = "full_access"'));
+  writeFileSync(join(fixture.workspaceA, 'rustx.toml'), 'approval_mode = "plan"\n');
+  return fixture;
+}
+
 test('Harness New Conversation, permission, model, native process and Models convergence', async ({ page }) => {
-  const fixture = await startDogfood('web_harness_convergence');
+  const fixture = await permissionFixture('web_harness_convergence');
   let observeNotification: ((notification: Notification) => void) | undefined;
   let observeRetirement: (() => void) | undefined;
   const wire = await wireProbe(page, {
@@ -193,7 +203,7 @@ test('Harness New Conversation, permission, model, native process and Models con
 });
 
 test('changing permissions in an existing idle session keeps the header and sidebar stable', async ({ page }) => {
-  const fixture = await startDogfood('web_artifact_document');
+  const fixture = await permissionFixture('web_artifact_document');
   const releaseWrite = gate(), releaseObservation = gate(), observed = gate();
   let passed = false;
   try {

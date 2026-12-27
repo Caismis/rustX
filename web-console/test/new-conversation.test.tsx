@@ -114,6 +114,13 @@ it('loads initial permissions and models silently without replacing the editor o
   expect(screen.getByRole('button', { name: 'Model and thinking effort' }).textContent).toContain('fixture/native');
   expect(screen.getByRole('button', { name: 'Workspace permissions' }).textContent).toBe('Plan');
 });
+it('explains why the effective permission is lower than the workspace request', async () => {
+  const source = workspaceSource();
+  source.workspace!.authored = { approval_mode: 'full_access' };
+  await mount({ source });
+  expect(screen.getByRole('button', { name: 'Workspace permissions' }).textContent).toBe('Plan');
+  expect(screen.getByText('Limited by User settings')).toBeTruthy();
+});
 it.each(['resolve', 'create'] as const)('known %s rejection keeps the actual composer editable and retries only on a new gesture', async phase => {
   const { host, opened } = await mount();
   if (phase === 'resolve') host.resolveWorkspace.mockRejectedValueOnce(new WorkspaceHostError('Workspace revoked'));
