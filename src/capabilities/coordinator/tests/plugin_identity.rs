@@ -521,6 +521,7 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
     );
     let frozen_alias = "mcp__cad__tools__search__0123456789".to_owned();
     let plan = SelectedCapabilityPlan {
+        terminal: crate::tools::types::TerminalPolicy::Off,
         resource_sources: std::collections::BTreeSet::new(),
         routes: crate::capabilities::selection::ToolRouteProjection::default(),
         source_tools: vec![SelectedSourceTool {

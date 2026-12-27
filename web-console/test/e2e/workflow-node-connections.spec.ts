@@ -59,7 +59,7 @@ async function save(page: Page, file: string) {
 const definitions: NodeDefinition[] = [
   { type: 'agent', profile: 'reviewer', task: [{ type: 'literal', value: 'Check.' }], output: { type: 'text' }, on_error: { type: 'fail_branch' } },
   { type: 'model', model: { mode: 'session' }, messages: [{ role: 'user', content: [{ type: 'literal', value: 'Check.' }] }], output: { type: 'text' }, on_error: { type: 'fail_branch' } },
-  { type: 'tool', selector: { origin: 'builtin', name: 'bash' }, arguments: { type: 'literal', value: { command: 'printf check' } }, result: { type: 'text' }, on_error: { type: 'fail_branch' } },
+  { type: 'tool', selector: { origin: 'builtin', name: 'bash' }, arguments: { type: 'literal', value: { command: 'printf check', timeout_seconds: 120 } }, result: { type: 'text' }, on_error: { type: 'fail_branch' } },
   { type: 'branch', cases: ['true', 'case_2'].map((id, index) => ({ id, condition: { type: 'boolean', value: { type: 'literal', value: !index } } })) },
   { type: 'loop', loop_count: 1, body: { nodes: { inner_start: { type: 'start' } }, edges: [] } },
   { type: 'iteration', iterator: { type: 'literal', value: [1] }, output: { type: 'literal', value: 'done' }, parallel_nums: 1, body: { nodes: { inner_start: { type: 'start' } }, edges: [] } },

@@ -17,6 +17,18 @@ use crate::capabilities::selection::SourceExposure;
 use crate::runtime::types::CancellationReason;
 use rustx_identity::{McpServerId, ToolCallId, ToolId};
 
+/// Native shell authority for one resolved Agent, independent of invocation mode.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalPolicy {
+    #[default]
+    Off,
+    Foreground,
+    Background,
+}
+
 /// The canonical runtime/tool contract of one registered tool.
 ///
 /// The definition is owned by the tool plane's registry, which pairs it with

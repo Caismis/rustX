@@ -46,6 +46,8 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   summary?: SessionSummary;
   threadStatus?:ThreadStatusEntry;
   snapshot?: RuntimeClientSnapshot;
+  /** Monotonic display rows, separate from the native checkpoint used for deltas. */
+  jobPreview?: RuntimeClientSnapshot['jobs'];
   checkpoint?: import('../../../protocol/app-server/v105').RuntimeClientCheckpoint;
   observationState?: import('../../../protocol/app-server/observation').ObservationPhase;
   interactionDetail?:{target:AttachmentTarget;cut:import('../../../protocol/app-server/v105').CheckpointReadCut;body:import('../../../protocol/app-server/v105').RoutedInteraction};

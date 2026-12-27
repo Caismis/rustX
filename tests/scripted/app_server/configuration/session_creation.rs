@@ -65,6 +65,7 @@ async fn cold_bound_load_rechecks_user_revision_at_retained_publication() {
                     .config
                     .tool_deadline_policy
                     .hard_deadline_seconds
+                    .unwrap()
                     .as_millis(),
                 23_456
             );
@@ -1840,7 +1841,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         fixture.load(0).await.unwrap().unwrap();
         let retained = || {
             fixture.manager.sessions.configuration_bindings.lock().unwrap()[&fixture.sessions[0].id]
-                .config.tool_deadline_policy.hard_deadline_seconds.as_millis()
+                .config.tool_deadline_policy.hard_deadline_seconds.unwrap().as_millis()
         };
         assert_eq!(retained(), 23_456);
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
@@ -1928,7 +1929,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         assert_instructions("Reconciled instructions");
         assert_definitions("Reconciled Agent", "Reconciled Workflow");
         let effective = crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(&runtime).unwrap();
-        assert_eq!(effective.tool_deadline.hard_deadline_seconds.as_millis(), 34_567);
+        assert_eq!(effective.tool_deadline.hard_deadline_seconds.unwrap().as_millis(), 34_567);
 
         std::fs::create_dir(workspace).unwrap();
         let decoy = workspace.join("rustx.toml");
@@ -2042,7 +2043,7 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
             let application = applied(&fixture, 0).await;
             assert_eq!(application.units[&ApplyUnit::ExecutionPolicy], UnitApplication::Applied);
             assert_eq!(application.units[&ApplyUnit::Capabilities], UnitApplication::Applied);
-            assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_seconds.as_millis(), deadline);
+            assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_seconds.unwrap().as_millis(), deadline);
             assert_eq!(instructions(), label);
         }
 
@@ -2064,7 +2065,7 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         assert!(matches!(&application.units[&ApplyUnit::Capabilities],
             UnitApplication::Failed { diagnostic } if diagnostic.contains("AgentUnavailable") && diagnostic.contains("reviewer")
         ), "{application:?}");
-        assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_seconds.as_millis(), 56_789);
+        assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_seconds.unwrap().as_millis(), 56_789);
         assert_eq!(instructions(), "Client reviewer with a replacement Server Workspace");
 
         exchange_collection();

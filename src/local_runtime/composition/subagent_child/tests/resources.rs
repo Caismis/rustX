@@ -35,7 +35,7 @@ fn resource_spec(root: &std::path::Path, binding: McpServerBinding) -> SubagentC
     );
     let source = ToolSourceId::Mcp(McpServerId::new("documents"));
     child.resolved.resource_sources.insert(source.clone());
-    freeze_selection(&mut child, CodeMode::Direct);
+    freeze_selection(&mut child, CodeMode::Direct, false);
     child
         .resolved
         .materialization

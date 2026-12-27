@@ -179,6 +179,17 @@ impl ResourceContext<'_> {
             for unsupported in ["goal", "scheduler"] {
                 profile.tools.native.remove(unsupported);
             }
+            if root
+                .tools
+                .native_route("bash", crate::capabilities::selection::ToolOwner::Builtin)
+                .reachable()
+            {
+                profile
+                    .tools
+                    .native
+                    .entry("background".into())
+                    .or_insert(SourceExposure::Direct);
+            }
             profile.tools.native.extend(rules.native.clone());
         }
         let context = crate::extensions::AgentContextDocument {
@@ -453,6 +464,21 @@ mod tests {
         );
         assert_eq!(child.tools.native["read"], SourceExposure::Direct);
         assert_eq!(child.tools.native["edit"], SourceExposure::CodeMode);
+    }
+
+    #[test]
+    fn inherited_bash_preserves_background_unless_explicitly_withdrawn() {
+        let config = CurrentRuntimeConfig::defaults(None);
+        let inherited = resolve(&config, "[inherit]\nnative=true");
+        assert_eq!(inherited.tools.native["background"], SourceExposure::Direct);
+        let bounded = resolve(
+            &config,
+            "[inherit]\nnative=true\n[exceptions.native]\nbackground='disabled'",
+        );
+        assert_eq!(bounded.tools.native["background"], SourceExposure::Disabled);
+        assert_eq!(bounded.tools.native["bash"], SourceExposure::Direct);
+        let standalone = resolve(&config, "[tools.native]\nbash='direct'");
+        assert!(!standalone.tools.native.contains_key("background"));
     }
 
     #[test]

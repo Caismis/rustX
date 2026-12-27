@@ -2254,7 +2254,12 @@ pub(crate) mod tests {
             crate::tools::types::ToolInvocationPolicy::default(),
         )
         .unwrap();
-        crate::tools::native::register_subagent_child_tools(&mut tools, &[read]).unwrap();
+        crate::tools::native::register_subagent_child_tools(
+            &mut tools,
+            &[read],
+            rustx_types::tools::types::TerminalPolicy::Background,
+        )
+        .unwrap();
         let runtime = child_test_runtime_full(
             &dir,
             None,

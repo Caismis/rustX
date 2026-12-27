@@ -240,7 +240,10 @@ describe('WorkflowRunCanvas UI and integration', () => {
       resource_revision: '1',
       tool_call_id: 'call-1',
       state: { type: 'waiting', reason: 'review' },
-      instances: [makeVisitInstance(runId, 1), makeVisitInstance(runId, 2)],
+      instances: [
+        makeVisitInstance(runId, 1, 0, { kind: 'tool', bash_deadline: { source: 'command', effective_millis: '7200001' } }),
+        makeVisitInstance(runId, 2, 0, { kind: 'tool', bash_deadline: { source: 'host', effective_millis: '60000' } }),
+      ],
       omitted_instances: 0,
       steps_consumed: 2,
       steps_max: 10,
@@ -273,11 +276,13 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(document.body.querySelector(`[data-run-visit-key="${CSS.escape(visit2Key)}"]`)?.getAttribute('aria-selected')).toBe('true');
 
     const selected = screen.getByRole('option', { selected: true });
+    expect(screen.getByText('Host limit · 60 s')).toBeTruthy();
     expect(selected.tabIndex).toBe(0);
     const other = screen.getByRole('option', { selected: false });
     expect(other.tabIndex).toBe(-1);
     fireEvent.keyDown(selected, { key: selected === visitButtons[0] ? 'ArrowDown' : 'ArrowUp' });
     expect(document.activeElement).toBe(other);
+    expect(screen.getByText('Command timeout · 7200.001 s')).toBeTruthy();
     expect(other.getAttribute('aria-selected')).toBe('true');
     fireEvent.keyDown(other, { key: selected === visitButtons[0] ? 'Home' : 'End' });
     expect(document.activeElement).toBe(selected);

@@ -420,6 +420,7 @@ fn selected_capability_plan(
 ) -> crate::capabilities::SelectedCapabilityPlan {
     use crate::runtime::subagent::ResolvedSubagentTool;
     let mut plan = crate::capabilities::SelectedCapabilityPlan {
+        terminal: spec.resolved.selection.terminal,
         resource_sources: spec.resolved.resource_sources.clone(),
         routes: spec.resolved.selection.routes.clone(),
         ..Default::default()
@@ -459,17 +460,13 @@ fn subagent_child_registry(
     let native_error = |error| LocalRuntimeError::NativeTools {
         detail: format!("{error:?}"),
     };
-    crate::tools::native::register_subagent_child_tools(&mut registry, &builtin)
-        .map_err(native_error)?;
-    // Jobs are a dependency, never an authored Builtin. Bind them to this
-    // Conversation only, and only when its frozen Bash grant is reachable.
-    if resolved
-        .selection
-        .routes
-        .native
-        .get("bash")
-        .is_some_and(|route| route.reachable())
-    {
+    crate::tools::native::register_subagent_child_tools(
+        &mut registry,
+        &builtin,
+        resolved.selection.terminal,
+    )
+    .map_err(native_error)?;
+    if resolved.selection.terminal == crate::tools::types::TerminalPolicy::Background {
         for job in crate::tools::native::jobs::registrations(runtime.background()) {
             registry
                 .register_registration(job.into_tool_registration())

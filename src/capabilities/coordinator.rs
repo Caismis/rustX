@@ -119,6 +119,7 @@ struct CoordinatorState {
 }
 
 struct CoordinatorInner {
+    background_allowed: AtomicBool,
     #[cfg(test)]
     preparation_settled: Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>>,
     #[cfg(test)]
@@ -695,6 +696,7 @@ impl CapabilityCoordinator {
             .collect();
         Ok(Self {
             inner: Arc::new(CoordinatorInner {
+                background_allowed: AtomicBool::new(false),
                 #[cfg(test)]
                 preparation_settled: Mutex::new(None),
                 #[cfg(test)]
@@ -1926,6 +1928,7 @@ impl CapabilityCoordinator {
                 registrations,
                 &resource_bindings,
                 &plan.routes,
+                plan.terminal,
             )?;
             Ok((catalog, registry))
         });
@@ -2171,7 +2174,7 @@ impl CapabilityCoordinator {
         }
         lifecycle
             .try_admit_running_commit(|_admission| {
-                state.snapshot = Arc::new(
+                let snapshot = Arc::new(
                     state
                         .snapshot
                         .as_ref()
@@ -2179,6 +2182,10 @@ impl CapabilityCoordinator {
                         .with_skills(context.skills().clone())
                         .with_resolved_profile(context.resolved_profile().cloned().map(Arc::new)),
                 );
+                self.inner
+                    .background_allowed
+                    .store(grants_background(&snapshot), Ordering::Release);
+                state.snapshot = snapshot;
             })
             .map_err(|refusal| match refusal {
                 crate::runtime::types::NativeAdmissionRefusal::Busy => CapabilityCommitError::Busy,
@@ -2292,6 +2299,9 @@ impl CapabilityCoordinator {
                         .clone()
                         .with_resolved_profile(candidate.resolved_profile.clone()),
                 );
+                self.inner
+                    .background_allowed
+                    .store(grants_background(&snapshot), Ordering::Release);
                 state.snapshot = snapshot.clone();
                 let availability = state.availability.clone();
                 drop(invalidation);
@@ -2347,6 +2357,9 @@ impl CapabilityCoordinator {
             }
             state.revision = revision;
             state.mcp_epochs = candidate.mcp_epochs;
+            self.inner
+                .background_allowed
+                .store(grants_background(&snapshot), Ordering::Release);
             state.snapshot = snapshot.clone();
             *self
                 .inner
@@ -2812,7 +2825,41 @@ pub struct AttemptCapabilityLease {
     instance_code_directory: Option<Arc<crate::tools::code_mode::Directory>>,
 }
 
+fn grants_background(snapshot: &CapabilitySnapshot) -> bool {
+    if !snapshot
+        .resolved_profile()
+        .is_some_and(|profile| profile.terminal == crate::tools::types::TerminalPolicy::Background)
+    {
+        return false;
+    }
+    let native = |name: &str| {
+        let id = format!("tool-{name}");
+        [snapshot.tool_registry(), snapshot.script_registry()]
+            .into_iter()
+            .any(|registry| {
+                registry.definition_refs().any(|tool| {
+                    tool.origin == crate::tools::types::ToolOrigin::Builtin
+                        && tool.name == name
+                        && tool.id.as_str() == id
+                })
+            })
+    };
+    native("bash") && crate::tools::native::jobs::NAMES.into_iter().all(native)
+}
+
 impl AttemptCapabilityLease {
+    /// A pinned attempt can lose background admission but cannot gain it from
+    /// a newer generation. Revocation leaves existing Job supervision intact.
+    pub(crate) fn background_authority(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let held = grants_background(&self.snapshot);
+        let inner = Arc::downgrade(&self.inner);
+        Arc::new(move || {
+            held && inner
+                .upgrade()
+                .is_some_and(|inner| inner.background_allowed.load(Ordering::Acquire))
+        })
+    }
+
     /// The pinned immutable capability snapshot of this attempt.
     #[must_use]
     pub fn snapshot(&self) -> &Arc<CapabilitySnapshot> {
@@ -3002,6 +3049,49 @@ body
 
     async fn prepare(coordinator: &CapabilityCoordinator) -> super::PreparedCapabilityCandidate {
         coordinator.prepare_candidate().await.expect("prepare")
+    }
+
+    #[tokio::test]
+    async fn background_authority_requires_held_and_current_complete_bundle() {
+        use crate::capabilities::selection::SourceExposure;
+        use crate::tools::runtime::ConversationToolRuntime;
+        let (dir, coordinator) = coordinator();
+        let runtime = ConversationToolRuntime::new(
+            coordinator.inner.conversation_id.clone(),
+            coordinator.inner.workspace.root(),
+            dir.path().join("artifacts"),
+        )
+        .unwrap();
+        let publish = |missing_kill: bool| {
+            let mut registry = ToolRegistry::new();
+            registry
+                .register_registration(crate::tools::native::test_bash_registration())
+                .unwrap();
+            for job in crate::tools::native::jobs::registrations(runtime.background()) {
+                let registration = job.into_tool_registration();
+                if !missing_kill || registration.definition.name != "job_kill" {
+                    registry.register_registration(registration).unwrap();
+                }
+            }
+            let mut inputs = coordinator.inner.resource_inputs.lock().unwrap();
+            inputs
+                .agent_activation
+                .profile
+                .tools
+                .native
+                .insert("bash".into(), SourceExposure::Direct);
+            inputs.base_tool_registry = Arc::new(registry);
+        };
+        let before = coordinator.acquire_attempt_lease().background_authority();
+        publish(false);
+        coordinator.commit(prepare(&coordinator).await).unwrap();
+        assert!(!before());
+        let admitted = coordinator.acquire_attempt_lease().background_authority();
+        assert!(admitted());
+        publish(true);
+        coordinator.commit(prepare(&coordinator).await).unwrap();
+        assert!(!admitted());
+        assert!(!coordinator.acquire_attempt_lease().background_authority()());
     }
 
     #[tokio::test]

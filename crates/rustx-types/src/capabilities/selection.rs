@@ -336,9 +336,10 @@ impl ToolSelectionDocument {
         for name in self.native.keys() {
             if !BUILTIN_TOOL_NAMES.contains(&name.as_str())
                 && !NATIVE_GROUPS.contains(&name.as_str())
+                && name != "background"
             {
                 return Err(format!(
-                    "{name:?} is not a selectable native tool. Select todo, goal or scheduler by group in tools.native. Controls are composed automatically"
+                    "{name:?} is not a selectable native tool. Select background, todo, goal or scheduler by group in tools.native. Controls are composed automatically"
                 ));
             }
         }

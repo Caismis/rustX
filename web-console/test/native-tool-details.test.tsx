@@ -99,3 +99,10 @@ it('Trace overview shows the same Job output; Result retains the original JSON w
   expect(ui.getByRole('tree', { name: 'Result JSON' })).toBeTruthy();
   expect(ui.container.querySelector('[data-tool-details]')).toBeNull();
 });
+
+it('separates a successful output read from a nonzero command exit', () => {
+  const details = recordedToolDetails('tool-job_output', [{ type: 'json', value: {
+    ...jobResult, job: { ...jobResult.job, status: 'failed', exit_code: 7 },
+  } }], tx);
+  expect(details?.items?.[0].badge).toMatchObject({ label: 'failed · Exit 7', tone: 'error' });
+});

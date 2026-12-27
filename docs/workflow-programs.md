@@ -192,6 +192,7 @@ block:
       arguments:
         type: literal
         value:
+          timeout_seconds: 120
           command: |
             python3 -I -B - <<'PY'
             """Fixed checker. Exit zero means checks ran, not that business checks passed."""
@@ -285,7 +286,8 @@ As Dify's tool node, a Tool node may retry and handle failure. `retry:
 {max_retries: 1..=10, interval_seconds: 0.1..=60}` calls it again after a
 proven-settled `failed` or `timed_out` status; each call is a new invocation
 whose `ToolInvocationId` carries its `retry` ordinal, so it is prepared,
-approved and recorded on its own, and its effects may repeat. `on_error` is
+approved and recorded on its own, and its effects may repeat. A fixed Bash
+timeout skips retries and goes directly to error handling. `on_error` is
 `stop` (the default), `default_value` with a `value` satisfying the result
 schema, or `fail_branch`, which adds a `fail` exit whose value is
 `{error_type, error_message}`, as for a Model. Denial, cancellation, an
@@ -325,8 +327,14 @@ The outer registration freezes one positive finite hard-only total policy
 (`timeout_seconds`, maximum 86400 seconds). Its immutable deadline starts at the outer
 native execution-start frontier, after outer permission approval. All nodes,
 capacity waits and nested permission waits consume it. Steps and progress never
-reset it. Each leaf retains its ordinary frozen hard/eligible idle policy and
-also observes ancestor cancellation. No artificial idle heartbeat is emitted.
+reset it. Each leaf observes ancestor cancellation. Fixed builtin Bash accepts only
+`command`, a required `timeout_seconds` and an optional `description`. The timeout
+must be positive with millisecond precision. The editor starts new nodes at
+120 seconds. A requested 300 seconds replaces the generic 120-second fallback.
+An explicit host hard limit and the remaining Run time still cap execution.
+The node reports the effective limit and its source. A timeout stops the
+foreground command and its descendants without creating a Job. Workflow Agents
+follow their own terminal permissions and drain their Jobs before node completion. No artificial idle heartbeat is emitted.
 
 Observable cancellation before node admission prevents any leaf start. After
 approval and the leaf scheduling gate, cancellation is checked again before the

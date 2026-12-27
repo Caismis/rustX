@@ -172,6 +172,7 @@ mod tests {
                 child_agent_id: None,
                 auxiliary_call_id: None,
                 invocation: None,
+                bash_deadline: None,
                 tool_id: None,
                 interaction: None,
                 iteration: None,

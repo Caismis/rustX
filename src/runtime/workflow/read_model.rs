@@ -69,6 +69,20 @@ pub enum WorkflowState {
     Settled { outcome: WorkflowExecutionOutcome },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BashDeadlineSource {
+    Command,
+    Host,
+    Ancestor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct BashDeadline {
+    pub source: BashDeadlineSource,
+    pub effective_millis: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
@@ -85,6 +99,8 @@ pub struct WorkflowInstanceView {
     /// Exact read-only child identity; never grants durable Agent controls.
     pub child_agent_id: Option<crate::runtime::identity::AgentId>,
     pub invocation: Option<crate::tools::types::ToolInvocationId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bash_deadline: Option<BashDeadline>,
     pub tool_id: Option<crate::runtime::identity::ToolId>,
     /// Logical Auxiliary identity only; prompts and output stay with their owners.
     pub auxiliary_call_id: Option<crate::runtime::identity::AuxiliaryCallId>,
@@ -107,6 +123,7 @@ impl WorkflowInstanceView {
             child: None,
             child_agent_id: None,
             invocation: None,
+            bash_deadline: None,
             tool_id: None,
             auxiliary_call_id: None,
             interaction: None,

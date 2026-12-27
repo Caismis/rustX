@@ -42,6 +42,11 @@ async fn child_with_terminal(
     let database = session_store_path(plan.product_root.root(), &plan.session_id);
     crate::durable::SqliteConversationStore::open(conversation.clone(), &database).unwrap();
     let mut frozen = resolved("explore");
+    *plane.registry.terminal_grants.lock().unwrap() = Some(super::super::jobs::TerminalGrants {
+        roles: [frozen.agent.clone()].into(),
+        approval: crate::runtime::types::ApprovalMode::FullAccess,
+    });
+    frozen.selection.terminal = crate::tools::types::TerminalPolicy::Background;
     frozen
         .environment
         .push(("CHILD_MARKER".into(), format!("agent-{ordinal}")));
@@ -146,7 +151,20 @@ async fn workflow_agent_controls_only_its_own_job_after_reactivation() {
     relay.settle().await.unwrap();
 
     let (relay, client) = activate(&plane, &owner).await;
+    // Revocation closes fresh admissions while keeping this Agent's controls.
+    plane
+        .registry
+        .terminal_grants
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .roles
+        .clear();
+    let denied = client.invoke(&shell, None, &cancellation()).await;
+    assert!(matches!(denied.status, ToolExecutionStatus::Failed { .. }));
     let jobs = job_reply(&client, &list).await;
+    assert_eq!(jobs["jobs"].as_array().unwrap().len(), 1);
     assert_eq!(jobs["jobs"][0]["id"], *id);
     assert_eq!(jobs["jobs"][0]["owner_agent_id"], "workflow");
     assert_eq!(job_reply(&client, &output).await["job"]["id"], *id);
@@ -157,6 +175,64 @@ async fn workflow_agent_controls_only_its_own_job_after_reactivation() {
     );
     drop(client);
     relay.settle().await.unwrap();
+    assert_eq!(plane.registry.drain_child_jobs().await.len(), 0);
+    execution.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_job_drain_is_private_to_the_completed_node() {
+    let mut plane = plane(2);
+    let execution = ExecutionFixture::new(&plane.registry.config.workspace);
+    plane.registry = plane
+        .registry
+        .with_execution_scope(Some(execution.scope.clone()));
+    let terminal = workflow_spec(&plane.conversation_id, "run the build")
+        .admission
+        .terminal;
+    let owner = child_with_terminal(&plane, 1, &terminal).await;
+    let sibling = child(&plane, 2).await;
+    for spec in [&owner, &sibling] {
+        let (relay, client) = activate(&plane, spec).await;
+        let mut shell = invocation(
+            "bash",
+            serde_json::json!({"command":"exec sleep 120","run_in_background":true}),
+        );
+        shell.mode = ToolInvocationMode::Background;
+        assert!(job_reply(&client, &shell).await["job_id"].is_string());
+        drop(client);
+        timeout(GUARD, relay.settle()).await.unwrap().unwrap();
+        assert_eq!(
+            plane
+                .registry
+                .supervised_job_ids(&spec.child_conversation_id)
+                .len(),
+            1
+        );
+    }
+    assert!(
+        timeout(
+            GUARD,
+            plane
+                .registry
+                .drain_workflow_jobs(&owner.child_conversation_id)
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        plane
+            .registry
+            .supervised_job_ids(&owner.child_conversation_id)
+            .len(),
+        0
+    );
+    assert_eq!(
+        plane
+            .registry
+            .supervised_job_ids(&sibling.child_conversation_id)
+            .len(),
+        1
+    );
     assert_eq!(plane.registry.drain_child_jobs().await.len(), 0);
     execution.settle().await;
 }
@@ -172,6 +248,135 @@ async fn job_reply(client: &Client, call: &ToolInvocation) -> serde_json::Value 
     value
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn script_in_background_role_cannot_request_soft_handoff_or_outlive_parent_budget() {
+    use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use crate::runtime::identity::{AttemptId, MessageId};
+    let mut plane = plane(2);
+    let workspace = plane.registry.config.workspace.clone();
+    let execution = ExecutionFixture::new(&workspace);
+    plane.registry = plane
+        .registry
+        .with_execution_scope(Some(execution.scope.clone()));
+    let spec = child(&plane, 1).await;
+    let (relay, client) = activate(&plane, &spec).await;
+    let mut script = invocation("bash", serde_json::json!({"command":"touch forged"}));
+    script.id = ToolInvocationId::Programmatic {
+        attempt_id: AttemptId::new("script"),
+        parent: ToolCallOccurrenceRef::new(MessageId::new("parent"), ContentBlockIndex::new(0)),
+        child_sequence: 1,
+    };
+    let handoff = ForegroundHandoff::new(Duration::from_secs(1));
+    let result = client
+        .invoke(&script, Some(&handoff), &cancellation())
+        .await;
+    assert!(matches!(result.status, ToolExecutionStatus::Failed { .. }));
+    assert!(!workspace.join("forged").exists());
+    assert!(plane.registry.job_owners().is_empty());
+
+    script.arguments =
+        serde_json::json!({"command":"echo $$ > shell; exec sleep 120", "timeout_seconds":120});
+    let bounded =
+        cancellation().with_hard_deadline(tokio::time::Instant::now() + Duration::from_secs(2));
+    let result = timeout(GUARD, client.invoke(&script, None, &bounded))
+        .await
+        .unwrap();
+    assert_eq!(result.status, ToolExecutionStatus::TimedOut, "{result:?}");
+    let pid = std::fs::read_to_string(workspace.join("shell")).unwrap();
+    assert_eq!(
+        nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid.trim().parse().unwrap()),
+            None
+        ),
+        Err(nix::errno::Errno::ESRCH)
+    );
+    assert_eq!(
+        job_reply(&client, &invocation("job_list", serde_json::json!({}))).await["jobs"],
+        serde_json::json!([])
+    );
+    relay.settle().await.unwrap();
+    execution.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn foreground_child_rejects_job_ipc_and_settles_descendants_without_jobs() {
+    use serde_json::json;
+    let mut plane = plane(2);
+    let workspace = plane.registry.config.workspace.clone();
+    let execution = ExecutionFixture::new(&workspace);
+    plane.registry = plane
+        .registry
+        .with_execution_scope(Some(execution.scope.clone()));
+    let mut spec = child(&plane, 1).await;
+    spec.resolved.selection.terminal = crate::tools::types::TerminalPolicy::Foreground;
+    spec.resolved
+        .selection
+        .routes
+        .native
+        .retain(|name, _| name == "bash");
+    let (relay, client) = activate(&plane, &spec).await;
+    for mut args in [
+        json!({"run_in_background":false}),
+        json!({"job_kind":"ordinary"}),
+        json!({"job_intent":"failure_only"}),
+        json!({}),
+    ] {
+        let mode = args == json!({});
+        args["command"] = json!("touch forged");
+        let mut call = invocation("bash", args);
+        if mode {
+            call.mode = ToolInvocationMode::Background;
+        }
+        let denied = client.invoke(&call, None, &cancellation()).await;
+        assert!(matches!(denied.status, ToolExecutionStatus::Failed { .. }));
+    }
+    let handoff = ForegroundHandoff::new(Duration::from_secs(1));
+    let forged = invocation("bash", json!({"command":"touch forged"}));
+    let denied = client
+        .invoke(&forged, Some(&handoff), &cancellation())
+        .await;
+    assert!(matches!(denied.status, ToolExecutionStatus::Failed { .. }));
+    for name in crate::tools::native::jobs::NAMES {
+        let denied = client
+            .invoke(&invocation(name, json!({})), None, &cancellation())
+            .await;
+        assert!(matches!(denied.status, ToolExecutionStatus::Failed { .. }));
+    }
+    assert!(!workspace.join("forged").exists());
+    assert!(plane.registry.job_owners().is_empty());
+    let short = invocation("bash", json!({"command":"printf short > completed"}));
+    let result = timeout(GUARD, client.invoke(&short, None, &cancellation()))
+        .await
+        .unwrap();
+    assert_eq!(result.status, ToolExecutionStatus::Success, "{result:?}");
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("completed")).unwrap(),
+        "short"
+    );
+    let long = invocation(
+        "bash",
+        json!({"command":"sleep 120 & echo $$ $! > tree; wait", "timeout_seconds":1}),
+    );
+    let result = timeout(GUARD, client.invoke(&long, None, &cancellation()))
+        .await
+        .unwrap();
+    assert_eq!(result.status, ToolExecutionStatus::TimedOut, "{result:?}");
+    let tree = std::fs::read_to_string(workspace.join("tree")).unwrap();
+    assert_eq!(tree.split_whitespace().count(), 2);
+    for pid in tree.split_whitespace() {
+        let pid = nix::unistd::Pid::from_raw(pid.parse().unwrap());
+        assert_eq!(
+            nix::sys::signal::kill(pid, None),
+            Err(nix::errno::Errno::ESRCH)
+        );
+    }
+    relay.settle().await.unwrap();
+    for owner in plane.registry.job_owners() {
+        assert_eq!(owner.job_list().unwrap().jobs.len(), 0);
+    }
+    execution.settle().await;
+}
+
 #[tokio::test]
 async fn missing_job_control_refuses_the_channel_before_dispatch() {
     let plane = plane(2);
@@ -181,7 +386,7 @@ async fn missing_job_control_refuses_the_channel_before_dispatch() {
     let error = Relay::start(&parent, &plane.registry, &spec)
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("reachable Job controls"));
+    assert!(error.to_string().contains("missing job_kill"));
     assert!(plane.registry.job_owners().is_empty());
 }
 
@@ -491,6 +696,7 @@ async fn hook_child() -> (TestPlane, ExecutionFixture, SubagentChildSpec) {
     plane.registry.hooks = Some(parent);
     let mut spec = child(&plane, 1).await;
     spec.resolved.selection.routes.native.clear();
+    spec.resolved.selection.terminal = crate::tools::types::TerminalPolicy::Off;
     let definition = crate::tools::native::todo_tool_definition();
     spec.resolved
         .tools
@@ -591,10 +797,7 @@ async fn child_hooks_use_selected_parent_authority_without_granting_bash() {
     let denied = client
         .invoke(&invocation("job_list", json!({})), None, &cancellation())
         .await;
-    assert!(matches!(
-        denied.status,
-        ToolExecutionStatus::OutcomeUnknown { .. }
-    ));
+    assert!(matches!(denied.status, ToolExecutionStatus::Failed { .. }));
     assert!(plane.registry.job_owners().is_empty());
     relay.settle().await.unwrap();
 }

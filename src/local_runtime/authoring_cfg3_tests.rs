@@ -148,6 +148,7 @@ fn timeout_and_deadline_fields_inherit_independently() {
         config
             .tool_deadline_policy
             .hard_deadline_seconds
+            .unwrap()
             .as_millis(),
         777
     );

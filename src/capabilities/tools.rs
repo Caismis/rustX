@@ -252,6 +252,7 @@ pub(crate) fn select_tools(
         registrations,
         resource_bindings,
         &profile.routes,
+        profile.terminal,
     )?;
     Ok((catalog, active, profile))
 }
@@ -316,6 +317,7 @@ pub(super) fn routed_registries(
     registrations: Vec<ToolRegistration>,
     resource_bindings: &BTreeMap<super::ToolSourceId, crate::tools::mcp::McpResourceBinding>,
     routes: &ToolRouteProjection,
+    terminal: crate::tools::types::TerminalPolicy,
 ) -> Result<ToolRegistry, String> {
     let grants = resource_bindings
         .iter()
@@ -339,10 +341,18 @@ pub(super) fn routed_registries(
             continue;
         };
         if route.script == RouteStatus::Allowed && definition.origin.source().is_none() {
-            script.push(registration.clone());
+            script.push(crate::tools::native::project_bash(
+                registration.clone(),
+                terminal,
+                true,
+            ));
         }
         if route.direct == RouteStatus::Allowed {
-            direct.push(registration);
+            direct.push(crate::tools::native::project_bash(
+                registration,
+                terminal,
+                false,
+            ));
         }
     }
     if routes

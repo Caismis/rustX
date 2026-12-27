@@ -687,6 +687,27 @@ impl PrivateBashStage {
         )
     }
 
+    pub(crate) async fn can_handoff(&self, cancellation: &CancellationSignal) -> bool {
+        use rustx_execution_protocol::process::OperationState;
+
+        let Some(capture) = &self.bash_capture else {
+            return true;
+        };
+        // The Client may have committed exit between two settlement polls.
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => false,
+            state = capture.state() => match state {
+                Ok(OperationState::Registered | OperationState::Starting | OperationState::Running { .. }) => true,
+                Ok(OperationState::Exited { .. } | OperationState::Settled(_)) => false,
+                Err(_) => {
+                    self.cancel(CancellationReason::RuntimeShutdown);
+                    false
+                }
+            },
+        }
+    }
+
     pub(crate) async fn adopt(
         &mut self,
         cancellation: &CancellationSignal,
@@ -804,6 +825,7 @@ struct TerminalCandidate {
 }
 
 struct PreparedRecord {
+    authority: Option<crate::tools::invocation::JobAuthority>,
     prepared_at: tokio::time::Instant,
     record: BackgroundRecord,
     gate: Arc<Notify>,
@@ -1224,6 +1246,7 @@ impl ConversationBackgroundRegistry {
             environment,
             McpRuntimeLeaseSet::default(),
             cancellation,
+            None,
         )
         .await
     }
@@ -1234,6 +1257,7 @@ impl ConversationBackgroundRegistry {
         environment: ToolEnvironment,
         leases: McpRuntimeLeaseSet,
         cancellation: &ExecutionCancellation,
+        authority: Option<crate::tools::invocation::JobAuthority>,
     ) -> Result<PreparedBackgroundDispatch, BackgroundDispatchError> {
         if invocation.mode != ToolInvocationMode::Background {
             return Err(BackgroundDispatchError::NotBackgroundInvocation);
@@ -1257,7 +1281,7 @@ impl ConversationBackgroundRegistry {
         })?;
         self.prepare_runner(
             invocation,
-            BackgroundExecutor::Bash(Arc::new(prepared)),
+            BackgroundExecutor::Bash(Arc::new(prepared.with_authority(authority))),
             environment,
             leases,
             false,
@@ -1327,6 +1351,11 @@ impl ConversationBackgroundRegistry {
         };
         let cancellation = CancellationSignal::new();
         let gate = Arc::new(Notify::new());
+        let authority = match &executor {
+            BackgroundExecutor::Bash(prepared) => prepared.authority.clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            BackgroundExecutor::Tool(_) => None,
+        };
         let runner = self.spawn_runner(
             execution_id.clone(),
             invocation.clone(),
@@ -1337,6 +1366,7 @@ impl ConversationBackgroundRegistry {
             mcp_leases,
         );
         let prepared = PreparedRecord {
+            authority,
             prepared_at: tokio::time::Instant::now(),
             record: BackgroundRecord {
                 bash_activity,
@@ -1579,7 +1609,15 @@ impl ConversationBackgroundRegistry {
                     conversation_id: self.conversation_id.clone(),
                 });
             }
-            if attempt_cancellation.is_cancelled() {
+            if attempt_cancellation.is_cancelled()
+                || state.prepared.get(execution_id).is_some_and(|record| {
+                    record.private_result.is_none()
+                        && record
+                            .authority
+                            .as_ref()
+                            .is_some_and(|eligible| !eligible())
+                })
+            {
                 self.discard_parked_record(&mut state, execution_id);
                 return Ok(BackgroundDispatchOutcome::RolledBack);
             }
@@ -1771,7 +1809,11 @@ impl ConversationBackgroundRegistry {
                 let owner = owner.clone();
                 bash.set_start_gate(Arc::new(move || {
                     let state = registry.state();
-                    state.index.contains_key(&execution_id) || owner.with_active(|| ()).is_some()
+                    state.index.contains_key(&execution_id)
+                        || (owner.with_active(|| ()).is_some()
+                            && state.prepared.get(&execution_id).is_some_and(|record| {
+                                record.authority.as_ref().is_none_or(|eligible| eligible())
+                            }))
                 }));
             }
             prepared.private_owner = Some(owner);
@@ -5359,6 +5401,10 @@ mod tests {
                 None,
                 &environment,
                 cancel.execution_cancellation(),
+                (
+                    crate::tools::types::TerminalPolicy::Background,
+                    std::sync::Arc::new(|| true),
+                ),
             )));
             assert!(futures_util::poll!(&mut operation).is_pending());
         }
@@ -5386,12 +5432,16 @@ mod tests {
         restored.bind_job_owner(agent, Vec::new).unwrap();
         let (result, _) = wait
             .clone()
-            .scope(restored.execute_child_job_tool(
+            .scope(Box::pin(restored.execute_child_job_tool(
                 call,
                 None,
                 &environment,
                 cancel.execution_cancellation(),
-            ))
+                (
+                    crate::tools::types::TerminalPolicy::Background,
+                    std::sync::Arc::new(|| true),
+                ),
+            )))
             .await;
         let mut projected = published.clone();
         projected.job.owner_agent_id = super::AgentId::new("/root");

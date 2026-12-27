@@ -414,6 +414,7 @@ impl core::fmt::Display for SubagentExecutionProfileDigest {
 impl ResolvedSubagentSpec {
     pub(crate) fn child_profile(&self) -> crate::runtime::agent_profile::ResolvedAgentProfile {
         crate::runtime::agent_profile::ResolvedAgentProfile {
+            terminal: self.selection.terminal,
             description: String::new(),
             instructions: self.instructions.clone(),
             model: None,
@@ -798,6 +799,20 @@ impl SubagentResolver {
                     scope: AgentScope::OneShotChild,
                 },
             );
+            if replacement.terminal == crate::tools::types::TerminalPolicy::Background
+                && !resources
+                    .resolved_agent(definition.name())
+                    .is_some_and(|granted| {
+                        granted.terminal == crate::tools::types::TerminalPolicy::Background
+                    })
+            {
+                return Err(SubagentResolutionError::InvalidOverride {
+                    error: SubagentOverrideError::InvalidTools {
+                        detail: "Background Bash requires a background grant on the named Agent"
+                            .into(),
+                    },
+                });
+            }
             &replacement
         };
         let frozen = FrozenAgentComposition::freeze(
@@ -1111,6 +1126,11 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
         &mut hasher,
         "tool_selection",
         &super::catalog::tool_selection_framing(&framing.selection.tools),
+    );
+    field(
+        &mut hasher,
+        "terminal_policy",
+        &canonical_json(&framing.selection.terminal),
     );
     field(
         &mut hasher,

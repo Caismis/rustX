@@ -726,11 +726,14 @@ through numeric storage without changing the decimal value.
 `{ mode = "window", seconds = N }`. Meaningful progress can satisfy an
 idle window but cannot extend a hard deadline.
 
-Bash waits in the foreground for 120 seconds by default. Set
-`timeout_seconds` to override the foreground wait. A process still running at the threshold
-continues as a Job. `run_in_background: true` skips the wait. Background Bash
-has no default deadline. Code Mode has no default script timeout. Its optional
-first-line `timeout_seconds` bounds only work the script still owns. See
+Direct Bash waits 120 seconds by default. With background access, a running
+command can become a Job after that wait. Use `run_in_background: true` to
+request a Job immediately. Neither wait limits an accepted Job.
+
+For foreground-only Agents and Bash inside Code Mode, `timeout_seconds` is a
+command deadline. It defaults to 120 seconds. Fixed Bash workflow nodes require
+an explicit value. An earlier host or parent deadline wins. Script expiry stops
+work the script still owns. It cannot stop a Job already handed off. See
 [Jobs and Agents](jobs-and-agents.md).
 
 Initial MCP readiness uses a separate native policy in `rustx.toml`:
@@ -1773,10 +1776,17 @@ a Root Agent group. The runtime supplies it when `agent.agents` admits at least
 one valid named Agent. Workflow dependencies and unselected definitions do
 not authorize delegation. Named and Workflow children cannot delegate.
 
-Bash and delegation share Job controls. Direct mode exposes supervision
-directly. Hybrid and Code Only expose it through scripts. Removing the last
-admission prevents new launches. Running work retains inspection and stop
-controls, including `wait_agent` and `interrupt_agent` for active delegates.
+### Bash access for named Agents
+
+In a named Agent's `[tools.native]` table, set `bash = "direct"` for foreground
+commands. Add `background = "direct"` to allow Jobs. The runtime requires
+`job_list`, `job_output` and `job_kill` together for background access. An
+Agent that inherits Root's native tools can set `background = "disabled"`
+to keep Bash in the foreground.
+
+Removing a grant prevents new launches. The original owner and Root can
+still inspect and stop running Jobs. Active delegates retain `wait_agent`
+and `interrupt_agent` controls.
 
 ## Image Tool and Bash presentation (#412)
 

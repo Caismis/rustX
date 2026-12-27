@@ -94,10 +94,10 @@ fn execution_policy(
 }
 
 fn deadline_policy(hard_ms: u64, idle_ms: Option<u64>) -> ToolExecutionDeadlinePolicy {
-    ToolExecutionDeadlinePolicy {
-        hard_deadline: Duration::from_millis(hard_ms),
-        idle_liveness: idle_ms.map(Duration::from_millis),
-    }
+    ToolExecutionDeadlinePolicy::new(
+        Duration::from_millis(hard_ms),
+        idle_ms.map(Duration::from_millis),
+    )
 }
 
 fn call(id: &'static str, tool_id: &'static str, name: &'static str) -> ScriptedCall {

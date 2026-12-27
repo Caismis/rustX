@@ -34,8 +34,10 @@ mod remote;
 #[cfg(test)]
 mod tests;
 
+use crate::tools::executor::ToolRegistration;
 use crate::tools::native::registration::{NativeToolRegistration, native_definition};
-use crate::tools::types::ToolInvocationPolicy;
+use crate::tools::types::{TerminalPolicy, ToolDefinition, ToolInvocationPolicy, ToolOrigin};
+pub(crate) use remote::run as run_foreground_bash;
 
 use input::BashInput;
 
@@ -94,6 +96,60 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
         policy,
         remote::command_schema(),
     )
+}
+
+pub(crate) const BACKGROUND_FIELDS: [&str; 3] = ["run_in_background", "job_intent", "job_kind"];
+
+fn command_schema(fixed: bool) -> serde_json::Value {
+    let mut schema = (*super::input_schema::<BashInput>()).clone();
+    let fields = schema["properties"].as_object_mut().expect("Bash input");
+    for key in BACKGROUND_FIELDS {
+        fields.remove(key);
+    }
+    fields.get_mut("timeout_seconds").expect("Bash timeout")["description"] = if fixed {
+        "Stop the command and its descendants after this many seconds."
+    } else {
+        "Stop the command and its descendants after this many seconds. Defaults to 120."
+    }
+    .into();
+    if fixed {
+        schema["required"] = serde_json::json!(["command", "timeout_seconds"]);
+    }
+    schema
+}
+
+pub(crate) fn fixed_bash_input_schema() -> serde_json::Value {
+    command_schema(true)
+}
+
+pub(crate) fn project_bash_definition(
+    tool: &mut ToolDefinition,
+    policy: TerminalPolicy,
+    script: bool,
+) {
+    if tool.origin != ToolOrigin::Builtin || tool.id.as_str() != "tool-bash" {
+        return;
+    }
+    if policy != TerminalPolicy::Background {
+        tool.description =
+            "Run non-interactive Bash in the workspace. Stop and settle the command on timeout."
+                .into();
+        tool.input_schema = command_schema(false).into();
+        tool.output_schema = Some(remote::foreground_output_schema().into());
+    } else if script {
+        tool.description = "Run non-interactive Bash in the workspace. Foreground commands stop on timeout. Set run_in_background to start a Job explicitly.".into();
+        let fields = &mut std::sync::Arc::make_mut(&mut tool.input_schema)["properties"];
+        fields["timeout_seconds"]["description"] = "Foreground command deadline in seconds. Defaults to 120. Does not limit an explicit Job.".into();
+    }
+}
+
+pub(crate) fn project_bash(
+    mut registration: ToolRegistration,
+    policy: TerminalPolicy,
+    script: bool,
+) -> ToolRegistration {
+    project_bash_definition(&mut registration.definition, policy, script);
+    registration
 }
 
 pub(super) fn registration(policy: ToolInvocationPolicy) -> NativeToolRegistration {

@@ -3,18 +3,20 @@ import type { AppServerClient } from '../../client/app-server';
 
 export type JobGroup = 'live' | 'settled';
 
+export type PendingStops = ReadonlyMap<string, () => boolean>;
+
 export interface JobsSessionState {
   cleared: ReadonlySet<string>;
   settledOpen: boolean | undefined;
   unfolded: Record<JobGroup, boolean>;
-  acceptedStop: { key: string; current: () => boolean } | undefined;
+  pendingStops: PendingStops;
 }
 
 const initialState = (): JobsSessionState => ({
   cleared: new Set(),
   settledOpen: undefined,
   unfolded: { live: false, settled: false },
-  acceptedStop: undefined,
+  pendingStops: new Map(),
 });
 
 interface StoreEntry {
@@ -89,9 +91,9 @@ export function useJobsSessionStore(client: AppServerClient | undefined, session
         unfolded: { ...current.unfolded, [group]: value },
       }));
     },
-    setAcceptedStop: (acceptedStop: { key: string; current: () => boolean } | undefined) => {
+    setPendingStops: (update: (previous: PendingStops) => PendingStops) => {
       if (!client || !sessionKey) return;
-      updateEntry(client, sessionKey, current => ({ ...current, acceptedStop }));
+      updateEntry(client, sessionKey, current => ({ ...current, pendingStops: update(current.pendingStops) }));
     },
   };
 }

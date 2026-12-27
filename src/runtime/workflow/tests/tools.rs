@@ -1233,6 +1233,16 @@ fn workflow_bash_advertises_foreground_arguments() {
             .get("run_in_background")
             .is_none()
     );
+    assert_eq!(
+        bash.input_schema["required"],
+        json!(["command", "timeout_seconds"])
+    );
+    assert_eq!(bash.input_schema["additionalProperties"], false);
+    assert_eq!(
+        bash.input_schema["properties"].as_object().unwrap().len(),
+        3
+    );
+    assert!(bash.input_schema["properties"].get("description").is_some());
     assert!(!bash.description.contains("run_in_background"));
 }
 

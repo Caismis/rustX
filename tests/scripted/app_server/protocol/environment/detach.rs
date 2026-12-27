@@ -1407,6 +1407,7 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
         crate::tools::native::register_subagent_child_tools(
             &mut registry,
             std::slice::from_ref(&bash),
+            rustx_types::tools::types::TerminalPolicy::Background,
         )
         .unwrap();
         let executor = registry.executor(&bash.id);

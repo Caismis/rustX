@@ -18,7 +18,7 @@ export interface BackgroundLaunch {
   truncated: boolean;
 }
 
-function snapshotState(status: unknown) {
+export function snapshotState(status: unknown) {
   if (status === 'completed') return 'succeeded';
   if (status === 'stopping') return 'cancelling';
   if (status === 'settling') return 'publishing_terminal';
@@ -43,7 +43,7 @@ export function launchResult(result: ToolExecutionResult | undefined, name: stri
   const block = result.content?.find(item => item.type === 'json');
   return block && backgroundLaunch(block.value, name);
 }
-export interface JobResultItem { jobId: string; tool: string; state: RuntimeClientJob['state']; output?: string; owner?: string; label?: string }
+export interface JobResultItem { jobId: string; tool: string; state: RuntimeClientJob['state']; exitCode?: number; output?: string; owner?: string; label?: string }
 export function jobResultOutput(value: unknown): string | undefined {
   const result = object(value), status = object(result?.status);
   const diagnostic = status?.error ?? status?.detail ?? status?.reason;
@@ -65,7 +65,7 @@ export function jobResultItems(value: unknown): JobResultItem[] | undefined {
     if (typeof row?.id !== 'string' || typeof row.kind !== 'string' || !state) return;
     const output = [!list && string(data?.output), string(row.detail), string(data?.full_output_path) ?? string(row.full_output_path),
       string(data?.full_output_error)].filter(Boolean).join('\n');
-    rows.push({ jobId: row.id, tool: row.kind, state, owner: string(row.owner_agent_id), label: string(row.label), output: output || undefined });
+    rows.push({ jobId: row.id, tool: row.kind, state, exitCode: typeof row.exit_code === 'number' ? row.exit_code : undefined, owner: string(row.owner_agent_id), label: string(row.label), output: output || undefined });
   }
   return rows;
 }
@@ -73,7 +73,12 @@ export function jobResultItems(value: unknown): JobResultItem[] | undefined {
 export function jobDetails(items: readonly JobResultItem[], tx: Translate): ToolDetailsModel {
   return { items: items.map(item => ({ title: item.jobId, subtitle: item.label,
     fields: [{ label: tx('tools:detail.type'), value: item.tool }, ...(item.owner ? [{ label: tx('tools:detail.owner'), value: item.owner }] : [])],
-    badge: { label: jobStateLabel(tx, item.state), tone: item.state === 'succeeded' ? 'success' : ['failed', 'denied', 'timed_out'].includes(item.state) ? 'error' : ['cancelled', 'outcome_unknown', 'cancelling'].includes(item.state) ? 'warning' : 'info' },
+    badge: {
+      label: [jobStateLabel(tx, item.state), item.exitCode && tx('tools:copy.exit-value', { p0: item.exitCode })].filter(Boolean).join(' · '),
+      tone: item.state === 'succeeded' ? item.exitCode ? 'warning' : 'success'
+        : ['failed', 'denied', 'timed_out'].includes(item.state) ? 'error'
+        : ['cancelled', 'outcome_unknown', 'cancelling'].includes(item.state) ? 'warning' : 'info',
+    },
     code: item.output,
   })), empty: tx('common:activity.no-jobs') };
 }

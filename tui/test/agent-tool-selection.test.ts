@@ -243,7 +243,7 @@ selection = ["search"]
   const save = async (action: string, tools: ToolSelectionDocument) => {
     const previous = readFileSync(file);
     const draft = await run(`agent reviewer ${action}`);
-    assert.match(draft, /omits Goal[\s\S]*Jobs depend on Bash/);
+    assert.match(draft, /omits Goal[\s\S]*Background Bash requires Job controls/);
     assert.deepEqual(readFileSync(file), previous);
     assert.match(await run('agent reviewer save'), /Saved revision/);
     return check(tools);
@@ -251,7 +251,8 @@ selection = ["search"]
   const { goal: _goal, scheduler: _scheduler, ...native } = initial.root.tool_selection.native ?? {};
   const fromRoot: ToolSelectionDocument = { ...initial.root.tool_selection, native };
   const copied = await save('copy root', fromRoot);
-  assert.equal(copied.routes.native.job_list?.direct, 'script_only');
+  assert.equal(copied.terminal, 'foreground');
+  assert.equal(copied.routes.native.job_list?.direct, 'missing_dependency');
   assert.equal(copied.routes.sources.github?.tools.get_issue?.permission_origins?.plan, 'source');
   assert.equal(copied.routes.sources.github?.tools.get_issue?.permissions?.plan, 'deny');
   assert.deepEqual((await check(fromRoot)).routes, copied.routes);

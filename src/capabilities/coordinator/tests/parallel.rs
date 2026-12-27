@@ -292,6 +292,7 @@ fn coordinator(
 
 fn selected_plan(fixtures: &[Fixture]) -> SelectedCapabilityPlan {
     SelectedCapabilityPlan {
+        terminal: crate::tools::types::TerminalPolicy::Off,
         resource_sources: std::collections::BTreeSet::new(),
         routes: crate::capabilities::selection::ToolRouteProjection::default(),
         source_tools: fixtures

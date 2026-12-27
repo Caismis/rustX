@@ -1,3 +1,5 @@
+import { readFreshCut } from './trace-content';
+import { retainJobProgress } from './job-observation';
 import { RecoveryBackoff } from './recovery';
 import {newerThreadStatus, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status';
 import type {ThreadStatusEntry} from '../../../protocol/app-server/v105';
@@ -208,8 +210,20 @@ export class AppServerClient {
     this.state = { ...this.state, ...patch };
     for (const listener of this.listeners) listener();
   }
+  observeJobRows(id: string, rows: NonNullable<RuntimeClientSnapshot['jobs']>, current: () => boolean) {
+    const known = this.state.views[id]?.jobPreview;
+    if (!known || !current()) return;
+    const jobPreview = retainJobProgress(known, rows);
+    if (jobPreview !== known) this.setSession(id, { jobPreview });
+  }
   private setSession(id: string, patch: Partial<Omit<SessionView, keyof LifecycleFacts | 'lifecycle'>> & { error?: string }) {
     const view = this.state.views[id] ?? { id, summary: this.state.sessions.find(row => row.id === id), ...emptyFacts };
+    if ('snapshot' in patch) {
+      const rows = patch.snapshot?.jobs;
+      const known = view.jobPreview;
+      patch.jobPreview = rows && known && patch.snapshot?.conversation_id === view.snapshot?.conversation_id
+        ? retainJobProgress(rows, known) : rows;
+    }
     const snapshot = patch.snapshot;
     const compactionNotices = snapshot && (snapshot.conversation_id !== view.snapshot?.conversation_id || snapshot.context !== view.snapshot?.context)
       ? observeCompactionNotices(view.compactionNotices, snapshot.conversation_id, snapshot.context ?? undefined) : view.compactionNotices;
@@ -238,10 +252,10 @@ export class AppServerClient {
         turnOutline: view.turnOutline && { ...view.turnOutline, loading: false },
         turnNavigation: view.turnNavigation && { intent: view.turnNavigation.intent },
       } : {}),
-      ...(changedNode ? { threadStatus: undefined, snapshot: undefined, cursor: undefined, history: undefined, trace: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
+      ...(changedNode ? { threadStatus: undefined, snapshot: undefined, jobPreview: undefined, cursor: undefined, history: undefined, trace: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
       ...(opening ? { modelIntent: undefined, cancellation: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
       ...(facts.attachmentIntent === 'released' ? { modelIntent: undefined, cancellation: undefined } : {}),
-      ...(attached && result ? { threadStatus: undefined, snapshot: undefined, cursor: undefined, observationState: 'attached' as const, preview: undefined, tracePreview: undefined,
+      ...(attached && result ? { threadStatus: undefined, snapshot: undefined, jobPreview: undefined, cursor: undefined, observationState: 'attached' as const, preview: undefined, tracePreview: undefined,
         statisticsPreview: !changedNode && view.statisticsPreview?.conversationId === result.target.conversation_id ? view.statisticsPreview : undefined,
         history: readingHistory ? { ...readingHistory, loading: false, initialLoading: false, error: undefined } : undefined,
         turnOutline: undefined, turnNavigation: undefined } : {}),
@@ -319,7 +333,7 @@ export class AppServerClient {
         else {
           this.setSession(id,{observationState:'checkpointLoading'});
           try {
-            checkpoint=(await this.request({method:'session/checkpoint',params:{target:result.target,trace_records:[]}},'checkpoint',undefined,current)).checkpoint;
+            checkpoint = (await readFreshCut(current, () => this.request({ method: 'session/checkpoint', params: { target: result.target, trace_records: [] } }, 'checkpoint', undefined, current))).checkpoint;
           } catch (error) {
             if (current() && error instanceof RpcFailure && error.error.data?.kind === 'observation_unavailable') this.observationUnavailable(id);
             throw error;
@@ -1040,7 +1054,7 @@ export class AppServerClient {
         recoveringChain.beginCheckpointLoading();
         this.observationChains.set(id, recoveringChain);
         this.setSession(id, { observationState: 'checkpointLoading' });
-        const { checkpoint } = await this.request({ method: 'session/checkpoint', params: { target, trace_records: traceInterests(this.state.views[id]?.trace) } }, 'checkpoint', undefined, current);
+        const { checkpoint } = await readFreshCut(current, () => this.request({ method: 'session/checkpoint', params: { target, trace_records: traceInterests(this.state.views[id]?.trace) } }, 'checkpoint', undefined, current));
         if (!current()) return;
         validateRootCheckpoint(target, checkpoint, recoveringChain.applied);
         const chain = this.observationChains.get(id) ?? new ObservationChain<RuntimeClientEvent>();

@@ -1,10 +1,12 @@
 ---- MODULE ExecutionOwnership ----
-VARIABLES activation, foreground, job, authority, parent, late
-vars == <<activation, foreground, job, authority, parent, late>>
-Init == /\ activation = "workflow" /\ foreground = TRUE
+VARIABLES activation, foreground, job, authority, parent, late, background
+vars == <<activation, foreground, job, authority, parent, late, background>>
+Init == /\ background \in BOOLEAN
+        /\ activation = "workflow" /\ foreground = TRUE
         /\ job = "none" /\ authority = "none" /\ parent = "open" /\ late = FALSE
 
-Dispatch == /\ activation = "workflow" /\ job = "none"
+Dispatch == /\ background
+            /\ activation = "workflow" /\ job = "none"
             /\ parent = "open" /\ job' = "live"
             /\ late' = (parent # "open")
             /\ UNCHANGED <<activation, foreground, authority, parent>>
@@ -36,9 +38,10 @@ Quiesce == /\ parent = "draining" /\ activation = "idle"
            /\ job \in {"none", "settled"} /\ parent' = "quiet"
            /\ UNCHANGED <<activation, foreground, job, authority, late>>
 
-Next == Dispatch \/ Shutdown \/ Activate \/ Control \/ Drain \/ Join \/ Quiesce
+Next == (UNCHANGED background /\ (Dispatch \/ Shutdown \/ Activate \/ Control \/ Drain \/ Join \/ Quiesce))
         \/ (parent = "quiet" /\ UNCHANGED vars)
 
+PrivateShell == ~background => job = "none"
 ForegroundReleased == activation = "idle" => ~foreground
 ShutdownKeepsJob == [][((activation # "idle" /\ activation' = "idle") => UNCHANGED job)]_vars
 Custody == job \in {"stopping", "settled"} => authority # "none"

@@ -20,7 +20,7 @@ use crate::tools::executor::{
     PreflightOutcome, PreparedInvocation, ProgressReporter, ToolExecutionContext, ToolExecutor,
     ToolRegistry,
 };
-use crate::tools::invocation::{Authorization, BashHandoff, Review, is_native_bash};
+use crate::tools::invocation::{AgentBash, Authorization, Review, is_native_bash};
 use crate::tools::types::{
     ToolCall, ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
     ToolInvocationMode, ToolOrigin, ToolProgress,
@@ -1646,19 +1646,26 @@ impl AgentExecution<'_> {
         let cancellation_won = || self.park_after_tool_cancellation_settlement();
         #[cfg(test)]
         let completion_won = || self.park_after_tool_physical_settlement();
-        let mut invocation_to_execute = invocation.clone();
+        let invocation_to_execute = invocation.clone();
         let handoff = is_native_bash(prepared).then(|| {
-            BashHandoff::prepare(
-                &mut invocation_to_execute,
+            AgentBash::prepare(
+                &invocation_to_execute,
                 self.tool_runtime.background(),
                 &self.capability,
             )
         });
         let driver = crate::tools::invocation::ForegroundInvocation {
             clock: &*self.monotonic_clock,
-            policy: self.tool_deadline_policy,
+            policy: if handoff.as_ref().is_some_and(|bash| bash.handoff.is_none()) {
+                self.tool_deadline_policy
+                    .for_command(crate::tools::invocation::command_budget(invocation))
+            } else {
+                self.tool_deadline_policy
+            },
             registration,
-            handoff: handoff.as_ref().map(|executor| &executor.handoff),
+            handoff: handoff
+                .as_ref()
+                .and_then(|executor| executor.handoff.as_ref()),
             on_control_failure: is_code_mode.then_some(&retain_code_control_failure),
             #[cfg(test)]
             deadline_armed: Some(&armed),

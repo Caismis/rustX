@@ -181,8 +181,11 @@ pub use expansion::YamlExpansion;
 impl WorkflowFileDocument {
     /// # Errors
     /// Rejects duration literals rounded by the numeric YAML decoder.
-    pub fn check_seconds(&self, bytes: &[u8]) -> Result<(), serde_yaml_ng::Error> {
-        seconds::check(&self.definition.block, bytes)
+    pub fn check_seconds<'de, D: serde::Deserializer<'de>>(
+        &self,
+        decoder: D,
+    ) -> Result<(), D::Error> {
+        seconds::check(&self.definition.block, decoder)
     }
 
     /// # Errors

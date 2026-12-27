@@ -257,7 +257,11 @@ it('keeps deferred task output during refresh and rejects a late read after sour
     const header = { ...original, result: undefined, deferred_fields: [['result']] };
     server.snapshots.set('A', { ...snapshot(), jobs: [header] });
     await server.attached('A');
-    server.handlers.set('job/status', () => domainReceipt(`jobs.${header.job_id}`, [header]));
+    let reads = 0;
+    server.handlers.set('job/status', () => {
+      if (++reads === 1) throw new RpcFailure({ code: -32000, message: 'Expired', data: { kind: 'read_cut_expired' } });
+      return domainReceipt(`jobs.${header.job_id}`, [header]);
+    });
     server.handlers.set('conversation/checkpointValueRead', request => {
       if (request.method !== 'conversation/checkpointValueRead') throw new Error('Wrong read');
       const text = JSON.stringify(original);
@@ -268,6 +272,7 @@ it('keeps deferred task output during refresh and rejects a late read after sour
     expect(server.requests.filter(value => value.request.method === 'job/status')).toHaveLength(0);
     await act(async () => fireEvent.click(within(screen.getByRole('region', { name: 'Job large' })).getByRole('button', { expanded: false })));
     expect(screen.getByText(/Retained output Retained output/)).toBeTruthy();
+    expect(reads).toBe(2);
     expect(screen.queryByRole('button', { name: 'Load task details' })).toBeNull();
     server.held.add('conversation/checkpointValueRead');
     await act(async () => server.update('A', { ...snapshot(), jobs: [structuredClone(header)] }));
@@ -306,6 +311,9 @@ it('offers one command panel at a time, and keeps a pending stop across hiding t
     await act(async () => server.reply(await server.waitFor('job/cancel', 1)));
     expect((screen.getByRole('button', { name: 'Stop task echo one' }) as HTMLButtonElement).disabled).toBe(true);
     expect(document.querySelector('[data-job-id="one"]')?.getAttribute('data-job-state')).toBe('running');
+    expect(screen.getByText('Stopping…')).toBeTruthy();
+    await act(async () => server.update('A', { ...snapshot(), jobs: [{ ...jobs[0], state: 'cancelled' }, jobs[1]] }));
+    expect(screen.queryByText('Stopping…')).toBeNull();
   } finally { server.client.disconnect(); }
 });
 
@@ -409,5 +417,64 @@ it('streams live job output with gap/error notices and reveals hover card and ma
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(screen.getByRole('alert').textContent).toContain('live output stream interrupted');
     expect(screen.getByText('streamed-line')).toBeTruthy();
+  } finally { server.client.disconnect(); }
+});
+
+it.each([true, false])('retains a terminal output receipt across stale checkpoints (details available: %s)', async available => {
+  const server = new Server();
+  try {
+    const job = { ...running('native-id'), handle: '1100' };
+    server.snapshots.set('A', { ...snapshot(), jobs: [job] });
+    await server.attached('A');
+    server.handlers.set('job/output', request => {
+      expect(request.params).toMatchObject({ job_id: '1100', wait: false });
+      return { type: 'job_output', result: { job: { id: '1100', owner_agent_id: 'root', kind: 'bash', label: 'echo', status: 'completed' }, output: 'done', truncated: false, timed_out: false } };
+    });
+    server.handlers.set('job/status', request => {
+      expect(request.params).toMatchObject({ job_id: 'native-id' });
+      if (!available) throw new RpcFailure({ code: -32000, message: 'details interrupted' });
+      return domainReceipt('jobs.native-id', [ended(job)]);
+    });
+    renderPanel(server, 'A', true);
+    fireEvent.click(toggleButton());
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Show live output of echo native-id' })));
+    expect(screen.getByText(available ? 'Output native-id' : 'done')).toBeTruthy();
+    if (!available) {
+      expect(screen.getByRole('alert').textContent).toContain('details interrupted');
+      expect(screen.getByRole('alert').textContent).not.toContain('live output stream interrupted');
+    }
+    await act(async () => server.update('A', { ...snapshot(), jobs: [job] }));
+    expect(document.querySelector('[data-job-id="native-id"]')?.getAttribute('data-job-state')).toBe('succeeded');
+    expect(server.requests.filter(row => row.request.method === 'job/output')).toHaveLength(1);
+    expect(server.requests.filter(row => row.request.method === 'job/status')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Stop task echo native-id' })).toBeNull();
+  } finally { server.client.disconnect(); }
+});
+
+it('keeps each accepted stop pending until its own settlement', async () => {
+  const server = new Server();
+  try {
+    const jobs = ['one', 'two'].map(running);
+    server.snapshots.set('A', { ...snapshot(), jobs });
+    await server.attached('A');
+    server.handlers.set('job/cancel', request => {
+      if (request.method !== 'job/cancel') throw Error('Unexpected method');
+      return { type: 'job_cancellation_accepted', job_id: request.params.job_id };
+    });
+    renderPanel(server);
+    fireEvent.click(toggleButton());
+    const stop = (id: string) => screen.getByRole('button', { name: 'Stop task echo ' + id }) as HTMLButtonElement;
+    for (const id of ['one', 'two']) {
+      fireEvent.click(stop(id));
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Click again to confirm' })));
+    }
+    expect(screen.getAllByText('Stopping…')).toHaveLength(2);
+    expect(stop('one').disabled && stop('two').disabled).toBe(true);
+    await act(async () => server.update('A', { ...snapshot(), jobs: [ended(jobs[0]), jobs[1]] }));
+    expect(screen.getAllByText('Stopping…')).toHaveLength(1);
+    expect(stop('two').disabled).toBe(true);
+    await act(async () => server.update('A', { ...snapshot(), jobs: jobs.map(ended) }));
+    expect(screen.queryByText('Stopping…')).toBeNull();
+    expect(server.requests.filter(row => row.request.method === 'job/cancel')).toHaveLength(2);
   } finally { server.client.disconnect(); }
 });

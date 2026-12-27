@@ -1035,6 +1035,12 @@ impl ConversationRuntime {
             .background()
             .install_durability_gate(durability_gate.clone());
         if let Some(subagents) = &inner.subagents {
+            let state = inner.lock_state();
+            subagents.publish_terminal_grants(
+                &state.config.resources,
+                state.config.effective_approval_mode,
+            );
+            drop(state);
             subagents.install_job_supervision(inner.lifecycle.clone(), background_sink);
             subagents.install_failure_sink(Arc::new(SubagentFailureSink {
                 inner: Arc::downgrade(&inner),

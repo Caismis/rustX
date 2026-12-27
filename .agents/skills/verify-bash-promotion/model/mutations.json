@@ -3,5 +3,8 @@
   ["CancellationWins", "~finished /\\ ~cancelled", "~finished"],
   ["AttemptDetached", "(Private /\\ ~finished)", "(~finished)"],
   ["SameLog", "log' = log", "log' = \"replacement\""],
-  ["lean:onlyJobStops", "!adopted ||", "adopted ||"]
+  ["lean:onlyJobStops", "!adopted ||", "adopted ||"],
+  ["DirectOnly", "entry = \"direct\" /\\ eligible", "eligible"],
+  ["LiveGrant", "entry = \"direct\" /\\ eligible", "entry = \"direct\""],
+  ["lean:transferRequiresDirectGrant", "decide (entry = .direct) && authorized && !expired", "decide (entry = .direct) && authorized && expired"]
 ]

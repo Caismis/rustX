@@ -2100,8 +2100,6 @@ fn foreground_bash_script(command: &str) -> Vec<FakeStep> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runtime_shutdown_waits_for_foreground_process_terminality() {
     use crate::runtime::types::ConversationLifecycleState;
-    use crate::tools::native::{register_subagent_child_tools, subagent_child_definition};
-    use crate::tools::types::ToolInvocationPolicy;
     use std::io::Write as _;
     use tokio::io::unix::AsyncFd;
 
@@ -2114,16 +2112,13 @@ async fn runtime_shutdown_waits_for_foreground_process_terminality() {
     let mut release = open_bash_test_fifo(&workspace.join("release"));
     let command = "trap 'printf T > events; read -r _ < release; exit 0' TERM; \
                    printf '%s\\n' \"$$\" > bash.pid; printf R > events; while :; do sleep 30; done";
-    let definition =
-        subagent_child_definition("bash", ToolInvocationPolicy::default()).expect("native Bash");
-    let mut registry = ToolRegistry::new();
-    register_subagent_child_tools(&mut registry, &[definition]).expect("native Bash registration");
     let (runtime, _model) = headless_runtime_with_options(
         &dir,
         vec![foreground_bash_script(command), one_turn_script()],
-        Some(registry),
+        None,
         None,
         HeadlessRuntimeOptions {
+            with_native_bash: true,
             execution_scope: Some(execution.scope.clone()),
             ..HeadlessRuntimeOptions::default()
         },

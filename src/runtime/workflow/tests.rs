@@ -1082,7 +1082,8 @@ async fn workflow_run_and_future_invocation_keep_separate_program_snapshots() {
     .unwrap();
     future.model_timeout_policy.response_start_timeout_seconds =
         rustx_types::Seconds::from_millis(41_000);
-    future.tool_deadline_policy.hard_deadline_seconds = rustx_types::Seconds::from_millis(42_000);
+    future.tool_deadline_policy.hard_deadline_seconds =
+        Some(rustx_types::Seconds::from_millis(42_000));
     plane.registry.publish_configuration(&future);
     let new_policy = crate::runtime::subagent::InheritedExecutionPolicy {
         model_timeout: future.timeout_policy().unwrap(),

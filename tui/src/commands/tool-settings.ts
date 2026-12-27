@@ -215,7 +215,7 @@ function preview(child: NamedAgentProfileDocument | AgentNode) {
   return [JSON.stringify({ tools: child.tools, skills: child.skills, context: child.context }, null, 2),
     `Code Mode · ${wrapper ?? 'native default or inherited'} · Todo · ${child.tools?.native?.todo ?? 'disabled or inherited'}`,
     'Copy omits Goal, Scheduler, delegation, permissions, bindings, Skills and time settings.',
-    'Jobs depend on Bash. Resources depend on All sources. Agent controls require delegation. The read-only preset limits ordinary builtins only.',
+    'Background Bash requires Job controls. Resources depend on All sources. Agent controls require delegation. The read-only preset limits ordinary builtins only.',
     'Code Mode follows the selected mode. Append save to commit or discard to abandon this draft.'].join('\n');
 }
 

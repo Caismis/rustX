@@ -11,7 +11,7 @@ function root(): AgentInspection {
     permissions: { plan: 'deny', automatic: 'ask', full_access: 'default' },
     permission_origins: { plan: 'exact_tool', automatic: 'source', full_access: 'mode_default' } } as const;
   return {
-    identity: { kind: 'main' }, tools: [], agent_controls: [], skills: [], agents: ['reviewer'], workflows: [], diagnostics: [],
+    identity: { kind: 'main' }, terminal: 'off', tools: [], agent_controls: [], skills: [], agents: ['reviewer'], workflows: [], diagnostics: [],
     plugins: [{ identity: 'scheduler', active: true }],
     tool_selection: { mode: 'code_only', native: { read: 'direct' },
       sources: { notes: { exposure: 'direct', selection: 'all', tool_exposure: { 'read note': 'code_mode' } } } },

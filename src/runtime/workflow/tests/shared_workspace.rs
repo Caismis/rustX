@@ -34,7 +34,7 @@ fn check_report() -> Value {
 /// shared workspace. Exit zero means the check ran; stdout carries its verdict.
 fn check_node() -> Value {
     json!({"type":"tool","selector":{"origin":"builtin","name":"bash"},
-        "arguments":{"type":"literal","value":{"command":
+        "arguments":{"type":"literal","value":{"timeout_seconds":120,"command":
             format!("if [ \"$(cat {IMPLEMENT_FILE})\" = ok ]; then printf passed; else printf failed; fi")}},
         "result":{"type":"json","schema":check_report()}})
 }
@@ -93,7 +93,7 @@ fn workflow_stdout_definition(command: &str) -> WorkflowDefinition {
     serde_json::from_value(json!({"description":"Read complete Bash stdout", "block":{
         "nodes":{"start":{"type":"start"},
             "script":{"type":"tool", "selector":{"origin":"builtin","name":"bash"},
-                "arguments":{"type":"literal", "value":{"command":command}}, "result":result},
+                "arguments":{"type":"literal", "value":{"timeout_seconds":120,"command":command}}, "result":result},
             "done":returns("script", &["stdout", "stderr"])},
         "edges":[{"from":"start","to":"script"},{"from":"script","to":"done"}]
     }}))
@@ -1106,7 +1106,7 @@ async fn pending_review_does_not_block_an_independent_parallel_branch() {
             "workflow_start":{"type":"start"},
             "review":review_node(3600.0),
             "write":{"type":"tool","selector":{"origin":"builtin","name":"bash"},
-                "arguments":{"type":"literal","value":{"command":format!("printf independent > {IMPLEMENT_FILE}")}},
+                "arguments":{"type":"literal","value":{"timeout_seconds":120,"command":format!("printf independent > {IMPLEMENT_FILE}")}},
                 "result":{"type":"json","schema":check_report()}},
             "done":{"type":"return","outputs":[{"variable":"decision","value_selector":["review"]},{"variable":"write","value_selector":["write"]}]}
         },"edges": [
@@ -1182,4 +1182,275 @@ fn retired_workspace_authoring_and_projection_fields_are_gone() {
             assert!(!schema.contains(retired), "{retired} remains in {schema}");
         }
     }
+}
+
+fn fixed_bash_definition(arguments: WorkflowValue) -> WorkflowDefinition {
+    let mut definition = workflow_stdout_definition("true");
+    let WorkflowNodeDefinition::Tool {
+        arguments: args, ..
+    } = definition.block.nodes.get_mut("script").unwrap()
+    else {
+        unreachable!()
+    };
+    *args = arguments;
+    definition
+}
+
+#[test]
+fn fixed_bash_literals_require_a_representable_positive_deadline_and_closed_shape() {
+    let compile = |value| compile_test(fixed_bash_definition(WorkflowValue::Literal { value }));
+    for value in [
+        json!({"command":"true"}),
+        json!({"command":"true","timeout_seconds":null}),
+        json!({"command":"true","timeout_seconds":" "}),
+        json!({"command":"true","timeout_seconds":"1"}),
+        json!({"command":"true","timeout_seconds":-1}),
+        json!({"command":"true","timeout_seconds":0}),
+        json!({"command":"true","timeout_seconds":0.0001}),
+        json!({"command":"true","timeout_seconds":u64::MAX}),
+    ] {
+        let err = compile(value).unwrap_err();
+        assert!(
+            err.path()
+                .ends_with("script.arguments.value.timeout_seconds"),
+            "{err}"
+        );
+    }
+    for key in [
+        "run_in_background",
+        "job_intent",
+        "job_kind",
+        "elevation_reason",
+    ] {
+        let mut args = json!({"command":"true","timeout_seconds":120});
+        args[key] = false.into();
+        assert!(compile(args).unwrap_err().path().ends_with(key));
+    }
+    compile(json!({"command":"true","timeout_seconds":7200.001,"description":"check"})).unwrap();
+}
+
+#[test]
+fn fixed_bash_validation_leaves_same_name_source_tools_alone() {
+    let mut definition = fixed_bash_definition(WorkflowValue::Literal {
+        value: json!({"run_in_background": "source-specific"}),
+    });
+    let WorkflowNodeDefinition::Tool { selector, .. } =
+        definition.block.nodes.get_mut("script").unwrap()
+    else {
+        unreachable!()
+    };
+    *selector = WorkflowToolSelector::Source {
+        source_id: "external".into(),
+        name: "bash".into(),
+    };
+    compile_test(definition).unwrap();
+}
+
+#[tokio::test]
+async fn fixed_bash_revalidates_rendered_inputs_before_spawn() {
+    let plane = workflow_test_plane(1);
+    let runtime = workflow_runtime(&plane);
+    let (context, _execution) = bash_context(&plane, None);
+    let mut definition = fixed_bash_definition(WorkflowValue::Object {
+        fields: BTreeMap::from([
+            (
+                "command".to_owned(),
+                WorkflowValue::Literal {
+                    value: json!("touch unexpected"),
+                },
+            ),
+            ("timeout_seconds".to_owned(), reference("args.duration")),
+        ]),
+    });
+    definition.block.input = schema(json!({"duration":{"type":"number"}}), &["duration"]);
+    let (_, cancellation) = workflow_cancellation();
+    let err = runtime
+        .run_test_foreground(
+            Arc::new(compile_test(definition).unwrap()),
+            ToolCallId::new("invalid"),
+            context,
+            json!({"duration":0.0001}),
+            cancellation,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("timeout_seconds"), "{err}");
+    assert!(!plane.dir.path().join("workspace/unexpected").exists());
+    assert!(
+        plane
+            .store
+            .read_events(None, 256)
+            .unwrap()
+            .events
+            .iter()
+            .all(|event| !matches!(
+                &event.event,
+                RuntimeEvent::NativeToolInvocation {
+                    fact: NativeInvocationFact::Started,
+                    ..
+                }
+            ))
+    );
+}
+
+#[tokio::test]
+async fn fixed_bash_deadline_stops_one_process_tree_at_the_earliest_bound() {
+    use crate::tools::deadline::ToolExecutionDeadlinePolicy;
+    use read_model::BashDeadlineSource::{Ancestor, Command, Host};
+    use std::time::Duration;
+    for (host, run, bound, source) in [
+        (None, 420, 300, Command),
+        (Some(120), 420, 120, Host),
+        (Some(60), 420, 60, Host),
+        (Some(60), 45, 45, Ancestor),
+    ] {
+        let plane = workflow_test_plane(1);
+        let runtime = workflow_runtime(&plane);
+        let (mut context, _execution) = bash_context(&plane, None);
+        let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+        let services = Arc::make_mut(&mut context.native);
+        services.clock = clock.clone();
+        if let Some(cap) = host {
+            services.leaf_policy = ToolExecutionDeadlinePolicy::new(Duration::from_secs(cap), None);
+        }
+        let mut definition = fixed_bash_definition(WorkflowValue::Literal {
+            value: json!({"command":"sleep 30 & echo $$ $! >> pids; wait","timeout_seconds":300}),
+        });
+        definition.timeout_seconds = rustx_types::Seconds::from_secs(run);
+        definition.block.input = program_definition().block.input;
+        let program = Arc::new(compile_test(definition).unwrap());
+        let (_, cancellation) = workflow_cancellation();
+        let jobs = context.native.runtime.background().clone();
+        let task = tokio::spawn(run_outer(runtime.clone(), program, context, cancellation));
+        let path = plane.dir.path().join("workspace/pids");
+        let pids = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(line) = std::fs::read_to_string(&path)
+                    && line.ends_with('\n')
+                {
+                    break line
+                        .split_whitespace()
+                        .map(|pid| nix::unistd::Pid::from_raw(pid.parse().unwrap()))
+                        .collect::<Vec<_>>();
+                }
+                assert!(!task.is_finished(), "command never started");
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(pids.len(), 2);
+        let deadline = runtime.read_model.snapshot().runs[0]
+            .instances
+            .iter()
+            .find_map(|view| view.bash_deadline)
+            .unwrap();
+        assert_eq!(deadline.source, source);
+        assert_eq!(deadline.effective_millis.div_ceil(1000), bound);
+        let advance = if bound == 300 { 121 } else { bound - 1 };
+        clock.advance(advance * 1000);
+        tokio::task::yield_now().await;
+        for pid in &pids {
+            nix::sys::signal::kill(*pid, None).unwrap();
+        }
+        clock.advance((bound - advance) * 1000);
+        let (result, _) = tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.status, ToolExecutionStatus::TimedOut, "{result:?}");
+        assert_eq!(std::fs::read_to_string(path).unwrap().lines().count(), 1);
+        for pid in pids {
+            assert_eq!(
+                nix::sys::signal::kill(pid, None),
+                Err(nix::errno::Errno::ESRCH)
+            );
+        }
+        assert_eq!(jobs.all_snapshots().len(), 0);
+        assert!(plane.registry.job_owners().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn fixed_bash_untrusted_arguments_fail_before_native_preparation() {
+    use crate::tools::invocation::{FixedLeafArguments, LeafInvocationError, invoke_fixed_leaf};
+    let plane = workflow_test_plane(1);
+    let (context, _execution) = bash_context(&plane, None);
+    let registration = crate::tools::native::test_bash_registration();
+    let (_, cancellation) = workflow_cancellation();
+    let scope = context.invocation_scope(&cancellation);
+    for args in [
+        json!({"command":"touch unexpected"}),
+        json!({"command":"touch unexpected","timeout_seconds":1,"run_in_background":true}),
+        json!({"command":"touch unexpected","timeout_seconds":1,"run_in_background":false}),
+        json!({"command":"touch unexpected","timeout_seconds":1,"job_kind":"ordinary"}),
+        json!({"command":"touch unexpected","timeout_seconds":1,"job_intent":"record_only"}),
+    ] {
+        let result = invoke_fixed_leaf(
+            &scope,
+            ToolInvocationId::Workflow {
+                node: Box::new(test_instance("fixed", "script")),
+                retry: 0,
+            },
+            &registration.definition,
+            &FixedLeafArguments::Native(args),
+            None,
+            |_| panic!("invalid fixed Bash reached native preparation"),
+        )
+        .await;
+        assert!(matches!(result, Err(LeafInvocationError::Rejected(_))));
+    }
+    assert!(!plane.dir.path().join("workspace/unexpected").exists());
+}
+
+#[tokio::test]
+async fn fixed_bash_real_deadline_settles_descendants_on_the_execution_client() {
+    let plane = workflow_test_plane(1);
+    let runtime = workflow_runtime(&plane);
+    let (mut context, execution) = bash_context(&plane, None);
+    Arc::make_mut(&mut context.native).clock =
+        Arc::new(crate::runtime::SystemMonotonicClock::new());
+    let mut definition = fixed_bash_definition(WorkflowValue::Literal {
+        value: json!({"command":"sleep 30 & echo $$ $! >> pids; wait","timeout_seconds":1}),
+    });
+    let WorkflowNodeDefinition::Tool { retry, .. } =
+        definition.block.nodes.get_mut("script").unwrap()
+    else {
+        unreachable!()
+    };
+    *retry = Some(WorkflowRetry {
+        max_retries: 1,
+        interval_seconds: rustx_types::Seconds::from_millis(100),
+    });
+    let (_, cancellation) = workflow_cancellation();
+    let jobs = context.native.runtime.background().clone();
+    let err = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        runtime.run_test_foreground(
+            Arc::new(compile_test(definition).unwrap()),
+            ToolCallId::new("fixed"),
+            context,
+            json!({}),
+            cancellation,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(
+        err.execution_status(),
+        ToolExecutionStatus::TimedOut,
+        "{err}"
+    );
+    let pids = std::fs::read_to_string(plane.dir.path().join("workspace/pids")).unwrap();
+    assert_eq!(pids.split_whitespace().count(), 2);
+    for pid in pids.split_whitespace() {
+        assert_eq!(
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid.parse().unwrap()), None),
+            Err(nix::errno::Errno::ESRCH)
+        );
+    }
+    assert_eq!(jobs.all_snapshots().len(), 0);
+    assert!(plane.registry.job_owners().is_empty());
+    execution.settle().await;
 }

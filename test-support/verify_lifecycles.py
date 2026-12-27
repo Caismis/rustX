@@ -77,6 +77,7 @@ CASES = {
         "first_publication_failure_is_retried_by_the_production_runner",
         "exhausted_publication_budget_retains_candidate_and_reports_failure",
         "successful_terminal_settlement_implies_durable_inbound_ownership",
+        "bash_completion_wakes_follow_intent_and_reads_preserve_command_exit",
     ]),
     "BashPromotion": ("bash-promotion", [
         "cancelling_after_transfer_preserves_the_same_shell_write_and_exit",
@@ -85,12 +86,16 @@ CASES = {
         "adopted_stage_still_starts_after_the_retired_attempt_is_cancelled",
         "promoted_bash_keeps_the_same_log_until_natural_completion",
         "bash_stays_private_when_a_goal_still_holds_the_idle_claim",
-        "bash_handoff_survives_a_hard_deadline_during_promotion",
+        "hard_deadline_during_promotion_stops_the_private_shell",
+        "revocation_during_promotion_keeps_the_private_shell_owned",
+        "script_timeout_settles_the_process_tree_without_creating_a_job",
     ]),
     "ExecutionOwnership": ("execution-ownership", [
         "activation_shutdown_stops_only_foreground_work_and_session_drain_stops_the_job",
         "inactive_job_survives_reactivation_and_only_its_owner_and_root_can_control_it",
         "missing_job_control_refuses_the_channel_before_dispatch",
+        "foreground_child_rejects_job_ipc_and_settles_descendants_without_jobs",
+        "script_in_background_role_cannot_request_soft_handoff_or_outlive_parent_budget",
         "workflow_agent_controls_only_its_own_job_after_reactivation",
     ]),
     "WorkflowExecution": ("workflow-execution", [

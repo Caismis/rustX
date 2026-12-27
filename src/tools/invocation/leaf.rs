@@ -15,8 +15,8 @@ use crate::tools::types::{
 };
 
 use super::{
-    Authorization, BashHandoff, ForegroundInvocation, NativeInvocationFact,
-    NativeInvocationServices, ProgrammaticOutput, authorize, terminal,
+    AgentBash, Authorization, ForegroundInvocation, NativeInvocationFact, NativeInvocationServices,
+    ProgrammaticOutput, authorize, terminal,
 };
 
 pub(crate) struct NativeInvocationScope<'a> {
@@ -120,7 +120,29 @@ pub(crate) async fn invoke_fixed_leaf(
 ) -> Result<SettledLeaf, LeafInvocationError> {
     let runner;
     let (business, code_review) = match arguments {
-        FixedLeafArguments::Native(value) => (value, None),
+        FixedLeafArguments::Native(value) => {
+            // Fixed leaves resolve against the complete native registration.
+            // Its normalizer validates values but also accepts direct Bash's
+            // optional timeout and background inputs.
+            if tool.origin == crate::tools::types::ToolOrigin::Builtin
+                && tool.name == crate::tools::native::BASH_TOOL_NAME
+            {
+                if value.get("timeout_seconds").is_none() {
+                    return Err(LeafInvocationError::Rejected(
+                        "Fixed Bash requires timeout_seconds".into(),
+                    ));
+                }
+                if let Some(key) = crate::tools::native::BACKGROUND_FIELDS
+                    .into_iter()
+                    .find(|key| value.get(key).is_some())
+                {
+                    return Err(LeafInvocationError::Rejected(format!(
+                        "Fixed Bash does not accept {key}"
+                    )));
+                }
+            }
+            (value, None)
+        }
         FixedLeafArguments::WorkflowCode(review) => {
             if !matches!(id, ToolInvocationId::Workflow { .. })
                 || tool.origin != crate::tools::types::ToolOrigin::Builtin
@@ -447,12 +469,15 @@ pub(super) async fn invoke(
             let bash = code
                 .filter(|_| super::is_native_bash(&prepared))
                 .map(|code| {
-                    BashHandoff::prepare(
-                        &mut prepared.invocation,
-                        runtime.background(),
-                        code.capability,
-                    )
+                    AgentBash::prepare(&prepared.invocation, runtime.background(), code.capability)
                 });
+            let policy = if super::is_native_bash(&prepared) && options.code_review.is_none() {
+                services
+                    .leaf_policy
+                    .for_command(super::command_budget(&prepared.invocation))
+            } else {
+                services.leaf_policy
+            };
             context.bound_agent = prepared.agent_target.clone();
             context.bound_mutation = prepared.mutation_target;
             context.registered_origin = Some(&prepared.origin);
@@ -475,9 +500,9 @@ pub(super) async fn invoke(
             }
             let driver = ForegroundInvocation {
                 clock: &*services.clock,
-                policy: services.leaf_policy,
+                policy,
                 registration: registration.foreground(),
-                handoff: bash.as_ref().map(|executor| &executor.handoff),
+                handoff: None,
                 on_control_failure: options.on_control_failure,
                 #[cfg(test)]
                 deadline_armed: None,

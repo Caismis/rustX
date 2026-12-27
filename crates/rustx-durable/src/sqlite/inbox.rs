@@ -479,6 +479,13 @@ impl InboxStore for SqliteConversationStore {
                     && let Some(batch) = native.make_mut::<NativeObservationBatch>()
                 {
                     batch.read_cut = super::observation::cut(transaction, &owner.conversation_id)?;
+                    batch.pending = observation_receipt::pending(
+                        transaction,
+                        &owner.conversation_id,
+                        None,
+                        None,
+                        None,
+                    );
                 }
                 return Ok((None, persisted.event, true));
             }

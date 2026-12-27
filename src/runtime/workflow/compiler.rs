@@ -587,6 +587,9 @@ fn compile_block(
                         "builtin:{name} belongs to Agent Extension {extension}, not ordinary Tool selection"
                     )).at("selector"));
                 }
+                if matches!(&selector, crate::capabilities::selection::ExactToolSelector::Builtin { name } if name == crate::tools::native::BASH_TOOL_NAME) {
+                    super::fixed_bash::validate(arguments)?;
+                }
                 let input = value_schema(arguments, &available_before, &node_id, 0).map_err(|e| e.at("arguments"))?;
                 validate_tool_arguments_root(&input).map_err(|e| e.at("arguments"))?;
                 let output = super::tool::tool_result_schema(&result);

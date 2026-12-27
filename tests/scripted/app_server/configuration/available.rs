@@ -697,7 +697,13 @@ async fn t03_t06_t09_t15_t16_healthy_registration_preserves_complete_policy_auth
             .stream_idle_timeout_seconds,
         Some(rustx_execution_protocol::Seconds::from_millis(23456))
     );
-    assert_eq!(view.tool_deadline.hard_deadline_seconds.as_millis(), 34567);
+    assert_eq!(
+        view.tool_deadline
+            .hard_deadline_seconds
+            .unwrap()
+            .as_millis(),
+        34567
+    );
     assert_eq!(
         view.document
             .tool_deadline_policy

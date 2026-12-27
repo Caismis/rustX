@@ -332,6 +332,10 @@ fn reference_authoring_errors_fail_before_execution() {
         ),
         ("/block/nodes/repair/loop_count", serde_json::json!(0)),
         (
+            "/block/nodes/repair/body/nodes/check/arguments/value/timeout_seconds",
+            serde_json::Value::Null,
+        ),
+        (
             "/block/nodes/plan/task/2/path",
             serde_json::json!(["repair"]),
         ),

@@ -491,6 +491,9 @@ pub struct SubagentRegistryConfig {
 /// Cheaply cloneable: every clone shares the one registry state, the same
 /// contract as the background registry.
 pub struct SubagentRegistry {
+    /// Published separately so a transfer never takes the runtime or Agent lock
+    /// while holding Job custody.
+    terminal_grants: Arc<Mutex<Option<jobs::TerminalGrants>>>,
     resume_activity: Arc<std::sync::atomic::AtomicUsize>,
     recovery_reconciliation: tokio::sync::watch::Sender<bool>,
     config: SubagentRegistryConfig,
@@ -527,6 +530,7 @@ impl SubagentRegistry {
         Self {
             recovery_reconciliation: tokio::sync::watch::Sender::new(true),
             config,
+            terminal_grants: Arc::default(),
             hooks: None,
             execution_scope: None,
             identities: Arc::new(crate::runtime::identity::SystemUuidV7Generator),
@@ -746,6 +750,7 @@ impl SubagentRegistry {
         Self {
             recovery_reconciliation: self.recovery_reconciliation.clone(),
             config: self.config.clone(),
+            terminal_grants: self.terminal_grants.clone(),
             hooks: self.hooks.clone(),
             execution_scope: self.execution_scope.clone(),
             identities: Arc::clone(&self.identities),

@@ -63,6 +63,25 @@ impl WorkflowExecutionContext {
         self
     }
 
+    pub(super) fn ancestor_remaining(
+        &self,
+        cancellation: &ExecutionCancellation,
+    ) -> Option<std::time::Duration> {
+        let scheduled = self.deadline.as_ref().map(|deadline| {
+            std::time::Duration::from_millis(
+                deadline.due.saturating_sub(deadline.clock.now_millis()),
+            )
+        });
+        scheduled
+            .into_iter()
+            .chain(
+                cancellation
+                    .hard_deadline()
+                    .map(|due| due.saturating_duration_since(tokio::time::Instant::now())),
+            )
+            .min()
+    }
+
     pub(super) fn check_workflow_deadline(&self, cancellation: &ExecutionCancellation) {
         if !cancellation.is_cancelled()
             && let Some(deadline) = &self.deadline

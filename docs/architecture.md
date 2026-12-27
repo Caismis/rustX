@@ -1716,10 +1716,15 @@ ordered `ToolExecutionStarted`, the retained progress facts,
 `ToolExecutionCompleted` last; the journal is observational evidence and the
 canonical ToolResult remains the only outcome authority.
 
-Bash requires reachable Job controls and an execution owner before startup.
-The foreground wait defaults to 120 seconds. An explicit `timeout_seconds` replaces
-that wait. `run_in_background: true` requests immediate transfer. A terminal
-result or cancellation that wins before transfer remains foreground-owned.
+Every Bash call needs an execution owner. A named Agent with only
+`bash = "direct"` in `[tools.native]` can run a foreground command. Adding
+`background = "direct"` grants background access with all three Job controls.
+Only a direct call with background access can transfer a running command
+when its wait ends. The wait defaults to 120 seconds and accepts an explicit
+`timeout_seconds`. For foreground-only Agents and scripts this value sets a
+stop deadline. With background access, `run_in_background: true` requests an
+immediate transfer. A terminal result or cancellation that wins before
+transfer remains foreground-owned.
 A successful transfer moves the same live process and output to the registry.
 The receipt identifies the Job and the reason for transfer. Only the new owner
 can settle it. See [Job handoff and supervision](jobs-and-agents.md).

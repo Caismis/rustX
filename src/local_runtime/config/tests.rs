@@ -216,6 +216,29 @@ tool_deadline_policy = { "hard_deadline_seconds" = 7, "idle_liveness_seconds" = 
 }
 
 #[test]
+fn command_deadline_distinguishes_fallback_from_identical_host_cap() {
+    use std::time::Duration;
+    let requested = Duration::from_secs(300);
+    for (suffix, expected) in [
+        ("", 300),
+        ("[tool_deadline_policy]\nhard_deadline_seconds=120", 120),
+        ("[tool_deadline_policy]\nhard_deadline_seconds=60", 60),
+        ("[tool_deadline_policy]\nhard_deadline_seconds=500", 300),
+    ] {
+        let config =
+            CurrentRuntimeConfig::from_toml_slice(format!("{MINIMAL}\n{suffix}").as_bytes())
+                .unwrap();
+        let policy = config.tool_deadline_policy().unwrap();
+        let inherited: crate::tools::deadline::ToolExecutionDeadlinePolicy =
+            serde_json::from_value(serde_json::to_value(policy).unwrap()).unwrap();
+        assert_eq!(
+            inherited.for_command(requested).hard_deadline,
+            Duration::from_secs(expected)
+        );
+    }
+}
+
+#[test]
 fn tool_deadline_policy_defaults_when_omitted() {
     let config = CurrentRuntimeConfig::from_toml_slice(MINIMAL.as_bytes()).expect("valid");
     let policy = config
@@ -275,7 +298,7 @@ tool_deadline_policy = { "hard_deadline_seconds" = 7, "idle_liveness_seconds" = 
     );
     let mut config = CurrentRuntimeConfig::from_toml_slice(json.as_bytes()).expect("valid");
     let admitted = config.tool_deadline_policy().expect("initial policy");
-    config.tool_deadline_policy.hard_deadline_seconds = Seconds::from_millis(13000);
+    config.tool_deadline_policy.hard_deadline_seconds = Some(Seconds::from_millis(13000));
     config.tool_deadline_policy.idle_liveness_seconds = Some(Seconds::from_millis(2500));
     let later = config.tool_deadline_policy().expect("later policy");
 

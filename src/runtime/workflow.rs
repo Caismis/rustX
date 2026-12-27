@@ -45,6 +45,7 @@ pub fn run_template_renderer() -> i32 {
 mod defaults;
 pub(crate) use defaults::apply_schema_defaults;
 mod execution;
+mod fixed_bash;
 mod flow;
 mod transform;
 pub use transform::{
@@ -1109,7 +1110,11 @@ impl WorkflowRuntime {
                 .subagents
                 .wait_until_settled(&accepted.subagent_id)
                 .await;
-            if !settled.is_some_and(|snapshot| snapshot.is_settled()) {
+            let jobs_settled = self
+                .subagents
+                .drain_workflow_jobs(&accepted.child_conversation_id)
+                .await;
+            if !jobs_settled || !settled.is_some_and(|snapshot| snapshot.is_settled()) {
                 effects.unproven(
                     node_id,
                     "Agent owner association failed and native cleanup remains unproven",
@@ -1154,26 +1159,35 @@ impl WorkflowRuntime {
                     crate::tools::deadline::ToolCancellationCause::Deadline(_) => crate::runtime::types::CancellationReason::ParentCancelled,
                 };
                 let _ = self.subagents.cancel(&subagent_id, reason);
-                let snapshot = (&mut wait).await;
-                if let Some(snapshot) = snapshot {
-                    return self.settled_agent_value(
-                            run, snapshot,
-                            &subagent_id,
-                            node_id,
-                            agent,
-                            cancellation,
-                        );
-                }
-                return Err(WorkflowRunError::from_cancellation(cancellation));
+                (&mut wait).await
             }
             snapshot = &mut wait => snapshot,
         };
+        if snapshot.is_none() && cancellation.is_cancelled() {
+            return Err(WorkflowRunError::from_cancellation(cancellation));
+        }
         let snapshot = snapshot.ok_or_else(|| WorkflowRunError::ChildOutcome {
             node: node_id.to_string(),
             status: crate::tools::types::ToolExecutionStatus::OutcomeUnknown {
                 detail: "the native SubagentRegistry lost the child record".to_owned(),
             },
         })?;
+        if !self
+            .subagents
+            .drain_workflow_jobs(&snapshot.child_conversation_id)
+            .await
+        {
+            let detail = "Workflow Agent Job settlement is unconfirmed";
+            if let Some(effects) = &run.effects {
+                effects.unproven(node_id, detail);
+            }
+            return Err(WorkflowRunError::ChildOutcome {
+                node: node_id.to_string(),
+                status: crate::tools::types::ToolExecutionStatus::OutcomeUnknown {
+                    detail: detail.into(),
+                },
+            });
+        }
         self.settled_agent_value(run, snapshot, &subagent_id, node_id, agent, cancellation)
     }
 

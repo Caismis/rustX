@@ -1,6 +1,6 @@
 import type { AgentInspection } from '../../../protocol/app-server/v105.ts';
 
-const dependencies = 'Derived Tools · Bash and delegation share Jobs. Agent controls follow admitted Profiles. MCP Resources require an enabled All source.';
+const dependencies = 'Derived Tools · Background Bash requires all Job controls. Agent controls follow admitted Profiles. MCP Resources require an enabled All source.';
 
 /** These are native route decisions. A visible route never implies approval. */
 export function effectiveTools(agent: AgentInspection | null | undefined, boundary: string, mode?: string | null): string {
@@ -13,7 +13,7 @@ export function effectiveTools(agent: AgentInspection | null | undefined, bounda
   }
   const lines = [boundary, `Approval mode · ${mode ?? 'assigned at admission'} · invocation can still require approval or domain authorization.`,
     `Code Mode · ${selection.mode ?? 'native default'}`, `Builtin Tools · ${JSON.stringify(selection.native ?? {})}`,
-    dependencies, `Committed Direct declarations · ${agent.declared_direct?.join(', ') ?? 'unknown'}`,
+    `Terminal · ${agent.terminal}`, dependencies, `Committed Direct declarations · ${agent.declared_direct?.join(', ') ?? 'unknown'}`,
     'Supervision uses Direct in direct mode and scripts in hybrid and code_only.',
     ...Object.entries(routes.native).map(([name, route]) => row(name, route)),
     ...Object.entries(routes.registered).map(([name, route]) => row(name, route)),

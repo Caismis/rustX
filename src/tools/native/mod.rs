@@ -37,7 +37,8 @@ mod bash;
 pub(crate) use bash::NAME as BASH_TOOL_NAME;
 pub(crate) use bash::handoff::drive_private_bash;
 pub(crate) use bash::{
-    BashCaptureOwner, BashOutputLocator, PreparedBash, operation_at as bash_operation_at,
+    BACKGROUND_FIELDS, BashCaptureOwner, BashOutputLocator, PreparedBash, fixed_bash_input_schema,
+    operation_at as bash_operation_at, project_bash, project_bash_definition, run_foreground_bash,
 };
 mod edit;
 mod find;
@@ -424,6 +425,7 @@ pub(crate) fn subagent_child_definition(
 pub fn register_subagent_child_tools(
     registry: &mut ToolRegistry,
     frozen: &[crate::tools::types::ToolDefinition],
+    terminal: crate::tools::types::TerminalPolicy,
 ) -> Result<(), ToolRegistryError> {
     for definition in frozen {
         let policy = ToolInvocationPolicy::new(definition.execution_policy);
@@ -434,11 +436,18 @@ pub fn register_subagent_child_tools(
             )));
         };
         let NativeToolRegistration {
-            definition: reconstructed,
+            definition: mut reconstructed,
             executor,
             normalizer,
             ..
         } = registration;
+        if definition.name == BASH_TOOL_NAME && terminal == crate::tools::types::TerminalPolicy::Off
+        {
+            return Err(ToolRegistryError::InvalidIdentity(
+                "Bash is disabled for this Agent".into(),
+            ));
+        }
+        project_bash_definition(&mut reconstructed, terminal, false);
         if reconstructed != *definition {
             return Err(ToolRegistryError::InvalidIdentity(format!(
                 "the subagent child plane cannot faithfully materialize the frozen \
@@ -656,6 +665,7 @@ mod tests {
         register_subagent_child_tools(
             &mut registry,
             &frozen(&["read", "find", "grep"], ToolInvocationPolicy::default()),
+            crate::tools::types::TerminalPolicy::Off,
         )
         .expect("selected tools register");
         assert_eq!(registry.names(), vec!["read", "find", "grep"]);
@@ -672,6 +682,7 @@ mod tests {
         register_subagent_child_tools(
             &mut narrower,
             &frozen(&["grep"], ToolInvocationPolicy::default()),
+            crate::tools::types::TerminalPolicy::Off,
         )
         .expect("a narrower selection registers");
         assert_eq!(narrower.names(), vec!["grep"]);
@@ -697,7 +708,12 @@ mod tests {
                     .expect("read exists")
             };
             assert!(
-                register_subagent_child_tools(&mut registry, &[definition]).is_err(),
+                register_subagent_child_tools(
+                    &mut registry,
+                    &[definition],
+                    crate::tools::types::TerminalPolicy::Off
+                )
+                .is_err(),
                 "{name} must not be registrable in a subagent child"
             );
         }
@@ -706,8 +722,12 @@ mod tests {
                 .is_some()
         );
         let mut route_only_registry = ToolRegistry::new();
-        register_subagent_child_tools(&mut route_only_registry, &[])
-            .expect("an empty frozen capability selection is valid");
+        register_subagent_child_tools(
+            &mut route_only_registry,
+            &[],
+            crate::tools::types::TerminalPolicy::Off,
+        )
+        .expect("an empty frozen capability selection is valid");
         assert!(
             !route_only_registry.names().contains(&"ask_user_question"),
             "the interaction route does not grant ask_user_question implicitly"
@@ -716,6 +736,7 @@ mod tests {
         register_subagent_child_tools(
             &mut registry,
             &frozen(&["ask_user_question"], ToolInvocationPolicy::default()),
+            crate::tools::types::TerminalPolicy::Off,
         )
         .expect("explicit ask_user_question selection is registrable in a child");
         assert_eq!(registry.names(), vec!["ask_user_question"]);
@@ -734,8 +755,12 @@ mod tests {
         );
 
         let mut registry = ToolRegistry::new();
-        register_subagent_child_tools(&mut registry, &frozen_definitions)
-            .expect("the frozen definition registers");
+        register_subagent_child_tools(
+            &mut registry,
+            &frozen_definitions,
+            crate::tools::types::TerminalPolicy::Off,
+        )
+        .expect("the frozen definition registers");
         let registered = registry
             .definitions()
             .into_iter()
@@ -758,8 +783,12 @@ mod tests {
             .expect("read exists");
         tampered.description = "a description this build does not own".to_owned();
         let mut registry = ToolRegistry::new();
-        let error = register_subagent_child_tools(&mut registry, &[tampered])
-            .expect_err("an unfaithful materialization is refused");
+        let error = register_subagent_child_tools(
+            &mut registry,
+            &[tampered],
+            crate::tools::types::TerminalPolicy::Off,
+        )
+        .expect_err("an unfaithful materialization is refused");
         assert!(
             format!("{error:?}").contains("faithfully materialize"),
             "the refusal names the contract it defends: {error:?}"
@@ -775,7 +804,12 @@ mod tests {
         conflicting.execution_policy = ToolExecutionPolicy::BackgroundOnly;
         let mut registry = ToolRegistry::new();
         assert!(
-            register_subagent_child_tools(&mut registry, &[conflicting]).is_err(),
+            register_subagent_child_tools(
+                &mut registry,
+                &[conflicting],
+                crate::tools::types::TerminalPolicy::Off
+            )
+            .is_err(),
             "a fixed policy is never silently overwritten by a frozen one"
         );
     }
@@ -793,7 +827,12 @@ mod tests {
         };
         let mut registry = ToolRegistry::new();
         assert!(
-            register_subagent_child_tools(&mut registry, &[definition]).is_err(),
+            register_subagent_child_tools(
+                &mut registry,
+                &[definition],
+                crate::tools::types::TerminalPolicy::Off
+            )
+            .is_err(),
             "a frozen ordinary selection naming todo is refused"
         );
         assert_eq!(registry.len(), 0);

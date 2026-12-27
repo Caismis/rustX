@@ -519,7 +519,11 @@ async fn timeout_and_deadline_edits_alone_each_record_one_execution_policy_fact(
         settlement.wait().await;
         let effective = EffectiveConfiguration::adopted(&runtime).unwrap();
         assert_eq!(
-            effective.tool_deadline.hard_deadline_seconds.as_millis(),
+            effective
+                .tool_deadline
+                .hard_deadline_seconds
+                .unwrap()
+                .as_millis(),
             43_000
         );
         assert_eq!(Some(effective.model_timeout), timed.model_timeout);
