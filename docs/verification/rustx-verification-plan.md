@@ -1,8 +1,8 @@
 # rustX Verification Plan
 
-Working draft v1.8 · 25 December 2026 · Repository reference `37dc3e658`
+Working draft v1.9 · 27 December 2026 · Repository reference `37dc3e658`
 
-[Implementation design for rustX](rustx-verification-implementation.md) · [Layer and tool choices](rustx-verification-implementation.md#1-vertical-layering-and-tool-selection) · [Module assignments](rustx-verification-implementation.md#2-horizontal-specialization-by-production-owner) · [Cross-layer conformance](rustx-verification-implementation.md#3-cross-layer-conformance)
+[Implementation design for rustX](rustx-verification-implementation.md) · [Layer and tool choices](rustx-verification-implementation.md#1-layer-responsibilities-and-tool-selection) · [Module assignments](rustx-verification-implementation.md#2-tools-by-production-owner) · [Cross-layer conformance](rustx-verification-implementation.md#3-cross-layer-conformance)
 
 ## 1. Mission and scope
 
@@ -14,8 +14,8 @@ This draft proposes verification obligations and a three-phase rollout. Existing
 
 The first two principles define how rustX divides verification work. The remaining six apply across all layers and domains.
 
-1. **Vertical Layering** — Run inexpensive checks frequently across the repository. Escalate according to risk, assurance gained, and maintenance cost. Reserve the heaviest verification for compact, stable logic where failure has severe consequences.
-2. **Horizontal Specialization & Cross-Layer Conformance** — Choose a mathematical model suited to each problem. Wherever a guarantee crosses a boundary, check that the upstream guarantee covers the downstream assumptions and that the implementation honors the handoff.
+1. **Layered verification** — Run inexpensive checks frequently across the repository. Escalate according to risk, assurance gained, and maintenance cost. Reserve the heaviest verification for compact, stable logic where failure has severe consequences.
+2. **Domain specialization and cross-layer conformance** — Choose a mathematical model suited to each problem. Wherever a guarantee crosses a boundary, check that the upstream guarantee covers the downstream assumptions and that the implementation honors the handoff.
 3. **Verification Independence** — Derive expected behavior from approved requirements, contracts, and architectural decisions. Production types and interfaces can supply the inputs to explore, but the implementation under review cannot be the sole judge of its own results.
 4. **Single Implementation** — Maintain each business transition once in production. Exercise that implementation directly wherever possible. Keep independent models focused on the properties and protocols they need to express.
 5. **Automation First** — Generate input combinations, operation sequences, event orders, and fault positions wherever feasible. Reserve handwritten scenarios for a specific purpose, such as an independent reference or a regression that generation cannot reliably reproduce.
@@ -23,7 +23,9 @@ The first two principles define how rustX divides verification work. The remaini
 7. **Verification Integrity** — Preserve accepted verification capability as implementations and tools change. Independently check what ran, which behaviors were reached, which defects were detected, and whether contracts or trust assumptions changed.
 8. **Verification Economics** — Compare the assurance gained against execution and maintenance costs. Prefer the least costly combination that preserves required behavior, defect detection, and fidelity to the real environment.
 
-## 3. Vertical layers
+## 3. Verification layers across the matrix
+
+Read L1–L5 across the columns and production owners down the rows. Each cell identifies a technique for a specific obligation. The same owner can use multiple layers. The [module matrix](rustx-verification-matrix.png) and [implementation design](rustx-verification-implementation.md#six-studies-in-practice) distinguish existing checks from proposed trials.
 
 Use the cheapest applicable check first. CI can run independent layers in parallel. A generated SQLite recovery test combines L2 and L3. A small exhaustive check may cost less than a browser test.
 
@@ -31,11 +33,27 @@ Use the cheapest applicable check first. CI can run independent layers in parall
 |---|---|---|---|
 | L1 · Static checks | Enforce types, ownership, dependency direction, API shape, and prohibited access paths across the repository | rustc, Clippy, TypeScript, Biome, Cargo metadata, targeted compiler or AST checks | Diagnostics and the actual packages, files, features, and targets analyzed. Type correctness alone leaves business semantics open. |
 | L2 · Executable behavior | Exercise production functions, components, and real system boundaries. Preserve focused regressions and end-to-end acceptance | Cargo Test, Tokio, Vitest, Node Test, Python test runners, Playwright, real SQLite and OS fixtures | Executed test identities, observed results, environment, skipped paths, and external effects. Claims apply to observed runs. |
-| L3 · Generated exploration | Use property-based and metamorphic testing to expand input, state, schedule, and fault coverage as the system changes | Standard-library enumeration for small finite spaces, Proptest, fast-check, cargo-fuzz, controlled Tokio execution, optional Shuttle | Input domain, reached states, outcomes, seeds, event order, failures, and replay data. Claims are bounded by the explored space. |
+| L3 · Generated exploration | Choose inputs, histories, event orders and fault locations. Shrink failures and replay minimized examples | Enumeration, Proptest, fast-check, controlled Tokio, independent libFuzzer targets, PICT for costly configurations, optional Shuttle | Input domain, reached states, outcomes, seeds, event order, failures, and replay data. Claims are bounded by the explored space. |
 | L4 · Model checking and bounded verification | Explore high-consequence protocol interleavings, synchronization, and bounded implementation paths | TLA+ with TLC for protocols, Loom for local synchronization, Kani where bounded Rust verification adds value | Model identity, checked properties, exploration bounds, assumptions, and counterexamples. Distinguish abstract models from executable Rust. |
 | L5 · Deductive verification and theorem proving | Prove selected stable, compact, high-consequence rules or general mathematical properties | Verus for Rust contracts, Lean 4 for independent mathematical statements and induction | Verified targets, hypotheses, trusted dependencies, and proof results. Record which production paths lie outside the proof. |
 
 **Selection rule.** Start with L1 and the relevant L2 evidence. Add L3 when combinations, histories, or event order drive risk. Use L4 for consequential behavior that depends on interleavings or bounded exploration. Reserve L5 for stable, precise obligations where a general proof justifies its authoring and maintenance cost. Existing FULL requirements for paired TLA+ and Lean checks remain in force.
+
+### Evidence shared across layers
+
+- **Generation.** Enumerate cheap finite domains. Use PBT for structured data and stateful histories. Give coverage-guided fuzzing a separate entry point optimized for throughput. Share assets only when their semantics transfer. Use constrained combinations when running the full product is expensive.
+- **Judgment.** L2 and L3 can both check exact effects, metamorphic relations and differential results. Record transformation preconditions and any shared implementation. Retain an independent expected value for plausible common errors.
+- **Effectiveness.** Report executed lines or regions, exercised operations, witnessed outcomes and detected mutations separately. LLVM coverage locates gaps. Mutation testing challenges assertions. Neither establishes the intended business rule. Keep these measurements outside the five-layer escalation scale.
+
+### Formal verification decisions
+
+| Scope | Proposed decision | Evidence still required |
+|---|---|---|
+| Existing protocols | Preserve the 25 paired FULL checks and separate Fleet runners. Start alignment with `AgentLoop`, `FinalSettlement`, `FleetLanes`, `FleetDelivery` and `BackgroundJob`. | [All 27 alignment entries](#existing-model-alignment-priorities) identify native observations and remaining gaps. |
+| Local synchronization | Pilot Loom on `ProcessSignal` parent/child authorization. Expand to `WorkflowOutputLatch` only if the production synchronization path can be instrumented faithfully. | Both legal winners, a rejected split gate, native wakeup and process settlement. |
+| Pure Rust decisions | Pilot Verus on `GoalSnapshot::can_continue`. Keep image budget intersection, execution transitions and permission decisions conditional on residual risk and maintenance cost. | Target and contract integrity plus real caller enforcement. Use enumeration first where it is complete. |
+| Additional proofs | Consider Kani only for a specific unresolved bounded obligation such as frame-length arithmetic. Add Lean for a reusable theorem. | State the bound or hypotheses and demonstrate incremental detection or assurance. |
+| Other behavior | Default to L1–L3 for presentation, ordinary transformations and external adapters. | Retain real SQLite, browser, process and network checks even where a protocol model exists. |
 
 ### Protocol model admission
 
@@ -43,7 +61,7 @@ Assess a compact TLA+ model when a change introduces competing schedulers, retri
 
 For a new protocol model, bound the actors and resources, state environmental assumptions and check a valid execution, a directed violation per critical safeguard and reachability of the intended behavior. For progress claims, test the stated fairness assumption and a control that removes it. Keep these controls reproducible with a checked-in runner. Add Lean when a separate general theorem warrants it. A standalone model follows the [Fleet precedent](../fleet/verification/README.md) and requires its own reviewed CI route. Existing paired FULL obligations remain mandatory.
 
-### Metamorphic testing at L3
+### Metamorphic checks at L2 and L3
 
 When a requirement relates two executions, generate a source input and a controlled variation. State when the variation is valid, run both through production, and compare the required observations. Save both inputs and the relevant event order for replay.
 
@@ -56,7 +74,7 @@ When a requirement relates two executions, generate a source input and a control
 
 Exercise a known violation of each selected relation. Keep independent assertions for errors that affect both executions equally.
 
-## 4. Horizontal division of work
+## 4. Production domains down the matrix
 
 [Interactive module matrix](rustx-verification-matrix.html) · [Full-size matrix](rustx-verification-matrix.png) — Explore the five layers by module, distinguish existing CI routes from proposed checks, and inspect the source paths and model names behind each row.
 
@@ -215,7 +233,7 @@ The [implementation design](rustx-verification-implementation.md#5-three-phase-c
 
 ### Tool adoption within the rollout
 
-During phase 2, evaluate standard-library enumeration, Proptest, fast-check, and selected Verus and Loom targets in parallel. Introduce specialized tools only where they demonstrate additional value. The evidence for each check determines its phase 3 status independently.
+Phase 1 records existing regression inputs, reachable operations and baseline coverage and mutation costs for selected owners. Phase 2 runs [independent trials](rustx-verification-implementation.md#six-studies-in-practice) alongside the existing checks. Phase 3 promotes reproducible properties, minimized regressions and targeted controls individually. Keep raw coverage percentages, aggregate mutation scores and discovery campaigns advisory. A new finding must survive replay and triage before it becomes a required regression.
 
 ## 9. Local evidence from rustX
 
@@ -225,6 +243,22 @@ Paths under `outputs/` identify local research artifacts. The plan summarizes th
 - Replacement experiments (`outputs/absorption-fe465d2e6/README.md`) found that automatic checks detected 42 of 48 injected faults detected by existing tests. Six remained unique to old checks. These samples cannot establish a deletion quota.
 - A–C evolution experiments (`outputs/evolution-abc/README.md`) and D experiments (`outputs/evolution-d/README.md`) showed that increased exploration can still miss new semantics, synchronization boundaries, or entirely absent controls.
 - Verus experiments (`outputs/verus/README.md`) checked two production functions in separate complete crate builds. A weakened guarantee and an omitted target could both pass the command. `ProcessSignal` remained a model-only result.
+
+### Six studies at `37dc3e658`
+
+The following local results inform the draft choices. The studies used different production extracts, case budgets and selected faults. Their scores cannot rank tools across modules. Times exclude full workspace and CI overhead. See `outputs/verification-r1-r6/README.md` for local reproduction notes.
+
+| Study | Observation | Consequence for rustX |
+|---|---|---|
+| R1 · Structured inputs | Existing response-budget tests caught 6/9 seeded faults and 120 finite traces caught 7/9. Together they caught all nine. Wide Proptest caught all nine on 17/20 seeds. | Keep exact equality cases alongside broad generators. |
+| R1 · Feedback-driven inputs | Two million libFuzzer executions of incremental UTF-8 decoding increased covered instrumentation sites from 13 to 30. Eleven of 37 new corpus entries exposed an EOF mutant. None preserved a valid scalar across the chosen split. | Keep semantic seeds separately from the feedback-minimized corpus. The cargo-fuzz wrapper still needs qualification. |
+| R2 · Mutation | cargo-mutants 27.1.0 selected 8/99 scanner mutants in 1.69 s versus 21.46 s for the file. Two survived the diff and 15 the file. Six whole-file mutants were unviable and one timed out. | Use incremental feedback plus owner-level runs. Investigate survivors before assigning meaning. |
+| R3 · Metamorphic | Text edit relations caught 6/9 faults. Exact assertions caught 9/9. In the separate Web feed study the relation caught 1/4, aligned exact output caught 3/4 and both caught all four. | Check transformation assumptions and preserve independent effects. |
+| R4 · Differential | Rust and Node agreed on 53,493 numeric comparisons. Both accepted a deliberately introduced negative-zero error when both guards were removed. | Add an independent canonical-value check. |
+| R5 · Structural | At 16,385 bytes both selected `ByteCarrier` lines ran. Length assertions missed premature spill and reversed bytes. | Observe placement and exact content independently. Confirm the intended spill threshold with the owner. |
+| R6 · Combinatorial | All 972 reachable MCP permission combinations took about 18.4 µs per in-process sweep. Fresh PICT suites of strength 2, 3 and 4 caught medians of 1.5, 4 and 6 of eight faults over ten seeds. Exhaustion caught eight. | Enumerate this table. Trial PICT on expensive environments only. |
+
+Two observations merit component-level follow-up. A synthetic event stream reproduced partition-dependent settlement at 910 changes. The recorded questionnaire rendered `2^63` as `9223372036854776000` while exact decimal conversion gave `9223372036854775808`. The editor rejected the displayed value on simulated re-entry. Neither observation estimates field prevalence or establishes storage corruption.
 
 ## 10. External references
 
@@ -286,6 +320,9 @@ Record approvals in the reviewed rollout change before enforcement.
 
 | Decision | Proposed default | Approval needed |
 |---|---|---|
+| Layer responsibilities | Confirm L1–L5 and cross-layer diagnostics in §3. | Architecture and CI owners |
+| Module tools | Review the proposed module rows, independent PBT and fuzz entry points, and the use of PICT only for expensive products. | Domain and CI owners |
+| Formal scope | Confirm the five P0 alignments, the Loom gate pilot and the single Verus predicate. Review additional targets individually. | Architecture and domain owners |
 | Scope | Endorse module assignments, including UI and architecture checks. Name independent reviewers for changes to contracts and trust. | Architecture and domain owners |
 | Proof toolchain | Require production isolation. Try a Rust 1.100.0-compatible Verus release first. | Rust and CI owners for any second toolchain |
 | Promotion budget | Adopt the [phase 2 thresholds](rustx-verification-implementation.md#phase-2--integrate-and-compare) and scoped TypeScript memory limit. | CI and affected domain owners |
