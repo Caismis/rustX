@@ -427,6 +427,7 @@ async fn code_mode_correction_reaches_the_next_request_without_repeating_work() 
     runtime.shutdown().await.unwrap();
 }
 
+#[cfg(feature = "mcp-fixture")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn provider_menu_and_first_lookup_are_bounded_across_catalog_sizes() {
     use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument};
