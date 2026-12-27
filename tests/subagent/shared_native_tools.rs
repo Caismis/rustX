@@ -47,7 +47,10 @@ fn child_results(request: &Value) -> Vec<&Value> {
         .collect()
 }
 
-fn route_native_tools(body: &str) -> crate::common::FixtureReply {
+fn route_native_tools(
+    body: &str,
+    child_answer: &std::sync::Arc<crate::common::HeaderGate>,
+) -> crate::common::FixtureReply {
     let request: Value = serde_json::from_str(body).unwrap();
     let results = child_results(&request);
     if body.contains("ROOT-NATIVE-TOOLS") {
@@ -92,6 +95,7 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
                             .unwrap()
                             .contains("client-workflow-read")
                     );
+                    child_answer.release();
                     crate::common::sse_fixture("openai_chat", "plain_text.sse")
                 }
                 _ => unreachable!("root tool count validated"),
@@ -155,6 +159,7 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
                     .contains("NATIVE-BASH-OK")
             );
             crate::common::sse_fixture("openai_chat", "subagent_child_answer.sse")
+                .with_header_gate(child_answer.clone())
         }
         count => panic!("unexpected child Tool result count: {count}"),
     }
@@ -228,8 +233,9 @@ fn stage_parent_with_client_path(
 async fn a_real_child_executes_native_tools_in_the_frozen_nested_workspace() {
     let (handoff, received) = tokio::sync::oneshot::channel();
     let handoff = std::sync::Mutex::new(Some(handoff));
+    let child_answer = crate::common::HeaderGate::new();
     let server = crate::common::FixtureServer::start_with_body(move |_, _, body| {
-        let reply = route_native_tools(body);
+        let reply = route_native_tools(body, &child_answer);
         if body.contains("CHILD-ANSWER: three files") {
             handoff
                 .lock()
