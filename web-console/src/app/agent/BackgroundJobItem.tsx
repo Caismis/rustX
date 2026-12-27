@@ -61,13 +61,17 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
     const current = () => client.isAttachmentObservationCurrent(sessionId, proof);
     const owned = () => !signal.aborted && current();
     if (!owned()) return;
+    if (!needsDetails) {
+      publish({ value: observed, current });
+      return;
+    }
     const prior = previous?.current() ? previous.value : undefined;
     void readJob(client, sessionId, job, owned, signal).then(original => {
       if (owned()) publish({ value: prior && regressesJob(prior.state, original.state) ? prior : original, current });
     }).catch(cause => {
       if (owned()) publish({ value: prior, current, error: cause instanceof Error ? cause.message : String(cause) });
     });
-  }, [client, sessionId, job.job_id, job.handle], expanded && needsDetails, refresh);
+  }, [client, sessionId, job.job_id, job.handle], expanded, refresh);
   const retained = loaded?.current() ? loaded.value : undefined;
   const value = retained && (regressesJob(retained.state, observed.state) || needsDetails && observed.state === retained.state) ? retained : observed;
   const deferred = !!value.deferred_fields?.length;

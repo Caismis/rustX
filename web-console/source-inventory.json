@@ -382,7 +382,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "571a8dd452493d70b3468cac3c2a0c5580a94adf2e5ef8fb16bbef03b3546498"
+      "local_sha256": "9077e5937afef853cbcf6a6b756e07ae09a146e336a4d8231ab42c89eaea93b8"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
