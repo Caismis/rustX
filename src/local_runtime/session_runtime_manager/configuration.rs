@@ -1237,7 +1237,14 @@ impl SessionRuntimeManager {
                 result.user_repair,
                 result.workspace_repair,
             ) = owner.configuration.repairs().snapshot(&target);
-            result.global_guidance = None;
+            result.workspace_guidance = Some(
+                super::super::configuration::UserConfigManager::guidance_view(
+                    directory.join("AGENTS.md"),
+                    endpoint
+                        .workspace_document(std::path::Path::new("AGENTS.md"))
+                        .map(|snapshot| snapshot.document.map(|(bytes, _)| bytes)),
+                ),
+            );
             result.process_bindings = Some(owner.process_policy());
             result.application = owner.applications.lock().view(&target.application_scope());
             result.resolved = None;
@@ -1437,6 +1444,21 @@ impl SessionRuntimeManager {
                     }
                 });
             }
+            if let SourceMutation::SkillPaused { name, paused } = mutation {
+                let result = owner.configuration.set_skill_paused(
+                    &target,
+                    Some(&endpoint),
+                    &name,
+                    &expected,
+                    paused,
+                );
+                return owner.finish_source_transaction(
+                    &target,
+                    true,
+                    owner.applications.lock(),
+                    result,
+                );
+            }
             if let SourceMutation::SkillDelete { name } = mutation {
                 let result = super::super::skill_management::delete_bound_skill(
                     &owner.configuration,
@@ -1456,6 +1478,7 @@ impl SessionRuntimeManager {
                 SourceMutation::Config { .. } | SourceMutation::RepairConfig { .. } => {
                     Path::new("rustx.toml")
                 }
+                SourceMutation::WorkspaceGuidance { .. } => Path::new("AGENTS.md"),
                 SourceMutation::Mcp { .. } => Path::new(".agents/mcp.toml"),
                 SourceMutation::Agent { name, .. } => {
                     resource_file = std::path::PathBuf::from(format!(".agents/agents/{name}.toml"));
@@ -1504,12 +1527,7 @@ impl SessionRuntimeManager {
                         .map_err(|_| SettingsError::Invalid)?;
                     super::super::configuration::semantics::source_semantics(&layer)
                         .map_err(|_| SettingsError::Invalid)?;
-                    let inherited = owner
-                        .configuration
-                        .plugin_document(&SourceTarget::User, None)?
-                        .layer
-                        .agent;
-                    if !settings::apply(&mut layer, mutation, inherited.as_ref())? {
+                    if !settings::apply(&mut layer, mutation)? {
                         if membership {
                             return Ok(owner.publish_membership(
                                 &mut owner.applications.lock(),
@@ -1527,6 +1545,7 @@ impl SessionRuntimeManager {
                     }
                     Some(settings::encode(layer)?)
                 }
+                SourceMutation::WorkspaceGuidance { document } => document.map(String::into_bytes),
                 SourceMutation::RepairConfig { document } => {
                     Some(settings::repair_candidate(&path, bytes, &document, true)?)
                 }

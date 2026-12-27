@@ -23,6 +23,7 @@ struct CapturedCollection {
 #[derive(PartialEq, Eq, serde::Serialize)]
 enum Observation {
     Missing,
+    Unreadable,
     Invalid {
         entry: EntryStamp,
         reason: &'static str,
@@ -103,6 +104,9 @@ impl<'a> BoundDefinitions<'a> {
             .map(|collection| &collection.observation)
         {
             Some(Observation::Directory(collection)) => Ok(collection.entries.clone()),
+            Some(Observation::Unreadable) => {
+                Err(failure(root, "Cannot enumerate the resource directory"))
+            }
             Some(Observation::Invalid { reason, .. }) => Err(failure(root, reason)),
             Some(Observation::Missing) => Ok(PathIndex::default()),
             None => Err(failure(
@@ -218,6 +222,9 @@ fn list(
             });
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Observation::Missing),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            return Ok(Observation::Unreadable);
+        }
         Err(error) => return Err(io_failure(root, error)),
     };
     let mut entries = PathIndex::default();
@@ -234,7 +241,12 @@ fn list(
                 deadline,
             )
         });
-        let page = page.map_err(|error| io_failure(root, error))?;
+        let page = match page {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                return Ok(Observation::Unreadable);
+            }
+            result => result.map_err(|error| io_failure(root, error))?,
+        };
         let complete = page.entries.len() < MAX_DIRECTORY_PAGE_ENTRIES;
         for entry in page.entries {
             if previous.as_ref().is_some_and(|name| name >= &entry.name) {

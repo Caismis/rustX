@@ -498,7 +498,7 @@ async fn host_fixture_before_activation(
             workspace: tool_runtime.workspace().clone(),
             agent_activation: {
                 let mut activation = crate::capabilities::AgentActivation::default();
-                activation.profile.skills =
+                activation.profile.admitted_skills =
                     Some(crate::runtime::agent_profile::AgentSkillSelection::All);
                 activation.profile.tools =
                     crate::scripted_suites::common::fixture_tool_selection(&tools);
@@ -7101,7 +7101,7 @@ async fn host_fixture_probe_with_native_tools(
             workspace: tool_runtime.workspace().clone(),
             agent_activation: {
                 let mut activation = crate::capabilities::AgentActivation::default();
-                activation.profile.skills =
+                activation.profile.admitted_skills =
                     Some(crate::runtime::agent_profile::AgentSkillSelection::All);
                 activation.profile.tools =
                     crate::scripted_suites::common::fixture_tool_selection(&tools);
@@ -7200,7 +7200,7 @@ async fn runtime_only_fixture(
             workspace: tool_runtime.workspace().clone(),
             agent_activation: {
                 let mut activation = crate::capabilities::AgentActivation::default();
-                activation.profile.skills =
+                activation.profile.admitted_skills =
                     Some(crate::runtime::agent_profile::AgentSkillSelection::All);
                 activation.profile.tools =
                     crate::scripted_suites::common::fixture_tool_selection(&tools);
@@ -7575,7 +7575,7 @@ async fn ownership_fixture(scripts: Vec<Vec<GatedStep>>, tools: ToolRegistry) ->
             workspace: tool_runtime.workspace().clone(),
             agent_activation: {
                 let mut activation = crate::capabilities::AgentActivation::default();
-                activation.profile.skills =
+                activation.profile.admitted_skills =
                     Some(crate::runtime::agent_profile::AgentSkillSelection::All);
                 activation.profile.tools =
                     crate::scripted_suites::common::fixture_tool_selection(&tools);

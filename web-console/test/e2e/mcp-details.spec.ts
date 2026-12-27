@@ -1,5 +1,6 @@
+import { openSettingsPage } from './shell-actions';
 import { expect, test, type Page } from '@playwright/test';
-import type { Request } from '../../../protocol/app-server/v104';
+import type { Request } from '../../../protocol/app-server/v105';
 import { choose, editMcpConnection, openResourceModule } from './shell-actions';
 
 const fixture = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}/test/fixtures/settings.html?scenario=mcp-details`;
@@ -15,6 +16,7 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   await page.goto(`${fixture}&hold-tools`);
   if (width === 390) {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await openSettingsPage(page, 'General');
     await page.getByRole('button', { name: 'Dark', exact: true }).click();
   }
   const surface = await openResourceModule(page, 'mcp', 'Global');

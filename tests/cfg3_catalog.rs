@@ -379,14 +379,18 @@ fn split_files_are_inert_and_config_rebinds_only_user_document() {
 }
 
 #[test]
-fn root_defaults_grant_no_native_tools_skills_or_plugins() {
+fn empty_catalog_and_root_defaults_grant_no_native_tools_or_plugins() {
     let root = tempfile::tempdir().unwrap();
     let (host, request) = sources(root.path(), &format!("{PROVIDER}{MODEL}{ROOT}"), "");
     let resolved = analyze(&request, &host).unwrap();
     let agent = &resolved.config().agent;
     assert!(agent.tools.native.is_empty());
     assert!(agent.tools.sources.is_empty());
-    assert!(agent.skills.is_none());
+    assert!(
+        resolved.skill_provenance().is_empty(),
+        "unexpected skills: {:?}",
+        resolved.skill_provenance()
+    );
     assert!(!agent.extensions.time.enabled);
 }
 
@@ -405,7 +409,7 @@ fn omitted_or_empty_native_maps_inherit_user_grants() {
 }
 
 #[test]
-fn skills_all_exact_and_empty_are_valid_for_both_agent_kinds() {
+fn only_named_roles_accept_skill_selectors() {
     use rustx::local_runtime::config::{AgentProfileDocument, NamedAgentProfileDocument};
     use rustx::runtime::agent_profile::AgentSkillSelection;
     for (text, selection) in [
@@ -416,9 +420,8 @@ fn skills_all_exact_and_empty_are_valid_for_both_agent_kinds() {
         ),
         ("skills = []", AgentSkillSelection::Exact(vec![])),
     ] {
-        let root: AgentProfileDocument = toml::from_str(text).unwrap();
+        assert!(toml::from_str::<AgentProfileDocument>(text).is_err());
         let named: NamedAgentProfileDocument = toml::from_str(text).unwrap();
-        assert_eq!(root.skills.as_ref(), Some(&selection));
         assert_eq!(named.skills, Some(selection));
     }
 }
@@ -674,10 +677,24 @@ fn malformed_workspace_agent_shadows_user_without_poisoning_unused_startup() {
         "[agent]\nagents = ['worker']\n",
     )
     .unwrap();
+    let launch = analyze(&request, &host).unwrap();
+    let inventory = launch.resource_inspection();
     assert!(
-        analyze(&request, &host).is_err(),
-        "invalid higher definition must not fall back to User"
+        inventory
+            .agents
+            .keys()
+            .all(|name| name.as_str() != "worker")
     );
+    assert!(inventory.main.as_ref().unwrap().diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic, rustx::runtime::agent_profile::AgentProfileDiagnostic::AgentUnavailable { name } if name.as_str() == "worker"
+    )));
+    let definition = inventory
+        .definitions
+        .iter()
+        .find(|entry| entry.name == "worker")
+        .unwrap();
+    assert!(!definition.valid);
+    assert_eq!(definition.location.shadowed, Some(user.join("worker.toml")));
 }
 
 #[test]
@@ -710,7 +727,7 @@ fn session_persistence_refuses_obsolete_effective_configuration_fields() {
 }
 
 #[test]
-fn malformed_workspace_skill_leaves_the_valid_user_definition_available() {
+fn malformed_workspace_skill_reserves_the_user_identity_until_deleted() {
     let root = tempfile::tempdir().unwrap();
     let (host, request) = sources(root.path(), &format!("{PROVIDER}{MODEL}{ROOT}"), "");
     let user = host.home_directory.join("rustx/.agents/skills/review");
@@ -740,25 +757,28 @@ fn malformed_workspace_skill_leaves_the_valid_user_definition_available() {
         ],
     })
     .discover();
-    assert_eq!(outcome.packages.len(), 1);
-    assert_eq!(
-        outcome.packages[0].source(),
-        rustx::skills::SkillSource::User
-    );
-    assert_ne!(
-        outcome.diagnostics,
-        [] as [rustx::skills::SkillDiagnostic; 0]
+    assert!(
+        outcome.packages.is_empty(),
+        "personal skill was exposed: {:?}",
+        outcome.packages
     );
     assert!(
-        analyze(&request, &host).is_ok(),
-        "unused invalid package does not block startup"
+        outcome
+            .diagnostics
+            .iter()
+            .any(|fact| matches!(fact, rustx::skills::SkillDiagnostic::PackageInvalid { .. }))
     );
-    std::fs::write(
-        request.workspace.as_ref().unwrap().join("rustx.toml"),
-        "[agent]\nskills = ['review']\n",
-    )
-    .unwrap();
-    assert!(analyze(&request, &host).is_ok());
+    let launch = analyze(&request, &host).unwrap();
+    assert!(
+        launch.skill_provenance().is_empty(),
+        "unexpected skills: {:?}",
+        launch.skill_provenance()
+    );
+    std::fs::remove_dir_all(&workspace).unwrap();
+    assert_eq!(
+        analyze(&request, &host).unwrap().skill_provenance()[0].source,
+        rustx::skills::SkillSource::User
+    );
 }
 
 #[test]

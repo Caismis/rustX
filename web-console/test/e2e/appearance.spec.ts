@@ -1,3 +1,4 @@
+import { openSettingsPage } from './shell-actions';
 import { test, expect } from '@playwright/test';
 import { choose } from './shell-actions';
 
@@ -5,6 +6,7 @@ for (const locale of ['en', 'zh'] as const) test(`Harness appearance cards follo
   await page.emulateMedia({ colorScheme: 'dark' }); await page.goto('/');
   await expect(page.locator('body')).toHaveAttribute('data-ds-dark-theme', '');
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openSettingsPage(page, 'General');
   const settings = page.locator('[data-settings-page]');
   const label = (en: string, zh: string) => locale === 'en' ? en : zh;
   if (locale === 'zh') {

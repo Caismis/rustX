@@ -1,10 +1,10 @@
-import type { ResourceFamily } from '../../../../protocol/app-server/v104';
+import type { ResourceFamily } from '../../../../protocol/app-server/v105';
 import type { ExtensionFamily } from './projection';
 
 /** What the native App Server actually lets a client do to one resource family.
  *
  * This is derived from the generated protocol, not from the shape the pages
- * would like to have. At App Server v104 the complete set of source-authoring
+ * would like to have. At App Server v105 the complete set of source-authoring
  * operations is `SourceMutation`:
  *
  * ```text
@@ -29,7 +29,7 @@ import type { ExtensionFamily } from './projection';
  * model       resolved   config/model                    config/root_model
  * mcp         native     mcp                             config/source_tools
  * agent       native     agent                           config/agents
- * skill       native     none                            config/skills
+ * skill       native     none                            none
  * workflow    native     none                            config/workflows
  * python      native     none                            config/source_tools
  * native      n/a        config/native_tools   (it is the config)
@@ -53,7 +53,7 @@ export interface ResourceCapability {
   /** The `rustx.toml` semantic unit that makes this family available to the
    * root/default Agent, or `none` when the family has no selection concept.
    * It is always an independent mutation from `authoring`. */
-  readonly selection: 'source_tools' | 'skills' | 'agents' | 'workflows' | 'none';
+  readonly selection: 'source_tools' | 'agents' | 'workflows' | 'none';
   /** Native reports a preparation/runtime status for identities of this family. */
   readonly preparation: boolean;
   /** Native reports per-identity diagnostics for this family. */
@@ -63,7 +63,7 @@ export interface ResourceCapability {
 const capabilities: Readonly<Record<ExtensionFamily, ResourceCapability>> = {
   mcp: { family: 'mcp', inventory: 'native', authoring: 'mcp', selection: 'source_tools', preparation: true, diagnostics: true },
   agent: { family: 'agent', inventory: 'native', authoring: 'agent', selection: 'agents', preparation: false, diagnostics: true },
-  skill: { family: 'skill', inventory: 'native', authoring: 'none', selection: 'skills', preparation: false, diagnostics: true },
+  skill: { family: 'skill', inventory: 'native', authoring: 'none', selection: 'none', preparation: false, diagnostics: true },
   workflow: { family: 'workflow', inventory: 'native', authoring: 'none', selection: 'workflows', preparation: true, diagnostics: true },
   managed_python: { family: 'managed_python', inventory: 'native', authoring: 'none', selection: 'source_tools', preparation: true, diagnostics: true },
   native: { family: 'native', inventory: 'config', authoring: 'config', selection: 'none', preparation: false, diagnostics: false },

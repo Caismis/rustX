@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v104';
+import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v105';
 import { useTranslation } from '../../../locale/react';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { CardMenu } from '../../../presentation/catalog/CardMenu';
@@ -27,13 +27,13 @@ export function SubagentList({ source, scope, revision, query, group, view, onOp
   }).filter(({ name, profile }) => `${name} ${profile?.description ?? ''} ${profile?.model?.model ?? ''}`.toLocaleLowerCase().includes(needle));
   const description = (entry: typeof entries[number]) => entry.valid === false ? tx('resources:subagents.invalid-definition')
     : entry.profile?.description?.trim() || tx('resources:subagents.no-description');
-  const availability = (entry: typeof entries[number]) => workspaceAvailability?.(entry.name, entry.valid) ?? (revision && <ResourceAvailability family="agent" source={source}
+  const availability = (entry: typeof entries[number]) => group ? workspaceAvailability?.(entry.name, entry.valid) : (revision && <ResourceAvailability family="agent" source={source}
     scope={scope} name={entry.name} valid={entry.valid} revision={revision} />);
 
   const menu = (entry: typeof entries[number]) => {
     const authored = entry.document;
     return <CardMenu label={tx('resources:card.actions', { p0: entry.name })}
-      items={[{ id: 'edit', label: tx('resources:card.edit'), icon: <IconEditOutline16 /> },
+      items={[{ id: 'edit', label: tx(group ? 'settings:catalog.edit-original' : 'resources:card.edit'), icon: <IconEditOutline16 /> },
         ...(canOverride?.(entry.name) ? [{ id: 'override', label: tx('resources:card.override'), icon: <IconEditOutline16 /> }] : []),
         ...(onTransfer ? transferActions(tx, scope, !!transferDisabled || !authored?.authored) : [])]}
       onSelect={action => {
@@ -47,7 +47,8 @@ export function SubagentList({ source, scope, revision, query, group, view, onOp
   return <CatalogGroup label={title} count={entries.length} view={view}
     empty={<p role="status">{tx('resources:empty')}</p>}>
     {entries.map(entry => <CatalogItem key={entry.name} name={entry.name}
-      icon={<AgentIcon size={18} icon={entry.profile?.icon} />} description={description(entry)} diagnostic={entry.diagnostics[0]}
+      subtitle={entry.shadowed ? tx('settings:catalog.overrides', { p0: entry.shadowed }) : undefined}
+      icon={<AgentIcon size={18} icon={entry.profile?.icon} />} description={description(entry)} diagnostic={entry.diagnostics[0] ?? entry.document?.diagnostic ?? undefined}
       onOpen={() => onOpen(entry.name)} controls={<>{availability(entry)}{menu(entry)}</>} />)}
   </CatalogGroup>;
 }

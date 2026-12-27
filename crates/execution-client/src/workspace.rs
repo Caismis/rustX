@@ -17,7 +17,13 @@ use snapshot::Snapshot;
 
 pub(super) fn reply(user_root: &Path, operation: WorkspaceOperation) -> ClientReply {
     run(user_root, operation).map_or_else(
-        |_| ClientReply::DirectoryError(DirectoryError::Invalid),
+        |error| {
+            ClientReply::DirectoryError(match error.kind() {
+                io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData => DirectoryError::Invalid,
+                io::ErrorKind::AlreadyExists => DirectoryError::AlreadyExists,
+                _ => DirectoryError::Unavailable,
+            })
+        },
         ClientReply::Workspace,
     )
 }
@@ -76,20 +82,71 @@ fn inspect(user_root: &Path, source: &ResolvedDirectory) -> io::Result<Snapshot>
     Snapshot::inspect(&root)
 }
 
-fn run(user_root: &Path, operation: WorkspaceOperation) -> io::Result<WorkspaceResult> {
-    let id = match &operation {
-        WorkspaceOperation::Inspect { source } => {
-            let mut result = inspect(user_root, source)?.result();
-            result.directory = Some(source.clone());
-            return Ok(result);
+fn preview(user_root: &Path, source: &ResolvedDirectory) -> io::Result<WorkspaceResult> {
+    let mut result = inspect(user_root, source)?.result();
+    result.directory = Some(source.clone());
+    if let Some(user) = optional(PackageDirectory::open(user_root))? {
+        for path in [
+            "rustx.toml",
+            ".agents/AGENTS.md",
+            ".agents/skills",
+            ".agents/tools",
+            ".agents/mcp.toml",
+            ".agents/agents",
+            ".agents/hooks",
+            ".agents/workflows",
+            ".agents/plugins",
+        ] {
+            if user.entry_metadata(Path::new(path)).is_ok() {
+                result.user_sources.push(path.to_owned());
+            }
         }
+    }
+    Ok(result)
+}
+
+fn workspace_parent(
+    user_root: &Path,
+    operation: &WorkspaceOperation,
+) -> io::Result<(std::path::PathBuf, PackageDirectory)> {
+    Ok(match operation {
+        WorkspaceOperation::Stage {
+            parent: Some(parent),
+            ..
+        }
+        | WorkspaceOperation::Publish {
+            parent: Some(parent),
+            ..
+        } => {
+            require(!parent.path.iter().any(|part| part == ".agents"))?;
+            let dir = PackageDirectory::open(&parent.path)?;
+            require(identity(&dir)? == parent.identity)?;
+            (parent.path.clone(), dir)
+        }
+        WorkspaceOperation::Delete { parent, .. } => {
+            (parent.clone(), PackageDirectory::open(parent)?)
+        }
+        _ => (user_root.join("workspaces"), managed_root(user_root)?),
+    })
+}
+
+fn run(user_root: &Path, operation: WorkspaceOperation) -> io::Result<WorkspaceResult> {
+    run_with_writer(user_root, operation, write_new)
+}
+
+fn run_with_writer(
+    user_root: &Path,
+    operation: WorkspaceOperation,
+    mut write: impl FnMut(&PackageDirectory, &Path, bool, &[u8]) -> io::Result<()>,
+) -> io::Result<WorkspaceResult> {
+    let id = match &operation {
+        WorkspaceOperation::Inspect { source } => return preview(user_root, source),
         WorkspaceOperation::Stage { id, .. }
         | WorkspaceOperation::Publish { id, .. }
         | WorkspaceOperation::Delete { id, .. } => id.clone(),
     };
     require(valid_workspace_id(&id))?;
-    let path = user_root.join("workspaces");
-    let root = managed_root(user_root)?;
+    let (path, root) = workspace_parent(user_root, &operation)?;
     let lock = File::from(root.descriptor().try_clone()?);
     lock.try_lock()?;
     let stage = format!(".stage-{id}");
@@ -112,7 +169,7 @@ fn run(user_root: &Path, operation: WorkspaceOperation) -> io::Result<WorkspaceR
             let physical = identity(&dir)?;
             let staged = (|| {
                 for (key, (exec, bytes)) in &snapshot.files {
-                    write_new(&dir, Path::new(key), *exec, bytes)?;
+                    write(&dir, Path::new(key), *exec, bytes)?;
                 }
                 verify_stage(&dir, &digest)?;
                 if let Some(source) = source {
@@ -132,14 +189,30 @@ fn run(user_root: &Path, operation: WorkspaceOperation) -> io::Result<WorkspaceR
         }
         WorkspaceOperation::Publish {
             identity: expected,
+            source,
             digest,
             ..
         } => {
             if let Some(dir) = optional(root.child(stage.as_ref()))? {
                 verify_owner(&dir, &id, expected)?;
                 verify_stage(&dir, &digest)?;
+                if let Some(source) = source {
+                    if !inspect(user_root, &source)
+                        .is_ok_and(|snapshot| snapshot.digest() == digest)
+                    {
+                        remove(&root, &stage, &id, expected)?;
+                        return Err(io::ErrorKind::InvalidInput.into());
+                    }
+                } else {
+                    require(digest.is_empty())?;
+                }
                 dir.verify()?;
-                rename(&root, &stage, &id)?;
+                if let Err(error) = rename(&root, &stage, &id) {
+                    if error.kind() == io::ErrorKind::AlreadyExists {
+                        remove(&root, &stage, &id, expected)?;
+                    }
+                    return Err(error);
+                }
             }
             let published = root.child(id.as_ref())?;
             verify_owner(&published, &id, expected)?;
@@ -171,7 +244,7 @@ fn verify_stage(dir: &PackageDirectory, digest: &str) -> io::Result<()> {
     if digest.is_empty() {
         return require(dir.names(1)?.is_empty());
     }
-    require(Snapshot::staged(dir)?.digest() == digest)
+    require(Snapshot::staged(dir)?.matches_staged_digest(digest))
 }
 
 fn rename(root: &PackageDirectory, from: &str, to: &str) -> io::Result<()> {
@@ -224,12 +297,7 @@ fn reserve_owned_stage(
     id: &str,
 ) -> io::Result<PackageDirectory> {
     if let Some(dir) = optional(root.child(stage.as_ref()))? {
-        if dir.names(1).is_ok_and(|entries| entries.is_empty()) {
-            dir.verify()?;
-            fs::unlinkat(root.descriptor(), stage, AtFlags::REMOVEDIR)?;
-        } else {
-            remove(root, stage, id, identity(&dir)?)?;
-        }
+        remove(root, stage, id, identity(&dir)?)?;
     }
     fs::mkdirat(root.descriptor(), stage, Mode::RWXU)?;
     let dir = root.child(stage.as_ref())?;

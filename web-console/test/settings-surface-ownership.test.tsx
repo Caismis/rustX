@@ -13,7 +13,7 @@ import type { WriteOutcome } from '../src/app/settings/machines/port';
 import { SessionConfiguration } from '../src/app/SessionConfiguration';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
 import { OutcomeUncertain } from '../src/client/errors';
-import type { ConfigurationApplication, SourceSettings, SourceTarget } from '../../protocol/app-server/v104';
+import type { ConfigurationApplication, SourceSettings, SourceTarget } from '../../protocol/app-server/v105';
 import { cfg3Application, cfg3Source } from './cfg3-data';
 import { cfg3Client, cfg3Host, cfg3Session } from './cfg3-fixture';
 afterEach(cleanup);
@@ -152,8 +152,8 @@ it('S1-04 Follow global settings removes a real Workspace override through exact
 
 it.each([
   ['an explicit empty map', { agent: { tools: { native: {} } } }, ['Tools & Permissions'], 'Built-in tools'],
-  ['an explicit false', { agent: { context: { time: { enabled: false } } } }, ['Agent'], 'Context'],
-  ['an explicit empty object', { agent: { context: { time: {} } } }, ['Agent'], 'Context'],
+  ['an explicit false', { agent: { context: { time: { enabled: false } } } }, ['Advanced'], 'Context'],
+  ['an explicit empty object', { agent: { context: { time: {} } } }, ['Advanced'], 'Context'],
 ] as const)('S1-04 %s is an authored Workspace override, never an absent one', async (_label, authored, section, unit) => {
   const s = cfg3Client();
   s.source.workspace!.authored = authored as never;
@@ -448,6 +448,7 @@ function inheritedCatalog(s: ReturnType<typeof cfg3Client>) {
 
 it('S1-15 an inherited User Provider and Model are discoverable in the Workspace catalog with native provenance', async () => {
   const s = cfg3Client(); inheritedCatalog(s);
+  await openSettingsPage('Models');
   await settingsReady();
   enableWorkspaceCustomization();
   expect(screen.getByRole('button', { name: 'transport →' })).toBeTruthy();
@@ -467,6 +468,7 @@ it('S1-15 an inherited User Provider and Model are discoverable in the Workspace
 
 it('S1-15 viewing an inherited identity authors nothing and writes nothing', async () => {
   const s = cfg3Client(); inheritedCatalog(s);
+  await openSettingsPage('Models');
   await settingsReady();
   enableWorkspaceCustomization();
   await openResourceRow('transport');
@@ -487,6 +489,7 @@ it('S1-15 viewing an inherited identity authors nothing and writes nothing', asy
 
 it('S1-15 an explicit Workspace Provider override authors only that unit and never copies the inherited credential', async () => {
   const s = cfg3Client(); inheritedCatalog(s);
+  await openSettingsPage('Models');
   await settingsReady();
   enableWorkspaceCustomization();
   await openResourceRow('transport');
@@ -578,6 +581,7 @@ it('S1-16 a definitive acknowledgement outlives the whole Settings surface and r
   await waitFor(() => expect(retained(s)).not.toContain('"committed"'));
   expect(retained(s)).not.toContain(SECRET_SENTINEL);
   expect(document.body.innerHTML).not.toContain(SECRET_SENTINEL);
+  await openSettingsPage('Models');
   await openResourceRow('secret');
   expect((screen.getByLabelText('API Key') as HTMLInputElement).placeholder).toContain('API Key saved');
   expect(screen.queryByText(/Source revision changed/)).toBeNull();

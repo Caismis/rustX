@@ -24,6 +24,7 @@ it('collapse, rail expansion and Settings appearance gestures emit no native ope
   fireEvent.click(screen.getByRole('button', { name: 'Home' }));
   expect(document.querySelector('#home-sidebar')?.hasAttribute('hidden')).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'General' }));
   const theme = (option: string) => {
     fireEvent.click(screen.getByRole('button', { name: option }));
   };
@@ -43,7 +44,7 @@ it('Extensions remain reachable through Settings without a sidebar shortcut', as
   await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost} />); });
   expect(screen.queryByRole('button', { name: 'Extensions' })).toBeNull();
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Settings' })));
-  expect(screen.getByRole('tab', { name: 'General' }).getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('tab', { name: 'Agent' }).getAttribute('aria-selected')).toBe('true');
   await act(async () => fireEvent.click(screen.getByRole('tab', { name: 'Extensions' })));
   expect(screen.getByRole('heading', { name: 'Extensions' })).toBeTruthy();
 });

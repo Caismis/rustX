@@ -248,6 +248,12 @@ impl UserConfigManager {
             .with_cancellation(self.resource_io.clone())
             .discover_bound(endpoint)
             .ok()?;
+        super::super::skill_management::apply_skill_pauses(
+            self.runtime_root(),
+            Some(endpoint.workspace()),
+            Some(endpoint),
+            &mut skills,
+        );
         skills.admit_plugin_packages(plugin_skill_packages(
             &previous.plugin_catalogs,
             &previous.plugin_bindings,
@@ -1300,13 +1306,7 @@ impl UserConfigManager {
                 || crate::skills::AutomaticSkillRoot::workspace(&locations.workspace).root,
                 |limit| limit.marker().to_owned(),
             );
-            LaunchFailure::at(
-                Some(source),
-                "agent.skills",
-                &reason,
-                hint,
-                error.to_string(),
-            )
+            LaunchFailure::at(Some(source), "skills", &reason, hint, error.to_string())
         };
         let (mut skill_discovery, captured_skills) = if let Some(endpoint) = workspace_endpoint {
             discovery
@@ -1316,27 +1316,17 @@ impl UserConfigManager {
             let outcome = discovery.discover();
             (outcome.clone(), outcome)
         };
+        let apply_decisions = |skills: &mut crate::skills::SkillDiscoveryOutcome| {
+            super::super::skill_management::apply_skill_pauses(
+                &host.runtime_root,
+                skill_workspace,
+                workspace_endpoint.map(AsRef::as_ref),
+                skills,
+            )
+        };
+        let decisions = apply_decisions(&mut skill_discovery);
         skill_discovery
             .admit_plugin_packages(plugin_skill_packages(&plugin_catalogs, &plugin_bindings));
-        if let Some(crate::runtime::agent_profile::AgentSkillSelection::Exact(names)) =
-            &config.agent.skills
-        {
-            for name in names {
-                if !skill_discovery
-                    .packages
-                    .iter()
-                    .any(|package| package.name() == name && !package.disable_model_invocation())
-                {
-                    return Err(LaunchFailure::at(
-                        None,
-                        "agent.skills",
-                        "selected Skill is unavailable",
-                        "select a valid visible Skill package",
-                        name.clone(),
-                    ));
-                }
-            }
-        }
         let skills = crate::skills::SkillSnapshot::from_discovery(skill_discovery.clone());
         let context = super::super::agent_resources::selection::ResourceContext {
             config: &config,
@@ -1379,11 +1369,6 @@ impl UserConfigManager {
             if let (Some(path), Some(revision)) = (&source.overridden, &source.overridden_revision)
             {
                 revisions.insert(path.clone(), revision.clone());
-            }
-        }
-        for name in &config.agent.agents {
-            if let Some(error) = subagents.invalid().get(name) {
-                return Err(LaunchFailure::resource(error.clone()));
             }
         }
         let root_agent_grants = config.agent.agents.clone();
@@ -1461,6 +1446,10 @@ impl UserConfigManager {
             &skills,
             &availability,
         )?;
+        config
+            .agent
+            .agents
+            .retain(|name| policy.admitted_agents.contains(name));
         let admitted_workflows = workflows.enabled_exposures();
         let authority = crate::runtime::agent_profile::AgentProfileAuthority {
             tools: &available_catalog,
@@ -1652,6 +1641,23 @@ impl UserConfigManager {
             {
                 continue;
             }
+            if expected == super::super::agent_resources::UNREADABLE {
+                let boundary = if path.starts_with(&user_resource_root) {
+                    &user_resource_root
+                } else {
+                    &locations.workspace
+                };
+                if super::super::resource_directory::read_resource(
+                    boundary,
+                    path,
+                    rustx_bounded_file::MAX_RESOURCE_BYTES,
+                )
+                .is_ok()
+                {
+                    return Err("Agent became readable during capture; rescan to retry".into());
+                }
+                continue;
+            }
             let bytes = if let Some(endpoint) = workspace_endpoint
                 && path
                     == &locations
@@ -1678,13 +1684,16 @@ impl UserConfigManager {
         if let Some(instructions) = bound_instructions {
             instructions.verify_and_append(&mut project_context_files, &mut revisions)?;
         }
-        let verified_skills = if let Some(endpoint) = workspace_endpoint {
+        let mut verified_skills = if let Some(endpoint) = workspace_endpoint {
             discovery.verify_bound(endpoint).map_err(skill_error)?
         } else {
             discovery.discover()
         };
         if verified_skills != captured_skills {
             return Err("Skill definitions changed during capture; rescan to retry".into());
+        }
+        if apply_decisions(&mut verified_skills) != decisions {
+            return Err("Skill decisions changed during capture; rescan to retry".into());
         }
         let skill_scope = skill_workspace.map_or_else(
             || crate::skills::AutomaticSkillRoot::user(&host.home_directory),
@@ -2081,6 +2090,16 @@ pub(in crate::local_runtime) fn parse_layer(
         super::super::authoring::parse_runtime_layer(bytes).map_err(|error| match error {
             super::super::authoring::RuntimeLayerParseFailure::Invalid(error) => {
                 LaunchFailure::parse(path, error)
+            }
+            super::super::authoring::RuntimeLayerParseFailure::RemovedPolicy(key) => {
+                let detail = super::super::authoring::removed_policy_diagnostic(key);
+                LaunchFailure::at(
+                    Some(path.into()),
+                    key,
+                    "obsolete resource policy",
+                    &detail,
+                    detail.clone(),
+                )
             }
             super::super::authoring::RuntimeLayerParseFailure::ObsoleteTools => LaunchFailure::at(
                 Some(path.into()),

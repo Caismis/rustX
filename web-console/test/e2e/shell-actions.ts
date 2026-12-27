@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import type { AttachmentTarget } from '../../../protocol/app-server/v104';
+import type { AttachmentTarget } from '../../../protocol/app-server/v105';
 import type { wireProbe } from './wire-probe';
 
 export function settledSave(scope: Page | Locator, title?: string) {
@@ -203,13 +203,6 @@ export async function openExistingSession(page: Page, id: string) {
   if (wasCollapsed) await page.getByRole('button', { name: 'Collapse Sidebar', exact: true }).click();
 }
 
-export async function expandModelAuthoring(page: Page) {
-  for (const name of ['Default model for new Sessions']) {
-    const toggle = page.getByRole('button', { name, exact: true, expanded: false });
-    if (await toggle.isVisible()) await toggle.click();
-  }
-}
-
 export async function enableWorkspaceCustomization(page: Page) {
   const settings = page.getByRole('region', { name: 'Settings', exact: true });
   const toggle = settings.getByRole('switch', { name: 'Follow global settings', exact: true });
@@ -244,5 +237,5 @@ export async function newSubagent(surface: Locator, name: string) {
 
 export async function editMcpConnection(surface: Locator, name: string) {
   await surface.getByRole('button', { name: `Actions for ${name}`, exact: true }).click();
-  await surface.page().getByRole('menuitem', { name: 'Edit info', exact: true }).click();
+  await surface.page().getByRole('menuitem', { name: /^Edit (info|original)$/ }).click();
 }

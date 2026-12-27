@@ -358,50 +358,7 @@ async fn plug641_p4_scoped_component_edits_preserve_unrelated_selectors() {
         plugin(&user_root(&fixture), "demo");
         binding(&connection, &target, "demo", json!({"enabled":true})).await;
         let initial = list(&connection, &target).await;
-        assert_eq!(initial["skill_selection_mode"], "absent");
-        let skill_edit = |selected| json!({
-            "kind":"config","mutation":{"unit":"plugin_skill_selected","name":"demo:check","selected":selected}
-        });
-        let same = write(&connection, &target, &initial["document_revision"], skill_edit(true)).await;
-        assert_eq!(same["result"]["revision"], initial["document_revision"], "{same}");
-        let refused = write(&connection, &target, &initial["document_revision"], skill_edit(false)).await;
-        assert_eq!(refused["error"]["data"]["kind"], "invalid_params");
-        let exact = write(&connection, &target, &initial["document_revision"], json!({
-            "kind":"config","mutation":{"unit":"skills","authored":["retired:keep"]}
-        })).await;
-        assert!(exact.get("error").is_none(), "{exact}");
-        let before = fixture
-            .manager
-            .source_settings(&SourceTarget::User)
-            .await
-            .unwrap()
-            .user
-            .authored
-            .unwrap();
-        let reply = write(
-            &connection,
-            &target,
-            &exact["result"]["revision"],
-            skill_edit(true),
-        )
-        .await;
-        assert!(reply.get("error").is_none(), "{reply}");
-        let after = fixture
-            .manager
-            .source_settings(&SourceTarget::User)
-            .await
-            .unwrap()
-            .user
-            .authored
-            .unwrap();
-        let agent = after.agent.as_ref().unwrap();
-        assert_eq!(before.agent.unwrap().tools, agent.tools);
-        assert_eq!(agent.skills.as_ref().unwrap().names(), ["retired:keep", "demo:check"]);
-        assert!(
-            after.plugin_packages.unwrap().contains_key(
-                &crate::plugins::PluginBindingKey::try_from("demo".to_owned()).unwrap()
-            )
-        );
+        assert!(initial.get("skill_selection_mode").is_none());
         let skills = result(
             &connection,
             "plugin/list",
@@ -409,7 +366,6 @@ async fn plug641_p4_scoped_component_edits_preserve_unrelated_selectors() {
         )
         .await;
         assert_eq!(skills["page"]["data"][0]["item"]["selected"], true);
-        assert_eq!(skills["page"]["skill_selection_mode"], "exact");
         let mcp = result(&connection, "plugin/list", json!({
             "target":target,"limit":32,"binding":"demo","section":"mcp"
         })).await;
@@ -472,7 +428,7 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         authored.as_table_mut().unwrap().extend(
             toml::Table::try_from(json!({
-                "agent": {"skills":["retired:keep", "demo:check"],"tools":{"sources":{"other":{"exposure":"direct","selection":["keep"]}}}},
+                "agent": {"tools":{"sources":{"other":{"exposure":"direct","selection":["keep"]}}}},
                 "plugin_packages":{"demo":{"enabled":true}}
             }))
             .unwrap(),
@@ -486,7 +442,6 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
         list_target["execution_session"] = json!(session_id);
         let page = list(&connection, &list_target).await;
         assert_eq!(page["authority"], "client");
-        assert_eq!(page["skill_selection_mode"], "exact");
         let server = fixture
             .manager
             .source_settings(&SourceTarget::Workspace {
@@ -506,16 +461,11 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
                 }),
             )
         };
-        let unselect = json!({"unit":"plugin_skill_selected","name":"demo:check","selected":false});
-        let refused = edit(&server_revision, unselect.clone()).await;
-        assert_eq!(refused["error"]["data"]["kind"], "source_conflict");
-        let saved = edit(&page["document_revision"], unselect).await;
-        assert!(saved.get("error").is_none(), "{saved}");
         let replace = json!({"unit":"source_tools","id":"plugin:demo:fixture",
             "authored":{"exposure":"code_mode","selection":["retired-tool","keep-tool","add-tool"]}});
-        let stale = edit(&page["document_revision"], replace.clone()).await;
+        let stale = edit(&server_revision, replace.clone()).await;
         assert_eq!(stale["error"]["data"]["kind"], "source_conflict");
-        let saved = edit(&saved["result"]["revision"], replace).await;
+        let saved = edit(&page["document_revision"], replace).await;
         assert!(saved.get("error").is_none(), "{saved}");
         let saved = edit(
             &saved["result"]["revision"],
@@ -529,7 +479,7 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
         let authored: toml::Value =
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let agent = serde_json::to_value(&authored["agent"]).unwrap();
-        assert_eq!(agent["skills"], json!(["retired:keep"]));
+        assert!(agent.get("skills").is_none());
         assert_eq!(
             agent["tools"]["sources"],
             json!({

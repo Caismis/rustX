@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { fleetWrite } from './fleetWrite';
 import { IdCardIcon, PencilIcon, TriangleAlertIcon, UserMinusIcon, UserPlusIcon } from 'lucide-react';
-import type { AgentCard, Fleet, FleetCardResult, FleetTask } from '../../../protocol/app-server/v104';
+import type { AgentCard, Fleet, FleetCardResult, FleetTask } from '../../../protocol/app-server/v105';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DrawerFooter, DrawerHeader, DrawerPanel, DrawerTitle } from '@/components/ui/drawer';

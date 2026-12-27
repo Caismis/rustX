@@ -629,7 +629,7 @@ fn watch_plan(sources: &KnownSources) -> WatchPlan {
         let signal = crate::runtime::CancellationSignal::new();
         let _ = visit_from(root, &signal, &Native, &mut |event| {
             match event {
-                Discovery::File(_) => {}
+                Discovery::File(_) | Discovery::Inaccessible(_) => {}
                 Discovery::Directory(directory, package) => {
                     if let Ok(path) = std::fs::canonicalize(directory) {
                         plan.skill_directories

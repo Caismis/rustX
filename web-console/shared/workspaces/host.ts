@@ -1,6 +1,6 @@
-import type { McpProbeResult, ModelProbeOutcome, ModelProbeSource, PluginDiagnostic, PluginInventoryPage, PluginList, PluginRefresh, PluginRefreshResult, SourceMutation, SourceScope, SourceSettings, SourceTarget } from '../../../protocol/app-server/v104.ts';
-import type { AttachmentTarget, CanonicalContentLocator, SessionFileReference } from '../../../protocol/app-server/v104.ts';
-import type { ErrorData, WorkflowAnalysisReport, WorkflowAnalysisQuery, WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary, WorkflowModelChoices, WorkflowModelChoicesQuery, WorkflowToolCatalog, WorkflowToolCatalogCursor } from '../../../protocol/app-server/v104.ts';
+import type { McpProbeResult, ModelProbeOutcome, ModelProbeSource, PluginDiagnostic, PluginInventoryPage, PluginList, PluginRefresh, PluginRefreshResult, SourceMutation, SourceScope, SourceSettings, SourceTarget } from '../../../protocol/app-server/v105.ts';
+import type { AttachmentTarget, CanonicalContentLocator, SessionFileReference } from '../../../protocol/app-server/v105.ts';
+import type { ErrorData, WorkflowAnalysisReport, WorkflowAnalysisQuery, WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary, WorkflowModelChoices, WorkflowModelChoicesQuery, WorkflowToolCatalog, WorkflowToolCatalogCursor } from '../../../protocol/app-server/v105.ts';
 import type { WorkflowEdit, WorkflowSource } from '../../../protocol/app-server/workflow-documents.ts';
 import type { DocumentRequest, DocumentResult } from '../documents.ts';
 import type { FileBytes, FileReadOptions } from '../file-preview.ts';
@@ -72,7 +72,18 @@ export type WorkflowHostResult =
   | { kind: 'check'; report: WorkflowCheckReport }
   | { kind: 'write'; commit: WorkflowCommit };
 /** Product Host contract. No rustX trust, configuration, or Session ownership. */
+export interface TemplatePreview {
+  files: string[];
+  revision: string;
+  userSources: string[];
+  pythonOmitted: boolean;
+  pluginManifests: string[];
+  reviewMcp: boolean;
+  reviewHooks: boolean;
+}
+export type WorkspaceParent = Pick<ClientDirectory, 'path' | 'identity'>;
 export interface ManagedWorkspaceRequest {
+  parent?: WorkspaceParent;
   operationId: string;
   displayName: string;
   sourceId?: string;
@@ -102,6 +113,7 @@ export interface ClientBrowseInfo {
   capabilities: string[];
 }
 export interface ClientDirectory {
+  identity: { device: string; inode: string };
   path: string;
   home: string;
   breadcrumbs: string[];
@@ -209,7 +221,7 @@ export interface ProductHostWorkspaces {
   workspaceBrowseInfo?(scope: WorkspaceAuthorityScope, signal?: AbortSignal): Promise<ClientBrowseInfo>;
   listClientDirectory?(scope: WorkspaceAuthorityScope, path: string, filter?: string, signal?: AbortSignal, cursor?: string): Promise<ClientDirectory>;
   createClientDirectory?(scope: WorkspaceAuthorityScope, parent: string, name: string, signal?: AbortSignal): Promise<string>;
-  inspectTemplate?(scope: WorkspaceAuthorityScope, id: string, signal?: AbortSignal): Promise<{ files: string[]; revision: string }>;
+  inspectTemplate?(scope: WorkspaceAuthorityScope, id: string, signal?: AbortSignal): Promise<TemplatePreview>;
   setTemplateEligibility?(scope: WorkspaceAuthorityScope, id: string, eligible: boolean, revision?: string): Promise<void>;
   createManagedWorkspace?(scope: WorkspaceAuthorityScope, request: ManagedWorkspaceRequest, signal?: AbortSignal): Promise<string>;
   lookupManagedWorkspace?(scope: WorkspaceAuthorityScope, operationId: string, signal?: AbortSignal): Promise<ManagedWorkspaceLookup>;

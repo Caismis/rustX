@@ -1,7 +1,7 @@
 import type {
   AgentInspection, ConfigMutation, NamedAgentProfileDocument, ResourcePermissionSet,
   SourceMutation, SourceSettings, SourceTarget, WorkflowAgentChoices, WorkflowFileDocument, WorkflowNodeAddress, WorkflowNodeDefinition,
-} from '../../../protocol/app-server/v104.ts';
+} from '../../../protocol/app-server/v105.ts';
 import { checkWorkflowDocument, readWorkflowSource, withWorkflowDocument, type WorkflowRequest } from '../../../protocol/app-server/workflow-documents.ts';
 import type { AppServerClient } from '../app-server/client.ts';
 import { effectiveTools } from './effective-tools.ts';
@@ -11,7 +11,7 @@ import { changePolicy, parsePolicy } from './source-policy.ts';
 const childHelp = [
   'mode direct|hybrid|code_only · native <name> direct|code_mode|disabled|remove',
   'source <id> direct|code_mode|disabled [all|exact <raw-name>…] · source <id> tool <raw-name> direct|code_mode|disabled|inherit · source <id> remove',
-  'time on|off [timezone] · skills none|exact <name>…',
+  'time on|off [timezone] · Profile and Workflow only · skills none|exact <name>…',
   'Draft actions · copy root | copy agent <name> | clear | readonly | save | discard',
   'Permission settings · /settings … tools permissions <id> server or /settings … approval',
 ].join('\n');
@@ -21,7 +21,7 @@ const help = [
   'Append an edit below. Root edits save immediately. Agent and Workflow edits update a draft. Append save or discard to that same target.',
   'mode direct|hybrid|code_only · native <name> direct|code_mode|disabled|remove',
   childHelp,
-  'Root groups · native goal|scheduler direct|code_mode|disabled · skills all for Root or Profile',
+  'Root groups · native goal|scheduler direct|code_mode|disabled · skills all for Profile only',
   'Root can reset a unit with inherit. Goal and Scheduler are Root only. /plugins manages binding, pin, disable and restore.',
   'Workflow can inherit tools|skills|context from its Profile.',
   'Shared MCP editor · /settings … tools permissions <id> server|tool <raw-name> [inherit | <plan> <automatic> <full_access>]',
@@ -125,7 +125,6 @@ function rootEdit(source: SourceSettings, words: string[]): ConfigMutation {
   const local = layer?.tools;
   const reset = key === 'inherit' && words.length === 2;
   switch (action) {
-    case 'skills': return { unit: 'skills', authored: reset ? null : skills(words.slice(1)) };
     case 'time': return { unit: 'time', authored: reset ? null : time(words, layer?.context?.time?.timezone ?? source.resolved?.agent?.context?.time?.timezone) };
     case 'mode': return { unit: 'mode', authored: reset ? null : selectionDraft({}, words).mode };
     case 'native': return { unit: 'native_tools', authored: reset ? null : selectionDraft({ native: local?.native ?? {} }, words).native };

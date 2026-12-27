@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { App } from '../src/app/App';
 import { AppServerClient } from '../src/client/app-server';
-import type { ConfigurationApplication, SourceTarget } from '../../protocol/app-server/v104';
+import type { ConfigurationApplication, SourceTarget } from '../../protocol/app-server/v105';
 import type { ProductHostWorkspaces, WorkspaceCatalog } from '../shared/workspaces/host';
 import { Server, TOKEN, endpoint } from './fixture';
 import { ConnectionController } from '../src/connection/controller';
@@ -82,10 +82,10 @@ it('navigation A: a newer User Settings decision fences a stale owner-lookup fai
   await held.started.promise;
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Home' })); });
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Settings' })); });
-  await screen.findByRole('heading', { name: 'General' });
+  await screen.findByRole('heading', { name: 'Agent' });
   await release(held);
   // The newer target stands, and the obsolete rejection never becomes an error.
-  expect(screen.getByRole('heading', { name: 'General' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Agent' })).toBeTruthy();
   expect(screen.queryByText(/stale owner lookup failed/)).toBeNull();
 });
 
@@ -105,11 +105,11 @@ it('navigation B: a newer Workspace Settings decision fences a stale owner-looku
 it('navigation C: leaving Settings fences a stale owner-lookup failure', async () => {
   const { startLookup } = await mountOwnerFailure();
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-  await screen.findByRole('heading', { name: 'General' });
+  await screen.findByRole('heading', { name: 'Agent' });
   const held = startLookup();
   await held.started.promise;
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Home' })); });
-  expect(screen.queryByRole('heading', { name: 'General' })).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'Agent' })).toBeNull();
   await release(held);
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByText(/stale owner lookup failed/)).toBeNull();
@@ -152,9 +152,9 @@ it('navigation success: a delayed successful lookup is fenced by a newer navigat
   await held.started.promise;
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Home' })); });
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Settings' })); });
-  await screen.findByRole('heading', { name: 'General' });
+  await screen.findByRole('heading', { name: 'Agent' });
   await release(held, true);
-  expect(screen.getByRole('heading', { name: 'General' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Agent' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: /^Workspace A$/ })).toBeNull();
 });
 
@@ -201,7 +201,7 @@ it('navigation F: a Connection decision while Settings stays mounted shows Conne
   await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Close all views' })); });
   await act(async () => { await server.client.disconnect(); });
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-  await screen.findByRole('heading', { name: 'General' });
+  await screen.findByRole('heading', { name: 'Agent' });
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   expect(selected('Tools & Permissions')).toBe('true');
   fireEvent.click(screen.getByRole('button', { name: 'Show details', hidden: true }));
@@ -212,14 +212,14 @@ it('navigation F: a Connection decision while Settings stays mounted shows Conne
 it('navigation F: an owning-Workspace decision while Settings stays mounted opens its landing page', async () => {
   const { startLookup } = await mountOwnerFailure();
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-  await screen.findByRole('heading', { name: 'General' });
+  await screen.findByRole('heading', { name: 'Agent' });
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   expect(selected('Tools & Permissions')).toBe('true');
   const held = startLookup();
   await release(held, true);
   expect(screen.getByRole('button', { name: /^Workspace A$/ })).toBeTruthy();
   expect(screen.queryByRole('tab', { name: 'General' })).toBeNull();
-  expect(selected('Models')).toBe('true');
+  expect(selected('Agent')).toBe('true');
   expect(selected('Tools & Permissions')).toBe('false');
 });
 
@@ -238,7 +238,7 @@ async function openWorkspaceB() {
 it('N10 real App: User Settings → Advanced exposes Connection', async () => {
   await mountApp();
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-  await screen.findByRole('heading', { name: 'General' });
+  await screen.findByRole('heading', { name: 'Agent' });
   fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
   fireEvent.click(screen.getByRole('button', { name: 'Connection' }));
   expect(connectionShown()).toBe(true);

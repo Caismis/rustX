@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
-import type { SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v104';
+import type { SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v105';
 import { bindResourceTransfer } from '../../workspaces/resource-transfer';
 import { mcpConnectionIdentity } from '../../bindings/mcp';
 import type { AppServerClient } from '../../client/app-server';
@@ -167,7 +167,6 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const [mcpFocus, setMcpFocus] = useState<McpFocus>();
   const [resourceFocus, setResourceFocus] = useState<string>();
   const [newAgent, setNewAgent] = useState<{ draft: AgentDraft; origins?: Map<string, string> }>();
-  const [policySlot, setPolicySlot] = useState<HTMLDivElement | null>(null);
   const [skillFocused, setSkillFocused] = useState(false);
   const owner = `${transport.endpoint}|${transport.authorityRevision}`;
   const directory = observation?.target.kind === 'workspace' ? observation.target.directory : undefined;
@@ -282,7 +281,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     setOwedTransferRefresh(undefined);
     if (owedTransferRefresh === lifetime) refreshCurrentWorkspace.current();
   }, [activeTransfer, lifetime, owedTransferRefresh]);
-  const bindSkillWrite = (skill: SkillDescriptor) => {
+  const bindSkillWrite = (owner: SourceScope) => {
     const { endpoint, authorityRevision } = client.getSnapshot();
     const hostAuthority = authority.capture();
     return async (mutation: SourceMutation, expected_revision: string, committed?: (revision: string) => void) => {
@@ -293,7 +292,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
       const unavailable = () => new Error(tx('resources:scope.unavailable'));
       if (!current()) throw unavailable();
       let revision: string;
-      if (skill.provenance.source === 'user') {
+      if (mutation.kind === 'skill_paused' ? !showingWorkspace : owner === 'user') {
         const receipt = await client.request({ method: 'configuration/sourceWrite', params: { target: { kind: 'user' }, expected_revision, mutation } },
           'sources_written', undefined, current);
         revision = receipt.revision;
@@ -310,17 +309,20 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
       refresh();
     };
   };
+  const setSkillPaused = async (skill: SkillDescriptor, paused: boolean) => {
+    if (!editable || !skill.pause_revision) throw new Error(tx('resources:scope.unavailable'));
+    await bindSkillWrite(skill.provenance.source)({ kind: 'skill_paused', name: skill.catalog.name, paused }, skill.pause_revision);
+  };
   const bindSkillDisplayWrite = (skill: SkillDescriptor): SkillDisplayWriter | undefined => {
-    if (!skill.display?.revision || !editable) return;
-    const write = bindSkillWrite(skill);
+    if (skill.provenance.source !== scope || !skill.display?.revision || !editable) return;
+    const write = bindSkillWrite(skill.provenance.source);
     return (authored, upload, { expected_revision, committed }) =>
       write({ kind: 'skill_display', name: skill.catalog.name, authored, upload }, expected_revision, committed);
   };
-  const bindSkillDelete = (skill: SkillDescriptor) => {
-    const revision = skill.operation_revision;
-    if (!editable || !revision) return;
-    const write = bindSkillWrite(skill);
-    return () => write({ kind: 'skill_delete', name: skill.catalog.name }, revision);
+  const bindSkillDelete = (owner: SourceScope, name: string, revision?: string | null) => {
+    if (owner !== scope || !editable || !revision) return;
+    const write = bindSkillWrite(owner);
+    return () => write({ kind: 'skill_delete', name }, revision);
   };
   const resourceNames = (shown: SourceSettings | undefined, owner: SourceScope) => module === 'subagents'
     ? shown?.agents.filter(agent => agent.scope === owner).map(agent => agent.name) ?? []
@@ -436,7 +438,6 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
           <ResourceScopeControls tab={tab} setTab={value => { resetScope(); setTab(value); }} workspaces={workspaces}
             workspace={workspace} pick={id => { resetScope(); setWorkspace(id); }} />
           <div className={catalogCss.controlsRight}>
-            {module === 'skills' && <div ref={setPolicySlot} className="min-w-0" />}
             <CatalogViewSwitch view={view} onChange={setView} />
           </div>
         </div>}
@@ -445,7 +446,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
           : sessionCandidate && module === 'skills' ? <SettingsActorContext value={actor}>
             <SourceContext value={authoringConfirmed ? source : undefined}>
               {!skillFocused && authoringConfirmed && [readError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <CatalogAlert key={index}>{error}</CatalogAlert>)}
-              <ResourceBrowser policySlot={policySlot} key={visible ? browserKey : undefined} active={visible} client={client} source={source} target={{ kind: 'workspace', directory: sessionCandidate.cwd }} scope="workspace" revision={revision}
+              <ResourceBrowser onPause={setSkillPaused} key={visible ? browserKey : undefined} active={visible} client={client} source={source} target={{ kind: 'workspace', directory: sessionCandidate.cwd }} scope="workspace" revision={revision}
                 query={query} view={view} refresh={catalogRefresh} onRefresh={refresh} workspaceLabel={workspace?.displayName} executionSession={sessionCandidate.id}
                 openPlugin={openPlugin} bindDisplayWrite={bindSkillDisplayWrite} bindDelete={bindSkillDelete} onTransfer={transfer} transferDisabled={transferDisabled}
                 onCatalogState={observeSkills} onFocusChange={setSkillFocused} bodyDisabled={authoringConfirmed && !!source && !editable} />
@@ -458,7 +459,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
           ) : !available ? <p className={catalogCss.state} role="status">{tx(workspaceId ? 'resources:scope.unavailable' : workspaces.length ? 'resources:scope.required' : 'resources:scope.empty')}</p> : <>
             {!skillFocused && [readError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <CatalogAlert key={index}>{error}</CatalogAlert>)}
             {!source ? <CatalogListSkeleton label={tx('resources:loading')} /> : <SettingsActorContext value={actor}><SourceContext value={source}>
-              {module === 'skills' ? <ResourceBrowser policySlot={policySlot} key={workspaceSkills && visible ? browserKey : undefined} active={visible} client={client}
+              {module === 'skills' ? <ResourceBrowser onPause={setSkillPaused} key={workspaceSkills && visible ? browserKey : undefined} active={visible} client={client}
                 source={source} target={source.target} scope={scope} revision={revision}
                 query={query} view={view} refresh={catalogRefresh} onRefresh={refresh} workspaceLabel={workspace?.displayName}
                 openPlugin={openPlugin} bindDisplayWrite={bindSkillDisplayWrite} bindDelete={bindSkillDelete} onTransfer={transfer} transferDisabled={transferDisabled}

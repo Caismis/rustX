@@ -727,3 +727,229 @@ fn published_directory_mode_is_synced_and_its_failure_is_committed() {
     assert_eq!(settings_error_name(&error), "committed", "{error:?}");
     durability::take();
 }
+
+#[test]
+fn inherited_skill_pause_is_host_only_scoped_and_revision_fenced() {
+    use super::super::pauses::{apply_skill_pauses, inspect};
+    let (temp, manager, target) = fixture();
+    let workspace = target.workspace().unwrap();
+    let other = temp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let original = manager
+        .skill_collection(&SourceTarget::User)
+        .join("release-check");
+    fs::create_dir_all(&original).unwrap();
+    let marker = original.join("SKILL.md");
+    let content = "---\nname: release-check\ndescription: Check release\n---\nInstructions\n";
+    fs::write(&marker, content).unwrap();
+    let read = |workspace: &Path| {
+        let mut discovery = manager.discover_skills(Some(workspace)).unwrap();
+        apply_skill_pauses(
+            manager.runtime_root(),
+            Some(workspace),
+            None,
+            &mut discovery,
+        );
+        discovery
+    };
+    let revision = || {
+        let raw = manager.discover_skills(Some(workspace)).unwrap();
+        inspect(
+            manager.runtime_root(),
+            Some(workspace),
+            None,
+            &raw.packages[0],
+        )
+        .unwrap()
+        .revision
+        .unwrap()
+    };
+    let initial = revision();
+    assert_eq!(read(workspace).packages.len(), 1);
+    assert!(!workspace.join(".agents").exists());
+    manager
+        .set_skill_paused(&target, None, "release-check", &initial, true)
+        .unwrap();
+    let paused_packages = read(workspace).packages;
+    assert!(
+        paused_packages.is_empty(),
+        "unexpected activation: {paused_packages:?}"
+    );
+    assert_eq!(read(other.as_path()).packages.len(), 1);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), content);
+    assert!(!workspace.join("rustx.toml").exists());
+    assert!(matches!(
+        manager.set_skill_paused(&target, None, "release-check", &initial, false),
+        Err(SettingsError::Conflict { .. })
+    ));
+    let paused = revision();
+    fs::write(&marker, content.replace("Check release", "Changed")).unwrap();
+    assert!(matches!(
+        manager.set_skill_paused(&target, None, "release-check", &paused, false),
+        Err(SettingsError::Conflict { .. })
+    ));
+    let paused_packages = read(workspace).packages;
+    assert!(
+        paused_packages.is_empty(),
+        "unexpected activation: {paused_packages:?}"
+    );
+    let current = revision();
+    manager
+        .set_skill_paused(&target, None, "release-check", &current, false)
+        .unwrap();
+    assert_eq!(read(workspace).packages.len(), 1);
+    let receipt = fs::read_dir(manager.runtime_root().join("skill-pauses"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let record = fs::read_dir(receipt)
+        .unwrap()
+        .flatten()
+        .find(|entry| entry.path().is_file())
+        .unwrap();
+    fs::write(record.path(), "damaged").unwrap();
+    let broken = read(workspace);
+    assert!(
+        broken.packages.is_empty(),
+        "unexpected activation: {:?}",
+        broken.packages
+    );
+    assert!(broken.diagnostics.iter().any(|d| matches!(
+        d,
+        crate::skills::SkillDiagnostic::DecisionUnavailable { .. }
+    )));
+    assert_eq!(read(other.as_path()).packages.len(), 1);
+}
+
+#[test]
+fn skill_activation_survives_restart_but_never_follows_replacement() {
+    use super::super::pauses::{apply_skill_pauses, inspect};
+    let (temp, manager, target) = fixture();
+    let workspace = target.workspace().unwrap();
+    let package = manager.skill_collection(&target).join("copy");
+    fs::create_dir_all(&package).unwrap();
+    let marker = package.join("SKILL.md");
+    let content =
+        "---\nname: copy\ndescription: Check\nmetadata:\n  rustx-default-disabled: true\n---\nBody";
+    fs::write(&marker, content).unwrap();
+    let discovery = manager.discover_skills(Some(workspace)).unwrap();
+    let decision = inspect(
+        manager.runtime_root(),
+        Some(workspace),
+        None,
+        &discovery.packages[0],
+    )
+    .unwrap();
+    assert!(decision.paused);
+    let enabled = manager
+        .set_skill_paused(&target, None, "copy", &decision.revision.unwrap(), false)
+        .unwrap();
+    drop(manager);
+
+    let host = HostEnvironment::from_paths(workspace.to_owned(), temp.path().join("home")).unwrap();
+    let (fresh, _) = LaunchRequest {
+        workspace: Some(workspace.to_owned()),
+        ..LaunchRequest::default()
+    }
+    .session_input(&host)
+    .unwrap();
+    let active = || {
+        let mut current = fresh.discover_skills(Some(workspace)).unwrap();
+        apply_skill_pauses(fresh.runtime_root(), Some(workspace), None, &mut current);
+        AgentSkillSelection::All.selects_package(&current.packages[0])
+    };
+    assert!(active());
+    fs::rename(&marker, package.join("previous")).unwrap();
+    fs::write(&marker, content).unwrap();
+    assert!(!active());
+    assert!(matches!(
+        fresh.set_skill_paused(&target, None, "copy", &enabled, true),
+        Err(SettingsError::Conflict { .. })
+    ));
+}
+
+#[test]
+fn malformed_skill_restore_rechecks_the_workspace_package_and_keeps_the_user_source() {
+    let (_temp, manager, target) = fixture();
+    let workspace = target.workspace().unwrap();
+    let local = manager.skill_collection(&target).join("review");
+    let user = manager.skill_collection(&SourceTarget::User).join("review");
+    fs::create_dir_all(&local).unwrap();
+    fs::create_dir_all(&user).unwrap();
+    let personal = "---\nname: review\ndescription: Personal\n---\nPersonal body";
+    fs::write(user.join("SKILL.md"), personal).unwrap();
+    let marker = local.join("SKILL.md");
+    fs::write(&marker, "malformed").unwrap();
+    let revision = || {
+        let mut discovered = manager.discover_skills(Some(workspace)).unwrap();
+        assert!(
+            discovered.packages.is_empty(),
+            "unexpected skills: {:?}",
+            discovered.packages
+        );
+        super::super::project_restore_revisions(&target, None, &mut discovered);
+        discovered
+            .diagnostics
+            .into_iter()
+            .find_map(|fact| match fact {
+                crate::skills::SkillDiagnostic::PackageInvalid { revision, .. } => revision,
+                _ => None,
+            })
+            .unwrap()
+    };
+    let prior = revision();
+    fs::rename(&marker, local.join("old")).unwrap();
+    fs::write(&marker, "different invalid marker").unwrap();
+    assert!(matches!(
+        manager.delete_skill(&target, "review", &prior),
+        Err(SettingsError::Conflict { .. })
+    ));
+    let changed = revision();
+    fs::write(&marker, "---\nname: review\ndescription: Fixed\n---\n").unwrap();
+    assert!(matches!(
+        manager.delete_skill(&target, "review", &changed),
+        Err(SettingsError::Conflict { .. })
+    ));
+    assert!(marker.exists());
+    fs::write(&marker, "malformed again").unwrap();
+    let current = revision();
+    assert!(
+        manager
+            .delete_skill(&SourceTarget::User, "review", &current)
+            .is_err()
+    );
+    manager.delete_skill(&target, "review", &current).unwrap();
+    assert!(!local.exists());
+    assert_eq!(fs::read_to_string(user.join("SKILL.md")).unwrap(), personal);
+    let recovered = manager.discover_skills(Some(workspace)).unwrap();
+    assert_eq!(recovered.packages[0].source(), SkillSource::User);
+}
+
+#[test]
+fn malformed_skill_restore_never_offers_an_aliased_marker_or_a_standalone_file() {
+    let (_temp, manager, target) = fixture();
+    let workspace = target.workspace().unwrap();
+    let collection = manager.skill_collection(&target);
+    let user = manager.skill_collection(&SourceTarget::User).join("review");
+    fs::create_dir_all(&user).unwrap();
+    fs::write(
+        user.join("SKILL.md"),
+        "---\nname: review\ndescription: Personal\n---\n",
+    )
+    .unwrap();
+    fs::create_dir_all(&collection).unwrap();
+    fs::write(collection.join("review.md"), "malformed").unwrap();
+    let discovery = manager.discover_skills(Some(workspace)).unwrap();
+    assert!(Restore::capture(workspace, None, &discovery, "review").is_none());
+    fs::rename(collection.join("review.md"), workspace.join("other.md")).unwrap();
+    fs::create_dir(collection.join("review")).unwrap();
+    std::os::unix::fs::symlink(
+        workspace.join("other.md"),
+        collection.join("review/SKILL.md"),
+    )
+    .unwrap();
+    let discovery = manager.discover_skills(Some(workspace)).unwrap();
+    assert!(Restore::capture(workspace, None, &discovery, "review").is_none());
+}

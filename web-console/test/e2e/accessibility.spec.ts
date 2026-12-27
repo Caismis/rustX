@@ -1,10 +1,9 @@
-import { expandModelAuthoring } from './shell-actions';
 import { expect, test, type Locator } from '@playwright/test';
 import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { openEmptySession, selectedSettingsPage, settingsSectionMenu } from './shell-actions';
 
-const settingsPageOrder = ['General', 'Models', 'Agent', 'Tools & Permissions', 'Extensions', 'Advanced'];
+const settingsPageOrder = ['Agent', 'General', 'Models', 'Tools & Permissions', 'Extensions', 'Advanced'];
 
 for (const width of [390, 820, 1280, 1600]) test(`one product keyboard and editor reachability at ${width}px`, async ({ page }) => {
   const fixture = await startDogfood();
@@ -43,7 +42,7 @@ for (const width of [390, 820, 1280, 1600]) test(`one product keyboard and edito
     await tabTo(page.getByRole('button', { name: 'Settings', exact: true })); await page.keyboard.press('Enter');
     await expect(settingsSectionMenu(page)).toBeVisible({ visible: width === 390 });
     await expect(pageTab('General')).toBeVisible({ visible: width !== 390 });
-    expect(await selectedSettingsPage(page)).toBe('General');
+    expect(await selectedSettingsPage(page)).toBe('Agent');
     await keyboardPage('Advanced');
     await tabTo(page.getByRole('button', { name: 'Connection', exact: true })); await page.keyboard.press('Enter');
     const mode = page.getByRole('combobox', { name: 'Connection mode' });
@@ -102,7 +101,7 @@ for (const width of [390, 820, 1280, 1600]) test(`one product keyboard and edito
     await tabTo(page.getByRole('button', { name: 'Settings', exact: true })); await page.keyboard.press('Enter');
     const settings = page.getByRole('region', { name: 'Settings', exact: true });
     expect(await selectedSettingsPage(page)).toBe('Advanced');
-    await keyboardPage('Models'); await expandModelAuthoring(page);
+    await keyboardPage('Models');
     await tabTo(settings.getByRole('button', { name: 'fixture →', exact: true })); await page.keyboard.press('Enter');
     const endpoint = settings.getByLabel('Base URL', { exact: true });
     await tabTo(endpoint); await expect(endpoint).toBeFocused();

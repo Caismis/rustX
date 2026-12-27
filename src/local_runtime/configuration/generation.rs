@@ -79,10 +79,6 @@ impl ProspectiveSessionConfig {
     ) -> ContextBinding {
         let mut configuration = base.clone();
         let config = Arc::make_mut(&mut configuration.config);
-        config
-            .agent
-            .agents_md
-            .clone_from(&self.config.agent.agents_md);
         config.agent.model.clone_from(&self.config.agent.model);
         configuration.models = models;
         let authored = &mut configuration.authored;
@@ -97,7 +93,6 @@ impl ProspectiveSessionConfig {
             .effective
             .agent
             .get_or_insert_with(Default::default);
-        context.agents_md = agent.and_then(|agent| agent.agents_md.clone());
         context.model = agent.and_then(|agent| agent.model.clone());
         authored.effective.models.clone_from(&self.effective.models);
         authored.effective.providers = redact(self.effective.clone()).providers;

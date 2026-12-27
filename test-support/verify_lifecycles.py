@@ -15,6 +15,12 @@ from formal_checks import JAR, LEAN, ROOT, check_lean, check_tlc, check_versions
 
 SKILLS = ROOT / ".agents/skills"
 CASES = {
+    "SettingsReset": ("settings-reset", [
+        "malformed_project_skill_reserves_user_identity",
+        "inherited_skill_pause_is_host_only_scoped_and_revision_fenced",
+        "broken_selected_role_keeps_ordinary_chat_and_healthy_skill_available",
+        "restoring_one_model_follows_the_latest_user_value_without_touching_other_workspaces",
+    ]),
     "AgentLoop": ("agent-loop", [
         "cancellation_before_arbitration_never_commits",
         "committed_start_wins_over_concurrent_cancellation",
@@ -154,7 +160,7 @@ CASES = {
 }
 
 
-MODELS = {name: skill for name, (skill, _) in CASES.items()} | {"SettingsReset": "settings-reset"}
+MODELS = {name: skill for name, (skill, _) in CASES.items()}
 
 
 def load_model(name):

@@ -69,7 +69,7 @@ fn reject_extension_tool(name: &str, label: &str) -> Result<(), String> {
 
 impl AgentActivation {
     pub(crate) fn selects_root_skill(&self, package: &crate::skills::SkillPackage) -> bool {
-        self.profile.skills.as_ref().map_or_else(
+        self.profile.admitted_skills.as_ref().map_or_else(
             || crate::runtime::agent_profile::AgentSkillSelection::All.selects_package(package),
             |selection| selection.selects_package(package),
         )

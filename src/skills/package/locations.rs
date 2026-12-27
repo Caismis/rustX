@@ -112,7 +112,8 @@ impl SkillDiscoveryOutcome {
 #[cfg(all(test, unix))]
 mod tests {
     use super::super::{
-        AutomaticSkillRoot, CollectionView, Native, collect_automatic_source, merge_candidates,
+        AutomaticSkillRoot, CollectionView, Native, collect_automatic_source,
+        resolve_first_candidate_per_name,
     };
     use super::*;
     use std::ffi::OsString;
@@ -142,7 +143,7 @@ mod tests {
             CollectionView::BoundUser,
         )
         .unwrap();
-        let mut outcome = merge_candidates(candidates, diagnostics).unwrap();
+        let mut outcome = resolve_first_candidate_per_name(candidates, diagnostics).unwrap();
         outcome.roots.push(root);
         let visible = Path::new("/client/rustx/.agents/skills");
         outcome

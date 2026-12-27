@@ -2,7 +2,7 @@ import { message, type DisplayText } from '../../../locale/translation';
 import { assign, fromPromise, setup, type ActorRefFrom } from 'xstate';
 import type { AppServerClient } from '../../../client/app-server';
 import type { ProductHostWorkspaces } from '../../../../shared/workspaces/host';
-import type { SourceTarget } from '../../../../../protocol/app-server/v104';
+import type { SourceTarget } from '../../../../../protocol/app-server/v105';
 import type { RepairIdentity } from '../../repair-notices';
 import {
   settingsTargetKey, userSettingsTarget, workspaceSettingsTarget,
@@ -17,7 +17,7 @@ import {
  * `source_tools`. Native identities, exact CAS writes and application facts are
  * unchanged underneath — only what the browser groups them into is new. */
 export type SettingsPage = 'general' | 'models' | 'agent' | 'tools' | 'extensions' | 'advanced';
-const globalSettingsPages: readonly SettingsPage[] = ['general', 'models', 'agent', 'tools', 'extensions', 'advanced'];
+const globalSettingsPages: readonly SettingsPage[] = ['agent', 'general', 'models', 'tools', 'extensions', 'advanced'];
 
 /** The secondary focus of each primary page, by page.
  *
@@ -322,7 +322,7 @@ export const settingsNavigationMachine = setup({
   },
 }).createMachine({
   id: 'settingsNavigation',
-  context: ({ input }) => ({ lookup: input.lookup, inspected: input.inspected, target: userSettingsTarget, targetReady: true, page: 'general', focus: {}, error: '' }),
+  context: ({ input }) => ({ lookup: input.lookup, inspected: input.inspected, target: userSettingsTarget, targetReady: true, page: 'agent', focus: {}, error: '' }),
   initial: 'idle',
   states: {
     idle: {},

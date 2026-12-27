@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from 'react';
 import { FolderIcon, MessageSquareIcon, RefreshCwIcon, SearchIcon } from 'lucide-react';
-import type { Fleet } from '../../../protocol/app-server/v104';
+import type { Fleet } from '../../../protocol/app-server/v105';
 import type { AppServerClient } from '../client/app-server';
 import { actionError } from '../bindings/action-error';
 import { displayText } from '../locale/translation';

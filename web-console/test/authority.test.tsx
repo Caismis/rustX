@@ -122,11 +122,11 @@ it('authority replacement clears open/focused browser Session A before B can reu
   expect(b.requests.some(row => row.request.method === 'thread/resume')).toBe(false);
   await act(async () => owner.disconnect());
 });
-it('normal Settings opens General, while recovery Show details opens the Advanced Connection sub-surface', async () => {
+it('normal Settings opens Agent, while recovery Show details opens the Advanced Connection sub-surface', async () => {
   const { a, client, owner } = pair();
   render(<App client={client} connection={owner} workspaceHost={a.workspaceHost} />);
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-  expect(screen.getByRole('tab', { name: 'General' }).getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('tab', { name: 'Agent' }).getAttribute('aria-selected')).toBe('true');
   fireEvent.click(screen.getByRole('button', { name: 'Home' }));
   fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
   expect(screen.getByRole('tab', { name: 'Advanced' }).getAttribute('aria-selected')).toBe('true');

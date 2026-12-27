@@ -203,7 +203,7 @@ async fn expect_clean_stdio_shutdown(mut child: Child) {
     );
 }
 
-const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":104,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":105,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
 async fn app_server_stdio_real_process_shared_conformance() {
@@ -3546,7 +3546,7 @@ fn picker_upgrade(
     .unwrap();
     request.headers_mut().insert(
         "sec-websocket-protocol",
-        format!("rustx.product-host.workspace-picker.v3, rustx-product-host.{token}")
+        format!("rustx.product-host.workspace-picker.v4, rustx-product-host.{token}")
             .parse()
             .unwrap(),
     );
@@ -4553,9 +4553,9 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
         );
         for offer in [
             None,
-            Some("rustx.app-server.v104"),
+            Some("rustx.app-server.v105"),
             Some(old_offer.as_str()),
-            Some("rustx.app-server.v104, rustx-token.wrong"),
+            Some("rustx.app-server.v105, rustx-token.wrong"),
         ] {
             let mut request = url.as_str().into_client_request().unwrap();
             if let Some(offer) = offer {
@@ -5177,7 +5177,7 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
                     |_: &Upgrade, mut response: Response| {
                         response.headers_mut().insert(
                             "sec-websocket-protocol",
-                            "rustx.app-server.v104".parse().unwrap(),
+                            "rustx.app-server.v105".parse().unwrap(),
                         );
                         Ok(response)
                     },
@@ -6493,7 +6493,7 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
             driver::try_socket(
                 &url,
                 &format!(
-                    "rustx.app-server.v104, {}, rustx-delivery-access.obsolete",
+                    "rustx.app-server.v105, {}, rustx-delivery-access.obsolete",
                     driver::credential_offer(driver::TOKEN)
                 )
             )

@@ -567,6 +567,14 @@ async fn t03_t06_t09_t15_t16_healthy_registration_preserves_complete_policy_auth
     let probe = fixture
         .manager
         .probe(&fixture.sessions[0].active_conversation_id);
+    write(
+        &fixture,
+        0,
+        ConfigMutation::Approval {
+            authored: Some(crate::runtime::ApprovalMode::FullAccess),
+        },
+    )
+    .await;
     std::fs::write(fixture.workspaces[0].join("rustx.toml"),
         "approval_mode='full_access'\n[model_timeout_policy]\nresponse_start_timeout_seconds=12.345\nstream_idle_timeout_seconds=23.456\n[tool_deadline_policy]\nhard_deadline_seconds=34.567\n[subagents]\nmax_concurrent=3\n").unwrap();
     write_guidance(&fixture, "healthy N+1".into()).await;

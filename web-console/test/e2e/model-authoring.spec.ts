@@ -16,10 +16,8 @@ test('new sessions receive independently configured title and compaction models'
     await routeWorkspaceHost(page, fixture);
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
-    await openSettingsPage(page, 'Models');
+    await openSettingsPage(page, 'Agent');
     const settingsPage = page.getByRole('region', {name:'Settings', exact:true});
-    const backToList = settingsPage.getByRole('button', {name:'Model Settings', exact:true});
-    await leaveRetainedDetail(backToList, settingsPage.getByRole('form', {name:'Default model', exact:true}));
     const defaults = settingsPage.getByRole('form', {name:'Default model', exact:true});
     const auxiliary = defaults.getByRole('button', {name:'Auxiliary models', exact:true});
     await expect(auxiliary).toHaveAttribute('aria-expanded', 'false');
@@ -207,6 +205,7 @@ for (const width of [1440, 390]) test(`provider-only setup stays editable and ad
     await expect(disposable).toHaveCount(0);
     await expect(settings.getByRole('listitem', { name: 'custom/first-model', exact: true })).toBeVisible();
     await settings.getByRole('button', { name: 'Model Settings', exact: true }).click();
+    await openSettingsPage(page, 'Agent');
     const defaults = settings.getByRole('form', { name: 'Default model', exact: true });
     await choose(defaults, 'Model', 'custom/first-model');
     await savePage(settings);

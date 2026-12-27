@@ -18,7 +18,7 @@ import { WorkspaceHostError, type ProductHostWorkspaces, type WorkspaceCatalog, 
 import { configurationSystem } from '../src/app/settings/machines/system';
 import { Server, endpoint, snapshot, boundedSettings } from './fixture';
 import { cfg3Source } from './cfg3-data';
-import type { SourceSettings } from '../../protocol/app-server/v104';
+import type { SourceSettings } from '../../protocol/app-server/v105';
 import { workspaceSettingsTarget } from '../src/app/settings/projection';
 let server: Server;
 beforeEach(() => {
@@ -39,7 +39,7 @@ function hostFixture(picker = true) {
     renameWorkspace: vi.fn(async (_scope, id, displayName) => { rows = rows.map(row => row.id === id ? { ...row, displayName } : row); }),
     selectWorkspace: async () => {}, reorderWorkspace: vi.fn(async () => {}), removeWorkspace: vi.fn(async (_scope, id) => { rows = rows.filter(row => row.id !== id); }),
     workspaceBrowseInfo: vi.fn(async () => ({ environment_id: 'client', home: '/workspace/C', cwd: '/workspace', roots: ['/'], capabilities: ['browse-directories'] })),
-    listClientDirectory: vi.fn(async (_scope, path) => ({ path, home: '/workspace/C', breadcrumbs: ['/', '/workspace', path], entries: [], hidden_count: 0 })),
+    listClientDirectory: vi.fn(async (_scope, path) => ({ path, home: '/workspace/C', breadcrumbs: ['/', '/workspace', path], entries: [], identity: { device: '3', inode: '4' }, hidden_count: 0 })),
     registerClientWorkspace: vi.fn(async () => {
       rows = [...rows, { id: 'wC', displayName: 'Workspace C', location: 'wC', displayPath: '/workspace/C' }];
       return 'wC';
@@ -557,7 +557,7 @@ it('classification belongs to exactly the native summary page that requested it'
 // Blocking finding 2 — the whole real path: SessionConfiguration → App owner
 // navigation → the concrete Settings target. Nothing here mocks the callback or
 // inspects a fabricated `source:*` string.
-async function failedSessionConfiguration(sources: readonly import('../../protocol/app-server/v104').SourceTarget[], host = hostFixture()) {
+async function failedSessionConfiguration(sources: readonly import('../../protocol/app-server/v105').SourceTarget[], host = hostFixture()) {
   server.handlers.set('session/settings', () => (settingsReceipt({ cwd: '/workspace/A' },'0')));
   server.handlers.set('session/configuration', () => ({
     type: 'session_configuration',
@@ -583,7 +583,7 @@ it('S1-10 a User-owned Session failure opens User Settings', async () => {
   await failedSessionConfiguration([{ kind: 'user' }]);
   expect(screen.queryByRole('button', { name: /Open Workspace Settings/ })).toBeNull();
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open User Settings' })));
-  expect(await screen.findByRole('heading', { name: 'General' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'Agent' })).toBeTruthy();
 });
 
 it('S1-10 an unregistered owning Workspace reports an explicit error and never falls back to User Settings', async () => {
@@ -592,7 +592,7 @@ it('S1-10 an unregistered owning Workspace reports an explicit error and never f
   const before = methods().length;
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Workspace Settings — /workspace/revoked' })));
   expect(screen.getAllByRole('alert').some(alert => alert.textContent?.includes('/workspace/revoked is not registered by this Product Host'))).toBe(true);
-  expect(screen.queryByRole('heading', { name: 'General' })).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'Agent' })).toBeNull();
   expect(screen.queryByRole('button', { name: /^Workspace [AB]/ })).toBeNull();
   expect(host.registerClientWorkspace).not.toHaveBeenCalled();
   expect(methods().slice(before)).toEqual([]);
@@ -608,7 +608,7 @@ it('S1-10 Session focus changes never retarget an opened owning Settings editor'
   expect(await screen.findByRole('button', { name: /^Workspace A$/ })).toBeTruthy();
 });
 
-async function pendingOwnershipLookup(sources: readonly import('../../protocol/app-server/v104').SourceTarget[]) {
+async function pendingOwnershipLookup(sources: readonly import('../../protocol/app-server/v105').SourceTarget[]) {
   const host = await failedSessionConfiguration(sources);
   const catalog = await host.listWorkspaces();
   const gate = deferred<WorkspaceCatalog>();
@@ -620,9 +620,9 @@ async function pendingOwnershipLookup(sources: readonly import('../../protocol/a
 it('S1-10 a newer User Settings decision rejects a late owning Workspace lookup', async () => {
   const { gate, catalog } = await pendingOwnershipLookup([{ kind: 'user' }, { kind: 'workspace', directory: '/workspace/A' }]);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Settings' })));
-  await screen.findByRole('heading', { name: 'General' });
+  await screen.findByRole('heading', { name: 'Agent' });
   await act(async () => { gate.resolve(catalog); });
-  expect(await screen.findByRole('heading', { name: 'General' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'Agent' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: /^Workspace [AB]/ })).toBeNull();
 });
 
@@ -640,7 +640,7 @@ it('S1-10 a newer Workspace B Settings decision rejects a late owning Workspace 
 it('S1-10 leaving Settings rejects a late owning Workspace lookup', async () => {
   const { gate, catalog } = await pendingOwnershipLookup([{ kind: 'user' }, { kind: 'workspace', directory: '/workspace/A' }]);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Settings' })));
-  await screen.findByRole('heading', { name: 'General' });
+  await screen.findByRole('heading', { name: 'Agent' });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Home' })));
   await act(async () => { gate.resolve(catalog); });
   expect(screen.queryByRole('region', { name: 'Settings' })).toBeNull();
@@ -1174,7 +1174,7 @@ it('requires reviewed files and resolves a lost creation reply by ID without rep
     const catalog = await list();
     return { ...catalog, workspaces: catalog.workspaces.map(w => ({ ...w, templateEligible: w.id === 'wA' })) };
   };
-  host.inspectTemplate = vi.fn(async () => ({ files: ['.agents/skills/demo/SKILL.md'], revision: 'reviewed' }));
+  host.inspectTemplate = vi.fn(async () => ({ userSources: ['rustx.toml'], pythonOmitted: true, pluginManifests: ['.agents/plugins/cad/plugin.json'], reviewMcp: true, reviewHooks: false, files: ['.agents/skills/demo/SKILL.md'], revision: 'reviewed' }));
   host.createManagedWorkspace = vi.fn(async () => { throw new Error('lost'); });
   host.lookupManagedWorkspace = vi.fn(async () => ({ status: 'created' as const, id: 'wB' }));
   await mount(host);
@@ -1221,7 +1221,7 @@ it('retains the sidebar in management and resumes only an observed pending creat
 it('creates a blank Workspace without inspection and keeps existing folder registration separate', async () => {
   const host = hostFixture();
   host.createManagedWorkspace = vi.fn(async () => 'wB');
-  host.inspectTemplate = vi.fn(async () => ({ files: [], revision: 'rev' }));
+  host.inspectTemplate = vi.fn(async () => ({ userSources: ['rustx.toml'], pythonOmitted: true, pluginManifests: ['.agents/plugins/cad/plugin.json'], reviewMcp: true, reviewHooks: false, files: [], revision: 'rev' }));
   await mount(host);
   fireEvent.click(screen.getByRole('button', { name: 'Add Workspace' }));
   fireEvent.click(await screen.findByRole('tab', { name: 'Existing folder' }));
@@ -1270,7 +1270,7 @@ it('retains a lost template request when a later blank creation succeeds', async
     const catalog = await list();
     return { ...catalog, workspaces: catalog.workspaces.map(w => ({ ...w, templateEligible: w.id === 'wA' })) };
   };
-  host.inspectTemplate = vi.fn(async () => ({ files: ['AGENTS.md'], revision: 'original' }));
+  host.inspectTemplate = vi.fn(async () => ({ userSources: ['rustx.toml'], pythonOmitted: true, pluginManifests: ['.agents/plugins/cad/plugin.json'], reviewMcp: true, reviewHooks: false, files: ['AGENTS.md'], revision: 'original' }));
   host.createManagedWorkspace = vi.fn(async () => 'wB').mockRejectedValueOnce(new Error('lost'));
   host.lookupManagedWorkspace = vi.fn(async () => ({ status: 'pending' as const }));
   await mount(host);
@@ -1321,4 +1321,52 @@ it('allows confirmed deletion of the only Workspace when selected in an unused d
   fireEvent.click(confirm.getByRole('button', { name: 'Delete folder' }));
   await waitFor(() => expect(host.deleteManagedWorkspace).toHaveBeenCalledWith(expect.anything(), 'wB'));
   expect(host.removeWorkspace).not.toHaveBeenCalled();
+});
+
+it('binds template review to the chosen parent and requires another review after a conflict', async () => {
+  const host = hostFixture();
+  const list = host.listWorkspaces;
+  host.listWorkspaces = async () => {
+    const catalog = await list();
+    return { ...catalog, workspaces: catalog.workspaces.map(w => ({ ...w, templateEligible: w.id === 'wA' })) };
+  };
+  host.inspectTemplate = vi.fn(async () => ({
+    userSources: ['rustx.toml'], pythonOmitted: true, pluginManifests: ['.agents/plugins/cad/plugin.json'],
+    reviewMcp: true, reviewHooks: false, files: ['AGENTS.md'], revision: 'original',
+  }));
+  host.createManagedWorkspace = vi.fn(async () => { throw new WorkspaceHostError('stale', 'invalid'); });
+  await mount(host);
+  fireEvent.click(screen.getByRole('button', { name: 'Add Workspace' }));
+  const review = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Inspect template' }));
+    fireEvent.click(await screen.findByRole('checkbox'));
+  };
+  await review();
+  expect(screen.getByText('rustx.toml')).toBeTruthy();
+  expect(screen.getByText(/Python tools are omitted/)).toBeTruthy();
+  expect(screen.getByText(/Install the missing components/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Choose parent folder' }));
+  const select = await screen.findByRole('button', { name: 'Use this folder' });
+  await waitFor(() => expect(select.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(select);
+  expect(await screen.findByText('/workspace/C')).toBeTruthy();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  await review();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Workspace name' }), { target: { value: 'Copy' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create and start a conversation' }));
+  await screen.findByText(/The template or destination changed/);
+  expect(host.createManagedWorkspace).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    parent: { path: '/workspace/C', identity: { device: '3', inode: '4' } }, revision: 'original', sourceId: 'wA',
+  }));
+  expect(host.registerClientWorkspace).not.toHaveBeenCalled();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect((screen.getByRole('textbox', { name: 'Workspace name' }) as HTMLInputElement).value).toBe('Copy');
+  vi.mocked(host.createManagedWorkspace).mockResolvedValueOnce('wB');
+  await review();
+  fireEvent.click(screen.getByRole('button', { name: 'Create and start a conversation' }));
+  expect(await screen.findByRole('button', { name: 'Install Python tools' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Review MCP connections' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Review Hooks' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Install plugin components' }));
+  expect(await screen.findByRole('heading', { name: 'Plugins' })).toBeTruthy();
 });

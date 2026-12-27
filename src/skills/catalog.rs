@@ -400,6 +400,7 @@ mod tests {
             vec![SkillDiagnostic::PackageInvalid {
                 source: SkillSource::Workspace,
                 package: "/w/.agents/skills/broken".to_owned(),
+                revision: None,
                 cause: SkillPackageError::MalformedFrontmatter {
                     directory: "broken".to_owned(),
                     detail: "invalid YAML".to_owned(),

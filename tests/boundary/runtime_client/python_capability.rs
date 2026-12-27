@@ -51,9 +51,10 @@ async fn capability_projection_covers_native_python_and_skills() {
                 ),
             ]
             .into();
-            profile.skills = Some(rustx::runtime::agent_profile::AgentSkillSelection::Exact(
-                vec!["skill-readme".into()],
-            ));
+            profile.admitted_skills =
+                Some(rustx::runtime::agent_profile::AgentSkillSelection::Exact(
+                    vec!["skill-readme".into()],
+                ));
             profile
         },
         ..rustx::capabilities::AgentActivation::default()

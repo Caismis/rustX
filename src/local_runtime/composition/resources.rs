@@ -161,7 +161,6 @@ impl LocalRuntimeResourceLoader {
         let configuration = adopted
             .configuration()
             .ok_or("missing adopted configuration")?;
-        candidate.set_context_profile(&configuration.config.agent);
         let mut workflows = adopted.workflows().clone();
         validate_workflow_tool_name_collisions(&candidate, &workflows)
             .map_err(|error| error.message)?;

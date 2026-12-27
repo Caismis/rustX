@@ -1,7 +1,7 @@
 import { translator } from '../src/locale/translation';
 // @vitest-environment node
 import { expect, it } from 'vitest';
-import type { Model, Origin, RuntimeLayer, SourceMutation, SourceSettings } from '../../protocol/app-server/v104';
+import type { Model, Origin, RuntimeLayer, SourceMutation, SourceSettings } from '../../protocol/app-server/v105';
 import {
   applicationOwners, applicationScope, authoredUnit, catalogEntries, catalogIdentities, changeBehavior, changeBehaviorLabel, configAuthoring, documentAuthoring,
   effectiveStateLabel, inheritedResources, observedResult, observedResultLabel, openOwnerLabel, provenanceLabel,
@@ -125,13 +125,11 @@ it('S1-14 whole-unit semantic units use their exact whole-unit native paths', ()
     [{ kind: 'config', mutation: { unit: 'root_model', authored: null } }, 'agent.model'],
     [{ kind: 'config', mutation: { unit: 'native_tools', authored: null } }, 'agent.tools.native'],
     [{ kind: 'config', mutation: { unit: 'mode', authored: null } }, 'agent.tools.mode'],
-    [{ kind: 'config', mutation: { unit: 'skills', authored: null } }, 'agent.skills'],
     [{ kind: 'config', mutation: { unit: 'time', authored: null } }, 'agent.context.time'],
     [{ kind: 'config', mutation: { unit: 'agents', authored: null } }, 'agent.agents'],
     [{ kind: 'config', mutation: { unit: 'workflow_enabled', id: 'nightly', enabled: true } }, 'agent.workflows'],
     [{ kind: 'config', mutation: { unit: 'agent_identity', authored: null } }, 'agent_id'],
     [{ kind: 'config', mutation: { unit: 'description', authored: null } }, 'agent.description'],
-    [{ kind: 'config', mutation: { unit: 'project_guidance', authored: null } }, 'agent.agents_md'],
     [{ kind: 'config', mutation: { unit: 'approval', authored: null } }, 'approval_mode'],
     [{ kind: 'config', mutation: { unit: 'model_timeout', authored: null } }, 'model_timeout_policy'],
     [{ kind: 'config', mutation: { unit: 'tool_deadline', authored: null } }, 'tool_deadline_policy'],
@@ -142,7 +140,7 @@ it('S1-14 whole-unit semantic units use their exact whole-unit native paths', ()
   ];
   for (const [mutation, path] of paths) expect(unitProvenancePath(mutation)).toBe(path);
   expect(unitProvenance(resolvedSource({}, { 'agent.model': workspace }), paths[0][0])).toEqual({ state: 'known', origin: workspace });
-  expect(unitProvenance(resolvedSource({}, { 'providers.a': user }), paths[16][0])).toEqual({ state: 'unavailable' });
+  expect(unitProvenance(resolvedSource({}, { 'providers.a': user }), { kind: 'repair_config', document: '' })).toEqual({ state: 'unavailable' });
 });
 
 it('S1-14 a member omitted from a replaced object belongs to that winning object, never a shadowed lower field', () => {

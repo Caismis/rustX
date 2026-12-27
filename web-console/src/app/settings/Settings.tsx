@@ -151,12 +151,12 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
   const bodyDisabled = !editable;
   const body = !source || !selected ? null : <>
     {current === 'models' && (structured
-      ? <ModelsPage client={client} host={host} target={target} source={source} scope={scope} revision={config.revision} models={models} profiles={profiles} focus={focus.models} onFocus={onFocus} onRefresh={editable ? () => actor.send({ type: 'REFRESH' }) : undefined} bodyDisabled={bodyDisabled} />
+      ? <ModelsPage client={client} host={host} target={target} source={source} scope={scope} revision={config.revision} focus={focus.models} onFocus={onFocus} onRefresh={editable ? () => actor.send({ type: 'REFRESH' }) : undefined} bodyDisabled={bodyDisabled} />
       : <MalformedPage title={tx('settings:page.models')} config={config} bodyDisabled={bodyDisabled} />)}
-    {current === 'agent' && (structured || scope === 'user' && source.global_guidance
+    {current === 'agent' && (structured || (scope === 'user' ? source.global_guidance : source.workspace_guidance)
       ? <AgentPage scope={scope} config={structured ? config : undefined}
         closed={!structured && config.state === 'malformed' ? <><MalformedNotice config={config} /><RepairSourceForm revision={config.revision} /></> : undefined}
-        globalGuidance={scope === 'user' ? source.global_guidance : undefined} bodyDisabled={bodyDisabled} />
+        source={source} models={models} profiles={profiles} bodyDisabled={bodyDisabled} />
       : <MalformedPage title={tx('settings:page.agent')} config={config} bodyDisabled={bodyDisabled} />)}
     {current === 'tools' && (structured
       ? <ToolsPage openSubagents={openSubagents} client={client} focus={focus.tools?.name} openExtensions={() => guard.guard(() => {

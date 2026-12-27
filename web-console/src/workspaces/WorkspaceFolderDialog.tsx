@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '../presentation/primitives/Input';
 import { Modal } from '../presentation/primitives/Modal';
 import { IconFolderClose16 } from '../presentation/primitives/icons';
-import { WorkspaceHostError, WorkspaceRegisteredElsewhere, type ClientDirectory, type ProductHostWorkspaces, type WorkspaceAuthorityScope } from '../../shared/workspaces/host';
+import { WorkspaceHostError, WorkspaceRegisteredElsewhere, type WorkspaceParent, type ClientDirectory, type ProductHostWorkspaces, type WorkspaceAuthorityScope } from '../../shared/workspaces/host';
 
 const errors = {
   changed: 'workspace:folder-browser.changed',
@@ -26,10 +26,11 @@ function childPath(parent: string, name: string) {
   return parent.endsWith('/') ? parent + name : `${parent}/${name}`;
 }
 
-export function WorkspaceFolderDialog({ host, scope, close, added }: {
+export function WorkspaceFolderDialog({ host, scope, close, added, chooseParent }: {
   host: ProductHostWorkspaces;
   scope: WorkspaceAuthorityScope;
   close: () => void;
+  chooseParent?: (folder: WorkspaceParent) => void;
   added: (id: string, signal: AbortSignal) => Promise<boolean>;
 }) {
   const tx = useTranslation();
@@ -128,6 +129,7 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
 
   function add() {
     if (!listing || listing.path !== path || pending) return;
+    if (chooseParent) return chooseParent({ path: listing.path, identity: listing.identity });
     run('add', async signal => {
       const id = registered ?? await host.registerClientWorkspace!(scope, listing.path, undefined, signal);
       signal.throwIfAborted();
@@ -149,12 +151,12 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
   const pagingDisabled = locked || !!pending || path !== listing?.path || filter !== page?.query;
   const up = listing?.breadcrumbs.at(-2);
 
-  return <Modal open title={tx('workspace:workspace-navigation.add-workspace')}
+  return <Modal open title={tx(chooseParent ? 'workspace:managed.choose' : 'workspace:workspace-navigation.add-workspace')}
     closeLabel={tx('workspace:workspace-navigation.close-dialog')} onClose={dismiss}
-    className="w-[min(640px,100%)]" description={tx('workspace:folder-browser.description')}
+    className="w-[min(640px,100%)]" description={tx(chooseParent ? 'workspace:managed.parentNote' : 'workspace:folder-browser.description')}
     footer={<>
       <Button variant="outline" onClick={dismiss}>{tx('common:conversation-composer.cancel')}</Button>
-      <Button variant="default" disabled={listing?.path !== path || !!pending || !!uncertain || !!created} onClick={add}>{tx('workspace:folder-browser.add-folder')}</Button>
+      <Button variant="default" disabled={listing?.path !== path || !!pending || !!uncertain || !!created} onClick={add}>{tx(chooseParent ? 'workspace:managed.select' : 'workspace:folder-browser.add-folder')}</Button>
     </>}>
     <div className="grid gap-3">
       <form className="flex gap-2" onSubmit={event => { event.preventDefault(); navigate(path); }}>

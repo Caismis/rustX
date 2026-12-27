@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type {
-  ExecutionPermissionMode as ApprovalMode, RuntimeLayer, SourceMutation, SourcePolicyDocument, SourceScope, SourceSettings, ToolSelectionDocument,
-} from '../../../../../protocol/app-server/v104';
+  RuntimeLayer, SourceMutation, SourcePolicyDocument, SourceScope, SourceSettings, ToolSelectionDocument,
+} from '../../../../../protocol/app-server/v105';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../../locale/react';
 import { automatic, dependencies, matches, ModeField, NativeFields, nativeMatches, previewRoute, RoutePreview, type Mode } from './ToolFields';
@@ -13,7 +13,7 @@ import { TextField } from '../forms/controls';
 import { SourcePolicyFields } from '../../resources/shared/SourcePolicyFields';
 import { extensionEntries } from '../../resources/shared/inventory';
 import { toolSourceId } from '../capability';
-import { Choice, ConfirmAction, Search } from '../primitives/aria';
+import { ConfirmAction, Search } from '../primitives/aria';
 import { reachableIdentities } from '../projection';
 import { SettingsPageShell, SettingsGroup } from '../../../presentation/settings/SettingsPageShell';
 import { PageScopeToolbar, PageRefreshButton } from '../ScopeToolbar';
@@ -30,7 +30,6 @@ export function ToolsPage({ client, openExtensions, bodyDisabled = false, ...pro
   const tools = document.agent?.tools;
   const [query, setQuery] = useState('');
   const workspaceRemovals: SourceMutation[] = scope === 'workspace' ? [
-    ...(document.approval_mode != null ? [{ kind: 'config', mutation: { unit: 'approval', authored: null } } as const] : []),
     ...(tools?.mode != null ? [{ kind: 'config', mutation: { unit: 'mode', authored: null } } as const] : []),
     ...(tools?.native != null ? [{ kind: 'config', mutation: { unit: 'native_tools', authored: null } } as const] : []),
     ...Object.keys(tools?.sources ?? {}).map(id => ({ kind: 'config', mutation: { unit: 'source_tools', id, authored: null } } as const)),
@@ -43,7 +42,7 @@ export function ToolsPage({ client, openExtensions, bodyDisabled = false, ...pro
     toolbar={<><PageScopeToolbar /><PageRefreshButton /></>} footer={<PageTransactionFooter />}>
     {openExtensions && focus && <Button type="button" size="sm" variant="ghost" onClick={openExtensions}>{tx('settings:extension-detail.extensions')}</Button>}
     <div className="py-1"><Search label={tx('settings:tools-page.search')} placeholder={tx('settings:tools-page.search')} value={query} onChange={setQuery} /></div>
-    <WorkspaceFollowGlobal scope={scope} hasOverrides={workspaceRemovals.length > 0} authoredRemovals={workspaceRemovals} units={['approval', 'mode', 'native_tools', 'source_tools']}>
+    <WorkspaceFollowGlobal scope={scope} hasOverrides={workspaceRemovals.length > 0} authoredRemovals={workspaceRemovals} units={['mode', 'native_tools', 'source_tools']}>
       <Policy {...props} query={query} clear={() => setQuery('')} />
     </WorkspaceFollowGlobal>
     <EffectiveTools inspection={source.prospective_resources?.main} mode={source.prospective_approval_mode} />
@@ -126,13 +125,6 @@ function Policy({ source, document, scope, revision, query, clear, focus, openSu
         </Button>}
       </div>)}
     </SettingsGroup>}
-    <SettingsGroup title={tx('settings:tools-page.approval-mode')}>
-      <UnitForm<ApprovalMode> title={tx('settings:tools-page.approval-mode')} legendHidden authored={document.approval_mode ?? undefined}
-        blank="plan" revision={revision} mutation={authored => ({ kind: 'config', mutation: { unit: 'approval', authored } })}>
-        {(value, change) => <Choice hideLabel label={tx('settings:tools-page.approval-mode')} value={value}
-          options={[['plan', tx('settings:copy.plan')], ['automatic', tx('settings:copy.automatic')], ['full_access', tx('settings:copy.full-access')]]} onChange={change} />}
-      </UnitForm>
-    </SettingsGroup>
   </>;
 }
 

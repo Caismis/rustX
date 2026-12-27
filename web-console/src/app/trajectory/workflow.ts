@@ -1,5 +1,5 @@
-import type { CheckpointReadCut, TraceRecord, WorkflowTraceNode } from '../../../../protocol/app-server/v104';
-export type { WorkflowTraceNode } from '../../../../protocol/app-server/v104';
+import type { CheckpointReadCut, TraceRecord, WorkflowTraceNode } from '../../../../protocol/app-server/v105';
+export type { WorkflowTraceNode } from '../../../../protocol/app-server/v105';
 import { sameTraceStep } from '../../../../protocol/app-server/trace-identity';
 import type { TraceFieldReader } from '../../client/trace';
 import type { TraceReadErrorKind } from '../../client/trace-errors';

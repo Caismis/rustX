@@ -2,9 +2,6 @@
 [plugin_packages.cad]
 enabled = true
 
-[agent]
-skills = ["cad:review"]
-
 [agent.tools.sources."plugin:cad:tools"]
 exposure = 'direct'
 selection = ["search"]

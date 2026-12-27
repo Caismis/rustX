@@ -30,7 +30,7 @@ class WorkspaceConnection {
     const url = new URL(endpoint);
     if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw new Error('Invalid Product Host native endpoint');
     url.pathname = '/product-host/workspace-picker';
-    this.socket = new WebSocket(url, ['rustx.product-host.workspace-picker.v3', `rustx-product-host.${credential}`]);
+    this.socket = new WebSocket(url, ['rustx.product-host.workspace-picker.v4', `rustx-product-host.${credential}`]);
     const close = () => {
       if (this.closed) return;
       this.closed = true;

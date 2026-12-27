@@ -21,7 +21,6 @@ use crate::plugins::{
     PluginProvenance, PluginRef,
 };
 use crate::runtime::{
-    agent_profile::AgentSkillSelection,
     configuration_commit::ConfigurationCut,
     identity::{McpServerId, SessionId},
 };
@@ -124,8 +123,6 @@ pub struct PluginInventoryPage {
     pub document_revision: Option<String>,
     pub directory_revision: Option<String>,
     pub session: Option<PluginSessionApplication>,
-    /// Merged root Agent Skill selector at this scope. Null means unavailable.
-    pub skill_selection_mode: Option<PluginSelectionMode>,
     pub diagnostics: Vec<PluginDiagnostic>,
     pub data: Vec<PluginInventoryItem>,
     pub next_cursor: Option<String>,
@@ -765,13 +762,6 @@ impl PluginInventory {
             data.push(item);
             bytes += size;
         }
-        let skill_selection_mode = self.selection_observed().then(|| {
-            match self.agent.as_ref().and_then(|agent| agent.skills.as_ref()) {
-                None => PluginSelectionMode::Absent,
-                Some(AgentSkillSelection::All) => PluginSelectionMode::All,
-                Some(AgentSkillSelection::Exact(_)) => PluginSelectionMode::Exact,
-            }
-        });
         Ok(PluginInventoryPage {
             target: request.target,
             authority: self.authority,
@@ -779,7 +769,6 @@ impl PluginInventory {
             document_revision: self.document.map(|doc| doc.revision),
             directory_revision: self.directory_revision,
             session: self.session.map(|session| session.view),
-            skill_selection_mode,
             diagnostics: self
                 .catalogs
                 .user
@@ -1040,10 +1029,7 @@ impl PluginInventory {
                     } else if !self.selection_observed() {
                         None
                     } else {
-                        Some(match authored.and_then(|agent| agent.skills.as_ref()) {
-                            None | Some(AgentSkillSelection::All) => true,
-                            Some(AgentSkillSelection::Exact(names)) => names.contains(&name),
-                        })
+                        Some(true)
                     };
                     PluginComponent::Skill {
                         description: preview(&skill.frontmatter.description),

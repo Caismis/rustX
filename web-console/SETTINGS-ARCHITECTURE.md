@@ -1043,8 +1043,11 @@ available. Settings renders native per-unit state without inferring field impact
 
 ## Coverage and native limits
 
-Agent edits guidance and the optional time and timezone context.
-Tools & Permissions edits approval, tool mode, native exposure and source grants.
+Agent opens first for User and Workspace. It edits the default model, permission
+mode and the selected AGENTS.md file. Workspace shows personal instructions
+above its own editor. Each file has a distinct revision and mutation. Restoring
+a workspace value removes only that override. Advanced holds time and timezone.
+Tools & Permissions edits tool mode, native exposure and source grants.
 Extensions links to the same editor in the current scope. The Workspace native
 map contains only explicit entries. Reset drops an entry and exposes its Global
 value. Disabling a tool records an explicit denial. The automatic dependencies
@@ -1134,12 +1137,12 @@ moved into the six pages; no route alias or dual renderer remains.
 ```text
 Settings.tsx               header (target, lifecycle, Reload configuration) + one page
 general/GeneralPage.tsx    client-owned Appearance
-models/ModelsPage.tsx      default model; Provider list → Provider detail → Model detail
-agent/AgentPage.tsx        Root identity, description, instructions, project guidance
-tools/ToolsPage.tsx        approval, tool mode, native exposure, source grants
+models/ModelsPage.tsx      Provider list → Provider detail → Model detail
+agent/AgentPage.tsx        default model, permission mode and scoped instructions
+tools/ToolsPage.tsx        tool mode, native exposure, source grants
 extensions/                inventory.ts (facts), ExtensionsPage (list/filter/search),
                            ExtensionDetail (definition + root availability), NativeExtensions
-advanced/AdvancedPage.tsx  runtime limits, environment, process policy, diagnostics, rescan
+advanced/AdvancedPage.tsx  time, runtime limits, environment, process policy, diagnostics, rescan
 capability.ts              the one resource capability matrix
 primitives/aria.tsx        bounded React Aria wrappers used several times across pages
 forms/bridge.tsx           useUnitEditing, UnitShell, UnitForm, TypedUnitForm
@@ -1150,10 +1153,9 @@ forms/controls.tsx         plain value controls (identity rows, selections, chec
 **Capability matrix.** `capability.ts` records, per resource family, whether
 native offers an inventory, which source mutation authors a definition
 (`mcp`, `agent` or none), which root-selection unit governs it (`source_tools`,
-`skills`, `agents`, `workflows` or none), and whether native reports preparation.
-Skills, Workflows and Managed Python have no authoring mutation, so no Add,
-Edit, Save or Delete is rendered for their definitions; their root selection is
-edited through its real unit.
+`agents`, `workflows` or none), and whether native reports preparation.
+Native discovery supplies skills by scope. Skills manages their display and
+availability independently of the root configuration document.
 
 **Definition and selection are independent.** A resource detail renders its
 definition form and its root-availability form as two units with two

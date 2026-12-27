@@ -54,7 +54,7 @@ pub struct CurrentRuntimeConfig {
     /// The agent executed by attempts of this conversation.
     #[serde(default = "default_agent_id")]
     pub agent_id: AgentId,
-    /// Runtime-wide approval mode resolved from User < Workspace configuration.
+    /// Runtime-wide approval mode bounded by the User setting.
     /// Frozen in the published generation, never deliberate Session intent.
     #[serde(default)]
     pub approval_mode: ApprovalMode,
@@ -142,7 +142,7 @@ pub struct AgentExceptions {
 }
 
 macro_rules! agent_profile_document {
-    ($(#[$doc:meta])* $name:ident, $default_skills:expr, { $($fields:tt)* }) => {
+    ($(#[$doc:meta])* $name:ident, { $($fields:tt)* }) => {
         $(#[$doc])*
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema, Default)]
         #[serde(deny_unknown_fields)]
@@ -168,12 +168,6 @@ macro_rules! agent_profile_document {
             /// lifecycle, in seconds. The model cannot override or extend it.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub timeout_seconds: Option<Seconds>,
-            /// Skill descriptions advertised in the prompt: "all", exact names, or [].
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub skills: Option<crate::runtime::agent_profile::AgentSkillSelection>,
-            /// The project-instruction policy of this agent.
-            #[serde(default)]
-            pub agents_md: AgentProjectInstructionsDocument,
             /// Source-default three-mode permission object (Issue #544).
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
@@ -185,6 +179,7 @@ macro_rules! agent_profile_document {
                     MAX_SUBAGENT_DESCRIPTION_BYTES, MAX_SUBAGENT_INSTRUCTIONS_BYTES,
                 };
                 let (tools, context, workflows) = self.resolve_settings()?;
+                let (skills, inherit_project_instructions) = self.resource_settings();
                 if self.description.len() > MAX_SUBAGENT_DESCRIPTION_BYTES
                     || self.instructions.len() > MAX_SUBAGENT_INSTRUCTIONS_BYTES
                 {
@@ -197,10 +192,10 @@ macro_rules! agent_profile_document {
                     execution_deadline: self.execution_deadline()?,
                     extensions: NativeAgentExtensions::resolve(&tools, &context),
                     tools,
-                    skills: self.skills.clone().unwrap_or_else($default_skills),
+                    skills,
                     workflows: workflows.iter().cloned().collect(),
                     hooks: std::collections::BTreeMap::new(),
-                    inherit_project_instructions: self.agents_md.inherit,
+                    inherit_project_instructions,
                     permissions: self.permissions,
                 })
             }
@@ -221,7 +216,9 @@ macro_rules! agent_profile_document {
 
 agent_profile_document!(
     /// Root Agent profile. Only the root can delegate to named Agents.
-    AgentProfileDocument, || crate::runtime::agent_profile::AgentSkillSelection::All, {
+    AgentProfileDocument, {
+        #[serde(skip)]
+        pub admitted_skills: Option<crate::runtime::agent_profile::AgentSkillSelection>,
         #[serde(default)]
         pub agents: Vec<SubagentName>,
         #[serde(default)]
@@ -236,8 +233,14 @@ agent_profile_document!(
 agent_profile_document!(
     /// A complete named Agent resource profile.
     NamedAgentProfileDocument,
-    crate::runtime::agent_profile::AgentSkillSelection::default,
     {
+            /// Skill descriptions advertised in the prompt: "all", exact names, or [].
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub skills: Option<crate::runtime::agent_profile::AgentSkillSelection>,
+            /// The project-instruction policy of this agent.
+            #[serde(default)]
+            pub agents_md: AgentProjectInstructionsDocument,
+
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub inherit: Option<AgentInheritance>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,6 +265,15 @@ agent_profile_document!(
 );
 
 impl AgentProfileDocument {
+    fn resource_settings(&self) -> (crate::runtime::agent_profile::AgentSkillSelection, bool) {
+        (
+            self.admitted_skills
+                .clone()
+                .unwrap_or(crate::runtime::agent_profile::AgentSkillSelection::All),
+            true,
+        )
+    }
+
     fn resolve_settings(
         &self,
     ) -> Result<(ToolSelectionDocument, AgentContextDocument, &[WorkflowId]), String> {
@@ -271,6 +283,13 @@ impl AgentProfileDocument {
 }
 
 impl NamedAgentProfileDocument {
+    fn resource_settings(&self) -> (crate::runtime::agent_profile::AgentSkillSelection, bool) {
+        (
+            self.skills.clone().unwrap_or_default(),
+            self.agents_md.inherit,
+        )
+    }
+
     fn resolve_settings(
         &self,
     ) -> Result<(ToolSelectionDocument, AgentContextDocument, &[WorkflowId]), String> {

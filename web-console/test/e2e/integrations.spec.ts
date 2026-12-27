@@ -1,6 +1,5 @@
 import { formatArguments } from '../../src/app/resources/mcp/form-values';
 import {editMcpConnection,openResourceModule,newSubagent} from './shell-actions';
-import { expandModelAuthoring } from './shell-actions';
 import { openEmptySession } from './shell-actions';
 import {
   choose, chooseWorkspace, returnHome, connectRemote, openSettingsPage, openWorkspaceSettings, selectedSettingsPage,
@@ -47,7 +46,7 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
     expect(existsSync(join(fixture.directory, 'mcp-started'))).toBe(false);
     await chooseWorkspace(page, 'Workspace A');
-    await openWorkspaceSettings(page, 'Workspace A'); await expandModelAuthoring(page);
+    await openWorkspaceSettings(page, 'Workspace A');
     settings=await openResourceModule(page,'mcp','Workspace A');
     const globalMcp = settings.getByRole('group', { name: 'Available from Global', exact: true });
     const installedMcp = settings.getByRole('group', { name: 'Workspace', exact: true });
@@ -168,7 +167,7 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await openSettingsPage(page, 'General');
     await settings.getByRole('group', { name: 'Appearance', exact: true }).getByRole('button', { name: 'Dark', exact: true }).click();
     await returnHome(page);
-    await openWorkspaceSettings(page, 'Workspace A'); await expandModelAuthoring(page);
+    await openWorkspaceSettings(page, 'Workspace A');
     settings=await openResourceModule(page,'subagents','Workspace A');
     await settings.getByRole('listitem',{name:'reviewer',exact:true}).getByRole('button',{name:'reviewer',exact:true}).click();
     await page.setViewportSize({ width: 390, height: 844 });

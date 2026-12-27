@@ -71,7 +71,7 @@ pub(super) fn runtime_json(force_ask: bool, include_todo: bool) -> String {
         "agent_id": "agent-fnd06",
         "providers": {"fixture": {"protocol":"openai_chat_completions","base_url": "https://fixture.invalid/v1", "api_key": "fixture-key-fixture"}},
         "models": {MODEL: {"provider": "fixture", "id": "fnd06", "context_window": 1_000_000, "max_output_tokens": 4096, "capabilities": {"input_modalities": ["text"], "output_modalities": ["text"]}, "compat": {"chat_reasoning_replay": "omit"}}},
-        "agent": {"model": {"model": MODEL}, "tools": {"mode":"direct", "native": {"read":"direct","bash":"direct", "todo":if include_todo {"direct"} else {"disabled"}}}, "context":{"time":{"enabled":true}}, "agents": ["explore"], "skills": "all"},
+        "agent": {"model": {"model": MODEL}, "tools": {"mode":"direct", "native": {"read":"direct","bash":"direct", "todo":if include_todo {"direct"} else {"disabled"}}}, "context":{"time":{"enabled":true}}, "agents": ["explore"]},
         "approval_mode": if force_ask { "plan" } else { "full_access" },
         "subagents": {"max_concurrent": 4}
     }))

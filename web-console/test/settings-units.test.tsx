@@ -1,6 +1,5 @@
 import { ToolCatalogReads } from '../src/client/tool-catalog';
 import {AvailabilityDetail} from '../src/app/resources/shared/AvailabilityDetail';
-import {ResourceAvailability} from '../src/app/resources/shared/ResourceAvailability';
 import { changeJson, readJson, jsonValidity } from './json-editor-helpers';
 import { sourceReceipt } from './fixture';
 // @vitest-environment jsdom
@@ -18,7 +17,7 @@ import { AgentResources } from '../src/app/resources/subagents/AgentResources';
 import { Server } from '../src/app/resources/subagents/GrantServer';
 import { AgentEditor } from '../src/app/resources/subagents/AgentEditor';
 import { cfg3Effective, cfg3Source } from './cfg3-data';
-import type { AgentInspection, ModelLayer, RuntimeLayer, SourceScope, SourceSettings } from '../../protocol/app-server/v104';
+import type { AgentInspection, ModelLayer, RuntimeLayer, SourceScope, SourceSettings } from '../../protocol/app-server/v105';
 import { chooseOption, confirmAction, renderEditor, sameRevision } from './settings-harness';
 import type { WriteOutcome } from '../src/app/settings/machines/port';
 import { act } from '@testing-library/react';
@@ -43,7 +42,7 @@ function catalogSource(scope: SourceScope, document: Record<string, unknown>) {
   return source;
 }
 const modelDetail = (source: SourceSettings, scope: SourceScope, revision: string, id: string) =>
-  <ModelsPage {...modelProbeFixture} source={source} scope={scope} revision={revision} models={[]} profiles={{}} focus={{ kind: 'model', id }} onFocus={noop} onRefresh={noop} />;
+  <ModelsPage {...modelProbeFixture} source={source} scope={scope} revision={revision} focus={{ kind: 'model', id }} onFocus={noop} onRefresh={noop} />;
 const toolsPage = (source: SourceSettings, document: RuntimeLayer, scope: SourceScope, revision: string) =>
   <ToolsPage source={source} document={document} scope={scope} revision={revision} />;
 
@@ -127,7 +126,7 @@ it('preserves source-authored protocol overrides when editing unrelated Model fi
   fireEvent.click(screen.getByRole('button', { name: 'Save Model main' }));
   await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'model', id: 'main', authored: { ...model, id: 'new-wire' } } }, 'exact'));
   rerender(<ModelsPage {...modelProbeFixture} source={source} scope="workspace" revision="exact"
-    models={['main']} profiles={{}} focus={{ kind: 'provider', id: 'transport' }} onFocus={noop} onRefresh={noop} />);
+    focus={{ kind: 'provider', id: 'transport' }} onFocus={noop} onRefresh={noop} />);
   await confirmAction('Use global default Model main', within(screen.getByRole('listitem', { name: 'main' })));
   await waitFor(() => expect((screen.getAllByRole('button', { name: 'Save' }).pop()! as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
@@ -204,14 +203,6 @@ it('authors general Model Profiles as complete presets, moving model parameters 
   expect(write.mock.calls[1][0]).toMatchObject({ mutation: { authored: { default_profile: 'creative', profiles: { creative: { request_params: { temperature: 1.3 } } } } } });
 });
 
-it.each(['all', 'none', 'exact'] as const)('changes one Skill from native %s membership without changing the others', async mode => {
- const source=workspaceSource();
- source.workspace!.authored={agent:{skills:mode==='all'?'all':mode==='none'?[]:['existing']}};
- const {writes}=await renderEditor(<ResourceAvailability source={source} scope="workspace" revision="s1" family="skill" name="review" valid={true}
-  skillNames={['review','existing']} skillEnabledByDefault/>,{source,context:source});
- fireEvent.click(screen.getByRole('switch'));
- await waitFor(()=>expect(writes).toHaveBeenCalledWith({kind:'config',mutation:{unit:'skills',authored:mode==='all'?['existing']:mode==='none'?['review']:['existing','review']}},'s1'));
-});
 
 it('keeps automatically composed Agent controls out of settings', async () => {
   const controls = ['subagent', 'list_agents', 'send_message', 'wait_agent', 'interrupt_agent'];
@@ -415,8 +406,8 @@ it('replaces default model intent on the Models page', async () => {
     } },
   });
   const { writes: write } = await renderEditor(
-    <ModelsPage {...modelProbeFixture} source={source} scope="workspace" revision="root-r1" models={['main', 'other', 'plain']}
-      profiles={{ main: ['deep', 'quick'], other: ['quick', 'high'] }} onFocus={noop} onRefresh={noop} />,
+    <AgentPage source={source} scope="workspace" config={{ document: source.workspace!.authored!, path: source.workspace!.path, revision: 'root-r1' }} models={['main', 'other', 'plain']}
+      profiles={{ main: ['deep', 'quick'], other: ['quick', 'high'] }} />,
     { source, context: source });
   const model = within(screen.getByRole('form', { name: 'Default model' }));
   for (const label of ['Output limit', 'Request parameter overrides']) {
@@ -454,15 +445,19 @@ it('replaces default model intent on the Models page', async () => {
   } }, 'root-r1'));
 });
 
-it('saves the automatic project guidance switch', async () => {
-  const { writes: write } = await renderEditor(<AgentPage config={{ document: {}, revision: 'root-r1' }} />);
-  const guidance = within(screen.getByRole('form', { name: 'Project guidance' }));
-  const automatic = guidance.getByRole('switch', { name: 'Automatically load project guidance' });
-  expect(automatic.getAttribute('aria-checked')).toBe('true');
-  expect(guidance.queryByRole('button', { name: 'Advanced options' })).toBeNull();
-  fireEvent.click(automatic);
+it('previews personal instructions before the workspace draft and saves only the workspace revision', async () => {
+  const source = workspaceSource();
+  source.global_guidance = { path: '/user/.agents/AGENTS.md', revision: 'user', authored: 'Review carefully.' };
+  source.workspace_guidance = { path: '/workspace/AGENTS.md', revision: 'project', authored: 'Run tests.' };
+  const { writes } = await renderEditor(<AgentPage source={source} scope="workspace" models={[]} profiles={{}} />, { source, context: source });
+  const personal = screen.getByText('Review carefully.');
+  const project = screen.getByRole('textbox', { name: 'Workspace instructions' });
+  expect(personal.compareDocumentPosition(project) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole('textbox', { name: 'Global instructions' })).toBeNull();
+  fireEvent.change(project, { target: { value: 'Run integration tests.' } });
   fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
-  await waitFor(() => expect(write).toHaveBeenLastCalledWith({ kind: 'config', mutation: { unit: 'project_guidance', authored: { inherit: false } } }, 'root-r1'));
+  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'workspace_guidance', document: 'Run integration tests.' }, 'project'));
+  expect(writes).toHaveBeenCalledTimes(1);
 });
 
 it('a named Agent preserves and edits the complete explicit Auxiliary Model independently', async () => {

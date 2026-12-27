@@ -15,13 +15,6 @@
             "array"
           ]
         },
-        "agents_md": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentProjectInstructionsDocument"
-            }
-          ]
-        },
         "context": {
           "anyOf": [
             {
@@ -38,13 +31,6 @@
           "anyOf": [
             {
               "$ref": "#/$defs/ModelLayer"
-            }
-          ]
-        },
-        "skills": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentSkillSelection"
             }
           ]
         },
@@ -65,34 +51,6 @@
         }
       },
       "type": "object"
-    },
-    "AgentProjectInstructionsDocument": {
-      "additionalProperties": false,
-      "description": "Whether to include the automatically discovered AGENTS.md guidance chain.",
-      "properties": {
-        "inherit": {
-          "default": true,
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
-    "AgentSkillSelection": {
-      "anyOf": [
-        {
-          "enum": [
-            "all"
-          ],
-          "type": "string"
-        },
-        {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      ],
-      "description": "Prompt visibility within a frozen Skill catalog; never filesystem authority."
     },
     "AllTools": {
       "enum": [

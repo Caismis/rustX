@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import type { AgentInspection, SourceMutation, SourceSettings } from '../../protocol/app-server/v104.ts';
+import type { AgentInspection, SourceMutation, SourceSettings } from '../../protocol/app-server/v105.ts';
 import { ToolSettings } from '../src/commands/tool-settings.ts';
 import { harness, nextRequest } from './support/app-server-harness.ts';
 import { paramsOf } from './support/app-server-peer.ts';
@@ -124,4 +124,14 @@ it('reads frozen routes and committed declarations without probing a pending MCP
   }
   assert.equal(h.transport.log.count('configuration/sourcesRead'), 0);
   assert.equal(h.transport.log.count('mcp/probe'), 0);
+});
+
+it('rejects root skill membership without writing while keeping profile skills editable', async () => {
+  const { run, writes } = await editor();
+  await assert.rejects(run('root', 'skills', 'none'));
+  await assert.rejects(run('root', 'skills', 'inherit'));
+  assert.equal(writes.length, 0);
+  await run('agent', 'reviewer', 'skills', 'none');
+  await run('agent', 'reviewer', 'save');
+  assert.equal(writes[0]?.mutation.kind, 'agent');
 });

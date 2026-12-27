@@ -4105,7 +4105,15 @@ fn valid_workspace_result(
     let MachineRequest::Workspace(operation) = request else {
         return false;
     };
-    let root = user_root.join("workspaces");
+    let root = match operation {
+        WorkspaceOperation::Stage {
+            parent: Some(p), ..
+        }
+        | WorkspaceOperation::Publish {
+            parent: Some(p), ..
+        } => p.path.clone(),
+        _ => user_root.join("workspaces"),
+    };
     match operation {
         WorkspaceOperation::Inspect { source } => {
             result.directory.as_ref() == Some(source)
@@ -4128,6 +4136,7 @@ fn valid_workspace_result(
             id,
             identity,
             digest,
+            ..
         } => {
             result
                 .directory

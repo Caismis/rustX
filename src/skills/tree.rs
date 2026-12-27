@@ -150,18 +150,22 @@ impl SkillTree for Client<'_> {
             })
     }
 
-    fn frontmatter(&self, path: &Path, signal: &CancellationSignal) -> io::Result<Vec<u8>> {
+    fn frontmatter(
+        &self,
+        path: &Path,
+        signal: &CancellationSignal,
+        revision: &mut Option<String>,
+    ) -> io::Result<Vec<u8>> {
         let reader = ClientFile {
             source: self,
             path,
             stamp: None,
             offset: Some(0),
         };
-        super::frontmatter::prefix(
-            &mut BufReader::with_capacity(super::frontmatter::BUFFER_BYTES, reader),
-            signal,
-        )
-        .map(|(bytes, _)| bytes)
+        let mut reader = BufReader::with_capacity(super::frontmatter::BUFFER_BYTES, reader);
+        let result = super::frontmatter::prefix(&mut reader, signal);
+        *revision = reader.into_inner().stamp.map(|stamp| stamp.revision);
+        result.map(|(bytes, _)| bytes)
     }
 
     fn observe(&self, path: &Path) {

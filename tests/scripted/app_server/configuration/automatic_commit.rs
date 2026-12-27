@@ -10,18 +10,6 @@ fn system_prompt(runtime: &crate::runtime::ConversationRuntime) -> String {
         .unwrap()
 }
 
-async fn select_all_skills(fixture: &Fixture) {
-    write(
-        fixture,
-        0,
-        ConfigMutation::Skills {
-            authored: Some(crate::runtime::agent_profile::AgentSkillSelection::All),
-        },
-    )
-    .await;
-    applied(fixture, 0).await;
-}
-
 fn instructions(runtime: &crate::runtime::ConversationRuntime) -> String {
     guidance(runtime.runtime_resources().project_context_files()).to_owned()
 }
@@ -1261,7 +1249,6 @@ async fn skill_resources_stay_inert_and_frontmatter_changes_are_recorded() {
         std::fs::write(skill.join("SKILL.md"), format!("{frontmatter}first body\n")).unwrap();
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        select_all_skills(&fixture).await;
         let before = configuration_changes(&runtime).len();
         let revision = runtime.runtime_resources().capability().revision();
         let entries = runtime
@@ -1550,7 +1537,7 @@ async fn a_child_only_skill_version_changes_the_tool_that_runs_it() {
             std::fs::write(
                 skills.join(name).join("SKILL.md"),
                 format!(
-                    "---\nname: {name}\ndescription: Guide {name}\nlicense: {body}\n---\nbody\n"
+                    "---\nname: {name}\ndescription: Guide {name}\nlicense: {body}\nmetadata:\n  rustx-default-disabled: true\n---\nbody\n"
                 ),
             )
             .unwrap();
@@ -1564,7 +1551,7 @@ async fn a_child_only_skill_version_changes_the_tool_that_runs_it() {
         .unwrap();
         std::fs::write(
             workspace.join("rustx.toml"),
-            "[agent]\nagents=['reviewer']\nskills=[]\n",
+            "[agent]\nagents=['reviewer']\n",
         )
         .unwrap();
         fixture.manager.load(&id, None).await.unwrap();
@@ -1661,13 +1648,13 @@ async fn unselected_skill_catalog_updates_future_overrides_without_preparation_o
         .unwrap();
         std::fs::write(
             workspace.join("rustx.toml"),
-            "[agent]\nagents=['reviewer']\nskills=[]\n",
+            "[agent]\nagents=['reviewer']\n",
         )
         .unwrap();
         let skill = |name: &str, description: &str, disabled: bool, pin: &str| {
             std::fs::create_dir_all(skills.join(name)).unwrap();
             std::fs::write(skills.join(name).join("SKILL.md"), format!(
-                "---\nname: {name}\ndescription: {description}\ndisable-model-invocation: {disabled}\nmetadata:\n  rustx.python-dependencies: '{{\"rustx-review-must-not-install\":\"{pin}\"}}'\n---\nbody\n"
+                "---\nname: {name}\ndescription: {description}\ndisable-model-invocation: {disabled}\nmetadata:\n  rustx-default-disabled: true\n  rustx.python-dependencies: '{{\"rustx-review-must-not-install\":\"{pin}\"}}'\n---\nbody\n"
             )).unwrap();
         };
         skill("idle", "Original", false, "1.0");
@@ -2157,14 +2144,6 @@ async fn a_removal_retains_every_removed_definition() {
             )
             .unwrap();
         }
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Skills {
-                authored: Some(crate::runtime::agent_profile::AgentSkillSelection::All),
-            },
-        )
-        .await;
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         assert_eq!(
@@ -2179,16 +2158,16 @@ async fn a_removal_retains_every_removed_definition() {
             configuration_changes(&runtime).is_empty(),
             "no earlier fact"
         );
-        write(
-            &fixture,
-            0,
-            ConfigMutation::Skills {
-                authored: Some(crate::runtime::agent_profile::AgentSkillSelection::Exact(
-                    Vec::new(),
-                )),
-            },
-        )
-        .await;
+        std::fs::rename(&skills, fixture.workspaces[0].join("retired")).unwrap();
+        fixture
+            .manager
+            .reconcile_configuration(
+                &crate::local_runtime::configuration::settings::SourceTarget::Workspace {
+                    directory: fixture.workspaces[0].clone(),
+                },
+            )
+            .await
+            .unwrap();
         applied(&fixture, 0).await;
         let changes = configuration_changes(&runtime);
         assert_eq!(changes.len(), 1, "{changes:?}");
@@ -2201,7 +2180,7 @@ async fn a_removal_retains_every_removed_definition() {
         let store = runtime.tool_runtime().durable_store();
         drop(runtime);
         let _ = fixture.manager.drain_all_runtimes().await;
-        std::fs::remove_dir_all(&skills).unwrap();
+        std::fs::remove_dir_all(fixture.workspaces[0].join("retired")).unwrap();
         let [catalog] = configuration_catalogs(&store).try_into().unwrap();
         let removed = catalog["skills"].as_array().unwrap();
         assert_eq!(
@@ -2269,7 +2248,6 @@ async fn standalone_skill_file_notifications_publish_the_live_catalog() {
         std::fs::create_dir_all(&collection).unwrap();
         let id = &fixture.sessions[0].id;
         fixture.manager.load(id, None).await.unwrap();
-        select_all_skills(&fixture).await;
         let runtime = fixture.manager.configuration_runtime(id).unwrap();
         let descriptions = || {
             runtime
@@ -2326,7 +2304,6 @@ async fn a_replaced_skill_directory_keeps_feeding_the_source_watch() {
         skill(&agents.join("skills"), "first", "first body");
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        select_all_skills(&fixture).await;
         let skills = |runtime: &crate::runtime::ConversationRuntime| {
             runtime
                 .runtime_resources()
@@ -2464,7 +2441,6 @@ async fn a_rescan_recaptures_sources_whose_notifications_were_lost() {
         skill("first");
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        select_all_skills(&fixture).await;
         let skills = |runtime: &crate::runtime::ConversationRuntime| {
             runtime
                 .runtime_resources()
@@ -2546,7 +2522,6 @@ async fn a_workspace_skill_edit_commits_exactly_one_configuration_fact() {
         skill(&canonical, "Version A");
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        select_all_skills(&fixture).await;
         let description = |runtime: &crate::runtime::ConversationRuntime| {
             runtime
                 .runtime_resources()
@@ -2611,7 +2586,6 @@ async fn a_user_skill_inside_a_workspace_refreshes_every_consumer() {
         skill("Version A");
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        select_all_skills(&fixture).await;
         let description = |runtime: &crate::runtime::ConversationRuntime| {
             runtime
                 .runtime_resources()
@@ -2870,7 +2844,6 @@ async fn skill_visibility_change(hide: bool) {
         }
         let id = &fixture.sessions[0].id;
         fixture.manager.load(id, None).await.unwrap();
-        select_all_skills(&fixture).await;
         let runtime = fixture.manager.configuration_runtime(id).unwrap();
         let captured_skills = || {
             let applications = fixture.manager.applications.lock();

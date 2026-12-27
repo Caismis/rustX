@@ -89,23 +89,18 @@ pub(crate) fn apply_root_policy(
         }
     }
     if config.root_plugins.values().any(|policy| !policy.enabled) {
-        let selection = config
-            .agent
-            .skills
-            .as_ref()
-            .unwrap_or(&AgentSkillSelection::All);
         let names = skills
             .packages()
             .iter()
             .filter(|p| {
-                selection.selects_package(p)
+                AgentSkillSelection::All.selects_package(p)
                     && p.plugin()
                         .and_then(|origin| config.root_plugins.get(origin.binding.as_str()))
                         .is_none_or(|policy| policy.enabled)
             })
             .map(|p| p.name().to_owned())
             .collect();
-        config.agent.skills = Some(AgentSkillSelection::Exact(names));
+        config.agent.admitted_skills = Some(AgentSkillSelection::Exact(names));
     }
 }
 
@@ -360,8 +355,6 @@ impl ResourceContext<'_> {
                 }
             }
         }
-        let all = AgentSkillSelection::All;
-        let root_skills = root.skills.as_ref().unwrap_or(&all);
         let mut selected = BTreeSet::new();
         if !inherited.skills {
             // Keep unresolved selectors for admission diagnostics. Never turn a
@@ -389,7 +382,7 @@ impl ResourceContext<'_> {
                 continue;
             }
             let name = package.name();
-            let from_root = root_skills.selects_package(package);
+            let from_root = AgentSkillSelection::All.selects_package(package);
             let enabled = if let Some(plugin) = package.plugin() {
                 let key = plugin.binding.as_str();
                 if !workspace && plugin.reference.source.scope == PluginSourceScope::Workspace {

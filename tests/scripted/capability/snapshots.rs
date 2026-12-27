@@ -92,7 +92,6 @@ fn fixture_activation() -> rustx::capabilities::AgentActivation {
         rustx::capabilities::selection::SourceExposure::Direct,
     )]
     .into();
-    selection.profile.skills = Some(rustx::runtime::agent_profile::AgentSkillSelection::All);
     selection
 }
 
@@ -326,7 +325,7 @@ async fn cfg280_the_committed_generation_owns_sources_merge_and_root_visibility(
     let (conversation, home) = conversation_with_sources(
         rustx::capabilities::AgentActivation {
             profile: rustx::local_runtime::config::AgentProfileDocument {
-                skills: Some(rustx::runtime::agent_profile::AgentSkillSelection::Exact(
+                admitted_skills: Some(rustx::runtime::agent_profile::AgentSkillSelection::Exact(
                     vec!["rust-review".into(), "shared".into()],
                 )),
                 tools: fixture_activation().profile.tools,

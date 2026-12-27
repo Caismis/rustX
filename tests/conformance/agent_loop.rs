@@ -1021,7 +1021,7 @@ fn session_json(setup: &Setup) -> String {
     let document = serde_json::json!({
         "approval_mode": "full_access",
         "agent_id": "agent-issue47",
-        "agent": {"model": model, "skills": "all", "tools": {"native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct", "todo":"direct"}}, "context":{"time":{"enabled":true}}},
+        "agent": {"model": model, "tools": {"native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct", "todo":"direct"}}, "context":{"time":{"enabled":true}}},
     });
     toml::to_string_pretty(&document).unwrap()
 }

@@ -15,6 +15,7 @@ pub(super) const REMOVED_CONTEXT_DIAGNOSTIC: &str = "remove the obsolete [contex
 
 pub(super) enum RuntimeLayerParseFailure {
     RemovedContext,
+    RemovedPolicy(&'static str),
     ObsoleteTools,
     Invalid(crate::toml_authoring::ParseFailure),
 }
@@ -23,6 +24,7 @@ impl RuntimeLayerParseFailure {
     pub(super) fn into_detail(self) -> String {
         match self {
             Self::ObsoleteTools => OBSOLETE_TOOLS_DIAGNOSTIC.to_owned(),
+            Self::RemovedPolicy(key) => removed_policy_diagnostic(key),
             Self::RemovedContext => REMOVED_CONTEXT_DIAGNOSTIC.to_owned(),
             Self::Invalid(error) => error.into_detail(),
         }
@@ -30,6 +32,23 @@ impl RuntimeLayerParseFailure {
 }
 
 pub(super) const OBSOLETE_TOOLS_DIAGNOSTIC: &str = "replace agent.tools.codemode with agent.tools.mode (direct, hybrid or code_only). Move agent.tools.builtin and agent.plugins tool choices to agent.tools.native. Remove agent.tools.derived and configure time under agent.context.time";
+
+pub(super) fn removed_policy(document: &toml_edit::DocumentMut) -> Option<&'static str> {
+    let agent = document.get("agent")?.as_table_like()?;
+    if agent.contains_key("skills") {
+        Some("agent.skills")
+    } else if agent.contains_key("agents_md") {
+        Some("agent.agents_md.inherit")
+    } else {
+        None
+    }
+}
+
+pub(super) fn removed_policy_diagnostic(key: &str) -> String {
+    format!(
+        "{key} was removed. Review discovered skills and both AGENTS.md files before manually removing the obsolete policy from rustx.toml."
+    )
+}
 
 pub(super) fn has_obsolete_tools(document: &toml_edit::DocumentMut) -> bool {
     let Some(agent) = document
@@ -57,6 +76,9 @@ pub(super) fn parse_runtime_layer(bytes: &[u8]) -> Result<RuntimeLayer, RuntimeL
     if let Ok(text) = std::str::from_utf8(bytes)
         && let Ok(document) = text.parse::<toml_edit::DocumentMut>()
     {
+        if let Some(key) = removed_policy(&document) {
+            return Err(RuntimeLayerParseFailure::RemovedPolicy(key));
+        }
         if has_removed_context(&document) {
             return Err(RuntimeLayerParseFailure::RemovedContext);
         }
@@ -232,11 +254,9 @@ pub struct McpStartupPolicyLayer {
 partial!(AgentProfileLayer {
     description: String, model: ModelLayer,
     tools: ToolsLayer,
-    skills: crate::runtime::agent_profile::AgentSkillSelection,
     context: ContextLayer,
     agents: Vec<crate::runtime::subagent::SubagentName>,
-    workflows: Vec<crate::runtime::workflow::WorkflowId>,
-    agents_md: super::config::AgentProjectInstructionsDocument
+    workflows: Vec<crate::runtime::workflow::WorkflowId>
 });
 partial!(ToolsLayer {
     mode: crate::capabilities::selection::CodeMode,
@@ -480,8 +500,7 @@ macro_rules! replace_units {
 impl AgentProfileLayer {
     fn overlay(&mut self, layer: Self, origin: &Origin, origins: &mut Origins) {
         replace_units!(self, layer, "agent.", origin, origins;
-            description, model, skills,
-            agents, agents_md
+            description, model, agents
         );
         if let Some(ids) = layer.workflows {
             let target = self.workflows.get_or_insert_default();
@@ -496,8 +515,20 @@ impl AgentProfileLayer {
             }
             origins.insert("agent.workflows".into(), origin.clone());
         }
-        if let Some(tools) = layer.tools {
+        if let Some(mut tools) = layer.tools {
             let target = self.tools.get_or_insert_default();
+            if matches!(origin, Origin::Workspace { .. }) {
+                use crate::capabilities::selection::SourceExposure::Disabled;
+                if let (Some(user), Some(project)) = (&target.native, &mut tools.native) {
+                    project.retain(|id, _| user.get(id) != Some(&Disabled));
+                }
+                if let (Some(user), Some(project)) = (&target.sources, &mut tools.sources) {
+                    project.retain(|id, _| {
+                        user.get(id)
+                            .is_none_or(|source| source.exposure != Disabled)
+                    });
+                }
+            }
             replace_units!(target, tools, "agent.tools.", origin, origins; mode);
             named(
                 &mut target.native,
@@ -593,7 +624,6 @@ impl RuntimeLayer {
             "agent.tools",
             "agent.tools.native",
             "agent.tools.mode",
-            "agent.skills",
             "agent.model.model",
             "agent.model.profile",
             "agent.model.request_params",
@@ -625,11 +655,30 @@ impl RuntimeLayer {
         map(origins, "mcp_servers", config.mcp_servers.keys());
     }
 
-    pub fn overlay(&mut self, layer: Self, origin: &Origin, origins: &mut Origins) {
+    pub fn overlay(&mut self, mut layer: Self, origin: &Origin, origins: &mut Origins) {
+        if matches!(origin, Origin::Workspace { .. }) {
+            use crate::runtime::ApprovalMode::{Automatic, FullAccess, Plan};
+            let ceiling = self.approval_mode.unwrap_or_default();
+            if matches!(
+                (ceiling, layer.approval_mode),
+                (Plan, Some(Automatic | FullAccess)) | (Automatic, Some(FullAccess))
+            ) {
+                layer.approval_mode = None;
+            }
+        }
         replace_units!(self, layer, "", origin, origins;
-            agent_id, approval_mode, hook_grants, phase_budget_seconds,
-            model_timeout_policy, tool_deadline_policy, mcp_startup_policy, subagents
+            agent_id, approval_mode, hook_grants, phase_budget_seconds, mcp_startup_policy, subagents
         );
+        if let Some(timeout) = layer.model_timeout_policy {
+            let target = self.model_timeout_policy.get_or_insert_default();
+            replace_units!(target, timeout, "model_timeout_policy.", origin, origins;
+                response_start_timeout_seconds, stream_idle_timeout_seconds);
+        }
+        if let Some(deadline) = layer.tool_deadline_policy {
+            let target = self.tool_deadline_policy.get_or_insert_default();
+            replace_units!(target, deadline, "tool_deadline_policy.", origin, origins;
+                hard_deadline_seconds, idle_liveness_seconds);
+        }
         if let Some(rules) = layer.hooks {
             let destination = self.hooks.get_or_insert_default();
             for mut rule in rules {
@@ -725,15 +774,12 @@ impl RuntimeLayer {
         }
         if let Some(layer) = self.agent {
             let mut profile = config.agent;
-            apply!(layer, profile, description, agents, workflows, agents_md);
+            apply!(layer, profile, description, agents, workflows);
             if let Some(tools) = layer.tools {
                 profile.tools = tools.resolve();
             }
             if let Some(time) = layer.context.and_then(|context| context.time) {
                 profile.extensions.time = time;
-            }
-            if let Some(skills) = layer.skills {
-                profile.skills = Some(skills);
             }
             config.agent = profile;
         }
@@ -844,7 +890,11 @@ timezone = "UTC"
             reset.agent.extensions.time.timezone.unwrap(),
             chrono_tz::UTC
         );
-        for field in ["agent.model", "tool_deadline_policy", "agent.context.time"] {
+        for field in [
+            "agent.model",
+            "tool_deadline_policy.idle_liveness_seconds",
+            "agent.context.time",
+        ] {
             assert!(matches!(origins[field], Origin::Workspace { .. }));
         }
     }

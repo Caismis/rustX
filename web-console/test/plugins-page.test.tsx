@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { PluginInventoryEntry, PluginInventoryPage, PluginRef, SourcePolicyDocument } from '../../protocol/app-server/v104';
+import type { PluginInventoryEntry, PluginInventoryPage, PluginRef, SourcePolicyDocument } from '../../protocol/app-server/v105';
 import { OutcomeUncertain } from '../src/client/errors';
 import { createWorkflowPort } from '../src/app/workflows/port';
 import { writeMembership } from '../src/app/membership-write';
@@ -37,7 +37,7 @@ const installed: PluginInventoryEntry = {
   effective_ref: reference, authored: { enabled: true }, shadowed_scopes: [], skill_count: 1, mcp_count: 1, diagnostics: [],
 };
 const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?: Promise<void>, second = false,
-  delays?: { reply?: Promise<void>; refresh?: Promise<void> }, initial = installed, exposure: SourcePolicyDocument['exposure'] = 'direct', selected = true) => {
+  delays?: { reply?: Promise<void>; refresh?: Promise<void> }, initial = installed, exposure: SourcePolicyDocument['exposure'] = 'direct') => {
   let entry: PluginInventoryEntry | undefined = globalEnabled ? initial : {
     ...installed, authored: undefined, effective_ref: undefined, owner: undefined,
     relationship: 'unbound', desired_enabled: false,
@@ -45,7 +45,6 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?:
   let other = { ...installed, binding: 'drawing', metadata: { name: 'Drawing' } };
   let revision = 1;
   let selection: SourcePolicyDocument | null = { exposure, selection: ['measure'] };
-  let skillSelected = selected;
   let authored: PluginInventoryEntry['authored'];
   const subject = cfg3Client(async op => {
     if (op.method === 'plugin/list' && revision > 1) await delays?.refresh;
@@ -64,7 +63,6 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?:
     ++revision;
     if (revision === 2) await delays?.reply;
     if (mutation.kind === 'plugin_directory') entry = mutation.operation.kind === 'remove' ? undefined : installed;
-    if (mutation.kind === 'config' && mutation.mutation.unit === 'plugin_skill_selected') skillSelected = mutation.mutation.selected;
     if (mutation.kind === 'config' && mutation.mutation.unit === 'source_tools') selection = mutation.mutation.authored ?? null;
     const diagnostics = mutation.kind === 'plugin_directory' && mutation.operation.kind === 'import' ? [
       { boundary: { kind: 'package_path' as const }, code: 'invalid' as const, severity: 'warning' as const, relative_location: 'assets/broken', message: 'Skipped a broken link' },
@@ -81,7 +79,7 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?:
         : globalEnabled ? 'override' as const : 'owned' as const : globalEnabled ? 'inherited' as const : 'unbound' as const } : entry;
     const data: PluginInventoryPage['data'] = section === 'references' && entry ? [{ kind: 'reference', item: reference }]
       : section === 'skills' ? [{ kind: 'component', item: {
-      kind: 'skill', description: 'Check drawings', name: 'cad:check', raw_name: 'check', selected: skillSelected, provenance,
+      kind: 'skill', description: 'Check drawings', name: 'cad:check', raw_name: 'check', provenance,
     }}] : section === 'resources' ? ([ 'agent', 'workflow', 'hook' ] as const).map(resource => ({
       kind: 'component' as const, item: { kind: 'resource' as const, resource, name: resource, description: resource, hook_preview: resource === 'hook' ? {
         id: 'plugin_cad__hook', phase: 'pre_tool_use' as const, deadline_seconds: '2', handler: { type: 'command' as const, argv: ['inspect-drawings'] },
@@ -95,7 +93,7 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?:
     if (second && !section && scope === 'user') data.push({ kind: 'entry', item: other });
     return { target: scope === 'user' ? { kind: 'user' } : { kind: 'workspace', directory: '/workspace/B' }, authority: 'server',
       revision: `cut-${revision}`, document_revision: `doc-${revision}`, directory_revision: `directory-${revision}`,
-      skill_selection_mode: 'exact', diagnostics: [], data };
+      diagnostics: [], data };
   }
   const workspace = vi.fn(async (_id: string, _endpoint: string, op: WorkspacePluginOperation): Promise<WorkspacePluginResult> => {
     if (op.kind === 'plugin_list') return { kind: 'plugin_list', page: page('workspace', op.query.section) };
@@ -335,7 +333,7 @@ it('submits exact member and permission edits and keeps the three refresh action
   await chooseOption('Plan', 'Deny', within(rules));
   fireEvent.click(within(rules).getByRole('button', { name: 'Save approval rules' }));
   await waitFor(() => expect(request.mock.calls.map(([op]) => op).filter(op => op.method === 'configuration/sourceWrite').map(op => op.params)).toMatchObject([
-    { expected_revision: 'doc-1', mutation: { mutation: { unit: 'plugin_skill_selected', name: 'cad:check', selected: false } } },
+    { expected_revision: 'doc-1', mutation: { mutation: { unit: 'plugin_package', binding: 'cad', authored: { disabled_resources: ['skill:check'] } } } },
     { expected_revision: 'doc-2', mutation: { mutation: { unit: 'source_tools', id: 'plugin:cad:tools', authored: { exposure: 'direct', selection: ['measure', 'align'] } } } },
     { expected_revision: 'doc-3', mutation: { mutation: { unit: 'plugin_mcp_policy', binding: 'cad', raw_server: 'tools', permissions: { plan: 'deny' } } } },
   ]));
@@ -359,7 +357,7 @@ it('clicking the visible skill name toggles the same selection as the switch', a
   fireEvent.click(screen.getByText('check'));
   await waitFor(() => expect(screen.getByRole('switch', { name: 'cad:check' }).getAttribute('aria-checked')).toBe('false'));
   await waitFor(() => expect(request.mock.calls.map(([op]) => op).filter(op => op.method === 'configuration/sourceWrite').map(op => op.params)).toMatchObject([
-    { mutation: { mutation: { unit: 'plugin_skill_selected', name: 'cad:check', selected: false } } },
+    { mutation: { mutation: { unit: 'plugin_package', binding: 'cad', authored: { disabled_resources: ['skill:check'] } } } },
   ]));
 });
 
@@ -488,10 +486,10 @@ it('restores Code Mode and exact tool selection when toggling an MCP server', as
   })));
 });
 
-it('enables a skill excluded by both package and exact selection in one click', async () => {
+it('enables a skill excluded by the package in one click', async () => {
   const { request } = await open(true, undefined, undefined, false, undefined, {
     ...installed, authored: { enabled: true, disabled_resources: ['skill:check'] },
-  }, 'direct', false);
+  }, 'direct');
   await detail();
   const toggle = () => screen.getByRole('switch', { name: 'cad:check' });
   fireEvent.click(toggle());
@@ -499,7 +497,6 @@ it('enables a skill excluded by both package and exact selection in one click', 
   const writes = request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []);
   expect(writes).toMatchObject([
     { expected_revision: 'doc-1', mutation: { mutation: { authored: { disabled_resources: [] } } } },
-    { expected_revision: 'doc-2', mutation: { mutation: { unit: 'plugin_skill_selected', selected: true } } },
   ]);
 });
 

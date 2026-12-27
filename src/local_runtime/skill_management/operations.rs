@@ -99,6 +99,10 @@ impl<'a> BoundOperation<'a> {
         let Some(root) = managed_root(package, &collection) else {
             return Ok(None);
         };
+        Self::capture_root(root, endpoint)
+    }
+
+    fn capture_root(root: &'a Path, endpoint: &LocalExecutionEndpoint) -> io::Result<Option<Self>> {
         let deadline = std::time::Instant::now() + PAGE_REQUEST_TIMEOUT;
         let (directory, instruction) =
             endpoint.read_workspace_source(root, deadline, |client, path| {
@@ -143,6 +147,93 @@ impl<'a> BoundOperation<'a> {
                 }
             },
         )
+    }
+}
+
+pub(super) struct Restore<'a> {
+    root: &'a Path,
+    pub(super) revision: String,
+    pub(super) bound: Option<BoundOperation<'a>>,
+}
+
+impl<'a> Restore<'a> {
+    pub(super) fn capture(
+        workspace: &Path,
+        endpoint: Option<&LocalExecutionEndpoint>,
+        discovery: &'a SkillDiscoveryOutcome,
+        name: &str,
+    ) -> Option<Self> {
+        use crate::skills::SkillDiagnostic;
+        let row = discovery.invalid.iter().find(|row| row.name == name)?;
+        let observed = discovery.diagnostics.iter().find_map(|fact| match fact {
+            SkillDiagnostic::PackageInvalid {
+                source: SkillSource::Workspace,
+                package,
+                revision,
+                ..
+            } if package == &row.location => revision.as_deref(),
+            _ => None,
+        })?;
+        Self::from_marker(workspace, endpoint, row, observed)
+    }
+
+    pub(super) fn from_marker(
+        workspace: &Path,
+        endpoint: Option<&LocalExecutionEndpoint>,
+        row: &'a crate::skills::SkillProvenance,
+        observed: &str,
+    ) -> Option<Self> {
+        if row.source != SkillSource::Workspace
+            || row.shadowed.is_empty()
+            || row
+                .shadowed
+                .iter()
+                .any(|entry| entry.source != SkillSource::User)
+        {
+            return None;
+        }
+        let marker = Path::new(&row.location);
+        let root = marker.parent()?;
+        let collection = AutomaticSkillRoot::workspace(workspace).root;
+        if marker.file_name()? != SKILL_MARKDOWN_FILE
+            || root == collection
+            || !root.starts_with(&collection)
+            || row.location.contains(char::REPLACEMENT_CHARACTER)
+        {
+            return None;
+        }
+        let (identity, directory_stamp, bound) = if let Some(endpoint) = endpoint {
+            let operation = BoundOperation::capture_root(root, endpoint).ok()??;
+            if operation.instruction.stamp.revision != observed {
+                return None;
+            }
+            let (_, identity) = endpoint.mcp_workspace_identity()?;
+            (
+                (identity.device.get(), identity.inode.get()),
+                operation.directory.stamp.revision.clone(),
+                Some(operation),
+            )
+        } else {
+            let directory = rustx_confined_fs::PackageDirectory::open(root).ok()?;
+            let instruction = directory
+                .entry_metadata(Path::new(SKILL_MARKDOWN_FILE))
+                .ok()?;
+            if !instruction.is_file || instruction.revision != observed {
+                return None;
+            }
+            let identity = SourceDirectory::observe(workspace).ok()??.identity();
+            (
+                identity,
+                directory.entry_metadata(Path::new("")).ok()?.revision,
+                None,
+            )
+        };
+        let hash = digest(&(identity, &row.name, root, directory_stamp, observed)).ok()?;
+        Some(Self {
+            root,
+            revision: format!("restore:{hash}"),
+            bound,
+        })
     }
 }
 
@@ -699,23 +790,7 @@ fn bound_skill_copy_selection(
     endpoint: &LocalExecutionEndpoint,
     name: &str,
 ) -> Result<(), SettingsError> {
-    use crate::local_runtime::{
-        agent_resources, configuration::capture::parse_layer, resource_directory::BoundDefinitions,
-    };
-    let (user, _) = manager.capture_authored_settings(&SourceTarget::User, None)?;
-    let user = user.ok_or(SettingsError::Invalid)?;
-    let loaded = endpoint
-        .workspace_document(Path::new("rustx.toml"))
-        .map_err(SettingsError::Io)?;
-    let workspace = parse_layer(
-        &endpoint.workspace().join("rustx.toml"),
-        loaded
-            .document
-            .as_ref()
-            .map_or(&[], |(bytes, _)| bytes.as_slice()),
-        true,
-    )
-    .map_err(|_| SettingsError::Invalid)?;
+    use crate::local_runtime::{agent_resources, resource_directory::BoundDefinitions};
     let root = manager.resource_root(&SourceTarget::User).join("agents");
     let captured =
         BoundDefinitions::capture_agents(endpoint).map_err(|_| SettingsError::Invalid)?;
@@ -723,14 +798,10 @@ fn bound_skill_copy_selection(
         agent_resources::load_authorized(None, &root).map_err(|_| SettingsError::Invalid)?;
     let (project, _) = agent_resources::load(Some(endpoint.workspace()), &root, Some(&captured))
         .map_err(|_| SettingsError::Invalid)?;
-    let selected = [user, workspace]
-        .into_iter()
-        .filter_map(|layer| layer.agent?.skills)
-        .any(|selection| selection.names().iter().any(|selected| selected == name))
-        || global
-            .definitions()
-            .chain(project.definitions())
-            .any(|agent| agent.skills().iter().any(|selected| selected == name));
+    let selected = global
+        .definitions()
+        .chain(project.definitions())
+        .any(|agent| agent.skills().iter().any(|selected| selected == name));
     if selected {
         return Err(SettingsError::TransferRejected(
             TransferRejection::NameEnabled,
@@ -1115,12 +1186,34 @@ impl UserConfigManager {
         let _lock = directory
             .lock(OsStr::new(SKILLS_ROOT))
             .map_err(SettingsError::Io)?;
-        let package = self.skill_for_operation(target, &collection, name, expected)?;
-        let root = managed_root(&package, &collection).ok_or(SettingsError::Invalid)?;
-        let package_dir = PackageDirectory::open(root).map_err(SettingsError::Io)?;
+        let checked_root = || {
+            if !expected.starts_with("restore:") {
+                let package = self.skill_for_operation(target, &collection, name, expected)?;
+                return managed_root(&package, &collection)
+                    .map(Path::to_owned)
+                    .ok_or(SettingsError::Invalid);
+            }
+            let workspace = target.workspace().ok_or(SettingsError::Invalid)?;
+            let discovery = self
+                .discover_skills(Some(workspace))
+                .ok_or(SettingsError::Invalid)?;
+            let restore = Restore::capture(workspace, None, &discovery, name);
+            if let Some(operation) = &restore
+                && operation.revision == expected
+            {
+                return Ok(operation.root.to_path_buf());
+            }
+            Err(SettingsError::Conflict {
+                scope: target.scope(),
+                expected: expected.into(),
+                actual: restore.map_or_else(|| "missing".into(), |operation| operation.revision),
+            })
+        };
+        let root = checked_root()?;
+        let package_dir = PackageDirectory::open(&root).map_err(SettingsError::Io)?;
         Tree::scan(&package_dir, &self.resource_io, false).map_err(|_| SettingsError::Invalid)?;
-        self.skill_for_operation(target, &collection, name, expected)?;
-        retire(root, &package_dir)?;
+        checked_root()?;
+        retire(&root, &package_dir)?;
         Ok("missing".into())
     }
 
@@ -1452,11 +1545,6 @@ impl UserConfigManager {
                 ));
             }
             if !moving {
-                let (settings, _) = self.capture_authored_settings(target, None)?;
-                let selection = settings
-                    .ok_or(SettingsError::Invalid)?
-                    .agent
-                    .and_then(|agent| agent.skills);
                 let (agents, _) = crate::local_runtime::agent_resources::load_authorized(
                     target.workspace(),
                     &self.resource_root(&SourceTarget::User).join("agents"),
@@ -1465,11 +1553,7 @@ impl UserConfigManager {
                 let named_selected = agents
                     .definitions()
                     .any(|agent| agent.skills().iter().any(|selected| selected == name));
-                if named_selected
-                    || selection.is_some_and(|selection| {
-                        selection.names().iter().any(|selected| selected == name)
-                    })
-                {
+                if named_selected {
                     return Err(SettingsError::TransferRejected(
                         TransferRejection::NameEnabled,
                     ));

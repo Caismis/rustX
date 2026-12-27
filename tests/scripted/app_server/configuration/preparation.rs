@@ -541,23 +541,7 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         "---\nname: retained\ndescription: Retained guidance\n---\nC1 skill guidance\n",
     )
     .unwrap();
-    let initial_source = fixture
-        .manager
-        .source_settings(&crate::local_runtime::configuration::settings::SourceTarget::User)
-        .await
-        .unwrap();
-    let mut initial: toml::Value =
-        toml::from_str(&std::fs::read_to_string(&initial_source.user.path).unwrap()).unwrap();
-    initial["agent"].as_table_mut().unwrap().insert(
-        "agents_md".into(),
-        toml::Value::try_from(serde_json::json!({"inherit": false})).unwrap(),
-    );
     set_file_guidance(&fixture, "User I1");
-    std::fs::write(
-        &initial_source.user.path,
-        toml::to_string(&initial).unwrap(),
-    )
-    .unwrap();
     std::fs::write(
         fixture.workspaces[0].join("AGENTS.md"),
         "Workspace I1 project input",
@@ -576,9 +560,10 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
     let project_file = fixture.workspaces[0].join("AGENTS.md");
     std::fs::write(&project_file, "Workspace I2 project input").unwrap();
     set_file_guidance(&fixture, "independent instructions P2");
+    document["approval_mode"] = toml::Value::String("full_access".into());
     std::fs::write(
         fixture.workspaces[0].join("rustx.toml"),
-        "approval_mode='full_access'\n[subagents]\nmax_concurrent=3\n[agent.agents_md]\ninherit=true\n",
+        "approval_mode='full_access'\n[subagents]\nmax_concurrent=3\n",
     )
     .unwrap();
     document["agent"]["tools"]["native"] = toml::from_str("read = 'direct'").unwrap();
@@ -669,12 +654,7 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
             .clone()
     };
     let c1i2 = retained(&second);
-    assert!(c1i2.config.agent.agents_md.inherit);
     assert_eq!(c1i2.project_context_files, after.project_context_files());
-    assert!(matches!(
-        c1i2.provenance["agent.agents_md"],
-        crate::local_runtime::configuration::Origin::Workspace { .. }
-    ));
     c1i2.validate_resource_authority().unwrap();
     assert!(
         c1i2.project_context_files
@@ -715,18 +695,6 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
     }
 
     assert!(fixture.manager.applications.is_deferred(second.as_str()));
-    assert!(matches!(
-        before.configuration().unwrap().authored.provenance["agent.agents_md"],
-        crate::local_runtime::configuration::Origin::User { .. }
-    ));
-    assert!(matches!(
-        c1i2.provenance["agent.agents_md"],
-        crate::local_runtime::configuration::Origin::Workspace { .. }
-    ));
-    assert!(matches!(
-        after.configuration().unwrap().authored.provenance["agent.agents_md"],
-        crate::local_runtime::configuration::Origin::Workspace { .. }
-    ));
     assert_eq!(
         c1i2.component_revisions[&ApplyUnit::Instructions],
         after.configuration().unwrap().authored.component_revisions[&ApplyUnit::Instructions]

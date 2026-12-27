@@ -8,6 +8,8 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub(super) const UNREADABLE: &str = "unreadable";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentSource {
     pub revision: String,
@@ -125,7 +127,7 @@ pub(super) fn load_scoped(
         };
         let field = format!("agents.{name}");
         let error = |message: String| RuntimeResourceLoadError::new(message).at(path, &field);
-        let mut revision = "unreadable".to_owned();
+        let mut revision = UNREADABLE.to_owned();
         let result = (|| -> Result<NamedAgentDefinition, RuntimeResourceLoadError> {
             let limit = rustx_bounded_file::MAX_RESOURCE_BYTES;
             let bytes = match bound.filter(|_| project_exists) {
@@ -162,7 +164,7 @@ pub(super) fn load_scoped(
                 overridden: (project_exists && user_exists).then_some(user.clone()),
                 overridden_revision: (project_exists && user_exists).then(|| {
                     super::settings::read_document(&user).map_or_else(
-                        |_| "unreadable".into(),
+                        |_| UNREADABLE.into(),
                         |bytes| super::settings::revision(bytes.as_deref()),
                     )
                 }),

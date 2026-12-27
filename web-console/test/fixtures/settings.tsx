@@ -8,7 +8,7 @@ import { App } from '../../src/app/App';
 import { Server, endpoint } from '../fixture';
 import { cfg3Application, cfg3Effective, cfg3Source } from '../cfg3-data';
 import { RpcFailure } from '../../src/client/errors';
-import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v104';
+import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v105';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/typography.css';
@@ -38,7 +38,9 @@ source.user.authored!.providers![longProvider] = { protocol: 'openai_responses',
 };
 source.user.authored!.models![longModel] = { provider: longProvider, id: longModel, context_window: '1048576', max_output_tokens: 65536,
   capabilities: { input_modalities: ['text', 'image'], output_modalities: ['text'], json_schema_output: false } };
-source.workspace!.authored = { agent_id: 'rustx', agent: { description: 'A native coding assistant', agents_md: { inherit: false }, tools: { native: { read: 'direct', find: 'direct', goal: 'direct', todo: 'direct' }, sources: { 'python:analysis': { exposure: 'direct', selection: 'all' } } } }, models: effective.document.models, providers: source.user.authored!.providers };
+source.workspace_guidance = { path: '/workspace/AGENTS.md', authored: 'Run the workspace tests.', revision: 'project-1' };
+source.prospective_approval_mode = 'plan';
+source.workspace!.authored = { agent_id: 'rustx', agent: { description: 'A native coding assistant', tools: { native: { read: 'direct', find: 'direct', goal: 'direct', todo: 'direct' }, sources: { 'python:analysis': { exposure: 'direct', selection: 'all' } } } }, models: effective.document.models, providers: source.user.authored!.providers };
 effective.document.providers = source.user.authored!.providers;
 effective.provenance = { 'models.main': { kind: 'workspace', base: '/workspace', document: '/workspace/rustx.toml' }, 'providers.transport': { kind: 'user', base: '/bound', document: '/bound/rustx.toml' } };
 effective.resources.definitions = [
@@ -62,6 +64,11 @@ if (variant.get('scenario') === 'loading') server.held.add('configuration/source
 let userRevision = 0;
 server.handlers.set('configuration/sourceWrite', request => {
   if (request.method !== 'configuration/sourceWrite') throw new Error('Unexpected fixture method');
+  if (request.params.mutation.kind === 'global_guidance') {
+    source.global_guidance!.authored = request.params.mutation.document;
+    source.global_guidance!.revision += '+';
+    return { type: 'sources_written', revision: source.global_guidance!.revision, configuration_revision: null };
+  }
   source.user.revision = `user-${++userRevision}`;
   return { type: 'sources_written', revision: source.user.revision, configuration_revision: null };
 });
@@ -110,18 +117,15 @@ let workspaceWrites = 0;
 (window as unknown as { rustxWorkspaceWrites: () => number }).rustxWorkspaceWrites = () => workspaceWrites;
 server.workspaceHost.configureWorkspace = async (_id, _endpoint, operation) => {
   const projection = { ...source, target: { kind: 'workspace' as const, directory: '/workspace' } };
+  projection.global_guidance = { ...source.global_guidance!, authored: 'Check release notes.' };
   if (operation.kind === 'write') {
     workspaceWrites++;
     const change = operation.mutation;
-    if (variant.get('write') !== 'held' && change.kind === 'config' && change.mutation.unit === 'project_guidance') {
-      const workspace = source.workspace!;
-      const agent = workspace.authored!.agent!;
-      if (change.mutation.authored) agent.agents_md = change.mutation.authored;
-      else delete agent.agents_md;
-      workspace.revision += '+';
-      projection.resolved = { ...source.user.authored, ...workspace.authored };
+    if (variant.get('write') !== 'held' && change.kind === 'workspace_guidance') {
+      source.workspace_guidance!.authored = change.document;
+      source.workspace_guidance!.revision += '+';
     }
-    return { kind: 'write', commit: { acknowledgement: sourceReceipt(projection), reread: { status: 'observed', projection } } };
+    return { kind: 'write', commit: { acknowledgement: sourceReceipt(projection, change), reread: { status: 'observed', projection } } };
   }
   if (operation.kind === 'model_probe') return { kind: 'model_probe', outcome: 'connected' };
   if (operation.kind === 'mcp_probe') return {kind:'mcp_probe',result:{id:operation.id,revision:operation.expected_revision,outcome:variant.get('scenario') === 'mcp-probe' && operation.id === 'broken' ? 'connection_failed' : 'reachable'}};
@@ -244,9 +248,13 @@ if (variant.get('scenario') === 'mcp-details') {
 if (variant.get('write') === 'held') {
   const commit = (scope: 'user' | 'workspace', mutation: SourceMutation) => {
     const view = source[scope]!, authored = view.authored!;
+    if (mutation.kind === 'workspace_guidance' && mutation.document === null) {
+      delete source.workspace_guidance!.authored;
+      source.workspace_guidance!.revision += '+';
+      return;
+    }
     if (mutation.kind !== 'config' || !('authored' in mutation.mutation) || mutation.mutation.authored !== null) throw new Error('The held-write fixture commits removals only');
     if (mutation.mutation.unit === 'provider') delete authored.providers![mutation.mutation.id];
-    else if (mutation.mutation.unit === 'project_guidance') delete authored.agent?.agents_md;
     else throw new Error(`The held-write fixture has no removal of ${mutation.mutation.unit}`);
     view.revision = `${scope}-committed`;
     source.resolved = { ...source.user.authored, ...source.workspace!.authored };

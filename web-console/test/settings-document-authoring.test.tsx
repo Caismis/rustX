@@ -3,7 +3,7 @@ import {showSettings,openResourceModule,newSubagent} from './settings-harness';
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { Model, Request1, SourceSettings } from '../../protocol/app-server/v104';
+import type { Model, Request1, SourceSettings } from '../../protocol/app-server/v105';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
 import { waitForSettingsRevision, openResourceRow, enableWorkspaceCustomization, SettingsSurface } from './settings-harness';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
@@ -145,6 +145,7 @@ async function reachableModels() {
   open('Models');
   const catalog = providerModels().queryAllByRole('listitem').map(row => row.getAttribute('aria-label')!);
   fireEvent.click(screen.getByRole('button', { name: 'Model Settings' }));
+  open('Agent');
   const root = options(screen.getByRole('form', { name: 'Default model' }), /Model$/);
   open('Extensions');
   open('Extensions');
@@ -167,12 +168,11 @@ it('ID-03 Workspace-authored models stay reachable in every selector when a malf
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
   expect(await reachableModels()).toEqual({ catalog: ['workspace-model'], root: ['workspace-model'], named: ['workspace-model'] });
-  open('Models');
-  const defaultToggle = screen.queryByRole('button', { name: 'Default model for new Sessions', expanded: false });
-  if (defaultToggle) fireEvent.click(defaultToggle);
+  open('Agent');
   const rootForm = within(screen.getByRole('form', { name: 'Default model' }));
   expect(screen.getByRole('form', { name: 'Default model' }).getAttribute('data-effective')).toBe('invalid');
   expect(rootForm.queryByText(/Native effective value available/)).toBeNull();
+  open('Models');
   providerModels();
   await openResourceRow('workspace-model');
   expect(screen.getByRole('form', { name: 'Model workspace-model' }).dataset.authored).toBe('present');

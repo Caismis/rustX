@@ -2004,7 +2004,7 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         let write_policy = |millis| {
             let deadline = rustx_execution_protocol::Seconds::from_millis(millis);
             std::fs::write(&document, format!(
-                "[agent]\nagents=['reviewer']\nskills=[]\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
+                "[agent]\nagents=['reviewer']\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
             )).unwrap();
         };
         write_policy(23_456);
@@ -2627,7 +2627,7 @@ async fn bound_skill_watch_keeps_the_failed_target_observable() {
         let mount = tempfile::tempdir().unwrap();
         let physical = mount.path().join("physical");
         std::fs::rename(workspace, &physical).unwrap();
-        std::fs::write(physical.join("rustx.toml"), "[agent]\nskills = ['foo']\n").unwrap();
+        std::fs::write(physical.join("rustx.toml"), "").unwrap();
         let collection = physical.join(".agents/skills");
         std::fs::create_dir_all(&collection).unwrap();
         let original = physical.join("targets/a");
@@ -2735,7 +2735,7 @@ async fn isolate_bound_skill_workspace(
     let mount = tempfile::tempdir().unwrap();
     let physical = mount.path().join("physical");
     std::fs::rename(&fixture.workspaces[0], &physical).unwrap();
-    std::fs::write(physical.join("rustx.toml"), "[agent]\nskills = ['foo']\n").unwrap();
+    std::fs::write(physical.join("rustx.toml"), "").unwrap();
     let collection = physical.join(".agents/skills");
     std::fs::create_dir_all(&collection).unwrap();
     for target in ["a", "b"] {

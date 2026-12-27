@@ -1925,7 +1925,6 @@ pub async fn capability_projection_is_deterministic(factory: &dyn DriverFactory)
                     rustx::capabilities::selection::SourceExposure::Direct,
                 )]
                 .into();
-                profile.skills = Some(rustx::runtime::agent_profile::AgentSkillSelection::All);
                 profile
             },
             ..rustx::capabilities::AgentActivation::default()

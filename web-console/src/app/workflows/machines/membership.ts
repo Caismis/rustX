@@ -1,4 +1,4 @@
-import type { WorkflowLibrary } from '../../../../../protocol/app-server/v104';
+import type { WorkflowLibrary } from '../../../../../protocol/app-server/v105';
 import { presentationWarning } from '../document/diagnostics';
 import { classifyFailure, scopeKey, type WorkflowFailure, type WorkflowScopePort } from '../port';
 import type { LibraryObservation } from './library';

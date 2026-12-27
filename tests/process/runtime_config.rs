@@ -82,7 +82,7 @@ fn config_json(
     builtin_tools: &[&str],
     _include_old_mcp: bool,
 ) -> String {
-    let profile = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-issue96", "environment": {"ISSUE96_CURRENT": environment_value}, "agent": {"skills": "all", "model": {"model": model}, "context":{"time":{"enabled":true,"timezone":timezone}}, "tools":{"native":builtin_tools.iter().chain([&"todo"]).map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}}}))
+    let profile = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-issue96", "environment": {"ISSUE96_CURRENT": environment_value}, "agent": {"model": {"model": model}, "context":{"time":{"enabled":true,"timezone":timezone}}, "tools":{"native":builtin_tools.iter().chain([&"todo"]).map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}}}))
     .unwrap();
     format!("{profile}\n{MODELS}")
 }

@@ -2790,7 +2790,7 @@ async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
         skill("body A");
         std::fs::write(
             workspace.join("rustx.toml"),
-            "[agent]\nagents=['reviewer']\nskills=[]\n",
+            "[agent]\nagents=['reviewer']\n",
         )
         .unwrap();
         let session = create(&fixture).await;

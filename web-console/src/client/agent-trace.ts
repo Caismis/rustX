@@ -1,4 +1,4 @@
-import type { CheckpointReadCut, RuntimeClientAgent, TraceToolLocator } from '../../../protocol/app-server/v104';
+import type { CheckpointReadCut, RuntimeClientAgent, TraceToolLocator } from '../../../protocol/app-server/v105';
 import { checkpointReadCutKey } from '../../../protocol/app-server/content-identity';
 import type { AppServerClient } from './app-server';
 import type { Observation } from './session-lifecycle/port';

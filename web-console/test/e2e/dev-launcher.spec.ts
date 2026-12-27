@@ -46,7 +46,7 @@ compat = { chat_reasoning_replay = "omit" }
     expect(launchToken).not.toBe(token);
     // Real native admission: browser credentials cannot enter the v9 transport.
     await new Promise<void>((resolve, reject) => {
-      const socket = new WebSocket(ready.endpoint, ['rustx.app-server.v104', `rustx-token.${btoa(launchToken!).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}`]);
+      const socket = new WebSocket(ready.endpoint, ['rustx.app-server.v105', `rustx-token.${btoa(launchToken!).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}`]);
       socket.onopen = () => { socket.close(); reject(new Error('Browser token admitted by native App Server')); };
       socket.onerror = () => resolve();
     });
@@ -63,7 +63,7 @@ compat = { chat_reasoning_replay = "omit" }
     const proof = await page.evaluate(key => sessionStorage.getItem(key), BROWSER_SESSION_STORAGE);
     expect(proof).toMatch(/^[A-Za-z0-9_-]{43}$/); expect([token, launchToken]).not.toContain(proof);
     await new Promise<void>((resolve, reject) => {
-      const socket = new WebSocket(ready.endpoint, ['rustx.app-server.v104', `rustx-token.${btoa(proof!).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}`]);
+      const socket = new WebSocket(ready.endpoint, ['rustx.app-server.v105', `rustx-token.${btoa(proof!).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}`]);
       socket.onopen = () => { socket.close(); reject(new Error('Browser session proof admitted by native App Server')); };
       socket.onerror = () => resolve();
     });
@@ -79,7 +79,7 @@ compat = { chat_reasoning_replay = "omit" }
     expect((await page.request.post(`${clean}product-host/register-workspace`, { headers, data: { path: nested } })).status()).toBe(400);
     expect(await page.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage } }))).not.toContain(token);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await expect(page.getByRole('tablist', { name: 'Settings pages' }).getByRole('tab', { name: 'General', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('tablist', { name: 'Settings pages' }).getByRole('tab', { name: 'Agent', exact: true })).toHaveAttribute('aria-selected', 'true');
     await openConnectionSettings(page);
     await expect(page.getByLabel('Connection mode')).toHaveAttribute('data-value', 'local');
     await selectCossOption(page.getByLabel('Connection mode'), 'remote');

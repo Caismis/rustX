@@ -162,7 +162,7 @@ format version field.
 | `models` | Independently named Model definitions |
 | `agent` | Root capability profile and model default |
 | `agent_id` | Root runtime Agent identity label |
-| `approval_mode` | Global `plan`, `automatic`, or `full_access` execution approval mode |
+| `approval_mode` | User ceiling of `plan` (default), `automatic`, or `full_access`. A workspace can only narrow it |
 | `model_timeout_policy` | Response-start and stream-idle deadlines |
 | `tool_deadline_policy` | Tool hard deadline and optional idle-liveness window |
 | `environment` | Literal Tool environment, keyed by variable; projections carry the identities only |
@@ -466,21 +466,21 @@ auxiliary choice.
 
 ### Root Agent
 
-`agent` supports `description`, `model`, `tools`, `skills`,
-`plugins`, `agents`, `workflows`, and `agents_md`.
+The root `agent` table supports `description`, `model`, `tools`, `context`,
+`agents` and `workflows`. The root Agent receives built-in guidance, the
+execution working directory and the instruction files in User then Workspace
+order. In Settings, choose User to edit `~/rustx/.agents/AGENTS.md` or
+Workspace to edit `<workspace>/AGENTS.md`. Each file has its own revision.
 
-Every primary Agent request includes rustX's built-in coding-assistant guidance
-and execution working directory. The effective System Prompt starts with that
-guidance, then includes any named Agent profile instructions, project instructions
-selected by `agents_md`, certified-extension sections, and visible Skill guidance.
-In WebUI User Settings, Agent → Global instructions edits
-`~/rustx/.agents/AGENTS.md` directly. The Workspace root's `AGENTS.md` holds
-project-specific rules.
+Existing installations must review `agent.skills` and `agent.agents_md.inherit`
+before removing these obsolete keys by hand. rustX rejects the affected
+configuration and leaves the file intact. Review which Skills the root Agent
+will see and what both instruction files contain before resuming execution.
+
 Auxiliary summary requests retain their separate task-specific input.
 
 ```toml
 [agent]
-skills = ["review"]
 agents = ["reviewer"]
 workflows = []
 
@@ -500,8 +500,6 @@ reference = { exposure = "code_mode", selection = "all" }
 "python:analysis" = { exposure = "direct", selection = "all" }
 unused = { exposure = "disabled", selection = "all" }
 
-[agent.agents_md]
-inherit = true
 ```
 
 Set `agent.tools.mode` to `direct`, `hybrid` (default), or `code_only`.
@@ -567,11 +565,10 @@ Workspace enables its own files. The Workflows page edits it one
 file at a time (`workflow_enabled`). Dispatcher capabilities follow admission
 of those selections. Definition existence never selects a resource.
 
-`agents_md.inherit` defaults to true. Automatic instruction discovery reads
+Automatic instruction discovery reads
 `AGENTS.md` from `~/rustx/.agents/`, then from the resolved Workspace root.
 The global directory stays bound to the User home even with an explicit
 `--config`. Coincident global and Workspace paths contribute only once.
-Setting `inherit = false` excludes both scopes from the prompt.
 All instruction files must be UTF-8; one optional leading BOM is removed.
 Each nonempty file is rendered in the System Prompt as
 `<project_instructions path="/absolute/source/path">` followed by its content
@@ -692,8 +689,6 @@ has no package directory and its TOML rejects `plugin_packages`.
 [plugin_packages.cad]
 enabled = true
 
-[agent]
-skills = ["cad:review"]
 
 [agent.tools.sources]
 "plugin:cad:tools" = { exposure = "direct", selection = ["search"] }
@@ -982,7 +977,7 @@ units; there is no recursive TOML merge.
 
 | Domain | Atomic replacement unit | Explicit empty behavior |
 | --- | --- | --- |
-| Independent scalars | `agent_id`, `approval_mode`, Root `description` individually | Empty strings undergo the field's validation |
+| Independent scalars | `agent_id`, `approval_mode`, Root `description` individually | Workspace settings preserve User approval limits and disabled tool entries. Empty strings undergo the field's validation |
 | Providers | Complete `providers.<name>` | An incomplete Provider fails; `{}` map replaces no identities |
 | Models | Complete `models.<name>` | An incomplete Model fails; `{}` map replaces no identities |
 | Root model | Complete `agent.model` | Missing required model fails; optional members use domain defaults |
@@ -990,14 +985,14 @@ units; there is no recursive TOML merge.
 | Tool mode | `agent.tools.mode` | Omission inherits |
 | MCP source policy | Complete `agent.tools.sources.<server>` object | `exposure = "disabled"` shadows inherited access. Removing the entry restores inheritance. |
 | Python source policy | Complete `agent.tools.sources."python:<package>"` object | Same as MCP source policy. |
-| Skill visibility | Complete `agent.skills` value | `[]` exposes none; `"all"` exposes valid eligible packages |
+| Skill discovery | Workspace package replaces User package by name | An invalid override keeps its name |
 | Time | Complete `agent.context.time` preference | Omission inherits, an empty table disables time |
 | Agent Plugin packages | Complete `plugin_packages.<binding>` object | `enabled = false` shadows the lower binding |
 | Agent delegation | Complete `agent.agents` array | `[]` permits no named Agents and composes no Agent controls |
 | Workflow enablement | `agent.workflows` array, merged across User and Workspace | `[]` adds none; it never disables a Global Workflow |
-| Project guidance | Complete `agent.agents_md` object | `{}` uses inherit=true |
-| Model timeouts | Complete `model_timeout_policy` object | `{}` restores product defaults |
-| Tool deadlines | Complete `tool_deadline_policy` object | `{}` restores product defaults |
+| Instructions | Append Workspace guidance after User guidance | Removing Workspace guidance leaves User guidance intact |
+| Model timeouts | Each `model_timeout_policy` field | Omitted fields inherit |
+| Tool deadlines | Each `tool_deadline_policy` field | Omitted fields inherit |
 | Initial MCP readiness wait | Complete `mcp_startup_policy` object | `{}` restores the 15-second product default |
 | Runtime child capacity | Complete `subagents` object | `{}` restores product defaults |
 | Environment | One `environment.<variable>` string | Empty string is an authored empty value; `{}` replaces no identities |
@@ -1043,14 +1038,14 @@ for the CLI overrides and SSH forwarding.
 For every Agent, Workflow, Python package and MCP identity, the Workspace
 definition shadows the complete User definition. Shadow selection occurs before
 validation. An invalid Workspace duplicate never restores a valid User duplicate.
-Unused invalid resources yield bounded ordered diagnostics; selecting an invalid
-resource fails the typed resolution or admission operation. A malformed collection
-whose identities cannot be read cannot expose lower definitions through fallback.
+A broken named Agent remains visible in diagnostics. Ordinary chat stays
+available, and actions that require the broken definition remain unavailable.
+If a collection cannot be enumerated, rustX withholds potentially shadowed
+definitions of that kind.
 
 Skills are discovered from `<workspace>/.agents/skills` and
-`~/rustx/.agents/skills`, in that order. Collection and instruction symlinks
-may resolve outside these directories. The first valid definition of a name wins. The root Agent advertises eligible Skills
-by default, with exact selections and `[]` available in `agent.skills`.
+`~/rustx/.agents/skills`. A Workspace definition takes precedence even if
+it is invalid or paused. The root Agent advertises eligible Skills automatically.
 The system prompt includes names, descriptions, and real instruction paths
 when Read or Bash is available. Skill bodies and supporting files are read on
 demand. `disable-model-invocation: true` keeps a Skill in the management catalog

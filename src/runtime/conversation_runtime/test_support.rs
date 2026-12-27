@@ -12,7 +12,8 @@ pub(super) fn fixture_activation(
         &mut activation.profile,
         runtime.extensions(),
     );
-    activation.profile.skills = Some(crate::runtime::agent_profile::AgentSkillSelection::All);
+    activation.profile.admitted_skills =
+        Some(crate::runtime::agent_profile::AgentSkillSelection::All);
     activation
 }
 

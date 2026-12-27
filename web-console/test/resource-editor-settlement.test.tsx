@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useSelector } from '@xstate/react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { SourceMutation, SourceSettings } from '../../protocol/app-server/v104';
+import type { SourceMutation, SourceSettings } from '../../protocol/app-server/v105';
 import { ModelsPage } from '../src/app/settings/models/ModelsPage';
 import { AgentEditor } from '../src/app/resources/subagents/AgentEditor';
 import { McpEditor } from '../src/app/resources/mcp/McpEditor';
@@ -30,7 +30,7 @@ function Surface({ actor, kind }: { actor: ReturnType<typeof settingsAuthority>[
   if (!source || closed) return <output>{closed ? 'Editor closed' : 'Loading'}</output>;
   let editor: ReactNode;
   if (kind === 'model') editor = <ModelsPage client={client} source={source} scope="user" revision={source.user.revision}
-    target={userSettingsTarget} models={[]} profiles={{}} focus={{ kind: 'provider', id: 'transport' }} onFocus={() => {}} />;
+    target={userSettingsTarget} focus={{ kind: 'provider', id: 'transport' }} onFocus={() => {}} />;
   else if (kind === 'mcp') editor = <McpEditor source={source} scope="user" focus={{ kind: 'mcp' }}
     close={close} />;
   else editor = <AgentEditor source={source} target={userSettingsTarget} models={[]} profiles={{}}

@@ -167,7 +167,7 @@ impl Lab {
         }
         let root_agents = subagents.as_object_mut().unwrap().remove("agents").unwrap();
         crate::launch_fixture::write_roles(&self.workspace(), &mut subagents);
-        let document = serde_json::json!({"agent_id": "agent-issue144", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "tools": {"mode":"direct", "native": builtin_tools.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}, "skills": "all", "agents": root_agents}});
+        let document = serde_json::json!({"agent_id": "agent-issue144", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "tools": {"mode":"direct", "native": builtin_tools.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}, "agents": root_agents}});
         std::fs::write(
             self.root().join("rustx.toml"),
             format!(

@@ -7,5 +7,7 @@
   ["EverySettlementBlocks", "blocked' = TRUE", "blocked' = (result # \"unknown\")"],
   ["NoReplay", "IF status[u] = \"rejected\"", "IF status[u] # \"done\""],
   ["PreserveDraft", "draft' = ~(\\A v \\in Units : status'[v] = \"done\")", "draft' = (result # \"done\")"],
-  ["lean:retry_exact", "result = .rejected", "result ≠ .done"]
+  ["lean:retry_exact", "result = .rejected", "result ≠ .done"],
+  ["ShadowSafety", "IF project = \"absent\" THEN \"user\"", "IF project # \"ready\" THEN \"user\""],
+  ["lean:shadow_safety", "| _ => .unavailable", "| _ => .user"]
 ]

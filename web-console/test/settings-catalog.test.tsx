@@ -55,18 +55,17 @@ it('disabling a partially granted MCP source preserves the tool selection', asyn
   expect(writes(s)[0]?.mutation).toEqual({ kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: { exposure: 'disabled', selection: ['lookup'] } } });
 });
 
-it.each(['skill', 'agent'] as const)('%s quick selection preserves other names and writes the workspace override', async family => {
+it('agent quick selection preserves other names and writes the workspace override', async () => {
   const s = cfg3Client();
-  const unit = family === 'skill' ? 'skills' : 'agents';
-  s.source.workspace!.authored!.agent = { [unit]: ['existing'] };
-  s.source.prospective_resources = { ...s.effective.resources, definitions: [{ family, name: 'helper', valid: true, location: { scope: 'workspace', path: '/workspace/.agents/helper' } }] };
+  s.source.workspace!.authored!.agent = { agents: ['existing'] };
+  s.source.prospective_resources = { ...s.effective.resources, definitions: [{ family: 'agent', name: 'helper', valid: true, location: { scope: 'workspace', path: '/workspace/.agents/helper' } }] };
   render(<SettingsSurface client={s.client} target={{ kind: 'workspace', id: 'A', displayName: 'A' }} host={cfg3Host(s)}/>);
   await settingsReady();
   await openSettingsPage('Extensions');
-  await openResourceModule(family==='skill'?'skills':'subagents');
+  await openResourceModule('subagents');
   fireEvent.click(within(screen.getByRole('listitem', { name: 'helper' })).getByRole('switch'));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
-  expect(writes(s)[0]).toMatchObject({ target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit, authored: ['existing', 'helper'] } } });
+  expect(writes(s)[0]).toMatchObject({ target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'agents', authored: ['existing', 'helper'] } } });
 });
 
 it.each(['saved', 'rejected'])('keeps a quick MCP change visible until %s', async result => {

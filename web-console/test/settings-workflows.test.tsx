@@ -8,7 +8,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { RuntimeClientSnapshot, Model, Request1, SourceSettings } from '../../protocol/app-server/v104';
+import type { RuntimeClientSnapshot, Model, Request1, SourceSettings } from '../../protocol/app-server/v105';
 type CapabilityInspection = NonNullable<NonNullable<RuntimeClientSnapshot['resources']>['inspection']>;
 import { settingsTransactionOwners } from '../src/app/settings/Settings';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
@@ -100,7 +100,7 @@ it('S2-02 deleting a Model removes exactly that authored unit after confirmation
 it('S2-03 saving the default model writes the root_model source unit and sends no Session mutation', async () => {
   const s = cfg3Client();
   s.source.user.authored!.models = { main: fullModel() };
-  await user(s, 'Models');
+  await user(s, 'Agent');
   const before = methods(s).length;
   const form = screen.getByRole('form', { name: 'Default model' });
   await chooseOption('Model', 'main', within(form));
@@ -124,19 +124,19 @@ it('S2-03 each setting has exactly one primary editor across the six pages', asy
       seen.set(form!, page);
     }
   }
-  expect(seen.get('Default model')).toBe('Models');
+  expect(seen.get('Default model')).toBe('Agent');
   expect(seen.get('Global instructions')).toBe('Agent');
   expect(seen.get('Built-in tools')).toBe('Tools & Permissions');
   expect(seen.get('Tool mode')).toBe('Tools & Permissions');
-  expect(seen.get('Context')).toBe('Agent');
+  expect(seen.get('Context')).toBe('Advanced');
 });
 
 it('S2-04 Agent holds guidance; Tools & Permissions holds what the Agent may do', async () => {
   const s = cfg3Client();
   await user(s, 'Agent');
-  expect(forms()).toEqual(['Global instructions', 'Project guidance', 'Context']);
+  expect(forms()).toEqual(['Default model', 'Permission mode', 'Global instructions']);
   await openSettingsPage('Tools & Permissions');
-  expect(forms()).toEqual(['Tool mode', 'Built-in tools', 'Approval mode']);
+  expect(forms()).toEqual(['Tool mode', 'Built-in tools']);
   expect(screen.queryByRole('button', { name: 'Advanced Tool policies' })).toBeNull();
   for (const obsolete of ['Tool Policies', 'Skill access', 'Agents & Workflows', 'Plugins', 'Default model']) {
     expect(screen.queryByRole('tab', { name: obsolete })).toBeNull();
@@ -401,7 +401,7 @@ it('S2-06 Retry save resubmits a conflicted intent with a fresh CAS base', async
 it('S2-07 Workspace Settings offers only Workspace overrides, with inheritance removal instead of deletion', async () => {
   const s = cfg3Client();
   s.source.workspace!.authored = { providers: { transport: { protocol: 'openai_responses', base_url: 'https://workspace.invalid', credential: { type: 'environment', variable: 'WS_KEY' } } } };
-  await workspace(s);
+  await workspace(s, 'Models');
   expect(screen.getAllByRole('tab', { selected: false }).concat(screen.getAllByRole('tab', { selected: true }))
     .filter(tab => tab.closest('[aria-label="Settings pages"]')).map(tab => tab.textContent).sort())
     .toEqual(['Advanced', 'Agent', 'Extensions', 'Models', 'Tools & Permissions']);
@@ -931,7 +931,7 @@ it('S2-11 source revisions, process budgets and raw projections are absent from 
   const text = () => screen.getByRole('region', { name: 'Settings' }).textContent!;
   for (const page of ['General', 'Models', 'Agent', 'Tools & Permissions', 'Extensions', 'Advanced']) {
     await openSettingsPage(page);
-    expect(text(), page).not.toContain('/bound/rustx.toml');
+    expect(text().includes('/bound/rustx.toml'), page).toBe(page === 'Agent');
     expect(text(), page).not.toMatch(/Revision: user-1/);
     expect(screen.queryByLabelText('Source and application projection'), page).toBeNull();
     expect(text(), page).not.toMatch(/\b(root_model|native_tools|source_tools|expected_revision|sourceWrite)\b/);

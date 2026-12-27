@@ -2,7 +2,7 @@ import type { Translate } from '../../locale/translation';
 import type {
   ConfigurationApplication, McpView, McpWrite, Origin, ProcessPolicyImpact, ResourceFamily, RuntimeLayer,
   SourceMutation, SourceScope, SourceSettings, SourceTarget, UnitApplication,
-} from '../../../../protocol/app-server/v104';
+} from '../../../../protocol/app-server/v105';
 import type { ConnectionState } from '../../client/contracts';
 
 /** Each Settings target names one exact configuration owner. The catalog scope
@@ -50,13 +50,11 @@ export function authoredUnit(document: RuntimeLayer | null | undefined, mutation
     case 'mode': return document.agent?.tools?.mode;
     case 'native_tools': return document.agent?.tools?.native;
     case 'source_tools': return document.agent?.tools?.sources?.[unit.id];
-    case 'skills': return document.agent?.skills;
     case 'time': return document.agent?.context?.time;
     case 'agents': return document.agent?.agents;
     case 'workflow_enabled': return document.agent?.workflows?.includes(unit.id);
     case 'agent_identity': return document.agent_id;
     case 'description': return document.agent?.description;
-    case 'project_guidance': return document.agent?.agents_md;
     case 'approval': return document.approval_mode;
     case 'model_timeout': return document.model_timeout_policy;
     case 'tool_deadline': return document.tool_deadline_policy;
@@ -92,13 +90,11 @@ export function unitProvenancePath(mutation: SourceMutation): string | undefined
     case 'mode': return 'agent.tools.mode';
     case 'native_tools': return 'agent.tools.native';
     case 'source_tools': return `agent.tools.sources.${unit.id}`;
-    case 'skills': return 'agent.skills';
     case 'time': return 'agent.context.time';
     case 'agents': return 'agent.agents';
     case 'workflow_enabled': return 'agent.workflows';
     case 'agent_identity': return 'agent_id';
     case 'description': return 'agent.description';
-    case 'project_guidance': return 'agent.agents_md';
     case 'approval': return 'approval_mode';
     case 'model_timeout': return 'model_timeout_policy';
     case 'tool_deadline': return 'tool_deadline_policy';
@@ -205,8 +201,8 @@ export function configAuthoring(source: SourceSettings | undefined, scope: Sourc
 /** Native authored membership for exactly this scope. A parse failure means the
  * document was not loaded, so membership is unknown, never absent. */
 export function authoredFacts(source: SourceSettings | undefined, scope: SourceScope, mutation: SourceMutation): AuthoredFacts {
-  if (mutation.kind === 'global_guidance') {
-    const view = source?.global_guidance;
+  if (mutation.kind === 'global_guidance' || mutation.kind === 'workspace_guidance') {
+    const view = source?.[mutation.kind];
     if (!view) return { state: 'unavailable' };
     if (view.diagnostic) return { state: 'invalid', diagnostic: view.diagnostic };
     return view.authored == null ? { state: 'absent' } : { state: 'present', value: view.authored };
@@ -224,7 +220,7 @@ export function authoredFacts(source: SourceSettings | undefined, scope: SourceS
  * a merged configuration that parsed but does not resolve. Neither is an empty
  * value, an unset unit or a native default. */
 export function effectiveFacts(source: SourceSettings | undefined, mutation: SourceMutation): EffectiveFacts {
-  if (!source || mutation.kind === 'global_guidance') return { state: 'unavailable' };
+  if (!source || mutation.kind === 'global_guidance' || mutation.kind === 'workspace_guidance') return { state: 'unavailable' };
   const diagnostic = source.prospective_diagnostic ?? undefined;
   if (!source.resolved) return diagnostic ? { state: 'invalid', diagnostic } : { state: 'unavailable' };
   if (diagnostic) return { state: 'invalid', diagnostic };
@@ -254,10 +250,11 @@ export function effectiveStateLabel(tx: Translate, effective: EffectiveFacts): s
 export type RevisionSelector =
   | { kind: 'config'; unit?: Extract<SourceMutation, { kind: 'config' }>['mutation']['unit']; entry?: string; removesModels?: boolean }
   | { kind: 'global_guidance' }
+  | { kind: 'workspace_guidance' }
   | { kind: 'mcp'; entry: string }
   | { kind: 'agent'; name: string };
 export function revisionSelector(mutation: SourceMutation): RevisionSelector {
-  if (mutation.kind === 'global_guidance') return { kind: 'global_guidance' };
+  if (mutation.kind === 'global_guidance' || mutation.kind === 'workspace_guidance') return { kind: mutation.kind };
   if (mutation.kind === 'config') {
     const config = mutation.mutation;
     if (config.unit === 'restore_provider') return { kind: 'config', unit: 'provider', entry: config.id };
@@ -283,7 +280,7 @@ export function separateUnitsInDocument(draft: RevisionSelector, written: Revisi
  * the native absent-resource revision, never a fabricated one. */
 export function selectedRevision(source: SourceSettings, selector: RevisionSelector): string {
   const scope = source.target.kind;
-  if (selector.kind === 'global_guidance') return source.global_guidance?.revision ?? source.absent_resource_revision;
+  if (selector.kind === 'global_guidance' || selector.kind === 'workspace_guidance') return source[selector.kind]?.revision ?? source.absent_resource_revision;
   if (selector.kind === 'config') return source[scope]!.revision;
   if (selector.kind === 'mcp') return (scope === 'user' ? source.user_mcp : source.workspace_mcp)!.revision;
   return source.agents.find(agent => agent.scope === scope && agent.name === selector.name)?.source.revision ?? source.absent_resource_revision;

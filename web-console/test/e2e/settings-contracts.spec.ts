@@ -1,5 +1,4 @@
 import {editMcpConnection, openResourceModule, savePage } from './shell-actions';
-import { expandModelAuthoring } from './shell-actions';
 import { openEmptySession } from './shell-actions';
 import { connectRemote } from './shell-actions';
 import { expect, test } from '@playwright/test';
@@ -42,9 +41,9 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
     let surface=settings;
     expect(await selectedSettingsPage(page)).toBe('General');
     await chooseWorkspace(page, 'Workspace A');
-    await openWorkspaceSettings(page, 'Workspace A'); await expandModelAuthoring(page);
+    await openWorkspaceSettings(page, 'Workspace A');
     for (const owner of ['Root', 'Agent'] as const) {
-      if (owner === 'Root') { await openSettingsPage(page, 'Models'); await expandModelAuthoring(page);surface=settings; }
+      if (owner === 'Root') { await openSettingsPage(page, 'Agent');surface=settings; }
       else {
         surface=await openResourceModule(page,'subagents','Workspace A');
         await surface.getByRole('button', { name: 'optional', exact: true }).click();

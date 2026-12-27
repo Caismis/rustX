@@ -1,6 +1,6 @@
 import { Fragment, useState } from 'react';
 import { CheckIcon, CopyIcon, FileTextIcon, ListTodoIcon, PaperclipIcon, PlayIcon, SendIcon, XIcon } from 'lucide-react';
-import type { BoardPage, Fleet, FleetAction, FleetTask } from '../../../protocol/app-server/v104';
+import type { BoardPage, Fleet, FleetAction, FleetTask } from '../../../protocol/app-server/v105';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';

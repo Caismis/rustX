@@ -9,7 +9,7 @@ import { boundedSettings } from "./fixture";
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v104';
+import type { ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v105';
 import { waitForSettingsRevision, openSettingsPage, observedRevision, settingsReady, SettingsSurface } from './settings-harness';
 import { RpcFailure } from '../src/client/errors';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
@@ -21,12 +21,12 @@ afterEach(cleanup);
 class Native {
   connections = 32;
   revision = 'user-1';
-  inheritGuidance?: boolean;
+  guidance?: string;
   application: ConfigurationApplication | null = null;
   projection(): SourceSettings {
     const source = cfg3Source();
     source.user.revision = this.revision;
-    if (this.inheritGuidance !== undefined) source.user.authored = { ...source.user.authored, agent: { agents_md: { inherit: this.inheritGuidance } } };
+    source.global_guidance = { ...source.global_guidance!, revision: this.revision, authored: this.guidance };
     source.process_policy_impacts = { max_connections: 'hot' };
     source.process_bindings = { max_resident_runtimes: 8, max_connections: this.connections };
     source.application = this.application ? structuredClone(this.application) : null;
@@ -146,8 +146,8 @@ it('S4 the acknowledgement-first order converges under the same observation mode
 
 it('S5 automatic convergence never replays the write or rewrites an unsaved draft', async () => {
   const native = new Native(); const s = await open(native);
-  const guidance = () => agentPage().getByRole('switch', { name: 'Automatically load project guidance' });
-  fireEvent.click(guidance());
+  const guidance = () => agentPage().getByRole<HTMLInputElement>('textbox', { name: 'Global instructions' });
+  fireEvent.change(guidance(), { target: { value: 'Draft' } });
   fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard and leave' }));
   const write = await saveHeldWrite(s, native);
@@ -156,7 +156,7 @@ it('S5 automatic convergence never replays the write or rewrites an unsaved draf
   await waitFor(() => expect(sent(s, 'configuration/sourcesRead').length).toBeGreaterThan(2));
   await settleReads(s);
   await expectApplied();
-  expect(guidance().getAttribute('aria-checked')).toBe('true');
+  expect(guidance().value).toBe('');
   expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1);
   expect(sent(s, 'configuration/sourcesRead').length).toBeLessThanOrEqual(3);
   expect(s.requests.every(item => !['thread/resume', 'thread/start', 'turn/start'].includes(item.request.method))).toBe(true);
@@ -198,9 +198,9 @@ it('S7 an equal-version acknowledgement cannot regress a newer authoritative aut
   const read = sent(s, 'configuration/sourcesRead')[1];
   await savePage(s);
   const [write] = sent(s, 'configuration/sourceWrite');
-  native.revision = 'user-2'; native.inheritGuidance = true;
+  native.revision = 'user-2'; native.guidance = 'Previous';
   s.commit(write);
-  native.revision = 'user-3'; native.inheritGuidance = false;
+  native.revision = 'user-3'; native.guidance = 'Updated';
   s.commit(read);
   await deliver(s, read);
   await waitForSettingsRevision('user-3');
@@ -211,7 +211,7 @@ it('S7 an equal-version acknowledgement cannot regress a newer authoritative aut
   await waitForSettingsSave();
   expect(observedRevision('user-3')).toBeTruthy();
   const agent = agentPage();
-  expect(agent.getByRole('switch', { name: 'Automatically load project guidance' }).getAttribute('aria-checked')).toBe('false');
+  expect(agent.getByRole<HTMLInputElement>('textbox', { name: 'Global instructions' }).value).toBe('Updated');
   expect(sent(s, 'configuration/sourceWrite')).toHaveLength(1);
   expect(sent(s, 'configuration/sourcesRead').length).toBe(3);
 });
@@ -559,7 +559,7 @@ it('MCP refresh is one read and an unrelated native source update never replays 
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   await waitFor(() => expect(sent(s, 'configuration/sourcesRead')).toHaveLength(3));
   native.revision = 'user-2';
-  native.inheritGuidance = false;
+  native.guidance = 'Updated';
   native.application = native.applied('1', 'applied');
   await publish(s, native.application);
   await waitFor(() => expect(sent(s, 'configuration/sourcesRead')).toHaveLength(4));

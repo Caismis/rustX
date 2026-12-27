@@ -16,7 +16,12 @@ pub trait SkillTree {
         visit: &mut dyn FnMut(PathBuf) -> io::Result<()>,
     ) -> io::Result<()>;
     fn read_file(&self, path: &Path, bound: u64) -> io::Result<Vec<u8>>;
-    fn frontmatter(&self, path: &Path, signal: &CancellationSignal) -> io::Result<Vec<u8>>;
+    fn frontmatter(
+        &self,
+        path: &Path,
+        signal: &CancellationSignal,
+        revision: &mut Option<String>,
+    ) -> io::Result<Vec<u8>>;
     fn observe(&self, path: &Path);
 }
 
@@ -83,7 +88,13 @@ impl SkillTree for Native {
         rustx_bounded_file::read_with_limit_io(path, bound)
     }
 
-    fn frontmatter(&self, path: &Path, signal: &CancellationSignal) -> io::Result<Vec<u8>> {
+    fn frontmatter(
+        &self,
+        path: &Path,
+        signal: &CancellationSignal,
+        revision: &mut Option<String>,
+    ) -> io::Result<Vec<u8>> {
+        *revision = None;
         super::frontmatter::read(path, signal)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }

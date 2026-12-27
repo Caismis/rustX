@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { CableIcon, MoreHorizontalIcon, SlidersHorizontalIcon, ShieldIcon } from 'lucide-react';
-import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v104';
+import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v105';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -95,19 +95,20 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
   }).filter(entry => `${entry.name} ${entry.description} ${entry.endpoint} ${entry.path}`.toLocaleLowerCase().includes(needle));
   const renderCard = (entry: typeof matches[number]) => {
     const quick = { open: policyName === entry.name, close: () => setPolicyName(undefined), valid: entry.valid };
-    const details = workspaceAvailability?.(entry.name, entry.valid, quick) ?? (source && revision && <AvailabilityDetail
+    const details = group ? workspaceAvailability?.(entry.name, entry.valid, quick) : (source && revision && <AvailabilityDetail
       quick={quick} key={JSON.stringify([listingAuthority, viewDocument?.revision])} family="mcp" name={entry.name} definitionOwner={entry.owner}
       source={source} scope={scope} revision={revision}
       mcpCatalog={entry.valid === false ? undefined : mcpCatalog} />);
     return <CatalogItem key={entry.name}
       name={entry.name} label={tx('settings:extension-detail.mcp-value',{p0:entry.name})} icon={<McpStatusIcon entry={entry} probe={probeStates[entry.name]} scope={scope} mcpCatalog={mcpCatalog} />}
+      subtitle={entry.shadowed ? tx('settings:catalog.overrides', { p0: entry.shadowed }) : undefined}
       description={entry.description} diagnostic={entry.diagnostics[0]} onOpen={onFocus ? () => onFocus({kind:'mcp', name:entry.name}) : undefined}
       controls={<>
         {details}
         {(onFocus || (testConnection && probeAvailable)) && <CardMenu label={tx('resources:card.actions', { p0: entry.name })}
           items={[
             ...(onFocus ? [
-              { id: 'edit', label: tx('workflows:library.edit'), icon: <IconEditOutline16 /> },
+              { id: 'edit', label: tx(group ? 'settings:catalog.edit-original' : 'workflows:library.edit'), icon: <IconEditOutline16 /> },
               { id: 'permissions', label: tx('resources:mcp.permissions'), icon: <ShieldIcon /> },
             ] : []),
             ...(details ? [{ id: 'availability', label: tx('resources:mcp.availability'), icon: <SlidersHorizontalIcon /> }] : []),

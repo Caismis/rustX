@@ -13687,6 +13687,15 @@
         "enabled_by_default": {
           "type": "boolean"
         },
+        "paused": {
+          "type": "boolean"
+        },
+        "pause_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "operation_revision": {
           "type": [
             "string",
@@ -13985,6 +13994,13 @@
               "description": "The candidate package directory.",
               "type": "string"
             },
+            "revision": {
+              "description": "Marker stamp when the entry was readable.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "cause": {
               "description": "The preserved typed validation cause.",
               "$ref": "#/$defs/SkillPackageError"
@@ -13999,6 +14015,48 @@
             "source",
             "package",
             "cause"
+          ]
+        },
+        {
+          "description": "A host decision has paused this source for the selected target.",
+          "type": "object",
+          "properties": {
+            "source": {
+              "$ref": "#/$defs/SkillSource"
+            },
+            "package": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "paused"
+            }
+          },
+          "required": [
+            "kind",
+            "source",
+            "package"
+          ]
+        },
+        {
+          "description": "The host could not establish this source's activation decision.",
+          "type": "object",
+          "properties": {
+            "source": {
+              "$ref": "#/$defs/SkillSource"
+            },
+            "package": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "decision_unavailable"
+            }
+          },
+          "required": [
+            "kind",
+            "source",
+            "package"
           ]
         },
         {
@@ -31756,17 +31814,6 @@
             }
           ]
         },
-        "skill_selection_mode": {
-          "description": "Merged root Agent Skill selector at this scope. Null means unavailable.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PluginSelectionMode"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "diagnostics": {
           "type": "array",
           "items": {
@@ -32013,15 +32060,6 @@
             "status"
           ]
         }
-      ]
-    },
-    "PluginSelectionMode": {
-      "type": "string",
-      "enum": [
-        "absent",
-        "disabled",
-        "all",
-        "exact"
       ]
     },
     "PluginDiagnostic": {
@@ -32994,6 +33032,15 @@
         "execution_client"
       ]
     },
+    "PluginSelectionMode": {
+      "type": "string",
+      "enum": [
+        "absent",
+        "disabled",
+        "all",
+        "exact"
+      ]
+    },
     "PluginPreparation": {
       "type": "string",
       "enum": [
@@ -33864,16 +33911,6 @@
             }
           ]
         },
-        "skills": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentSkillSelection"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "context": {
           "anyOf": [
             {
@@ -33901,16 +33938,6 @@
           "items": {
             "$ref": "#/$defs/WorkflowId"
           }
-        },
-        "agents_md": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentProjectInstructionsDocument"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "additionalProperties": false
@@ -34164,23 +34191,6 @@
       },
       "additionalProperties": false
     },
-    "AgentSkillSelection": {
-      "description": "Prompt visibility within a frozen Skill catalog; never filesystem authority.",
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "all"
-          ]
-        },
-        {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      ]
-    },
     "ContextLayer": {
       "type": "object",
       "properties": {
@@ -34193,17 +34203,6 @@
               "type": "null"
             }
           ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "AgentProjectInstructionsDocument": {
-      "description": "Whether to include the automatically discovered AGENTS.md guidance chain.",
-      "type": "object",
-      "properties": {
-        "inherit": {
-          "type": "boolean",
-          "default": true
         }
       },
       "additionalProperties": false
@@ -34374,24 +34373,6 @@
             "null"
           ],
           "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
-        },
-        "skills": {
-          "description": "Skill descriptions advertised in the prompt: \"all\", exact names, or [].",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentSkillSelection"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "agents_md": {
-          "description": "The project-instruction policy of this agent.",
-          "$ref": "#/$defs/AgentProjectInstructionsDocument",
-          "default": {
-            "inherit": true
-          }
         },
         "permissions": {
           "description": "Source-default three-mode permission object (Issue #544).",
@@ -35809,6 +35790,7 @@
         "repair_sequence",
         "user_resource_root",
         "global_guidance",
+        "workspace_guidance",
         "workspace_resource_root",
         "runtime_root",
         "user_mcp",
@@ -36107,6 +36089,16 @@
           "type": "string"
         },
         "global_guidance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceView3"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workspace_guidance": {
           "anyOf": [
             {
               "$ref": "#/$defs/SourceView3"
@@ -36700,6 +36692,24 @@
       "description": "A complete named Agent resource profile.",
       "type": "object",
       "properties": {
+        "skills": {
+          "description": "Skill descriptions advertised in the prompt: \"all\", exact names, or [].",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentSkillSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agents_md": {
+          "description": "The project-instruction policy of this agent.",
+          "$ref": "#/$defs/AgentProjectInstructionsDocument",
+          "default": {
+            "inherit": true
+          }
+        },
         "inherit": {
           "anyOf": [
             {
@@ -36787,24 +36797,6 @@
           ],
           "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
         },
-        "skills": {
-          "description": "Skill descriptions advertised in the prompt: \"all\", exact names, or [].",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentSkillSelection"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "agents_md": {
-          "description": "The project-instruction policy of this agent.",
-          "$ref": "#/$defs/AgentProjectInstructionsDocument",
-          "default": {
-            "inherit": true
-          }
-        },
         "permissions": {
           "description": "Source-default three-mode permission object (Issue #544).",
           "anyOf": [
@@ -36815,6 +36807,34 @@
               "type": "null"
             }
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentSkillSelection": {
+      "description": "Prompt visibility within a frozen Skill catalog; never filesystem authority.",
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "all"
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "AgentProjectInstructionsDocument": {
+      "description": "Whether to include the automatically discovered AGENTS.md guidance chain.",
+      "type": "object",
+      "properties": {
+        "inherit": {
+          "type": "boolean",
+          "default": true
         }
       },
       "additionalProperties": false
@@ -50089,6 +50109,25 @@
           ]
         },
         {
+          "type": "object",
+          "properties": {
+            "document": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "workspace_guidance"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
           "description": "Explicit repair of a configuration document violating its source contract. Never used\nfor ordinary semantic-unit editing and never accepts an invalid source.",
           "type": "object",
           "properties": {
@@ -50207,6 +50246,27 @@
             "kind",
             "name",
             "authored"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "paused": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "skill_paused"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name",
+            "paused"
           ]
         },
         {
@@ -50517,27 +50577,6 @@
         {
           "type": "object",
           "properties": {
-            "name": {
-              "type": "string"
-            },
-            "selected": {
-              "type": "boolean"
-            },
-            "unit": {
-              "type": "string",
-              "const": "plugin_skill_selected"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "unit",
-            "name",
-            "selected"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
             "binding": {
               "$ref": "#/$defs/PluginBindingKey"
             },
@@ -50570,29 +50609,6 @@
             "unit",
             "binding",
             "raw_server"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "authored": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/AgentSkillSelection"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "unit": {
-              "type": "string",
-              "const": "skills"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "unit"
           ]
         },
         {
@@ -50697,29 +50713,6 @@
             "unit": {
               "type": "string",
               "const": "description"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "unit"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "authored": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/AgentProjectInstructionsDocument"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "unit": {
-              "type": "string",
-              "const": "project_guidance"
             }
           },
           "additionalProperties": false,

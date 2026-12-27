@@ -15,12 +15,11 @@ test('Workspace settings save permissions and features, and keep configuration r
     await openWorkspaceSettings(page, 'Workspace A');
     const settings = page.getByRole('region', { name: 'Settings', exact: true });
     await openSettingsPage(page, 'Agent');
-    await enableWorkspaceCustomization(page);
     await expect(settings.getByRole('form', { name: 'Global instructions', exact: true })).toHaveCount(0);
-    const guidance = settings.getByRole('form', { name: 'Project guidance', exact: true });
-    await guidance.getByRole('switch', { name: 'Automatically load project guidance' }).uncheck();
+    const guidance = settings.getByRole('form', { name: 'Workspace instructions', exact: true });
+    await guidance.getByRole('textbox').fill('Check workspace changes.');
     await savePage(settings);
-    expect(readFileSync(`${fixture.workspaceA}/rustx.toml`, 'utf8')).toContain('inherit = false');
+    expect(readFileSync(`${fixture.workspaceA}/AGENTS.md`, 'utf8')).toBe('Check workspace changes.');
     await expect(settings.getByRole('form', { name: 'Instructions', exact: true })).toHaveCount(0);
 
     await openSettingsPage(page, 'Tools & Permissions');

@@ -21,6 +21,7 @@ const MAX_IGNORE_PATTERNS: usize = 8192;
 
 pub enum Discovery<'a> {
     File(&'a Path),
+    Inaccessible(&'a Path),
     Directory(&'a Path, bool),
     Link(&'a Path),
 }
@@ -159,7 +160,7 @@ impl Scanner<'_> {
     fn children(&mut self, path: &Path, depth: usize) -> std::io::Result<()> {
         let marker = path.join(SKILL_MARKDOWN_FILE);
         let marker_kind = self.entry(&marker)?.map(|entry| entry.kind);
-        let package = marker_kind == Some(EntryKind::RegularFile) && !self.ignored(&marker, false);
+        let package = marker_kind.is_some() && !self.ignored(&marker, false);
         (self.emit)(Discovery::Directory(path, package))?;
         if package {
             (self.emit)(Discovery::File(&marker))?;
@@ -176,7 +177,9 @@ impl Scanner<'_> {
             } else {
                 match self.entry(&entry) {
                     Ok(entry) => entry.map(|entry| entry.kind),
-                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                        return (self.emit)(Discovery::Inaccessible(&entry));
+                    }
                     Err(error) => return Err(error),
                 }
             };
@@ -187,9 +190,10 @@ impl Scanner<'_> {
                 return Ok(());
             }
             if kind == EntryKind::Directory {
-                if let Err(error) = self.visit(&entry, depth + 1)
-                    && error.kind() != io::ErrorKind::PermissionDenied
-                {
+                if let Err(error) = self.visit(&entry, depth + 1) {
+                    if error.kind() == io::ErrorKind::PermissionDenied {
+                        return (self.emit)(Discovery::Inaccessible(&entry));
+                    }
                     return Err(error);
                 }
             } else if kind == EntryKind::RegularFile && is_markdown(&entry) && depth == 0 {
@@ -298,8 +302,13 @@ mod tests {
             Native.read_file(path, bound)
         }
 
-        fn frontmatter(&self, path: &Path, signal: &CancellationSignal) -> io::Result<Vec<u8>> {
-            Native.frontmatter(path, signal)
+        fn frontmatter(
+            &self,
+            path: &Path,
+            signal: &CancellationSignal,
+            revision: &mut Option<String>,
+        ) -> io::Result<Vec<u8>> {
+            Native.frontmatter(path, signal, revision)
         }
 
         fn observe(&self, path: &Path) {

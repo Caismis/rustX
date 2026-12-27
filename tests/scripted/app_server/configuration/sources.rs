@@ -42,15 +42,42 @@ async fn global_guidance_uses_its_own_revision_and_cannot_be_written_by_a_worksp
     let workspace = SourceTarget::Workspace {
         directory: fixture.workspaces[0].clone(),
     };
-    assert!(
+    let sources = fixture.manager.source_settings(&workspace).await.unwrap();
+    assert_eq!(
+        sources.global_guidance.unwrap().authored.as_deref(),
+        Some("Edited outside the WebUI")
+    );
+    let project = sources.workspace_guidance.unwrap();
+    assert_eq!(project.path, fixture.workspaces[0].join("AGENTS.md"));
+    let update = SourceMutation::WorkspaceGuidance {
+        document: Some("Workspace only".into()),
+    };
+    let saved = fixture
+        .manager
+        .write_source_settings(&workspace, project.revision.clone(), update.clone())
+        .await
+        .unwrap();
+    assert!(matches!(
         fixture
             .manager
-            .source_settings(&workspace)
-            .await
-            .unwrap()
-            .global_guidance
-            .is_none()
+            .write_source_settings(&workspace, project.revision, update)
+            .await,
+        Err(SourceSettingsError::Source(SettingsError::Conflict { .. }))
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&project.path).unwrap(),
+        "Workspace only"
     );
+    fixture
+        .manager
+        .write_source_settings(
+            &workspace,
+            saved.revision,
+            SourceMutation::WorkspaceGuidance { document: None },
+        )
+        .await
+        .unwrap();
+    assert!(!project.path.exists());
     assert!(matches!(
         fixture
             .manager
@@ -468,19 +495,12 @@ async fn c11_c12_model_selection_and_source_authoring_have_disjoint_durable_owne
         let after = f.manager.source_settings(&target).await.unwrap();
         assert_eq!(after.user, sources.user);
         assert_eq!(after.workspace, sources.workspace);
-        std::fs::write(f.workspaces[0].join("AGENTS.md"), "new source guidance").unwrap();
         f.manager
             .write_source_settings(
                 &target,
-                after.workspace.unwrap().revision,
-                SourceMutation::Config {
-                    mutation: ConfigMutation::ProjectGuidance {
-                        authored: Some(
-                            crate::local_runtime::config::AgentProjectInstructionsDocument {
-                                inherit: true,
-                            },
-                        ),
-                    },
+                after.workspace_guidance.unwrap().revision,
+                SourceMutation::WorkspaceGuidance {
+                    document: Some("new source guidance".into()),
                 },
             )
             .await

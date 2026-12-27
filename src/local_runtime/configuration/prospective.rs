@@ -107,7 +107,6 @@ impl ProspectiveSessionConfig {
         config.mcp_startup_policy = super::super::config::McpStartupPolicyDocument::default();
         config.subagents = super::super::config::SubagentsDocument::default();
         config.agent.model = None;
-        config.agent.agents_md = super::super::config::AgentProjectInstructionsDocument::default();
         let demand = super::super::composition::admitted_source_demand(
             &config,
             &self.subagents,
@@ -216,8 +215,7 @@ impl ProspectiveSessionConfig {
     }
 
     pub(crate) fn same_context(&self, other: &Self) -> bool {
-        self.config.agent.agents_md == other.config.agent.agents_md
-            && self.project_context_files == other.project_context_files
+        self.project_context_files == other.project_context_files
     }
 
     pub(crate) fn same_skill_catalog(&self, other: &Self) -> bool {
@@ -455,19 +453,8 @@ impl ProspectiveSessionConfig {
     }
 
     pub(crate) fn retaining_context_from(mut self, adopted: &Self) -> Self {
-        let config = std::sync::Arc::make_mut(&mut self.config);
-        config
-            .agent
-            .agents_md
-            .clone_from(&adopted.config.agent.agents_md);
         self.project_context_files
             .clone_from(&adopted.project_context_files);
-        let context = self.effective.agent.get_or_insert_with(Default::default);
-        context.agents_md = adopted
-            .effective
-            .agent
-            .as_ref()
-            .and_then(|agent| agent.agents_md.clone());
         copy_unit_provenance(
             &mut self.provenance,
             &adopted.provenance,

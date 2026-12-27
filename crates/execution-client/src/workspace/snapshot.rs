@@ -9,11 +9,44 @@ use sha2::{Digest as _, Sha256};
 
 use super::{optional, require};
 
-const PEM: &[u8] = b"-----BEGIN PRIVATE KEY-----";
+const PRIVATE_KEY: &[u8] = b"PRIVATE KEY-----";
+
+fn private_asset(leaf: &str) -> bool {
+    let name = leaf.to_ascii_lowercase();
+    let (stem, _) = name.split_once('.').unwrap_or((&name, ""));
+    name.starts_with('.')
+        || matches!(
+            stem,
+            "credentials"
+                | "credential"
+                | "secrets"
+                | "secret"
+                | "token"
+                | "tokens"
+                | "auth"
+                | "client_secret"
+                | "application_default_credentials"
+                | "service-account"
+                | "id_rsa"
+                | "id_dsa"
+                | "id_ecdsa"
+                | "id_ed25519"
+                | "id_ecdsa_sk"
+                | "id_ed25519_sk"
+        )
+        || name.starts_with("client_secret_")
+        || name.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(
+                ext,
+                "pem" | "key" | "p12" | "pfx" | "ppk" | "jks" | "keystore" | "env"
+            )
+        })
+}
 
 #[derive(Default, PartialEq, Eq)]
 pub(super) struct Snapshot {
     pub(super) files: BTreeMap<String, (bool, Vec<u8>)>,
+    python_omitted: bool,
     physical_revisions: BTreeMap<String, String>,
     bytes: usize,
     entries: usize,
@@ -31,7 +64,10 @@ enum Collection {
 
 impl Snapshot {
     pub(super) fn inspect(root: &PackageDirectory) -> io::Result<Self> {
-        let mut snapshot = Self::default();
+        let mut snapshot = Self {
+            python_omitted: optional(root.entry_metadata(Path::new(".agents/tools")))?.is_some(),
+            ..Self::default()
+        };
         for file in ["AGENTS.md", "rustx.toml", ".agents/mcp.toml"] {
             snapshot.include(root, Path::new(file))?;
         }
@@ -79,15 +115,23 @@ impl Snapshot {
             let meta = dir.entry_metadata(&name)?;
             require(meta.is_directory || meta.is_file)?;
             if !matches!(kind, Collection::Staged)
-                && (matches!(
-                    leaf,
-                    ".git" | "node_modules" | "__pycache__" | ".venv" | ".cache" | ".DS_Store"
-                ) || name.extension().is_some_and(|ext| ext == "pyc"))
+                && (matches!(kind, Collection::Bundle) && private_asset(leaf)
+                    || matches!(
+                        leaf,
+                        ".git" | "node_modules" | "__pycache__" | ".venv" | ".cache" | ".DS_Store"
+                    )
+                    || name.extension().is_some_and(|ext| ext == "pyc"))
             {
                 continue;
             }
             if matches!(kind, Collection::Skills | Collection::Definitions(_))
                 && leaf.starts_with('.')
+            {
+                continue;
+            }
+            if matches!(kind, Collection::Definitions("toml"))
+                && path == Path::new(".agents/agents")
+                && matches!(leaf, "explore.toml" | "general-purpose.toml")
             {
                 continue;
             }
@@ -139,7 +183,11 @@ impl Snapshot {
                 && root.entry_metadata(path)?.revision == meta.revision,
         )?;
         self.bytes += bytes.len();
-        require(!bytes.windows(PEM.len()).any(|part| part == PEM))?;
+        require(
+            !bytes
+                .windows(PRIVATE_KEY.len())
+                .any(|part| part == PRIVATE_KEY),
+        )?;
         if !key.starts_with(".agents/skills/") {
             let text = std::str::from_utf8(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
             require(!text.contains('\0'))?;
@@ -171,7 +219,18 @@ impl Snapshot {
     }
 
     pub(super) fn digest(&self) -> String {
+        self.digest_with_omission(self.python_omitted)
+    }
+
+    pub(super) fn matches_staged_digest(&self, digest: &str) -> bool {
+        [false, true]
+            .into_iter()
+            .any(|omitted| self.digest_with_omission(omitted) == digest)
+    }
+
+    fn digest_with_omission(&self, omitted: bool) -> String {
         let mut hash = Sha256::new();
+        hash.update([u8::from(omitted)]);
         for (name, (executable, bytes)) in &self.files {
             hash.update((name.len() as u64).to_be_bytes());
             hash.update(name);
@@ -186,11 +245,13 @@ impl Snapshot {
         WorkspaceResult {
             files: self.files.keys().cloned().collect(),
             digest: self.digest(),
+            python_omitted: self.python_omitted,
             config: self
                 .files
                 .get("rustx.toml")
                 .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned()),
             directory: None,
+            user_sources: Vec::new(),
         }
     }
 }

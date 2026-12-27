@@ -1,8 +1,5 @@
 use super::*;
-use crate::local_runtime::config::{
-    McpStartupPolicyDocument, ModelTimeoutPolicyDocument, SubagentsDocument,
-    ToolDeadlinePolicyDocument,
-};
+use crate::local_runtime::config::{McpStartupPolicyDocument, SubagentsDocument};
 
 fn parse(text: &str) -> RuntimeLayer {
     crate::toml_authoring::parse(text.as_bytes()).unwrap()
@@ -131,7 +128,7 @@ fn incomplete_higher_model_selection_does_not_borrow_lower_identity() {
 }
 
 #[test]
-fn timeout_and_deadline_objects_never_splice() {
+fn timeout_and_deadline_fields_inherit_independently() {
     let (config, origins) = effective(
         LOWER,
         "[model_timeout_policy]\nresponse_start_timeout_seconds = 0.888\n[tool_deadline_policy]\nhard_deadline_seconds = 0.777",
@@ -145,7 +142,7 @@ fn timeout_and_deadline_objects_never_splice() {
     );
     assert_eq!(
         config.model_timeout_policy.stream_idle_timeout_seconds,
-        ModelTimeoutPolicyDocument::default().stream_idle_timeout_seconds
+        Seconds::from_millis(5678)
     );
     assert_eq!(
         config
@@ -156,32 +153,31 @@ fn timeout_and_deadline_objects_never_splice() {
     );
     assert_eq!(
         config.tool_deadline_policy.idle_liveness_seconds,
-        ToolDeadlinePolicyDocument::default().idle_liveness_seconds
+        Some(Seconds::from_millis(8765))
     );
-    assert_eq!(
-        origins["model_timeout_policy.stream_idle_timeout_seconds"],
-        workspace()
-    );
-    assert_eq!(
-        origins["tool_deadline_policy.idle_liveness_seconds"],
-        workspace()
-    );
+    for key in [
+        "model_timeout_policy.stream_idle_timeout_seconds",
+        "tool_deadline_policy.idle_liveness_seconds",
+    ] {
+        assert!(matches!(origins[key], Origin::User { .. }));
+    }
+    for key in [
+        "model_timeout_policy.response_start_timeout_seconds",
+        "tool_deadline_policy.hard_deadline_seconds",
+    ] {
+        assert_eq!(origins[key], workspace());
+    }
 }
 
 #[test]
-fn explicit_empty_policy_objects_reset_to_domain_defaults() {
+fn empty_timeout_tables_inherit_both_fields() {
     let (config, _) = effective(
         LOWER,
         "[model_timeout_policy]\n[tool_deadline_policy]\n[subagents]",
     );
-    assert_eq!(
-        config.model_timeout_policy,
-        ModelTimeoutPolicyDocument::default()
-    );
-    assert_eq!(
-        config.tool_deadline_policy,
-        ToolDeadlinePolicyDocument::default()
-    );
+    let (lower, _) = effective(LOWER, "");
+    assert_eq!(config.model_timeout_policy, lower.model_timeout_policy);
+    assert_eq!(config.tool_deadline_policy, lower.tool_deadline_policy);
     assert_eq!(config.subagents, SubagentsDocument::default());
 }
 
@@ -467,4 +463,31 @@ fn enabled_workflows_accumulate_across_scopes() {
         1,
         "a Workspace never disables a Global Workflow"
     );
+}
+
+#[test]
+fn workspace_cannot_raise_permission_or_reenable_disabled_tools() {
+    use crate::capabilities::selection::SourceExposure;
+    use crate::runtime::ApprovalMode;
+    let project = "approval_mode = 'full_access'\n[agent.tools.native]\nedit = 'direct'";
+    for (value, mode) in [
+        ("", ApprovalMode::Plan),
+        ("approval_mode = 'plan'", ApprovalMode::Plan),
+        ("approval_mode = 'automatic'", ApprovalMode::Automatic),
+    ] {
+        let (config, origins) = effective(
+            &format!("{value}\n{LOWER}\n[agent.tools.native]\nedit = 'disabled'"),
+            project,
+        );
+        assert_eq!(config.approval_mode, mode);
+        assert_eq!(config.agent.tools.native["edit"], SourceExposure::Disabled);
+        assert!(matches!(
+            origins["agent.tools.native.edit"],
+            Origin::User { .. }
+        ));
+        assert!(!matches!(
+            origins["approval_mode"],
+            Origin::Workspace { .. }
+        ));
+    }
 }

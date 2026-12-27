@@ -498,7 +498,19 @@ fn cfg3_offline_agent_shadowing_has_zero_external_effects() {
     );
     assert!(!report.render(true).contains("SENTINEL"));
     f.project(json!({"agent":{"agents":["reviewer"]}}));
-    assert!(analyze(&f.request, &f.host).is_err());
+    let ((report, launch), effects) = super::static_effects::measure(|| {
+        super::diagnostics::inspect("config_show", &f.request, &f.host)
+    });
+    assert_eq!(effects, [0; 11]);
+    assert!(launch.is_some());
+    assert!(
+        report
+            .capabilities
+            .unwrap()
+            .resource_diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.file.as_ref() == Some(&project))
+    );
 }
 
 #[cfg(unix)]
@@ -1593,7 +1605,6 @@ async fn bom_instructions_are_valid_for_root_and_named_agents_with_inheritance_d
         "\u{feff}Workspace guidance",
     )
     .unwrap();
-    f.project(json!({"agent":{"agents_md":{"inherit":false}}}));
     f.role(
         false,
         "reader",
@@ -1608,7 +1619,11 @@ async fn bom_instructions_are_valid_for_root_and_named_agents_with_inheritance_d
     );
     let product = compose_admitted(&launch).await.unwrap();
     let resources = product.runtime().runtime_resources();
-    assert_eq!(resources.project_instructions(), None);
+    let instructions = resources.project_instructions().unwrap();
+    assert!(
+        instructions.find("Global guidance").unwrap()
+            < instructions.find("Workspace guidance").unwrap()
+    );
     let reader = resources
         .subagents()
         .get(&crate::runtime::subagent::SubagentName::parse("reader").unwrap())
@@ -2104,9 +2119,7 @@ fn optional_explicit_malformed_and_typed_rejections_are_distinct() {
         std::fs::write(f.host.launch_directory.join("rustx.toml"), text).unwrap();
         assert!(resolve(&f.request, &f.host).is_err(), "{text}");
     }
-    f.project(
-        json!({"agent":{"skills":[]}, "context":{"summary_output_cap":{"mode":"model_limit"}}}),
-    );
+    f.project(json!({"context":{"summary_output_cap":{"mode":"model_limit"}}}));
     assert!(
         resolve(&f.request, &f.host)
             .unwrap_err()
@@ -2245,7 +2258,7 @@ async fn minimal_native_composition_and_frozen_launch_ignore_later_config_edits(
     assert_eq!(launch.config.initial_model().model.to_string(), "host/one");
     assert_eq!(launch.config.agent_id.as_str(), "rustx");
     assert!(launch.config.mcp_servers.is_empty());
-    assert_eq!(launch.config.agent.skills, None);
+
     product.shutdown().await.unwrap();
     assert!(
         resolve(&f.request, &f.host).is_err(),
@@ -2271,7 +2284,7 @@ async fn resolution_and_composition_failures_preserve_published_session_selectio
     f.project(json!({"agent": {"skills": ["missing-skill"]}}));
     assert!(
         analyze(&f.request, &f.host).is_err(),
-        "selected invalid resources reject prospective admission"
+        "removed skill restrictions require manual repair"
     );
     assert_eq!(before, std::fs::read(&catalog).unwrap());
 }
@@ -2740,7 +2753,7 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
         json!({"optional": {"command": "must-never-spawn", "env": {"TOKEN": "SECRET_SOURCE_ENV"}}}),
     );
     f.project(json!({
-        "agent": {"tools": {"native": {"read":"direct"}, "sources": {"optional": {"exposure":"direct","selection":["inspect"]}}}, "skills": "all", "workflows": ["example"]}
+        "agent": {"tools": {"native": {"read":"direct"}, "sources": {"optional": {"exposure":"direct","selection":["inspect"]}}}, "workflows": ["example"]}
     }));
     f.role(false, "reviewer", json!({"description":"Review", "tools":{"native": {"read":"direct"},"sources":{"absent":{"exposure":"direct","selection":["inspect"]}}}, "skills":["review"]}), "SECRET_AGENT_BODY");
     for root in [

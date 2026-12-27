@@ -174,6 +174,7 @@ pub(crate) struct RepairPlan {
 pub(crate) enum Uneditable {
     NotUtf8,
     RemovedContext,
+    RemovedPolicy(&'static str),
     ObsoleteDuration(&'static str),
     ObsoleteTools,
     Syntax {
@@ -191,6 +192,7 @@ impl Uneditable {
             }
             Self::ObsoleteDuration(path) => format!("{path} is obsolete; express this duration in seconds with the current field name"),
             Self::ObsoleteTools => super::super::authoring::OBSOLETE_TOOLS_DIAGNOSTIC.into(),
+            Self::RemovedPolicy(key) => super::super::authoring::removed_policy_diagnostic(key),
             Self::RemovedContext => super::super::authoring::REMOVED_CONTEXT_DIAGNOSTIC.into(),
             Self::Syntax { line, column } => format!(
                 "malformed TOML at line {}, column {}; syntax is never repaired automatically",
@@ -244,6 +246,9 @@ pub(crate) fn plan(bytes: &[u8]) -> Result<RepairPlan, Uneditable> {
             column: prefix.map(|s| s.rsplit('\n').next().unwrap_or_default().chars().count() + 1),
         }
     })?;
+    if let Some(key) = super::super::authoring::removed_policy(&document) {
+        return Err(Uneditable::RemovedPolicy(key));
+    }
     if super::super::authoring::has_removed_context(&document) {
         return Err(Uneditable::RemovedContext);
     }

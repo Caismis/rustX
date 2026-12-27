@@ -1,3 +1,4 @@
+import { openSettingsPage } from './shell-actions';
 const fixtureOrigin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
 import { test, expect } from '@playwright/test';
 import { expectStableScreenshot } from './screenshot';
@@ -50,6 +51,7 @@ for (const mode of ['settled', 'streaming', 'tools', 'error', 'approval', 'quest
  if (mode === 'selectors') {
  await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+ await openSettingsPage(page, 'General');
  await page.getByRole('group', { name: 'Appearance', exact: true }).getByRole('button', { name: 'Dark', exact: true }).click();
  await page.getByRole('button', { name: 'Home' }).click();
  await expectStableScreenshot(page, 'agent-dark-desktop.png');

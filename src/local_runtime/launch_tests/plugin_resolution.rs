@@ -471,7 +471,7 @@ Native instructions
     )
     .unwrap();
     fixture.user(json!({
-        "agent": {"model": {"model": "host/one"}, "skills": ["cad:review", "docs:review", "review"]},
+        "agent": {"model": {"model": "host/one"}},
         "plugin_packages": {"cad": {"enabled": true}, "docs": {"enabled": true}}
     }));
     let config = manager.resolve_session(&workspace).unwrap();

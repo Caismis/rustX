@@ -9,9 +9,12 @@ use std::{path::Path, sync::Arc};
 
 mod display;
 mod operations;
+mod pauses;
 use display::{SkillDisplay, read_display};
 pub use display::{SkillDisplayWrite, SkillIconUpload};
+pub(super) use pauses::apply_skill_pauses;
 
+const SKILL_DIAGNOSTICS_LIMIT: usize = 32;
 const SKILL_PAGE_DATA_BYTES: usize = 131_072;
 const SKILL_DESCRIPTION_PREVIEW_BYTES: usize = 4096;
 
@@ -23,6 +26,10 @@ pub struct SkillDescriptor {
     pub metadata_revision: String,
     pub disable_model_invocation: bool,
     pub enabled_by_default: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,6 +56,7 @@ pub struct SkillContent {
 fn descriptor(
     package: &crate::skills::SkillPackage,
     provenance: &SkillProvenance,
+    decision: Option<pauses::Decision>,
     authoring_collection: Option<&Path>,
     endpoint: Option<&LocalExecutionEndpoint>,
 ) -> Result<Option<SkillDescriptor>, SettingsError> {
@@ -74,6 +82,8 @@ fn descriptor(
         provenance: provenance.clone(),
         disable_model_invocation: package.disable_model_invocation(),
         enabled_by_default: package.enabled_by_default(),
+        paused: decision.as_ref().is_some_and(|decision| decision.paused),
+        pause_revision: decision.and_then(|decision| decision.revision),
         operation_revision,
         metadata_revision: digest(&package.definition())
             .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?,
@@ -177,6 +187,20 @@ pub(super) fn delete_bound_skill(
         expected: expected.into(),
         actual,
     };
+    if expected.starts_with("restore:") {
+        let restore =
+            operations::Restore::capture(endpoint.workspace(), Some(endpoint), &discovery, name)
+                .ok_or_else(|| conflict("missing".into()))?;
+        if restore.revision != expected {
+            return Err(conflict(restore.revision));
+        }
+        restore
+            .bound
+            .ok_or(SettingsError::Invalid)?
+            .retire(endpoint)
+            .map_err(super::plugin_management::directory::source_io)?;
+        return Ok("missing".into());
+    }
     let package = package.ok_or_else(|| conflict("missing".into()))?;
     let operation = operations::BoundOperation::capture(package, endpoint)
         .map_err(super::plugin_management::directory::source_io)?
@@ -320,6 +344,39 @@ fn read_instructions(
     ))
 }
 
+fn project_restore_revisions(
+    target: &SourceTarget,
+    endpoint: Option<&LocalExecutionEndpoint>,
+    discovery: &mut crate::skills::SkillDiscoveryOutcome,
+) {
+    let Some(workspace) = target.workspace() else {
+        return;
+    };
+    for fact in discovery
+        .diagnostics
+        .iter_mut()
+        .take(SKILL_DIAGNOSTICS_LIMIT)
+    {
+        let SkillDiagnostic::PackageInvalid {
+            source: crate::skills::SkillSource::Workspace,
+            package,
+            revision,
+            ..
+        } = fact
+        else {
+            continue;
+        };
+        *revision = discovery
+            .invalid
+            .iter()
+            .find(|row| row.location == *package)
+            .and_then(|row| {
+                operations::Restore::from_marker(workspace, endpoint, row, revision.as_deref()?)
+            })
+            .map(|operation| operation.revision);
+    }
+}
+
 impl SessionRuntimeManager {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn skill_page(
@@ -339,7 +396,8 @@ impl SessionRuntimeManager {
             let _owner = owner;
             #[cfg(test)]
             native_gate(&configuration.sources.config_path);
-            let discovered = discover(&configuration, &target, endpoint.as_ref())?;
+            let mut discovered = discover(&configuration, &target, endpoint.as_ref())?;
+            project_restore_revisions(&target, endpoint.as_deref(), &mut discovered);
             let mut descriptors = Vec::new();
             let mut all_diagnostics = discovered.diagnostics;
             for package in &discovered.packages {
@@ -354,9 +412,22 @@ impl SessionRuntimeManager {
                     package.source(),
                     endpoint.is_some(),
                 );
+                let decision = pauses::inspect(
+                    &configuration.sources.runtime_root,
+                    target.workspace(),
+                    endpoint.as_deref(),
+                    package,
+                );
+                if let Some(fact) = decision
+                    .as_ref()
+                    .and_then(|decision| decision.diagnostic(package))
+                {
+                    all_diagnostics.push(fact);
+                }
                 match descriptor(
                     package,
                     provenance,
+                    decision,
                     collection.as_deref(),
                     endpoint.as_deref(),
                 )? {
@@ -394,7 +465,7 @@ impl SessionRuntimeManager {
             let next_offset = (offset + data.len() < total).then_some(offset + data.len());
             let mut diagnostics = Vec::new();
             let diagnostic_count = all_diagnostics.len();
-            for diagnostic in all_diagnostics.into_iter().take(32) {
+            for diagnostic in all_diagnostics.into_iter().take(SKILL_DIAGNOSTICS_LIMIT) {
                 diagnostics.push(diagnostic);
                 if !rustx_bounded_file::json_fits(&diagnostics, 65_536) {
                     diagnostics.pop();
@@ -461,6 +532,12 @@ impl SessionRuntimeManager {
             let skill = descriptor(
                 package,
                 provenance,
+                pauses::inspect(
+                    &configuration.sources.runtime_root,
+                    target.workspace(),
+                    endpoint.as_deref(),
+                    package,
+                ),
                 collection.as_deref(),
                 endpoint.as_deref(),
             )?

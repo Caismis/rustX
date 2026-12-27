@@ -10,7 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { writeWorkspaceSettings, type SettingsUpload } from '../shared/workspaces/settings-upload.ts';
 import { sameEndpoint } from '../shared/workspaces/endpoint.ts';
 import { settlementFailureKind, WorkspaceHostError, WorkspaceRegisteredElsewhere, type WorkspaceLaunchFailure } from '../shared/workspaces/host.ts';
-import type { ManagedWorkspaceLookup, ManagedWorkspaceRequest, ProductHostWorkspace, ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog,  SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkspacePluginOperation, WorkspacePluginResult, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../shared/workspaces/host.ts';
+import type { TemplatePreview, ManagedWorkspaceLookup, ManagedWorkspaceRequest, ProductHostWorkspace, ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog,  SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkspacePluginOperation, WorkspacePluginResult, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../shared/workspaces/host.ts';
 import { AppServerClient, AppServerRequestError } from '../../tui/src/app-server/client.ts';
 import { WebSocketTransport } from '../../tui/src/app-server/websocket-transport.ts';
 import { DesktopAdapter } from './desktop.ts';
@@ -336,7 +336,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       throw error;
     }
   }
-  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../shared/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v104.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
+  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../shared/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v105.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
     this.mutationScope(scope); validateDeliveryObservation(read, file);
     if (this.config.nativeFilesystem !== 'shared') throw new Error('Native filesystem observation unavailable on this Product Host');
     const probe = async (signal: AbortSignal) => {
@@ -637,7 +637,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   async inspectTemplate(scope: WorkspaceAuthorityScope, id: string, signal?: AbortSignal) {
     this.mutationScope(scope);
     this.cwd(id);
-    return this.requestWorkspace<{ files: string[]; revision: string }>({ operation: 'inspect-template', workspace_id: id }, signal);
+    return this.requestWorkspace<TemplatePreview>({ operation: 'inspect-template', workspace_id: id }, signal);
   }
   async setTemplateEligibility(scope: WorkspaceAuthorityScope, id: string, eligible: boolean, revision?: string) {
     await this.lane(id, async () => {
@@ -649,7 +649,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   async createManagedWorkspace(scope: WorkspaceAuthorityScope, input: ManagedWorkspaceRequest, signal?: AbortSignal) {
     this.mutationScope(scope);
     const row = await this.requestWorkspace<ClientWorkspace>({
-      operation: 'create-managed-workspace', caller: this.workspaceCaller, operation_id: input.operationId,
+      operation: 'create-managed-workspace', parent: input.parent, caller: this.workspaceCaller, operation_id: input.operationId,
       display_name: input.displayName, source_workspace_id: input.sourceId, revision: input.revision,
     }, signal);
     return this.remember(row);
@@ -784,7 +784,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
           } else {
             const config = mutation?.kind === 'config' ? mutation.mutation : undefined;
             const pluginPolicy = config?.unit === 'source_tools' && typeof config.id === 'string' && config.id.startsWith('plugin:');
-            if (!config || (!pluginPolicy && !['plugin_package', 'plugin_skill_selected', 'plugin_mcp_policy'].includes(config.unit))) {
+            if (!config || (!pluginPolicy && !['plugin_package', 'plugin_mcp_policy'].includes(config.unit))) {
               throw new WorkspaceHostError('Expected a Plugin mutation');
             }
           }
@@ -798,7 +798,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   }
 
   private readSettings(id: string, approvalRevision?: string) {
-    return this.requestWorkspace<import('../../protocol/app-server/v104.ts').SourceSettings>({
+    return this.requestWorkspace<import('../../protocol/app-server/v105.ts').SourceSettings>({
       operation: 'read-settings', workspace_id: id, ...(approvalRevision && { approval_revision: approvalRevision }),
     });
   }
@@ -940,7 +940,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
           return { kind: 'check', report };
         }
         case 'write': {
-          const commit = (edit: import('../../protocol/app-server/v104.ts').WorkflowEdit) => client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: { kind: 'workflow', id: operation.id, edit } }, 'sources_written');
+          const commit = (edit: import('../../protocol/app-server/v105.ts').WorkflowEdit) => client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: { kind: 'workflow', id: operation.id, edit } }, 'sources_written');
           const acknowledgement = operation.edit.operation === 'replace' ? await withWorkflowDocument(client, request, target, operation.edit.document, reference => commit({ operation: 'replace', document: reference })) : await commit(operation.edit);
           let reread: WorkflowReread;
           try {

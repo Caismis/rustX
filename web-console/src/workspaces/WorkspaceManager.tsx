@@ -1,4 +1,4 @@
-import { createContext, useState } from 'react';
+import { createContext, useRef, useState } from 'react';
 import { CatalogHeader } from '../presentation/catalog/CatalogHeader';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -10,8 +10,11 @@ import { useTranslation } from '../locale/react';
 import type {
   ProductHostWorkspace as Row,
   ManagedWorkspaceRequest,
+  TemplatePreview,
+  WorkspaceParent,
   ProductHostWorkspaces,
 } from '../../shared/workspaces/host';
+import { WorkspaceHostError } from '../../shared/workspaces/host';
 import type { WorkspaceAssociations } from './associations';
 import { WorkspaceFolderDialog } from './WorkspaceFolderDialog';
 import { actionError } from '../bindings/action-error';
@@ -22,7 +25,7 @@ export interface WorkspaceRequest {
   select: (id: string) => void;
 }
 export const WorkspaceActions = createContext<((request: WorkspaceRequest) => void) | undefined>(undefined);
-type Page = WorkspaceRequest['page'] | 'existing' | 'delete' | 'unregister' | 'lookup';
+type Page = WorkspaceRequest['page'] | 'parent' | 'existing' | 'delete' | 'unregister' | 'lookup';
 function Choice({
   label,
   value,
@@ -94,6 +97,7 @@ export function WorkspaceManager({
   active,
   close,
   removed,
+  setup,
 }: {
   request: WorkspaceRequest;
   current: () => boolean;
@@ -105,6 +109,7 @@ export function WorkspaceManager({
   active?: string;
   close: () => void;
   removed: (id: string) => void;
+  setup: (id: string, preview: TemplatePreview) => void;
 }) {
   const tx = useTranslation();
   const [mutation] = useState(() => associations.captureMutation()!);
@@ -116,7 +121,9 @@ export function WorkspaceManager({
   const [target, setTarget] = useState(request.id ?? eligible[0]?.id);
   const row = rows.find((w) => w.id === target);
   const [name, setName] = useState('');
-  const [inspection, setInspection] = useState<{ files: string[]; revision: string }>();
+  const [parent, setParent] = useState<WorkspaceParent>();
+  const [inspection, setInspection] = useState<TemplatePreview>();
+  const generation = useRef(0);
   const [reviewed, setReviewed] = useState(false);
   const [origin, setOrigin] = useState('all');
   const [query, setQuery] = useState('');
@@ -148,6 +155,7 @@ export function WorkspaceManager({
       showPanel();
     }
     setResume(false);
+    generation.current++;
     setPage(next);
     setTarget(id);
     setError('');
@@ -174,6 +182,7 @@ export function WorkspaceManager({
   };
   const finish = async (id: string, operationId: string) => {
     if (await added(id, new AbortController().signal)) {
+      if (inspection && !blank && page === 'add') setup(id, inspection);
       remember(operationId);
       close();
     } else {
@@ -185,10 +194,24 @@ export function WorkspaceManager({
     run(async () => {
       selectOperation(input.operationId);
       remember(input.operationId, input);
+      let created = false;
       try {
         const id = await host.createManagedWorkspace!(scope, input);
+        created = true;
         await finish(id, input.operationId);
       } catch (cause) {
+        if (
+          !created && cause instanceof WorkspaceHostError && !cause.uncertain &&
+          ['invalid', 'changed', 'already-exists', 'not-found'].includes(cause.kind ?? '')
+        ) {
+          remember(input.operationId);
+          go('add', input.sourceId);
+          setParent(input.parent);
+          setBlank(!input.sourceId);
+          setName(input.displayName);
+          setError(tx('workspace:managed.stale'));
+          return;
+        }
         setPage('lookup');
         setError(tx('workspace:managed.unknown') + ' ' + actionError(cause));
       }
@@ -197,6 +220,7 @@ export function WorkspaceManager({
     submit({
       operationId: crypto.randomUUID(),
       displayName: name.trim(),
+      ...(parent && { parent }),
       ...(!blank && row && inspection ? { sourceId: row.id, revision: inspection.revision } : {}),
     });
   const lookup = () =>
@@ -252,6 +276,7 @@ export function WorkspaceManager({
       <code className="text-[13px]">{item.displayPath}</code>
     </div>
   );
+  const reviewCommands = inspection && (inspection.reviewHooks || inspection.reviewMcp || !!inspection.pluginManifests.length);
   const inspect = (item: Row) => (
     <>
       <Button
@@ -261,7 +286,9 @@ export function WorkspaceManager({
           run(async () => {
             setReviewed(false);
             setInspection(undefined);
-            setInspection(await host.inspectTemplate!(scope, item.id));
+            const expected = generation.current;
+            const result = await host.inspectTemplate!(scope, item.id);
+            if (expected === generation.current && current()) setInspection(result);
           })
         }
       >
@@ -269,16 +296,30 @@ export function WorkspaceManager({
       </Button>
       {inspection && (
         <>
-          <div className="max-h-48 overflow-auto rounded-lg bg-muted p-3">
-            {inspection.files.length
-              ? inspection.files.map((file) => (
-                  <code className="block text-[13px]" key={file}>
-                    {file}
-                  </code>
-                ))
-              : tx('workspace:managed.none')}
+          <div className="grid gap-2 wrap-anywhere">
+            <strong>{tx('workspace:managed.copy')}</strong>
+            <div className="max-h-32 overflow-auto rounded-lg bg-muted p-3">
+              {inspection.files.length
+                ? inspection.files.map((file) => (
+                    <code className="block text-[13px]" key={file}>
+                      {file}
+                    </code>
+                  ))
+                : tx('workspace:managed.none')}
+            </div>
+            {!!inspection.userSources.length && <>
+              <strong>{tx('workspace:managed.userSources')}</strong>
+              <code className="text-[13px]">{inspection.userSources.join(' · ')}</code>
+            </>}
+            <p>{tx('workspace:managed.exclusions')}</p>
+            {reviewCommands && <p>{tx('workspace:managed.trust')}</p>}
+            {inspection.pythonOmitted && <p>{tx('workspace:managed.python')}</p>}
+            {inspection.pluginManifests.map(path => <p key={path}>{tx('workspace:managed.plugin', { p0: path })}</p>)}
+            {(reviewCommands || inspection.pythonOmitted) && <details>
+              <summary className="cursor-pointer">{tx('workspace:managed.repair')}</summary>
+              <p>{tx('workspace:managed.repairNote')}</p>
+            </details>}
           </div>
-          <p>{tx('workspace:managed.exclusions')}</p>
           {(page === 'add' || !item.templateEligible) && (
             <label className="flex items-start gap-2">
               <Checkbox checked={reviewed} onCheckedChange={(v) => setReviewed(v === true)} />
@@ -382,7 +423,12 @@ export function WorkspaceManager({
           </div>
         </section>
       )}
-      {page === 'existing' ? (
+      {page === 'parent' ? (
+        <WorkspaceFolderDialog host={host} scope={scope} added={added} close={() => go('add')} chooseParent={folder => {
+          setParent(folder);
+          go('add');
+        }} />
+      ) : page === 'existing' ? (
         <WorkspaceFolderDialog host={host} scope={scope} added={added} close={dismiss} />
       ) : (
         page !== 'manage' && (
@@ -393,7 +439,7 @@ export function WorkspaceManager({
             onClose={dismiss}
             className="w-lg! max-w-full"
           >
-            <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4">
+            <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
               {page === 'add' && (
                 <>
                   <Tabs
@@ -403,12 +449,16 @@ export function WorkspaceManager({
                       go(v === 'existing' ? 'existing' : 'add');
                     }}
                   >
-                    <TabsList className="max-w-full flex-wrap" size="sm">
+                    <TabsList className="grid w-full grid-cols-3 *:data-[slot=tabs-tab]:h-full *:data-[slot=tabs-tab]:min-h-8 *:data-[slot=tabs-tab]:whitespace-normal" size="sm">
                       <TabsTab value="template">{tx('workspace:managed.template')}</TabsTab>
-                      <TabsTab value="blank">{tx('workspace:managed.blank')}</TabsTab>
+                      <TabsTab value="blank" aria-label={tx('workspace:managed.blank')}>{tx('workspace:managed.blankTab')}</TabsTab>
                       <TabsTab value="existing">{tx('workspace:managed.existing')}</TabsTab>
                     </TabsList>
                   </Tabs>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {parent ? <code className="wrap-anywhere">{parent.path}</code> : tx('workspace:managed.default')}
+                    <Button variant="outline" size="sm" onClick={() => go('parent')}>{tx('workspace:managed.choose')}</Button>
+                  </div>
                   {blank ? (
                     <p>{tx('workspace:managed.blankNote')}</p>
                   ) : (

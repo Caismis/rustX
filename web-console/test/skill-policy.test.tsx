@@ -1,48 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
-import { chooseOption, openResourceModule, settingsReady, SettingsSurface } from './settings-harness';
+import { openResourceModule, settingsReady, SettingsSurface } from './settings-harness';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
-import type { MethodResult, SkillDisplay } from '../../protocol/app-server/v104';
-import { RpcFailure } from '../src/client/errors';
+import type { MethodResult, SkillDisplay } from '../../protocol/app-server/v105';
 
 afterEach(cleanup);
 const writes = (subject: ReturnType<typeof cfg3Client>) => subject.request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []);
 
 type SkillsPage = Extract<MethodResult, { type: 'skills' }>;
-async function skills(workspace = false, options: {
-  catalog?: (offset: number, scope: 'workspace' | 'user') => Promise<SkillsPage>;
-  selection?: 'all' | string[]; workspaceSelection?: 'all' | string[]; lifecycle?: 'ready' | 'failed';
-} = {}) {
-  let version = 1;
-  const subject = cfg3Client(async (op, source) => {
-    if (op.method === 'skills/list' && options.catalog) return options.catalog(op.params.offset ?? 0, op.params.target.kind);
-    if (op.method === 'configuration/sourcesRead') {
-      const authored = op.params.target.kind === 'workspace' ? source.workspace?.authored?.agent?.skills : undefined;
-      source.resolved = { agent: { skills: authored ?? source.user.authored?.agent?.skills ?? 'all' } };
-    }
-    if (op.method !== 'configuration/sourceWrite' || op.params.mutation.kind !== 'config' || op.params.mutation.mutation.unit !== 'skills') return;
-    const document = source[op.params.target.kind]!;
-    document.authored!.agent ??= {};
-    const value = op.params.mutation.mutation.authored;
-    if (value === null) delete document.authored!.agent.skills;
-    else document.authored!.agent.skills = value;
-    document.revision = `${op.params.target.kind}-${++version}`;
-    return { type: 'sources_written', revision: document.revision, configuration_revision: null };
-  });
-  subject.source.user.authored!.agent = { skills: options.selection ?? 'all' };
-  if (options.workspaceSelection !== undefined) subject.source.workspace!.authored!.agent = { skills: options.workspaceSelection };
-  subject.source.prospective_resources = { ...subject.effective.resources, definitions: ['a', 'b'].map(name => ({
-    family: 'skill', name, valid: true, location: { scope: 'user', path: `/skills/${name}/SKILL.md` },
-  })) };
-  render(<SettingsSurface client={subject.client} target={workspace ? workspaceSettingsTarget('A', 'A') : userSettingsTarget} host={cfg3Host(subject)} />);
-  await settingsReady();
-  await openResourceModule('skills', options.lifecycle);
-  await screen.findByRole('listitem', { name: 'a' });
-  return subject;
-}
-const toggle = (name: string) => within(screen.getByRole('listitem', { name })).getByRole('switch');
-
 it.each(['own catalog', 'early Save', 'external catalog'] as const)(
   'preserves a second display edit and its revision across %s', async timing => {
     const workspace = timing === 'early Save';
@@ -127,14 +93,11 @@ it.each(['own catalog', 'early Save', 'external catalog'] as const)(
   },
   20_000,
 );
-const policy = () => screen.getByRole('combobox', { name: /Skill access$/ });
-async function settled() { await waitFor(() => expect((policy() as HTMLButtonElement).disabled).toBe(false)); }
-
 function catalogPage(names: string[], next_offset: number | null = null): SkillsPage {
   return { type: 'skills', authority: 'authoring', page: { revision: 'catalog-1', next_offset, diagnostics: [], diagnostics_truncated: false,
     data: names.map(name => ({ catalog: { name, description: `Skill ${name}`, location: `/skills/${name}/SKILL.md` },
       provenance: { name, source: 'user', location: `/skills/${name}/SKILL.md`, shadowed: [] },
-      metadata_revision: 'skill-1', disable_model_invocation: false, enabled_by_default: true })) } };
+      metadata_revision: 'skill-1', pause_revision: 'pause-1', disable_model_invocation: false, enabled_by_default: true })) } };
 }
 
 it.each(['fallback', 'replacement', 'second page'] as const)('keeps preview content and actions on one skill revision during %s', async scenario => {
@@ -158,6 +121,11 @@ it.each(['fallback', 'replacement', 'second page'] as const)('keeps preview cont
         data_base64: btoa(skill.operation_revision!), next_offset: first ? '9' : null } };
     }
   });
+  subject.source.prospective_resources = { ...subject.effective.resources, agents: { reviewer: {
+    identity: { kind: 'named', name: 'reviewer' }, tools: [], agent_controls: [], skills: [original.provenance], agents: [],
+    workflows: [], plugins: [], diagnostics: [], tool_selection: { native: {}, sources: {} },
+    routes: { native: {}, registered: {}, sources: {} },
+  } } };
   render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(subject)} />);
   await settingsReady();
   await openResourceModule('skills');
@@ -167,6 +135,7 @@ it.each(['fallback', 'replacement', 'second page'] as const)('keeps preview cont
   const preview = within(await screen.findByRole('dialog', { name: 'proof' }));
   if (scenario === 'replacement') {
     await preview.findByText('package-1');
+    expect(preview.getByText('Referenced by subagents: reviewer')).toBeTruthy();
     expect(preview.getByRole('switch')).toBeTruthy();
     listed = changed;
     fireEvent.click(refresh);
@@ -182,123 +151,138 @@ it.each(['fallback', 'replacement', 'second page'] as const)('keeps preview cont
   expect(writes(subject)).toHaveLength(0);
 });
 
-it.each(['loading', 'failed', 'page-failed'] as const)('cannot freeze all from a %s catalog, while explicit None stays available', async state => {
-  let release!: (value: SkillsPage) => void;
-  const held = new Promise<SkillsPage>(resolve => { release = resolve; });
-  const subject = await skills(false, { catalog: async offset => {
-    if (state === 'loading') return held;
-    if (state === 'page-failed' && offset === 0) return catalogPage(['a'], 32);
-    throw new Error('Catalog unavailable');
-  } });
-  if (state !== 'loading') await screen.findByText(/Catalog unavailable/);
-  fireEvent.click(policy());
-  const selected = await screen.findByRole('option', { name: 'Selected skills' });
-  expect(selected.getAttribute('aria-disabled')).toBe('true');
-  fireEvent.click(selected);
-  expect(writes(subject)).toHaveLength(0);
-  expect(subject.source.user.authored!.agent!.skills).toBe('all');
-  expect(screen.getByRole('option', { name: 'All skills, including newly discovered' }).getAttribute('aria-disabled')).not.toBe('true');
-  const none = screen.getByRole('option', { name: 'None' });
-  fireEvent.pointerDown(none);
-  fireEvent.click(none);
+
+it('pauses an inherited skill against the workspace decision revision only', async () => {
+  let paused = false;
+  const subject = cfg3Client(async op => {
+    if (op.method === 'skills/list') {
+      const result = catalogPage(['review']);
+      Object.assign(result.page.data[0], { paused, pause_revision: paused ? 'pause-2' : 'pause-1' });
+      return result;
+    }
+    if (op.method === 'configuration/sourceWrite' && op.params.mutation.kind === 'skill_paused') {
+      paused = op.params.mutation.paused;
+      return { type: 'sources_written', revision: 'pause-2', configuration_revision: null };
+    }
+  });
+  render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(subject)} />);
+  await settingsReady();
+  await openResourceModule('skills');
+  const row = within(await screen.findByRole('listitem', { name: 'review' }));
+  fireEvent.click(row.getByRole('switch'));
   await waitFor(() => expect(writes(subject)).toHaveLength(1));
-  expect(writes(subject)[0].mutation).toMatchObject({ mutation: { authored: [] } });
-  if (state === 'loading') await act(async () => release(catalogPage(['a', 'b'])));
-  expect(subject.request.mock.calls.filter(([op]) => op.method === 'skills/list').length).toBeGreaterThanOrEqual(state === 'page-failed' ? 2 : 1);
+  expect(writes(subject)[0]).toMatchObject({
+    target: { kind: 'workspace' }, expected_revision: 'pause-1',
+    mutation: { kind: 'skill_paused', name: 'review', paused: true },
+  });
+  await waitFor(() => expect(row.getByRole('switch').getAttribute('aria-checked')).toBe('false'));
 });
 
-it.each([{ names: ['a', 'b'] }, { names: [] }])('freezes all only from a complete successful catalog $names', async ({ names }) => {
-  const subject = await skills(false, { catalog: async () => catalogPage(names) });
-  await chooseOption('Skill access', 'Selected skills');
-  await waitFor(() => expect(writes(subject)).toHaveLength(1));
-  expect(writes(subject)[0].mutation).toMatchObject({ mutation: { authored: names } });
+it('offers restoration on the workspace override and confirms both paths without writing on cancel', async () => {
+  const subject = cfg3Client(async op => {
+    if (op.method !== 'skills/list') return;
+    const page = catalogPage(['review']);
+    const skill = page.page.data[0];
+    skill.operation_revision = 'override';
+    skill.provenance.source = 'workspace';
+    skill.provenance.shadowed = [{ source: 'user', location: '/personal/review/SKILL.md' }];
+    return page;
+  });
+  render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(subject)} />);
+  await settingsReady();
+  await openResourceModule('skills');
+  fireEvent.click(await screen.findByRole('button', { name: 'Actions for review' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Restore inheritance' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Restore the inherited skill?' }));
+  expect(dialog.getByText('/skills/review')).toBeTruthy();
+  expect(dialog.getByText(/personal\/review\/SKILL.md/)).toBeTruthy();
+  fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(writes(subject)).toEqual([]);
 });
 
-it('can author an inherited exact selection when discovery fails', async () => {
-  const subject = await skills(true, { selection: ['unlisted'], catalog: async () => { throw new Error('Catalog unavailable'); } });
-  await screen.findByText(/Catalog unavailable/);
-  await chooseOption('Skill access', 'Selected skills');
-  await waitFor(() => expect(writes(subject)).toHaveLength(1));
-  expect(writes(subject)[0].mutation).toMatchObject({ mutation: { authored: ['unlisted'] } });
+it.each(['removed', 'replaced'])('keeps the workspace skill editor on its original source when %s', async scenario => {
+  let removed = false;
+  const local = catalogPage(['proof']);
+  const mine = local.page.data[0];
+  mine.provenance.source = 'workspace';
+  mine.display = { revision: 'display1', authored: { short_description: 'Original' } };
+  mine.operation_revision = 'op1';
+  const personal = catalogPage(['proof']);
+  const other = personal.page.data[0];
+  other.catalog.location = other.provenance.location = '/personal/proof/SKILL.md';
+  other.operation_revision = 'op2';
+  const subject = cfg3Client(async op => {
+    if (op.method === 'skills/list') return removed || op.params.target.kind === 'user' ? personal : local;
+    if (op.method === 'skills/read') {
+      const replaced = removed || scenario === 'replaced';
+      return { type: 'skill_content', content: { skill: replaced ? other : mine, kind: 'instructions', revision: 'body',
+        data_base64: btoa(replaced ? 'Personal body' : 'Local body'), next_offset: null } };
+    }
+    if (op.method === 'configuration/sourceWrite') { removed = true; throw new Error('Workspace package removed'); }
+  });
+  render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(subject)} />);
+  await settingsReady();
+  await openResourceModule('skills');
+  fireEvent.click(await screen.findByRole('button', { name: 'Actions for proof' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit display information' }));
+  const description = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Short description' });
+  if (scenario === 'removed') {
+    await screen.findByText('Local body');
+    fireEvent.change(description(), { target: { value: 'Unsaved' } });
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
+    await screen.findByText('Error: Workspace package removed');
+    await waitFor(() => expect(screen.queryByText('Local body')).toBeNull());
+    expect(description().value).toBe('Unsaved');
+    expect(writes(subject)).toHaveLength(1);
+  } else {
+    await screen.findByRole('alert');
+  }
+  expect(screen.queryByText('Personal body')).toBeNull();
 });
 
-it('can restore Workspace inheritance while discovery is unavailable', async () => {
-  const subject = await skills(true, { workspaceSelection: 'all', catalog: async () => { throw new Error('Catalog unavailable'); } });
-  await screen.findByText(/Catalog unavailable/);
-  await chooseOption('Skill access', 'Use global settings');
-  await waitFor(() => expect(writes(subject)).toHaveLength(1));
-  expect(writes(subject)[0].mutation).toMatchObject({ mutation: { authored: null } });
-});
-
-it('withholds Workspace policy edits when the execution authority refuses discovery', async () => {
-  const subject = await skills(true, { lifecycle: 'failed', catalog: async (_offset, scope) => {
-    if (scope === 'user') return catalogPage(['a', 'b']);
-    throw new RpcFailure({ code: -32000, message: 'Client catalog unavailable', data: { kind: 'execution_unavailable' } });
-  } });
-  await screen.findByText(/Client catalog unavailable/);
-  expect(screen.queryByRole('button', { name: /Skill access$/ })).toBeNull();
-  expect(writes(subject)).toHaveLength(0);
-});
-
-it('restores dynamic all after exact toggles and enables skills discovered afterwards', async () => {
-  const subject = await skills();
-  fireEvent.click(toggle('a'));
-  await waitFor(() => expect(writes(subject)).toHaveLength(1)); await settled();
-  expect(writes(subject)[0].mutation).toMatchObject({ mutation: { unit: 'skills', authored: ['b'] } });
-  fireEvent.click(toggle('a'));
-  await waitFor(() => expect(writes(subject)).toHaveLength(2)); await settled();
-  expect(writes(subject)[1].mutation).toMatchObject({ mutation: { authored: ['b', 'a'] } });
-  expect(policy().textContent).toContain('Selected skills');
-  await chooseOption('Skill access', 'All skills, including newly discovered');
-  await waitFor(() => expect(writes(subject)).toHaveLength(3)); await settled();
-  expect(writes(subject)[2].mutation).toMatchObject({ mutation: { authored: 'all' } });
-  subject.source.prospective_resources!.definitions.push({ family: 'skill', name: 'c', valid: true,
-    location: { scope: 'user', path: '/skills/c/SKILL.md' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-  await screen.findByRole('listitem', { name: 'c' });
-  expect(toggle('c').getAttribute('aria-checked')).toBe('true');
-  expect(writes(subject)).toHaveLength(3);
-});
-
-it('removes a Workspace override and follows later global selections', async () => {
-  const subject = await skills(true);
-  expect(policy().textContent).toContain('Use global settings');
-  fireEvent.click(toggle('a'));
-  await waitFor(() => expect(writes(subject)).toHaveLength(1)); await settled();
-  expect(subject.source.workspace!.authored!.agent!.skills).toEqual(['b']);
-  await chooseOption('Skill access', 'Use global settings');
-  await waitFor(() => expect(writes(subject)).toHaveLength(2)); await settled();
-  expect(writes(subject)[1]).toMatchObject({ target: { kind: 'workspace' }, mutation: { mutation: { unit: 'skills', authored: null } } });
-  expect(policy().textContent).toContain('Use global settings');
-  fireEvent.click(screen.getByRole('tab', { name: 'Global' }));
-  await screen.findByRole('listitem', { name: 'a' }); await settled();
-  await chooseOption('Skill access', 'None');
-  await waitFor(() => expect(writes(subject)).toHaveLength(3)); await settled();
-  fireEvent.click(screen.getByRole('tab', { name: 'Workspace' }));
-  await screen.findByRole('listitem', { name: 'a' }); await settled();
-  expect(policy().textContent).toContain('Use global settings');
-  expect(toggle('a').getAttribute('aria-checked')).toBe('false');
-  expect(toggle('b').getAttribute('aria-checked')).toBe('false');
-  expect(subject.source.workspace!.authored!.agent).not.toHaveProperty('skills');
-});
-
-it('keeps explicit none distinct from inherited none and can freeze an exact current selection', async () => {
-  const subject = await skills(true);
-  await chooseOption('Skill access', 'Selected skills');
-  await waitFor(() => expect(writes(subject)).toHaveLength(1)); await settled();
-  expect(writes(subject)[0].mutation).toMatchObject({ mutation: { authored: ['a', 'b'] } });
-  await chooseOption('Skill access', 'None');
-  await waitFor(() => expect(writes(subject)).toHaveLength(2)); await settled();
-  expect(writes(subject)[1].mutation).toMatchObject({ mutation: { authored: [] } });
-  expect(policy().textContent).toContain('None');
-  subject.source.user.authored!.agent!.skills = [];
-  await chooseOption('Skill access', 'Use global settings');
-  await waitFor(() => expect(writes(subject)).toHaveLength(3)); await settled();
-  expect(writes(subject)[2].mutation).toMatchObject({ mutation: { authored: null } });
-  expect(policy().textContent).toContain('Use global settings');
-  expect(toggle('a').getAttribute('aria-checked')).toBe('false');
-  await chooseOption('Skill access', 'None');
-  await waitFor(() => expect(writes(subject)).toHaveLength(4)); await settled();
-  expect(writes(subject)[3].mutation).toMatchObject({ mutation: { authored: [] } });
-  expect(policy().textContent).toContain('None');
+it.each([true, false])('restores a malformed workspace skill only with the matching native revision (%s)', async matches => {
+  const path = '/workspace/A/.agents/skills/review/SKILL.md';
+  const shadowed = '/user/.agents/skills/review/SKILL.md';
+  const subject = cfg3Client(async op => {
+    if (op.method === 'skills/list') {
+      const result = catalogPage([]);
+      result.page.diagnostics = [{
+        kind: 'package_invalid', source: 'workspace', package: matches ? path : '/elsewhere/review/SKILL.md',
+        revision: 'restore:revision', cause: { cause: 'malformed_frontmatter', directory: 'review' },
+      }];
+      return result;
+    }
+    if (op.method === 'configuration/sourceWrite') return { type: 'sources_written', revision: 'missing', configuration_revision: null };
+  });
+  subject.source.prospective_resources = { ...subject.effective.resources, definitions: [
+    { family: 'skill', name: 'review', location: { scope: 'workspace', path, shadowed }, valid: false },
+  ] };
+  render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(subject)} />);
+  await settingsReady();
+  await openResourceModule('skills');
+  const row = within(await screen.findByRole('listitem', { name: 'review' }));
+  expect(row.queryByRole('switch')).toBeNull();
+  expect(row.queryByRole('button', { name: 'review' })).toBeNull();
+  fireEvent.click(await row.findByRole('button', { name: 'Actions for review' }));
+  const restore = await screen.findByRole('menuitem', { name: 'Restore inheritance' });
+  if (matches) {
+    fireEvent.click(restore);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Restore the inherited skill?' }));
+    expect(dialog.getByText('/workspace/A/.agents/skills/review')).toBeTruthy();
+    expect(dialog.getByText(/user\/.agents\/skills\/review/)).toBeTruthy();
+    expect(writes(subject)).toEqual([]);
+    fireEvent.click(dialog.getByRole('button', { name: 'Restore inheritance' }));
+    await waitFor(() => expect(writes(subject)).toHaveLength(1));
+    expect(writes(subject)[0]).toMatchObject({
+      target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'restore:revision',
+      mutation: { kind: 'skill_delete', name: 'review' },
+    });
+  } else {
+    expect(restore.getAttribute('aria-disabled')).toBe('true');
+    expect(writes(subject)).toEqual([]);
+  }
+  expect(subject.request.mock.calls.some(([request]) => request.method === 'skills/read')).toBe(false);
 });

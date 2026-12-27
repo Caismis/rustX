@@ -415,17 +415,6 @@ pub struct PreparedCapabilityCandidate {
 }
 
 impl PreparedCapabilityCandidate {
-    pub(crate) fn set_context_profile(
-        &mut self,
-        agent: &crate::local_runtime::config::AgentProfileDocument,
-    ) {
-        if let Some(profile) = &mut self.resolved_profile {
-            let profile = Arc::make_mut(profile);
-            profile.inherit_project_instructions = agent.agents_md.inherit;
-        }
-        let activation = &mut self.resource_inputs.agent_activation;
-        activation.profile.agents_md.clone_from(&agent.agents_md);
-    }
     pub(crate) fn admitted_snapshot(
         &self,
         invoking: &CapabilitySnapshot,
@@ -2138,7 +2127,6 @@ impl CapabilityCoordinator {
         &self,
         publication: &RuntimeCapabilityPublication,
         context: &CapabilitySnapshot,
-        agent: &crate::local_runtime::config::AgentProfileDocument,
     ) -> Result<(), CapabilityCommitError> {
         let mut state = self.inner.state.lock().expect("capability state");
         if !Arc::ptr_eq(&self.inner, &publication.coordinator) {
@@ -2156,16 +2144,6 @@ impl CapabilityCoordinator {
         }
         lifecycle
             .try_admit_running_commit(|_admission| {
-                let mut inputs = self
-                    .inner
-                    .resource_inputs
-                    .lock()
-                    .expect("capability inputs");
-                inputs
-                    .agent_activation
-                    .profile
-                    .agents_md
-                    .clone_from(&agent.agents_md);
                 state.snapshot = Arc::new(
                     state
                         .snapshot
@@ -3285,7 +3263,7 @@ body
             .unwrap()
             .agent_activation
             .profile
-            .skills = Some(crate::runtime::agent_profile::AgentSkillSelection::Exact(
+            .admitted_skills = Some(crate::runtime::agent_profile::AgentSkillSelection::Exact(
             Vec::new(),
         ));
         let collection = dir.path().join("workspace/.agents/skills");
@@ -3307,7 +3285,7 @@ body
             .unwrap()
             .agent_activation
             .profile
-            .skills = Some(crate::runtime::agent_profile::AgentSkillSelection::All);
+            .admitted_skills = Some(crate::runtime::agent_profile::AgentSkillSelection::All);
         let selected = prepare(&coordinator).await;
         assert_eq!(
             selected.effective_environment.child_environment(dir.path()),

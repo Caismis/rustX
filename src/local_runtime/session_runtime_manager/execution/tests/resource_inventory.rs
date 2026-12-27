@@ -62,6 +62,7 @@ async fn resource_inventory_keeps_shared_workspace_until_last_cleanup() {
     };
     let workspace = manager
         .create_managed_workspace(
+            None,
             "owner".into(),
             Uuid::now_v7(),
             None,

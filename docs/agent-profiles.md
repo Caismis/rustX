@@ -8,7 +8,6 @@ Workspace replaces a same-name User profile completely, including when invalid.
 ```toml
 # rustx.toml: the Root profile
 [agent]
-skills = []
 agents = ["reviewer"]
 workflows = []
 [agent.model]

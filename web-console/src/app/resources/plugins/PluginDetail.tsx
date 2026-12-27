@@ -5,7 +5,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { BookOpenIcon, BotIcon, ChevronRightIcon, MoreHorizontalIcon, WebhookIcon, WorkflowIcon, WrenchIcon } from 'lucide-react';
 import type { AppServerClient } from '../../../client/app-server';
 import { HookReview } from '../HooksPage';
-import type { MethodResult, PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, PluginSourceId, ResourcePermissionSet } from '../../../../../protocol/app-server/v104';
+import type { MethodResult, PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, PluginSourceId, ResourcePermissionSet } from '../../../../../protocol/app-server/v105';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -197,14 +197,9 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
       <Group label={tx('resources:skills.title')} count={skills.length}>
         {skills.map(skill => {
           const key = `skill:${skill.raw_name}`;
-          const exact = page.skill_selection_mode === 'exact';
-          const checked = !disabled.has(key) && skill.selected === true;
-          const change = (value: boolean) => {
-            const membership = { unit: 'plugin_skill_selected' as const, name: skill.name, selected: value };
-            if (exact && !disabled.has(key)) void edit(membership);
-            else setResource(key, value, exact && value && !skill.selected ? membership : undefined);
-          };
-          const locked = !canEdit || lockedByGlobal(key) || skill.selected == null;
+          const checked = !disabled.has(key);
+          const change = (value: boolean) => setResource(key, value);
+          const locked = !canEdit || lockedByGlobal(key);
           return <CatalogItem key={key} disabled={locked} onOpen={() => change(!checked)} name={skill.raw_name} icon={<BookOpenIcon />} description={skill.description}
             controls={<Switch aria-label={skill.name} checked={checked} disabled={locked} onCheckedChange={change} />} />;
         })}

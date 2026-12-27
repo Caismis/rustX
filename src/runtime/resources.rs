@@ -204,15 +204,11 @@ impl RuntimeResourceSnapshot {
     pub(crate) fn with_context_binding(&self, binding: &ContextBinding) -> Result<Self, String> {
         self.configuration.as_ref().ok_or("missing configuration")?;
         let mut snapshot = self.clone();
-        let agent = &binding.configuration.config.agent;
-        let mut profile = self.root_profile().ok_or("missing root profile")?.clone();
-        profile.inherit_project_instructions = agent.agents_md.inherit;
         snapshot.capability = Arc::new(
             self.capability
                 .as_ref()
                 .clone()
-                .with_skills(binding.skills.clone())
-                .with_resolved_profile(Some(Arc::new(profile))),
+                .with_skills(binding.skills.clone()),
         );
         snapshot.skill_catalog = snapshot.capability.skill_catalog().map(Arc::from);
         snapshot.skill_sources = snapshot
@@ -224,11 +220,8 @@ impl RuntimeResourceSnapshot {
             .collect::<Vec<_>>()
             .into();
         snapshot.project_context_files = binding.project_context_files.clone().into();
-        snapshot.project_instructions = if agent.agents_md.inherit {
-            concatenate_project_instructions(&binding.project_context_files).map(Arc::from)
-        } else {
-            None
-        };
+        snapshot.project_instructions =
+            concatenate_project_instructions(&binding.project_context_files).map(Arc::from);
         snapshot.configuration = Some(Arc::new(binding.configuration.clone()));
         snapshot.resolve_profiles();
         Arc::make_mut(&mut snapshot.inspection)

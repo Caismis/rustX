@@ -628,7 +628,6 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
             .into_iter()
             .map(|name| (name.into(), SourceExposure::Direct))
             .collect();
-        selection.profile.skills = Some(rustx::runtime::agent_profile::AgentSkillSelection::All);
         let fixture = common::native_fixture_without_extensions();
         let skill_root = fixture
             .runtime

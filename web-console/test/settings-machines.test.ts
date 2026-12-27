@@ -3,7 +3,7 @@ import { displayText, translator } from '../src/locale/translation';
 import { workspaceApprovalBlock, approvalIdentity, approvalMutation } from '../src/app/new-conversation/approval';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { assign, createActor, setup, type ActorRefFrom, type InspectionEvent } from 'xstate';
-import type { ConfigurationApplication, SourceMutation, SourceSettings, WorkflowToolSource } from '../../protocol/app-server/v104';
+import type { ConfigurationApplication, SourceMutation, SourceSettings, WorkflowToolSource } from '../../protocol/app-server/v105';
 import { admitsSourceMutation, mutationOutcome, settingsTargetMachine } from '../src/app/settings/machines/settings-target';
 import { awaitingCommitObservation, discardable, requiresReview, unitTransactionMachine } from '../src/app/settings/machines/unit-transaction';
 import { applicationCurrent, applicationKnown, observationUnavailable, sessionConfigurationMachine } from '../src/app/settings/machines/session-configuration';
@@ -2402,7 +2402,7 @@ it.each(['resolved', 'failed'] as const)('R14 a stale owner lookup that %s after
   gate.resolve(outcome === 'resolved' ? { kind: 'resolved', id: 'wA', displayName: 'Workspace A' } : { kind: 'failed', message: 'stale owner lookup failed' });
   await flush();
   expect(actor.getSnapshot().context.target).toEqual(userSettingsTarget);
-  expect(actor.getSnapshot().context.page).toBe('general');
+  expect(actor.getSnapshot().context.page).toBe('agent');
   expect(actor.getSnapshot().context.error).toBe('');
   expect(lookup).toHaveBeenCalledTimes(1);
 });
@@ -2415,7 +2415,7 @@ it('R15 a lookup completing under a replaced authority mutates nothing', async (
   actor.send({ type: 'RETIRE' });
   gate.resolve({ kind: 'retired' });
   await flush();
-  expect(actor.getSnapshot().context.page).toBe('general');
+  expect(actor.getSnapshot().context.page).toBe('agent');
   expect(actor.getSnapshot().context.error).toBe('');
   expect(actor.getSnapshot().context.target).toEqual(userSettingsTarget);
 });
@@ -2425,7 +2425,7 @@ it('R15 a current lookup still commits the exact registered owning Workspace', a
   actor.send({ type: 'OPEN.OWNER', directory: '/workspace/A' });
   await flush();
   expect(actor.getSnapshot().context.target).toEqual(workspaceSettingsTarget('wA', 'Workspace A'));
-  expect(actor.getSnapshot().context.page).toBe('models');
+  expect(actor.getSnapshot().context.page).toBe('agent');
   expect(actor.getSnapshot().context.focus).toEqual({});
 });
 
@@ -2434,16 +2434,16 @@ it('R15 an unregistered owning Workspace reports explicitly and opens nothing', 
   actor.send({ type: 'OPEN.OWNER', directory: '/workspace/revoked' });
   await flush();
   expect(displayText(translator('en'), actor.getSnapshot().context.error)).toContain('/workspace/revoked is not registered');
-  expect(actor.getSnapshot().context.page).toBe('general');
+  expect(actor.getSnapshot().context.page).toBe('agent');
   expect(actor.getSnapshot().context.target).toEqual(userSettingsTarget);
 });
 
-it('S2-01 User Settings lands on General and a Workspace lands on its first constrained page', () => {
+it('S2-01 User and Workspace Settings land on Agent', () => {
   const actor = navigationActor(async () => ({ kind: 'retired' }));
   actor.send({ type: 'OPEN', target: userSettingsTarget });
-  expect(actor.getSnapshot().context.page).toBe('general');
+  expect(actor.getSnapshot().context.page).toBe('agent');
   actor.send({ type: 'OPEN', target: workspaceSettingsTarget('wA', 'Workspace A') });
-  expect(actor.getSnapshot().context.page).toBe('models');
+  expect(actor.getSnapshot().context.page).toBe('agent');
 });
 
 it('S2-09 each page keeps its own detail focus across page changes, and a new target starts with none', () => {
@@ -2495,8 +2495,8 @@ const everyFocus: readonly SettingsFocus[] = [
   { kind: 'tool', name: 'search' }, { kind: 'connection' },
 ];
 const legal = {
-  user: { general: [], models: ['provider', 'model'], agent: [], tools: ['tool'], extensions: [], advanced: ['connection'] },
-  workspace: { models: ['provider', 'model'], agent: [], tools: ['tool'], extensions: [], advanced: [] },
+  user: { agent: [], general: [], models: ['provider', 'model'], tools: ['tool'], extensions: [], advanced: ['connection'] },
+  workspace: { agent: [], models: ['provider', 'model'], tools: ['tool'], extensions: [], advanced: [] },
 } as const satisfies Record<'user' | 'workspace', Partial<Record<SettingsPage, readonly SettingsFocus['kind'][]>>>;
 function opened(target = userSettingsTarget as typeof userSettingsTarget | typeof workspaceA) {
   const actor = navigationActor(async () => ({ kind: 'retired' }));
@@ -2584,7 +2584,7 @@ it('N07 switching User → Workspace drops User-only focus and lands on a Worksp
   actor.send({ type: 'SELECT', page: 'general' });
   actor.send({ type: 'OPEN', target: workspaceA });
   expect(actor.getSnapshot().context.target).toEqual(workspaceA);
-  expect(actor.getSnapshot().context.page).toBe('models');
+  expect(actor.getSnapshot().context.page).toBe('agent');
   expect(actor.getSnapshot().context.focus).toEqual({});
   expectLegal(actor);
   const owner = navigationActor(async () => ({ kind: 'resolved', id: 'wA', displayName: 'Workspace A' }));
@@ -2592,7 +2592,7 @@ it('N07 switching User → Workspace drops User-only focus and lands on a Worksp
   owner.send({ type: 'OPEN.OWNER', directory: '/workspace/A' });
   return flush().then(() => {
     expect(owner.getSnapshot().context.target).toEqual(workspaceA);
-    expect(owner.getSnapshot().context.page).toBe('models');
+    expect(owner.getSnapshot().context.page).toBe('agent');
     expect(owner.getSnapshot().context.focus).toEqual({});
     expectLegal(owner);
   });

@@ -60,7 +60,9 @@ async fn managed_workspaces_keep_independent_roots_and_recover_after_restart() {
         assert_ne!(a["Ok"]["path"],b["Ok"]["path"]);
         assert_eq!(a["Ok"]["template_eligible"],false);
         assert_eq!(a["Ok"]["source_workspace_id"],*id);
-        let publication = json!({"operation":"set-template-eligibility", "workspace_id":a["Ok"]["id"], "eligible":true,"revision":reviewed["Ok"]["revision"]});
+        let copy_review = request(inspect(a["Ok"]["id"].clone())).await;
+        assert_ne!(reviewed["Ok"]["revision"], copy_review["Ok"]["revision"]);
+        let publication = json!({"operation":"set-template-eligibility", "workspace_id":a["Ok"]["id"], "eligible":true,"revision":copy_review["Ok"]["revision"]});
         assert!(request(publication).await.get("Ok").is_some());
         let remove = request(json!({"operation":"remove","workspace_id":id})).await;
         assert!(remove.get("Ok").is_some(),"{remove}");

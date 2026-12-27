@@ -6,7 +6,7 @@ import { openResourceModule, returnHome, openSettingsPage, openWorkspaceSettings
 import { selectCossOption } from './coss-select';
 
 const fixture = `${fixtureOrigin}/test/fixtures/settings.html`;
-const pages = ['General', 'Models', 'Agent', 'Tools & Permissions', 'Extensions', 'Advanced'];
+const pages = ['Agent', 'General', 'Models', 'Tools & Permissions', 'Extensions', 'Advanced'];
 const longProvider = 'enterprise-inference-gateway-eu-central-primary-with-an-exceptionally-long-provider-identity';
 const longModel = 'enterprise-reasoning-model-2026-09-long-context-preview-with-an-exceptionally-long-identity';
 
@@ -107,7 +107,7 @@ test('desktop: six pages share one stable Harness frame, distinct icons and one 
   await expect(instructions.getByRole('button', { name: 'Configuration details', exact: true })).toHaveCount(0);
   await expect(instructions).toHaveAttribute('data-authored', 'absent');
   await expect(settings.getByText('/home/user/rustx/.agents/AGENTS.md', { exact: true })).toBeVisible();
-  await expect(settings.getByRole('button', { name: /^Author (Global instructions|Project guidance)$/ })).toHaveCount(0);
+  await expect(settings.getByRole('button', { name: /^Author (Global instructions|Workspace instructions)$/ })).toHaveCount(0);
   await expect(instructions).not.toHaveAttribute('data-draft', /./);
   await instructions.getByRole('textbox', { name: 'Global instructions', exact: true }).fill('Review the changes.');
   await expect(instructions).toHaveAttribute('data-draft', 'true');
@@ -156,31 +156,25 @@ test('Workspace inherited and overridden units, restore versus deletion, nested 
   await openSettingsPage(page, 'Tools & Permissions');
   const followTools = settings.getByRole('switch', { name: 'Follow global settings', exact: true });
   await expect(followTools).not.toBeChecked();
-  const approval = settings.getByRole('form', { name: 'Approval mode' });
-  await expect(approval).toHaveAttribute('data-authored', 'absent');
-  await expect(approval.getByRole('button', { name: /Override Approval mode/ })).toHaveCount(0);
-  await expect(approval.getByRole('button', { name: /Use global default/ })).toHaveCount(0);
-  await approval.scrollIntoViewIfNeeded();
+  await settings.getByRole('form', { name: 'Built-in tools' }).scrollIntoViewIfNeeded();
   await expectAccessible(page, settingsScope);
   await expectStableScreenshot(settings, 'settings-workspace-inherited-light.png');
 
   await openSettingsPage(page, 'Agent');
-  const followAgent = settings.getByRole('switch', { name: 'Follow global settings', exact: true });
-  await expect(followAgent).not.toBeChecked();
-  const guidance = settings.getByRole('form', { name: 'Project guidance' });
+  await expect(settings.getByRole('combobox', { name: 'Permission mode' })).toBeVisible();
+  const guidance = settings.getByRole('form', { name: 'Workspace instructions' });
   await expect(settings.getByRole('form', { name: /^(Agent name|Description|Global instructions)$/ })).toHaveCount(0);
   await expect(guidance).toHaveAttribute('data-authored', 'present');
   const writes = () => page.evaluate(() => (window as unknown as { rustxWorkspaceWrites: () => number }).rustxWorkspaceWrites());
-  await guidance.getByRole('switch', { name: 'Automatically load project guidance' }).click();
+  await guidance.getByRole('textbox').fill('Review workspace tests.');
   await expect(guidance).toHaveAttribute('data-draft', 'true');
   await savePage(settings);
   await settledSetting(guidance);
   expect(await writes()).toBe(1);
   await expectStableScreenshot(settings, 'settings-workspace-override-light.png');
 
-  await followAgent.click();
-  await settings.getByRole('button', { name: 'Clear workspace overrides', exact: true }).click();
-  await expect(followAgent).toBeChecked();
+  await guidance.getByRole('button', { name: 'Use global default Workspace instructions' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Use global default Workspace instructions' }).click();
   await expect.poll(writes).toBe(2);
   await expect(guidance).toHaveAttribute('data-authored', 'absent');
   await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
@@ -262,7 +256,7 @@ test('390 × 844: section menu, list → detail → back, long identities and no
 
   await menu.focus(); await page.keyboard.press('Enter');
   const list = page.getByRole('menu');
-  await expect(list.getByRole('menuitem', { name: 'General' })).toBeFocused();
+  await expect(list.getByRole('menuitem', { name: 'Agent' })).toBeFocused();
   await expect(list.getByRole('menuitem', { name: 'General' })).toHaveAttribute('aria-current', 'true');
   await expect(list.getByRole('menuitem', { name: 'Models' })).not.toHaveAttribute('aria-current');
   const bounds = (await list.boundingBox())!;
@@ -321,19 +315,13 @@ test('390 × 844: section menu, list → detail → back, long identities and no
   await expect(settings.getByRole('heading', { level: 1, name: longProvider })).toBeVisible();
 
   await openSettingsPage(page, 'Agent');
-  const guidance = settings.getByRole('form', { name: 'Project guidance' });
-  const automatic = guidance.getByRole('switch', { name: 'Automatically load project guidance' });
-  await expect(automatic).toBeChecked();
-  await expect(guidance.getByRole('button', { name: 'Advanced options' })).toHaveCount(0);
-  await automatic.press('Space');
-  await expect(automatic).not.toBeChecked();
+  const instructions = settings.getByRole('textbox', { name: 'Global instructions' });
+  await instructions.fill('Check release notes.');
   await savePage(settings);
   await expectNoHorizontalOverflow(page);
   await expectAccessible(page, settingsScope);
   await expectStableScreenshot(page, 'settings-agent-mobile-dark.png');
-  await automatic.press('Space');
-  await savePage(settings);
-  await expect(automatic).toBeChecked();
+  await expect(instructions).toHaveValue('Check release notes.');
 
   const agents=await openResourceModule(page,'subagents','Workspace A');
   await agents.getByRole('listitem',{name:'reviewer',exact:true}).getByRole('button',{name:'reviewer',exact:true}).click();
@@ -348,7 +336,7 @@ test('390 × 844: section menu, list → detail → back, long identities and no
   await agents.getByRole('button', { name: 'Resources', exact: true }).click();
   await expect(agents.getByRole('switch', { name: 'review', exact: true })).toBeChecked();
   await expect(agents.getByText('Delegated Agents', { exact: true })).toHaveCount(0);
-  await expect(agents.getByText('Project guidance files', { exact: true })).toHaveCount(0);
+  await expect(agents.getByText('Workspace instructions files', { exact: true })).toHaveCount(0);
   await openSettingsPage(page,'Extensions');
 
   await page.keyboard.press('Escape'); await expect(settings).toBeVisible();
@@ -387,7 +375,7 @@ test('an open section menu settles closed when the panel widens under it', async
   await expect(trigger).toBeVisible(); await expect(rail).toBeHidden();
   await trigger.focus(); await page.keyboard.press('Enter');
   const menu = page.getByRole('menu');
-  await expect(menu.getByRole('menuitem', { name: 'General', exact: true })).toBeFocused();
+  await expect(menu.getByRole('menuitem', { name: 'Agent', exact: true })).toBeFocused();
 
   await constrain('');
   await expect(rail).toBeVisible();
@@ -567,6 +555,7 @@ test('confirming a removal settles focus on its unit while the write is in fligh
   await expect(deletion).toHaveCount(0);
   await expect.poll(writes).toBe(1);
   await expect(remove).toBeDisabled();
+  await expect(unit).toBeFocused();
   expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
   await expect(remove).toBeDisabled();
 
@@ -581,33 +570,30 @@ test('confirming a removal settles focus on its unit while the write is in fligh
   await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
 });
 
-test('toggling Follow global settings commits the restore of inheritance while the write is in flight', async ({ page }) => {
+test('restoring instructions keeps the form focused and blocks duplicate writes', async ({ page }) => {
   const errors = await start(page, '?write=held');
   const settings = settingsPage(page);
   await openWorkspaceSettings(page, 'Workspace A');
   await openSettingsPage(page, 'Agent');
-  const follow = settings.getByRole('switch', { name: 'Follow global settings', exact: true });
-  const unit = settings.getByRole('form', { name: 'Project guidance' });
+  const unit = settings.getByRole('form', { name: 'Workspace instructions' });
   const writes = () => page.evaluate(() => (window as unknown as { rustxHeldWorkspaceWrites: () => number }).rustxHeldWorkspaceWrites());
 
-  await expect(follow).not.toBeChecked(); await follow.focus(); await expect(follow).toBeFocused();
+  const restore = unit.getByRole('button', { name: 'Use global default Workspace instructions' });
+  await restore.focus();
   await page.keyboard.press('Space');
-  await settings.getByRole('button', { name: 'Clear workspace overrides', exact: true }).click();
-  await expect(follow).toBeChecked();
-  await expect(follow).toBeDisabled();
-  await expect(follow).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(restore).toBeFocused();
+  expect(await writes()).toBe(0);
+  await restore.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Use global default Workspace instructions' }).click();
+  await expect(restore).toBeDisabled();
+  await expect(unit).toBeFocused();
   await page.keyboard.press('Space');
-  await expect(follow).toBeChecked();
-  await expect(unit).toHaveCount(0);
-  expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
   await expect.poll(writes).toBe(1);
-
   await releaseWrites(page);
-  await expect(follow).toBeChecked();
   await expect(unit).toHaveAttribute('data-authored', 'absent');
-  await expect(follow).toBeEnabled();
-  await expect(unit.getByRole('switch')).toBeDisabled();
-  expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
+  await expect(unit.getByRole('textbox')).toBeEnabled();
+  await expect(unit).toBeFocused();
   await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
 });
 
@@ -663,7 +649,7 @@ test('reduced motion removes Settings transitions', async ({ page }) => {
   const errors = await start(page, '?session=preparing');
   await expect(banner(page)).toHaveCount(0);
   await openUserSettings(page);
-  await openSettingsPage(page, 'Agent');
+  await openSettingsPage(page, 'Advanced');
   const track = settingsPage(page).getByRole('switch').first();
   await expect(track).toHaveCSS('transition-duration', '0s');
   await page.emulateMedia({ reducedMotion: 'no-preference' });

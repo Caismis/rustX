@@ -8,6 +8,7 @@ const FILE: &str = "workspace-creations.json";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CreationRequest {
     pub caller: String,
+    pub parent: Option<ResolvedDirectory>,
     pub origin: Option<crate::local_runtime::fleet::SpawnOrigin>,
     pub operation_id: Uuid,
     pub environment_id: EnvironmentId,
@@ -22,6 +23,7 @@ pub(crate) struct Creation {
     pub id: Uuid,
     pub destination: PathBuf,
     pub source_name: Option<String>,
+    pub source: Option<ResolvedDirectory>,
     pub staged: Option<super::DirectoryIdentity>,
     retirement: Option<Retirement>,
 }
@@ -135,19 +137,28 @@ impl Workspaces {
             }
             return Ok(existing.clone());
         }
-        let source_name = request
+        let source = request
             .source_workspace_id
             .map(|id| {
-                self.template(&request.environment_id, id)
-                    .map(|row| row.display_name.clone())
+                self.template(&request.environment_id, id).map(|row| {
+                    (
+                        row.display_name.clone(),
+                        ResolvedDirectory {
+                            identity: row.identity,
+                            path: row.path.clone(),
+                        },
+                    )
+                })
             })
             .transpose()?;
+        let (source_name, source) = source.unzip();
         let id = Uuid::now_v7();
         let creation = Creation {
             request,
             id,
             destination: root.join(id.to_string()),
             source_name,
+            source,
             staged: None,
             retirement: None,
         };
@@ -296,6 +307,7 @@ mod tests {
             .unwrap();
         let root = Path::new("/client/workspaces");
         let mut request = CreationRequest {
+            parent: None,
             environment_id: EnvironmentId::new("local"),
             caller: "owner".into(),
             origin: None,

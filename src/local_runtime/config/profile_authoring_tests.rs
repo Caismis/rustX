@@ -2,7 +2,7 @@ use super::tests::MINIMAL;
 use super::*;
 #[test]
 fn root_and_named_share_profile_fields_but_only_root_delegates() {
-    let common = "description = 'review'\nskills = []\n[tools]\nnative = { read = 'direct' }\n[model]\nmodel = 'provider/model'\n";
+    let common = "description = 'review'\n[tools]\nnative = { read = 'direct' }\n[model]\nmodel = 'provider/model'\n";
     let root = format!(
         "[agent]\nagents = ['helper']\n{}",
         common
@@ -10,12 +10,13 @@ fn root_and_named_share_profile_fields_but_only_root_delegates() {
             .replace("[model]", "[agent.model]")
     );
     let root = CurrentRuntimeConfig::from_toml_slice(root.as_bytes()).unwrap();
-    let named = crate::local_runtime::agent_resources::parse(common).unwrap();
+    let named =
+        crate::local_runtime::agent_resources::parse(&format!("skills = 'all'\n{common}")).unwrap();
     assert_eq!(root.agent.lower().unwrap(), named.lower().unwrap());
     assert_eq!(root.agent.agents[0].as_str(), "helper");
 }
 #[test]
-fn cfg332_root_and_named_skill_visibility_share_all_exact_none_semantics() {
+fn cfg332_only_named_agents_accept_skill_selectors() {
     use crate::runtime::agent_profile::AgentSkillSelection;
     for (authored, expected) in [
         ("skills = 'all'", AgentSkillSelection::All),
@@ -29,13 +30,12 @@ fn cfg332_root_and_named_skill_visibility_share_all_exact_none_semantics() {
             MINIMAL
                 .replace("[agent]", &format!("[agent]\n{authored}"))
                 .as_bytes(),
-        )
-        .unwrap();
+        );
+        assert!(root.is_err());
         let named = crate::local_runtime::agent_resources::parse(&format!(
             "description = 'r'\ninstructions = 'i'\n{authored}"
         ))
         .unwrap();
-        assert_eq!(root.agent.skills, Some(expected.clone()));
         assert_eq!(named.skills, Some(expected));
     }
     let named = crate::local_runtime::agent_resources::parse(
@@ -44,7 +44,10 @@ fn cfg332_root_and_named_skill_visibility_share_all_exact_none_semantics() {
     .unwrap();
     assert_eq!(named.skills.unwrap().names(), &["UPPERCASE and spaces"]);
     let omitted = CurrentRuntimeConfig::from_toml_slice(MINIMAL.as_bytes()).unwrap();
-    assert_eq!(omitted.agent.skills, None);
+    assert_eq!(
+        omitted.agent.lower().unwrap().skills,
+        AgentSkillSelection::All
+    );
     let named = crate::local_runtime::agent_resources::parse("description = 'r'").unwrap();
     assert_eq!(named.skills, None);
     for authored in ["disabled_skills = []", "skills = 'none'"] {

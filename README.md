@@ -128,9 +128,8 @@ Mode](docs/tool-source-selection.md).
 
 Skills are discovered in `<workspace>/.agents/skills` and
 `~/rustx/.agents/skills`. Discovery is recursive, follows file and directory
-symlinks, stops at a package's `SKILL.md`, and uses the first valid definition
-for a name. The root Agent advertises eligible
-Skills by default. Use `agent.skills` to select `"all"`, exact names, or `[]`.
+symlinks, stops at a package's `SKILL.md`, and reserves the Workspace name even
+when the package is broken. The root Agent advertises eligible Skills automatically.
 The model receives names, descriptions and absolute instruction paths, then
 reads matching instructions on demand through Read or Bash.
 The [CFG3 reference](docs/configuration.md) defines the complete ownership model.

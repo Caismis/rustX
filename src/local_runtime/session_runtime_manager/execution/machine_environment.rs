@@ -900,6 +900,11 @@ impl SessionRuntimeManager {
         if delete {
             self.workspace_operation(
                 rustx_execution_protocol::machine::WorkspaceOperation::Delete {
+                    parent: workspace
+                        .path
+                        .parent()
+                        .ok_or(io::ErrorKind::InvalidData)?
+                        .to_owned(),
                     id: id.to_string(),
                     identity: workspace.identity,
                 },

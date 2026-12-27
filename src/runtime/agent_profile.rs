@@ -1274,7 +1274,7 @@ mod composition_tests {
             scope: AgentScope::Root,
         };
         let root_document = crate::local_runtime::config::AgentProfileDocument {
-            skills: Some(AgentSkillSelection::Exact(vec![
+            admitted_skills: Some(AgentSkillSelection::Exact(vec![
                 "backend-conventions".into(),
                 "rust-review".into(),
             ])),
@@ -1366,7 +1366,7 @@ mod composition_tests {
         let resolve = |names: &[&str]| {
             resolve_agent_profile(
                 &(crate::local_runtime::config::AgentProfileDocument {
-                    skills: Some(AgentSkillSelection::Exact(
+                    admitted_skills: Some(AgentSkillSelection::Exact(
                         names.iter().map(|name| (*name).to_owned()).collect(),
                     )),
                     ..crate::local_runtime::config::builtin_root_profile()

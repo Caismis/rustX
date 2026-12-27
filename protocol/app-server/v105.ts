@@ -2711,6 +2711,7 @@ export type SourceFieldName =
   | 'repair_sequence'
   | 'user_resource_root'
   | 'global_guidance'
+  | 'workspace_guidance'
   | 'workspace_resource_root'
   | 'runtime_root'
   | 'user_mcp'
@@ -2883,6 +2884,10 @@ export type SourceMutation =
       kind: 'global_guidance';
     }
   | {
+      document?: string | null;
+      kind: 'workspace_guidance';
+    }
+  | {
       document: string;
       kind: 'repair_config';
     }
@@ -2905,6 +2910,11 @@ export type SourceMutation =
       authored: SkillDisplayWrite;
       upload?: SkillIconUpload | null;
       kind: 'skill_display';
+    }
+  | {
+      name: string;
+      paused: boolean;
+      kind: 'skill_paused';
     }
   | {
       name: string;
@@ -2989,20 +2999,11 @@ export type ConfigMutation =
       unit: 'plugin_package';
     }
   | {
-      name: string;
-      selected: boolean;
-      unit: 'plugin_skill_selected';
-    }
-  | {
       binding: PluginBindingKey;
       raw_server: string;
       raw_tool?: string | null;
       permissions?: ResourcePermissionSet | null;
       unit: 'plugin_mcp_policy';
-    }
-  | {
-      authored?: AgentSkillSelection | null;
-      unit: 'skills';
     }
   | {
       authored?: TimePreference | null;
@@ -3024,10 +3025,6 @@ export type ConfigMutation =
   | {
       authored?: string | null;
       unit: 'description';
-    }
-  | {
-      authored?: AgentProjectInstructionsDocument | null;
-      unit: 'project_guidance';
     }
   | {
       authored?: TimeoutLayer | null;
@@ -3220,13 +3217,6 @@ export type SourceToolSelection = AllTools | [string, ...string[]];
  */
 export type AllTools = 'all';
 /**
- * Prompt visibility within a frozen Skill catalog; never filesystem authority.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentSkillSelection".
- */
-export type AgentSkillSelection = 'all' | string[];
-/**
  * The canonical typed name of one admitted subagent definition.
  *
  * The keyspace is deliberately narrow: lowercase ASCII letters, digits,
@@ -3262,6 +3252,13 @@ export type IdleLiveness =
  * via the `definition` "ExecutionPermissionMode".
  */
 export type ExecutionPermissionMode = 'plan' | 'automatic' | 'full_access';
+/**
+ * Prompt visibility within a frozen Skill catalog; never filesystem authority.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentSkillSelection".
+ */
+export type AgentSkillSelection = 'all' | string[];
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SkillIconMediaType".
@@ -4231,6 +4228,10 @@ export type SkillDiagnostic =
        */
       package: string;
       /**
+       * Marker stamp when the entry was readable.
+       */
+      revision?: string | null;
+      /**
        * The preserved typed validation cause.
        */
       cause:
@@ -4249,8 +4250,20 @@ export type SkillDiagnostic =
       kind: 'package_invalid';
     }
   | {
+      source: SkillSource;
+      package: string;
+      kind: 'paused';
+    }
+  | {
+      source: SkillSource;
+      package: string;
+      kind: 'decision_unavailable';
+    }
+  | {
       /**
-       * The source the package was found under.
+       * One Skill source authority.
+       *
+       * A valid Workspace definition takes precedence over a User definition.
        */
       source: 'user' | 'workspace';
       /**
@@ -4261,7 +4274,9 @@ export type SkillDiagnostic =
     }
   | {
       /**
-       * The scope that defines the identity more than once.
+       * One Skill source authority.
+       *
+       * A valid Workspace definition takes precedence over a User definition.
        */
       source: 'user' | 'workspace';
       /**
@@ -4280,7 +4295,9 @@ export type SkillDiagnostic =
        */
       name: string;
       /**
-       * The source that owns the effective package.
+       * One Skill source authority.
+       *
+       * A valid Workspace definition takes precedence over a User definition.
        */
       effective_source: 'user' | 'workspace';
       /**
@@ -4288,7 +4305,9 @@ export type SkillDiagnostic =
        */
       effective_location: string;
       /**
-       * The source whose package was shadowed.
+       * One Skill source authority.
+       *
+       * A valid Workspace definition takes precedence over a User definition.
        */
       shadowed_source: 'user' | 'workspace';
       /**
@@ -4297,6 +4316,15 @@ export type SkillDiagnostic =
       shadowed_location: string;
       kind: 'shadowed';
     };
+/**
+ * One Skill source authority.
+ *
+ * A valid Workspace definition takes precedence over a User definition.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillSource".
+ */
+export type SkillSource = 'user' | 'workspace';
 /**
  * Authority governing a Workspace catalog read for a Session.
  *
@@ -7708,11 +7736,6 @@ export type UnitApplication =
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PluginSelectionMode".
- */
-export type PluginSelectionMode = 'absent' | 'disabled' | 'all' | 'exact';
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginBoundary".
  */
 export type PluginBoundary =
@@ -7860,6 +7883,11 @@ export type PluginTransport = 'managed_python' | 'stdio' | 'streamable_http';
  * via the `definition` "PluginMachine".
  */
 export type PluginMachine = 'server' | 'execution_client';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginSelectionMode".
+ */
+export type PluginSelectionMode = 'absent' | 'disabled' | 'all' | 'exact';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginPreparation".
@@ -9946,15 +9974,6 @@ export type HostToolContent = {
  * via the `definition` "ServerOutput".
  */
 export type ServerOutput = Response | Notification | ServerMessage;
-/**
- * One Skill source authority.
- *
- * A valid Workspace definition takes precedence over a User definition.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SkillSource".
- */
-export type SkillSource = 'user' | 'workspace';
 /**
  * A parsing/validation failure of **one** Skill package.
  *
@@ -12288,15 +12307,6 @@ export interface TimePreference {
   timezone?: string | null;
 }
 /**
- * Whether to include the automatically discovered AGENTS.md guidance chain.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentProjectInstructionsDocument".
- */
-export interface AgentProjectInstructionsDocument {
-  inherit?: boolean;
-}
-/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "TimeoutLayer".
  */
@@ -12349,6 +12359,11 @@ export interface AppServerPolicy {
  * via the `definition` "NamedAgentProfileDocument".
  */
 export interface NamedAgentProfileDocument {
+  /**
+   * Skill descriptions advertised in the prompt: "all", exact names, or [].
+   */
+  skills?: AgentSkillSelection | null;
+  agents_md?: AgentProjectInstructionsDocument;
   inherit?: AgentInheritance | null;
   exceptions?: AgentExceptions | null;
   hooks?: string[];
@@ -12381,14 +12396,15 @@ export interface NamedAgentProfileDocument {
    */
   timeout_seconds?: string | null;
   /**
-   * Skill descriptions advertised in the prompt: "all", exact names, or [].
-   */
-  skills?: AgentSkillSelection | null;
-  agents_md?: AgentProjectInstructionsDocument1;
-  /**
    * Source-default three-mode permission object (Issue #544).
    */
   permissions?: ResourcePermissionSet | null;
+}
+/**
+ * The project-instruction policy of this agent.
+ */
+export interface AgentProjectInstructionsDocument {
+  inherit?: boolean;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -12446,12 +12462,6 @@ export interface ToolsLayer {
   sources?: {
     [k: string]: SourcePolicyDocument;
   } | null;
-}
-/**
- * Whether to include the automatically discovered AGENTS.md guidance chain.
- */
-export interface AgentProjectInstructionsDocument1 {
-  inherit?: boolean;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -13040,6 +13050,8 @@ export interface SkillDescriptor {
   metadata_revision: string;
   disable_model_invocation: boolean;
   enabled_by_default: boolean;
+  paused?: boolean;
+  pause_revision?: string | null;
   operation_revision?: string | null;
   display?: SkillDisplay | null;
 }
@@ -22457,10 +22469,6 @@ export interface PluginInventoryPage {
   document_revision?: string | null;
   directory_revision?: string | null;
   session?: PluginSessionApplication | null;
-  /**
-   * Merged root Agent Skill selector at this scope. Null means unavailable.
-   */
-  skill_selection_mode?: PluginSelectionMode | null;
   diagnostics: PluginDiagnostic[];
   data: PluginInventoryItem[];
   next_cursor?: string | null;
@@ -22692,11 +22700,9 @@ export interface AgentProfileLayer {
   description?: string | null;
   model?: ModelLayer | null;
   tools?: ToolsLayer | null;
-  skills?: AgentSkillSelection | null;
   context?: ContextLayer | null;
   agents?: SubagentName[] | null;
   workflows?: WorkflowId[] | null;
-  agents_md?: AgentProjectInstructionsDocument | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -22736,11 +22742,6 @@ export interface AgentProfileDocument {
    */
   timeout_seconds?: string | null;
   /**
-   * Skill descriptions advertised in the prompt: "all", exact names, or [].
-   */
-  skills?: AgentSkillSelection | null;
-  agents_md?: AgentProjectInstructionsDocument2;
-  /**
    * Source-default three-mode permission object (Issue #544).
    */
   permissions?: ResourcePermissionSet | null;
@@ -22751,12 +22752,6 @@ export interface AgentProfileDocument {
  */
 export interface AgentContextDocument {
   time?: TimePreference;
-}
-/**
- * Whether to include the automatically discovered AGENTS.md guidance chain.
- */
-export interface AgentProjectInstructionsDocument2 {
-  inherit?: boolean;
 }
 /**
  * The resolved native model request timeout policy.
@@ -23213,6 +23208,7 @@ export interface SourceSettings {
   repair_sequence: string;
   user_resource_root: string;
   global_guidance?: SourceView3 | null;
+  workspace_guidance?: SourceView3 | null;
   workspace_resource_root?: string | null;
   runtime_root: string;
   user_mcp: SourceView;
@@ -25550,6 +25546,15 @@ export interface RuntimeClientToolCall2 {
   name: string;
   arguments?: unknown;
   metadata_ref?: ContentRef | null;
+}
+/**
+ * Whether to include the automatically discovered AGENTS.md guidance chain.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentProjectInstructionsDocument".
+ */
+export interface AgentProjectInstructionsDocument1 {
+  inherit?: boolean;
 }
 /**
  * The identity one upload candidate belongs to. The Server callback
