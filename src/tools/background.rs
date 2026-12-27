@@ -687,6 +687,27 @@ impl PrivateBashStage {
         )
     }
 
+    pub(crate) async fn can_handoff(&self, cancellation: &CancellationSignal) -> bool {
+        use rustx_execution_protocol::process::OperationState;
+
+        let Some(capture) = &self.bash_capture else {
+            return true;
+        };
+        // The Client may have committed exit between two settlement polls.
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => false,
+            state = capture.state() => match state {
+                Ok(OperationState::Registered | OperationState::Starting | OperationState::Running { .. }) => true,
+                Ok(OperationState::Exited { .. } | OperationState::Settled(_)) => false,
+                Err(_) => {
+                    self.cancel(CancellationReason::RuntimeShutdown);
+                    false
+                }
+            },
+        }
+    }
+
     pub(crate) async fn adopt(
         &mut self,
         cancellation: &CancellationSignal,

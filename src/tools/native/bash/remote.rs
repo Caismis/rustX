@@ -31,6 +31,8 @@ use crate::tools::workspace::Workspace;
 mod stdout;
 
 const POLL: Duration = Duration::from_millis(20);
+// Bound steady-state traffic while keeping the first check fast for short commands.
+const MAX_SETTLEMENT_POLL: Duration = Duration::from_millis(160);
 const EXCHANGE_BUDGET: Duration = rustx_execution_protocol::transport::PAGE_REQUEST_TIMEOUT;
 const PROGRAMMATIC_PREVIEW_BYTES: usize = 1024 * 1024;
 
@@ -108,15 +110,23 @@ impl BashCaptureOwner {
         }
     }
 
+    pub(crate) async fn state(&self) -> io::Result<OperationState> {
+        let request = ProcessRequest::Query {
+            key: self.key.clone(),
+        };
+        match exchange(&self.endpoint, request, None).await? {
+            ProcessReply::State { state, .. } => Ok(state),
+            _ => Err(io::Error::other(
+                "the Client could not account for the operation",
+            )),
+        }
+    }
+
     async fn rollback(&self) {
         let endpoint = &self.endpoint;
         let key = &self.key;
         deliver_cancel(endpoint.clone(), key.clone(), Arc::default()).await;
-        if let Ok(ProcessReply::State {
-            state: OperationState::Settled(snapshot),
-            ..
-        }) = exchange(endpoint, ProcessRequest::Query { key: key.clone() }, None).await
-        {
+        if let Ok(OperationState::Settled(snapshot)) = self.state().await {
             let release = exchange(
                 endpoint,
                 ProcessRequest::ReleaseOutput {
@@ -513,6 +523,7 @@ impl RemoteBash {
 
     async fn wait_for_settlement(&self, mut state: OperationState) -> io::Result<SettledSnapshot> {
         let mut observed_bytes = 0;
+        let mut interval = POLL;
         loop {
             if let OperationState::Settled(snapshot) = state {
                 return Ok(snapshot);
@@ -527,23 +538,9 @@ impl RemoteBash {
                     observed_bytes = output_bytes.get();
                 }
             }
-            tokio::time::sleep(POLL).await;
-            state = match self
-                .exchange(
-                    ProcessRequest::Query {
-                        key: self.capture.key.clone(),
-                    },
-                    None,
-                )
-                .await?
-            {
-                ProcessReply::State { state, .. } => state,
-                _ => {
-                    return Err(io::Error::other(
-                        "the Client could not account for the operation",
-                    ));
-                }
-            };
+            tokio::time::sleep(interval).await;
+            state = self.capture.state().await?;
+            interval = (interval * 2).min(MAX_SETTLEMENT_POLL);
         }
     }
 

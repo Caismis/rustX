@@ -192,6 +192,72 @@ async fn shell_finishing_at_the_threshold_returns_only_its_foreground_exit() {
 }
 
 #[tokio::test]
+async fn client_exit_before_the_next_poll_cannot_be_promoted() {
+    use crate::tools::invocation::ForegroundHandoff;
+    use crate::tools::native::{PreparedBash, drive_private_bash};
+    use rustx_execution_protocol::process::OperationState;
+
+    let (fixture, execution, mut ready, mut release) = shell();
+    let jobs = &fixture.registry;
+    let call = bash("read -r _ < release; exit 7");
+    let owner = AgentCancellation::new(CancellationReason::UserRequested);
+    let cancellation = owner.execution_cancellation();
+    let env = ToolEnvironment::new();
+    let prepared = Arc::new(
+        PreparedBash::register(
+            &call,
+            &jobs.resources.workspace,
+            jobs.conversation_id(),
+            &env,
+            &cancellation,
+        )
+        .await
+        .unwrap(),
+    );
+    let stage = jobs
+        .stage_private_bash(
+            &call,
+            prepared.clone(),
+            env,
+            crate::tools::mcp::McpRuntimeLeaseSet::default(),
+            cancellation.clone(),
+        )
+        .unwrap();
+    assert_eq!(
+        timeout(TEST_LIVENESS_GUARD, ready.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        b'x'
+    );
+
+    // Pause the Server's settlement poll while the real Client reaps the shell.
+    tokio::time::pause();
+    writeln!(release, "exit").unwrap();
+    let limit = std::time::Instant::now() + TEST_LIVENESS_GUARD;
+    while !matches!(
+        prepared.capture_owner().state().await.unwrap(),
+        OperationState::Settled(_)
+    ) {
+        assert!(std::time::Instant::now() < limit);
+        tokio::task::yield_now().await;
+    }
+    assert!(stage.take_result().is_none());
+    let handoff = ForegroundHandoff::new(Duration::ZERO);
+    let result = timeout(
+        TEST_LIVENESS_GUARD,
+        drive_private_bash(stage, &handoff, &cancellation, &super::RecordingProgress),
+    )
+    .await
+    .unwrap();
+    tokio::time::resume();
+    assert_eq!(result.exit_code, Some(7));
+    assert_eq!(jobs.job_list().unwrap().jobs.len(), 0);
+    assert!(fixture.mailbox.select_pending_batch().unwrap().is_none());
+    execution.settle().await;
+}
+
+#[tokio::test]
 async fn cancelling_before_transfer_reaps_the_private_shell_without_a_job() {
     timeout(TEST_LIVENESS_GUARD, race_at_handoff(Winner::Cancellation))
         .await
