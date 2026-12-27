@@ -23,61 +23,28 @@ test('Workspace settings save permissions and features, and keep configuration r
     await expect(settings.getByRole('form', { name: 'Instructions', exact: true })).toHaveCount(0);
 
     await openSettingsPage(page, 'Tools & Permissions');
-    await enableWorkspaceCustomization(page);
-    const tools = settings.getByRole('form', { name: 'Built-in tools', exact: true });
-    await choose(tools, 'Exposure for read', 'Disabled');
-    await savePage(settings);
-    await choose(tools, 'Exposure for write', 'Code Mode');
-    await savePage(settings);
-    const mode = settings.getByRole('form', { name: 'Tool mode', exact: true });
     await expect(settings.getByRole('combobox', { name: 'Jobs' })).toHaveCount(0);
     const effective = settings.locator('details').filter({ has: page.locator('summary', { hasText: 'Available tools' }) });
     await effective.locator('summary').click();
     const route = (name: string) => effective.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
-    await expect(route('write')).toContainText('Direct · Script only');
+    await expect(route('write')).toContainText('Direct · Available');
     await expect(route('write')).toContainText('Code Mode · Available');
-    await choose(mode, 'Tool mode', 'Direct');
-    await expect(tools.getByText(/Unavailable in Direct mode/)).toBeVisible();
-    await settings.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(mode.getByRole('combobox')).toHaveAttribute('data-value', 'hybrid');
     await expect(route('bash')).toContainText('Direct · Available');
-    for (const name of ['job_list', 'job_output', 'job_kill']) {
+    for (const name of ['job_list', 'job_output', 'job_kill', 'todo_write', 'create_goal', 'schedule_create']) {
       await expect(route(name)).toContainText('Direct · Script only');
       await expect(route(name)).toContainText('Code Mode · Available');
     }
-    await choose(mode, 'Tool mode', 'Code Only');
-    await savePage(settings);
-    await expect(route('bash')).toContainText('Direct · Hidden by Code Mode Only');
-    await expect(route('bash')).toContainText('Code Mode · Available');
-    await choose(mode, 'Tool mode', 'Hybrid');
-    await savePage(settings);
-    await expect(route('bash')).toContainText('Direct · Available');
-    await expect(tools.getByRole('combobox', { name: 'Exposure for write' })).toHaveAttribute('data-value', 'code_mode');
     await expect(settings.getByRole('form',{name:'Available skills',exact:true})).toHaveCount(0);
     await expect(settings.getByRole('note', { name: 'Agent controls' })).toHaveCount(0);
-
-    await openSettingsPage(page, 'Extensions');
-    const configure = settings.getByRole('button', { name: 'Configure tools for Scheduler' });
-    await configure.click();
-    await expect(page.locator('#tool-scheduler')).toBeFocused();
-    await expect(tools).toContainText('schedule_create, schedule_edit, schedule_list, schedule_view');
-    await choose(tools, 'Exposure for scheduler', 'Direct');
-    await savePage(settings);
-    await choose(tools, 'Exposure for scheduler', 'Disabled');
-    await expect(tools.getByText(/Existing schedules keep running/)).toBeVisible();
-    await savePage(settings);
-    await settings.getByRole('button', { name: 'Extensions', exact: true }).click();
-    await expect(configure).toBeFocused();
-    await openSettingsPage(page, 'Tools & Permissions');
-    await expect(tools.getByRole('combobox', { name: 'Exposure for read', exact: true })).toHaveAttribute('data-value', 'disabled');
-    await expect(tools.getByRole('combobox', { name: 'Exposure for write' })).toHaveAttribute('data-value', 'code_mode');
-    await expect(mode.getByRole('combobox')).toHaveAttribute('data-value', 'hybrid');
 
     await openSettingsPage(page, 'Advanced');
     await expect(settings.getByRole('button', { name: 'Configuration details', exact: true })).toHaveCount(0);
     await expect(settings.getByRole('form', { name: 'App Server policy', exact: true })).toHaveCount(0);
     await expect(settings.getByLabel('Source and application projection')).toHaveCount(0);
     await expect(settings.getByText(/Revision:|Draft base revision:/)).toHaveCount(0);
+    await enableWorkspaceCustomization(page);
+    await settings.getByRole('switch', { name: 'Time contributor' }).click();
+    await savePage(settings);
     const file = `${fixture.workspaceA}/rustx.toml`;
     const authored = readFileSync(file, 'utf8');
     writeFileSync(file, 'invalid = [');

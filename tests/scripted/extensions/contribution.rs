@@ -164,13 +164,9 @@ async fn issue383_retry_and_corrective_requests_freeze_goal_and_native_receipts(
                 generation: None,
             }
         };
-        let call = scripted("probe-tool", "probe-worker", "worker");
+        let call = scripted("probe-tool", "tool-read", "read");
         let tool = FakeTool::new(
-            common::tool_policies(
-                "worker",
-                "probe-worker",
-                ToolExecutionPolicy::ForegroundOnly,
-            ),
+            common::tool_policies("read", "tool-read", ToolExecutionPolicy::ForegroundOnly),
             success_result("done"),
         );
         let mut tools = ToolRegistry::new();

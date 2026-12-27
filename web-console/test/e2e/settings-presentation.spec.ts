@@ -6,7 +6,7 @@ import { openResourceModule, returnHome, openSettingsPage, openWorkspaceSettings
 import { selectCossOption } from './coss-select';
 
 const fixture = `${fixtureOrigin}/test/fixtures/settings.html`;
-const pages = ['Agent', 'General', 'Models', 'Tools & Permissions', 'Extensions', 'Advanced'];
+const pages = ['Agent', 'General', 'Models', 'Tools & Permissions', 'Advanced'];
 const longProvider = 'enterprise-inference-gateway-eu-central-primary-with-an-exceptionally-long-provider-identity';
 const longModel = 'enterprise-reasoning-model-2026-09-long-context-preview-with-an-exceptionally-long-identity';
 
@@ -71,7 +71,7 @@ async function panelBox(page: Page) {
   });
 }
 
-test('desktop: six pages share one stable Harness frame, distinct icons and one row vocabulary', async ({ page }) => {
+test('desktop: five pages share one stable Harness frame, distinct icons and one row vocabulary', async ({ page }) => {
   const errors = await start(page);
   await openUserSettings(page);
   const settings = settingsPage(page);
@@ -87,10 +87,10 @@ test('desktop: six pages share one stable Harness frame, distinct icons and one 
   const cell = await rail.getByRole('tab', { name: 'Models' }).evaluate(el => ({ height: el.getBoundingClientRect().height, radius: getComputedStyle(el).borderTopLeftRadius, font: getComputedStyle(el).fontSize }));
   expect(cell).toEqual({ height: 40, radius: '12px', font: '14px' });
   const glyphs = await rail.getByRole('tab').evaluateAll(tabs => tabs.map(tab => tab.querySelector('svg')!.innerHTML));
-  expect(new Set(glyphs).size).toBe(6);
+  expect(new Set(glyphs).size).toBe(pages.length);
   for (const name of pages) await expect(rail.getByRole('tab', { name, exact: true })).toHaveAccessibleName(name);
 
-  const references: Record<string, string> = { General: 'settings-general-light.png', Models: 'settings-models-light.png', Agent: 'settings-agent-light.png', 'Tools & Permissions': 'settings-tools-light.png', Extensions: 'settings-extensions-light.png' };
+  const references: Record<string, string> = { General: 'settings-general-light.png', Models: 'settings-models-light.png', Agent: 'settings-agent-light.png', 'Tools & Permissions': 'settings-tools-light.png' };
   for (const name of pages) {
     await openSettingsPage(page, name);
     expect(await panelBox(page)).toEqual(frame);
@@ -154,9 +154,6 @@ test('Workspace inherited and overridden units, restore versus deletion, nested 
   await expect(following.getByRole('form', { name: 'Model timeout' })).toBeVisible();
 
   await openSettingsPage(page, 'Tools & Permissions');
-  const followTools = settings.getByRole('switch', { name: 'Follow global settings', exact: true });
-  await expect(followTools).not.toBeChecked();
-  await settings.getByRole('form', { name: 'Built-in tools' }).scrollIntoViewIfNeeded();
   await expectAccessible(page, settingsScope);
   await expectStableScreenshot(settings, 'settings-workspace-inherited-light.png');
 
@@ -337,7 +334,7 @@ test('390 × 844: section menu, list → detail → back, long identities and no
   await expect(agents.getByRole('switch', { name: 'review', exact: true })).toBeChecked();
   await expect(agents.getByText('Delegated Agents', { exact: true })).toHaveCount(0);
   await expect(agents.getByText('Workspace instructions files', { exact: true })).toHaveCount(0);
-  await openSettingsPage(page,'Extensions');
+  await openSettingsPage(page,'Tools & Permissions');
 
   await page.keyboard.press('Escape'); await expect(settings).toBeVisible();
   await returnHome(page); await expect(settings).toBeHidden();
@@ -357,11 +354,11 @@ test('layout follows the Settings panel width, not the window', async ({ page })
   const constrain = (width: string) => settingsPage(page).evaluate((el, value) => { el.parentElement!.style.width = value; }, width);
   await constrain('480px');
   await expect(rail).toBeHidden(); await expect(settingsSectionMenu(page)).toBeVisible();
-  await openSettingsPage(page, 'Extensions');
-  expect(await selectedSettingsPage(page)).toBe('Extensions');
+  await openSettingsPage(page, 'Tools & Permissions');
+  expect(await selectedSettingsPage(page)).toBe('Tools & Permissions');
   await constrain('');
   await expect(rail).toBeVisible(); await expect(settingsSectionMenu(page)).toBeHidden();
-  await expect(rail.getByRole('tab', { name: 'Extensions' })).toHaveAttribute('aria-selected', 'true');
+  await expect(rail.getByRole('tab', { name: 'Tools & Permissions' })).toHaveAttribute('aria-selected', 'true');
   expect(errors).toEqual([]);
 });
 
@@ -423,33 +420,33 @@ test('a focused rail tab hands the keyboard to the section trigger when the pane
   const settings = settingsPage(page), trigger = settingsSectionMenu(page);
   const rail = page.getByRole('tablist', { name: 'Settings pages' });
   const constrain = (width: string) => settings.evaluate((el, value) => { el.parentElement!.style.width = value; }, width);
-  await openSettingsPage(page, 'Extensions');
-  const extensions = rail.getByRole('tab', { name: 'Extensions' });
-  await extensions.focus(); await expect(extensions).toBeFocused();
-  await expect(settings.getByRole('heading', { level: 1, name: 'Extensions', exact: true })).toBeVisible();
+  await openSettingsPage(page, 'Tools & Permissions');
+  const toolsTab = rail.getByRole('tab', { name: 'Tools & Permissions' });
+  await toolsTab.focus(); await expect(toolsTab).toBeFocused();
+  await expect(settings.getByRole('heading', { level: 1, name: 'Tools & Permissions', exact: true })).toBeVisible();
   const requests = (await nativeRequests(page)).length;
 
   await watchBodyFrames(page);
   await constrain('480px');
   await expect(rail).toBeHidden(); await expect(trigger).toBeVisible();
   await expect(trigger).toBeFocused();
-  await expect(trigger).toHaveAccessibleName('Settings page: Extensions');
+  await expect(trigger).toHaveAccessibleName('Settings page: Tools & Permissions');
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   await settled(page);
   expect(await bodyFrames(page)).toBe(0);
   expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
-  expect(await selectedSettingsPage(page)).toBe('Extensions');
+  expect(await selectedSettingsPage(page)).toBe('Tools & Permissions');
   await expect(page.getByRole('menu')).toHaveCount(0);
   expect(await nativeRequests(page)).toHaveLength(requests);
 
   await page.keyboard.press('Enter');
   const menu = page.getByRole('menu');
-  await expect(menu.getByRole('menuitem', { name: 'Extensions', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Tools & Permissions', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
   await expect(trigger).toBeFocused();
   await expect(settings).toBeVisible();
-  expect(await selectedSettingsPage(page)).toBe('Extensions');
+  expect(await selectedSettingsPage(page)).toBe('Tools & Permissions');
   expect(errors).toEqual([]);
 });
 
@@ -461,7 +458,7 @@ test('a focused closed section trigger hands the keyboard to the selected rail t
   const constrain = (width: string) => settings.evaluate((el, value) => { el.parentElement!.style.width = value; }, width);
   await constrain('480px');
   await expect(rail).toBeHidden(); await expect(trigger).toBeVisible();
-  await openSettingsPage(page, 'Extensions');
+  await openSettingsPage(page, 'Tools & Permissions');
   await expect(trigger).toBeFocused();
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByRole('menu')).toHaveCount(0);
@@ -470,21 +467,21 @@ test('a focused closed section trigger hands the keyboard to the selected rail t
   await watchBodyFrames(page);
   await constrain('');
   await expect(trigger).toBeHidden(); await expect(rail).toBeVisible();
-  const extensions = rail.getByRole('tab', { name: 'Extensions' });
-  await expect(extensions).toBeFocused();
-  await expect(extensions).toHaveAttribute('aria-selected', 'true');
+  const toolsTab = rail.getByRole('tab', { name: 'Tools & Permissions' });
+  await expect(toolsTab).toBeFocused();
+  await expect(toolsTab).toHaveAttribute('aria-selected', 'true');
   await settled(page);
   expect(await bodyFrames(page)).toBe(0);
   expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
   expect(await nativeRequests(page)).toHaveLength(requests);
 
   await page.keyboard.press('ArrowUp');
-  await expect(rail.getByRole('tab', { name: 'Tools & Permissions' })).toBeFocused();
-  await expect(rail.getByRole('tab', { name: 'Tools & Permissions' })).toHaveAttribute('aria-selected', 'true');
+  await expect(rail.getByRole('tab', { name: 'Models' })).toBeFocused();
+  await expect(rail.getByRole('tab', { name: 'Models' })).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('ArrowDown');
-  await expect(extensions).toBeFocused();
-  await expect(extensions).toHaveAttribute('aria-selected', 'true');
-  await expect(settings.getByRole('heading', { level: 1, name: 'Extensions', exact: true })).toBeVisible();
+  await expect(toolsTab).toBeFocused();
+  await expect(toolsTab).toHaveAttribute('aria-selected', 'true');
+  await expect(settings.getByRole('heading', { level: 1, name: 'Tools & Permissions', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(settings).toBeVisible();
   await page.getByRole('button', { name: 'Home', exact: true }).click();

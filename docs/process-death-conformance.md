@@ -12,7 +12,7 @@ never a fabricated runtime outcome.
 
 ### Code Mode and direct native waits
 
-The installed test `parked_question_recovers_twice_without_repeating_a_write`
+The installed test `parked_jobs_recover_twice_without_repeating_a_write`
 moves the first write's file away before killing the server. It reconnects
 twice to the original conversation and checks the same questionnaire, one
 provider request before the answer, one output prefix, the original time and

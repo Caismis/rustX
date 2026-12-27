@@ -61,126 +61,69 @@ fn cancel() -> ExecutionCancellation {
     ExecutionCancellation::detached(CancellationSignal::new(), CancellationReason::UserRequested)
 }
 
-async fn ask(directory: &Directory, method: Discovery, args: Vec<Value>) -> Value {
-    directory.discover(method, args, &cancel()).await.unwrap()
+async fn search(directory: &Directory, args: Value) -> Value {
+    directory.search(&args, &cancel()).await.unwrap()
 }
 
 #[tokio::test]
-async fn api_golden_tool_namespace_multi_query_and_self_contained_description() {
-    let schema = json!({"type":"object", "properties": {"id":{"type":"string", "description":"Goal ID."},"done":{"type":"boolean"}}, "required":["id"]});
-    let directory = directory([registration(
-        "get_goal",
-        "Inspect a goal. Returns its state.",
-        schema,
-    )]);
-    let signature = "// Inspect a goal. Returns its state.\ntools.get_goal(args: { id: string /* Goal ID */; done?: boolean }): Promise<unknown>;";
-    let block = format!("// goal\n{signature}");
-    for query in [
-        json!("goal"),
-        json!("Goal.GetGoal"),
-        json!("get_goal"),
-        json!({"namespace":"goal"}),
-        json!({"namespace":"goal", "query":"state"}),
+async fn top_level_search_filters_even_small_catalogs_and_advances_over_oversize_entries() {
+    let mut huge = remote("docs", "aa");
+    huge.definition.description = "文".repeat(8000);
+    let dir = directory([
+        huge,
+        remote("docs", "lookup"),
+        remote("docs", "archive"),
+        remote("calendar", "lookup"),
+    ]);
+    for args in [
+        json!({}),
+        json!({"query":" "}),
+        json!({"namespace":""}),
+        json!({"query":"a","limit":0}),
+        json!({"query":"a","limit":21}),
+        json!({"query":"lookup","offset":-1}),
     ] {
-        assert_eq!(ask(&directory, Discovery::Api, vec![query]).await, block);
+        assert!(dir.search(&args, &cancel()).await.is_err());
     }
-    assert_eq!(
-        ask(
-            &directory,
-            Discovery::Api,
-            vec![json!(["goal", "get_goal"]), json!("get-goal")]
-        )
-        .await,
-        format!("{block}\n\n{signature}\n\n{signature}")
-    );
-    assert_eq!(
-        ask(
-            &directory,
-            Discovery::DescribeNamespace,
-            vec![json!("Goal")]
-        )
-        .await,
-        json!({"name":"goal", "description":"Manage the active conversation goal.", "tools":["get_goal"]})
-    );
-    let sample = "Inspect a goal. Returns its state.\n\ncodemode tool declaration:\n```ts\ndeclare const tools: { get_goal(args: {\n  done?: boolean;\n  // Goal ID.\n  id: string;\n}): Promise<unknown>; };\n```";
-    assert_eq!(
-        ask(
-            &directory,
-            Discovery::DescribeTool,
-            vec![json!("goal.get_goal")]
-        )
-        .await,
-        sample
-    );
-    for method in [Discovery::DescribeTool, Discovery::DescribeNamespace] {
-        assert_eq!(
-            ask(&directory, method, vec![json!("absent")]).await,
-            Value::Null
-        );
-    }
-}
-
-#[tokio::test]
-async fn api_golden_search_defaults_overview_and_options() {
-    let directory = directory((0..10).map(|i| {
-        registration(
-            &format!("lookup_{i}"),
-            "Inspect tickets.",
-            json!({"type":"object","properties":{}}),
-        )
-    }));
-    let expected = "// best matches for \"tickets\"\n// Inspect tickets.\ntools.lookup_0(args: {}): Promise<unknown>;\n// Inspect tickets.\ntools.lookup_1(args: {}): Promise<unknown>;\nlookup_2() — Inspect tickets.\nlookup_3() — Inspect tickets.\nlookup_4() — Inspect tickets.\nlookup_5() — Inspect tickets.\n// full signatures: api(\"<name>\")";
-    assert_eq!(
-        ask(&directory, Discovery::Api, vec![json!({"query":"tickets"})]).await,
-        expected
-    );
-    assert_eq!(
-        ask(&directory, Discovery::Api, vec![json!("tickets")]).await,
-        format!("// no namespace or tool named \"tickets\"; searching instead\n\n{expected}")
-    );
-    assert_eq!(
-        ask(&directory, Discovery::SearchTools, vec![json!("ticket")])
-            .await
-            .as_array()
+    let first = search(&dir, json!({"namespace":"mcp__docs","limit":1})).await;
+    assert_eq!(first, json!({"tools":[],"oversized":1,"next_offset":1}));
+    let second = search(
+        &dir,
+        json!({"namespace":"mcp__docs","offset":first["next_offset"],"limit":1}),
+    )
+    .await;
+    assert_eq!(second["next_offset"], 2);
+    assert_eq!(second["tools"][0]["name"], "mcp__docs__archive");
+    let hit = search(&dir, json!({"namespace":"mcp__docs","query":"lookup"})).await;
+    assert_eq!(hit["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(hit["tools"][0]["name"], "mcp__docs__lookup");
+    assert!(
+        hit["tools"][0]["signature"]
+            .as_str()
             .unwrap()
-            .len(),
-        8
+            .contains("tools.mcp__docs__lookup(")
     );
     assert_eq!(
-        ask(
-            &directory,
-            Discovery::SearchTools,
-            vec![json!("tickets"), json!({"limit":1})]
-        )
-        .await
-        .as_array()
-        .unwrap()
-        .len(),
-        1
+        search(&dir, json!({"namespace":"mcp__docs","query":"nonsense"})).await,
+        json!({"tools":[]})
     );
-    for options in [
-        json!({"limit":0}),
-        json!({"limit":2.5}),
-        json!({"namespace":true}),
-    ] {
-        assert_eq!(
-            directory
-                .discover(Discovery::SearchTools, vec![json!("q"), options], &cancel())
-                .await
-                .unwrap_err()
-                .code,
-            "invalid_arguments"
-        );
-    }
-    let big = super::tests::directory((0..3).map(|i| {
-        let mut tool = remote("docs", &format!("lookup_{i}"));
-        tool.definition.description = "z".repeat(2500);
-        tool
-    }));
-    assert_eq!(
-        ask(&big, Discovery::Api, vec![json!("docs")]).await,
-        "// mcp__docs\n// 3 tools, called as tools.mcp__docs__<name>(args). Signatures, several names at once: api(\"lookup_0\", \"lookup_1\"); search: api({ query: \"what you want to do\", namespace: \"mcp__docs\" }).\nlookup_0, lookup_1, lookup_2"
+}
+
+#[tokio::test]
+async fn top_level_search_defaults_and_exact_name_priority() {
+    let dir = directory(
+        (0..30)
+            .map(|i| remote("git", &format!("issue_{i}")))
+            .chain([remote("git", "issue")]),
     );
+    let result = search(&dir, json!({"query":"issue"})).await;
+    assert_eq!(result["tools"][0]["name"], "mcp__git__issue");
+    assert_eq!(result["next_offset"], 5);
+    let listing = search(&dir, json!({"namespace":"mcp__git"})).await;
+    assert_eq!(listing["next_offset"], 20);
+    let last = search(&dir, json!({"namespace":"mcp__git","offset":20})).await;
+    assert_eq!(last["tools"].as_array().unwrap().len(), 11);
+    assert!(last.get("next_offset").is_none());
 }
 
 #[tokio::test]
@@ -219,24 +162,8 @@ async fn namespace_shorthand_and_plan_resolve_the_same_admitted_registration() {
         assert_eq!(plan.definition, call.definition);
         assert!(Arc::ptr_eq(&plan.executor, &call.executor));
         assert_eq!(call.definition.name, expected);
-        assert!(
-            ask(
-                &directory,
-                Discovery::DescribeTool,
-                vec![json!(path.join("."))]
-            )
-            .await
-            .is_string()
-        );
     }
-    let all = ask(&directory, Discovery::AllTools, vec![]).await;
-    assert_eq!(all.as_array().unwrap().len(), 4);
-    assert!(
-        all[3]["description"]
-            .as_str()
-            .unwrap()
-            .contains("- Use write only for new files or complete rewrites.")
-    );
+    assert_eq!(directory.catalog().tools.len(), 4);
     for forbidden in [
         WORKFLOW_OUTPUT_TOOL_NAME,
         "codemode",
@@ -269,7 +196,7 @@ async fn retired_names_cannot_reach_direct_or_script_dispatch() {
 
     let schemas: std::collections::BTreeMap<String, Value> =
         serde_json::from_str(include_str!("../../../../tests/fixtures/tool-schemas.json")).unwrap();
-    assert_eq!(schemas.len(), 29);
+    assert_eq!(schemas.len(), 30);
     let registry = ToolRegistry::from_registrations(schemas.into_keys().map(|name| {
         if name == super::super::NAME {
             super::super::registration()
@@ -329,11 +256,10 @@ async fn deferred_groups_expose_only_admitted_members_under_their_real_names() {
     ];
     let directory = directory(groups.map(|(_, name)| registration(name, "Member.", json!({}))));
     for (group, name) in groups {
-        let namespace = ask(&directory, Discovery::DescribeNamespace, vec![json!(group)]).await;
-        assert_eq!(namespace["tools"], json!([name]));
-        let signature = ask(&directory, Discovery::Api, vec![json!(group)]).await;
+        let namespace = search(&directory, json!({"namespace":group})).await;
+        assert_eq!(namespace["tools"][0]["name"], name);
         assert!(
-            signature
+            namespace["tools"][0]["signature"]
                 .as_str()
                 .unwrap()
                 .contains(&format!("tools.{name}("))
@@ -365,6 +291,7 @@ async fn plugin_resolution_keeps_the_raw_tool_and_qualified_server_identity() {
         source: None,
         annotations: None,
         plugin: Some(Box::new(PluginToolOrigin {
+            managed_python: false,
             raw_server: "tools".into(),
             raw_tool: "Render-Image".into(),
             provenance: PluginProvenance {
@@ -384,7 +311,7 @@ async fn plugin_resolution_keeps_the_raw_tool_and_qualified_server_identity() {
     };
     let directory = directory([plugin, remote("tools", "Render-Image")]);
     let name = "mcp__plugin_cad_tools__Render_Image";
-    let entries = ask(&directory, Discovery::AllTools, vec![]).await;
+    let entries = &search(&directory, json!({"query":"Render-Image"})).await["tools"];
     assert_eq!(entries[0]["name"], name);
     let (call, display) = directory.resolve(&[name.into()], &cancel()).await.unwrap();
     assert_eq!(display.source, "plugin:cad:tools");
@@ -414,16 +341,6 @@ async fn collisions_never_dispatch_by_registration_order() {
         assert!(
             matches!(directory.resolve(&path, &cancel()).await, Err(error) if error.code == "ambiguous_name")
         );
-        for method in [Discovery::DescribeTool, Discovery::Api] {
-            assert_eq!(
-                directory
-                    .discover(method, vec![json!("GetIssue")], &cancel())
-                    .await
-                    .unwrap_err()
-                    .code,
-                "ambiguous_name"
-            );
-        }
         assert!(
             directory
                 .resolve(&["one".into(), "GetIssue".into()], &cancel())
@@ -438,21 +355,12 @@ async fn collisions_never_dispatch_by_registration_order() {
             .await
             .is_err()
     );
-    for (method, args) in [
-        (Discovery::AllTools, vec![]),
-        (
-            Discovery::SearchTools,
-            vec![json!("issue"), json!({"limit":1})],
-        ),
-        (Discovery::Api, vec![json!({"query":"issue", "limit":1})]),
-        (Discovery::DescribeTool, vec![json!("one.get-issue")]),
+    for args in [
+        json!({"namespace":"mcp__one"}),
+        json!({"query":"issue","limit":1}),
     ] {
         assert_eq!(
-            collision
-                .discover(method, args, &cancel())
-                .await
-                .unwrap_err()
-                .code,
+            collision.search(&args, &cancel()).await.unwrap_err().code,
             "ambiguous_name"
         );
     }
@@ -467,11 +375,7 @@ async fn collisions_never_dispatch_by_registration_order() {
     assert!(view.omitted);
     assert_eq!(
         namespaces
-            .discover(
-                Discovery::DescribeNamespace,
-                vec![json!("dev_hub")],
-                &cancel()
-            )
+            .search(&json!({"namespace":"dev_hub"}), &cancel())
             .await
             .unwrap_err()
             .code,
@@ -511,13 +415,10 @@ async fn bm25_prioritizes_coverage_and_exact_names_and_follows_local_schema_refs
     assert_eq!(search("category"), ["snapshot"]);
     assert_eq!(search("project id"), ["snapshot"]);
     assert_eq!(search("the and with hiddenkeyword").len(), 0);
-    let api = ask(&directory, Discovery::Api, vec![json!("snapshot")]).await;
-    assert_eq!(
-        api,
-        "type Options = { projectID?: number /* Filing categories */; next?: unknown; \"tag-list\"?: (\"bug\" | \"task\")[] };\n\n// Screenshot of a window.\ntools.snapshot(args: { settings?: Options }): Promise<unknown>;"
-    );
-    let sample = ask(&directory, Discovery::DescribeTool, vec![json!("snapshot")]).await;
-    assert!(sample.as_str().unwrap().contains("@integer @minimum 1"));
+    let answer = self::search(&directory, json!({"query":"snapshot"})).await;
+    let signature = answer["tools"][0]["signature"].as_str().unwrap();
+    assert!(signature.contains("@integer @minimum 1"), "{signature}");
+    assert!(signature.contains("projectID") && signature.contains("tools.snapshot("));
 }
 
 #[cfg(feature = "mcp-fixture")]
@@ -534,47 +435,15 @@ async fn only_discovery_includes_output_metadata() {
         output_schema:Some(json!({"type":"object","properties":{"count":{"$ref":"#/$defs/Amount"}},"required":["count"],"$defs":{"Amount":{"type":"integer"}}})),
     }.programmatic_schema().into());
     let id = prepared.definition.id.clone();
-    let mut dir = directory([prepared, remote("docs", "update")]);
-    dir.instructions.insert(
-        "mcp__docs".into(),
-        "Use a ledger for reconciliation.".into(),
-    );
+    let dir = directory([prepared, remote("docs", "update")]);
     let prompt = dir.guidance(&[&id].into_iter().collect()).render();
-    assert!(prompt.contains("- mcp__docs — Use a ledger for reconciliation."));
-    assert!(!prompt.contains("count: number"));
-    assert!(!prompt.contains("mcp__docs__"));
-    let api = ask(
-        &dir,
-        Discovery::Api,
-        vec![json!("docs.fetch"), json!("docs.update")],
-    )
-    .await;
-    let answer = api.as_str().unwrap();
-    assert_eq!(answer.matches("Use a ledger").count(), 1);
+    assert!(!prompt.contains("count: number") && !prompt.contains("mcp__docs__"));
+    let found = search(&dir, json!({"namespace":"mcp__docs","query":"fetch"})).await;
+    let signature = found["tools"][0]["signature"].as_str().unwrap();
     assert!(
-        answer.contains("count: number")
-            && answer.contains("resource_link")
-            && answer.contains("mimeType")
+        signature.contains("count") && signature.contains("structuredContent"),
+        "{signature}"
     );
-    let sample = ask(&dir, Discovery::DescribeTool, vec![json!("docs.fetch")]).await;
-    assert!(sample.as_str().unwrap().contains("count: number"));
-    let search = ask(&dir, Discovery::SearchTools, vec![json!("ledger update")]).await;
-    assert_eq!(search[0]["name"], "mcp__docs__update");
-    let scoped = ask(
-        &dir,
-        Discovery::SearchTools,
-        vec![json!("ledger"), json!({"namespace":"docs"})],
-    )
-    .await;
-    assert_eq!(scoped, json!([]));
-    let long = "Apply lexical ordering. ".repeat(100);
-    dir.instructions
-        .insert("mcp__docs".into(), long.clone().into());
-    let api = ask(&dir, Discovery::Api, vec![json!("docs")]).await;
-    assert!(api.as_str().unwrap().contains("describeNamespace("));
-    assert!(!api.as_str().unwrap().contains(&long));
-    let ns = ask(&dir, Discovery::DescribeNamespace, vec![json!("docs")]).await;
-    assert_eq!(ns["instructions"], long);
 }
 
 #[test]
@@ -586,28 +455,35 @@ fn prompt_is_stable_and_points_to_complete_discovery_on_overflow() {
     assert_eq!(first, second);
     let first = first.render();
     assert!(first.len() <= 8192);
-    assert!(first.contains("omitted") && first.contains("return await api()"));
+    assert!(first.contains("omitted") && first.contains("tool_search"));
+}
+
+#[test]
+fn required_arguments_change_a_namespace_contract_once_independent_of_order() {
+    let view = |required: &[&str]| {
+        let mut tool = remote("docs", "lookup");
+        tool.definition.input_schema=json!({"type":"object","properties":{"path":{"type":"string"},"version":{"type":"integer"}},"required":required}).into();
+        directory([tool]).guidance(&std::collections::BTreeSet::new())
+    };
+    let original = view(&["path"]);
+    let changed = view(&["path", "version"]);
+    assert_eq!(original.render(), changed.render());
+    assert_ne!(original.contracts, changed.contracts);
+    assert_eq!(changed, view(&["version", "path"]));
 }
 
 #[test]
 fn directory_is_independent_of_member_count_and_schemas() {
     let mut baseline = None;
     for count in [1, 10, 100, 1_000] {
-        let mut dir = directory((0..count).map(|i| {
+        let dir = directory((0..count).map(|i| {
             let mut tool = remote("my-docs", &format!("query_{i}"));
             tool.definition.output_schema = Some(json!({"type":"object","properties":{"nested":{"type":"array","items":{"type":"string","description":"large".repeat(count)}}}}).into());
             tool
         }));
-        dir.instructions.insert(
-            "mcp__my-docs".into(),
-            format!(" Search\n\t documents   {}", "文".repeat(300)).into(),
-        );
         let view = dir.guidance(&std::collections::BTreeSet::new());
         assert_eq!(view.namespaces.len(), 1);
-        let summary = &view.namespaces["mcp__my_docs"];
-        assert!(summary.starts_with("Search documents 文"));
-        assert!(summary.len() <= 256 && summary.ends_with('…'));
-        assert_eq!(&view, baseline.get_or_insert(view.clone()));
+        assert_eq!(&view.render(), baseline.get_or_insert(view.render()));
     }
 }
 
@@ -627,10 +503,7 @@ fn directory_omits_direct_ungrouped_names() {
 #[tokio::test]
 async fn missing_tool_points_to_admitted_tools_and_namespace_discovery() {
     let dir = directory([remote("docs", "search_pages")]);
-    for (name, hint) in [
-        ("search", "tools.mcp__docs__search_pages"),
-        ("mcp__docs", "api(\"mcp__docs\")"),
-    ] {
+    for (name, hint) in [("search", "tool_search"), ("mcp__docs", "tool_search")] {
         let Err(error) = dir.resolve(&[name.into()], &cancel()).await else {
             panic!("unexpected match")
         };
@@ -700,4 +573,100 @@ fn mcp_annotations_apply_to_direct_calls_and_code_mode_plan_checks() {
         );
         assert_eq!(result.is_ok(), admitted, "{rule:?} {destructive}");
     }
+}
+
+#[test]
+fn pending_policy_respects_exact_denials_before_any_connection() {
+    use crate::runtime::ApprovalMode::{Automatic, FullAccess, Plan};
+    use crate::runtime::permission::{
+        ResourcePermissionSet,
+        ResourcePermissionValue::{Allow, Deny},
+    };
+    let mut binding = McpServerBinding {
+        transport: mcp::McpTransportConfig::StreamableHttp {
+            endpoint: "https://example.test/".into(),
+            headers: std::collections::BTreeMap::new(),
+        },
+        credentials: crate::credentials::SourceCredentials::default(),
+        policy: crate::tools::types::ToolInvocationPolicy::default(),
+        selection: None,
+        resources: false,
+        paused: false,
+        plugin: None,
+        permissions: Some(ResourcePermissionSet {
+            plan: Deny,
+            automatic: Allow,
+            full_access: Allow,
+        }),
+        tool_permissions: [
+            (
+                "hidden".into(),
+                ResourcePermissionSet {
+                    plan: Deny,
+                    automatic: Deny,
+                    full_access: Deny,
+                },
+            ),
+            (
+                "inspect".into(),
+                ResourcePermissionSet {
+                    plan: Allow,
+                    automatic: Allow,
+                    full_access: Allow,
+                },
+            ),
+        ]
+        .into(),
+    };
+    let mut policy = SourcePolicyDocument::direct(SourceToolSelection::All);
+    policy.restrict_to_code();
+    for mode in [Plan, Automatic, FullAccess] {
+        let visible = permitted_policy(&policy, &binding, mode).unwrap();
+        assert!(visible.selection.contains("inspect"));
+        assert_eq!(visible.selection.contains("other"), mode != Plan);
+        assert!(
+            !visible.selection.contains("hidden")
+                || visible.exposure_for("hidden") == SourceExposure::Disabled
+        );
+    }
+    policy.selection = SourceToolSelection::exact(vec!["hidden".into()]).unwrap();
+    assert!(permitted_policy(&policy, &binding, FullAccess).is_none());
+    policy.selection = SourceToolSelection::All;
+    binding.paused = true;
+    assert!(permitted_policy(&policy, &binding, FullAccess).is_none());
+}
+
+#[tokio::test]
+async fn advertised_names_preserve_method_and_server_boundaries() {
+    let dir = directory([
+        remote("docs", "admin__stats"),
+        remote("docs__admin", "STATS"),
+        remote("docs", "_count"),
+        remote("docs", "count"),
+    ]);
+    let result = search(&dir, json!({"namespace":"mcp__docs"})).await;
+    let names = result["tools"].as_array().unwrap();
+    assert_eq!(names.len(), 3);
+    for tool in names {
+        let name = tool["name"].as_str().unwrap();
+        let (call, _) = dir.resolve(&[name.into()], &cancel()).await.unwrap();
+        assert_eq!(
+            call.definition.name,
+            name.strip_prefix("mcp__docs__").unwrap()
+        );
+        assert!(
+            dir.correction(name)
+                .unwrap()
+                .contains(&format!("tools.{name}("))
+        );
+    }
+    let restricted = directory([remote("docs", "count")]);
+    assert!(restricted.correction("mcp__docs___count").is_none());
+}
+
+#[tokio::test]
+async fn exact_method_names_survive_stop_word_filtering() {
+    let dir = directory([remote("lights", "on"), remote("lights", "off")]);
+    let result = search(&dir, json!({"namespace":"mcp__lights","query":"on"})).await;
+    assert_eq!(result["tools"][0]["name"], "mcp__lights__on");
 }

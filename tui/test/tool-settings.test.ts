@@ -36,7 +36,6 @@ async function editor() {
       definition: { type: 'stdio', command: 'notes' }, retained_env: ['KEY'], retained_headers: [],
     } } },
     agents: [{ scope: 'workspace', name: 'reviewer', source: { path: '/work/agent', revision: 'a', authored: profile } }],
-    resolved: { agent: { tools: { sources: main.tool_selection.sources } } },
     prospective_resources: { main, agents: {}, workflows: {}, skills: [], sources: {}, definitions: [], resource_diagnostics: [], skill_diagnostics: [] },
   };
   const writes: { revision: string; mutation: SourceMutation }[] = [];
@@ -79,16 +78,20 @@ it('keeps the global mode and clears Todo across presets and rejects Root-only g
   }
 });
 
-it('keeps Workspace native choices local and source overrides independent of Resource selection', async () => {
+it('rejects Root routes and writes MCP selection, pause and resource access with the server revision', async () => {
   const { run, writes } = await editor();
-  await run('root', 'native', 'todo', 'direct');
-  await run('root', 'source', 'notes', 'tool', 'read note', 'inherit');
-  await run('root', 'native', 'scheduler', 'disabled');
-  assert.deepEqual(writes.map(write => write.mutation), [
-    { kind: 'config', mutation: { unit: 'native_tools', authored: { todo: 'direct' } } },
-    { kind: 'config', mutation: { unit: 'source_tools', id: 'notes', authored: { exposure: 'direct', selection: 'all' } } },
-    { kind: 'config', mutation: { unit: 'native_tools', authored: { scheduler: 'disabled' } } },
-  ]);
+  for (const group of ['source', 'native', 'mode']) await assert.rejects(run('root', group, 'notes', 'direct'));
+  await assert.rejects(run('mcp', 'notes', 'inherit'));
+  await assert.rejects(run('mcp', 'notes', 'exact', 'foo', 'foo'));
+  await run('mcp', 'notes', 'exact', 'read note');
+  await run('mcp', 'notes', 'none');
+  await run('mcp', 'notes', 'pause');
+  await run('mcp', 'notes', 'resources', 'on');
+  assert.deepEqual(writes, [{ selection: ['read note'] }, { selection: [] }, { paused: true }, { resources: true }].map(patch => ({
+    revision: 'wm', mutation: { kind: 'mcp', id: 'notes', authored: {
+      definition: { type: 'stdio', command: 'notes', ...patch }, retained_env: ['KEY'], retained_headers: [],
+    } },
+  })));
 });
 
 it('writes standalone and plugin permissions to their respective owners for the same raw name', async () => {

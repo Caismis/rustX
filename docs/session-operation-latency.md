@@ -71,9 +71,8 @@ ran against that copy. The live runtime and the user's configuration were not
 modified. No original prompts were sent to a model.
 
 The first comparison used the same source Conversation and latest completed
-response cut with Exa enabled and with only `[agent.tools.sources]` removed in
-the isolated configuration. The global Exa definition remained present; an
-unselected source is inert. Source labels below are anonymized.
+response cut with Exa enabled and then excluded from ordinary model access.
+The global Exa definition remained present. Source labels below are anonymized.
 
 | Source | Fork copy, Exa selected | Attach, Exa selected | Fork copy, Exa unselected | Attach, Exa unselected |
 | --- | ---: | ---: | ---: | ---: |

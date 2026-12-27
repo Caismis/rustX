@@ -43,9 +43,6 @@ for(const mode of modes) {
 approval_mode="full_access"
 [agent.model]
 model="measure/chat-model"
-[agent.tools]
-mode="direct"
-native={}
 [providers.measure]
 protocol="openai_chat_completions"
 base_url=${JSON.stringify(provider.url())}

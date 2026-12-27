@@ -47,9 +47,6 @@ export function authoredUnit(document: RuntimeLayer | null | undefined, mutation
     case 'provider': case 'restore_provider': return document.providers?.[unit.id];
     case 'model': return document.models?.[unit.id];
     case 'root_model': return document.agent?.model;
-    case 'mode': return document.agent?.tools?.mode;
-    case 'native_tools': return document.agent?.tools?.native;
-    case 'source_tools': return document.agent?.tools?.sources?.[unit.id];
     case 'time': return document.agent?.context?.time;
     case 'agents': return document.agent?.agents;
     case 'workflow_enabled': return document.agent?.workflows?.includes(unit.id);
@@ -87,9 +84,6 @@ export function unitProvenancePath(mutation: SourceMutation): string | undefined
     case 'provider': case 'restore_provider': return `providers.${unit.id}`;
     case 'model': return `models.${unit.id}`;
     case 'root_model': return 'agent.model';
-    case 'mode': return 'agent.tools.mode';
-    case 'native_tools': return 'agent.tools.native';
-    case 'source_tools': return `agent.tools.sources.${unit.id}`;
     case 'time': return 'agent.context.time';
     case 'agents': return 'agent.agents';
     case 'workflow_enabled': return 'agent.workflows';

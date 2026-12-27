@@ -22,22 +22,12 @@ use super::{
 const DIRECT: &str = "read";
 const CHILD: &str = "return (await tools.read({path:'marker'})).trim();";
 const CHILDREN: &str = "const values = []; for (let i=0; i<4; i++) values.push((await tools.read({path:'marker'})).trim()); return values.join('/');";
-const GLOBAL: &str = r"
-    const matches = await api({query:'echo'});
-    if (!matches.includes('mcp__target') || !matches.includes('mcp__idle')) throw Error(matches);
-    return ALL_TOOLS.map(t => t.name).sort().join(',');
-";
-const TARGET: &str = r"
-    await api('mcp__target');
-    return ALL_TOOLS.map(t => t.name).sort().join(',');
-";
-
-fn direct_read(id: &str) -> FixtureReply {
+fn direct_call(id: &str, tool: &str, arguments: &Value) -> FixtureReply {
     let response = json!({
         "id":"direct-read", "object":"chat.completion.chunk", "created":1, "model":"test",
         "choices":[{"index":0, "finish_reason":"tool_calls", "delta":{
             "role":"assistant", "tool_calls":[{"index":0, "id":id, "type":"function",
-                "function":{"name":"read", "arguments":json!({"path":"marker"}).to_string()}}]
+                "function":{"name":tool, "arguments":arguments.to_string()}}]
         }}]
     });
     FixtureReply::body(
@@ -73,16 +63,6 @@ async fn measure(case: &str) -> Value {
     fs::write(workspace.join("marker"), "sample-data").unwrap();
     grant_environment_roots(&fixture, std::slice::from_ref(&workspace));
     let home = fixture.root.path().join("home/rustx");
-    let group = if case == "direct" {
-        "direct"
-    } else {
-        "code_mode"
-    };
-    let mut tools = json!({
-        "mode": if case == "only" { "code_only" } else { "hybrid" },
-        "native": {"read":"direct", "write":"direct", "edit":"direct", "grep":"direct",
-            "find":"direct", "ls":"direct", "bash":"direct", "ask_user_question":"direct", "present":"direct"},
-    });
     let mut servers = Vec::new();
     let mut peers = Vec::new();
     let full = case != "no_mcp";
@@ -93,8 +73,6 @@ async fn measure(case: &str) -> Value {
             profiles.join("reader.toml"),
             r#"description = "Workspace reader"
 instructions = "Read the requested file."
-[tools.native]
-read = "direct"
 "#,
         )
         .unwrap();
@@ -111,11 +89,6 @@ read = "direct"
             servers.push(task);
             peers.push((name, peer, connections));
             writeln!(mcp, "[mcp_servers.{name}]\nurl = \"{url}\"").unwrap();
-            tools["sources"][name] = if resource {
-                json!({"exposure":"direct", "selection":"all"})
-            } else {
-                json!({"exposure":"code_mode", "selection":["echo"]})
-            };
         }
         fs::write(home.join(".agents/mcp.toml"), mcp).unwrap();
     }
@@ -150,12 +123,6 @@ read = "direct"
         .as_table_mut()
         .unwrap()
         .insert("approval_mode".into(), "full_access".into());
-    tools["native"]["todo"] = json!("direct");
-    if full {
-        tools["native"]["goal"] = json!(group);
-        tools["native"]["scheduler"] = json!(group);
-    }
-    config["agent"]["tools"] = toml::Value::try_from(tools).unwrap();
     if full {
         config["agent"]
             .as_table_mut()
@@ -184,8 +151,8 @@ read = "direct"
     initialize_client(&client).await;
     let target = attach(&client, session.clone(), 2).await;
     let mut cases = vec![
-        ("global", GLOBAL, ""),
-        ("target", TARGET, "mcp__target__echo"),
+        ("global", "", "mcp__idle"),
+        ("target", "", "mcp__target__echo"),
     ];
     if !full {
         cases.clear();
@@ -208,10 +175,15 @@ read = "direct"
     let mut initial = Value::Null;
     for (index, (name, code, expected)) in cases.into_iter().enumerate() {
         let id = format!("{name}-{index}");
-        *next.lock().unwrap() = Some(if name == DIRECT {
-            direct_read(&id)
-        } else {
-            code_mode_reply(&id, code)
+        *next.lock().unwrap() = Some(match name {
+            DIRECT => direct_call(&id, "read", &json!({"path":"marker"})),
+            "global" => direct_call(&id, "tool_search", &json!({"query":"echo"})),
+            "target" => direct_call(
+                &id,
+                "tool_search",
+                &json!({"namespace":"mcp__target","query":"echo"}),
+            ),
+            _ => code_mode_reply(&id, code),
         });
         let start = Instant::now();
         let turn = start_turn(&client, &target, &id).await;
@@ -245,7 +217,7 @@ read = "direct"
             .unwrap();
         let content = result["content"].as_str().unwrap();
         assert!(content.contains(expected), "{content}");
-        if name != DIRECT {
+        if !full && name != DIRECT {
             assert!(content.contains("Script completed"), "{content}");
         }
         let times = arrivals.lock().unwrap();
@@ -260,9 +232,9 @@ read = "direct"
             assert_eq!(before["target"], asleep);
             assert_eq!(after["target"]["tools_list"], usize::from(name == "target"));
             assert_eq!(response["tools"], initial["tools"], "{case} after {name}");
-            samples[index]["script_directory"] = json!(content);
+            samples[index]["search_result"] = json!(content);
             if name == "global" {
-                assert!(before["resources"]["discover"].as_u64().unwrap() > 0);
+                assert_eq!(before["resources"], asleep);
                 assert_eq!(before, after);
             } else {
                 assert!(after["target"]["discover"].as_u64().unwrap() > 0);
@@ -297,13 +269,7 @@ async fn measure_tool_contracts() {
         "provider":"loopback OpenAI Chat Completions fixture", "approval_mode":"full_access",
         "execution":"local Execution Client over Unix socket"
     }});
-    let mut directory = Vec::new();
-    for (case, count) in [
-        ("direct", 18),
-        ("deferred", 11),
-        ("only", 1),
-        ("no_mcp", 11),
-    ] {
+    for case in ["with_mcp", "no_mcp"] {
         let run = bounded(Box::pin(measure(case))).await;
         let names: Vec<_> = run["tools"]
             .as_array()
@@ -311,44 +277,8 @@ async fn measure_tool_contracts() {
             .iter()
             .map(|tool| tool["function"]["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), count, "{case}: {names:?}");
-        assert!(names.contains(&"codemode"));
-        if case == "direct" {
-            directory.extend(
-                names
-                    .into_iter()
-                    .filter(|name| *name != "codemode")
-                    .map(str::to_owned),
-            );
-            directory.extend(
-                [
-                    "job_list",
-                    "job_output",
-                    "job_kill",
-                    "subagent",
-                    "list_agents",
-                    "send_message",
-                    "wait_agent",
-                    "interrupt_agent",
-                    "list_mcp_resources",
-                    "list_mcp_resource_templates",
-                    "read_mcp_resource",
-                ]
-                .map(str::to_owned),
-            );
-            directory.sort();
-        }
-        if case != "no_mcp" {
-            let mut expected = directory.clone();
-            for (index, sample) in run["samples"].as_array().unwrap().iter().enumerate() {
-                if index == 1 {
-                    expected.push("mcp__target__echo".to_owned());
-                    expected.sort();
-                }
-                let actual = sample["script_directory"].as_str().unwrap();
-                assert!(actual.contains(&expected.join(",")), "{case}: {actual}");
-            }
-        }
+        assert_eq!(names.len(), 8, "{case}: {names:?}");
+        assert!(names.contains(&"codemode") && names.contains(&"tool_search"));
         capture[case] = run;
     }
     fs::write(output, serde_json::to_vec_pretty(&capture).unwrap()).unwrap();

@@ -604,14 +604,22 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
     use rustx::capabilities::selection::{CodeMode, SourceExposure};
     for (mode, selected, expected) in [
         (CodeMode::Direct, vec![], vec![]),
-        (CodeMode::Hybrid, vec![], vec!["codemode"]),
-        (CodeMode::Hybrid, vec!["read"], vec!["read", "codemode"]),
-        (CodeMode::CodeOnly, vec!["read", "bash"], vec!["codemode"]),
+        (CodeMode::Hybrid, vec![], vec!["tool_search", "codemode"]),
+        (
+            CodeMode::Hybrid,
+            vec!["read"],
+            vec!["read", "tool_search", "codemode"],
+        ),
+        (
+            CodeMode::CodeOnly,
+            vec!["read", "bash"],
+            vec!["tool_search", "codemode"],
+        ),
         (CodeMode::Direct, vec!["read", "grep"], vec!["read", "grep"]),
         (
             CodeMode::Hybrid,
             vec!["read", "bash"],
-            vec!["read", "bash", "codemode"],
+            vec!["read", "bash", "tool_search", "codemode"],
         ),
         (
             CodeMode::Direct,
@@ -772,7 +780,7 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
         assert_eq!(
             requests[0]
                 .effective_system_prompt
-                .contains("api() in codemode to find an available file reader"),
+                .contains("tool_search to find an available file reader"),
             mode != CodeMode::Direct && !direct_reader
         );
         assert_eq!(
@@ -989,7 +997,7 @@ async fn main_no_direct_tools_coexists_with_independent_workflow_terminal_author
             .iter()
             .map(|tool| tool.name.as_str())
             .collect::<Vec<_>>(),
-        ["read", "codemode", "workflow_output"]
+        ["read", "tool_search", "codemode", "workflow_output"]
     );
     assert_eq!(
         latch.committed_value(),
@@ -1094,7 +1102,10 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         rustx::capabilities::CapabilityCommitError::Busy,
         "a leased attempt prevents publication"
     );
-    assert_eq!(frozen.tool_registry().names(), ["bash", "codemode"]);
+    assert_eq!(
+        frozen.tool_registry().names(),
+        ["bash", "tool_search", "codemode"]
+    );
     assert_eq!(before.invocation.mode, ToolInvocationMode::Foreground);
     drop(lease);
     let candidate = coordinator
@@ -1113,7 +1124,10 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         panic!("frozen ready");
     };
     assert_eq!(after.invocation, before.invocation);
-    assert_eq!(frozen.tool_registry().names(), ["bash", "codemode"]);
+    assert_eq!(
+        frozen.tool_registry().names(),
+        ["bash", "tool_search", "codemode"]
+    );
 }
 
 struct RendezvousNative {

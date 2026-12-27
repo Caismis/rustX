@@ -254,6 +254,7 @@ function Approval({ client, view, index, identity, header, approval, disabled, s
   }, [client, owner], !inline, key);
   const request = inline ? approval : shown?.request;
   const input = request?.arguments;
+  const invocation = request?.invocation_id;
   const error = !inline && shown?.key === key ? shown.error : undefined;
   const ready = (inline || shown?.key === key) && input !== undefined && !error;
   const mode = request?.approval_mode;
@@ -261,6 +262,7 @@ function Approval({ client, view, index, identity, header, approval, disabled, s
   return <ApprovalTakeover title={request?.tool_name ?? approval.tool_name} description={request?.reason ?? approval.reason} status={status} disabled={disabled}
     allowDisabled={!ready || !mode} onAllow={() => respond('allow')} onDeny={() => respond('deny')} detail={<>
       <div>{tx('interactions:approval-takeover.target')} · {[header.interaction.conversation_id, request?.cwd, request?.tool_id, request?.origin && request.origin !== 'builtin' && json(request.origin)].filter(Boolean).join(' · ')}</div>
+      {invocation?.caller === 'programmatic' && <code>{invocation.attempt_id} · {invocation.parent.assistant_message_id} · {invocation.parent.block_index} · #{invocation.child_sequence}</code>}
       {mode && <div>{tx('interactions:approval-takeover.mode')} · {tx(mode === 'plan' ? 'agent:permission-select.plan' : mode === 'automatic' ? 'agent:permission-select.automatic' : 'agent:permission-select.full-access')}</div>}
       {request?.elevation_reason && <div className="whitespace-pre-wrap">{tx('interactions:approval-takeover.elevation')} · {request?.elevation_reason}</div>}
       {typeof program === 'string' && <pre>{program}</pre>}

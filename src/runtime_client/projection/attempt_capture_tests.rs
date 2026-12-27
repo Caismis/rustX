@@ -1,11 +1,11 @@
-use crate::observation::capture::{Capture};
-use crate::observation::cut::{ContentBinding};
+use crate::observation::capture::Capture;
 use crate::observation::content::{
     CanonicalContentComponent, CanonicalContentLocator, ContentRef, ContentRepresentation,
     ContentSource, PublicationContentComponent,
 };
-use crate::observation::tool::{ForegroundToolExecution};
-use crate::runtime_client::snapshot::{InFlightAssistantMessage};
+use crate::observation::cut::ContentBinding;
+use crate::observation::tool::ForegroundToolExecution;
+use crate::runtime_client::snapshot::InFlightAssistantMessage;
 
 fn content_reference() -> ContentRef {
     ContentRef {
@@ -28,7 +28,8 @@ fn tool_result(bytes: usize) -> ToolExecutionResult {
     use crate::tools::session_files::{SessionFileReference, SessionFileScope};
     use crate::tools::types::{ManagedOutputContinuation, ToolResultContent, TruncationState};
     ToolExecutionResult {
-        workflow: Some(Box::new(crate::runtime::workflow::WorkflowToolIdentity {
+        workflow: Some(Box::new(crate::tools::types::WorkflowToolReceipt {
+            run_id: None,
             workflow_id: WorkflowId::parse("workflow").unwrap(),
             program_digest: "program digest".into(),
         })),
@@ -294,7 +295,8 @@ fn live_attempt_keeps_32_descriptors_and_reuses_binding_owners_across_unchanged_
         request_id: None,
         message_id: start.message_id.clone(),
         blocks,
-    }).into();
+    })
+    .into();
     let original = projection.capture_working_seed();
     let mut old_capture = Capture::new(1);
     crate::observation::capture::take_prepared_fit_work();

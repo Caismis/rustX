@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useState } from 'react';
 import { ChevronDownIcon, SearchIcon } from 'lucide-react';
 import type { McpIcon } from '../../../../../protocol/app-server/v105';
 import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
@@ -10,8 +10,7 @@ import { subagentsCss } from './subagentsCss';
 
 type ResourceOption = { name: string; description?: string; icons?: McpIcon[] };
 
-function ToolChoiceRow({ option, checked, onChange, control }: {
-  control?: ReactNode;
+function ToolChoiceRow({ option, checked, onChange }: {
   option: ResourceOption; checked: boolean; onChange: (checked: boolean) => void;
 }) {
   const tx = useTranslation();
@@ -33,12 +32,10 @@ function ToolChoiceRow({ option, checked, onChange, control }: {
       aria-label={tx('resources:subagents.tool-description', { name })} onClick={() => setExpanded(!expanded)}>
       <ChevronDownIcon className="size-3.5 text-muted-foreground transition-transform" aria-hidden="true" />
     </Button>}
-    {control && <div className="col-span-full min-w-0 px-3 pb-2 sm:col-span-1 sm:col-start-3 sm:row-start-1 sm:w-44 sm:p-1">{control}</div>}
   </div>;
 }
 
-export function ResourceChoices({ label, options, selected, change, compactTools = false, selectedControl }: {
-  selectedControl?: (name: string) => ReactNode;
+export function ResourceChoices({ label, options, selected, change, compactTools = false }: {
   label: string;
   options: readonly ResourceOption[];
   selected: readonly string[];
@@ -66,7 +63,7 @@ export function ResourceChoices({ label, options, selected, change, compactTools
     </div>}
     {matching.length ? <div className={compactTools ? subagentsCss.toolChoiceList : subagentsCss.resourceChoices}>
       {matching.map(option => compactTools
-        ? <ToolChoiceRow control={checked.has(option.name) && selectedControl?.(option.name)} key={option.name} option={option} checked={checked.has(option.name)} onChange={include => update(option.name, include)} />
+        ? <ToolChoiceRow key={option.name} option={option} checked={checked.has(option.name)} onChange={include => update(option.name, include)} />
         : <label key={option.name} className={subagentsCss.resourceChoice} title={option.description}>
           <Checkbox aria-label={option.name} checked={checked.has(option.name)}
             onCheckedChange={checkedNow => update(option.name, checkedNow)} />

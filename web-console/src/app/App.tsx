@@ -448,7 +448,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     }}/>}
     <DocumentTitle client={client} sessionId={home || settingsOpen ? activeSessionId : undefined}/>
     <OverlayScope className="primary-page" active={settingsOpen}>
-      <Settings openSubagents={() => shell.send({ type: 'RESOURCES', module: 'subagents' })} visible={settingsOpen} associations={associations} navigation={navigationActor} connection={connection} client={client} host={workspaceHost} theme={theme} setTheme={setTheme} />
+      <Settings visible={settingsOpen} associations={associations} navigation={navigationActor} connection={connection} client={client} host={workspaceHost} theme={theme} setTheme={setTheme} />
     </OverlayScope>
     {primaryRoute.kind === 'fleets' && <FleetPage key={JSON.stringify([state.generation, state.authorityRevision, state.connection])} client={client} sessions={state.sessions} currentSession={activeSessionId} workspaces={{ host: workspaceHost, associations }} openSession={(id, conversationId) => open(id, undefined, undefined, {conversationId})}/>}
     {primaryRoute.kind === 'schedules' && <TaskManagerPage client={client} sessionId={activeSessionId} openSession={openTaskSession}/>}

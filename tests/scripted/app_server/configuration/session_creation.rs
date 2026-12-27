@@ -2263,11 +2263,15 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         settlement.wait().await;
         let requests = fixture.provider.request_bodies();
         assert_eq!(requests.len(), 2);
-        for (request, expected) in requests.iter().zip(["Workspace review", "Replacement review"]) {
+        let current = catalog();
+        for ((request, resources), expected) in requests.iter().zip([&frozen, &current]).zip(["Workspace review", "Replacement review"]) {
             let body: serde_json::Value = serde_json::from_str(request).unwrap();
-            let offered = body["tools"].as_array().unwrap().iter()
-                .find(|tool| tool["function"]["name"] == "review").expect("review tool");
-            assert_eq!(offered["function"]["description"], expected);
+            let tools = body["tools"].as_array().unwrap();
+            assert!(tools.iter().any(|tool| tool["function"]["name"] == "codemode"));
+            assert!(tools.iter().all(|tool| tool["function"]["name"] != "review"));
+            let offered = resources.capability().script_definitions()
+                .find(|tool| tool.name == "review").expect("scripted review");
+            assert_eq!(offered.description, expected);
         }
         fixture.close().await;
     })).await;
@@ -3620,10 +3624,7 @@ async fn bound_workspace_http_uses_scoped_client_environment() {
             "[mcp_servers.inventory]\nurl = '{origin}/mcp'\nheaders = {{ Authorization = 'Bearer $RUSTX_612_CLIENT_TOKEN' }}\n"
         );
         std::fs::write(overlay.join(".agents/mcp.toml"), &source_document).unwrap();
-        let config_path = overlay.join("rustx.toml");
-        let mut config = std::fs::read_to_string(&config_path).unwrap();
-        config.push_str("\n[agent.tools.sources.inventory]\nexposure = 'direct'\nselection = 'all'\n");
-        std::fs::write(config_path, config).unwrap();
+        crate::launch_fixture::require_mcp_leaf(&overlay,"inspect_inventory","inventory", &control.echo());
         let host_mcp = fixture.manager.configuration.source_bindings().home_directory.join("rustx/.agents/mcp.toml");
         std::fs::create_dir_all(host_mcp.parent().unwrap()).unwrap();
         std::fs::write(host_mcp, "[mcp_servers.inventory]\nurl = 'http://127.0.0.1:9/mcp'\nsensitive_headers = { Authorization = '$RUSTX_612_HOST_TOKEN' }\n").unwrap();
@@ -3679,8 +3680,8 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
         assert_eq!(catalog.sources[0].tools.len(), 5);
         fixture.load(0).await.unwrap().unwrap();
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
-        let tools = runtime.runtime_resources().capability().tool_registry().definitions();
-        let tool = tools.iter().find(|tool| matches!(&tool.origin,
+        let resources = runtime.runtime_resources();
+        let tool = resources.capability().script_definitions().find(|tool| matches!(&tool.origin,
             crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), .. }
                 if server_id.as_str() == "inventory" && source == "workspace")).unwrap();
         let encoded = serde_json::to_string(tool).unwrap();
@@ -3691,7 +3692,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
             Arc::clone(runtime.runtime_resources().capability()), runtime.capability().availability(),
         );
         exported.prepare();
-        assert!(exported.header().tools.iter().any(|tool| matches!(&tool.origin,
+        assert!(exported.header().available_tools.iter().any(|tool| matches!(&tool.origin,
             crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), .. }
                 if server_id.as_str() == "inventory" && source == "workspace")));
 

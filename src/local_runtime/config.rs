@@ -42,8 +42,6 @@ pub struct CurrentRuntimeConfig {
     pub(crate) hook_workspace: Option<PathBuf>,
     #[serde(skip)]
     pub(crate) child_only_hooks: std::collections::BTreeSet<String>,
-    #[serde(skip)]
-    pub(crate) root_plugins: BTreeMap<String, super::plugin_resources::PluginRootPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<crate::runtime::hooks::HookRule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -225,7 +223,7 @@ agent_profile_document!(
         pub workflows: Vec<WorkflowId>,
         #[serde(default, rename = "context")]
         pub extensions: AgentContextDocument,
-        #[serde(default)]
+        #[serde(skip, default = "root_tools")]
         pub tools: ToolSelectionDocument,
     }
 );
@@ -520,7 +518,29 @@ fn default_agent_id() -> AgentId {
 }
 
 pub(crate) fn builtin_root_profile() -> AgentProfileDocument {
-    AgentProfileDocument::default()
+    AgentProfileDocument {
+        tools: root_tools(),
+        ..Default::default()
+    }
+}
+
+fn root_tools() -> ToolSelectionDocument {
+    use crate::capabilities::selection::{NATIVE_GROUPS, SourceExposure};
+    let mut tools = ToolSelectionDocument::default();
+    for name in [
+        "read",
+        "write",
+        "edit",
+        "bash",
+        "ask_user_question",
+        "present",
+    ] {
+        tools.native.insert(name.into(), SourceExposure::Direct);
+    }
+    for name in NATIVE_GROUPS {
+        tools.native.insert(name.into(), SourceExposure::CodeMode);
+    }
+    tools
 }
 
 impl CurrentRuntimeConfig {
@@ -547,7 +567,6 @@ impl CurrentRuntimeConfig {
             tool_deadline_policy: ToolDeadlinePolicyDocument::default(),
             hook_workspace: None,
             child_only_hooks: std::collections::BTreeSet::new(),
-            root_plugins: BTreeMap::new(),
             hooks: Vec::new(),
             hook_grants: Vec::new(),
             phase_budget_seconds: BTreeMap::new(),
@@ -768,6 +787,7 @@ pub(super) fn resolve_mcp_bindings(
 ) -> Result<McpServerBindings, CurrentRuntimeConfigError> {
     servers
         .iter()
+        .filter(|(_, document)| !document.paused)
         .map(|(server_id, document)| {
             let transport = resolve_mcp_entry(server_id, document)?;
             let mut credentials = crate::credentials::SourceCredentials {
@@ -804,6 +824,9 @@ pub(super) fn resolve_mcp_bindings(
                     transport,
                     policy: ToolInvocationPolicy::default(),
                     permissions: document.permissions,
+                    selection: document.selection.clone(),
+                    resources: document.resources,
+                    paused: document.paused,
                     tool_permissions: document
                         .tools
                         .iter()
@@ -889,7 +912,21 @@ pub(super) fn validate_unique_workflow_ids(
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "transport ownership and access grants are independent"
+)]
 pub struct McpServerDocument {
+    /// Raw ordinary method names. An empty set reserves the service for independent uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<std::collections::BTreeSet<String>>,
+    /// Allow MCP resource operations and application reads.
+    #[serde(default)]
+    pub resources: bool,
+    /// Suspend every operation on this service.
+    #[serde(default)]
+    pub paused: bool,
+
     /// Trusted Server path, never accepted from a configuration or Client.
     #[serde(skip)]
     pub(crate) oauth_home: Option<PathBuf>,

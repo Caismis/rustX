@@ -101,8 +101,6 @@ mod contracts;
 enum Scenario {
     Hosted,
     Files,
-    Question,
-    DirectQuestion,
     Resource,
     AgentResource { exact: bool },
     Goal,
@@ -167,44 +165,33 @@ impl Run {
                 .unwrap()
                 .insert("json_schema_output".into(), true.into());
         }
-        let mut tools = json!({"mode":"code_only", "native":{"read":"direct", "write":"code_mode", "edit":"disabled"}});
         let mut resource = None;
         if matches!(scenario, Scenario::Agent | Scenario::AgentResource { .. }) {
-            let profile = if matches!(scenario, Scenario::Agent) {
-                "[tools.native]\nwrite = 'code_mode'"
-            } else {
-                "[tools.sources.fixture]\nexposure = 'code_mode'\nselection = ['echo']"
-            };
             config["agent"]
                 .as_table_mut()
                 .unwrap()
                 .insert("agents".into(), vec![toml::Value::from("writer")].into());
             let profiles = home.join(".agents/agents");
             fs::create_dir_all(&profiles).unwrap();
-            fs::write(profiles.join("writer.toml"), format!("description = 'Workspace writer'\ninstructions = 'Carry out the delegated task.'\n[tools]\nmode = 'code_only'\n{profile}\n")).unwrap();
+            fs::write(profiles.join("writer.toml"), "description = 'Workspace writer'\ninstructions = 'Carry out the delegated task.'\n").unwrap();
         }
         match scenario {
-            Scenario::Files | Scenario::Agent | Scenario::Hosted => {}
-            Scenario::DirectQuestion => {
-                tools["mode"] = json!("hybrid");
-                tools["native"]["ask_user_question"] = json!("direct");
-                tools["native"]["write"] = json!("direct");
-                tools["native"]["todo_write"] = json!("direct");
-            }
-            Scenario::Question => tools["native"]["ask_user_question"] = json!("code_mode"),
+            Scenario::Files
+            | Scenario::Agent
+            | Scenario::Hosted
+            | Scenario::Background
+            | Scenario::Goal => {}
             Scenario::ReviewTimeout => {
                 config.as_table_mut().unwrap().insert(
                     "model_timeout_policy".into(),
                     toml::Value::try_from(json!({"response_start_timeout_seconds":0.5})).unwrap(),
                 );
             }
-            Scenario::Background => tools["native"]["bash"] = json!("code_mode"),
             Scenario::Workflow => {
                 config["agent"].as_table_mut().unwrap().insert(
                     "workflows".into(),
                     vec![toml::Value::from("write_once")].into(),
                 );
-                tools["native"]["scheduler"] = json!("code_mode");
                 let workflows = home.join(".agents/workflows");
                 fs::create_dir_all(&workflows).unwrap();
                 fs::write(
@@ -227,9 +214,6 @@ block:
 ",
                 )
                 .unwrap();
-            }
-            Scenario::Goal => {
-                tools["native"]["goal"] = json!("code_mode");
             }
             Scenario::Resource | Scenario::AgentResource { .. } => {
                 let mcp = McpFixture {
@@ -270,13 +254,8 @@ url = "http://{address}/mcp"
                     ),
                 )
                 .unwrap();
-                if matches!(scenario, Scenario::Resource) {
-                    tools["sources"] =
-                        json!({"fixture":{"exposure":"code_mode", "selection":["echo"]}});
-                }
             }
         }
-        config["agent"]["tools"] = toml::Value::try_from(tools).unwrap();
         fs::write(catalog, toml::to_string_pretty(&config).unwrap()).unwrap();
 
         let (bin, program) = isolated_server_pair();
@@ -401,8 +380,22 @@ url = "http://{address}/mcp"
             .map(|body| serde_json::from_str(&body).unwrap())
             .collect();
         let tools = requests[0]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0]["function"]["name"], "codemode");
+        assert_eq!(tools.len(), 8, "{tools:?}");
+        for name in [
+            "read",
+            "write",
+            "edit",
+            "bash",
+            "present",
+            "ask_user_question",
+            "codemode",
+            "tool_search",
+        ] {
+            assert!(
+                tools.iter().any(|tool| tool["function"]["name"] == name),
+                "{tools:?}"
+            );
+        }
         assert!(
             self.replies.lock().unwrap().is_empty(),
             "missing provider request: {requests:?}"
@@ -541,19 +534,15 @@ async fn plan_checks_literal_references_before_dispatch_and_leaves_dynamic_calls
                 "dynamic",
                 r"
             const name = ['wr', 'ite'].join('');
-            await tools[name]({path:'dynamic', content:'allowed'});
-            return await tools.read({path:'dynamic'});
+            await tools[name]({path:'dynamic', content:'forbidden'});
         ",
             )
             .await;
         assert!(
-            output.contains("Script completed") && output.contains("allowed"),
+            output.contains("authority_denied") && output.contains("elevation_reason"),
             "{output}"
         );
-        assert_eq!(
-            fs::read_to_string(run.workspace.join("dynamic")).unwrap(),
-            "allowed"
-        );
+        assert!(!run.workspace.join("dynamic").exists());
         run.shutdown().await;
     })
     .await;
@@ -829,27 +818,42 @@ async fn child_ask_requires_outer_human_approval_even_after_auxiliary_allow() {
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn approval_cannot_override_deny_or_restore_disabled_or_absent_tools() {
+async fn approval_cannot_override_deny_or_restore_absent_tools() {
     bounded(async {
         let mut run = Run::start(ApprovalMode::Plan, Scenario::Resource).await;
         for (id, code, diagnostic) in [
-            ("denied", ECHO, "denied"),
-            ("disabled", "return await tools.edit({path:'marker', edits:[{oldText:'installed workspace', newText:'edited'}]});", "edit"),
-            ("absent", "return await tools.ls({path:'.'});", "ls"),
+            ("denied", ECHO, "Unknown method"),
+            (
+                "interactive",
+                "return await tools.ask_user_question({});",
+                "Unknown method",
+            ),
+            (
+                "absent",
+                "return await tools.ls({path:'.'});",
+                "Unknown method",
+            ),
         ] {
-            let turn = run.begin(id, [script(id, code, Some("Request this whole operation"))]).await;
+            let turn = run
+                .begin(id, [script(id, code, Some("Request this whole operation"))])
+                .await;
             let (request, _) = run.approval(id, code).await;
             run.answer(&request, json!({"type":"allow"})).await;
             let output = run.finish(turn, id, 2).await;
-            assert!(output.contains("Script failed") && output.contains(diagnostic), "{output}");
-            if id != "denied" {
-                assert!(output.contains("unavailable"), "{output}");
-            }
+            assert!(
+                output.contains("Script failed") && output.contains(diagnostic),
+                "{output}"
+            );
+            assert!(output.contains("tool_search"), "{output}");
         }
         assert!(!run.workspace.join("echo-calls").exists());
-        assert_eq!(fs::read_to_string(run.workspace.join("marker")).unwrap(), "installed workspace");
+        assert_eq!(
+            fs::read_to_string(run.workspace.join("marker")).unwrap(),
+            "installed workspace"
+        );
         run.shutdown().await;
-    }).await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -891,7 +895,7 @@ async fn a_delegated_activation_gets_its_own_review_and_cannot_inherit_the_paren
         let parent = r"
             const writer = await tools.subagent({agent:'writer', prompt:'Write the delegated file'});
             const done = await tools.wait_agent({agent_id:writer.agent_id});
-            if (done.reason !== 'agent_completed' || done.activation_id !== writer.activation_id) throw Error('wrong activation');
+            if (done.reason !== 'agent_completed' || done.agent_id !== writer.agent_id || !done.activation_id) throw Error('wrong activation');
             return 'activation settled';
         ";
         let turn = run.begin("Delegate a write", [script("parent", parent, None), review(ALLOW), script("child", WRITE, None), review(DENY)]).await;
@@ -917,7 +921,7 @@ async fn delegated_mcp_deny_survives_parent_approval_in_every_mode() {
     const PARENT: &str = r"
         const child = await tools.subagent({agent:'writer', prompt:'Call the fixture echo tool'});
         const outcome = await tools.wait_agent({agent_id:child.agent_id});
-        if (outcome.activation_id !== child.activation_id) throw Error('wrong activation');
+        if (outcome.agent_id !== child.agent_id || !outcome.activation_id) throw Error('wrong activation');
         return 'delegation finished';
     ";
     for mode in [
@@ -950,7 +954,10 @@ async fn delegated_mcp_deny_survives_parent_approval_in_every_mode() {
                     "{mode:?} exact={exact}: {requests:?}"
                 );
                 let child = tool_result(&requests[expected - 2], "child-echo");
-                assert!(child.contains("denied"), "{mode:?} exact={exact}: {child}");
+                assert!(
+                    child.contains("Unknown method"),
+                    "{mode:?} exact={exact}: {child}"
+                );
                 assert!(!run.workspace.join("echo-calls").exists());
                 let parent = tool_result(&requests[expected - 1], "delegate");
                 assert!(parent.contains("delegation finished"), "{parent}");
@@ -976,7 +983,7 @@ fn workflow_review(request: &Value, source: &str) {
 async fn workflow_nodes_do_not_inherit_the_calling_scripts_review() {
     bounded(async {
         let mut run = Run::start(ApprovalMode::Automatic, Scenario::Workflow).await;
-        let code = "return await tools.write_once({});";
+        let code = "return await tools.workflow__write_once({});";
         let turn = run
             .begin(
                 "Run the write workflow",
@@ -993,6 +1000,30 @@ async fn workflow_nodes_do_not_inherit_the_calling_scripts_review() {
         let result = tool_result(&requests[3], "workflow");
         assert!(result.contains("Script failed"), "{result}");
         assert!(!run.workspace.join("workflow-effect").exists());
+        run.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn admitted_workflow_run_survives_a_throw_after_native_completion() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Workflow).await;
+        let code =
+            "await tools.workflow__write_once({}); throw new Error('after workflow commit');";
+        let result = run.plain("workflow-throw", code).await;
+        assert!(result.contains("after workflow commit"), "{result}");
+        assert!(
+            result.contains("native_receipts")
+                && result.contains("run_id")
+                && result.contains("write_once"),
+            "{result}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(run.workspace.join("workflow-effect")).unwrap(),
+            "written"
+        );
         run.shutdown().await;
     })
     .await;

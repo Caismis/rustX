@@ -7,7 +7,7 @@ import json
 import sys
 import time
 
-PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII="
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4////fwAJ+wP9KobjigAAAABJRU5ErkJggg=="
 LONG_DESCRIPTION = "Describe the image and its context, including framing, orientation, lighting, and relevant accessibility details. " * 5
 for line in sys.stdin:
     request = json.loads(line)

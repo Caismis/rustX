@@ -148,7 +148,7 @@ pub(crate) struct McpConnection {
     admission_pause: Mutex<Option<(bool, Arc<super::test_sync::ConnectOwnershipPause>)>>,
     #[cfg(test)]
     reconnect_ownership_pause: Mutex<Option<Arc<super::test_sync::ConnectOwnershipPause>>>,
-    reconnect_retired: std::sync::atomic::AtomicBool,
+    reconnect_retired: Arc<std::sync::atomic::AtomicBool>,
     server_id: McpServerId,
     reconnect: Option<McpReconnectAuthority>,
     state: tokio::sync::Mutex<ConnectionState>,
@@ -237,7 +237,7 @@ impl McpConnection {
             admission_pause: Mutex::new(None),
             #[cfg(test)]
             reconnect_ownership_pause: Mutex::new(None),
-            reconnect_retired: std::sync::atomic::AtomicBool::new(false),
+            reconnect_retired: Arc::default(),
             server_id,
             reconnect,
             state: tokio::sync::Mutex::new(ConnectionState {
@@ -254,6 +254,7 @@ impl McpConnection {
     }
 
     fn install_initial(self: &Arc<Self>, runtime: Arc<McpServerRuntime>) {
+        let _ = runtime.revoked.set(self.reconnect_retired.clone());
         let mut state = self
             .state
             .try_lock()
@@ -301,6 +302,13 @@ impl McpConnection {
                 "the MCP connection to server '{}' is closed",
                 self.server_id
             )));
+        }
+        if self
+            .catalog_publication
+            .get()
+            .is_some_and(|owner| !owner.eligible())
+        {
+            return Err(McpError::Configuration("MCP definition changed".into()));
         }
         if let Some(current) = &state.current
             && let Some(reason) = current.runtime.unusable_reason()
@@ -395,6 +403,7 @@ impl McpConnection {
         };
         match connected {
             Ok(runtime) => {
+                let _ = runtime.revoked.set(self.reconnect_retired.clone());
                 let generation = state.next_generation;
                 state.next_generation += 1;
                 let protocol_version = runtime.protocol_version().to_string();
@@ -442,6 +451,11 @@ impl McpConnection {
             .map(|error| error.to_string())
             .into_iter()
             .collect()
+    }
+
+    pub(crate) fn activation_retired(&self) -> bool {
+        self.reconnect_retired
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(crate) fn retire_activation(&self) {

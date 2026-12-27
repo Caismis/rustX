@@ -13,6 +13,7 @@ import { CodeModeStatus } from './CodeModeStatus';
 import { ToolInspectionButton } from '../../presentation/agent/ToolCard';
 import { CodeBlock } from '../../presentation/markdown/CodeBlock';
 import { ToolArtifacts } from '../components/Artifact';
+import { CreatedScriptTasks } from '../scheduler/CreatedTasks';
 import { CodeModeChildren, useCodeModeRun } from './CodeModeChildren';
 import { observationSourceIdentity, useObservationSource } from './ObservationSource';
 import type { ForegroundToolExecution } from '../../../../protocol/app-server/v105';
@@ -36,7 +37,7 @@ export function CodeModeTool({ tool: projected, disclosure }: {
   const identity = JSON.stringify([observationSourceIdentity(source), domain]);
   const needsSettlement = projected.state.type === 'assembled' && projected.committed_result == null
     && projected.occurrence.locator.type === 'by_ledger_position';
-  const shouldRead = ready && (needsSettlement || (open && projected.committed_result_deferred));
+  const shouldRead = ready && (needsSettlement || projected.committed_result_deferred);
   const reader = ready ? codeModeReader(source, projected) : undefined;
   const [page, move] = useState<{ identity: string; position: CollectionPosition }>();
   const position = page?.identity === identity ? page.position : undefined;
@@ -111,5 +112,6 @@ export function CodeModeTool({ tool: projected, disclosure }: {
         {inspect && <ToolInspectionButton inspect={inspect}/>}
       </div>
     </DisclosureRow>
+    <CreatedScriptTasks header={result?.content?.[0]} rows={run.value?.rows.length ? run.value.rows : tool.code_mode?.children ?? []}/>
   </div>;
 }

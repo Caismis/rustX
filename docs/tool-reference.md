@@ -1,7 +1,7 @@
 # Tool reference
 
-rustX has 29 fixed business tools. Each Agent gets the subset allowed by its
-[profile](agent-profiles.md), dependencies, and [tool settings](tool-source-selection.md).
+Each Agent gets the operations allowed by its [profile](agent-profiles.md),
+dependencies and [permissions](permission-modes.md).
 MCP, Managed Python, Hosted, and Workflow registrations add their own tools.
 Runtime protocols such as `workflow_output` belong to their callers and stay
 outside this catalog. See the [acceptance tests and measurements](tool-acceptance.md)
@@ -35,6 +35,8 @@ exit or MCP `isError` remains inspectable.
 
 ## Files and search
 
+Root uses Bash for listing, filtering and locating files. The standalone
+search tools below are available to eligible children.
 | Tool | Fields | Result |
 | --- | --- | --- |
 | `read` | `path, offset?, limit?` | Text string or `{type:"image",data,mimeType,note}` |
@@ -219,9 +221,8 @@ stays in the inbox.
 
 ## Fleet
 
-`fleet_create` takes `operation_id`, `name` and a positive `max_active_members`.
-An independent Root creates a stopped team and joins in place. The result
-includes `fleet_id`, `membership_id` and instructions for user activation.
+Users create and activate a Fleet in **Fleets**. Only active member Roots
+can call the seven collaboration methods in Code Mode.
 
 During a Run, use [the collaboration tools](fleets.md#delegate-work-between-root-sessions)
 to read `fleet_info.revision`, find membership IDs and update your own supplemental
@@ -261,7 +262,7 @@ permission or domain authority.
 committing a [delivery](file-delivery.md). A large download can lack a preview.
 Later script failure does not revoke a committed delivery.
 
-Each Resource call names one server with an admitted All grant. Pass a returned
+Each Resource call names one server with an explicit resource grant. Pass a returned
 cursor unchanged to the same server. An unsupported peer reports an error.
 Scripts receive native JSON. Binary results use readable paths in model output.
 
@@ -269,16 +270,14 @@ Scripts receive native JSON. Binary results use readable paths in model output.
 
 | Tool | Fields | Result |
 | --- | --- | --- |
-| `codemode` | `code, elevation_reason?` | Script outcome, elapsed time, emitted text and images, grouped console output, and any error. Failures retain prior output |
+| `tool_search` | `query?`, `namespace?`, `limit?`, `offset?` | Signatures, pending or unavailable sources and a continuation offset. Supply a query or namespace |
+| `codemode` | `code, elevation_reason?` | Output, errors and committed native receipts |
 
 `code` is an async JavaScript function body. See the [script API and examples](tool-source-selection.md#code-mode-script-api)
 for discovery, tool calls, state, output, and cancellation.
 
-Start with `return await api()`. Request several signatures in one script with
-`return await api("read", "jobs")`. The overview lists pending namespaces
-without connecting their servers. A named lookup can resolve one server.
-Use `return await describeNamespace("mcp__docs")` for its full instructions.
-Server instructions describe usage and grant no permissions.
+Call `tool_search` with a namespace to inspect its methods. A global query
+leaves pending servers disconnected. Use a known signature immediately.
 
 `ToolDefinition.output_schema` describes the value a script receives. Hosted
 tools can declare it as `outputSchema`. The provider receives only the input
@@ -301,7 +300,7 @@ use these revisions.
 | Source | rustX decisions |
 | --- | --- |
 | [Pi coding-agent tools](https://github.com/earendil-works/pi/tree/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/src/core/tools) | In-process search, Client paths, document decoding, and a single batch form for edits. No legacy argument coercion. |
-| [Pi Code Mode](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/docs/codemode.md) and [MCP exposure](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/docs/mcp.md#control-tool-exposure) | JSON input carries a sibling approval reason. Discovery stays inside the script. Exposure uses exact raw names. No `models` helper. |
+| [Pi Code Mode](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/docs/codemode.md) and [MCP exposure](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/docs/mcp.md#control-tool-exposure) | JSON input carries a sibling approval reason. Discovery uses the top-level tool_search entry. Exposure uses exact raw names. No `models` helper. |
 | [Pi background Bash extension](https://github.com/librola/pi-extensions-shuyuan/blob/b2e8c4c05bd965d4866a17be150f8d8e1c0fad8e/pi-background-bash/src/index.ts) | The wait can end while the process continues. No extra launch modes, default background deadline, or termination based on log size. |
 | [DeepSeek Harness tools](https://github.com/deepseek-ai/deepseek-harness/tree/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages) | Repeatable Job logs, confirmed stops, revision checks, exact Activation waits, and committed delivery snapshots. Agents use independent Profiles in a shared Workspace. |
 | [rustX tool baseline](https://github.com/Caismis/rustX/tree/8e07ae251f4c391cd4b4bbfa6f21dbe781f523ed) | The model uses flat arguments, Client paths, and logical lines. Internal transport chunks and historical records remain private to their owners. |

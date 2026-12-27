@@ -221,7 +221,7 @@ for (const width of [1440, 390])
       await detail.getByRole('button', { name: 'Close details', exact: true }).click();
       await workflow.getByRole('button', { name: 'Collapse workflow nodes', exact: true }).click();
       await expect(ledger.locator('[data-workflow-node]')).toHaveCount(0);
-      await workflow.click();
+      await workflow.press('Enter');
       await expect(detail).toBeVisible();
       await expect(detail.getByText('Loading details…')).toHaveCount(0);
       await expect(detail.getByRole('button', { name: 'View run graph', exact: true })).toBeVisible();

@@ -6,7 +6,6 @@ use serde_json::Value;
 use super::{Tool, identifier};
 
 const MAX_REFS: usize = 32;
-const INPUT_CHARS: usize = 16_000;
 
 pub(super) fn reference<'a>(root: &'a Value, schema: &Value) -> Option<&'a Value> {
     let pointer = schema.get("$ref")?.as_str()?.strip_prefix('#')?;
@@ -28,15 +27,7 @@ pub(super) fn reference<'a>(root: &'a Value, schema: &Value) -> Option<&'a Value
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Detail {
-    Full,
-    Summary,
-    Hit,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Style {
-    Full,
     Short,
     Outline,
     Declaration { tags: bool },
@@ -77,84 +68,22 @@ impl Types {
             .map_or_else(|| "unknown".into(), |schema| self.render(schema, style))
     }
 
-    pub(super) fn signature(&mut self, tool: &Tool, detail: Detail) -> String {
+    pub(super) fn signature(&mut self, tool: &Tool) -> String {
         let (description, schema) = tool.metadata();
-        let description = description.trim();
-        let full = detail == Detail::Full;
-        let mut lines =
-            if full || (detail == Detail::Hit && description.encode_utf16().count() <= 600) {
-                description
-                    .split(['\r', '\n', '\u{2028}', '\u{2029}'])
-                    .filter(|line| !line.trim().is_empty())
-                    .map(|line| format!("// {}", comment(line)))
-                    .collect::<Vec<_>>()
-            } else {
-                let first = first_sentence(description);
-                vec![format!(
-                    "// {}{}",
-                    comment(first),
-                    if first.len() < description.len() {
-                        " …"
-                    } else {
-                        ""
-                    }
-                )]
-            };
-        let input = self.render(schema, if full { Style::Full } else { Style::Short });
-        let output = self.output(tool, if full { Style::Full } else { Style::Outline });
+        let mut lines = description
+            .trim()
+            .split(['\r', '\n', '\u{2028}', '\u{2029}'])
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| format!("// {}", comment(line)))
+            .collect::<Vec<_>>();
+        let input = self.render(schema, Style::Declaration { tags: true });
+        let output = self.output(tool, Style::Declaration { tags: true });
         lines.push(format!(
             "tools.{}(args: {input}): Promise<{output}>;",
             tool.id
         ));
         lines.join("\n")
     }
-}
-
-impl Tool {
-    pub(super) fn sample(&self) -> String {
-        let (description, schema) = self.metadata();
-        let mut types = Types::default();
-        let style = Style::Declaration { tags: true };
-        let mut input = types.render(schema, style);
-        if input.encode_utf16().count() > INPUT_CHARS {
-            input = types.render(schema, Style::Declaration { tags: false });
-            if input.encode_utf16().count() > INPUT_CHARS {
-                input = "unknown".into();
-            }
-        }
-        let output = types.output(self, style);
-        format!(
-            "{}\n\ncodemode tool declaration:\n```ts\ndeclare const tools: {{ {}(args: {input}): Promise<{output}>; }};\n```",
-            description.trim(),
-            self.id
-        )
-    }
-
-    pub(super) fn brief(&self) -> String {
-        let (description, schema) = self.metadata();
-        let params = schema["properties"]
-            .as_object()
-            .into_iter()
-            .flat_map(serde_json::Map::keys)
-            .map(|name| format!("{name}{}", optional(schema, name)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!(
-            "{}({params}) — {}",
-            self.id,
-            first_sentence(description.trim())
-        )
-    }
-}
-
-fn first_sentence(description: &str) -> &str {
-    let line = description.lines().next().unwrap_or_default();
-    for (i, _) in line.match_indices('.') {
-        if line[i + 1..].starts_with(char::is_whitespace) {
-            return &line[..=i];
-        }
-    }
-    line.trim()
 }
 
 fn comment(text: &str) -> String {

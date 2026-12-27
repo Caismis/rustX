@@ -13,11 +13,10 @@ import {
  *
  * They are user tasks, not native semantic-unit names: a user configures a
  * Provider, chooses a default model, writes guidance, grants Tool access or
- * inspects an extension without ever meeting `root_model`, `native_tools` or
- * `source_tools`. Native identities, exact CAS writes and application facts are
+ * inspects available tools. Native identities, exact CAS writes and application facts are
  * unchanged underneath — only what the browser groups them into is new. */
-export type SettingsPage = 'general' | 'models' | 'agent' | 'tools' | 'extensions' | 'advanced';
-const globalSettingsPages: readonly SettingsPage[] = ['agent', 'general', 'models', 'tools', 'extensions', 'advanced'];
+export type SettingsPage = 'general' | 'models' | 'agent' | 'tools' | 'advanced';
+const globalSettingsPages: readonly SettingsPage[] = ['agent', 'general', 'models', 'tools', 'advanced'];
 
 /** The secondary focus of each primary page, by page.
  *
@@ -33,8 +32,7 @@ export interface PageFocus {
    * so leaving the Model returns to that Provider rather than the bare list. */
   models: { kind: 'provider'; id: string } | { kind: 'model'; id: string; provider?: string };
   agent: never;
-  tools: { kind: 'tool'; name: string };
-  extensions: never;
+  tools: never;
   /** Connection is the client-owned sub-surface of Advanced; Auto Repair is
    * the owner's own automatic `rustx.toml` repair section (Issue #464). */
   advanced: { kind: 'connection' } | { kind: 'auto_repair' };
@@ -74,7 +72,6 @@ export function admitsFocus(target: SettingsTarget, page: SettingsPage, focus: S
   if (!admitsPage(target, page)) return false;
   switch (focus.kind) {
     case 'provider': case 'model': return page === 'models';
-    case 'tool': return page === 'tools';
     case 'connection': return page === 'advanced' && target.kind === 'user';
     case 'auto_repair': return page === 'advanced';
   }

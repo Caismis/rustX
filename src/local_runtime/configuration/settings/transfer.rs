@@ -143,15 +143,7 @@ impl ResourceTransfer {
                 .agents
                 .as_ref()
                 .is_some_and(|ids| ids.contains(destination)),
-            Self::Mcp { destination, .. } => {
-                let id = ToolSourceId::Mcp(destination.clone());
-                agent
-                    .tools
-                    .as_ref()
-                    .and_then(|tools| tools.sources.as_ref())
-                    .and_then(|sources| sources.get(&id))
-                    .is_some_and(SourcePolicyDocument::is_enabled)
-            }
+            Self::Mcp { .. } => false,
             Self::Skill { .. } => unreachable!(),
         }
     }

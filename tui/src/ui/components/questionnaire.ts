@@ -5,6 +5,7 @@ import { externalDestination } from "../../../../protocol/app-server/questionnai
 import { sanitizeField } from "../../sanitize.ts";
 import { launchOpener, systemOpener, type Opener } from "../../app-server/delivery-files.ts";
 import { readScalarAnswer } from "../../../../protocol/app-server/number.ts";
+import { recommendedIndices } from "../../../../protocol/app-server/recommendations.ts";
 import { allowsCustom, boundsSentence, choiceOptions, numberBoundLabel, requesterLines, requesterTitle, rowsOf, scalarPrompt, scalarValidationError, selectionBoundsLabel, textGuidance } from "./questionnaire-answers.ts";
 import { markdownTheme, role } from "../theme.ts";
 import type { PopupContent } from "./popup-frame.ts";
@@ -116,7 +117,8 @@ export class QuestionnaireOverlay implements PopupContent {
     this.#onDecline = options.onDecline;
     this.#onInterrupt = options.onInterrupt;
     this.#onChange = options.onChange;
-    this.#selected = options.questionnaire.questions.map(() => new Set<number>());
+    const native = this.requester?.origin === "builtin" && this.requester.tool_name === "ask_user_question";
+    this.#selected = options.questionnaire.questions.map(question => new Set(native ? recommendedIndices(question) : []));
     this.#boolean = options.questionnaire.questions.map(() => undefined);
     this.#draft = options.questionnaire.questions.map(() => undefined);
     this.#inputs = options.questionnaire.questions.map(() => new Input());
@@ -273,6 +275,15 @@ export class QuestionnaireOverlay implements PopupContent {
     }
     const answer = question.answer;
     const multi = answer.type === "multi_choice";
+    if (matchesKey(data, Key.space) && !multi && this.requester?.origin === "builtin" && this.requester.tool_name === "ask_user_question") {
+      const selected = this.#selected[this.#tab]!;
+      const checked = selected.has(row.optionIndex);
+      selected.clear();
+      if (!checked) selected.add(row.optionIndex);
+      this.#clearDraft(this.#tab);
+      this.#changed();
+      return;
+    }
     if (matchesKey(data, Key.space) && multi) {
       this.#toggleOption(row.optionIndex);
       return;

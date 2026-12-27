@@ -83,7 +83,7 @@ async function awaitMethod(method: string, count = 1) {
   return native.state.requests.filter(request => request.method === method);
 }
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
-const write = { kind: 'write' as const, expected_revision: 'workspace-1', mutation: { kind: 'config' as const, mutation: { unit: 'native_tools' as const, authored: { read: 'direct' } as const } } };
+const write = { kind: 'write' as const, expected_revision: 'workspace-1', mutation: { kind: 'config' as const, mutation: { unit: 'time' as const, authored: { enabled: true } as const } } };
 it('an in-flight settings write completes before removal', async () => {
   const { host, cwd, endpoint, writes, waitForWrite, finishWrite } = fixture();
   const scope = await host.listWorkspaces();

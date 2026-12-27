@@ -402,14 +402,6 @@ fn issue459_admit_reviewer(document: &mut toml::Value) {
     agent.insert("workflows".into(), vec![toml::Value::from("review")].into());
 }
 
-fn issue459_remove_builtin_tool(document: &mut toml::Value, tool: &str) {
-    document["agent"]["tools"]["native"]
-        .as_table_mut()
-        .unwrap()
-        .remove(tool)
-        .expect("fixture selects this builtin");
-}
-
 fn issue459_tool_names(body: &serde_json::Value) -> Vec<String> {
     body["tools"]
         .as_array()

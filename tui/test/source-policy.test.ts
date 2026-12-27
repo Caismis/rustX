@@ -12,31 +12,10 @@ function sourceSettings(): SourceSettings {
     user: { path: '/user/rustx.toml', revision: 'user', authored: {} },
     workspace: { path: '/work/project/rustx.toml', revision: 'workspace', authored: {} },
     agents: [],
-    resolved: { agent: { tools: { sources: { notes: { exposure: 'direct', selection: ['read note'] } } } } },
     application: { scope: 'fixture', sources: [workspace], version: '3', desired: { input_revision: 'config', attempt: '1' },
       units: { capabilities: { status: 'failed', diagnostic: 'Previous capabilities kept' } } },
   };
 }
-
-test('disables an inherited Root policy by preserving its exact selection and displays the native apply failure', async t => {
-  const source = sourceSettings();
-  const write = t.mock.fn(async () => 'saved-revision');
-  const result = await editSourcePolicy({ words: ['root', 'notes', 'disabled'], target: workspace, read: async () => source, write });
-  assert.deepEqual(write.mock.calls.map(call => call.arguments), [['workspace', {
-    kind: 'config', mutation: { unit: 'source_tools', id: 'notes', authored: { exposure: 'disabled', selection: ['read note'] } },
-  }]]);
-  assert.equal(result.kind, 'inspect');
-  assert.match(result.body, /Previous capabilities kept/);
-  assert.match(result.body, /Saved at configuration revision saved-revision/);
-});
-
-test('workspace inheritance submits removal instead of a disabled policy', async t => {
-  const write = t.mock.fn(async () => 'saved-revision');
-  await editSourcePolicy({ words: ['root', 'notes', 'inherit'], target: workspace, read: async () => sourceSettings(), write });
-  assert.deepEqual(write.mock.calls.map(call => call.arguments), [['workspace', {
-    kind: 'config', mutation: { unit: 'source_tools', id: 'notes', authored: null },
-  }]]);
-});
 
 test('writes a Named policy with the profile CAS and preserves its unrelated fields', async t => {
   const source = sourceSettings();
@@ -55,7 +34,7 @@ test('rejects empty or duplicate exact selection before reading or writing', asy
   const read = t.mock.fn(async () => sourceSettings());
   const write = t.mock.fn(async () => 'saved-revision');
   for (const names of [[], ['view', 'view'], ['']]) {
-    await assert.rejects(editSourcePolicy({ words: ['root', 'notes', 'direct', 'exact', ...names], target: workspace, read, write }), /nonempty tool names/);
+    await assert.rejects(editSourcePolicy({ words: ['agent', 'reviewer', 'notes', 'direct', 'exact', ...names], target: workspace, read, write }), /nonempty tool names/);
   }
   assert.equal(read.mock.callCount(), 0);
   assert.equal(write.mock.callCount(), 0);

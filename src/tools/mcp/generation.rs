@@ -204,7 +204,6 @@ impl McpRuntimeRetirementRegistry {
 }
 
 pub(crate) struct McpRuntimeGeneration {
-    pub(crate) instructions: Option<Arc<str>>,
     inner: Arc<McpRuntimeGenerationInner>,
 }
 
@@ -221,7 +220,6 @@ struct McpRuntimeGenerationInner {
 #[allow(clippy::struct_excessive_bools)]
 struct McpRuntimeGenerationState {
     retired: bool,
-    prefetch: Option<crate::runtime::CancellationSignal>,
     execution_leases: usize,
     close_started: bool,
     close_attempt_finished: bool,
@@ -231,7 +229,6 @@ struct McpRuntimeGenerationState {
 
 #[derive(Clone)]
 pub(crate) struct McpRuntimeBinding {
-    pub(crate) instructions: Option<Arc<str>>,
     inner: Arc<McpRuntimeGenerationInner>,
 }
 
@@ -314,7 +311,6 @@ impl McpRuntimeGeneration {
         retirement: &Arc<McpRuntimeRetirementRegistry>,
     ) -> Self {
         let generation = Self {
-            instructions: None,
             inner: Arc::new(McpRuntimeGenerationInner {
                 server_id,
                 connection,
@@ -325,7 +321,6 @@ impl McpRuntimeGeneration {
                 ),
                 state: Mutex::new(McpRuntimeGenerationState {
                     retired: false,
-                    prefetch: None,
                     execution_leases: 0,
                     close_started: false,
                     close_attempt_finished: false,
@@ -349,7 +344,6 @@ impl McpRuntimeGeneration {
 
     pub(crate) fn binding(&self) -> McpRuntimeBinding {
         McpRuntimeBinding {
-            instructions: self.instructions.clone(),
             inner: self.inner.clone(),
         }
     }
@@ -386,9 +380,6 @@ impl McpRuntimeGenerationInner {
                 false
             } else {
                 state.retired = true;
-                if let Some(signal) = state.prefetch.take() {
-                    signal.cancel();
-                }
                 true
             }
         };
@@ -406,32 +397,6 @@ impl Drop for McpRuntimeGeneration {
 }
 
 impl McpRuntimeBinding {
-    /// Reserve at most one background discovery per published generation.
-    pub(crate) fn begin_prefetch(
-        &self,
-    ) -> Option<(McpRuntimeLease, crate::runtime::ExecutionCancellation)> {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .expect("MCP generation lock poisoned");
-        if state.retired || state.prefetch.is_some() {
-            return None;
-        }
-        let signal = crate::runtime::CancellationSignal::new();
-        state.prefetch = Some(signal.clone());
-        state.execution_leases += 1;
-        Some((
-            McpRuntimeLease {
-                inner: self.inner.clone(),
-            },
-            crate::runtime::ExecutionCancellation::detached(
-                signal,
-                crate::runtime::types::CancellationReason::ParentCancelled,
-            ),
-        ))
-    }
-
     pub(crate) fn acquire_lease(&self) -> Option<McpRuntimeLease> {
         let mut state = self
             .inner

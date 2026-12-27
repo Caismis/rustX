@@ -943,7 +943,7 @@ fn plugin_invalid_exclusion_records_do_not_replace_settings() {
 }
 
 #[test]
-fn plugin_session_pin_keeps_policy_during_workspace_pause() {
+fn plugin_session_pin_respects_workspace_pause_and_recovers_policy() {
     let f = Fixture::new();
     let (manager, mut input) = f.request.session_input(&f.host).unwrap();
     install_mcp_plugin(
@@ -971,14 +971,14 @@ fn plugin_session_pin_keeps_policy_during_workspace_pause() {
         if paused {
             disabled.push("package");
         }
-        f.project(
-            json!({"plugin_packages":{"kit":{"disabled_resources":disabled,
-            "root":{"enabled":!paused,"code_mode":paused}}}}),
-        );
+        f.project(json!({"plugin_packages":{"kit":{"disabled_resources":disabled}}}));
         let live = manager.resolve_session(&input).unwrap();
+        if paused {
+            assert!(live.plugin_bindings.enabled().next().is_none());
+            assert!(live.plugin_mcp_servers.is_empty());
+            continue;
+        }
         let pinned = live.plugin_bindings.enabled().next().unwrap();
-        assert!(pinned.root.enabled);
-        assert_eq!(pinned.root.code_mode, paused);
         assert_eq!(pinned.mcp, global.mcp);
         assert!(pinned.disabled_resources.contains("skill:review"));
         assert!(

@@ -1,17 +1,9 @@
 use super::{FleetAuthority, FleetTools, fleet};
-use fleet::{Fleet, FleetCreation, FleetEdge, FleetManagement};
+use fleet::{Fleet, FleetEdge, FleetManagement};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-
-#[derive(JsonSchema, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Create {
-    operation_id: String,
-    name: String,
-    max_active_members: u32,
-}
 
 #[derive(JsonSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,41 +14,6 @@ pub(super) struct Manage {
 }
 
 impl FleetTools {
-    pub(super) async fn create(&self, arguments: Value) -> Result<Value, String> {
-        let Create {
-            operation_id,
-            name,
-            max_active_members,
-        } = serde_json::from_value(arguments).map_err(|e| e.to_string())?;
-        let creation = FleetCreation {
-            name,
-            max_active_members,
-        };
-        let outcome = if self.replay_creation || self.grant.is_some() || !self.current() {
-            fleet::creation_receipt(
-                &self.binding.root,
-                &self.binding.session,
-                &self.conversation,
-                &operation_id,
-                &creation,
-            )?
-        } else {
-            self.binding
-                .manager
-                .create(
-                    &self.binding.session,
-                    &self.conversation,
-                    &operation_id,
-                    creation,
-                )
-                .await?
-        };
-        let mut result = json!(outcome);
-        result["activation"] =
-            json!("Created stopped. Ask the user to select this team in Fleet and choose Start.");
-        Ok(result)
-    }
-
     pub(super) async fn manage(
         &self,
         grant: &FleetAuthority,
@@ -78,7 +35,7 @@ impl FleetTools {
     pub(crate) fn review(&self, arguments: &mut Value) -> Result<Option<Value>, String> {
         let request: Manage =
             serde_json::from_value(arguments.clone()).map_err(|e| e.to_string())?;
-        let grant = self.grant.as_ref().ok_or("Missing Fleet membership")?;
+        let grant = &self.grant;
         let team = match fleet::management_review(
             &self.binding.root,
             grant,

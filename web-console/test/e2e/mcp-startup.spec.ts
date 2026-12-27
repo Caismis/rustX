@@ -2,14 +2,14 @@ import { expect, test } from '@playwright/test';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppServerHost } from '../../../tui/src/app-server/host';
-import { startupWait } from '../../../tui/test/support/mcp-startup-gate';
-import { startupToolSchema, mcpHttpStartupGate, startHttpMcpPeer } from './http-mcp-startup-gate';
+import { requireStartupLeaf, rootToolNames, startupWait } from '../../../tui/test/support/mcp-startup-gate';
+import { mcpHttpStartupGate, startHttpMcpPeer } from './http-mcp-startup-gate';
 import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { chooseWorkspace, connectRemote, connectionAction, newSubagent, openResourceModule } from './shell-actions';
 import { wireProbe } from './wire-probe';
 
-test('first Send acknowledges creation during Session-owned MCP discovery and sends the exact tools', async ({ page }) => {
+test('first Send acknowledges creation during fixed workflow MCP discovery and sends the exact tools', async ({ page }) => {
   const fixture = await startDogfood('mcp_startup');
   const cancellation = new AbortController();
   page.once('close', () => cancellation.abort(new Error('Browser test retired')));
@@ -55,8 +55,7 @@ test('first Send acknowledges creation during Session-owned MCP discovery and se
     await fixture.gate('startup-request');
     const requests = (await fixture.control('requests')).requests;
     expect(requests).toHaveLength(1);
-    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo', 'fleet_create']);
-    expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
+    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort()).toEqual(rootToolNames);
     expect(gate.calls).toBe(1);
     expect(wire.requests.filter(row => row.method === 'thread/start')).toHaveLength(1);
     expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(1);
@@ -161,7 +160,7 @@ test('Workspace revocation after the first-Send receipt preserves creation and r
 });
 
 for (const destination of ['existing', 'new'] as const) test(destination === 'existing'
-  ? 'Direct Exact timeout rejects an existing Conversation through six cold attachment waits and recovers on retry'
+  ? 'Fixed workflow MCP timeout releases only the submitted Conversation through six cold attachment waits'
   : 'first Send to a new Conversation reaches Native through six cold attachment waits', async ({ page }, testInfo) => {
   const fixture = await startDogfood('mcp_startup');
   const cancellation = new AbortController();
@@ -199,9 +198,13 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
     for (const [index, session] of sessions.slice(1).entries()) {
       await page.locator(`button[data-session-id="${session.id}"]`).click();
       await expect.poll(resumes).toEqual(threadIds.slice(0, index + 2));
+      await expect.poll(() => coldGate.pendingLists).toEqual(threadIds.slice(0, index + 2).map(() => 1));
     }
     await expect.poll(async () => (await activeNative.client.call('server/diagnostics', {}, 'diagnostics')).snapshot.loading).toBe(6);
-    expect(coldGate.counts).toMatchObject({ sessions: 1, initializations: 1, lists: 1, completedLists: 0 });
+    // Each fixed workflow leaf needs a live connection in its own Session.
+    await expect.poll(() => coldGate.counts).toMatchObject({
+      sessions: sessions.length, initializations: sessions.length, lists: sessions.length, completedLists: 0,
+    });
     expect(wire.responses.filter(row => row.method === 'thread/resume')).toHaveLength(0);
     expect(wire.requests.filter(row => row.method === 'session/submissionIntent')).toHaveLength(0);
     expect((await fixture.control('requests')).requests).toHaveLength(0);
@@ -240,46 +243,20 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
     await expect.poll(acknowledged).toBeGreaterThanOrEqual(0);
     const intent = acknowledged();
     if (destination === 'existing') {
-      await expect(wire.attachedTarget(selected.id)).rejects.toThrow(/startup.*first-submission wait deadline/);
-      const refused = wire.requests.find(row => row.method === 'thread/resume' && row.params.threadId === selected.active_conversation_id)!;
-      const responses = wire.responses.filter(row => row.method === 'thread/resume');
-      expect(responses).toHaveLength(1);
-      expect(responses[0]).toMatchObject({ id: refused.id, result: undefined });
-      expect(intent).toBeLessThan(wire.responses.indexOf(responses[0]!));
-      expect(wire.requests.filter(row => row.method === 'turn/start')).toEqual([]);
-      const requestsAtRefusal = (await fixture.control('requests')).requests;
-      expect(requestsAtRefusal).toEqual([]);
-      await testInfo.attach('provider-requests-at-timeout', { body: JSON.stringify(requestsAtRefusal), contentType: 'application/json' });
+      const target = await wire.attachedTarget(selected.id);
+      expect(target.conversation_id).toBe(selected.active_conversation_id);
+      await expect.poll(() => coldGate.pendingLists).toEqual([...sessions.slice(1).map(() => 1), 0]);
     }
-    expect(coldGate.counts).toMatchObject({ sessions: 1, lists: 1, completedLists: 0 });
-    expect(coldGate.events.map(event => event.kind)).toEqual(['D', 'I', 'L']);
-    if (destination === 'existing') {
-      coldGate.release();
-      await wire.attachedTarget(sessions[0].id);
-      expect(coldGate.counts).toMatchObject({ sessions: 1, lists: 1, completedLists: 1 });
-      expect((await fixture.control('requests')).requests).toEqual([]);
-      await page.getByRole('button', { name: 'Open Session', exact: true }).click();
-      await expect.poll(() => wire.requests.filter(row => row.method === 'thread/resume'
-        && row.params.threadId === selected.active_conversation_id).length).toBe(2);
-      const recovered = await wire.attachedTarget(selected.id);
-      expect(recovered.conversation_id).toBe(selected.active_conversation_id);
-      expect(wire.requests.filter(row => row.method === 'turn/start')).toEqual([]);
-      expect((await fixture.control('requests')).requests).toEqual([]);
-      await page.getByRole('button', { name: 'Discard first-submission draft', exact: true }).click();
-      await page.getByRole('textbox', { name: 'Message', exact: true }).fill('mcp startup after explicit recovery');
-      await page.getByRole('button', { name: 'Send', exact: true }).click();
-    }
+    expect(coldGate.counts).toMatchObject({ sessions: sessions.length, lists: sessions.length, completedLists: 0 });
     await fixture.gate('startup-request');
     const requests = (await fixture.control('requests')).requests;
     expect(requests).toHaveLength(1);
-    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo', 'fleet_create']);
-    expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
-    expect(submissionGate.counts).toMatchObject({ lists: 1, completedLists: 1 });
-    if (destination === 'existing') {
-      expect(JSON.stringify(requests[0].body)).toContain('mcp startup after explicit recovery');
-      expect(JSON.stringify(requests[0].body)).not.toContain('mcp startup under saturated attachments');
-    }
-    if (destination === 'new') {
+    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort()).toEqual(rootToolNames);
+    expect(submissionGate.counts).toMatchObject(destination === 'existing'
+      ? { lists: sessions.length, completedLists: 0 }
+      : { lists: 1, completedLists: 1 });
+    expect(JSON.stringify(requests[0].body)).toContain('mcp startup under saturated attachments');
+    {
       const resumeResponses = wire.responses.filter(row => row.method === 'thread/resume');
       expect(resumeResponses).toHaveLength(1);
       expect(resumeResponses[0]!.result.target).toMatchObject({ session_id: selected.id, conversation_id: selected.active_conversation_id });
@@ -315,9 +292,11 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     ownedGate = gate;
     const userAgents = join(fixture.fixtureHome, 'rustx/.agents');
     mkdirSync(userAgents, { recursive: true });
-    writeFileSync(join(userAgents, 'mcp.toml'), `[mcp_servers.startup]\nurl = "${gate.url}"\n`);
-    writeFileSync(join(fixture.workspaceA, 'rustx.toml'), '[agent.tools]\nmode = "direct"\nnative = {}\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
-    appendFileSync(fixture.settings, '\n[app_server]\nidle_grace_seconds = 0.001\n\n[[hooks]]\nid = "observe-echo"\nphase = "post_tool_use"\ndeadline_seconds = 1\nhandler = { type = "mcp_tool", server = "startup", tool = "startup_echo", arguments = {} }\n');
+    writeFileSync(join(userAgents, 'mcp.toml'), `[mcp_servers.startup]\nselection = ["startup_echo"]\nurl = "${gate.url}"\n`);
+    appendFileSync(fixture.settings, '\n[app_server]\nidle_grace_seconds = 0.001\n');
+    requireStartupLeaf(fixture.workspaceA);
+    mkdirSync(join(userAgents, 'hooks'), { recursive: true });
+    writeFileSync(join(userAgents, 'hooks/observe-echo.toml'), 'phase = "post_tool_use"\ndeadline_seconds = 1\nhandler = { type = "mcp_tool", server = "startup", tool = "startup_echo", arguments = {} }\n');
     const activeNative = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     native = activeNative;
     // Use the native residency signal to observe physical idle eviction.
@@ -363,8 +342,7 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     await fixture.gate('startup-request');
     const requests = (await fixture.control('requests')).requests;
     expect(requests).toHaveLength(1);
-    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo', 'fleet_create']);
-    expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
+    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort()).toEqual(rootToolNames);
     expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(1);
     const nextTarget = wire.responses.filter(row => row.method === 'thread/resume')[1]!.result.target;
     expect(nextTarget.conversation_id).toBe(firstTarget.conversation_id);

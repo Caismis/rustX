@@ -32,23 +32,17 @@ pub(super) async fn translate_remote_result(
     started: Instant,
     credentials: &crate::credentials::SourceCredentials,
 ) -> ToolExecutionResult {
-    let producer = context
-        .programmatic_output
-        .is_none()
-        .then(|| BufferedImport::new(context));
+    let mut producer = BufferedImport::new(context);
+    let programmatic = context.programmatic_output.is_some();
     let artifacts = context.artifacts.clone();
     let credentials = credentials.clone();
     let task = tokio::task::spawn_blocking(move || {
         let result = scrub_credentials(result, &credentials);
-        if let Some(mut producer) = producer {
-            let (terminal, spill) = translate_output(&result, &artifacts, started, &mut |text| {
-                producer.push(text);
-            });
-            (terminal, None, spill.map(|spill| (spill, producer)))
-        } else {
-            let (terminal, projection) = translate_programmatic(result, started);
-            (terminal, Some(projection), None)
-        }
+        let (terminal, spill) = translate_output(&result, &artifacts, started, &mut |text| {
+            producer.push(text);
+        });
+        let projection = programmatic.then(|| translate_programmatic(result));
+        (terminal, projection, spill.map(|spill| (spill, producer)))
     });
     let Ok((mut result, projection, spill)) = task.await else {
         return mcp_empty_terminal(
@@ -196,33 +190,16 @@ fn original_result(
     .map_err(|error| format!("MCP original result storage failed: {error}"))
 }
 
-fn translate_programmatic(
-    result: CallToolResult,
-    started: Instant,
-) -> (
-    ToolExecutionResult,
-    (Option<bool>, ProgrammaticResultContent),
-) {
+fn translate_programmatic(result: CallToolResult) -> (Option<bool>, ProgrammaticResultContent) {
     let is_error = result.is_error;
-    match serde_json::to_value(result) {
-        Ok(value) => (
-            mcp_empty_terminal(reported_status(is_error), started),
-            (
-                is_error,
-                ProgrammaticResultContent::Complete {
-                    structured_content: Some(value),
-                    content: vec![],
-                },
-            ),
-        ),
-        Err(error) => (
-            failed_mcp(
-                &format!("MCP tool returned but its result could not be serialized: {error}"),
-                started,
-            ),
-            (is_error, ProgrammaticResultContent::Unavailable),
-        ),
-    }
+    let projection =
+        serde_json::to_value(result).map_or(ProgrammaticResultContent::Unavailable, |value| {
+            ProgrammaticResultContent::Complete {
+                structured_content: Some(value),
+                content: vec![],
+            }
+        });
+    (is_error, projection)
 }
 
 enum DirectSpill {
@@ -637,19 +614,8 @@ mod tests {
 
     fn script_value(call: CallToolResult) -> serde_json::Value {
         let expected_error = call.is_error;
-        let (terminal, (is_error, output)) = super::translate_programmatic(call, Instant::now());
+        let (is_error, output) = super::translate_programmatic(call);
         assert_eq!(is_error, expected_error);
-        if expected_error == Some(true) {
-            assert!(matches!(
-                terminal.status,
-                ToolExecutionStatus::Failed { .. }
-            ));
-        } else {
-            assert_eq!(terminal.status, ToolExecutionStatus::Success);
-        }
-        assert_eq!(terminal.content.len(), 0);
-        assert_eq!(terminal.artifacts.len(), 0);
-        assert!(terminal.managed_output.is_none());
         let super::ProgrammaticResultContent::Complete {
             structured_content: Some(value),
             content,

@@ -1835,14 +1835,14 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
+              "description": "Read text, images, or PDF, DOCX, XLSX, or PPTX as deterministic Markdown. Text previews cover 2,000 lines or 50 KiB. Continue at the suggested offset.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "description": "Client path, absolute or relative to the execution cwd.",
                     "minLength": 1
                   },
                   "offset": {
@@ -1868,7 +1868,7 @@
             },
             {
               "name": "present",
-              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
+              "description": "Deliver snapshots of regular Client files for download. No symlink components. Large files may lack a preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1909,14 +1909,14 @@
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
+              "description": "Create or overwrite a UTF-8 file, including missing parent directories. Global skills are read-only.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "content": {
                     "anyOf": [
@@ -1962,14 +1962,14 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
+              "description": "Edit one UTF-8 file atomically. Match each oldText once against the same original. Overlapping, missing, ambiguous or wholly unchanged edits write nothing.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "edits": {
                     "type": "array",
@@ -1978,12 +1978,12 @@
                       "type": "object",
                       "properties": {
                         "oldText": {
-                          "description": "The source text to replace. Exact matching is preferred; when exact\nmatching fails, the executor applies its documented NFKC-based fuzzy\nnormalization without guessing between ambiguous candidates.",
+                          "description": "Unique match. Exact first, then Unicode and trailing whitespace normalization.",
                           "type": "string",
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
+                          "description": "Replacement. Empty text deletes the match.",
                           "type": "string"
                         }
                       },
@@ -1993,7 +1993,7 @@
                         "newText"
                       ]
                     },
-                    "description": "Replacements matched against one original file snapshot and committed\ntogether as one change.",
+                    "description": "Disjoint replacements against the original file.",
                     "minItems": 1
                   }
                 },
@@ -2245,14 +2245,14 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
+              "description": "Read text, images, or PDF, DOCX, XLSX, or PPTX as deterministic Markdown. Text previews cover 2,000 lines or 50 KiB. Continue at the suggested offset.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "description": "Client path, absolute or relative to the execution cwd.",
                     "minLength": 1
                   },
                   "offset": {
@@ -2278,7 +2278,7 @@
             },
             {
               "name": "present",
-              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
+              "description": "Deliver snapshots of regular Client files for download. No symlink components. Large files may lack a preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2319,14 +2319,14 @@
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
+              "description": "Create or overwrite a UTF-8 file, including missing parent directories. Global skills are read-only.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "content": {
                     "anyOf": [
@@ -2372,14 +2372,14 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
+              "description": "Edit one UTF-8 file atomically. Match each oldText once against the same original. Overlapping, missing, ambiguous or wholly unchanged edits write nothing.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "edits": {
                     "type": "array",
@@ -2388,12 +2388,12 @@
                       "type": "object",
                       "properties": {
                         "oldText": {
-                          "description": "The source text to replace. Exact matching is preferred; when exact\nmatching fails, the executor applies its documented NFKC-based fuzzy\nnormalization without guessing between ambiguous candidates.",
+                          "description": "Unique match. Exact first, then Unicode and trailing whitespace normalization.",
                           "type": "string",
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
+                          "description": "Replacement. Empty text deletes the match.",
                           "type": "string"
                         }
                       },
@@ -2403,7 +2403,7 @@
                         "newText"
                       ]
                     },
-                    "description": "Replacements matched against one original file snapshot and committed\ntogether as one change.",
+                    "description": "Disjoint replacements against the original file.",
                     "minItems": 1
                   }
                 },
@@ -2655,14 +2655,14 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
+              "description": "Read text, images, or PDF, DOCX, XLSX, or PPTX as deterministic Markdown. Text previews cover 2,000 lines or 50 KiB. Continue at the suggested offset.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "description": "Client path, absolute or relative to the execution cwd.",
                     "minLength": 1
                   },
                   "offset": {
@@ -2688,7 +2688,7 @@
             },
             {
               "name": "present",
-              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
+              "description": "Deliver snapshots of regular Client files for download. No symlink components. Large files may lack a preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2729,14 +2729,14 @@
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
+              "description": "Create or overwrite a UTF-8 file, including missing parent directories. Global skills are read-only.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "content": {
                     "anyOf": [
@@ -2782,14 +2782,14 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
+              "description": "Edit one UTF-8 file atomically. Match each oldText once against the same original. Overlapping, missing, ambiguous or wholly unchanged edits write nothing.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "edits": {
                     "type": "array",
@@ -2798,12 +2798,12 @@
                       "type": "object",
                       "properties": {
                         "oldText": {
-                          "description": "The source text to replace. Exact matching is preferred; when exact\nmatching fails, the executor applies its documented NFKC-based fuzzy\nnormalization without guessing between ambiguous candidates.",
+                          "description": "Unique match. Exact first, then Unicode and trailing whitespace normalization.",
                           "type": "string",
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
+                          "description": "Replacement. Empty text deletes the match.",
                           "type": "string"
                         }
                       },
@@ -2813,7 +2813,7 @@
                         "newText"
                       ]
                     },
-                    "description": "Replacements matched against one original file snapshot and committed\ntogether as one change.",
+                    "description": "Disjoint replacements against the original file.",
                     "minItems": 1
                   }
                 },
@@ -3065,14 +3065,14 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
+              "description": "Read text, images, or PDF, DOCX, XLSX, or PPTX as deterministic Markdown. Text previews cover 2,000 lines or 50 KiB. Continue at the suggested offset.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "description": "Client path, absolute or relative to the execution cwd.",
                     "minLength": 1
                   },
                   "offset": {
@@ -3098,7 +3098,7 @@
             },
             {
               "name": "present",
-              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
+              "description": "Deliver snapshots of regular Client files for download. No symlink components. Large files may lack a preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3139,14 +3139,14 @@
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
+              "description": "Create or overwrite a UTF-8 file, including missing parent directories. Global skills are read-only.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "content": {
                     "anyOf": [
@@ -3192,14 +3192,14 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
+              "description": "Edit one UTF-8 file atomically. Match each oldText once against the same original. Overlapping, missing, ambiguous or wholly unchanged edits write nothing.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "edits": {
                     "type": "array",
@@ -3208,12 +3208,12 @@
                       "type": "object",
                       "properties": {
                         "oldText": {
-                          "description": "The source text to replace. Exact matching is preferred; when exact\nmatching fails, the executor applies its documented NFKC-based fuzzy\nnormalization without guessing between ambiguous candidates.",
+                          "description": "Unique match. Exact first, then Unicode and trailing whitespace normalization.",
                           "type": "string",
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
+                          "description": "Replacement. Empty text deletes the match.",
                           "type": "string"
                         }
                       },
@@ -3223,7 +3223,7 @@
                         "newText"
                       ]
                     },
-                    "description": "Replacements matched against one original file snapshot and committed\ntogether as one change.",
+                    "description": "Disjoint replacements against the original file.",
                     "minItems": 1
                   }
                 },
@@ -3475,14 +3475,14 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
+              "description": "Read text, images, or PDF, DOCX, XLSX, or PPTX as deterministic Markdown. Text previews cover 2,000 lines or 50 KiB. Continue at the suggested offset.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "description": "Client path, absolute or relative to the execution cwd.",
                     "minLength": 1
                   },
                   "offset": {
@@ -3508,7 +3508,7 @@
             },
             {
               "name": "present",
-              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
+              "description": "Deliver snapshots of regular Client files for download. No symlink components. Large files may lack a preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3549,14 +3549,14 @@
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
+              "description": "Create or overwrite a UTF-8 file, including missing parent directories. Global skills are read-only.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "content": {
                     "anyOf": [
@@ -3602,14 +3602,14 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
+              "description": "Edit one UTF-8 file atomically. Match each oldText once against the same original. Overlapping, missing, ambiguous or wholly unchanged edits write nothing.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "edits": {
                     "type": "array",
@@ -3618,12 +3618,12 @@
                       "type": "object",
                       "properties": {
                         "oldText": {
-                          "description": "The source text to replace. Exact matching is preferred; when exact\nmatching fails, the executor applies its documented NFKC-based fuzzy\nnormalization without guessing between ambiguous candidates.",
+                          "description": "Unique match. Exact first, then Unicode and trailing whitespace normalization.",
                           "type": "string",
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
+                          "description": "Replacement. Empty text deletes the match.",
                           "type": "string"
                         }
                       },
@@ -3633,7 +3633,7 @@
                         "newText"
                       ]
                     },
-                    "description": "Replacements matched against one original file snapshot and committed\ntogether as one change.",
+                    "description": "Disjoint replacements against the original file.",
                     "minItems": 1
                   }
                 },
@@ -3885,14 +3885,14 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
+              "description": "Read text, images, or PDF, DOCX, XLSX, or PPTX as deterministic Markdown. Text previews cover 2,000 lines or 50 KiB. Continue at the suggested offset.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "description": "Client path, absolute or relative to the execution cwd.",
                     "minLength": 1
                   },
                   "offset": {
@@ -3918,7 +3918,7 @@
             },
             {
               "name": "present",
-              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
+              "description": "Deliver snapshots of regular Client files for download. No symlink components. Large files may lack a preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3959,14 +3959,14 @@
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
+              "description": "Create or overwrite a UTF-8 file, including missing parent directories. Global skills are read-only.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "content": {
                     "anyOf": [
@@ -4012,14 +4012,14 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
+              "description": "Edit one UTF-8 file atomically. Match each oldText once against the same original. Overlapping, missing, ambiguous or wholly unchanged edits write nothing.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "edits": {
                     "type": "array",
@@ -4028,12 +4028,12 @@
                       "type": "object",
                       "properties": {
                         "oldText": {
-                          "description": "The source text to replace. Exact matching is preferred; when exact\nmatching fails, the executor applies its documented NFKC-based fuzzy\nnormalization without guessing between ambiguous candidates.",
+                          "description": "Unique match. Exact first, then Unicode and trailing whitespace normalization.",
                           "type": "string",
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
+                          "description": "Replacement. Empty text deletes the match.",
                           "type": "string"
                         }
                       },
@@ -4043,7 +4043,7 @@
                         "newText"
                       ]
                     },
-                    "description": "Replacements matched against one original file snapshot and committed\ntogether as one change.",
+                    "description": "Disjoint replacements against the original file.",
                     "minItems": 1
                   }
                 },
@@ -4295,14 +4295,14 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
+              "description": "Read text, images, or PDF, DOCX, XLSX, or PPTX as deterministic Markdown. Text previews cover 2,000 lines or 50 KiB. Continue at the suggested offset.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "description": "Client path, absolute or relative to the execution cwd.",
                     "minLength": 1
                   },
                   "offset": {
@@ -4328,7 +4328,7 @@
             },
             {
               "name": "present",
-              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
+              "description": "Deliver snapshots of regular Client files for download. No symlink components. Large files may lack a preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -4369,14 +4369,14 @@
             },
             {
               "name": "write",
-              "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
+              "description": "Create or overwrite a UTF-8 file, including missing parent directories. Global skills are read-only.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "content": {
                     "anyOf": [
@@ -4422,14 +4422,14 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
+              "description": "Edit one UTF-8 file atomically. Match each oldText once against the same original. Overlapping, missing, ambiguous or wholly unchanged edits write nothing.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                    "description": "Client path, absolute or relative to the execution cwd."
                   },
                   "edits": {
                     "type": "array",
@@ -4438,12 +4438,12 @@
                       "type": "object",
                       "properties": {
                         "oldText": {
-                          "description": "The source text to replace. Exact matching is preferred; when exact\nmatching fails, the executor applies its documented NFKC-based fuzzy\nnormalization without guessing between ambiguous candidates.",
+                          "description": "Unique match. Exact first, then Unicode and trailing whitespace normalization.",
                           "type": "string",
                           "minLength": 1
                         },
                         "newText": {
-                          "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
+                          "description": "Replacement. Empty text deletes the match.",
                           "type": "string"
                         }
                       },
@@ -4453,7 +4453,7 @@
                         "newText"
                       ]
                     },
-                    "description": "Replacements matched against one original file snapshot and committed\ntogether as one change.",
+                    "description": "Disjoint replacements against the original file.",
                     "minItems": 1
                   }
                 },

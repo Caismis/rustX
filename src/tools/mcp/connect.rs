@@ -233,6 +233,9 @@ impl McpServerRuntime {
         crate::local_runtime::static_effects::observe(
             crate::local_runtime::static_effects::Effect::Connect,
         );
+        if request.binding.paused {
+            return Err(McpError::Configuration("MCP service paused".into()));
+        }
         let mut binding = request.binding.clone();
         if !hydrate_client_credentials(
             request.server_id,
@@ -646,7 +649,8 @@ impl McpServerRuntime {
                             grant,
                             owner.as_deref(),
                         )
-                        .map_err(|_| unavailable())?,
+                        .map_err(|_| unavailable())?
+                        .for_transport(Arc::clone(&binding.credentials.oauth_revision)),
                         binding.credentials.oauth_redactions.clone(),
                     ));
                 }
@@ -728,6 +732,7 @@ impl McpServerRuntime {
             );
         }
         let runtime = Arc::new(Self {
+            revoked: Arc::default(),
             credentials: binding.credentials.clone(),
             server_id: server_id.clone(),
             protocol_version: info.protocol_version.clone(),
@@ -1044,6 +1049,9 @@ mod tests {
                 },
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             };
@@ -1081,6 +1089,9 @@ mod tests {
                 },
                 policy: ToolInvocationPolicy::new(policy),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             };

@@ -58,6 +58,19 @@ class ToolCall:
     pieces: int = 1
 
 
+def script_call(call_id: str, method: str, arguments: str, pieces: int = 1) -> ToolCall:
+    """Have the model invoke a native script method through the public entry."""
+    import json
+
+    args = json.loads(arguments)
+    reason = args.pop("elevation_reason", None)
+    code = f"return await tools.{method}({json.dumps(args, separators=(',', ':'))})"
+    outer = {"code": code}
+    if reason:
+        outer["elevation_reason"] = reason
+    return ToolCall(call_id, "codemode", json.dumps(outer), pieces)
+
+
 @dataclass(frozen=True)
 class Usage:
     """Provider usage reporting."""

@@ -331,56 +331,6 @@ fn mcp_startup_policy_checks_the_absolute_clock_range() {
 }
 
 #[test]
-fn native_entries_inherit_by_key_and_source_policies_replace_as_units() {
-    use crate::capabilities::selection::{CodeMode, SourceExposure};
-    let lower = r#"
-[agent.model]
-model = "chosen"
-[agent.tools]
-mode = "code_only"
-native = {read = "direct", bash = "disabled", todo = "direct"}
-[agent.tools.sources.docs]
-exposure = "code_mode"
-selection = "all"
-tool_exposure = {fetch = "direct"}
-"#;
-    let (upper, origins) = effective(
-        lower,
-        r#"
-[agent.tools.native]
-todo = "disabled"
-[agent.tools.sources.docs]
-exposure = "direct"
-selection = ["list"]
-"#,
-    );
-    let tools = &upper.agent.tools;
-    assert_eq!(tools.mode, CodeMode::CodeOnly);
-    assert_eq!(tools.native["read"], SourceExposure::Direct);
-    assert_eq!(tools.native["todo"], SourceExposure::Disabled);
-    assert!(matches!(
-        origins["agent.tools.native.todo"],
-        Origin::Workspace { .. }
-    ));
-    assert!(matches!(
-        origins["agent.tools.native.read"],
-        Origin::User { .. }
-    ));
-    assert!(
-        tools
-            .sources
-            .values()
-            .next()
-            .unwrap()
-            .tool_exposure
-            .is_empty()
-    );
-    assert!(upper.extension_composition().todo().is_none());
-    let (restored, _) = effective(lower, "[agent.tools.native]");
-    assert!(restored.extension_composition().todo().is_some());
-}
-
-#[test]
 fn obsolete_native_and_mcp_execution_overlays_are_rejected() {
     for text in [
         "[native_tools.bash]\nexecution = 'background_only'",
@@ -408,14 +358,6 @@ fn empty_identity_maps_do_not_erase_unmentioned_identities() {
 
 #[test]
 fn mcp_destination_replacement_drops_lower_secrets_and_headers() {
-    let (config, _) = effective(
-        &format!("{LOWER}\n[agent.tools.sources.docs]\nexposure = 'direct'\nselection = 'all'"),
-        "",
-    );
-    assert_eq!(
-        serde_json::to_value(&config.agent.tools).unwrap()["sources"]["docs"],
-        serde_json::json!({"exposure": "direct", "selection": "all"})
-    );
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("user/.agents");
     let workspace = root.path().join("workspace");
@@ -466,25 +408,16 @@ fn enabled_workflows_accumulate_across_scopes() {
 }
 
 #[test]
-fn workspace_cannot_raise_permission_or_reenable_disabled_tools() {
-    use crate::capabilities::selection::SourceExposure;
+fn workspace_cannot_raise_permission() {
     use crate::runtime::ApprovalMode;
-    let project = "approval_mode = 'full_access'\n[agent.tools.native]\nedit = 'direct'";
+    let project = "approval_mode = 'full_access'";
     for (value, mode) in [
         ("", ApprovalMode::Plan),
         ("approval_mode = 'plan'", ApprovalMode::Plan),
         ("approval_mode = 'automatic'", ApprovalMode::Automatic),
     ] {
-        let (config, origins) = effective(
-            &format!("{value}\n{LOWER}\n[agent.tools.native]\nedit = 'disabled'"),
-            project,
-        );
+        let (config, origins) = effective(&format!("{value}\n{LOWER}"), project);
         assert_eq!(config.approval_mode, mode);
-        assert_eq!(config.agent.tools.native["edit"], SourceExposure::Disabled);
-        assert!(matches!(
-            origins["agent.tools.native.edit"],
-            Origin::User { .. }
-        ));
         assert!(!matches!(
             origins["approval_mode"],
             Origin::Workspace { .. }

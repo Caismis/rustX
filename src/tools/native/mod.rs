@@ -534,10 +534,13 @@ mod tests {
             .chain([
                 super::todo_tool_definition(),
                 crate::tools::code_mode::registration().definition,
+                crate::tools::code_mode::search_registration().definition,
             ]);
         let mut schemas = std::collections::BTreeMap::new();
         for tool in tools {
-            if !crate::tools::code_mode::is_wrapper(&tool) {
+            if !crate::tools::code_mode::is_wrapper(&tool)
+                && tool.id.as_str() != crate::tools::code_mode::SEARCH_ID
+            {
                 let output = tool.output_schema.as_deref().unwrap_or_else(|| {
                     panic!("{} is missing its programmatic output schema", tool.name)
                 });
@@ -557,7 +560,7 @@ mod tests {
             );
             assert!(schemas.insert(tool.name, model.input_schema).is_none());
         }
-        assert_eq!(schemas.len(), 29);
+        assert_eq!(schemas.len(), 30);
         let actual = serde_json::to_string_pretty(&schemas).unwrap() + "\n";
         assert_eq!(
             actual,

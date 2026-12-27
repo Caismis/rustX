@@ -253,7 +253,7 @@ async fn session_creation_repairs_both_sources_before_resolution() {
         let workspace_file = f.workspaces[0].join("rustx.toml");
         std::fs::write(
             &workspace_file,
-            "[environment]\nRESIDENCY_SESSION = \"A\"\n[agent.tools.native]\ntodo = 'direct'\nlegacy_grant = \"all\"\n",
+            "[environment]\nRESIDENCY_SESSION = \"A\"\n[agent.context.time]\nenabled = true\nlegacy_grant = \"all\"\n",
         )
         .unwrap();
         let creator = AppServerConnection::new(f.host.clone());
@@ -277,7 +277,7 @@ async fn session_creation_repairs_both_sources_before_resolution() {
         assert!(!std::fs::read_to_string(user_path(&f)).unwrap().contains("legacy_user"));
         assert_eq!(
             std::fs::read_to_string(&workspace_file).unwrap(),
-            "[environment]\nRESIDENCY_SESSION = \"A\"\n[agent.tools.native]\ntodo = 'direct'\n"
+            "[environment]\nRESIDENCY_SESSION = \"A\"\n[agent.context.time]\nenabled = true\n"
         );
         let notices = repair_notices(&creator, 2).await;
         let user = notices[&key(&SourceTarget::User)].clone().unwrap();
@@ -1846,7 +1846,7 @@ async fn notices_and_reads_carry_the_same_redacted_receipt() {
         std::fs::write(
             &workspace_file,
             format!(
-                "zsecretz_root = \"zsecretz-value\"\n{}[agent]\nzsecretz_agent_key = 1\n[agent.tools]\nnative = {{read = 'direct', zsecretz_tool = 'direct'}}\n[mcp_tool_policies.\"zsecretz-mcp\"]\napproval = \"always\"\ntrust_all = \"zsecretz-value\"\n",
+                "zsecretz_root = \"zsecretz-value\"\n{}[agent]\nzsecretz_agent_key = 1\n[mcp_tool_policies.\"zsecretz-mcp\"]\napproval = \"always\"\ntrust_all = \"zsecretz-value\"\n",
                 std::fs::read_to_string(&workspace_file).unwrap()
             ),
         )
@@ -1894,11 +1894,6 @@ async fn notices_and_reads_carry_the_same_redacted_receipt() {
                 },
                 ConfigRepairChange::RemovedField {
                     object_path: "agent".into()
-                },
-                ConfigRepairChange::RemovedNativeTool {
-                    position: 1,
-                    name: None,
-                    reason: crate::local_runtime::configuration::repair::NativeToolRemoval::Unknown,
                 },
             ]
         );

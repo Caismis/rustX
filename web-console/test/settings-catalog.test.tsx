@@ -8,11 +8,11 @@ import { openResourceRow, openSettingsPage, settingsReady, SettingsSurface } fro
 afterEach(cleanup);
 
 const writes = (s: ReturnType<typeof cfg3Client>) => s.request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []);
-async function catalog(s: ReturnType<typeof cfg3Client>) {
-  s.source.user_mcp.authored = { search: { definition: { type: 'stdio', command: 'search-server' }, retained_env: [], retained_headers: [] } };
+async function catalog(s: ReturnType<typeof cfg3Client>, selection?: string[]) {
+  s.source.user_mcp.authored = { search: { definition: { type: 'stdio', command: 'search-server', selection }, retained_env: [], retained_headers: [] } };
   render(<SettingsSurface client={s.client} target={userSettingsTarget} host={cfg3Host(s)}/>);
   await settingsReady();
-  await openSettingsPage('Extensions');
+  await openSettingsPage('Tools & Permissions');
   await openResourceModule('mcp');
 }
 
@@ -24,7 +24,7 @@ it('catalog search filters by command and quick availability submits only the cu
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'search-server' } });
   fireEvent.click(screen.getByRole('switch'));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
-  expect(writes(s)[0]).toMatchObject({ target: { kind: 'user' }, expected_revision: 'user-1', mutation: { kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: { exposure: 'direct', selection: 'all' } } } });
+  expect(writes(s)[0]).toMatchObject({ target: { kind: 'user' }, expected_revision: 'mcp-1', mutation: { kind: 'mcp', id: 'search', authored: { definition: { paused: true } } } });
 });
 
 it('scope menu preserves the resource category, and leaving a definition draft takes an explicit discard', async () => {
@@ -47,12 +47,11 @@ it('scope menu preserves the resource category, and leaving a definition draft t
 
 it('disabling a partially granted MCP source preserves the tool selection', async () => {
   const s = cfg3Client();
-  s.source.user.authored!.agent = { tools: { sources: { search: { exposure: 'direct', selection: ['lookup'] } } } };
-  await catalog(s);
+  await catalog(s, ['lookup']);
   const card = within(screen.getByRole('listitem', { name: 'search' }));
   fireEvent.click(card.getByRole('switch'));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
-  expect(writes(s)[0]?.mutation).toEqual({ kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: { exposure: 'disabled', selection: ['lookup'] } } });
+  expect(writes(s)[0]?.mutation).toMatchObject({ kind: 'mcp', id: 'search', authored: { definition: { paused: true, selection: ['lookup'] } } });
 });
 
 it('agent quick selection preserves other names and writes the workspace override', async () => {
@@ -61,7 +60,7 @@ it('agent quick selection preserves other names and writes the workspace overrid
   s.source.prospective_resources = { ...s.effective.resources, definitions: [{ family: 'agent', name: 'helper', valid: true, location: { scope: 'workspace', path: '/workspace/.agents/helper' } }] };
   render(<SettingsSurface client={s.client} target={{ kind: 'workspace', id: 'A', displayName: 'A' }} host={cfg3Host(s)}/>);
   await settingsReady();
-  await openSettingsPage('Extensions');
+  await openSettingsPage('Tools & Permissions');
   await openResourceModule('subagents');
   fireEvent.click(within(screen.getByRole('listitem', { name: 'helper' })).getByRole('switch'));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
@@ -79,7 +78,7 @@ it.each(['saved', 'rejected'])('keeps a quick MCP change visible until %s', asyn
     if (op.method === 'configuration/sourceWrite') {
       await write;
       if (result === 'rejected') throw new Error('catalog rejected');
-      source.user.authored!.agent = { tools: { sources: { search: { exposure: 'direct', selection: 'all' } } } };
+      source.user_mcp.authored!.search.definition.paused = true;
       observing = true;
     } else if (op.method === 'configuration/sourcesRead' && observing) { reading = true; await read; }
   });
@@ -94,7 +93,7 @@ it.each(['saved', 'rejected'])('keeps a quick MCP change visible until %s', asyn
     expect(row.getByText('Saving…').closest('[hidden]')).toBeNull();
     releaseRead();
     await waitFor(() => expect(row.queryByText('Saving…')).toBeNull());
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
   } else {
     expect((await row.findByText(/catalog rejected/)).closest('[hidden]')).toBeNull();
     expect(row.getByRole('button', { name: 'Retry' })).toBeTruthy();

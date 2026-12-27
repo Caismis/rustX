@@ -222,8 +222,10 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
         );
         let tools = issue459_tool_names(&bodies[0]);
         assert!(
-            tools.iter().any(|tool| tool == "review")
-                && tools.iter().any(|tool| tool == "subagent"),
+            tools.iter().any(|tool| tool == "codemode")
+                && !tools
+                    .iter()
+                    .any(|tool| matches!(tool.as_str(), "review" | "subagent")),
             "{tools:?}"
         );
         let child = bodies
@@ -444,7 +446,10 @@ async fn issue459_admitted_child_stays_frozen_across_mixed_agent_publication() {
         assert_eq!(roots.len(), 2, "proposal and continuation");
         for root in roots {
             let tools = issue459_tool_names(root);
-            assert!(tools.contains(&"review".to_owned()), "{tools:?}");
+            assert!(
+                tools.contains(&"codemode".to_owned()) && !tools.contains(&"review".to_owned()),
+                "{tools:?}"
+            );
             assert!(!tools.contains(&"subagent".to_owned()), "{tools:?}");
         }
 
@@ -513,27 +518,30 @@ async fn issue459_catalog_changing_an_agent_invocation_commits_its_closure() {
     .await;
 }
 
-fn issue462_offered_controls(fixture: &Fixture, from: usize) -> Vec<(Vec<String>, String)> {
-    fixture.provider.request_bodies()[from..]
-        .iter()
-        .map(|body| {
-            let request: serde_json::Value = serde_json::from_str(body).unwrap();
-            let tools = request["tools"].as_array().cloned().unwrap_or_default();
-            let names = tools
-                .iter()
-                .filter_map(|tool| tool["function"]["name"].as_str())
-                .filter(|name| crate::tools::native::AGENT_CONTROL_TOOL_NAMES.contains(name))
-                .map(str::to_owned)
-                .collect();
-            let routing = tools
-                .iter()
-                .find(|tool| tool["function"]["name"] == "subagent")
-                .map_or_else(String::new, |tool| {
-                    tool["function"]["description"].as_str().unwrap().to_owned()
-                });
-            (names, routing)
-        })
-        .collect()
+fn issue462_offered_controls(fixture: &Fixture, from: usize) -> usize {
+    let requests = fixture.provider.request_bodies();
+    for body in &requests[from..] {
+        let request: serde_json::Value = serde_json::from_str(body).unwrap();
+        let names = issue459_tool_names(&request);
+        assert!(names.iter().any(|name| name == "codemode"));
+        assert!(!names.iter().any(|name| crate::tools::native::AGENT_CONTROL_TOOL_NAMES.contains(&name.as_str())));
+    }
+    requests.len() - from
+}
+
+fn check_agent_controls(
+    registry: &crate::tools::executor::ToolRegistry,
+    description: Option<&str>,
+) {
+    for name in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
+        let definition = registry.definition_refs().find(|tool| tool.name == name);
+        assert_eq!(definition.is_some(), description.is_some(), "{name}");
+        if name == "subagent"
+            && let Some(expected) = description
+        {
+            assert!(definition.unwrap().description.contains(expected));
+        }
+    }
 }
 
 async fn issue462_admit(fixture: &Fixture, agents: &[&str]) -> ConfigurationApplication {
@@ -580,13 +588,14 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
         std::fs::write(&user, toml::to_string(&document).unwrap()).unwrap();
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        let five = |names: &[String]| {
-            let mut sorted = names.to_vec();
-            sorted.sort();
-            let mut expected = crate::tools::native::AGENT_CONTROL_TOOL_NAMES.to_vec();
-            expected.sort_unstable();
-            sorted == expected
+        let controls = || {
+            runtime
+                .runtime_resources()
+                .capability()
+                .script_registry()
+                .clone()
         };
+        let frozen = controls();
 
         runtime
             .submit_inbound(input("request-B held"))
@@ -614,13 +623,8 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
         fixture.gates[1].release();
         settlement.wait().await;
         runtime.wait_for_configuration_admissions().await;
-        let held = issue462_offered_controls(&fixture, 0);
-        assert_eq!(held.len(), 2, "the held Attempt made a second request");
-        for (names, routing) in held {
-            assert!(five(&names), "exactly once each: {names:?}");
-            assert!(routing.contains("- reviewer: Review code"), "{routing}");
-            assert!(!routing.contains("explorer"), "{routing}");
-        }
+        assert_eq!(issue462_offered_controls(&fixture, 0), 2);
+        check_agent_controls(&frozen, Some("Review code"));
         drop(replacement);
         applied(&fixture, 0).await;
         fixture.gates[0].release();
@@ -635,16 +639,8 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
         };
         let from = fixture.provider.request_bodies().len();
         attempt("request-A explorer").await;
-        let offered = issue462_offered_controls(&fixture, from);
-        assert_ne!(
-            offered,
-            [] as [(std::vec::Vec<std::string::String>, std::string::String); 0]
-        );
-        for (names, routing) in offered {
-            assert!(five(&names), "exactly once each: {names:?}");
-            assert!(routing.contains("- explorer: Explore code"), "{routing}");
-            assert!(!routing.contains("reviewer"), "{routing}");
-        }
+        assert!(issue462_offered_controls(&fixture, from) > 0);
+        check_agent_controls(&controls(), Some("Explore code"));
 
         let tools = runtime
             .runtime_resources()
@@ -670,43 +666,30 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
         ));
         let from = fixture.provider.request_bodies().len();
         attempt("request-A after failed preparation").await;
-        for (names, routing) in issue462_offered_controls(&fixture, from) {
-            assert!(five(&names), "{names:?}");
-            assert!(routing.contains("- explorer: Explore code"), "{routing}");
-        }
+        assert!(issue462_offered_controls(&fixture, from) > 0);
+        check_agent_controls(&controls(), Some("Explore code"));
 
         issue462_admit(&fixture, &["missing"]).await;
         applied(&fixture, 0).await;
         let from = fixture.provider.request_bodies().len();
         attempt("request-A missing role").await;
-        let offered = issue462_offered_controls(&fixture, from);
-        assert_ne!(offered, [] as [(Vec<String>, String); 0]);
-        for (names, routing) in offered {
-            assert!(names.is_empty(), "{names:?}");
-            assert!(!routing.contains("explorer"), "{routing}");
-        }
+        assert!(issue462_offered_controls(&fixture, from) > 0);
+        check_agent_controls(&controls(), None);
 
         issue462_admit(&fixture, &[]).await;
         applied(&fixture, 0).await;
         let from = fixture.provider.request_bodies().len();
         attempt("request-A zero").await;
-        let offered = issue462_offered_controls(&fixture, from);
-        assert_ne!(
-            offered,
-            [] as [(std::vec::Vec<std::string::String>, std::string::String); 0]
-        );
-        assert!(
-            offered.iter().all(|(names, _)| names.is_empty()),
-            "{offered:?}"
-        );
+        assert!(issue462_offered_controls(&fixture, from) > 0);
+        check_agent_controls(&controls(), None);
 
         issue462_admit(&fixture, &["reviewer"]).await;
         applied(&fixture, 0).await;
         let from = fixture.provider.request_bodies().len();
         attempt("request-A reviewer").await;
-        let offered = issue462_offered_controls(&fixture, from);
-        assert_ne!(offered, [] as [(Vec<String>, String); 0]);
-        assert!(offered.iter().all(|(names, _)| names.is_empty()));
+        assert!(issue462_offered_controls(&fixture, from) > 0);
+        check_agent_controls(&controls(), Some("Review code"));
+
         let effective =
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
                 &runtime,
@@ -716,7 +699,7 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
         let declared = inspection.declared_direct.unwrap();
         for name in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
             assert_eq!(
-                inspection.routes.native[name].direct,
+                inspection.routes.native[name].script,
                 crate::capabilities::selection::RouteStatus::Allowed
             );
             assert!(!declared.iter().any(|tool| tool == name));

@@ -2,15 +2,87 @@
   {
     "type": "function",
     "function": {
+      "name": "ask_user_question",
+      "description": "Ask for missing input. Omit options for free text. Mark a suggested choice with (Recommended). Answers preserve labels. No selection or custom text means skipped, never approval.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "description": "Unique question ID echoed in the answer.",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "question": {
+                  "description": "The question to show the user.",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "header": {
+                  "description": "Optional short heading.",
+                  "type": "string"
+                },
+                "options": {
+                  "description": "Distinct choices. Custom input remains available.",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "label": {
+                        "description": "Nonempty label unique within this question.",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "description": {
+                        "description": "Optional explanation of this choice.",
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "label"
+                    ]
+                  }
+                },
+                "multi_select": {
+                  "description": "Allow multiple selections. Defaults to false.",
+                  "type": "boolean",
+                  "default": false
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "question"
+              ]
+            },
+            "description": "Questions to ask together before continuing.",
+            "minItems": 1
+          }
+        },
+        "required": [
+          "questions"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
       "name": "read",
-      "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
+      "description": "Read text, images, or PDF, DOCX, XLSX, or PPTX as deterministic Markdown. Text previews cover 2,000 lines or 50 KiB. Continue at the suggested offset.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "path": {
             "type": "string",
-            "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+            "description": "Client path, absolute or relative to the execution cwd.",
             "minLength": 1
           },
           "offset": {
@@ -35,15 +107,56 @@
   {
     "type": "function",
     "function": {
+      "name": "present",
+      "description": "Deliver snapshots of regular Client files for download. No symlink components. Large files may lack a preview.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "description": "Existing regular file on the Client, absolute or relative to the execution cwd.",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "description": {
+                  "description": "Optional brief human-facing description; preserved verbatim.",
+                  "type": "string",
+                  "maxLength": 512
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "path"
+              ]
+            },
+            "description": "Ordered list of existing regular files. First normalized duplicate wins.",
+            "minItems": 1
+          }
+        },
+        "required": [
+          "files"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
       "name": "write",
-      "description": "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
+      "description": "Create or overwrite a UTF-8 file, including missing parent directories. Global skills are read-only.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "path": {
             "type": "string",
-            "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+            "description": "Client path, absolute or relative to the execution cwd."
           },
           "content": {
             "anyOf": [
@@ -79,7 +192,7 @@
           },
           "elevation_reason": {
             "type": "string",
-            "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+            "description": "Request human approval for this call. Does not grant it."
           }
         },
         "required": [
@@ -93,14 +206,14 @@
     "type": "function",
     "function": {
       "name": "edit",
-      "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
+      "description": "Edit one UTF-8 file atomically. Match each oldText once against the same original. Overlapping, missing, ambiguous or wholly unchanged edits write nothing.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "path": {
             "type": "string",
-            "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+            "description": "Client path, absolute or relative to the execution cwd."
           },
           "edits": {
             "type": "array",
@@ -109,12 +222,12 @@
               "type": "object",
               "properties": {
                 "oldText": {
-                  "description": "The source text to replace. Exact matching is preferred; when exact\nmatching fails, the executor applies its documented NFKC-based fuzzy\nnormalization without guessing between ambiguous candidates.",
+                  "description": "Unique match. Exact first, then Unicode and trailing whitespace normalization.",
                   "type": "string",
                   "minLength": 1
                 },
                 "newText": {
-                  "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
+                  "description": "Replacement. Empty text deletes the match.",
                   "type": "string"
                 }
               },
@@ -124,12 +237,12 @@
                 "newText"
               ]
             },
-            "description": "Replacements matched against one original file snapshot and committed\ntogether as one change.",
+            "description": "Disjoint replacements against the original file.",
             "minItems": 1
           },
           "elevation_reason": {
             "type": "string",
-            "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+            "description": "Request human approval for this call. Does not grant it."
           }
         },
         "required": [
@@ -142,91 +255,8 @@
   {
     "type": "function",
     "function": {
-      "name": "find",
-      "description": "Find files, directories and symlinks by glob, relative to the search directory. Includes hidden entries and respects ignore files. Lowercase patterns ignore case. An uppercase letter makes matching case-sensitive. Returns up to 1000 results by default, with a 50 KiB preview.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "pattern": {
-            "type": "string",
-            "description": "Glob such as *.rs for a basename at any depth or src/**/*.rs for a root-relative path."
-          },
-          "path": {
-            "type": "string",
-            "description": "Directory to search on the Client. Defaults to the execution cwd."
-          },
-          "limit": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 1,
-            "description": "Maximum number of matching entries. Defaults to 1000.",
-            "default": 1000
-          }
-        },
-        "required": [
-          "pattern"
-        ]
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "grep",
-      "description": "Search file contents for matching lines with paths and line numbers. Includes hidden files and respects ignore files. Defaults to 100 case-sensitive regex matches. The preview shows up to 50 KiB and 500 characters per line.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "pattern": {
-            "type": "string",
-            "description": "Search pattern, interpreted as a regular expression by default."
-          },
-          "path": {
-            "type": "string",
-            "description": "Directory or file on the Client. Defaults to the execution cwd."
-          },
-          "glob": {
-            "type": "string",
-            "description": "Filter files by basename at any depth or by a root-relative slash pattern."
-          },
-          "ignoreCase": {
-            "type": "boolean",
-            "description": "Ignore case when matching the pattern. Defaults to false.",
-            "default": false
-          },
-          "literal": {
-            "type": "boolean",
-            "description": "Treat the pattern as literal text. Defaults to false.",
-            "default": false
-          },
-          "context": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0,
-            "description": "Surrounding lines to return on each side of a match. Defaults to zero.",
-            "default": 0
-          },
-          "limit": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 1,
-            "description": "Maximum number of matching lines, excluding context. Defaults to 100.",
-            "default": 100
-          }
-        },
-        "required": [
-          "pattern"
-        ]
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
       "name": "bash",
-      "description": "Run one non-interactive Bash command in the workspace. Use description for a short UI label. Foreground waiting defaults to 120 seconds. Set timeout_seconds to a positive number of seconds to change the wait. A command still running then continues as the same background Job. Set run_in_background to true for immediate background execution. Background Jobs ignore timeout_seconds and have no execution deadline. Use job_intent to continue, monitor failures only, or record the outcome. Do not restart the command or poll rapidly. For example, {\"command\":\"cargo build\",\"run_in_background\":true}",
+      "description": "Run non-interactive Bash in the workspace, including file searches. After 120 seconds by default, a running command continues as the same Job. Use run_in_background for immediate start. Do not restart or poll rapidly.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -276,7 +306,7 @@
           },
           "elevation_reason": {
             "type": "string",
-            "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+            "description": "Request human approval for this call. Does not grant it."
           }
         },
         "required": [
@@ -288,41 +318,46 @@
   {
     "type": "function",
     "function": {
-      "name": "todo_write",
-      "description": "Replace your entire visible task list. Include every task you want to keep, in order, or pass an empty list to clear it. Content must be nonempty and unique after trimming. Several tasks may be in_progress at once.",
+      "name": "tool_search",
+      "description": "Find allowed Code Mode methods by query or namespace. Use exact names in codemode. Lookup grants no access.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "todos": {
-            "type": "array",
-            "description": "The entire new list in display order. An empty list clears it.",
-            "items": {
-              "type": "object",
-              "properties": {
-                "content": {
-                  "type": "string",
-                  "description": "Nonempty and unique in the list after trimming."
-                },
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "pending",
-                    "in_progress",
-                    "completed"
-                  ]
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "content",
-                "status"
-              ]
-            }
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "Exact name or keywords."
+          },
+          "namespace": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Exact group. Omit for global search."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "Defaults to 5 hits or 20 for listings."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Resume at next_offset."
           }
         },
-        "required": [
-          "todos"
+        "anyOf": [
+          {
+            "required": [
+              "query"
+            ]
+          },
+          {
+            "required": [
+              "namespace"
+            ]
+          }
         ]
       }
     }
@@ -331,51 +366,23 @@
     "type": "function",
     "function": {
       "name": "codemode",
-      "description": "Run an isolated async JavaScript body. Use return await api('namespace') for docs or return await searchTools('query') for matches. ALL_TOOLS is an array. Call await tools.name({...}). Output via return, text(value), image(value) or console.log. No emit(). store(key,value) and load(key) share JSON after success. exit() stops. Optional first line // @options: {\"max_output_tokens\":10000,\"timeout_seconds\":60}. Timeout includes owned calls. Only outer elevation_reason requests whole-script approval. External actions persist. Check completed calls before retrying.",
+      "description": "Run isolated async JavaScript without Node or browser APIs. Use return, text() or image(). Calls can reject. Check committed effects before retrying. Never replay uncertain effects.",
       "parameters": {
         "type": "object",
-        "additionalProperties": false,
         "properties": {
           "code": {
-            "type": "string"
+            "type": "string",
+            "description": "Function body without fences."
           },
           "elevation_reason": {
             "type": "string",
-            "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+            "description": "Request human approval for this call. Does not grant it."
           }
         },
         "required": [
           "code"
-        ]
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "fleet_create",
-      "description": "Create a stopped Fleet and join this Root in place. Use a unique operation_id. Ask the user to start it in Fleet. Only the user can activate it.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "operation_id": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "max_active_members": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "operation_id",
-          "name",
-          "max_active_members"
-        ]
+        ],
+        "additionalProperties": false
       }
     }
   }

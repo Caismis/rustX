@@ -191,15 +191,7 @@ async fn python_shadowing_is_inert_and_a_malformed_higher_file_blocks_selected_a
         "[agent.tools.sources.'python:helper']\nexposure = 'direct'\nselection = 'all'\n",
     )
     .unwrap();
-    let selected = analyze(&request, &host)
-        .unwrap()
-        .admit(rustx::credentials::CredentialSnapshot::default)
-        .unwrap();
-    assert!(
-        LocalConversationCore::compose(&selected, &LocalRuntimeDependencies::default())
-            .await
-            .is_err()
-    );
+    assert!(analyze(&request, &host).is_err());
     std::fs::remove_file(&workspace).unwrap();
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::write(
@@ -294,7 +286,19 @@ async fn unused_invalid_resource_collections_warn_without_blocking_unrelated_sta
             !inspection.resource_diagnostics.is_empty() || !inspection.skill_diagnostics.is_empty(),
             "{family}"
         );
-        assert_eq!(resources.capability().tool_registry().names(), ["codemode"]);
+        assert_eq!(
+            resources.capability().tool_registry().names(),
+            [
+                "ask_user_question",
+                "read",
+                "present",
+                "write",
+                "edit",
+                "bash",
+                "tool_search",
+                "codemode"
+            ]
+        );
         assert!(
             resources
                 .capability()
@@ -379,12 +383,13 @@ fn split_files_are_inert_and_config_rebinds_only_user_document() {
 }
 
 #[test]
-fn empty_catalog_and_root_defaults_grant_no_native_tools_or_plugins() {
+fn empty_catalog_admits_only_the_builtin_root_capabilities() {
     let root = tempfile::tempdir().unwrap();
     let (host, request) = sources(root.path(), &format!("{PROVIDER}{MODEL}{ROOT}"), "");
     let resolved = analyze(&request, &host).unwrap();
     let agent = &resolved.config().agent;
-    assert!(agent.tools.native.is_empty());
+    assert!(agent.tools.native.contains_key("read"));
+    assert!(resolved.config().extension_composition().todo().is_some());
     assert!(agent.tools.sources.is_empty());
     assert!(
         resolved.skill_provenance().is_empty(),
@@ -395,16 +400,21 @@ fn empty_catalog_and_root_defaults_grant_no_native_tools_or_plugins() {
 }
 
 #[test]
-fn omitted_or_empty_native_maps_inherit_user_grants() {
-    for workspace in ["", "[agent.tools.native]"] {
-        let root = tempfile::tempdir().unwrap();
-        let (host, request) = sources(
-            root.path(),
-            &format!("{PROVIDER}{MODEL}{ROOT}\n[agent.tools.native]\ntodo = 'direct'"),
-            workspace,
-        );
-        let resolved = analyze(&request, &host).unwrap();
-        assert!(resolved.config().extension_composition().todo().is_some());
+fn root_route_tables_require_explicit_removal_in_both_scopes() {
+    for policy in [
+        "[agent.tools.native]",
+        "[agent.tools]\nmode='direct'",
+        "[agent.tools.sources.docs]\nselection='all'",
+    ] {
+        for (user, workspace) in [(policy, ""), ("", policy)] {
+            let root = tempfile::tempdir().unwrap();
+            let (host, request) = sources(
+                root.path(),
+                &format!("{PROVIDER}{MODEL}{ROOT}\n{user}"),
+                workspace,
+            );
+            assert!(analyze(&request, &host).is_err());
+        }
     }
 }
 
@@ -812,7 +822,7 @@ fn config_and_runtime_root_are_absolute_process_bindings() {
 }
 
 #[tokio::test]
-async fn skill_prompt_uses_discovery_when_only_the_wrapper_is_available() {
+async fn skill_prompt_uses_the_root_reader() {
     use rustx::local_runtime::composition::{LocalConversationCore, LocalRuntimeDependencies};
     let root = tempfile::tempdir().unwrap();
     let (host, request) = sources(
@@ -821,7 +831,7 @@ async fn skill_prompt_uses_discovery_when_only_the_wrapper_is_available() {
             "{}{MODEL}{ROOT}",
             PROVIDER.replace("$USER_KEY", "fixture-key")
         ),
-        "[agent]\n[agent.tools]\nnative = {}\n",
+        "[agent]\n",
     );
     let package = host.launch_directory.join(".agents/skills/review");
     std::fs::create_dir_all(&package).unwrap();
@@ -840,16 +850,19 @@ async fn skill_prompt_uses_discovery_when_only_the_wrapper_is_available() {
     let runtime = core.runtime();
     runtime.activate();
     let generation = runtime.runtime_resources();
-    assert_eq!(
-        generation.capability().tool_registry().names(),
-        ["codemode"]
+    assert!(
+        generation
+            .capability()
+            .tool_registry()
+            .names()
+            .contains(&"read")
     );
     assert_eq!(
         generation.capability().model_skill_entries()[0].name,
         "review"
     );
     let prompt = generation.skill_catalog().unwrap();
-    assert!(prompt.contains("Use api() in codemode"));
+    assert!(prompt.contains("Use the read tool"));
     assert!(!prompt.contains("PRIVATE_BODY_SENTINEL"));
     runtime.shutdown().await.unwrap();
 }

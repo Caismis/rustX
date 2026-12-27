@@ -36,6 +36,7 @@ CASES = {
         "one_failed_mcp_close_never_abandons_a_sibling_runtime",
         "a_closed_runtime_refuses_admission_and_close_waits_for_an_admitted_one",
         "invalidation_after_validation_before_enqueue_refuses_tools_call",
+        "revocation_and_regrant_before_enqueue_refuses_old_owner",
         "replacement_transport_revalidates_schema_and_coalesces_concurrent_fetches",
         "drain_closes_every_connection_generation_and_refuses_reconnection",
         "a_failed_capability_refresh_keeps_the_last_known_good_generation",

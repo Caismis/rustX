@@ -1736,7 +1736,7 @@ async fn code_mode_directory_survives_restart_and_resets_at_compaction() {
         );
         let prompt = &request.effective_system_prompt;
         assert!(prompt.contains("lazy/SKILL.md"));
-        assert!(prompt.contains("api() in codemode to find an available file reader"));
+        assert!(prompt.contains("tool_search to find an available file reader"));
         assert!(!prompt.contains("SECRET_SKILL_BODY"));
         if step <= 2 {
             assert_eq!(
@@ -1938,6 +1938,9 @@ async fn preactivation_mcp_settlement_failure_is_replayed_and_fences_activation(
         },
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: std::collections::BTreeMap::new(),
         plugin: None,
     };
@@ -2031,6 +2034,9 @@ async fn mcp_settlement_failure_wins_deterministic_activation_race() {
         },
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: std::collections::BTreeMap::new(),
         plugin: None,
     };
@@ -2131,6 +2137,9 @@ async fn mcp_settlement_failure_fences_after_activation_wins() {
         },
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: std::collections::BTreeMap::new(),
         plugin: None,
     };
@@ -3854,7 +3863,7 @@ async fn late_job_owner_conflict_releases_both_runtime_claims() {
 
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn code_mode_background_discovery_never_gates_first_request() {
+async fn code_mode_cold_directory_never_starts_a_connection() {
     use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument};
     use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
     let fixture = HttpFixture::start(HttpFixtureControl::new()).await;
@@ -3879,7 +3888,7 @@ async fn code_mode_background_discovery_never_gates_first_request() {
     runtime.activate();
     let timeout = std::time::Duration::from_secs(10);
     tokio::time::timeout(timeout, async {
-        fixture.control.wait_catalog(1).await;
+        assert_eq!(fixture.control.catalog_reads(), 0);
         runtime.submit_inbound(text_content("hello")).await.unwrap();
         await_settled_ledger(&runtime, 0).await;
     })
@@ -3888,22 +3897,9 @@ async fn code_mode_background_discovery_never_gates_first_request() {
     assert!(
         model.requests()[0]
             .effective_system_prompt
-            .contains("mcp__docs — Connecting in background")
+            .contains("mcp__docs — Pending")
     );
     fixture.control.release_catalog();
-    let snapshot = runtime.capability().current_snapshot();
-    tokio::time::timeout(timeout, async {
-        while !snapshot
-            .code_mode_directory()
-            .unwrap()
-            .render()
-            .contains("fixture vocabulary")
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("background discovery publishes the namespace");
     runtime.submit_inbound(text_content("again")).await.unwrap();
     await_settled_ledger(&runtime, 1).await;
     let requests = model.requests();
@@ -3911,12 +3907,7 @@ async fn code_mode_background_discovery_never_gates_first_request() {
         requests[0].effective_system_prompt,
         requests[1].effective_system_prompt
     );
-    assert!(
-        serde_json::to_string(&requests[1].messages)
-            .unwrap()
-            .contains("Updated namespace mcp__docs — Use the fixture vocabulary")
-    );
-    assert_eq!(fixture.control.catalog_reads(), 1);
+    assert_eq!(fixture.control.catalog_reads(), 0);
     assert_eq!(fixture.control.accepted_calls(), 0);
     runtime.shutdown().await.unwrap();
     fixture.shutdown().await;

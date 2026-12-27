@@ -42,7 +42,7 @@ use crate::runtime::interaction::InteractionResponse;
 use crate::runtime::observation::PendingObservations;
 use crate::runtime::process_death;
 use crate::session_execution_support::ExecutionFixture;
-use crate::tools::types::ToolCallStart;
+use crate::tools::types::{ToolCallStart, ToolInvocationId};
 use rustx::local_runtime::composition::{
     HeadlessConversationRuntime, LocalConversationCore, LocalRuntimeDependencies,
 };
@@ -228,7 +228,7 @@ async fn accepted_creation(
     log: &Log,
     runtime: &ConversationRuntime,
     call: &ToolCallId,
-) -> (AgentId, SubagentId) {
+) -> (AgentId, SubagentId, ToolInvocationId) {
     let finished = |seen: &[Seen]| {
         seen.iter().any(|entry| {
             matches!(entry, Seen::Event(event) if matches!(
@@ -300,6 +300,13 @@ async fn accepted_creation(
             _ => None,
         })
         .expect("an accepted creation result is structured");
+    let (sequence, receipt) = accepted["native_receipts"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, row)| row["tool_id"] == "tool-subagent")
+        .expect("accepted creation has a native child receipt");
+    let sequence: u32 = sequence.parse().unwrap();
     let store = runtime.tool_runtime().durable_store();
     let mut cursor = None;
     let mut owned = Vec::new();
@@ -316,7 +323,7 @@ async fn accepted_creation(
                     matches!(
                         event,
                         RuntimeEvent::SubagentOwnershipCommitted { origin, .. }
-                            if origin.tool_call_id() == Some(call)
+                            if matches!(origin.invocation_id(), Some(ToolInvocationId::Programmatic { child_sequence, .. }) if *child_sequence == sequence)
                     )
                 }),
         );
@@ -328,15 +335,20 @@ async fn accepted_creation(
             subagent_id,
             task_name: Some(name),
             admitted_authority: Some(authority),
+            origin,
             ..
         },
     ] = owned.as_slice()
     else {
         panic!("expected exactly one matching ownership fact: {owned:#?}")
     };
-    assert_eq!(name.as_str(), accepted["agent_id"]);
+    assert_eq!(name.as_str(), receipt["result"]["agent_id"]);
     assert_eq!(child_agent_id, authority);
-    (child_agent_id.clone(), subagent_id.clone())
+    (
+        child_agent_id.clone(),
+        subagent_id.clone(),
+        origin.invocation_id().unwrap().clone(),
+    )
 }
 
 fn lab_paths(root: &Path) -> LaunchFixture {
@@ -751,6 +763,15 @@ fn done(reason: ModelFinishReason) -> FakeStep {
     })
 }
 
+fn script_call(id: &'static str, name: &str, arguments: &serde_json::Value) -> ScriptedCall {
+    ScriptedCall {
+        id,
+        tool_id: crate::tools::code_mode::TOOL_ID,
+        name: "codemode",
+        arguments: serde_json::json!({"code":format!("return await tools.{name}({arguments});")}),
+    }
+}
+
 fn read_call(id: &'static str, file: &str) -> ScriptedCall {
     ScriptedCall {
         id,
@@ -937,7 +958,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 child.model.requests(),
                 [] as [crate::model::types::ModelRequest; 0]
             );
-            note("reenabled-paused-proved");
+            note("reopened-paused-proved");
             park_owning(child).await;
         }
         GOAL_ROUND => {
@@ -1143,16 +1164,15 @@ async fn scenario_body(root: &Path, scenario: &str) {
             real_subagent_scenario(root, scenario).await;
         }
         SUBAGENT_TOOL | SUBAGENT_SETTLED => {
-            let call = ScriptedCall {
-                id: "call-subagent-1",
-                tool_id: "tool-subagent",
-                name: "subagent",
-                arguments: serde_json::json!({
+            let call = script_call(
+                "call-subagent-1",
+                "subagent",
+                &serde_json::json!({
                     "agent": "explore",
                     "description": "Inspect workspace note",
                     "prompt": "inspect the workspace note"
                 }),
-            };
+            );
             let child = Child::require(
                 root,
                 vec![
@@ -1396,15 +1416,13 @@ async fn scenario_body(root: &Path, scenario: &str) {
             park_owning(child).await;
         }
         TODO_STATUS_TURN => {
-            super::harness::write_runtime_config_with_todo(root);
-            let call = ScriptedCall {
-                id: "call-todo-status",
-                tool_id: crate::tools::todo::TODO_TOOL_ID,
-                name: "todo_write",
-                arguments: serde_json::json!({
+            let call = script_call(
+                "call-todo-status",
+                "todo_write",
+                &serde_json::json!({
                     "todos": [{"content": "Keep the Todo reminder durable", "status": "pending"}]
                 }),
-            };
+            );
             let mut turns = vec![calling_turn(&call)];
             let rewrite = ScriptedCall {
                 id: "call-todo-rewrite",
@@ -1438,16 +1456,15 @@ async fn scenario_body(root: &Path, scenario: &str) {
                     "run_in_background": true
                 }),
             };
-            let delegate = ScriptedCall {
-                id: "call-subagent-lineage",
-                tool_id: "tool-subagent",
-                name: "subagent",
-                arguments: serde_json::json!({
+            let delegate = script_call(
+                "call-subagent-lineage",
+                "subagent",
+                &serde_json::json!({
                     "agent": "explore",
                     "description": "Inspect workspace note",
                     "prompt": "inspect the workspace note"
                 }),
-            };
+            );
             let (child, supervisor) = compose_session_child(
                 root,
                 0,
@@ -1991,12 +2008,11 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         )
         .unwrap();
     }
-    let call = ScriptedCall {
-        id: "call-real-subagent",
-        tool_id: "tool-subagent",
-        name: "subagent",
-        arguments: serde_json::json!({ "agent": "explore", "description": "Count workspace files", "prompt": "count the workspace files" }),
-    };
+    let call = script_call(
+        "call-real-subagent",
+        "subagent",
+        &serde_json::json!({ "agent": "explore", "description": "Count workspace files", "prompt": "count the workspace files" }),
+    );
     let final_turn = || {
         vec![
             started(),
@@ -2022,7 +2038,7 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         listing.agents[0].0.agent_id.clone()
     } else {
         child.submit("delegate a real physical child");
-        let (agent_id, activation_id) =
+        let (agent_id, activation_id, invocation_id) =
             accepted_creation(&child.log, child.runtime(), &ToolCallId::new(call.id)).await;
         let listing = registry.list_agents(2);
         assert_eq!(listing.matched, 1, "one exact durable Agent");
@@ -2030,10 +2046,7 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         assert_eq!(agent.agent_id, agent_id, "the created Agent is registered");
         assert_eq!(agent.latest_activation, activation_id);
         assert_eq!(activation.subagent_id, activation_id);
-        assert_eq!(
-            activation.origin.tool_call_id(),
-            Some(&ToolCallId::new(call.id))
-        );
+        assert_eq!(activation.origin.invocation_id(), Some(&invocation_id));
         agent_id
     };
     if publication_failure {

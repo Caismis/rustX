@@ -1,4 +1,3 @@
-import { chooseOption } from './settings-harness';
 import { waitForSettingsSave, settingsOutcome } from './settings-harness';
 import {openResourceModule} from './settings-harness';
 import { settingsContext } from './settings-harness';
@@ -371,7 +370,7 @@ it('S12 a held Workspace post-write reread cannot regress a newer authoritative 
   const projection = () => {
     const source = cfg3Source();
     source.target = target;
-    source.workspace = { path: '/workspace/rustx.toml', revision, authored: { agent: { tools: { native: {} } } } };
+    source.workspace = { path: '/workspace/rustx.toml', revision, authored: { agent: { context: { time: { enabled: false } } } } };
     source.application = application ? structuredClone(application) : null;
     return source;
   };
@@ -406,8 +405,8 @@ it('S12 a held Workspace post-write reread cannot regress a newer authoritative 
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);
   await waitForSettingsRevision('ws-A');
   application = { ...cfg3SourceApplication(target), version: '2' };
-  fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
-  await chooseOption('Exposure for read', 'Direct', screen);
+  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Time contributor' }));
   await savePage(s);
   await capturedB;
   revision = 'ws-C';
@@ -430,7 +429,7 @@ function workspaceSource() {
     projection(): SourceSettings {
       const source = cfg3Source();
       source.target = target;
-      source.workspace = { path: '/workspace/rustx.toml', revision: native.revision, authored: { agent: { tools: { native: {} } } } };
+      source.workspace = { path: '/workspace/rustx.toml', revision: native.revision, authored: { agent: { context: { time: { enabled: false } } } } };
       source.application = structuredClone(native.application);
       return source;
     },
@@ -475,8 +474,8 @@ it('S13 a write-owned reread cannot commit over a newer read that was only initi
   await s.connect();
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);
   await waitForSettingsRevision('ws-A');
-  fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
-  await chooseOption('Exposure for read', 'Direct', screen);
+  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Time contributor' }));
   await savePage(s);
   await captured.reached;
   s.held.add('configuration/sourcesRead');
@@ -528,8 +527,8 @@ it('S14 a superseded write-owned reread failure publishes no read error and leav
   await s.connect();
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);
   await waitForSettingsRevision('ws-A');
-  fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
-  await chooseOption('Exposure for read', 'Direct', screen);
+  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Time contributor' }));
   await savePage(s);
   await captured.reached;
   s.held.add('configuration/sourcesRead');

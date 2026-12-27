@@ -8,10 +8,8 @@ explicit recreation. The service does not silently migrate or discard them.
 
 ## Create a schedule
 
-Set `scheduler = "code_mode"` under `[agent.tools.native]` to expose the four
-[management tools](tool-reference.md#scheduler) through scripts. A script
-can inspect their signatures with `await api("scheduler")`. Disabling the
-extension withdraws those tools while the service continues existing schedules.
+Root can use the four [management tools](tool-reference.md#scheduler) through
+Code Mode. Call `tool_search` with `{"namespace":"scheduler"}` for signatures.
 Named and Workflow Agents have no Scheduler management grant.
 
 For example, a user can request a Monday review in a dedicated Session. This

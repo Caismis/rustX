@@ -381,8 +381,10 @@ async fn t09_available_default_preparation_is_independent_of_retained_session_se
         toml::from_str(&std::fs::read_to_string(&source.user.path).unwrap()).unwrap();
     document["agent"]["model"]["model"] = "local/b".into();
     document["models"].as_table_mut().unwrap().remove("local/a");
-    document["agent"]["tools"]["native"] =
-        toml::from_str("read = 'direct'\ngrep = 'direct'").unwrap();
+    document["agent"]
+        .as_table_mut()
+        .unwrap()
+        .insert("description".into(), "Updated".into());
     std::fs::write(&source.user.path, toml::to_string(&document).unwrap()).unwrap();
     fixture
         .manager

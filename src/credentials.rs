@@ -131,6 +131,9 @@ pub struct SourceCredentials {
     pub(crate) oauth_home: Option<std::path::PathBuf>,
     #[serde(skip)]
     pub(crate) oauth_redactions: OauthRedactions,
+    /// Shared across reconnects of this activation, discarded on fresh capture.
+    #[serde(skip)]
+    pub(crate) oauth_revision: Arc<OnceLock<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) auth: Option<crate::mcp_oauth::McpAuth>,
     /// Sensitive process entries, separate from ordinary literal environment.

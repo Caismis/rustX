@@ -128,7 +128,7 @@ readonly { name: string; path: string; valid?: boolean; diagnostic?: string }[] 
   if (family === 'mcp') {
     const view = scope === 'user' ? source.user_mcp : source.workspace_mcp;
     if (!view?.authored) return [];
-    return Object.keys(view.authored).map(name => ({ name, path: view.path }));
+    return Object.keys(view.authored).filter(name => !view.authored?.[name].definition.inherit).map(name => ({ name, path: view.path }));
   }
   if (family === 'agent') {
     return source.agents.filter(entry => entry.scope === scope).map(entry => ({

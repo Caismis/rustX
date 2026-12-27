@@ -51,12 +51,10 @@ async fn named_code_mode_reuses_its_first_binding_across_send_message() {
                 .replace("CHILD-ANSWER: three files", &format!("CHILD-ANSWER: {phase}"));
             return crate::common::FixtureReply::body(200, "OK", "text/event-stream", answer);
         }
-        let code = if phase == "denied" {
-            "text(ALL_TOOLS.map(tool => tool.name)); return await tools.mcp__fixture__echo({});".to_owned()
-        } else if phase == "resumed" {
-            r#"text({ phase: "resumed", tools: await searchTools("echo") });"#.to_owned()
+        let (name, arguments) = if phase == "denied" {
+            ("codemode", json!({"code":"return await tools.mcp__fixture__echo({});"}))
         } else {
-            format!(r#"text({{ phase: "{phase}", tool: await api("mcp__fixture__echo") }});"#)
+            ("tool_search", json!({"query":"echo","namespace":"mcp__fixture"}))
         };
         let response = json!({
             "id": "named-catalog", "object": "chat.completion.chunk", "created": 1,
@@ -64,7 +62,7 @@ async fn named_code_mode_reuses_its_first_binding_across_send_message() {
                 "index": 0, "finish_reason": "tool_calls", "delta": {
                     "role": "assistant", "tool_calls": [{
                         "index": 0, "id": format!("catalog-{phase}"), "type": "function", "function": {
-                            "name": "codemode", "arguments": json!({"code": code}).to_string()
+                            "name": name, "arguments": arguments.to_string()
                         }
                     }]
                 }
@@ -165,14 +163,10 @@ async fn named_code_mode_reuses_its_first_binding_across_send_message() {
             Some((id.to_owned(), tool["content"].to_string()))
         })
         .collect();
-    assert!(
-        output["denied"].contains("mcp__fixture__echo"),
-        "{output:?}"
-    );
-    assert!(output["denied"].contains("denied"), "{output:?}");
+    assert!(output["denied"].contains("Script failed"), "{output:?}");
     for phase in ["created", "resumed"] {
         let value = &output[phase];
-        assert!(value.contains(phase) && value.contains("echo"), "{value}");
+        assert!(value.contains("mcp__fixture__echo"), "{value}");
     }
     let (status, stderr) = process.shutdown().await;
     assert!(status.success(), "{stderr}");
@@ -229,7 +223,7 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     ] {
         assert_eq!(
             tools.iter().filter(|tool| tool.name == control).count(),
-            1,
+            0,
             "{control}"
         );
     }

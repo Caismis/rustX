@@ -1081,6 +1081,15 @@ impl SessionRuntimeManager {
                 context.input.model.clone_from(&retained.input.model);
             }
             drop(binding);
+            if let Ok(capture) = &capture
+                && let Ok(context) = &capture.context
+                && let Some(runtime) = self.configuration_runtime(&session)
+            {
+                let observed =
+                    super::super::composition::session_mcp_bindings(context, &self.credentials)
+                        .unwrap_or_default();
+                runtime.capability().revoke_changed_mcp_bindings(&observed);
+            }
             let creation_capture = (endpoint.workspace_registration_id().is_some()
                 && input.authoring.is_empty())
             .then(|| capture.clone());

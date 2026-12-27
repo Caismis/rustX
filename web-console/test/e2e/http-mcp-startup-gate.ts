@@ -4,19 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
-import { startupWait } from '../../../tui/test/support/mcp-startup-gate.ts';
-
-export const startupToolSchema = {
-  type: 'object',
-  properties: {
-    message: { type: 'string' },
-    elevation_reason: {
-      type: 'string',
-      description: 'Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval.',
-    },
-  },
-  required: ['message'],
-};
+import { requireStartupLeaf, startupWait } from '../../../tui/test/support/mcp-startup-gate.ts';
 
 interface Session {
   id: string;
@@ -51,7 +39,7 @@ export async function startHttpMcpPeer(
   let calls = 0, probes = 0, completedLists = 0;
   const sessions = new Map<string, Session>();
   const events: { kind: string; at: number }[] = [];
-  let current: ((outcome?: { error: string }) => void) | undefined;
+  const heldLists = new Map<ServerResponse, (outcome?: { error: string }) => void>();
   let entered!: () => void, failed!: (error: unknown) => void;
   const reached = new Promise<void>((resolve, reject) => { entered = resolve; failed = reject; });
   void reached.catch(() => {});
@@ -120,10 +108,11 @@ export async function startHttpMcpPeer(
       session.held.add(response);
       response.once('close', () => {
         session.held.delete(response);
+        heldLists.delete(response);
         if (!response.writableEnded) observed('A');
         if (session.deleted && session.held.size === 0) session.complete();
       });
-      current = outcome => {
+      heldLists.set(response, outcome => {
         if (response.destroyed || response.writableEnded) throw new Error('MCP discovery POST is closed');
         if (outcome) {
           response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
@@ -135,7 +124,7 @@ export async function startHttpMcpPeer(
           inputSchema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] } }] });
         completedLists++;
         observed('T');
-      };
+      });
       entered();
     } else if (message.method === 'tools/call') {
       observed('C');
@@ -181,6 +170,7 @@ export async function startHttpMcpPeer(
     reached, events, close,
     get calls() { return calls; },
     get counts() { return { sessions: sessions.size, initializations: sessions.size, probes, lists: calls, completedLists }; },
+    get pendingLists() { return [...sessions.values()].map(session => session.held.size); },
     get sessions() { return [...sessions.values()].map(session => ({ id: session.id, deleted: session.deleted })); },
     async waitForClose(index: number) {
       const session = [...sessions.values()][index];
@@ -192,10 +182,9 @@ export async function startHttpMcpPeer(
       }
     },
     release(outcome?: { error: string }) {
-      const release = current;
-      if (!release) throw new Error('MCP discovery has not entered');
-      current = undefined;
-      release(outcome);
+      if (!heldLists.size) throw new Error('MCP discovery has not entered');
+      for (const release of heldLists.values()) release(outcome);
+      heldLists.clear();
     },
   };
 }
@@ -204,8 +193,8 @@ export async function mcpHttpStartupGate(workspace: string, signal: AbortSignal,
   const peer = await startHttpMcpPeer(signal, undefined, toolName);
   try {
     mkdirSync(join(workspace, '.agents'), { recursive: true });
-    writeFileSync(join(workspace, '.agents/mcp.toml'), `[mcp_servers.startup]\nurl = "${peer.url}"\n`);
-    writeFileSync(join(workspace, 'rustx.toml'), `[agent.tools]\nmode = "direct"\nnative = {}\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = [${JSON.stringify(toolName)}]\n`);
+    writeFileSync(join(workspace, '.agents/mcp.toml'), `[mcp_servers.startup]\nselection = [${JSON.stringify(toolName)}]\nurl = "${peer.url}"\n`);
+    requireStartupLeaf(workspace, toolName);
     return peer;
   } catch (error) {
     await peer.close(error);

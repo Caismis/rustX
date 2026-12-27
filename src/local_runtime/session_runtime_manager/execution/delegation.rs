@@ -1232,6 +1232,9 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             },
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: BTreeMap::new(),
             plugin: None,
         };
@@ -1663,6 +1666,9 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             },
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: BTreeMap::new(),
             plugin: None,
         };

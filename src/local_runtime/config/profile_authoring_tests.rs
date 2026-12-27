@@ -6,13 +6,18 @@ fn root_and_named_share_profile_fields_but_only_root_delegates() {
     let root = format!(
         "[agent]\nagents = ['helper']\n{}",
         common
-            .replace("[tools]", "[agent.tools]")
+            .replace("[tools]\nnative = { read = 'direct' }\n", "")
             .replace("[model]", "[agent.model]")
     );
     let root = CurrentRuntimeConfig::from_toml_slice(root.as_bytes()).unwrap();
     let named =
         crate::local_runtime::agent_resources::parse(&format!("skills = 'all'\n{common}")).unwrap();
-    assert_eq!(root.agent.lower().unwrap(), named.lower().unwrap());
+    let role = named.lower().unwrap();
+    let parent = root.agent.lower().unwrap();
+    assert_eq!(parent.model, role.model);
+    assert_eq!(parent.description, role.description);
+    assert_eq!(role.tools.native.len(), 1);
+    assert!(parent.tools.native.contains_key("bash"));
     assert_eq!(root.agent.agents[0].as_str(), "helper");
 }
 #[test]

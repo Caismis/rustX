@@ -57,9 +57,9 @@ export function McpFormFields({ value, change, invalidFields, validity, identity
             aria-pressed={type === (http ? 'http' : 'stdio')} onClick={() => {
               if (type === (http ? 'http' : 'stdio')) return;
               validity(http ? 'headers' : 'env');
-              const { description, permissions, tools } = definition;
+              const { description, permissions, tools, paused, resources, selection } = definition;
               change({
-                definition: { description, permissions, tools, ...(type === 'http' ? { type, url: '' } : { type, command: '', args: [] }) },
+                definition: { description, permissions, tools, paused, resources, selection, ...(type === 'http' ? { type, url: '' } : { type, command: '', args: [] }) },
                 retained_env: [], retained_headers: [],
               });
             }}>{type === 'http' ? 'URL' : tx('settings:mcp.stdio')}</SegmentedControlItem>)}

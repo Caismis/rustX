@@ -395,6 +395,16 @@ impl std::fmt::Debug for McpTransportConfig {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McpServerBinding {
+    /// Raw ordinary method names. An empty set reserves the service for independent uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<std::collections::BTreeSet<String>>,
+    /// Allow MCP resource operations and application reads.
+    #[serde(default)]
+    pub resources: bool,
+    /// Suspend every operation on this service.
+    #[serde(default)]
+    pub paused: bool,
+
     /// Host-authorized references and private resolved instance state.
     #[serde(default)]
     pub credentials: crate::credentials::SourceCredentials,
@@ -489,6 +499,9 @@ impl McpServerBinding {
             credentials: crate::credentials::SourceCredentials::default(),
             transport,
             policy: ToolInvocationPolicy::default(),
+            paused: false,
+            resources: policy.resources,
+            selection: policy.selection.clone(),
             permissions: policy.permissions,
             tool_permissions: policy
                 .tools
@@ -560,6 +573,9 @@ impl std::fmt::Debug for McpServerBinding {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("McpServerBinding")
+            .field("selection", &self.selection)
+            .field("resources", &self.resources)
+            .field("paused", &self.paused)
             .field("credentials", &self.credentials)
             .field("transport", &self.transport)
             .field("policy", &self.policy)

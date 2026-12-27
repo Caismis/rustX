@@ -32,6 +32,7 @@ from fake_provider.scenario import (
     Stream,
     Text,
     ToolCall,
+    script_call,
     Usage,
 )
 
@@ -60,7 +61,7 @@ COMPACTION_MARKER = "compaction-filler-marker-93be"
 
 
 def _filler(marker: str) -> str:
-    """About 49.6k estimated tokens, between the 56k model's trigger and limit.
+    """About 50.5k estimated tokens, between the 56k model's trigger and limit.
 
     With 1,024 output tokens and a 2,800 automatic margin, the primary hard
     limit is 52,176 and its proactive trigger is 46,958. This source crosses
@@ -68,7 +69,7 @@ def _filler(marker: str) -> str:
     request, including its instructions and schema, in the same window.
     """
     return (marker + " ") + " ".join(
-        f"compaction filler block {index:05d}." for index in range(6400)
+        f"compaction filler block {index:05d}." for index in range(6520)
     )
 
 
@@ -304,12 +305,12 @@ def workflow_output() -> Scenario:
                 protocol=OPENAI_CHAT_COMPLETIONS,
                 model=WORKFLOW_MODEL,
                 body_contains=("workflow conformance request",),
-                tools_include=("review_pr",),
+                tools_include=("codemode",),
             ),
             Stream(
-                ToolCall(
+                script_call(
                     "call-review-pr",
-                    "review_pr",
+                    "workflow__review_pr",
                     '{"task":"workflow conformance request"}',
                 ),
                 Finish("tool_calls"),
@@ -338,7 +339,7 @@ def workflow_output() -> Scenario:
                 protocol=OPENAI_CHAT_COMPLETIONS,
                 model=WORKFLOW_MODEL,
                 body_contains=("native workflow child committed",),
-                tools_include=("review_pr",),
+                tools_include=("codemode",),
                 body_excludes=("workflow_output",),
             ),
             Stream(Text("workflow conformance complete"), Finish("stop")),
@@ -353,13 +354,13 @@ def workflow_tool() -> Scenario:
         Step(
             Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
                    body_contains=("workflow conformance request",),
-                   tools_include=("review_pr",), body_excludes=('"name":"find"',)),
-            Stream(ToolCall("call-review-pr", "review_pr",
+                   tools_include=("codemode",), body_excludes=('"name":"find"',)),
+            Stream(script_call("call-review-pr", "workflow__review_pr",
                             '{"task":"workflow conformance request"}'), Finish("tool_calls")),
         ),
         Step(
             Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
-                   body_contains=("review_pr.yaml",), tools_include=("review_pr",),
+                   body_contains=("review_pr.yaml",), tools_include=("codemode",),
                    body_excludes=("workflow_output",)),
             Stream(Text("workflow conformance complete"), Finish("stop")),
         ),
@@ -373,8 +374,8 @@ def workflow_model(mode: str) -> Scenario:
         f"workflow_model_{mode}",
         Step(
             Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
-                   body_contains=("workflow conformance request",), tools_include=("review_pr",)),
-            Stream(ToolCall("call-review-pr", "review_pr",
+                   body_contains=("workflow conformance request",), tools_include=("codemode",)),
+            Stream(script_call("call-review-pr", "workflow__review_pr",
                             '{"task":"workflow conformance request"}'), Finish("tool_calls")),
         ),
         Step(
@@ -386,7 +387,7 @@ def workflow_model(mode: str) -> Scenario:
         Step(
             Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
                    body_contains=("model-node-final-text" if mode == "text" else "bounded",),
-                   tools_include=("review_pr",), body_excludes=("Classify fixed Workflow input",)),
+                   tools_include=("codemode",), body_excludes=("Classify fixed Workflow input",)),
             Stream(Text("workflow conformance complete"), Finish("stop")),
         ),
     )
@@ -395,8 +396,8 @@ def workflow_model(mode: str) -> Scenario:
 def workflow_reference_parallel() -> Scenario:
     import json
     steps = [Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
-                         tools_include=("parallel_review",)),
-                  Stream(ToolCall("outer", "parallel_review", '{"proposal":"PRIVATE PROPOSAL"}'), Finish("tool_calls")))]
+                         tools_include=("codemode",)),
+                  Stream(script_call("outer", "workflow__parallel_review", '{"proposal":"PRIVATE PROPOSAL"}'), Finish("tool_calls")))]
     for index in range(3):
         steps.append(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
                                  tools_include=("workflow_output",),
@@ -404,7 +405,7 @@ def workflow_reference_parallel() -> Scenario:
                           Stream(Gate(f"parallel-child-{index}"),
                                  ToolCall(f"output-{index}", "workflow_output", json.dumps({"summary": f"Assessment {index}", "acceptable": True})), Finish("tool_calls"))))
     steps.append(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
-                             tools_include=("parallel_review",), body_contains=("acceptable",)),
+                             tools_include=("codemode",), body_contains=("acceptable",)),
                       Stream(Text("Reviews ready."), Finish("stop"))))
     return Scenario("workflow_reference_parallel", *steps)
 
@@ -421,8 +422,8 @@ def workflow_reference_repair(exhausted: bool = False, tampered: bool = False) -
         return Stream(ToolCall("output", "workflow_output", json.dumps({"plan": plan})), Finish("tool_calls"))
     steps = [
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
-                    tools_include=("implement_and_review",)),
-             Stream(ToolCall("outer", "implement_and_review", '{"requirement":""}'), Finish("tool_calls"))),
+                    tools_include=("codemode",)),
+             Stream(script_call("outer", "workflow__implement_and_review", '{"requirement":""}'), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
                     tools_include=("workflow_output",), body_contains=("Produce a concise implementation plan",)),
              Stream(ToolCall("plan", "workflow_output", json.dumps(plan)), Finish("tool_calls"))),
@@ -452,7 +453,7 @@ def workflow_reference_repair(exhausted: bool = False, tampered: bool = False) -
                         tools_include=("workflow_output",)), terminal()),
         ])
     steps.append(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
-                             tools_include=("implement_and_review",),
+                             tools_include=("codemode",),
                              body_contains=(("failed at least one fixed case" if exhausted else "Both fixed greeting cases passed"),), body_excludes=("PRIVATE CLAIM", "PRIVATE CHILD QUESTION")),
                       Stream(Text("Implementation finished."), Finish("stop"))))
     return Scenario("workflow_reference_tampering" if tampered else "workflow_reference_exhaustion" if exhausted else "workflow_reference_repair", *steps)
@@ -464,15 +465,15 @@ def workflow_retention() -> Scenario:
         "workflow_retention",
         *(Step(
             Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
-                   body_contains=("workflow conformance request",), tools_include=("review_pr",)),
+                   body_contains=("workflow conformance request",), tools_include=("codemode",)),
             Stream(Gate(f"workflow-{i}"),
-                   ToolCall(f"call-review-pr-{i}", "review_pr",
+                   script_call(f"call-review-pr-{i}", "workflow__review_pr",
                             '{"task":"workflow conformance request"}'),
                    Finish("tool_calls")),
         ) for i in range(9)),
         Step(
             Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
-                   body_contains=("review_pr.yaml",), tools_include=("review_pr",),
+                   body_contains=("review_pr.yaml",), tools_include=("codemode",),
                    body_excludes=("program_digest",)),
             Stream(Gate("workflow-complete"), Text("workflow conformance complete"), Finish("stop")),
         ),
@@ -903,9 +904,9 @@ def image_tool_round_trip() -> Scenario:
         Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, tools_include=("read",), body_contains=("image/png", "call-image")),
              Stream(Text("image history restored"), Finish("stop"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=CHAT_MODEL,
-                    body_contains=("image omitted from this request", "call-image"), tools_include=("image_review",),
+                    body_contains=("image omitted from this request", "call-image"), tools_include=("codemode",),
                     body_excludes=("image/png", "image_url")),
-             Stream(ToolCall("call-image-review", "image_review", '{"task":"Review the retained image context as text."}'), Finish("tool_calls"))),
+             Stream(script_call("call-image-review", "workflow__image_review", '{"task":"Review the retained image context as text."}'), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=CHAT_MODEL,
                     tools_include=("workflow_output",), body_contains=("Review the delegated text.",),
                     body_excludes=("image/png", "image_url", "call-image", '"name":"read"')),

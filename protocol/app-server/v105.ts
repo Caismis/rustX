@@ -2979,21 +2979,6 @@ export type ConfigMutation =
       unit: 'root_model';
     }
   | {
-      authored?: {
-        [k: string]: SourceExposure;
-      } | null;
-      unit: 'native_tools';
-    }
-  | {
-      authored?: CodeMode | null;
-      unit: 'mode';
-    }
-  | {
-      id: ToolSourceId;
-      authored?: SourcePolicyDocument | null;
-      unit: 'source_tools';
-    }
-  | {
       binding: PluginBindingKey;
       authored?: PluginPackageLayer | null;
       unit: 'plugin_package';
@@ -3184,39 +3169,6 @@ export type AuxiliaryProfileAuthoring =
       mode: 'explicit';
     };
 /**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SourceExposure".
- */
-export type SourceExposure = 'disabled' | 'direct' | 'code_mode';
-/**
- * Global projection is applied after composing the principal's dependencies.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CodeMode".
- */
-export type CodeMode = 'direct' | 'hybrid' | 'code_only';
-/**
- * A configured MCP source or a canonical Managed Python package.
- * Namespace parsing happens only at the authoring boundary; runtime dispatch
- * matches these variants, never display strings.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolSourceId".
- */
-export type ToolSourceId = string;
-/**
- * Source-wide authority or a nonempty set of original tool names.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SourceToolSelection".
- */
-export type SourceToolSelection = AllTools | [string, ...string[]];
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AllTools".
- */
-export type AllTools = 'all';
-/**
  * The canonical typed name of one admitted subagent definition.
  *
  * The keyspace is deliberately narrow: lowercase ASCII letters, digits,
@@ -3259,6 +3211,30 @@ export type ExecutionPermissionMode = 'plan' | 'automatic' | 'full_access';
  * via the `definition` "AgentSkillSelection".
  */
 export type AgentSkillSelection = 'all' | string[];
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SourceExposure".
+ */
+export type SourceExposure = 'disabled' | 'direct' | 'code_mode';
+/**
+ * Global projection is applied after composing the principal's dependencies.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CodeMode".
+ */
+export type CodeMode = 'direct' | 'hybrid' | 'code_only';
+/**
+ * Source-wide authority or an exact set of original tool names.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SourceToolSelection".
+ */
+export type SourceToolSelection = AllTools | string[];
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AllTools".
+ */
+export type AllTools = 'all';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SkillIconMediaType".
@@ -6154,11 +6130,13 @@ export type CodeModeChange =
   | {
       name: string;
       summary: string;
+      contract?: string | null;
       kind: 'added_namespace';
     }
   | {
       name: string;
       summary: string;
+      contract?: string | null;
       kind: 'updated_namespace';
     }
   | {
@@ -6376,6 +6354,15 @@ export type AgentProfileDiagnostic =
         capability: ScopeCapability;
       };
     };
+/**
+ * A configured MCP source or a canonical Managed Python package.
+ * Namespace parsing happens only at the authoring boundary; runtime dispatch
+ * matches these variants, never display strings.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolSourceId".
+ */
+export type ToolSourceId = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ToolSelectionError".
@@ -7851,8 +7838,8 @@ export type PluginComponent =
       raw_server: string;
       transport: PluginTransport;
       runs_on: PluginMachine;
-      selection?: SourcePolicyDocument | null;
-      selection_mode?: PluginSelectionMode | null;
+      selection?: string[] | null;
+      resources: boolean;
       preparation: PluginPreparation;
       preparation_diagnostic?: string | null;
       tool_count: number;
@@ -7883,11 +7870,6 @@ export type PluginTransport = 'managed_python' | 'stdio' | 'streamable_http';
  * via the `definition` "PluginMachine".
  */
 export type PluginMachine = 'server' | 'execution_client';
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PluginSelectionMode".
- */
-export type PluginSelectionMode = 'absent' | 'disabled' | 'all' | 'exact';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginPreparation".
@@ -8114,36 +8096,15 @@ export type ConfigRepairStatus = 'repaired' | 'unresolved' | 'commit_uncertain';
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ConfigRepairChange".
  */
-export type ConfigRepairChange =
-  | {
-      /**
-       * The closed schema object the field was removed from: schema
-       * property names, `*` for an open-map identity and `[n]` for a
-       * zero-based array position; empty for the document root.
-       */
-      object_path: string;
-      kind: 'removed_field';
-    }
-  | {
-      /**
-       * The element's zero-based position in the authored selection.
-       */
-      position: number;
-      /**
-       * The native Tool identity the element names; null when `reason`
-       * is `unknown`, since a name no native Tool has is authored text.
-       */
-      name?: string | null;
-      reason: NativeToolRemoval;
-      kind: 'removed_native_tool';
-    };
-/**
- * Why a Native Tool selection entry was removed.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "NativeToolRemoval".
- */
-export type NativeToolRemoval = 'unknown' | 'derived' | 'agent_control' | 'plugin_owned';
+export type ConfigRepairChange = {
+  /**
+   * The closed schema object the field was removed from: schema
+   * property names, `*` for an open-map identity and `[n]` for a
+   * zero-based array position; empty for the document root.
+   */
+  object_path: string;
+  kind: 'removed_field';
+};
 /**
  * At most 32 identities of at most 256 UTF-8 bytes in one exact source cut.
  * Continuation checks `revision`; a replaced source never silently retargets.
@@ -12067,6 +12028,22 @@ export interface McpWrite {
  */
 export interface McpAuthoring {
   /**
+   * Workspace restriction on an existing personal service.
+   */
+  inherit?: boolean;
+  /**
+   * Raw ordinary method names. An empty set reserves the service for independent uses.
+   */
+  selection?: string[] | null;
+  /**
+   * Allow MCP resource operations and application reads.
+   */
+  resources?: boolean;
+  /**
+   * Suspend every operation on this service.
+   */
+  paused?: boolean;
+  /**
    * HTTP authentication. Never contains a raw credential.
    */
   auth?: McpAuth | null;
@@ -12226,28 +12203,6 @@ export interface ModelLayer {
   auxiliary?: AuxiliaryModelAuthoring | null;
 }
 /**
- * One authored Agent policy. A higher layer replaces this value as a unit.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SourcePolicyDocument".
- */
-export interface SourcePolicyDocument {
-  exposure: SourceExposure;
-  selection: SourceToolSelection;
-  /**
-   * Explicit resource access remains independent of subsequent tool edits.
-   */
-  resources?: boolean | null;
-  /**
-   * A paused source remembers its script restriction across sessions.
-   */
-  resume_code_mode?: boolean;
-  resume_code_tools?: string[];
-  tool_exposure?: {
-    [k: string]: SourceExposure;
-  };
-}
-/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginPackageLayer".
  */
@@ -12256,20 +12211,11 @@ export interface PluginPackageLayer {
    * Omitted for Workspace exclusions on an inherited User binding.
    */
   enabled?: boolean | null;
-  root?: PluginRootPolicy | null;
   disabled_resources?: string[];
   reference?: PluginSourceSelector | null;
   mcp?: {
     [k: string]: PluginMcpPolicy;
   };
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PluginRootPolicy".
- */
-export interface PluginRootPolicy {
-  enabled: boolean;
-  code_mode: boolean;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -12286,6 +12232,14 @@ export interface PluginSourceSelector {
  * via the `definition` "PluginMcpPolicy".
  */
 export interface PluginMcpPolicy {
+  /**
+   * Raw ordinary method names. An empty set reserves the service for independent uses.
+   */
+  selection?: string[] | null;
+  /**
+   * Allow MCP resource operations and application reads.
+   */
+  resources?: boolean;
   permissions?: ResourcePermissionSet | null;
   tools?: {
     [k: string]: PluginToolPolicy;
@@ -12462,6 +12416,28 @@ export interface ToolsLayer {
   sources?: {
     [k: string]: SourcePolicyDocument;
   } | null;
+}
+/**
+ * One authored Agent policy. A higher layer replaces this value as a unit.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SourcePolicyDocument".
+ */
+export interface SourcePolicyDocument {
+  exposure: SourceExposure;
+  selection: SourceToolSelection;
+  /**
+   * Explicit resource access remains independent of subsequent tool edits.
+   */
+  resources?: boolean | null;
+  /**
+   * A paused source remembers its script restriction across sessions.
+   */
+  resume_code_mode?: boolean;
+  resume_code_tools?: string[];
+  tool_exposure?: {
+    [k: string]: SourceExposure;
+  };
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -15124,7 +15100,7 @@ export interface ToolExecutionResult {
    * Historical identity only: no execution state or continuation authority.
    * Its retention is exactly that of this result, never a separate registry.
    */
-  workflow?: WorkflowToolIdentity | null;
+  workflow?: WorkflowToolReceipt | null;
   /**
    * Typed execution status, including unknown external outcomes.
    */
@@ -15271,15 +15247,18 @@ export interface TodoCounts {
   completed: number;
 }
 /**
- * Runtime-owned identity, independent of model `ToolCall` text.
- * Retained with the canonical outer result, not with an execution owner.
+ * Identity of the executed program and the run admitted for this invocation.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowToolIdentity".
+ * via the `definition` "WorkflowToolReceipt".
  */
-export interface WorkflowToolIdentity {
+export interface WorkflowToolReceipt {
   workflow_id: WorkflowId;
   program_digest: string;
+  /**
+   * Absent when the operation failed before admission.
+   */
+  run_id?: WorkflowRunId | null;
 }
 /**
  * A reference to a Tool-generated managed file artifact; never a user upload.
@@ -15387,7 +15366,7 @@ export interface ToolExecutionResult1 {
    * Historical identity only: no execution state or continuation authority.
    * Its retention is exactly that of this result, never a separate registry.
    */
-  workflow?: WorkflowToolIdentity | null;
+  workflow?: WorkflowToolReceipt | null;
   /**
    * Typed execution status, including unknown external outcomes.
    */
@@ -15912,7 +15891,7 @@ export interface ToolExecutionResult2 {
    * Historical identity only: no execution state or continuation authority.
    * Its retention is exactly that of this result, never a separate registry.
    */
-  workflow?: WorkflowToolIdentity | null;
+  workflow?: WorkflowToolReceipt | null;
   /**
    * Typed execution status, including unknown external outcomes.
    */
@@ -16234,6 +16213,10 @@ export interface McpToolAnnotations {
  * via the `definition` "PluginToolOrigin".
  */
 export interface PluginToolOrigin {
+  /**
+   * Managed package transport verified by the plugin owner.
+   */
+  managed_python?: boolean;
   provenance: PluginProvenance1;
   /**
    * The original server name as the package's `mcp.json` declares it.
@@ -21562,7 +21545,7 @@ export interface ToolExecutionResult3 {
    * Historical identity only: no execution state or continuation authority.
    * Its retention is exactly that of this result, never a separate registry.
    */
-  workflow?: WorkflowToolIdentity | null;
+  workflow?: WorkflowToolReceipt | null;
   /**
    * Typed execution status, including unknown external outcomes.
    */
@@ -22523,7 +22506,6 @@ export interface PluginInventoryEntry {
   relationship: PluginRelationship;
   shadowed_scopes: PluginBindingScope[];
   desired_enabled: boolean;
-  root?: PluginRootPolicy | null;
   effective_ref?: PluginRef | null;
   authored?: PluginPackageLayer | null;
   local_override?: SessionPluginOverride | null;
@@ -22651,7 +22633,6 @@ export interface RuntimeLayer {
   plugin_packages?: {
     [k: string]: PluginPackageLayer;
   } | null;
-  hooks?: HookRule[] | null;
   hook_grants?: WorkspaceHookGrant[] | null;
   phase_budget_seconds?: {
     post_tool_use?: string;
@@ -22699,7 +22680,6 @@ export interface ProviderView {
 export interface AgentProfileLayer {
   description?: string | null;
   model?: ModelLayer | null;
-  tools?: ToolsLayer | null;
   context?: ContextLayer | null;
   agents?: SubagentName[] | null;
   workflows?: WorkflowId[] | null;
@@ -22721,7 +22701,6 @@ export interface AgentProfileDocument {
   agents?: SubagentName[];
   workflows?: WorkflowId[];
   context?: AgentContextDocument;
-  tools?: ToolSelectionDocument;
   /**
    * The bounded model-facing routing description. Empty defaults stay omitted
    * in native source projections and complete-resource serialization.
@@ -23238,7 +23217,6 @@ export interface AgentHookChoice {
  * via the `definition` "AgentPluginChoice".
  */
 export interface AgentPluginChoice {
-  code_mode?: boolean;
   binding: string;
   enabled: boolean;
   workspace: boolean;
@@ -25653,6 +25631,17 @@ export interface WorkflowInspection2 {
   };
   tools: ExactToolSelector[];
   profiles: SubagentName[];
+}
+/**
+ * Runtime-owned identity, independent of model `ToolCall` text.
+ * Retained with the canonical outer result, not with an execution owner.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowToolIdentity".
+ */
+export interface WorkflowToolIdentity {
+  workflow_id: WorkflowId;
+  program_digest: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

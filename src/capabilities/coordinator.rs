@@ -1333,9 +1333,7 @@ impl CapabilityCoordinator {
                             return Err(error);
                         }
                     };
-                    if selection.sources[&source_id].selection
-                        == super::selection::SourceToolSelection::All
-                    {
+                    if binding.resources && selection.sources[&source_id].allows_resources() {
                         resource_bindings.insert(
                             source_id.clone(),
                             crate::tools::mcp::McpResourceBinding::new(generation.binding())
@@ -1356,14 +1354,16 @@ impl CapabilityCoordinator {
             {
                 Ok((epoch, generation, discovery)) => {
                     mcp_epochs.insert(server_id.clone(), epoch);
-                    resource_bindings.insert(
-                        source_id.clone(),
-                        crate::tools::mcp::McpResourceBinding::new(generation.binding())
-                            .with_permissions(
-                                binding.permissions,
-                                binding.tool_permissions.clone(),
-                            ),
-                    );
+                    if binding.resources {
+                        resource_bindings.insert(
+                            source_id.clone(),
+                            crate::tools::mcp::McpResourceBinding::new(generation.binding())
+                                .with_permissions(
+                                    binding.permissions,
+                                    binding.tool_permissions.clone(),
+                                ),
+                        );
+                    }
                     mcp_tools.extend(
                         crate::tools::mcp::definitions_owned_for_source(
                             &source_id,
@@ -1559,13 +1559,6 @@ impl CapabilityCoordinator {
         *slot = Some(store.clone());
         drop(slot);
         Ok(store)
-    }
-
-    pub(crate) fn prefetch_code_mode(&self, snapshot: &CapabilitySnapshot) {
-        crate::tools::code_mode::Directory::prefetch(
-            snapshot,
-            &self.inner.source_preparation_slots,
-        );
     }
 
     pub(crate) fn build_code_directory(
@@ -1863,7 +1856,7 @@ impl CapabilityCoordinator {
                     return Err(error);
                 }
             };
-            if plan.resource_sources.contains(source) {
+            if binding.resources && plan.resource_sources.contains(source) {
                 resource_bindings.insert(
                     source.clone(),
                     crate::tools::mcp::McpResourceBinding::new(generation.binding())
@@ -1885,7 +1878,7 @@ impl CapabilityCoordinator {
                     continue;
                 }
             };
-            if plan.resource_sources.contains(source_id) {
+            if binding.resources && plan.resource_sources.contains(source_id) {
                 resource_bindings.insert(
                     source_id.clone(),
                     crate::tools::mcp::McpResourceBinding::new(generation.binding())
@@ -1993,6 +1986,40 @@ impl CapabilityCoordinator {
         } else {
             Err(failures)
         }
+    }
+
+    /// A configuration change can be observed during a pinned attempt. Fence
+    /// further sends immediately, leaving settlement and closure to the leases.
+    pub(crate) fn revoke_changed_mcp_bindings(&self, observed: &McpServerBindings) {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("capability state lock poisoned");
+        let _dispatch = self.inner.mcp_invalidation.lock();
+        let inputs = self
+            .inner
+            .resource_inputs
+            .lock()
+            .expect("capability inputs");
+        for generation in &state.mcp_runtimes {
+            let id = generation.server_id();
+            if let Some(active) = inputs.mcp_servers.get(id)
+                && observed.get(id) != Some(active)
+            {
+                generation.connection().retire_activation();
+            }
+        }
+    }
+
+    pub(crate) fn needs_mcp_renewal(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .expect("capability state")
+            .mcp_runtimes
+            .iter()
+            .any(|generation| generation.connection().activation_retired())
     }
 
     pub(crate) fn retire_current_mcp_runtimes(&self) {
@@ -2234,7 +2261,12 @@ impl CapabilityCoordinator {
                     });
                 }
             }
-            if candidate_is_noop(&candidate, &state.snapshot) {
+            if candidate_is_noop(&candidate, &state.snapshot)
+                && !state
+                    .mcp_runtimes
+                    .iter()
+                    .any(|generation| generation.connection().activation_retired())
+            {
                 state.runtime_source_authorities = readiness::next_source_authorities(
                     &state,
                     &self
@@ -2801,6 +2833,10 @@ impl AttemptCapabilityLease {
         self
     }
 
+    pub(crate) fn refresh_code_directory(&mut self) {
+        self.code_directory.take();
+    }
+
     pub(crate) fn model_directory(
         &self,
         declared: &[crate::tools::types::ModelToolDefinition],
@@ -3043,6 +3079,9 @@ body
                 },
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             };
@@ -3840,7 +3879,7 @@ mod mcp_race_tests {
             } else {
                 assert_eq!(
                     snapshot.tool_registry().names(),
-                    [crate::tools::code_mode::NAME]
+                    ["tool_search", crate::tools::code_mode::NAME]
                 );
             }
             assert!(
@@ -4308,7 +4347,7 @@ mod mcp_race_tests {
         let inert = coordinator.commit(candidate).unwrap();
         assert_eq!(
             inert.tool_registry().names(),
-            [crate::tools::code_mode::NAME]
+            ["tool_search", crate::tools::code_mode::NAME]
         );
         let candidate = coordinator
             .prepare_candidate_with_inputs(demanded)
@@ -4406,9 +4445,6 @@ mod mcp_race_tests {
             agent_activation: crate::capabilities::AgentActivation {
                 profile: crate::local_runtime::config::AgentProfileDocument {
                     tools: crate::capabilities::selection::ToolSelectionDocument {
-                        native: crate::local_runtime::config::builtin_root_profile()
-                            .tools
-                            .native,
                         sources: [(
                             crate::capabilities::ToolSourceId::Mcp(server_id.clone()),
                             crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
@@ -4439,6 +4475,9 @@ mod mcp_race_tests {
                     },
                     policy: crate::tools::types::ToolInvocationPolicy::default(),
                     permissions: None,
+                    selection: None,
+                    resources: true,
+                    paused: false,
                     tool_permissions: std::collections::BTreeMap::new(),
                     plugin: None,
                 },
@@ -4484,6 +4523,9 @@ mod mcp_race_tests {
                         },
                         policy: crate::tools::types::ToolInvocationPolicy::default(),
                         permissions: None,
+                        selection: None,
+                        resources: true,
+                        paused: false,
                         tool_permissions: std::collections::BTreeMap::new(),
                         plugin: None,
                     },
@@ -4505,9 +4547,7 @@ mod mcp_race_tests {
             agent_activation: crate::capabilities::AgentActivation {
                 profile: crate::local_runtime::config::AgentProfileDocument {
                     tools: crate::capabilities::selection::ToolSelectionDocument {
-                        native: crate::local_runtime::config::builtin_root_profile()
-                            .tools
-                            .native,
+
                         sources: mcp_servers
                             .keys()
                             .cloned()

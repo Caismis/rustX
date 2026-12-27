@@ -112,19 +112,15 @@ native file and search tools.
 
 Agent resources have exactly two roots: User `~/rustx/.agents` and Workspace
 `<workspace>/.agents`. Workspace same-name resources shadow the complete User
-resource, including malformed higher definitions. Resource existence grants no
-Root authority. Root Native Tools use the `agent.tools.native` exposure map;
-MCP and Managed Python Tools use `agent.tools.sources`. Named Agents own independent
-complete Tool profiles.
+resource, including malformed higher definitions. Root can call `read`, `write`,
+`edit`, `bash`, `ask_user_question`, `present`, `tool_search` and `codemode`.
+Use Bash for file discovery and text search. The remaining operations run in
+[Code Mode](docs/tool-source-selection.md) under their own permissions.
 
-In each source policy, `exposure` selects Direct, Code Mode or disabled, and
-`selection` names the raw Tools or uses `"all"`. An enabled All policy with an
-admitted binding also grants MCP Resources, including for Managed Python. One
-or more grants automatically compose `list_mcp_resources`,
-`list_mcp_resource_templates`, and `read_mcp_resource`. Calls check peer support
-on the bound connection and can negotiate it on demand. Resource contents enter
-context through an explicit Tool call. See [Tool source policies and Code
-Mode](docs/tool-source-selection.md).
+Configure each MCP service in `.agents/mcp.toml`. Omit `selection` to make
+permitted methods available, list exact raw names to narrow access, or set
+`selection = []` to hide all ordinary methods. Set `resources = true` separately
+to allow resource reads. Pausing a service blocks all routes.
 
 Skills are discovered in `<workspace>/.agents/skills` and
 `~/rustx/.agents/skills`. Discovery is recursive, follows file and directory
@@ -136,8 +132,8 @@ The [CFG3 reference](docs/configuration.md) defines the complete ownership model
 
 Absolute paths resolve on the bound Execution Client. A truncated tool result
 can include a full output path there. Use `read` with logical line offsets for
-text or the same tool for supported images. `grep` and `find` honor ignore
-rules and include nonignored hidden files. `ls` lists one directory.
+text or the same tool for supported images. Read-only children can use
+`grep`, `find` and `ls` when their profiles allow them.
 
 This is a user-facing path model, not a general security-sandbox guarantee.
 See the [architecture](docs/architecture.md) and

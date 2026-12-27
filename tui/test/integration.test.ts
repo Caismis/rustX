@@ -28,7 +28,7 @@ import { SourceRepairStatus } from "../src/ui/components/source-repair-status.ts
 import { ProviderEmulator } from "./support/provider-emulator.ts";
 import { TempFixture } from "./support/temp-fixture.ts";
 import { until } from "./support/app-server-peer.ts";
-import { mcpStartupGate, requireMcpStartupSupervisor, startupToolSchema, startupWait } from './support/mcp-startup-gate.ts';
+import { mcpStartupGate, requireMcpStartupSupervisor, requireStartupLeaf, rootToolNames, startupWait } from './support/mcp-startup-gate.ts';
 import { compactionCatalog, compactionModelFields, compactionPrompt, compactionSummary } from '../../test-support/compaction-client-fixture.mts';
 import { renderTranscript } from '../src/ui/components/transcript.ts';
 import { backgroundCompactionStatus } from '../src/ui/components/status.ts';
@@ -58,7 +58,7 @@ function stageNativeBinary(source: string): string {
     const destination = join(staged, basename(binary));
     linkSync(binary, destination);
     const extension = process.platform === "win32" ? ".exe" : "";
-    for (const companion of ["rustx-execution-client", "bash-supervisor", "interactive-supervisor", "workflow-renderer"]) {
+    for (const companion of ["rustx-code-mode-worker", "rustx-execution-client", "bash-supervisor", "interactive-supervisor", "workflow-renderer"]) {
       const name = `${companion}${extension}`;
       const from = join(directory, name);
       if (existsSync(from)) linkSync(from, join(staged, name));
@@ -121,7 +121,7 @@ class ServerFixture {
   workspace(name: string): string {
     const workspace = this.fixture.path(name);
     mkdirSync(workspace, { recursive: true });
-    writeFileSync(join(workspace, "rustx.toml"), '[agent.tools]\nnative = { read = "direct", write = "direct", edit = "direct", find = "direct", grep = "direct", bash = "direct", todo = "direct" }\n[agent.context.time]\nenabled = true\n');
+    writeFileSync(join(workspace, "rustx.toml"), '[agent.context.time]\nenabled = true\n');
     return workspace;
   }
 
@@ -314,6 +314,7 @@ it('early TUI startup waits for live MCP discovery before its first provider req
     fixture = ServerFixture.create('rustx-tui-mcp-startup-', provider.url());
     const cwd = fixture.workspace('selected-source');
     gate = await mcpStartupGate(cwd, t.signal);
+    requireStartupLeaf(cwd);
     const launchCwd = t.mock.method(process, 'cwd', () => cwd);
     const parsed = parseArguments(['--binary', BINARY, '--runtime-root', fixture.runtimeRoot, '--name', 'MCP startup']);
     launchCwd.mock.restore();
@@ -350,8 +351,7 @@ it('early TUI startup waits for live MCP discovery before its first provider req
     const requests = await startupWait(() => provider.requests(), t.signal);
     assert.equal(requests.length, 1);
     const body = requests[0]!.body as { tools: { function: { name: string; parameters: unknown } }[] };
-    assert.deepEqual(body.tools.map(tool => tool.function.name), ['startup_echo', 'fleet_create']);
-    assert.deepEqual(body.tools[0]!.function.parameters, startupToolSchema);
+    assert.deepEqual(body.tools.map(tool => tool.function.name).sort(), rootToolNames);
     assert.equal(gate.calls, 1, 'first admission does not rediscover the prepared source');
     await startupWait(() => provider.releaseGate('startup-request'), t.signal);
     await startupWait(() => until(() => session.state.attempt?.phase.type === 'settled', 'first MCP-enabled attempt settles'), t.signal);
@@ -591,34 +591,26 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
       const saved = await dispatcher.submit('/settings workspace "' + workspace + '" approval full_access');
       assert.equal(saved.kind, "inspect");
       const root = '/settings workspace "' + workspace + '" tools root';
-      for (const edit of ['mode code_only', 'native scheduler code_mode', 'native bash direct']) {
-        const result = await dispatcher.submit(root + ' ' + edit);
-        assert.equal(result.kind, 'inspect');
-        assert.match(result.body, /Saved revision/);
-      }
       const tools = await dispatcher.submit(root);
       assert.equal(tools.kind, 'inspect');
-      assert.match(tools.body, /Saved · next admission[\s\S]*Code Mode · code_only[\s\S]*direct hidden_by_only · script allowed/);
+      assert.match(tools.body, /Saved · next admission[\s\S]*Code Mode · hybrid[\s\S]*direct allowed · script allowed/);
       const source = await host.client.call("configuration/sourcesRead", { target: { kind: "workspace", directory: workspace } }, "source_settings");
       const nativeSource = await materializeSource(source.projection, async(reference,offset)=>(await host.client.call('configuration/sourceValueRead',{target:{kind:'workspace',directory:workspace},reference,offset,max_bytes:65536},'source_value_chunk')).chunk,()=>true);
       assert.equal(nativeSource.workspace?.authored?.approval_mode, "full_access");
-      assert.equal(nativeSource.workspace?.authored?.agent?.tools?.mode, 'code_only');
-      assert.equal(nativeSource.workspace?.authored?.agent?.tools?.native?.bash, 'direct');
-      assert.equal(nativeSource.workspace?.authored?.agent?.tools?.native?.scheduler, 'code_mode');
-      assert.equal(nativeSource.prospective_resources?.main?.routes.native.read?.direct, 'hidden_by_only');
+      assert.equal(nativeSource.prospective_resources?.main?.routes.native.read?.direct, 'allowed');
       const settings = async (action: string) => {
         const result = await dispatcher.submit(`/settings workspace "${workspace}" tools ${action}`);
         assert.equal(result.kind, 'inspect', JSON.stringify(result));
         return result.body;
       };
       assert.match(await settings('agent reviewer'), /Code Mode · direct/);
-      assert.match(await settings('agent reviewer copy root'), /Code Mode · code_only · Todo · direct/);
+      assert.match(await settings('agent reviewer copy root'), /Code Mode · hybrid · Todo · code_mode/);
       assert.match(await settings('agent reviewer save'), /Saved revision/);
-      assert.match(await settings('agent reviewer'), /Code Mode · code_only[\s\S]*Inspect changes/);
+      assert.match(await settings('agent reviewer'), /Code Mode · hybrid[\s\S]*Inspect changes/);
       assert.match(await settings('workflow review 1 clear'), /Candidate[\s\S]*Builtin Tools · \{\}/);
       assert.match(await settings('workflow review 1 save'), /Saved revision/);
       assert.match(await settings('workflow review 1'), /Saved · reviewer[\s\S]*Builtin Tools · \{\}/);
-      assert.match(await settings('workflow review 1 inherit tools'), /Candidate[\s\S]*direct hidden_by_only · script allowed/);
+      assert.match(await settings('workflow review 1 inherit tools'), /Candidate[\s\S]*direct allowed · script allowed/);
       assert.match(await settings('workflow review 1 discard'), /Draft discarded/);
       assert.equal((await host.client.call("session/list", { offset: 0, limit: 32 }, "sessions")).sessions.length, 0);
       assert.equal(host.attached.length, 0);
@@ -1305,7 +1297,7 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
   const workspace = server.workspace("parent");
   const config = join(server.home, "rustx/rustx.toml");
   writeFileSync(config, 'approval_mode = "full_access"\n' + readFileSync(config, 'utf8'));
-  writeFileSync(join(workspace, "rustx.toml"), '[agent]\nagents = ["researcher"]\n[agent.tools]\nmode = "direct"\nnative = { ask_user_question = "direct" }\n');
+  writeFileSync(join(workspace, "rustx.toml"), '[agent]\nagents = ["researcher"]\n');
   mkdirSync(join(workspace, ".agents/agents"), { recursive: true });
   writeFileSync(join(workspace, ".agents/agents/researcher.toml"), 'description = "Research history"\ninstructions = "Inspect canonical child history"\n[tools]\nnative = { ask_user_question = "direct" }\n');
   const launch = server.launch('parent', 'unrelated');
@@ -1479,7 +1471,7 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native Agent interrup
   const workspace = server.workspace("parent");
   const config = join(server.home, "rustx/rustx.toml");
   writeFileSync(config, 'approval_mode = "full_access"\n' + readFileSync(config, 'utf8'));
-  writeFileSync(join(workspace, "rustx.toml"), '[agent]\nagents = ["reviewer"]\n[agent.tools]\nmode = "direct"\n');
+  writeFileSync(join(workspace, "rustx.toml"), '[agent]\nagents = ["reviewer"]\n');
   mkdirSync(join(workspace, ".agents/agents"), { recursive: true });
   writeFileSync(join(workspace, ".agents/agents/reviewer.toml"), 'description = "Review"\ninstructions = "Inspect the workspace"\n[tools]\nnative = { read = "direct" }\n');
   const launch = server.launch('parent');

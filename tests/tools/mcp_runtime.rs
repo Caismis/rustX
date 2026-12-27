@@ -55,6 +55,9 @@ chat_reasoning_replay = "omit"
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         }
@@ -308,6 +311,9 @@ chat_reasoning_replay = "omit"
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         };
@@ -487,6 +493,9 @@ chat_reasoning_replay = "omit"
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         };
@@ -580,6 +589,9 @@ chat_reasoning_replay = "omit"
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         };
@@ -786,7 +798,8 @@ chat_reasoning_replay = "omit"
                 },
             }),
         );
-        let session = serde_json::json!({"agent_id": "agent-46", "agent": {"model": {"model": "local/composed-model"}, "tools": {"sources": {"exa-local": {"exposure":"direct","selection":"all"}}}}});
+        let session = serde_json::json!({"agent_id": "agent-46", "agent": {"model": {"model": "local/composed-model"}}});
+        crate::launch_fixture::require_mcp_leaf(&workspace, "inspect_local", "exa-local", "echo");
         let config_path = root.path().join("rustx.toml");
         crate::launch_fixture::write_document(
             &config_path,
@@ -819,7 +832,7 @@ chat_reasoning_replay = "omit"
 
         let snapshot = runtime.capability().current_snapshot();
         let mcp_tools = snapshot
-            .tool_registry()
+            .available_tools()
             .definitions()
             .iter()
             .filter(|definition| {
@@ -887,6 +900,9 @@ chat_reasoning_replay = "omit"
                 },
                 policy: ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             },
@@ -954,6 +970,9 @@ chat_reasoning_replay = "omit"
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         }
@@ -1343,6 +1362,9 @@ chat_reasoning_replay = "omit"
                 },
                 policy: ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             }
@@ -1769,6 +1791,9 @@ async fn measure_configured_http_mcp() {
         },
         policy: rustx::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: std::collections::BTreeMap::new(),
         plugin: None,
     };

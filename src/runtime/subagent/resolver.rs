@@ -1754,6 +1754,9 @@ mod tests {
             },
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         };
@@ -1841,6 +1844,9 @@ mod tests {
                 },
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             };
@@ -2701,6 +2707,9 @@ mod tests {
                 },
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             },
@@ -2950,6 +2959,9 @@ mod tests {
             },
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions,
             plugin: Some(PluginServerOrigin {
                 provenance: provenance.clone(),
@@ -2985,6 +2997,7 @@ mod tests {
                 source: None,
                 annotations: None,
                 plugin: Some(Box::new(PluginToolOrigin {
+                    managed_python: false,
                     provenance: provenance.clone(),
                     raw_server: raw_server.to_owned(),
                     raw_tool: raw_tool.to_owned(),

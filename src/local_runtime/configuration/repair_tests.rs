@@ -66,104 +66,6 @@ fn saving_a_provider_before_its_first_model_is_valid_editable_configuration() {
 }
 
 #[test]
-fn source_policy_writes_replace_whole_entries_and_deletion_restores_inheritance() {
-    use crate::local_runtime::configuration::settings::SourceMutation;
-    use serde_json::json;
-
-    let fixture = Fixture::new();
-    let user = format!(
-        "{USER}\n[agent.tools.sources.docs]\nexposure = 'direct'\nselection = 'all'\n[agent.tools.sources.other]\nexposure = 'direct'\nselection = ['lookup']\n"
-    );
-    fixture.write(&SourceTarget::User, &user);
-    fixture.write(&fixture.workspace, "");
-    let read = || {
-        fixture
-            .manager
-            .read_source_settings(&fixture.workspace)
-            .unwrap()
-    };
-    let docs = |settings: &super::super::settings::SourceSettings| {
-        let agent = settings.resolved.as_ref().unwrap().agent.as_ref().unwrap();
-        serde_json::to_value(agent.tools.as_ref().unwrap()).unwrap()["sources"]["docs"].clone()
-    };
-    let mutation = |authored| {
-        json!({
-            "kind":"config", "mutation":{"unit":"source_tools","id":"docs","authored":authored}
-        })
-    };
-    let initial = read();
-    let inherited = json!({"exposure":"direct","selection":"all"});
-    assert_eq!(docs(&initial), inherited);
-    assert!(matches!(
-        initial.provenance["agent.tools.sources.docs"],
-        super::super::Origin::User { .. }
-    ));
-    for invalid in [
-        json!("all"),
-        json!(["fetch"]),
-        json!(["direct", "all"]),
-        json!({"exposure":{"direct":null},"selection":"all"}),
-        json!({"exposure":"direct","selection":{"all":null}}),
-        json!({"exposure":"disabled"}),
-        json!({"exposure":"direct","selection":[]}),
-    ] {
-        assert!(serde_json::from_value::<SourceMutation>(mutation(invalid)).is_err());
-    }
-
-    let mut revision = initial.workspace.unwrap().revision;
-    for exposure in ["code_mode", "disabled"] {
-        let policy = json!({"exposure":exposure,"selection":["fetch"]});
-        revision = fixture
-            .manager
-            .write_source_settings(
-                &fixture.workspace,
-                &revision,
-                serde_json::from_value(mutation(policy.clone())).unwrap(),
-            )
-            .unwrap();
-        let updated = read();
-        assert_eq!(docs(&updated), policy);
-        assert!(matches!(
-            updated.provenance["agent.tools.sources.docs"],
-            super::super::Origin::Workspace { .. }
-        ));
-        let workspace = updated.workspace.unwrap();
-        assert_eq!(workspace.revision, revision);
-        let authored = workspace
-            .authored
-            .unwrap()
-            .agent
-            .unwrap()
-            .tools
-            .unwrap()
-            .sources
-            .unwrap();
-        assert_eq!(authored.len(), 1);
-        let stored: RuntimeLayer =
-            crate::toml_authoring::parse(fixture.read(&fixture.workspace).as_bytes()).unwrap();
-        assert_eq!(
-            stored.agent.unwrap().tools.unwrap().sources.unwrap(),
-            authored
-        );
-    }
-    fixture
-        .manager
-        .write_source_settings(
-            &fixture.workspace,
-            &revision,
-            serde_json::from_value(mutation(serde_json::Value::Null)).unwrap(),
-        )
-        .unwrap();
-    let cleared = read();
-    assert_eq!(docs(&cleared), inherited);
-    assert!(matches!(
-        cleared.provenance["agent.tools.sources.docs"],
-        super::super::Origin::User { .. }
-    ));
-    assert_eq!(fixture.read(&SourceTarget::User), user);
-}
-
-#[test]
 fn automatic_repair_does_not_turn_a_rejected_source_policy_into_a_grant() {
     let fixture = Fixture::new();
     fixture.write(&SourceTarget::User, USER);
@@ -174,7 +76,10 @@ fn automatic_repair_does_not_turn_a_rejected_source_policy_into_a_grant() {
         "[agent.tools.sources]\ndocs = { exposure = 'direct', selection = 'all', enabled = false }\n",
     ] {
         fixture.write(&fixture.workspace, policy);
-        assert_eq!(changes(policy), [] as [ConfigRepairChange; 0]);
+        assert!(matches!(
+            plan(policy.as_bytes()),
+            Err(Uneditable::ObsoleteTools)
+        ));
         assert!(
             fixture
                 .manager
@@ -309,47 +214,10 @@ fn removed(object_path: &str) -> ConfigRepairChange {
     }
 }
 
-fn tool(position: u32, name: &str, reason: NativeToolRemoval) -> ConfigRepairChange {
-    ConfigRepairChange::RemovedNativeTool {
-        position,
-        name: Some(name.into()),
-        reason,
-    }
-}
-
-fn unknown_tool(position: u32) -> ConfigRepairChange {
-    ConfigRepairChange::RemovedNativeTool {
-        position,
-        name: None,
-        reason: NativeToolRemoval::Unknown,
-    }
-}
-
 #[test]
-fn the_issue_example_converges_to_its_documented_result() {
-    let before = "[agent.tools.native]\nread = 'direct'\nold_tool = 'direct'\ngrep = 'code_mode'\n\n[agent.context.time]\nenabled = true\nunknown_permission = true\n\n[native_tools.old_tool]\napproval = \"always\"\n";
-    let plan = plan(before.as_bytes()).unwrap();
-    assert_eq!(
-        String::from_utf8(plan.candidate.clone()).unwrap(),
-        "[agent.tools.native]\nread = 'direct'\ngrep = 'code_mode'\n\n[agent.context.time]\nenabled = true\n"
-    );
-    assert_eq!(
-        plan.changes,
-        vec![removed(""), removed("agent.context.time"), unknown_tool(1),]
-    );
-    assert_eq!(
-        changes(std::str::from_utf8(&plan.candidate).unwrap()),
-        [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
-    );
-}
-
-#[test]
-fn the_rule_anchors_are_typed_source_schema_fields() {
+fn root_selection_is_absent_from_the_authoring_schema() {
     let schema = source_schema();
-    let [agent, tools, builtin] = BUILTIN_SELECTION_PATH;
-    assert!(schema["properties"][agent].is_object());
-    assert!(schema["$defs"]["AgentProfileLayer"]["properties"][tools].is_object());
-    assert!(schema["$defs"]["ToolsLayer"]["properties"][builtin].is_object());
+    assert!(schema["$defs"]["AgentProfileLayer"]["properties"]["tools"].is_null());
 }
 
 #[test]
@@ -437,10 +305,6 @@ fn dynamic_identities_and_opaque_request_params_are_never_fields() {
 [models."local/a".profiles."fast-🚀"]
 request_params = '{{"unknown_vendor_key":{{"nested":[1,2]}},"x-api-key":"SECRET_PARAM"}}'
 
-[agent.tools.sources."mcp:docs"]
-exposure = 'direct'
-selection = ["search", "fetch"]
-
 [environment]
 CUSTOM_TOKEN = "SECRET_ENV"
 "weird.name" = "v"
@@ -467,76 +331,8 @@ CUSTOM_TOKEN = "SECRET_ENV"
 
 #[test]
 fn comments_and_unrelated_bytes_survive_deletions() {
-    let text = "# head comment\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.tools]\n# list comment\n[agent.tools.native]\nread = 'direct' # first\nnope = 'direct'\ngrep = 'direct'\n";
-    let repaired = candidate(text);
-    assert_eq!(
-        repaired,
-        "# head comment\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\n\n[agent.tools]\n# list comment\n[agent.tools.native]\nread = 'direct' # first\ngrep = 'direct'\n"
-    );
-}
-
-#[test]
-fn native_tool_entries_are_classified_by_the_native_domain() {
-    use crate::capabilities::selection::{BuiltinSelectionClass, classify_builtin_selection};
-    let ordinary = crate::capabilities::selection::BUILTIN_TOOL_NAMES
-        .map(str::to_owned)
-        .to_vec();
-    assert!(
-        ordinary
-            .iter()
-            .all(|name| classify_builtin_selection(name) == BuiltinSelectionClass::Ordinary)
-    );
-    let controls = crate::tools::native::AGENT_CONTROL_TOOL_NAMES;
-    let plugins: Vec<&str> = std::iter::once(crate::tools::native::TODO_TOOL_NAME)
-        .chain(crate::tools::native::GOAL_TOOL_NAMES.iter().copied())
-        .chain(crate::tools::native::SCHEDULE_TOOL_NAMES.iter().copied())
-        .collect();
-    let mut selection: Vec<String> = ordinary.clone();
-    selection.extend(controls.iter().map(|name| (*name).to_owned()));
-    selection.extend(plugins.iter().map(|name| (*name).to_owned()));
-    selection.push("job_list".into());
-    selection.push("not_a_native_tool".into());
-    selection.push(String::new());
-    let text = format!(
-        "[agent.tools.native]\n{}\n",
-        selection
-            .iter()
-            .map(|name| format!("{name:?} = 'direct'"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
-    let position = |name: &str| {
-        u32::try_from(selection.iter().rposition(|entry| entry == name).unwrap()).unwrap()
-    };
-    let mut expected: Vec<_> = controls
-        .iter()
-        .map(|name| tool(position(name), name, NativeToolRemoval::AgentControl))
-        .collect();
-    expected.extend(
-        plugins
-            .iter()
-            .map(|name| tool(position(name), name, NativeToolRemoval::PluginOwned)),
-    );
-    expected.push(tool(
-        position("job_list"),
-        "job_list",
-        NativeToolRemoval::Derived,
-    ));
-    expected.push(unknown_tool(position("not_a_native_tool")));
-    expected.push(unknown_tool(position("")));
-    assert_eq!(changes(&text), expected);
-    let repaired: RuntimeLayer = crate::toml_authoring::parse(candidate(&text).as_bytes()).unwrap();
-    assert_eq!(
-        repaired.agent.unwrap().tools.unwrap().native.unwrap(),
-        ordinary
-            .into_iter()
-            .map(|name| (name, crate::capabilities::selection::SourceExposure::Direct))
-            .collect::<BTreeMap<_, _>>()
-    );
-    assert_eq!(
-        changes("[agent.tools]\nnative = [\"read\", 3, \"read\"]\n"),
-        [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
-    );
+    let text = "# head comment\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.context.time]\n# user preference\nenabled = true\n";
+    assert_eq!(candidate(text), text.replace("stale = 'x'\n", ""));
 }
 
 #[test]
@@ -978,20 +774,6 @@ fn the_ledger_forgets_the_least_recent_workspace_beyond_its_bound() {
                 directory: format!("/w/{MAX_LEDGER_WORKSPACES}").into()
             })
             .is_some()
-    );
-}
-
-#[test]
-fn inline_tool_removals_preserve_other_exposures() {
-    let repaired = candidate(
-        "[agent.tools]\nnative = { read = 'direct', nope = 'direct', grep = 'disabled' }\n",
-    );
-    let repaired: RuntimeLayer = crate::toml_authoring::parse(repaired.as_bytes()).unwrap();
-    let builtin = repaired.agent.unwrap().tools.unwrap().native.unwrap();
-    assert_eq!(builtin.len(), 2);
-    assert_eq!(
-        builtin["grep"],
-        crate::capabilities::selection::SourceExposure::Disabled
     );
 }
 
@@ -3329,13 +3111,6 @@ ZSECRETZ_ENV = "zsecretz-value"
 [agent.model]
 model = "zsecretz-provider/zsecretz-model"
 
-[agent.tools]
-native = {read = 'direct', zsecretz_tool = 'direct', "zsecretz-\u0007-tool" = 'direct'}
-
-[agent.tools.sources."mcp:zsecretz-source"]
-exposure = 'direct'
-selection = ["zsecretz_search"]
-
 [zsecretz_table]
 zsecretz_nested = "zsecretz-value"
 "#;
@@ -3371,11 +3146,9 @@ fn receipts_never_carry_authored_identities_keys_or_tool_names() {
             removed("providers.*"),
             removed("models.*"),
             removed("models.*.profiles.*"),
-            unknown_tool(1),
-            unknown_tool(2),
         ]
     );
-    assert_eq!(receipt.changed_count, 8);
+    assert_eq!(receipt.changed_count, 6);
     assert_no_sentinel(&receipt);
     let repaired = fixture.read(&SourceTarget::User);
     for kept in [
@@ -3384,17 +3157,9 @@ fn receipts_never_carry_authored_identities_keys_or_tool_names() {
         "[models.\"zsecretz-provider/zsecretz-model\".profiles.\"zsecretz-profile\"]",
         "request_params = '{\"zsecretz_param\":\"zsecretz-value\"}'",
         "ZSECRETZ_ENV = \"zsecretz-value\"",
-        "read = 'direct'",
     ] {
         assert!(repaired.contains(kept), "{kept} was lost:\n{repaired}");
     }
-    let document: toml::Value = repaired.parse().unwrap();
-    let source = &document["agent"]["tools"]["sources"]["mcp:zsecretz-source"];
-    assert_eq!(source["exposure"].as_str(), Some("direct"));
-    assert_eq!(
-        source["selection"].as_array().unwrap(),
-        &[toml::Value::from("zsecretz_search")]
-    );
     assert!(
         !repaired.contains("mcp_tool_policies"),
         "obsolete overlay survived:\n{repaired}"
@@ -3442,28 +3207,6 @@ fn unresolved_receipts_never_carry_authored_identities_or_values() {
 }
 
 #[test]
-fn known_native_tool_removals_keep_their_native_identity() {
-    let control = crate::tools::native::AGENT_CONTROL_TOOL_NAMES[0];
-    let plugin = crate::tools::native::TODO_TOOL_NAME;
-    let text = format!(
-        "[agent.tools.native]\ngrep = 'direct'\n{control} = 'direct'\n{plugin} = 'direct'\njob_list = 'direct'\nzsecretz = 'direct'\n"
-    );
-    assert_eq!(
-        changes(&text),
-        vec![
-            tool(1, control, NativeToolRemoval::AgentControl),
-            tool(2, plugin, NativeToolRemoval::PluginOwned),
-            tool(3, "job_list", NativeToolRemoval::Derived),
-            unknown_tool(4),
-        ]
-    );
-    assert_eq!(
-        changes("[agent.tools.native]\nGREP = 'direct'\n"),
-        vec![unknown_tool(0)]
-    );
-}
-
-#[test]
 fn schema_paths_are_native_and_bounded() {
     let mut text = String::new();
     for index in 0..(MAX_RECEIPT_CHANGES * 2) {
@@ -3476,9 +3219,7 @@ fn schema_paths_are_native_and_bounded() {
     let planned = changes(&text);
     assert_eq!(planned.len(), MAX_RECEIPT_CHANGES * 2);
     for change in &planned {
-        let ConfigRepairChange::RemovedField { object_path } = change else {
-            panic!("a removed field");
-        };
+        let ConfigRepairChange::RemovedField { object_path } = change;
         assert_eq!(object_path, "providers.*");
         assert!(object_path.chars().count() <= MAX_PATH_CHARS);
     }
@@ -4840,15 +4581,8 @@ fn standalone_hooks_cfg3_policy_and_catalog_share_order_identity_and_validation(
     let fixture = Fixture::new();
     let command =
         "phase='pre_tool_use'\ndeadline_seconds=1\n[handler]\ntype='command'\nargv=['true']\n";
-    let inline_handler = command.replace("[handler]", "[hooks.handler]");
-    fixture.write(
-        &SourceTarget::User,
-        &format!("{USER}\n[[hooks]]\nid='inline-user'\n{inline_handler}"),
-    );
-    fixture.write(
-        &fixture.workspace,
-        &format!("[[hooks]]\nid='inline-workspace'\n{inline_handler}"),
-    );
+    fixture.write(&SourceTarget::User, USER);
+    fixture.write(&fixture.workspace, "");
     let user_root = fixture
         .manager
         .resource_root(&SourceTarget::User)
@@ -4878,23 +4612,27 @@ fn standalone_hooks_cfg3_policy_and_catalog_share_order_identity_and_validation(
             .iter()
             .map(|rule| rule.id.as_str())
             .collect::<Vec<_>>(),
-        ["inline-user", "a", "z", "inline-workspace", "a", "z"]
+        ["a", "z", "a", "z"]
     );
     for target in [&SourceTarget::User, &fixture.workspace] {
         let (rows, _) = fixture.manager.hook_catalog(target, None).unwrap();
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 2);
         assert_eq!(
-            std::path::Path::new(&rows[1].source_file),
+            std::path::Path::new(&rows[0].source_file),
             fixture.manager.resource_root(target).join("hooks/a.toml")
         );
-        assert_eq!(rows[1].source, target.scope());
+        assert_eq!(rows[0].source, target.scope());
         assert!(
             prospective
                 .source_revisions
-                .contains_key(std::path::Path::new(&rows[1].source_file))
+                .contains_key(std::path::Path::new(&rows[0].source_file))
         );
     }
-    std::fs::write(user_root.join("inline-user.toml"), command).unwrap();
+    std::fs::write(
+        user_root.join("invalid.toml"),
+        format!("id='inline-user'\n{command}"),
+    )
+    .unwrap();
     assert!(
         fixture
             .manager
@@ -4907,12 +4645,11 @@ fn standalone_hooks_cfg3_policy_and_catalog_share_order_identity_and_validation(
             .capture_application(&session_input(&fixture), None)
             .is_err()
     );
-    let error = fixture
-        .manager
-        .hook_catalog(&SourceTarget::User, None)
-        .unwrap_err();
     assert!(
-        matches!(error, SettingsError::InvalidHookSource { reason, .. } if reason.contains("duplicate hook id 'inline-user'"))
+        fixture
+            .manager
+            .hook_catalog(&SourceTarget::User, None)
+            .is_err()
     );
     let view = fixture
         .manager
@@ -4929,9 +4666,17 @@ fn hook_catalog_withholds_rules_with_invalid_grants_or_budgets() {
         "[phase_budget_seconds]\nsession_start=0",
     ] {
         let fixture = Fixture::new();
-        fixture.write(&SourceTarget::User, &format!(
-            "{USER}\n[[hooks]]\nid='gate'\nphase='session_start'\ndeadline_seconds=1\nhandler={{type='command',argv=['true']}}\n{extra}\n"
-        ));
+        fixture.write(&SourceTarget::User, &format!("{USER}\n{extra}\n"));
+        let root = fixture
+            .manager
+            .resource_root(&SourceTarget::User)
+            .join("hooks");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("gate.toml"),
+            "phase='session_start'\ndeadline_seconds=1\nhandler={type='command',argv=['true']}\n",
+        )
+        .unwrap();
         assert!(
             fixture
                 .manager
@@ -5021,6 +4766,9 @@ fn standalone_hooks_cfg3_capture_rejects_discovery_changes_after_policy_snapshot
 fn obsolete_tool_grants_require_an_explicit_rewrite() {
     for text in [
         "[agent.plugins.todo]\nenabled = true",
+        "[agent.tools]\nmode='hybrid'",
+        "[agent.tools.native]\nbash='disabled'",
+        "[agent.tools.sources.docs]\nexposure='disabled'",
         "[agent.tools.derived]",
         "[agent.tools.builtin]\nread = 'direct'",
         "agent.tools.codemode = 'on'",

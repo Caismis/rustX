@@ -5,7 +5,6 @@
 //! bound source bytes (one exact revision)
 //!   -> editable toml_edit document            syntax error: unresolved, unchanged
 //!   -> eligible edits, one finite pass        schema-unknown fields/tables,
-//!                                             illegal agent.tools.native entries
 //!   -> candidate validation                   production strict source parser,
 //!                                             source restrictions, native semantics
 //!   -> backup, CAS, staged atomic publication  or the source stays unchanged
@@ -56,20 +55,6 @@ const MAX_DIAGNOSTIC_CHARS: usize = 512;
 const MAX_LEDGER_WORKSPACES: usize = 64;
 pub(crate) const BACKUP_DIRECTORY: &str = "configuration-backups";
 
-/// Why a Native Tool selection entry was removed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum NativeToolRemoval {
-    /// No native Tool of the root selection plane has this name.
-    Unknown,
-    /// Automatically composed Jobs or MCP Resources.
-    Derived,
-    /// An Agent control Tool composed automatically when agents are admitted.
-    AgentControl,
-    /// A Tool owned by a Plugin and selected through its native group.
-    PluginOwned,
-}
-
 /// One deterministic edit of an authored source, in native vocabulary only:
 /// never an authored key, identity or value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -82,15 +67,6 @@ pub enum ConfigRepairChange {
         /// property names, `*` for an open-map identity and `[n]` for a
         /// zero-based array position; empty for the document root.
         object_path: String,
-    },
-    /// An illegal `agent.tools.native` element was deleted.
-    RemovedNativeTool {
-        /// The element's zero-based position in the authored selection.
-        position: u32,
-        /// The native Tool identity the element names; null when `reason`
-        /// is `unknown`, since a name no native Tool has is authored text.
-        name: Option<String>,
-        reason: NativeToolRemoval,
     },
 }
 
@@ -267,50 +243,12 @@ pub(crate) fn plan(bytes: &[u8]) -> Result<RepairPlan, Uneditable> {
     };
     walker.walk_table(walker.root, document.as_table_mut());
     changes.append(&mut walker.changes);
-    repair_builtin_selection(&mut document, &mut changes);
     let candidate = if changes.is_empty() {
         bytes.to_vec()
     } else {
         document.to_string().into_bytes()
     };
     Ok(RepairPlan { changes, candidate })
-}
-
-const BUILTIN_SELECTION_PATH: [&str; 3] = ["agent", "tools", "native"];
-
-fn repair_builtin_selection(document: &mut DocumentMut, changes: &mut Vec<ConfigRepairChange>) {
-    use crate::capabilities::selection::{BuiltinSelectionClass, classify_builtin_selection};
-    let [agent, tools, builtin] = BUILTIN_SELECTION_PATH;
-    let Some(entries) = document
-        .as_table_mut()
-        .get_mut(agent)
-        .and_then(Item::as_table_like_mut)
-        .and_then(|table| table.get_mut(tools))
-        .and_then(Item::as_table_like_mut)
-        .and_then(|table| table.get_mut(builtin))
-        .and_then(Item::as_table_like_mut)
-    else {
-        return;
-    };
-    let mut removed = Vec::new();
-    for (index, (name, _)) in entries.iter().enumerate() {
-        let reason = match classify_builtin_selection(name) {
-            BuiltinSelectionClass::Ordinary => continue,
-            BuiltinSelectionClass::AgentControl => NativeToolRemoval::AgentControl,
-            BuiltinSelectionClass::Derived => NativeToolRemoval::Derived,
-            BuiltinSelectionClass::PluginOwned(_) => NativeToolRemoval::PluginOwned,
-            BuiltinSelectionClass::Unknown => NativeToolRemoval::Unknown,
-        };
-        removed.push(name.to_owned());
-        changes.push(ConfigRepairChange::RemovedNativeTool {
-            position: u32::try_from(index).unwrap_or(u32::MAX),
-            name: (reason != NativeToolRemoval::Unknown).then(|| name.to_owned()),
-            reason,
-        });
-    }
-    for name in removed {
-        entries.remove(&name);
-    }
 }
 
 enum Shape<'a> {
@@ -497,9 +435,6 @@ impl<'s> Walker<'s> {
     }
 
     fn walk_table(&mut self, schema: &'s Value, table: &mut dyn TableLike) {
-        if self.path == ["agent", "tools", "sources", "*"] {
-            return;
-        }
         let Some(schema) = self.select(schema, &Shape::Table(table)) else {
             return;
         };

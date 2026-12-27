@@ -1449,3 +1449,44 @@ it("shows the MCP destination as plain text and keeps opening distinct from sett
   assert.match(scalarValidationError({ type: "text", format: "email" }, "bad@@example.org")!, /email/);
   assert.equal(scalarValidationError({ type: "text", format: "email" }, "a+b@example.org"), undefined);
 });
+
+it("keeps native recommendations as drafts, submits tab indices and accepts a custom replacement", () => {
+  const spec: QuestionnaireSpecification = { questions: [
+    { header: "Review", question: "Choose a review", answer: { type: "single_choice", allow_custom: true,
+      options: [{ label: "Quick (Recommended)", description: "Check changed files" }, { label: "Full", description: "" }] } },
+    { header: "notes", question: "Any constraints?", answer: { type: "text" } },
+  ] };
+  const responses: QuestionnaireResponse[] = [];
+  const view = singleOverlay(spec, reply => responses.push(reply));
+  const first = view.render(100).map(plainText).join("\n");
+  assert.match(first, /\[Review\].*notes/);
+  assert.match(first, /●.*Quick/);
+  assert.match(first, /Check changed files/);
+  assert.deepEqual(responses, []);
+  focusCustom(view, 2);
+  view.handleInput("Other");
+  view.handleInput("\t");
+  assert.match(view.render(100).map(plainText).join("\n"), /Review.*\[notes\]/);
+  submitSingle(view);
+  assert.deepEqual(responses, [{ type: "submitted", value: { answers: [
+    { question_index: 0, answer: { type: "custom", value: { answer: "Other" } } },
+  ] } }]);
+});
+
+it("selects native multi-choice recommendations only for native questions", () => {
+  const spec = singleQuestionnaire(questionnaire().questions[1]!);
+  const answer = spec.questions[0]!.answer;
+  assert.equal(answer.type, "multi_choice");
+  answer.options[1]!.label = "Comments (Recommended)";
+  for (const requester of [NATIVE_REQUESTER, MCP_REQUESTER]) {
+    const responses: QuestionnaireResponse[] = [];
+    const view = new QuestionnaireOverlay({ interactionId: "choices", questionnaire: spec, requester,
+      onSubmit: reply => responses.push(reply), onDecline() {}, onInterrupt() {} });
+    assert.deepEqual(responses, []);
+    if (requester === MCP_REQUESTER) view.handleInput(" ");
+    submitSingle(view);
+    assert.deepEqual(responses, [{ type: "submitted", value: { answers: [
+      { question_index: 0, answer: { type: "options", value: { option_indices: [requester === MCP_REQUESTER ? 0 : 1] } } },
+    ] } }]);
+  }
+});

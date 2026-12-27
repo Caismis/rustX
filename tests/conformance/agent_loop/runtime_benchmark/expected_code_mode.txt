@@ -1,6 +1,7 @@
 Code Mode
-Agent Status updates supersede this initial directory. Use return await api() for the current overview, api('tool') for signatures and api('namespace') to discover tools. MCP connects in the background. Named calls and scoped lookups wait for the source. Unscoped searchTools(query) and ALL_TOOLS cover resolved tools only. Emit results with return, text or image. Inspect returned business errors, including MCP isError, content and structuredContent. Text blocks remain text.
+Use top-level tool_search for missing signatures. Call known methods with await tools.<name>(args) in codemode. Agent Status updates supersede this directory.
 Namespaces
-- fleet — Create a stopped Fleet or collaborate with peers during an active Run.
+- goal — Manage the active conversation goal.
 - jobs — Inspect and control background jobs.
+- scheduler — Manage scheduled tasks.
 - todo — Track the current task list.

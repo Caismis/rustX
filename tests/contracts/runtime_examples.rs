@@ -222,10 +222,6 @@ fn committed_example_skill_is_found_by_project_agents_discovery() {
 
 #[test]
 fn plug641_p7_documented_example_loads_and_routes() {
-    use rustx::capabilities::{
-        ToolSourceId,
-        selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection},
-    };
     use rustx::local_runtime::configuration::{
         SessionConfigInput, UserConfigManager, UserConfigSources,
     };
@@ -282,33 +278,16 @@ fn plug641_p7_documented_example_loads_and_routes() {
         .collect();
     assert_eq!(servers, ["plugin:cad:reference", "plugin:cad:tools"]);
 
-    let selectors = &resolved.config().agent.tools.sources;
-    assert_eq!(selectors.len(), 1);
-    let Some((
-        ToolSourceId::Mcp(registration),
-        SourcePolicyDocument {
-            exposure: SourceExposure::Direct,
-            selection: SourceToolSelection::Exact(tools),
-            tool_exposure,
-            ..
-        },
-    )) = selectors.first_key_value()
-    else {
-        panic!("expected one exact MCP selection, got {selectors:?}");
-    };
-    assert!(tool_exposure.is_empty());
-    assert_eq!(registration.as_str(), servers[1]);
-    let tools = tools.as_slice();
-    assert_eq!(tools, &["search"]);
+    let registration = rustx::runtime::identity::McpServerId::new(servers[1]);
     let identity = PluginToolIdentity {
         registration: registration.clone(),
         plugin: plugin.reference.name.clone(),
         raw_server: "tools".into(),
-        raw_tool: tools[0].clone(),
+        raw_tool: "search".into(),
     };
     let aliases = allocate(&std::collections::BTreeSet::default(), &[identity]).unwrap();
     assert_eq!(
-        aliases[&(registration.clone(), "search".into())],
+        aliases[&(registration, "search".into())],
         "mcp__cad__tools__search"
     );
 }

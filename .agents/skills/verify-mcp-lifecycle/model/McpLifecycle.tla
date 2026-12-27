@@ -18,6 +18,7 @@ CatalogInit ==
   [generation |-> 1, epoch |-> 0, listing |-> 0, captured |-> NoCapture,
    cached |-> NoCapture, validated |-> [r \in Readers |-> NoCapture],
    observed |-> NoCapture, enqueued |-> NoCapture, enqueueEpoch |-> 0,
+   grant |-> 1, admitted |-> [r \in Readers |-> 0], sentGrant |-> 0, liveGrant |-> 0,
    enqueueGeneration |-> 0, accepted |-> NoCapture]
 
 RetirementInit ==
@@ -128,8 +129,9 @@ FinishListing ==
 CatalogReuse(r) ==
   /\ InScenario("catalog")
   /\ state.listing = 0 /\ state.cached = Capture
+  /\ state.grant # 0
   /\ state.validated[r] # state.cached
-  /\ state' = [state EXCEPT !.validated[r] = state.cached, !.observed = Capture,
+  /\ state' = [state EXCEPT !.validated[r] = state.cached, !.admitted[r] = state.grant, !.observed = Capture,
                              !.accepted = state.cached]
 CatalogInvalidation ==
   /\ InScenario("catalog")
@@ -139,12 +141,20 @@ ReplaceTransport ==
   /\ InScenario("catalog")
   /\ state.generation = 1 /\ state.epoch < MaxEpoch
   /\ state' = [state EXCEPT !.generation = 2, !.epoch = @ + 1]
+Revoke ==
+  /\ InScenario("catalog") /\ state.grant = 1
+  /\ state' = [state EXCEPT !.grant = 0]
+Regrant ==
+  /\ InScenario("catalog") /\ state.grant = 0
+  /\ state' = [state EXCEPT !.grant = 2]
 Enqueue(r) ==
   /\ InScenario("catalog")
   /\ state.validated[r] # NoCapture /\ state.validated[r] = Capture
+  /\ state.grant = state.admitted[r]
   /\ state.enqueued # Capture
   /\ state' = [state EXCEPT !.enqueued = state.validated[r], !.enqueueEpoch = state.epoch,
-                             !.enqueueGeneration = state.generation]
+                             !.enqueueGeneration = state.generation,
+                             !.sentGrant = state.admitted[r], !.liveGrant = state.grant]
 RejectObsoleteCapture(r) ==
   /\ InScenario("catalog")
   /\ state.validated[r] # NoCapture /\ state.validated[r] # Capture
@@ -153,7 +163,7 @@ RejectObsoleteCapture(r) ==
 CatalogNext ==
   \/ \E r \in Readers:
        BeginListing(r) \/ CatalogReuse(r) \/ Enqueue(r) \/ RejectObsoleteCapture(r)
-  \/ FinishListing \/ CatalogInvalidation \/ ReplaceTransport
+  \/ FinishListing \/ CatalogInvalidation \/ ReplaceTransport \/ Revoke \/ Regrant
 
 AcquireLease(r) ==
   /\ InScenario("retirement")
@@ -246,6 +256,7 @@ FreshEnqueue ==
     \/ state.enqueued = NoCapture
     \/ /\ state.enqueued.epoch = state.enqueueEpoch
        /\ state.enqueued.generation = state.enqueueGeneration
+       /\ state.sentGrant = state.liveGrant
   ELSE TRUE
 CloseWithoutLeases ==
   IF scenario = "retirement" THEN state.phase # "open" => state.leases = {} ELSE TRUE

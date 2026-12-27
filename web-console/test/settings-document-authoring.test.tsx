@@ -1,4 +1,3 @@
-import { chooseOption } from './settings-harness';
 import {showSettings,openResourceModule,newSubagent} from './settings-harness';
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
@@ -46,9 +45,6 @@ async function assertRepairIsTheOnlyConfigMutation(s: ReturnType<typeof cfg3Clie
     }
     expect(screen.queryByRole('button', { name: /^(Add|Edit|Override|Author|Use global default|Remove) |^Save (?!Repair invalid source$|instructions$)/ })).toBeNull();
   }
-  open('Extensions');
-  expect(screen.getByText(/Fix the configuration file to edit these settings/)).toBeTruthy();
-  expect(forms()).toEqual([]);
   open('Advanced');
   expect(writes(s)).toHaveLength(0);
   const repair = screen.getByRole('form', { name: 'Repair invalid source' });
@@ -71,14 +67,14 @@ it.each(['user', 'workspace'] as const)('DA-02 a malformed %s rustx.toml exposes
   await assertRepairIsTheOnlyConfigMutation(s, `${scope}-1`);
   await waitForSettingsRevision('saved-2');
   expect(screen.queryByRole('form', { name: 'Repair invalid source' })).toBeNull();
-  open('Tools & Permissions');
+  open('Advanced');
   if (scope === 'workspace') enableWorkspaceCustomization();
-  const tools = within(screen.getByRole('form', { name: 'Built-in tools' }));
-  await chooseOption('Exposure for read', 'Direct', tools);
+  const tools = within(screen.getByRole('form', { name: 'Context' }));
+  fireEvent.click(tools.getByRole('switch', { name: 'Time contributor' }));
   expect(writes(s)).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(2));
-  expect(writes(s)[1].params).toMatchObject({ expected_revision: 'saved-2', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'direct' } } } });
+  expect(writes(s)[1].params).toMatchObject({ expected_revision: 'saved-2', mutation: { kind: 'config', mutation: { unit: 'time', authored: { enabled: true } } } });
   expect(sourcesReads(s).length).toBeGreaterThanOrEqual(2);
 });
 
@@ -87,7 +83,7 @@ it('DA-03 a malformed rustx.toml leaves the independent MCP and named Agent docu
   malformed(s.source, 'user');
   render(<SettingsSurface client={s.client} target={userSettingsTarget} />);
   await waitForSettingsRevision('user-1');
-  open('Extensions');
+  open('Advanced');
   await openResourceModule('mcp');
   expect(screen.queryByRole('form', { name: 'Repair invalid source' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '＋ New MCP server' }));
@@ -99,7 +95,7 @@ it('DA-03 a malformed rustx.toml leaves the independent MCP and named Agent docu
   expect(writes(s)[0].params).toMatchObject({ expected_revision: 'mcp-1', mutation: { kind: 'mcp', id: 'probe' } });
   // Named Agent: a whole resource document of its own.
   await screen.findByRole('button', {name:'＋ New MCP server'});
-  open('Extensions');
+  open('Advanced');
   await openResourceModule('subagents');
   expect(screen.queryByRole('form', { name: 'Repair invalid source' })).toBeNull();
   await newSubagent('helper');
@@ -116,15 +112,15 @@ it('DA-04 a malformed MCP document admits no MCP mutation and leaves rustx.toml 
   s.source.user_mcp = { path: '/home/user/rustx/.agents/mcp.toml', revision: 'mcp-1', authored: null, diagnostic: 'invalid MCP document' };
   render(<SettingsSurface client={s.client} target={userSettingsTarget} />);
   await waitForSettingsRevision('user-1');
-  open('Extensions');
+  open('Advanced');
   await openResourceModule('mcp');
   expect(screen.getByText('invalid MCP document')).toBeTruthy();
   expect(screen.getByRole('button',{name:'＋ New MCP server'})).toHaveProperty('disabled',true);
   expect(screen.queryByLabelText('New MCP identity')).toBeNull();
   expect(forms()).toEqual([]);
-  open('Tools & Permissions');
-  const tools = within(screen.getByRole('form', { name: 'Built-in tools' }));
-  await chooseOption('Exposure for read', 'Direct', tools);
+  open('Advanced');
+  const tools = within(screen.getByRole('form', { name: 'Context' }));
+  fireEvent.click(tools.getByRole('switch', { name: 'Time contributor' }));
   expect(writes(s)).toHaveLength(0);
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
@@ -147,8 +143,8 @@ async function reachableModels() {
   fireEvent.click(screen.getByRole('button', { name: 'Model Settings' }));
   open('Agent');
   const root = options(screen.getByRole('form', { name: 'Default model' }), /Model$/);
-  open('Extensions');
-  open('Extensions');
+  open('Advanced');
+  open('Advanced');
   await openResourceModule('subagents');
   await newSubagent('helper');
   const agent = screen.getByRole('form', { name: 'New subagent' });

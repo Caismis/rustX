@@ -11,8 +11,15 @@ enum Change {
 
 use super::collaboration::{offers, turn};
 
-fn offers_post(body: &str) -> bool {
-    offers(&serde_json::from_str(body).unwrap(), "fleet_post")
+fn offers_fleet_namespace(body: &str) -> bool {
+    let request: Value = serde_json::from_str(body).unwrap();
+    for name in crate::tools::native::fleet::NAMES
+        .into_iter()
+        .chain(["fleet_create"])
+    {
+        assert!(!offers(&request, name));
+    }
+    body.contains("Collaborate with peers in this active Run")
 }
 
 async fn frozen_retry(change: Change) {
@@ -27,7 +34,10 @@ async fn frozen_retry(change: Change) {
     turn(&client, &target, "Retry the frozen post").await;
     f.gates[0].wait_entered().await;
     let original = f.provider.request_bodies().remove(0);
-    assert_eq!(offers_post(&original), !matches!(change, Change::Join));
+    assert_eq!(
+        offers_fleet_namespace(&original),
+        !matches!(change, Change::Join)
+    );
 
     match change {
         Change::Join => {
@@ -104,7 +114,9 @@ async fn frozen_retry(change: Change) {
     let next = runtime.attempt_settlement(first.ordinal).await;
     assert_ne!(next.attempt_id, first.attempt_id);
     assert!(matches!(next.outcome, NativeAttemptOutcome::Completed));
-    assert!(offers_post(&f.provider.request_bodies()[requests.len()]));
+    assert!(offers_fleet_namespace(
+        &f.provider.request_bodies()[requests.len()]
+    ));
     let posts = history(&client, &current).await;
     assert_eq!(posts.len(), 1);
     let sender = current

@@ -51,26 +51,18 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   const permissionsTab = surface.getByRole('tab', { name: 'Permissions', exact: true });
   await expect(permissionsTab).toBeFocused();
   await expect(permissionsTab).toHaveAttribute('aria-selected', 'true');
-  const selection = surface.getByRole('region', { name: 'Root Agent tool availability' });
-  await selection.getByRole('button', { name: 'Tool selection for notes' }).click();
+  const selection = surface.getByRole('form', { name: 'Permissions' });
   await expect(selection.getByRole('checkbox', { name: 'previous_tool', exact: true })).toBeChecked();
   const readNote = selection.getByRole('checkbox', { name: 'read_note', exact: true });
   await readNote.check();
+  await selection.getByRole('checkbox', { name: 'previous_tool', exact: true }).click();
+  await surface.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(async () => (await nativeRequests(page)).flatMap(request =>
     request.method === 'configuration/sourceWrite' ? [request.params] : [])).toMatchObject([{
     target: { kind: 'user' },
-    mutation: { kind: 'config', mutation: { unit: 'source_tools', id: 'notes', authored: { exposure: 'direct', selection: ['previous_tool', 'read_note'] } } },
+    mutation: { kind: 'mcp', id: 'notes', authored: { definition: { selection: ['read_note'] } } },
   }]);
   await expect(readNote).toBeChecked();
-  await choose(selection, 'Exposure for read_note', 'Code Mode');
-  await expect(selection.getByRole('combobox', { name: 'Exposure for read_note' })).toBeEnabled();
-  await choose(selection, 'Exposure for previous_tool', 'Disabled');
-  const lastPolicy = async () => (await nativeRequests(page)).flatMap(request =>
-    request.method === 'configuration/sourceWrite' && request.params.mutation.kind === 'config'
-      && request.params.mutation.mutation.unit === 'source_tools' ? [request.params.mutation.mutation.authored] : []).at(-1);
-  await expect.poll(lastPolicy).toEqual({ exposure: 'direct', selection: ['previous_tool', 'read_note'],
-    tool_exposure: { previous_tool: 'disabled', read_note: 'code_mode' } });
-  await expect(selection.getByRole('checkbox', { name: 'previous_tool', exact: true })).not.toBeChecked();
   await page.screenshot({ path: `/tmp/rustx-mcp-permissions-${width}.png` });
   await tools.click();
   await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Read the selected note.', { exact: true })).toBeVisible();
@@ -80,19 +72,14 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   await page.getByRole('menuitem', { name: 'Permissions', exact: true }).click();
   await expect(surface.getByRole('tab', { name: 'Permissions', exact: true })).toHaveAttribute('aria-selected', 'true');
   expect(await listRequests(page)).toHaveLength(1);
-  await selection.getByRole('button', { name: 'Tool selection for notes' }).click();
-  await expect(selection.getByRole('checkbox', { name: 'previous_tool', exact: true })).not.toBeChecked();
+  await expect(selection.getByRole('checkbox', { name: 'previous_tool', exact: true })).toHaveCount(0);
   await expect(selection.getByRole('checkbox', { name: 'read_note', exact: true })).toBeChecked();
-  await expect(selection.getByRole('combobox', { name: 'Exposure for read_note' })).toHaveAttribute('data-value', 'code_mode');
-  await choose(selection, 'Exposure for read_note', 'Inherit (Direct)');
-  await expect.poll(lastPolicy).toEqual({ exposure: 'direct', selection: ['previous_tool', 'read_note'],
-    tool_exposure: { previous_tool: 'disabled' } });
   const approval = surface.getByRole('form', { name: 'Permissions', exact: true });
   await choose(approval, 'Plan', 'Ask');
   await surface.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(async () => (await nativeRequests(page)).flatMap(request =>
-    request.method === 'configuration/sourceWrite' && request.params.mutation.kind === 'mcp' ? [request.params.mutation] : [])).toMatchObject([{
-    kind: 'mcp', id: 'notes', authored: { definition: { command: 'notes-fixture', permissions: { plan: 'ask', automatic: 'default', full_access: 'default' } } },
+    request.method === 'configuration/sourceWrite' && request.params.mutation.kind === 'mcp' ? [request.params.mutation] : []).slice(-1)).toMatchObject([{
+    kind: 'mcp', id: 'notes', authored: { definition: { selection: ['read_note'], command: 'notes-fixture', permissions: { plan: 'ask', automatic: 'default', full_access: 'default' } } },
   }]);
   expect(errors).toEqual([]);
 });
@@ -110,9 +97,8 @@ test('MCP tools distinguish an empty server from a failed listing and retry only
   await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Read the selected note.', { exact: true })).toBeVisible();
   expect((await listRequests(page)).map(request => request.source)).toEqual(['empty', 'retry', 'retry']);
   await surface.getByRole('tab', { name: 'Permissions', exact: true }).click();
-  const selection = surface.getByRole('region', { name: 'Root Agent tool availability' });
-  await selection.getByRole('button', { name: 'Tool selection for retry' }).click();
-  await choose(selection, 'Selection', 'Selected tools');
+  const selection = surface.getByRole('form', { name: 'Permissions' });
+  await choose(selection, 'Tool selection', 'Selected tools only');
   await expect(selection.getByRole('checkbox', { name: 'read_note', exact: true })).not.toBeChecked();
   await expect(selection.getByRole('button', { name: 'Save tool availability' })).toHaveCount(0);
   expect((await nativeRequests(page)).filter(request => request.method === 'configuration/sourceWrite')).toEqual([]);
@@ -232,12 +218,7 @@ test('MCP permissions separate automatic access changes from saved approvals', a
   await surface.getByRole('tab', { name: 'Permissions', exact: true }).click();
   await expect(remove).toBeHidden();
   const panel = surface.getByRole('tabpanel', { name: 'Permissions' });
-  await expect(panel.getByText('Saved automatically')).toBeVisible();
-  await expect(panel.getByText('Save to apply')).toBeVisible();
   const raw = panel.getByLabel('Raw tool name');
-  await panel.getByRole('button', { name: 'Tool selection for notes' }).click();
-  await expect(raw).toBeHidden();
-  await panel.getByText('Enter a tool name manually').click();
   await expect(raw).toBeVisible();
   await expect(listRequests(page)).resolves.toHaveLength(0);
   await surface.getByRole('tab', { name: 'Connection', exact: true }).click();

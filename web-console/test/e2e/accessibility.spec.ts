@@ -3,7 +3,7 @@ import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { openEmptySession, selectedSettingsPage, settingsSectionMenu } from './shell-actions';
 
-const settingsPageOrder = ['Agent', 'General', 'Models', 'Tools & Permissions', 'Extensions', 'Advanced'];
+const settingsPageOrder = ['Agent', 'General', 'Models', 'Tools & Permissions', 'Advanced'];
 
 for (const width of [390, 820, 1280, 1600]) test(`one product keyboard and editor reachability at ${width}px`, async ({ page }) => {
   const fixture = await startDogfood();

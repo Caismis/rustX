@@ -12,17 +12,9 @@ import { Button } from '@/components/ui/button';
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
 import { IconCheckOutline14, IconChevronDownOutline14, IconChevronLeftOutline14, IconChevronRightOutline14, IconChevronUpOutline14, IconCloseOutline16, IconEditOutline16 } from '../../presentation/primitives/icons';
 import { questionCss } from '../../presentation/agent/questionCss';
+import { parseRecommendedLabel, recommendedIndices } from '../../../../protocol/app-server/recommendations';
 import { Textarea } from '@/components/ui/textarea';
 
-export function parseRecommendedLabel(label: string) {
-  const suffix = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i;
-  return suffix.test(label) ? { label: label.replace(suffix, ''), recommended: true } : { label, recommended: false };
-}
-function initialDraft(question: QuestionSpecification): QuestionDraft {
-  const shape = question.answer;
-  const candidates = shape.type === 'multi_choice' ? shape.options : shape.type === 'single_choice' ? shape.options.slice(0, 1) : [];
-  return { ...emptyDraft(), selected: candidates.flatMap((option, index) => parseRecommendedLabel(option.label).recommended ? [index] : []) };
-}
 const answered = (draft: QuestionDraft) => draft.selected.length > 0 || draft.text.trim() !== '' || draft.boolean !== undefined;
 /** Return whether a text-field key event belongs to an active IME composition. */
 function isComposing(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -76,7 +68,7 @@ export function Questionnaire(props: QuestionnaireProps) {
         const next = new Set(current); if (next.has(target)) next.delete(target); else next.add(target); return next;
       })}>{expanded ? <IconChevronUpOutline14/> : <IconChevronDownOutline14/>}</button>;
   };
-  const [drafts, setDrafts] = useState<QuestionDraft[]>(() => record === undefined ? questions.map(question => props.mcpServer ? emptyDraft() : initialDraft(question)) : recordedDrafts(questions, record));
+  const [drafts, setDrafts] = useState<QuestionDraft[]>(() => record === undefined ? questions.map(question => props.mcpServer ? emptyDraft() : { ...emptyDraft(), selected: recommendedIndices(question) }) : recordedDrafts(questions, record));
   const [minimized, setMinimized] = useState(false);
   useImperativeHandle(props.ref, () => ({ reveal: () => { setMinimized(false); surface.current?.scrollIntoView({ block: 'nearest' }); } }), []);
   const [error, setError] = useNotice();

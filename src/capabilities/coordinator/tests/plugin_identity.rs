@@ -198,7 +198,10 @@ fn plugin_binding(plugin: &str, endpoint: &str) -> (McpServerId, McpServerBindin
             url: endpoint.to_owned(),
             headers: BTreeMap::new(),
         },
-        &crate::local_runtime::plugin_resources::PluginMcpPolicy::default(),
+        &crate::local_runtime::plugin_resources::PluginMcpPolicy {
+            resources: true,
+            ..Default::default()
+        },
     );
     (id, binding)
 }
@@ -212,6 +215,9 @@ fn native_binding(endpoint: &str) -> McpServerBinding {
         },
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: BTreeMap::new(),
         plugin: None,
     }

@@ -36,7 +36,7 @@ def main():
             text = text.replace(workspace, "<WORKSPACE>")
         return len(encoding.encode_ordinary(text))
 
-    for case in ("direct", "deferred", "only", "no_mcp"):
+    for case in ("with_mcp", "no_mcp"):
         run = capture[case]
         tools = run["tools"]
         messages = run["messages"]

@@ -366,6 +366,9 @@ impl PythonToolPackage {
             },
             policy: ToolInvocationPolicy::default(),
             permissions: self.permissions,
+            selection: None,
+            resources: false,
+            paused: false,
             tool_permissions: self.tool_permissions.clone(),
             plugin: None,
         })

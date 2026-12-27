@@ -28,6 +28,7 @@ async function openProfiles(page: Page, fixture: Awaited<ReturnType<typeof start
   }));
   writeFileSync(join(agents, 'mcp.toml'), `[mcp_servers.github]
 url = "${github.url}"
+selection = ["get_issue", "get_diff", "list_commits"]
 [mcp_servers.github.tools.get_diff.permissions]
 plan = "deny"
 automatic = "ask"
@@ -37,14 +38,6 @@ full_access = "allow"
 enabled = true
 [agent]
 agents = ${JSON.stringify(donor ? ['reviewer', 'donor'] : ['reviewer'])}
-[agent.tools.native]
-goal = "direct"
-scheduler = "direct"
-[agent.tools.sources.github]
-exposure = "code_mode"
-selection = ["get_issue", "get_diff"]
-[agent.tools.sources.github.tool_exposure]
-get_diff = "direct"
 `);
   await routeWorkspaceHost(page, fixture);
   await page.goto('/');
@@ -68,19 +61,7 @@ get_diff = "direct"
     await button(local.getByRole('listitem', { name, exact: true }), name).click();
     await expect(surface.getByRole('form', { name: `Agent ${name}`, exact: true })).toBeVisible();
   };
-  const removeRootGrant = async () => {
-    await button(surface, 'reviewer').click();
-    await button(surface, 'Subagents').click();
-    const mcp = await openResourceModule(page, 'mcp', 'Workspace A');
-    await button(mcp, 'Actions for github').first().click();
-    await page.getByRole('menuitem', { name: 'Root Agent tool availability' }).click();
-    const availability = page.getByRole('dialog', { name: 'github' });
-    await button(availability, 'Use Global policy').click();
-    await expect(combo(availability, 'Root Agent exposure for github')).toHaveText('Disabled');
-    await page.keyboard.press('Escape');
-    await openResourceModule(page, 'subagents', 'Workspace A');
-  };
-  return { surface, read, open, removeRootGrant, file, github };
+  return { surface, read, open, file, github };
 }
 
 async function checkEffective(surface: Locator, { routes }: AgentInspection) {
@@ -130,7 +111,7 @@ present = "direct"
 `);
     }
     writeFileSync(join(local, 'broken.toml'), 'description = [');
-    const { surface, read, open, removeRootGrant, file, github } = await openProfiles(page, fixture, `description = "Code reviewer"
+    const { surface, read, open, file, github } = await openProfiles(page, fixture, `description = "Code reviewer"
 instructions = "Review the changes and report actionable findings."
 skills = []
 [tools]
@@ -179,16 +160,13 @@ enabled = true
     await tools.click();
     await expect(toggle(githubFields, 'github')).not.toBeChecked();
     const rootOnly = await read();
-    expect(rootOnly.root.tool_selection.sources?.github).toEqual({
-      exposure: 'code_mode', selection: ['get_issue', 'get_diff'], tool_exposure: { get_diff: 'direct' },
+    expect(rootOnly.root.tool_selection.sources?.github).toMatchObject({
+      exposure: 'code_mode', selection: [...githubTools].sort(),
     });
-    expect(rootOnly.child.tool_selection.sources).toEqual({ [cad]: { exposure: 'code_mode', selection: ['search'] } });
+    expect(rootOnly.child.tool_selection.sources).toEqual({ [cad]: { exposure: 'code_mode', selection: ['search'], resources: false } });
     expect(rootOnly.child.routes.sources).not.toHaveProperty('github');
     await checkEffective(surface, rootOnly.child);
 
-    await removeRootGrant();
-    await open();
-    await tools.click();
     await button(githubFields, 'github').click();
     await choose(githubFields, 'Exposure for github', 'Code Mode');
     await choose(githubFields, 'Selection', 'Selected tools');
@@ -202,12 +180,12 @@ enabled = true
     await open();
     const saved = await read();
     expect(saved.authored).toEqual(original);
-    expect(saved.root.tool_selection.sources).toEqual({});
+    expect(saved.root.tool_selection).toEqual(rootOnly.root.tool_selection);
     expect(saved.child.tool_selection).toEqual({ mode: 'hybrid',
       native: { ...readers, todo: 'direct', bash: 'disabled', write: 'disabled', edit: 'disabled' },
       sources: {
-        github: { resources: false, exposure: 'code_mode', selection: githubTools, tool_exposure: { get_diff: 'direct' } },
-        [cad]: { exposure: 'code_mode', selection: ['search'] },
+        github: { resources: false, exposure: 'code_mode', selection: [...githubTools].sort(), tool_exposure: { get_diff: 'direct' } },
+        [cad]: { exposure: 'code_mode', selection: ['search'], resources: false },
       },
     });
     expect(readFileSync(file, 'utf8')).toContain('get_diff = "direct"');
@@ -228,7 +206,7 @@ enabled = true
     for (const name of githubTools) await expect(toggle(githubFields, 'github · ' + name)).toBeChecked();
     await expect(combo(githubFields, 'Exposure for get_diff')).toHaveText('Direct');
     await expect(combo(githubFields, 'Exposure for get_issue')).toHaveText('Inherit (Code Mode)');
-    expect(saved.root.routes.sources).not.toHaveProperty('github');
+    expect(saved.root.routes.sources).toHaveProperty('github');
     expect(saved.child.routes.sources.github.tools.get_diff).toMatchObject({
       configured: 'direct', permissions: { plan: 'deny', automatic: 'ask', full_access: 'allow' },
     });
@@ -243,7 +221,7 @@ enabled = true
 test('G06 detached Root and Profile copies, clear and read-only builtins survive save and reopen', async ({ page }) => {
   const fixture = await startDogfood();
   try {
-    const { surface, read, open, removeRootGrant, file, github } = await openProfiles(page, fixture, `description = "Independent reviewer"
+    const { surface, read, open, file, github } = await openProfiles(page, fixture, `description = "Independent reviewer"
 instructions = "Keep these instructions."
 skills = ["cad:review"]
 timeout_seconds = 30
@@ -302,14 +280,11 @@ selection = ["search"]
     await expect(combo(surface, 'Copy tools from')).toHaveText('Root Agent');
     await button(surface, 'Copy tools').click();
     await expect(combo(surface, 'Jobs')).toHaveCount(0);
-    expect(initial.root.tool_selection.sources?.github).toMatchObject({ tool_exposure: { get_diff: 'direct' } });
+    expect(initial.root.tool_selection.sources?.github?.selection).toEqual([...githubTools].sort());
     const { goal: _goal, scheduler: _scheduler, ...native } = initial.root.tool_selection.native ?? {};
     const copiedRoot = { ...initial.root.tool_selection, native };
 
     await button(surface, 'Save').click();
-    await verify(copiedRoot);
-    await removeRootGrant();
-    expect((await read()).root.tool_selection.sources).toEqual({});
     await verify(copiedRoot);
 
     await choose(surface, 'Copy tools from', 'donor');
@@ -318,7 +293,7 @@ selection = ["search"]
     const copiedProfile = initial.profiles.donor.tool_selection;
     expect(copiedProfile).toEqual({
       mode: 'code_only', native: { write: 'code_mode' },
-      sources: { [cad]: { exposure: 'code_mode', selection: ['search'] } },
+      sources: { [cad]: { exposure: 'code_mode', selection: ['search'], resources: false } },
     });
     await verify(copiedProfile);
     await button(surface, 'reviewer').click();

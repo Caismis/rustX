@@ -252,11 +252,7 @@ async def scenario(a, kind, out):
         ready = json.loads(await asyncio.wait_for(provider.stdout.readline(), 30))
         base = f"http://127.0.0.1:{ready['port']}"
         permission = 'approval_mode = "full_access"\n' if a.git_workspace_mutations else ''
-        (out / 'rustx.toml').write_text(f'''{permission}[agent]
-[agent.tools]
-mode = "direct"
-native = {{read = "direct", write = "direct", edit = "direct", find = "direct", grep = "direct", bash = "direct"}}
-[agent.model]
+        (out / 'rustx.toml').write_text(f'''{permission}[agent.model]
 model = "fixture/turn-growth"
 [providers.fixture]
 protocol = "openai_chat_completions"
@@ -373,14 +369,15 @@ shutdown_deadline_seconds = 30
                     for name in ['rustx.toml', 'token']:
                         shutil.copyfile(out / name, cold_dir / name)
                     (cold_dir / 'token').chmod(0o600)
-                    shutil.copytree(server.runtime, cold_dir / 'runtime',
-                        ignore=shutil.ignore_patterns('*.sqlite-wal', '*.sqlite-shm'))
-                    for original in server.runtime.rglob('*.sqlite'):
-                        source = sqlite3.connect(f'file:{original}?mode=ro', uri=True)
-                        destination = sqlite3.connect(cold_dir / 'runtime' / original.relative_to(server.runtime))
-                        source.backup(destination)
-                        destination.close()
-                        source.close()
+                    # Reopen the durable Session cut in an independent runtime.
+                    # The warm process retains its execution domain and writer locks.
+                    replica = cold_dir / 'runtime'
+                    session_dir = replica / 'sessions' / session
+                    shutil.copytree(server.runtime / 'sessions' / session, session_dir,
+                        ignore=shutil.ignore_patterns('*.sqlite*', '*.lock'))
+                    shutil.copyfile(snapshot, session_dir / 'store.sqlite')
+                    for name in ['workspaces.json', 'sessions/catalog.json']:
+                        shutil.copyfile(server.runtime / name, replica / name)
                     cold = Server(a, cold_dir)
                     empty = await cold.start(workspace)
                     began = time.monotonic_ns()

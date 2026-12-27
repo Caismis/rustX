@@ -171,10 +171,13 @@ function Editor({ scope, focus, modeSlot, active = true, onCreated, close, docum
     unit.review();
     if (draft && authored) {
       const sameTransport = mcpTransport(draft.definition) === mcpTransport(authored.definition);
-      const { permissions: _permissions, tools: _tools, ...connection } = draft.definition;
+      const { permissions: _permissions, tools: _tools, selection: _selection, resources: _resources, paused: _paused, ...connection } = draft.definition;
       unit.edit({
         definition: {
           ...connection,
+          selection: authored.definition.selection,
+          resources: authored.definition.resources,
+          paused: authored.definition.paused,
           ...(authored.definition.permissions !== undefined ? { permissions: authored.definition.permissions } : {}),
           ...(authored.definition.tools !== undefined ? { tools: authored.definition.tools } : {}),
         },

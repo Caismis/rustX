@@ -426,11 +426,17 @@ fn tool_entries(snapshot: &RuntimeResourceSnapshot) -> BTreeMap<String, ToolEntr
     let capability = snapshot.capability();
     let registry = capability.tool_registry();
     let programs = enabled_programs(snapshot);
-    registry
+    let scripts = capability
+        .script_definitions()
+        .map(|tool| (tool.clone(), tool.input_schema.clone()));
+    let direct = registry
         .definitions()
         .into_iter()
         .zip(registry.model_definitions())
-        .map(|(definition, model)| {
+        .map(|(tool, model)| (tool, model.input_schema));
+    scripts
+        .chain(direct)
+        .map(|(definition, model_input_schema)| {
             let server = match &definition.origin {
                 crate::tools::types::ToolOrigin::Builtin
                 | crate::tools::ToolOrigin::Host { .. } => None,
@@ -473,9 +479,12 @@ fn tool_entries(snapshot: &RuntimeResourceSnapshot) -> BTreeMap<String, ToolEntr
                 None => (Dependencies::default(), BTreeMap::new()),
             };
             (
-                definition.name.clone(),
+                definition.origin.source().map_or_else(
+                    || definition.name.clone(),
+                    |source| format!("{source}/{}", definition.source_local_name()),
+                ),
                 ToolEntry {
-                    model_input_schema: model.input_schema,
+                    model_input_schema,
                     server_binding_digest: binding.as_ref().map(binding_digest),
                     binding,
                     workflow: program.map(crate::runtime::workflow::WorkflowProgram::tool_identity),

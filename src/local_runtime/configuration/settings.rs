@@ -5,7 +5,7 @@ use super::super::authoring::{
 };
 use super::super::settings::{AdmittedSource, SourceDirectory, SourceReread};
 use super::{LaunchFailure, UserConfigManager};
-use crate::capabilities::selection::{CodeMode, SourceExposure, SourcePolicyDocument};
+use crate::capabilities::selection::SourcePolicyDocument;
 use crate::model::authoring::{Model, Provider};
 use crate::model::catalog::{CredentialSource, CredentialSourceView};
 use crate::runtime::resources::SourceScope;
@@ -29,8 +29,6 @@ pub struct AgentHookChoice {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentPluginChoice {
-    #[serde(default)]
-    pub code_mode: bool,
     pub binding: String,
     pub enabled: bool,
     pub workspace: bool,
@@ -89,9 +87,7 @@ impl AgentResourceChoices {
                     binding: provenance.binding.to_string(),
                     workspace: provenance.reference.source.scope
                         == rustx_types::plugins::PluginSourceScope::Workspace,
-                    code_mode: plugin.root.code_mode,
-                    enabled: plugin.root.enabled
-                        && (selected_skill || selected_server || !hooks.is_empty()),
+                    enabled: selected_skill || selected_server || !hooks.is_empty(),
                     skills: plugin
                         .descriptor
                         .skills
@@ -367,16 +363,6 @@ pub enum ConfigMutation {
     },
     RootModel {
         authored: Option<ModelLayer>,
-    },
-    NativeTools {
-        authored: Option<BTreeMap<String, SourceExposure>>,
-    },
-    Mode {
-        authored: Option<CodeMode>,
-    },
-    SourceTools {
-        id: crate::capabilities::ToolSourceId,
-        authored: Option<SourcePolicyDocument>,
     },
     PluginPackage {
         binding: crate::plugins::PluginBindingKey,
@@ -804,7 +790,9 @@ pub(in crate::local_runtime) fn mcp_candidate(
                 }
             }
         }
-        super::super::config::resolve_mcp_entry(&id, &authored.definition.clone().resolve())
+        authored
+            .definition
+            .validate(&id)
             .map_err(|_| SettingsError::Invalid)?;
         document.mcp_servers.insert(id, authored.definition);
     } else {
@@ -900,41 +888,6 @@ pub(in crate::local_runtime) fn apply(
             }
             document.agent.get_or_insert_default().model = authored;
         }
-        M::NativeTools { authored } => {
-            document
-                .agent
-                .get_or_insert_default()
-                .tools
-                .get_or_insert_default()
-                .native = authored;
-        }
-        M::Mode { authored } => {
-            document
-                .agent
-                .get_or_insert_default()
-                .tools
-                .get_or_insert_default()
-                .mode = authored;
-        }
-        M::SourceTools { id, authored } => {
-            let local = document
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.tools.as_ref()?.sources.as_ref()?.get(&id));
-            if local == authored.as_ref() {
-                return Ok(false);
-            }
-            identity_unit(
-                &mut document
-                    .agent
-                    .get_or_insert_default()
-                    .tools
-                    .get_or_insert_default()
-                    .sources,
-                id,
-                authored,
-            );
-        }
         M::PluginPackage { binding, authored } => {
             let bindings = document
                 .plugin_packages
@@ -972,7 +925,7 @@ pub(in crate::local_runtime) fn apply(
             } else {
                 policy.permissions = permissions;
             }
-            if policy.permissions.is_none() && policy.tools.is_empty() {
+            if policy == &super::super::plugin_resources::PluginMcpPolicy::default() {
                 package.mcp.remove(&raw_server);
             }
         }
@@ -1040,7 +993,6 @@ pub(in crate::local_runtime) fn encode(
     {
         document.agent = None;
     }
-    let hooks = document.hooks.take();
     let grants = document.hook_grants.take();
     let mut document = document.project(
         |provider| PrivateProvider {
@@ -1056,7 +1008,6 @@ pub(in crate::local_runtime) fn encode(
         },
         |environment| environment,
     );
-    document.hooks = hooks;
     document.hook_grants = grants;
     crate::toml_authoring::write(&document)
         .map(String::into_bytes)
@@ -1522,7 +1473,9 @@ impl UserConfigManager {
                         crate::runtime::hooks::HookHandler::McpTool { server, .. },
                     ) = (&user_mcp, &rule.handler)
                         && rule.enabled
-                        && !catalog.definitions.get(server).is_some_and(Result::is_ok)
+                        && !catalog.definitions.get(server).is_some_and(|entry| {
+                            entry.as_ref().is_ok_and(|service| !service.paused)
+                        })
                     {
                         row.status = crate::runtime::hooks::CatalogStatus::HandlerUnavailable;
                     }
@@ -1967,6 +1920,13 @@ impl UserConfigManager {
                     scope == SourceScope::Workspace,
                 )?),
                 SourceMutation::Mcp { id, authored, .. } => {
+                    if scope != SourceScope::Workspace
+                        && authored
+                            .as_ref()
+                            .is_some_and(|entry| entry.definition.inherit)
+                    {
+                        return Err(SettingsError::Invalid);
+                    }
                     Some(mcp_candidate(original.as_deref(), id, authored)?)
                 }
                 SourceMutation::Config { mutation, .. } => {
@@ -2408,14 +2368,11 @@ headers = { Authorization = "private-original" }
     #[test]
     fn hook_documents_survive_private_settings_writes_and_stay_out_of_the_wire_view() {
         let layer: RuntimeLayer = serde_json::from_value(serde_json::json!({
-            "hooks":[{"id":"gate","phase":"pre_tool_use","deadline_seconds":1,"handler":{
-                "type":"command","argv":["check"],"env":{"CHECK":"private-test-value"}
-            }}],
             "hook_grants":[{"workspace":"/fixture","rule_id":"gate","execution_digest":"e".repeat(64)}]
         })).unwrap();
         let encoded = encode(layer.clone()).unwrap();
         let stored: RuntimeLayer = crate::toml_authoring::parse(&encoded).unwrap();
-        assert_eq!(stored.hooks, layer.hooks);
+        assert!(serde_json::from_value::<RuntimeLayer>(serde_json::json!({"hooks":[]})).is_err());
         assert_eq!(stored.hook_grants, layer.hook_grants);
         let public = serde_json::to_value(redact(layer)).unwrap();
         assert!(public.get("hooks").is_none());

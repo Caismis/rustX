@@ -394,8 +394,8 @@ mod tests {
     fn exact_workflow_leaves_and_agent_profile_sources_coalesce_source_demand() {
         use crate::runtime::workflow::{WorkflowId, WorkflowProgram};
         use serde_json::json;
-        let mut config: CurrentRuntimeConfig = serde_json::from_value(json!({"agent": {"model": {"model":"local/test"}, "tools": {"sources":{"github":{"exposure":"direct","selection":"all"}}}}}))
-        .unwrap();
+        let mut config: CurrentRuntimeConfig =
+            serde_json::from_value(json!({"agent": {"model": {"model":"local/test"}}})).unwrap();
         let id = WorkflowId::parse("source-demand").unwrap();
         config.agent.workflows = vec![id.clone()];
         let selector = json!({"origin":"source","source_id":"github","name":"get_issue"});
@@ -465,17 +465,10 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_mcp_demand_requires_direct_exposure() {
+    fn ordinary_mcp_lookup_leaves_unreferenced_servers_cold() {
         use serde_json::json;
 
         let config: CurrentRuntimeConfig = serde_json::from_value(json!({
-            "agent": {"tools": {"sources": {
-                "direct": {"exposure":"direct","selection":["inspect"]},
-                "script_all": {"exposure":"code_mode","selection":"all"},
-                "script_exact": {"exposure":"code_mode","selection":["inspect"]},
-                "disabled": {"exposure":"disabled","selection":"all"},
-                "python:script": {"exposure":"code_mode","selection":["inspect"]}
-            }}},
             "mcpServers": {"only_defined":{"command":"unused"}}
         }))
         .unwrap();
@@ -485,11 +478,7 @@ mod tests {
             &WorkflowCatalog::empty(),
             crate::runtime::resources::ManagedPythonCatalog::default(),
         );
-        let direct = ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new("direct"));
-        assert_eq!(
-            demand.sources,
-            [direct, ToolSourceId::ManagedPython("script".into())].into()
-        );
+        assert!(demand.sources.is_empty());
         assert!(demand.live_mcp.is_empty());
     }
 

@@ -114,19 +114,26 @@ impl ToolExecutor for WorkflowToolExecutor {
                 context.cancellation.clone(),
             );
         };
-        let workflow_context =
+        let mut workflow_context =
             WorkflowExecutionContext::new(subagent_context.clone(), services.clone());
+        let admitted_run = Arc::new(std::sync::OnceLock::new());
+        workflow_context.admitted_run = Some(admitted_run.clone());
         let runtime = self.runtime.clone();
         let program = Arc::clone(&self.program);
         let identity = program.tool_identity();
-        let run_id = invocation.id.canonical_call_id().cloned();
+        let tool_call_id = match &invocation.id {
+            crate::tools::types::ToolInvocationId::Programmatic { .. } => {
+                context.canonical_call_id.clone()
+            }
+            id => id.canonical_call_id().cloned(),
+        };
         let operation_cancellation = context.cancellation.clone();
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 let mut result = match runtime
                     .run_foreground(
                         program.id().clone(),
-                        run_id,
+                        tool_call_id,
                         workflow_context,
                         invocation.arguments,
                         operation_cancellation.clone(),
@@ -136,7 +143,11 @@ impl ToolExecutor for WorkflowToolExecutor {
                     Ok(value) => success_json(value),
                     Err(error) => crate::tools::invocation::terminal(error.execution_status()),
                 };
-                result.workflow = Some(Box::new(identity));
+                result.workflow = Some(Box::new(crate::tools::types::WorkflowToolReceipt {
+                    workflow_id: identity.workflow_id,
+                    program_digest: identity.program_digest,
+                    run_id: admitted_run.get().cloned(),
+                }));
                 result
             }),
             context.cancellation.clone(),

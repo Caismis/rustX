@@ -9,8 +9,8 @@ use std::time::Instant;
 use rquickjs::function::{Opt, Rest};
 use rquickjs::{Ctx, Function, Promise, Value as JsValue};
 use rustx_code_mode_protocol::{
-    Diagnostic, Discovery, Environment, FailureKind, Frontier, HostMessage, MAX_BRIDGE_BYTES,
-    Output, Reply, Request, RequestId, VM_HEAP_BYTES, WorkerMessage, encode_worker,
+    Diagnostic, Environment, FailureKind, Frontier, HostMessage, MAX_BRIDGE_BYTES, Output, Reply,
+    Request, RequestId, VM_HEAP_BYTES, WorkerMessage, encode_worker,
 };
 use serde_json::Value;
 
@@ -43,7 +43,6 @@ struct Pending<'js> {
     resolve: Function<'js>,
     reject: Function<'js>,
     bytes: usize,
-    absent_is_undefined: bool,
 }
 
 impl<'js> Bridge<'js> {
@@ -100,24 +99,6 @@ impl<'js> Bridge<'js> {
     }
 
     pub(crate) fn install(&self, ctx: &Ctx<'js>) -> rquickjs::Result<()> {
-        let globals = ctx.globals();
-        for (name, method) in [
-            ("api", Discovery::Api),
-            ("searchTools", Discovery::SearchTools),
-            ("describeTool", Discovery::DescribeTool),
-            ("describeNamespace", Discovery::DescribeNamespace),
-        ] {
-            let bridge = self.clone();
-            globals.prop(
-                name,
-                Function::new(ctx.clone(), move |ctx, args: Rest<JsValue<'js>>| {
-                    bridge.request(&ctx, |codec| {
-                        let arguments = codec.arguments(&args.0, VM_HEAP_BYTES)?;
-                        Ok(Request::Discover { method, arguments })
-                    })
-                })?,
-            )?;
-        }
         let bridge = self.clone();
         let call = Function::new(
             ctx.clone(),
@@ -142,8 +123,6 @@ impl<'js> Bridge<'js> {
             },
         )?;
         let bridge = self.clone();
-        let all = Function::new(ctx.clone(), move |ctx| bridge.all_tools(&ctx))?;
-        let bridge = self.clone();
         let console = Function::new(ctx.clone(), move |ctx, args: Rest<JsValue<'js>>| {
             bridge.synchronous(&ctx, |state| {
                 let mut line = String::new();
@@ -160,7 +139,7 @@ impl<'js> Bridge<'js> {
             })
         })?;
         let install: Function = ctx.eval(
-            r"(call, all, log) => {
+            r"(call, log) => {
             const ProxyCtor = Proxy;
             const append = Function.prototype.call.bind(Array.prototype.concat);
             const proxy = path => new ProxyCtor((...args) => call(path, ...args), {
@@ -171,12 +150,11 @@ impl<'js> Bridge<'js> {
             });
             Object.defineProperties(globalThis, {
                 tools: {value: proxy([])},
-                ALL_TOOLS: {get: all},
                 console: {value: Object.freeze({log, info: log, warn: log, error: log, debug: log})}
             });
         }",
         )?;
-        install.call::<_, ()>((call, all, console))?;
+        install.call::<_, ()>((call, console))?;
         self.install_helpers(ctx)
     }
 
@@ -267,13 +245,6 @@ impl<'js> Bridge<'js> {
                 resolve,
                 reject: reject.clone(),
                 bytes: 0,
-                absent_is_undefined: matches!(
-                    request,
-                    Request::Discover {
-                        method: Discovery::DescribeTool | Discovery::DescribeNamespace,
-                        ..
-                    }
-                ),
             };
             let (call, bytes) = state.issue(request)?;
             pending.bytes = bytes;
@@ -288,25 +259,6 @@ impl<'js> Bridge<'js> {
         Ok(promise)
     }
 
-    fn all_tools(&self, ctx: &Ctx<'js>) -> rquickjs::Result<JsValue<'js>> {
-        let (call, _) = self.synchronous(ctx, |state| {
-            state.issue(Request::Discover {
-                method: Discovery::AllTools,
-                arguments: Vec::new(),
-            })
-        })?;
-        match self.with(|state| state.read_reply(Some(call))) {
-            Ok(Some((_, Reply::Fulfilled { value }))) => to_js(ctx, value, 0),
-            Ok(Some((_, Reply::Rejected { error }))) => {
-                let exception =
-                    self.with(|state| state.codec.error(&error.code, &error.message))?;
-                Err(ctx.throw(exception))
-            }
-            Ok(None) => unreachable!("only an idle worker may be released"),
-            Err(error) => self.synchronous(ctx, |state| Err(state.stop(error))),
-        }
-    }
-
     pub(crate) fn progress(&self, ctx: &Ctx<'js>) -> Result<(), Diagnostic> {
         let response = self.with(|state| {
             if state.pending.is_empty() {
@@ -314,7 +266,7 @@ impl<'js> Bridge<'js> {
             }
             state.send(&WorkerMessage::Idle { id: state.next_id, frontier: state.frontier })
                 .map_err(|error| error.into_diagnostic(ctx, &state.codec))?;
-            state.read_reply(None)
+            state.read_reply()
         })?;
         let Some((id, reply)) = response else {
             return Ok(());
@@ -337,11 +289,7 @@ impl<'js> Bridge<'js> {
                     .get("full_output_path")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                if value.is_null() && pending.absent_is_undefined {
-                    pending
-                        .resolve
-                        .call::<_, ()>((JsValue::new_undefined(ctx.clone()),))
-                } else {
+                {
                     match to_js(ctx, value, 0) {
                         Ok(value) => pending.resolve.call::<_, ()>((value,)),
                         Err(error) => {
@@ -426,10 +374,7 @@ impl<'js> State<'js> {
         ApiError::Stopped(reason)
     }
 
-    fn read_reply(
-        &mut self,
-        synchronous: Option<RequestId>,
-    ) -> Result<Option<(RequestId, Reply)>, Diagnostic> {
+    fn read_reply(&mut self) -> Result<Option<(RequestId, Reply)>, Diagnostic> {
         let message = self
             .input
             .next(self.deadline)
@@ -450,8 +395,7 @@ impl<'js> State<'js> {
             Some(HostMessage::Reply(delivery)) => {
                 if self.frontier.delivered.checked_add(1) != Some(delivery.sequence)
                     || delivery.time_ms < self.clock.get()
-                    || synchronous.is_some_and(|call| call != delivery.id)
-                    || (synchronous.is_none() && !self.pending.contains_key(&delivery.id))
+                    || !self.pending.contains_key(&delivery.id)
                 {
                     return Err(diagnostic(
                         FailureKind::Protocol,
@@ -462,14 +406,10 @@ impl<'js> State<'js> {
                 self.clock.set(delivery.time_ms);
                 Ok(Some((delivery.id, delivery.reply)))
             }
-            Some(HostMessage::Release {}) if synchronous.is_none() => {
+            Some(HostMessage::Release {}) => {
                 self.released = true;
                 Ok(None)
             }
-            Some(HostMessage::Release {}) => Err(diagnostic(
-                FailureKind::Protocol,
-                "release requires idle worker",
-            )),
             Some(HostMessage::Cancel {}) => Err(diagnostic(
                 FailureKind::Cancelled,
                 "script cancelled by host",
@@ -541,7 +481,7 @@ impl<'js> State<'js> {
         let frame = encode_worker(message)
             .map_err(|_| ApiError::Invalid("message exceeds worker memory budget"))?;
         let bytes = frame.byte_len();
-        if matches!(message, WorkerMessage::Request {request, ..} if !request.synchronous())
+        if matches!(message, WorkerMessage::Request { .. })
             && self.pending_bytes + bytes > VM_HEAP_BYTES + MAX_BRIDGE_BYTES
         {
             return Err(ApiError::Invalid(

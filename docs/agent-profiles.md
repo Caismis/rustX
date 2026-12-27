@@ -12,8 +12,6 @@ agents = ["reviewer"]
 workflows = []
 [agent.model]
 model = "review-model"
-[agent.tools.native]
-read = "direct"
 ```
 
 ```toml

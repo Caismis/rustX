@@ -187,9 +187,9 @@ mod tests {
                 }
             };
             for exposure in ["direct", "code_mode", "disabled"] {
-                for selection in [json!("all"), json!(["exact / Tool*?"])] {
+                for selection in [json!("all"), json!(["exact / Tool*?"]), json!([])] {
                     let valid = document(json!({"exposure": exposure, "selection": selection}));
-                    assert!(validator.is_valid(&valid), "{name}: {valid}");
+                    assert_eq!(validator.is_valid(&valid), !root, "{name}: {valid}");
                 }
             }
             for policy in [
@@ -199,7 +199,6 @@ mod tests {
                 json!({"exposure": "disabled"}),
                 json!({"exposure": "both", "selection": "all"}),
                 json!({"exposure": "direct", "selection": "*"}),
-                json!({"exposure": "direct", "selection": []}),
                 json!({"exposure": "direct", "selection": [""]}),
                 json!({"exposure": "direct", "selection": ["fetch", "fetch"]}),
                 json!({"exposure": "direct", "selection": "all", "enabled": false}),

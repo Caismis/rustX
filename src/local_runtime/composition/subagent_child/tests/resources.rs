@@ -155,42 +155,31 @@ async fn resource_only_child_uses_frozen_binding_despite_new_settings_and_siblin
     core.shutdown().await.unwrap();
 }
 
-async fn assert_unscoped_child_discovery(
+async fn assert_targeted_child_discovery(
     lease: &crate::capabilities::AttemptCapabilityLease,
     cancellation: &crate::runtime::cancellation::ExecutionCancellation,
 ) {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while lease
-            .model_directory(&[])
-            .render()
-            .contains("Connecting in background")
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let pending = lease
+        .code_directory()
+        .search(&serde_json::json!({"query":"echo"}), cancellation)
+        .await
+        .unwrap();
+    assert_eq!(pending["tools"], serde_json::json!([]));
     let tools = lease
         .code_directory()
-        .discover(
-            rustx_code_mode_protocol::Discovery::AllTools,
-            vec![],
+        .search(
+            &serde_json::json!({"namespace":"mcp__documents"}),
             cancellation,
         )
         .await
         .unwrap();
     assert!(tools.to_string().contains("echo"), "{tools}");
     assert!(!tools.to_string().contains("pulse"), "{tools}");
-    assert!(
-        !lease
-            .model_directory(&[])
-            .render()
-            .contains("Connecting in background")
-    );
+    assert!(!lease.model_directory(&[]).render().contains("Pending"));
 }
 
 #[tokio::test]
-async fn child_prefetches_only_its_frozen_exact_namespace() {
+async fn child_binds_only_its_frozen_exact_namespace() {
     use crate::capabilities::{AvailableToolCatalog, CapabilitySourceState};
     use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
     use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
@@ -243,7 +232,7 @@ async fn child_prefetches_only_its_frozen_exact_namespace() {
     let lease = core.capability().acquire_attempt_lease();
     assert_eq!(
         lease.snapshot().tool_registry().names(),
-        [crate::tools::code_mode::NAME]
+        ["tool_search", crate::tools::code_mode::NAME]
     );
     assert!(lease.snapshot().resource_sources().is_empty());
     let store = core.runtime().tool_runtime().sqlite_store();
@@ -254,7 +243,7 @@ async fn child_prefetches_only_its_frozen_exact_namespace() {
         CancellationSignal::new(),
         CancellationReason::UserRequested,
     );
-    assert_unscoped_child_discovery(&lease, &cancellation).await;
+    assert_targeted_child_discovery(&lease, &cancellation).await;
     assert!(store.agent_catalog("documents").unwrap().is_some());
     let path = |name| ["mcp__documents".to_owned(), name];
     assert!(

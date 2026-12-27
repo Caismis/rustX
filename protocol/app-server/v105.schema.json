@@ -1856,7 +1856,7 @@
       ]
     },
     "SourceToolSelection": {
-      "description": "Source-wide authority or a nonempty set of original tool names.",
+      "description": "Source-wide authority or an exact set of original tool names.",
       "anyOf": [
         {
           "$ref": "#/$defs/AllTools"
@@ -1867,7 +1867,6 @@
             "type": "string",
             "minLength": 1
           },
-          "minItems": 1,
           "uniqueItems": true
         }
       ]
@@ -4759,6 +4758,12 @@
             "summary": {
               "type": "string"
             },
+            "contract": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "type": "string",
               "const": "added_namespace"
@@ -4779,6 +4784,12 @@
             },
             "summary": {
               "type": "string"
+            },
+            "contract": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "kind": {
               "type": "string",
@@ -9289,6 +9300,10 @@
       "description": "The Agent Plugins provenance and raw routing names of one generated tool.",
       "type": "object",
       "properties": {
+        "managed_python": {
+          "description": "Managed package transport verified by the plugin owner.",
+          "type": "boolean"
+        },
         "provenance": {
           "description": "The winning whole-package binding that generated this registration.",
           "$ref": "#/$defs/PluginProvenance"
@@ -18832,7 +18847,7 @@
           "description": "Immutable native Workflow identity on the existing outer result.\nHistorical identity only: no execution state or continuation authority.\nIts retention is exactly that of this result, never a separate registry.",
           "anyOf": [
             {
-              "$ref": "#/$defs/WorkflowToolIdentity"
+              "$ref": "#/$defs/WorkflowToolReceipt"
             },
             {
               "type": "null"
@@ -19000,8 +19015,8 @@
         "completed"
       ]
     },
-    "WorkflowToolIdentity": {
-      "description": "Runtime-owned identity, independent of model `ToolCall` text.\nRetained with the canonical outer result, not with an execution owner.",
+    "WorkflowToolReceipt": {
+      "description": "Identity of the executed program and the run admitted for this invocation.",
       "type": "object",
       "properties": {
         "workflow_id": {
@@ -19009,6 +19024,17 @@
         },
         "program_digest": {
           "type": "string"
+        },
+        "run_id": {
+          "description": "Absent when the operation failed before admission.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowRunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -32339,16 +32365,6 @@
         "desired_enabled": {
           "type": "boolean"
         },
-        "root": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PluginRootPolicy"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "effective_ref": {
           "anyOf": [
             {
@@ -32491,22 +32507,6 @@
         "collision"
       ]
     },
-    "PluginRootPolicy": {
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean"
-        },
-        "code_mode": {
-          "type": "boolean"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "enabled",
-        "code_mode"
-      ]
-    },
     "PluginPackageLayer": {
       "type": "object",
       "properties": {
@@ -32515,16 +32515,6 @@
           "type": [
             "boolean",
             "null"
-          ]
-        },
-        "root": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PluginRootPolicy"
-            },
-            {
-              "type": "null"
-            }
           ]
         },
         "disabled_resources": {
@@ -32584,6 +32574,22 @@
     "PluginMcpPolicy": {
       "type": "object",
       "properties": {
+        "selection": {
+          "description": "Raw ordinary method names. An empty set reserves the service for independent uses.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "resources": {
+          "description": "Allow MCP resource operations and application reads.",
+          "type": "boolean",
+          "default": false
+        },
         "permissions": {
           "anyOf": [
             {
@@ -32804,24 +32810,17 @@
               "$ref": "#/$defs/PluginMachine"
             },
             "selection": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/SourcePolicyDocument"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "type": [
+                "array",
+                "null"
+              ],
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
             },
-            "selection_mode": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/PluginSelectionMode"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+            "resources": {
+              "type": "boolean"
             },
             "preparation": {
               "$ref": "#/$defs/PluginPreparation"
@@ -32858,6 +32857,7 @@
             "raw_server",
             "transport",
             "runs_on",
+            "resources",
             "preparation",
             "tool_count",
             "provenance"
@@ -33030,15 +33030,6 @@
       "enum": [
         "server",
         "execution_client"
-      ]
-    },
-    "PluginSelectionMode": {
-      "type": "string",
-      "enum": [
-        "absent",
-        "disabled",
-        "all",
-        "exact"
       ]
     },
     "PluginPreparation": {
@@ -33348,15 +33339,6 @@
           ],
           "additionalProperties": {
             "$ref": "#/$defs/PluginPackageLayer"
-          }
-        },
-        "hooks": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "$ref": "#/$defs/HookRule"
           }
         },
         "hook_grants": {
@@ -33901,16 +33883,6 @@
             }
           ]
         },
-        "tools": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolsLayer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "context": {
           "anyOf": [
             {
@@ -34157,40 +34129,6 @@
         }
       ]
     },
-    "ToolsLayer": {
-      "type": "object",
-      "properties": {
-        "mode": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CodeMode"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "native": {
-          "type": [
-            "object",
-            "null"
-          ],
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceExposure"
-          }
-        },
-        "sources": {
-          "type": [
-            "object",
-            "null"
-          ],
-          "additionalProperties": {
-            "$ref": "#/$defs/SourcePolicyDocument"
-          }
-        }
-      },
-      "additionalProperties": false
-    },
     "ContextLayer": {
       "type": "object",
       "properties": {
@@ -34337,14 +34275,6 @@
             "time": {
               "enabled": false
             }
-          }
-        },
-        "tools": {
-          "$ref": "#/$defs/ToolSelectionDocument",
-          "default": {
-            "mode": "hybrid",
-            "native": {},
-            "sources": {}
           }
         },
         "description": {
@@ -34811,6 +34741,32 @@
       "description": "Secret-field presence is retained even for empty tables, so project authority\ncannot be widened by replacing an authored empty table with a default map.",
       "type": "object",
       "properties": {
+        "inherit": {
+          "description": "Workspace restriction on an existing personal service.",
+          "type": "boolean",
+          "default": false
+        },
+        "selection": {
+          "description": "Raw ordinary method names. An empty set reserves the service for independent uses.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "resources": {
+          "description": "Allow MCP resource operations and application reads.",
+          "type": "boolean",
+          "default": false
+        },
+        "paused": {
+          "description": "Suspend every operation on this service.",
+          "type": "boolean",
+          "default": false
+        },
         "auth": {
           "description": "HTTP authentication. Never contains a raw credential.",
           "anyOf": [
@@ -36201,10 +36157,6 @@
     "AgentPluginChoice": {
       "type": "object",
       "properties": {
-        "code_mode": {
-          "type": "boolean",
-          "default": false
-        },
         "binding": {
           "type": "string"
         },
@@ -36550,64 +36502,6 @@
             "kind",
             "object_path"
           ]
-        },
-        {
-          "description": "An illegal `agent.tools.native` element was deleted.",
-          "type": "object",
-          "properties": {
-            "position": {
-              "description": "The element's zero-based position in the authored selection.",
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 0,
-              "maximum": 4294967295
-            },
-            "name": {
-              "description": "The native Tool identity the element names; null when `reason`\nis `unknown`, since a name no native Tool has is authored text.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "reason": {
-              "$ref": "#/$defs/NativeToolRemoval"
-            },
-            "kind": {
-              "type": "string",
-              "const": "removed_native_tool"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "position",
-            "reason"
-          ]
-        }
-      ]
-    },
-    "NativeToolRemoval": {
-      "description": "Why a Native Tool selection entry was removed.",
-      "oneOf": [
-        {
-          "description": "No native Tool of the root selection plane has this name.",
-          "type": "string",
-          "const": "unknown"
-        },
-        {
-          "description": "Automatically composed Jobs or MCP Resources.",
-          "type": "string",
-          "const": "derived"
-        },
-        {
-          "description": "An Agent control Tool composed automatically when agents are admitted.",
-          "type": "string",
-          "const": "agent_control"
-        },
-        {
-          "description": "A Tool owned by a Plugin and selected through its native group.",
-          "type": "string",
-          "const": "plugin_owned"
         }
       ]
     },
@@ -36912,6 +36806,40 @@
             }
           },
           "default": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "ToolsLayer": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodeMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "native": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          }
+        },
+        "sources": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/SourcePolicyDocument"
+          }
         }
       },
       "additionalProperties": false
@@ -50478,78 +50406,6 @@
         {
           "type": "object",
           "properties": {
-            "authored": {
-              "type": [
-                "object",
-                "null"
-              ],
-              "additionalProperties": {
-                "$ref": "#/$defs/SourceExposure"
-              }
-            },
-            "unit": {
-              "type": "string",
-              "const": "native_tools"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "unit"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "authored": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/CodeMode"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "unit": {
-              "type": "string",
-              "const": "mode"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "unit"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/ToolSourceId"
-            },
-            "authored": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/SourcePolicyDocument"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "unit": {
-              "type": "string",
-              "const": "source_tools"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "unit",
-            "id"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
             "binding": {
               "$ref": "#/$defs/PluginBindingKey"
             },
@@ -52161,6 +52017,23 @@
         "blocks",
         "tools",
         "profiles"
+      ]
+    },
+    "WorkflowToolIdentity": {
+      "description": "Runtime-owned identity, independent of model `ToolCall` text.\nRetained with the canonical outer result, not with an execution owner.",
+      "type": "object",
+      "properties": {
+        "workflow_id": {
+          "$ref": "#/$defs/WorkflowId"
+        },
+        "program_digest": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "workflow_id",
+        "program_digest"
       ]
     },
     "BlockInspection": {

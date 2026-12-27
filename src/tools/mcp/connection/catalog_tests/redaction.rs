@@ -60,6 +60,9 @@ async fn incomplete_stderr_capture_cannot_publish_a_clipped_credential() {
         },
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: std::collections::BTreeMap::new(),
         plugin: None,
     };
@@ -170,6 +173,9 @@ async fn assert_malformed_stdio_redaction(secret: &str, test_name: &str) {
         },
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: std::collections::BTreeMap::new(),
         plugin: None,
     };

@@ -37,7 +37,7 @@ SPEC.loader.exec_module(CAPACITY)
 
 from fake_provider.control import ScenarioRun  # noqa: E402
 from fake_provider.scenario import (  # noqa: E402
-    OPENAI_CHAT_COMPLETIONS, AdaptiveScenario, Expect, Finish, Gate, Step, Stream, Text, ToolCall, Usage)
+    OPENAI_CHAT_COMPLETIONS, AdaptiveScenario, Expect, Finish, Gate, Step, Stream, Text, ToolCall, Usage, script_call)
 from fake_provider.server import ProviderServer  # noqa: E402
 
 MODEL = 'model-references'
@@ -66,6 +66,8 @@ def text_of(content):
 def parse_result(content):
     """The leading JSON receipt of a tool result; runtime prose may follow it."""
     text = text_of(content)
+    if "Script completed\n" in text:
+        text = text.partition("\nOutput:\n")[2]
     try:
         return json.JSONDecoder().raw_decode(text)[0]
     except json.JSONDecodeError:
@@ -108,7 +110,8 @@ class Actor:
             self.calls += 1
             self.pending = f'call_{self.name.replace("-", "_")}_{self.calls:02d}'
             chunks = [Gate(g) for g in gates]
-            return Stream(*chunks, ToolCall(self.pending, name, compact(arguments)),
+            invoke = ToolCall if name in {'read', 'bash'} else script_call
+            return Stream(*chunks, invoke(self.pending, name, compact(arguments)),
                           Finish('tool_calls'), Usage(16, 1)), bool(gates)
         _, text, *gates = action
         self.pending = None
@@ -299,9 +302,6 @@ def config(base):
     return f'''approval_mode = "full_access"
 [agent]
 agents = ["explore"]
-[agent.tools]
-mode = "direct"
-native = {{read = "direct", bash = "direct"}}
 [agent.model]
 model = "fixture/{MODEL}"
 [providers.fixture]

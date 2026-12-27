@@ -231,8 +231,8 @@ test('MCP card shows the saved description, falls back to its URL and keeps poli
   await expect(row.getByRole('switch')).toBeVisible();
   await expect(row.getByRole('button')).toHaveCount(2);
   await row.getByRole('button', { name: 'Actions for docs' }).click();
-  await page.getByRole('menuitem', { name: 'Root Agent tool availability' }).click();
-  await expect(page.getByRole('dialog', { name: 'docs' }).getByRole('combobox', { name: 'Root Agent exposure for docs' })).toBeVisible();
+  await page.getByRole('menuitem', { name: 'Tool access' }).click();
+  await expect(page.getByRole('dialog', { name: 'docs' }).getByRole('combobox', { name: 'Tool selection' })).toBeVisible();
   await page.keyboard.press('Escape');
   await editMcpConnection(row, 'docs');
   await expect(description).toHaveValue('Browse documentation');

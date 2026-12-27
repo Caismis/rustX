@@ -30,6 +30,7 @@ pub struct CapabilitySnapshot {
     workspace_root: PathBuf,
     revision: CapabilityRevision,
     tool_registry: Arc<ToolRegistry>,
+    pub(crate) permission_mode: crate::runtime::ApprovalMode,
     pub(crate) fleet: Option<Arc<crate::tools::native::fleet::FleetTools>>,
     available_tools: Arc<AvailableToolCatalog>,
     skills: Arc<SkillSnapshot>,
@@ -93,19 +94,10 @@ impl CapabilitySnapshot {
         &self,
         tools: crate::tools::native::fleet::FleetTools,
     ) -> Result<Self, String> {
-        use super::selection::CodeMode;
-        let mode = self
-            .resolved_profile()
-            .map_or(CodeMode::Direct, |profile| profile.tool_selection.mode);
         let tools = Arc::new(tools);
         let mut snapshot = self.clone();
-        if mode != CodeMode::CodeOnly {
-            snapshot.tool_registry = Arc::new(tools.registry(&self.tool_registry, false)?);
-        }
-        if mode != CodeMode::Direct {
-            Arc::make_mut(&mut snapshot.available_tools).script_registry =
-                Arc::new(tools.registry(self.script_registry(), true)?);
-        }
+        Arc::make_mut(&mut snapshot.available_tools).script_registry =
+            Arc::new(tools.registry(self.script_registry())?);
         snapshot.fleet = Some(tools);
         Ok(snapshot)
     }
@@ -159,6 +151,7 @@ impl CapabilitySnapshot {
             workspace_root,
             revision,
             tool_registry,
+            permission_mode: crate::runtime::ApprovalMode::default(),
             fleet: None,
             available_tools,
             selected_skill_entries: skills.catalog_entries().into(),
@@ -248,6 +241,12 @@ impl CapabilitySnapshot {
                 let Some(profile) = profile else {
                     return false;
                 };
+                if entry.resource_permissions.is_some_and(|set| {
+                    set.for_mode(self.permission_mode)
+                        == crate::runtime::permission::ResourcePermissionValue::Deny
+                }) {
+                    return false;
+                }
                 let definition = &entry.definition;
                 let Some(source) = definition.origin.source() else {
                     return false;

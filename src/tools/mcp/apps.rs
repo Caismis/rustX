@@ -72,7 +72,7 @@ impl McpServerRuntime {
         arguments: serde_json::Value,
         reply: &CallToolResult,
         context: &ToolExecutionContext<'_>,
-        generation: u64,
+        (generation, catalog_epoch): (u64, Option<u64>),
     ) -> Option<FileReference> {
         use crate::runtime::{ExecutionCancellation, types::CancellationReason};
         let signal = context.cancellation.child_signal();
@@ -82,7 +82,7 @@ impl McpServerRuntime {
             ClientRequest::ReadResourceRequest(ReadResourceRequest::new(
                 ReadResourceRequestParams::new(uri.to_owned()),
             )),
-            McpRequestOwnership::resource("resources/read"),
+            McpRequestOwnership::tool_call("resources/read", catalog_epoch),
             &cancellation,
             generation,
             std::time::Instant::now(),
@@ -106,7 +106,12 @@ impl McpServerRuntime {
         let Ok(ServerResult::ReadResourceResult(mut page)) = *answer else {
             return None;
         };
-        if page.contents.len() != 1 || context.cancellation.is_cancelled() {
+        if page.contents.len() != 1
+            || context.cancellation.is_cancelled()
+            || self.activation_revoked()
+            || catalog_epoch
+                .is_some_and(|expected| self.invalidation.lock().epoch(&self.server_id) != expected)
+        {
             return None;
         }
         let html = html(uri, page.contents.pop()?)?;

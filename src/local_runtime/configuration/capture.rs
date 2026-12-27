@@ -974,10 +974,6 @@ impl UserConfigManager {
         }
         let effective = merged.clone();
         let mut config = merged.resolve()?;
-        config.root_plugins = plugin_bindings
-            .enabled()
-            .map(|package| (package.provenance.binding.to_string(), package.root))
-            .collect();
         plugin_bindings.mount_hooks(&plugin_catalogs, &mut config.hooks)?;
         for rule in &mut config.hooks {
             if rule.document_revision.is_none() {
@@ -1084,27 +1080,6 @@ impl UserConfigManager {
                         .any(|id| id.as_str() == definition.name)
                 }),
         );
-        config.agent.tools.sources.retain(|source, policy| {
-            let crate::capabilities::ToolSourceId::Mcp(id) = source else {
-                return true;
-            };
-            !policy.is_enabled()
-                || !crate::tools::mcp::names::is_plugin_registration(id)
-                || plugin_mcp_servers.contains_key(id)
-                || config.mcp_servers.contains_key(id)
-                || mcp.definitions.contains_key(id)
-        });
-        for source in config.agent.tools.sources.keys() {
-            if let crate::capabilities::ToolSourceId::Mcp(id) = source
-                && config.agent.tools.demand(source)
-                    != crate::capabilities::selection::SourceDemand::None
-                && !plugin_mcp_servers.contains_key(id)
-                && !mcp.definitions.contains_key(id)
-                && let Some(error) = mcp.invalid_scopes.last()
-            {
-                return Err(LaunchFailure::resource(error.clone()));
-            }
-        }
         revisions.extend(mcp.revisions);
         for (id, definition) in mcp.definitions {
             match definition {
@@ -1129,14 +1104,6 @@ impl UserConfigManager {
                             &error,
                         ),
                     );
-                    if config
-                        .agent
-                        .tools
-                        .demand(&crate::capabilities::ToolSourceId::Mcp(id.clone()))
-                        != crate::capabilities::selection::SourceDemand::None
-                    {
-                        return Err(LaunchFailure::resource(error));
-                    }
                 }
             }
         }
@@ -1328,6 +1295,38 @@ impl UserConfigManager {
         skill_discovery
             .admit_plugin_packages(plugin_skill_packages(&plugin_catalogs, &plugin_bindings));
         let skills = crate::skills::SkillSnapshot::from_discovery(skill_discovery.clone());
+        let python_user = host.home_directory.join("rustx/.agents");
+        let managed_python = if let Some(catalog) = retained.python {
+            catalog
+        } else if let Some(endpoint) = workspace_endpoint {
+            super::super::managed_python_resources::discover_bound(endpoint, &self.resource_io)
+                .map_err(LaunchFailure::resource)?
+        } else {
+            super::super::managed_python_resources::discover_controlled(
+                authored_workspace,
+                &python_user,
+                &self.resource_io,
+            )
+            .map_err(LaunchFailure::resource)?
+        };
+        let bindings = config.mcp_bindings().map_err(|error| error.to_string())?;
+        config.agent.tools.sources = super::super::mcp_resources::root_sources(&bindings);
+        config
+            .agent
+            .tools
+            .sources
+            .extend(super::super::mcp_resources::root_sources(
+                &plugin_mcp_servers,
+            ));
+        for (id, package) in managed_python.packages() {
+            if package.is_ok() {
+                let mut policy = crate::capabilities::selection::SourcePolicyDocument::direct(
+                    crate::capabilities::selection::SourceToolSelection::All,
+                );
+                policy.restrict_to_code();
+                config.agent.tools.sources.insert(id.clone(), policy);
+            }
+        }
         let context = super::super::agent_resources::selection::ResourceContext {
             config: &config,
             skills: &skills,
@@ -1354,12 +1353,7 @@ impl UserConfigManager {
             &mut resource_definitions,
         )?;
         config.agent.agents.extend(plugin_agents);
-        super::super::agent_resources::selection::apply_root_policy(
-            &mut config,
-            &skills,
-            &plugin_mcp_servers,
-            &subagents,
-        );
+        super::super::agent_resources::selection::apply_root_policy(&mut config, &subagents);
         revisions.extend(
             role_sources
                 .values()
@@ -1377,20 +1371,6 @@ impl UserConfigManager {
             &subagents,
             &models,
         ));
-        let python_user = host.home_directory.join("rustx/.agents");
-        let managed_python = if let Some(catalog) = retained.python {
-            catalog
-        } else if let Some(endpoint) = workspace_endpoint {
-            super::super::managed_python_resources::discover_bound(endpoint, &self.resource_io)
-                .map_err(LaunchFailure::resource)?
-        } else {
-            super::super::managed_python_resources::discover_controlled(
-                authored_workspace,
-                &python_user,
-                &self.resource_io,
-            )
-            .map_err(LaunchFailure::resource)?
-        };
         if workspace_endpoint.is_some() {
             let mut manifest = Sha256::new();
             for (source, outcome) in managed_python.packages() {
@@ -2130,7 +2110,7 @@ pub(in crate::local_runtime) fn source_restrictions(
             workspace
                 && package.reference.is_none()
                 && package.mcp.is_empty()
-                && (!package.disabled_resources.is_empty() || package.root.is_some())
+                && !package.disabled_resources.is_empty()
         } else {
             !package.disabled_resources.contains("package")
         };

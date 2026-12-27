@@ -34,13 +34,6 @@
             }
           ]
         },
-        "tools": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolsLayer"
-            }
-          ]
-        },
         "workflows": {
           "items": {
             "$ref": "#/$defs/WorkflowId"
@@ -51,12 +44,6 @@
         }
       },
       "type": "object"
-    },
-    "AllTools": {
-      "enum": [
-        "all"
-      ],
-      "type": "string"
     },
     "AppServerPolicy": {
       "additionalProperties": false,
@@ -329,15 +316,6 @@
         }
       ]
     },
-    "CodeMode": {
-      "description": "Global projection is applied after composing the principal's dependencies.",
-      "enum": [
-        "direct",
-        "hybrid",
-        "code_only"
-      ],
-      "type": "string"
-    },
     "Compat": {
       "additionalProperties": false,
       "properties": {
@@ -396,11 +374,6 @@
       "description": "The declared source of one provider credential.\n\nThe syntax is exactly two forms and is never extended implicitly: a\nliteral string, or `$ENV_VAR`.",
       "type": "string"
     },
-    "EnvironmentReference": {
-      "description": "A validated reference, written as `$ENV_VAR` only in declared secret fields.",
-      "pattern": "^\\$[A-Za-z_][A-Za-z0-9_]*$",
-      "type": "string"
-    },
     "ExecutionPermissionMode": {
       "description": "The runtime-wide execution-permission mode.\n\nModes are built into Rust and are not extensible through TOML presets.\nChanging mode never changes Tool Registry membership, model-facing names,\ntool Schema, MCP discovery, or capability selection.",
       "oneOf": [
@@ -420,122 +393,6 @@
           "type": "string"
         }
       ]
-    },
-    "HookHandler": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "argv": {
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "type": "array"
-            },
-            "cwd": {
-              "type": [
-                "string"
-              ]
-            },
-            "env": {
-              "additionalProperties": {
-                "type": "string"
-              },
-              "type": "object"
-            },
-            "sensitive_env": {
-              "additionalProperties": {
-                "$ref": "#/$defs/EnvironmentReference"
-              },
-              "type": "object"
-            },
-            "type": {
-              "const": "command",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "argv"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "arguments": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "server": {
-              "$ref": "#/$defs/McpServerId"
-            },
-            "tool": {
-              "type": "string"
-            },
-            "type": {
-              "const": "mcp_tool",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "server",
-            "tool",
-            "arguments"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "HookPhase": {
-      "enum": [
-        "session_start",
-        "user_prompt_submit",
-        "pre_tool_use",
-        "post_tool_use",
-        "stop"
-      ],
-      "type": "string"
-    },
-    "HookRule": {
-      "additionalProperties": false,
-      "properties": {
-        "deadline_seconds": {
-          "format": "seconds",
-          "maximum": 9223372036854776.0,
-          "minimum": 0.001,
-          "multipleOf": 0.001,
-          "type": "number"
-        },
-        "enabled": {
-          "type": "boolean"
-        },
-        "handler": {
-          "$ref": "#/$defs/HookHandler"
-        },
-        "id": {
-          "type": "string"
-        },
-        "phase": {
-          "$ref": "#/$defs/HookPhase"
-        },
-        "tool_id": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolId"
-            }
-          ]
-        }
-      },
-      "required": [
-        "id",
-        "phase",
-        "handler",
-        "deadline_seconds"
-      ],
-      "type": "object"
     },
     "IdleLiveness": {
       "oneOf": [
@@ -603,10 +460,6 @@
         }
       },
       "type": "object"
-    },
-    "McpServerId": {
-      "description": "Identifies an MCP server bound to the runtime.",
-      "type": "string"
     },
     "McpStartupPolicyLayer": {
       "additionalProperties": false,
@@ -835,6 +688,21 @@
             }
           ]
         },
+        "resources": {
+          "default": false,
+          "description": "Allow MCP resource operations and application reads.",
+          "type": "boolean"
+        },
+        "selection": {
+          "description": "Raw ordinary method names. An empty set reserves the service for independent uses.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array"
+          ],
+          "uniqueItems": true
+        },
         "tools": {
           "additionalProperties": {
             "$ref": "#/$defs/PluginToolPolicy"
@@ -872,31 +740,8 @@
               "$ref": "#/$defs/PluginSourceSelector"
             }
           ]
-        },
-        "root": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PluginRootPolicy"
-            }
-          ]
         }
       },
-      "type": "object"
-    },
-    "PluginRootPolicy": {
-      "additionalProperties": false,
-      "properties": {
-        "code_mode": {
-          "type": "boolean"
-        },
-        "enabled": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "enabled",
-        "code_mode"
-      ],
       "type": "object"
     },
     "PluginSourceScope": {
@@ -1070,71 +915,6 @@
         }
       ]
     },
-    "SourceExposure": {
-      "enum": [
-        "disabled",
-        "direct",
-        "code_mode"
-      ],
-      "type": "string"
-    },
-    "SourcePolicyDocument": {
-      "additionalProperties": false,
-      "description": "One authored Agent policy. A higher layer replaces this value as a unit.",
-      "properties": {
-        "exposure": {
-          "$ref": "#/$defs/SourceExposure"
-        },
-        "resources": {
-          "description": "Explicit resource access remains independent of subsequent tool edits.",
-          "type": [
-            "boolean"
-          ]
-        },
-        "resume_code_mode": {
-          "description": "A paused source remembers its script restriction across sessions.",
-          "type": "boolean"
-        },
-        "resume_code_tools": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        "selection": {
-          "$ref": "#/$defs/SourceToolSelection"
-        },
-        "tool_exposure": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceExposure"
-          },
-          "type": "object"
-        }
-      },
-      "required": [
-        "exposure",
-        "selection"
-      ],
-      "type": "object"
-    },
-    "SourceToolSelection": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/AllTools"
-        },
-        {
-          "items": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        }
-      ],
-      "description": "Source-wide authority or a nonempty set of original tool names."
-    },
     "SubagentName": {
       "description": "The canonical typed name of one admitted subagent definition.\n\nThe keyspace is deliberately narrow: lowercase ASCII letters, digits,\n`-`, and `_`, starting with a letter. A name is the model-facing routing\ntoken, the durable ownership identity, and the Runtime Client projection\nidentity, so an ambiguous or shell-shaped spelling is rejected at the\nconfiguration boundary rather than normalized later.",
       "type": "string"
@@ -1205,39 +985,6 @@
             {
               "$ref": "#/$defs/IdleLiveness"
             }
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "ToolId": {
-      "description": "Identifies a tool definition in the capability set.",
-      "type": "string"
-    },
-    "ToolsLayer": {
-      "additionalProperties": false,
-      "properties": {
-        "mode": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CodeMode"
-            }
-          ]
-        },
-        "native": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceExposure"
-          },
-          "type": [
-            "object"
-          ]
-        },
-        "sources": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SourcePolicyDocument"
-          },
-          "type": [
-            "object"
           ]
         }
       },
@@ -1316,14 +1063,6 @@
     "hook_grants": {
       "items": {
         "$ref": "#/$defs/WorkspaceHookGrant"
-      },
-      "type": [
-        "array"
-      ]
-    },
-    "hooks": {
-      "items": {
-        "$ref": "#/$defs/HookRule"
       },
       "type": [
         "array"

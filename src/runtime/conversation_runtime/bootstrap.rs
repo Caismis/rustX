@@ -837,9 +837,9 @@ impl ConversationRuntime {
         .map_err(|error| ConversationRuntimeError::Storage(error.message))?;
         let catalog_revision = config.capability.catalog_revision();
         let instance_code_directory = config.role.is_child().then(|| {
-            let mut directory = config
-                .capability
-                .build_code_directory(config.resources.capability());
+            let mut snapshot = config.resources.capability().as_ref().clone();
+            snapshot.permission_mode = config.approval_mode;
+            let mut directory = config.capability.build_code_directory(&snapshot);
             if matches!(config.role, super::ConversationRole::SubagentChild) {
                 directory.retain_agent_catalogs(config.tool_runtime.sqlite_store());
             }
@@ -1246,8 +1246,6 @@ impl ConversationRuntime {
             if !activated {
                 return;
             }
-            self.inner
-                .prefetch_code_mode(state.config.resources.capability());
         }
         let submissions = std::mem::take(
             &mut *self

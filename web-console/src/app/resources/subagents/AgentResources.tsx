@@ -8,7 +8,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@/components/
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Modal } from '../../../presentation/primitives/Modal';
-import { matches, type Mode, nativeMatches } from '../../settings/tools/ToolFields';
+import { matches, type Mode, childTools } from '../../settings/tools/ToolFields';
 import { Choice } from '../../settings/primitives/aria';
 import { ChildToolActions } from '../../settings/tools/ChildToolFields';
 import type { McpCatalog } from '../../tool-catalog';
@@ -63,7 +63,7 @@ export function AgentResources(props: Props) {
   const hooks = (inventory?.hooks ?? []).filter(hook => allowed(hook.workspace));
   const hookLabel = (id: string) => id.slice(id.indexOf(':') + 1);
   const options: Record<Group, Item[]> = {
-    native: nativeMatches('', tx, false).map(id => ({ id, label: nativeLabels[id], exposure: main?.native?.[id], root: !!main?.native?.[id] && main.native[id] !== 'disabled' })),
+    native: childTools.map(id => ({ id, label: nativeLabels[id], exposure: main?.native?.[id], root: !!main?.native?.[id] && main.native[id] !== 'disabled' })),
     mcp: standaloneEntries(source, scope, 'mcp', scope === 'user' ? 'owned' : 'all')
       .filter(entry => entry.valid !== false).map(({ name: id, owner, selected }) => ({ id, owner, root: !!selected, policy: main?.sources?.[id] })),
     skills: (skills?.skills ?? []).filter(skill => !skill.disable_model_invocation && !skill.provenance.plugin && allowed(skill.provenance.source === 'workspace'))
@@ -72,7 +72,7 @@ export function AgentResources(props: Props) {
       id, label: hooks.some(other => id !== other.id && hookLabel(id) === hookLabel(other.id)) ? id : hookLabel(id), root: enabled,
     })),
     plugins: (inventory?.plugins ?? []).filter(plugin => allowed(plugin.workspace)).map<Item>(plugin => ({
-      id: plugin.binding, root: plugin.enabled, exposure: !plugin.enabled ? 'disabled' : plugin.code_mode ? 'code_mode' : 'direct',
+      id: plugin.binding, root: plugin.enabled, exposure: !plugin.enabled ? 'disabled' : 'code_mode',
       parts: (['mcp', 'skills', 'hooks'] as const).flatMap(kind => plugin[kind].map(name => {
         const sourceId = kind === 'mcp' ? resources?.definitions.find(entry =>
           entry.family === 'mcp' && entry.plugin?.binding === plugin.binding && entry.name === `plugin:${entry.plugin.reference.name}:${name}`)?.name : undefined;

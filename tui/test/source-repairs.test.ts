@@ -37,7 +37,7 @@ function receipt(overrides: Partial<ConfigRepairReceipt> = {}): ConfigRepairRece
     changes: [
       { kind: "removed_field", object_path: "agent.context.time" },
       { kind: "removed_field", object_path: "agent.context.stale" },
-      { kind: "removed_native_tool", position: 1, name: null, reason: "unknown" },
+      { kind: "removed_field", object_path: "agent.context" },
     ],
     truncated: false,
     backup_available: true,
@@ -87,7 +87,7 @@ it("words repaired, combined, unresolved and uncertain receipts without values",
   assert.equal(repairNotice([]), undefined);
 
   const body = renderRepairInspection([
-    { target: { kind: "user" }, receipt: receipt({ changes: [...receipt().changes, { kind: "removed_field", object_path: "" }, { kind: "removed_field", object_path: "models.*.profiles.*" }, { kind: "removed_native_tool", position: 3, name: "job_output", reason: "derived" }, { kind: "removed_native_tool", position: 4, name: "list_agents", reason: "agent_control" }, { kind: "removed_native_tool", position: 5, name: "todo_write", reason: "plugin_owned" }] }) },
+    { target: { kind: "user" }, receipt: receipt({ changes: [...receipt().changes, { kind: "removed_field", object_path: "" }, { kind: "removed_field", object_path: "models.*.profiles.*" }] }) },
     { target: WORKSPACE, receipt: undefined },
   ]);
   for (const line of [
@@ -98,10 +98,6 @@ it("words repaired, combined, unresolved and uncertain receipts without values",
     "- unknown field in agent.context.stale",
     "- unknown top-level field",
     "- unknown field in models.*.profiles.*",
-    "- agent.tools.native[1] (unknown Native Tool)",
-    '- agent.tools.native[3] "job_output" (derived from another capability)',
-    '- agent.tools.native[4] "list_agents" (Agent control composed automatically)',
-    '- agent.tools.native[5] "todo_write" (provided by an Extension)',
     "## Workspace rustx.toml (/work/project)",
     "No automatic repair is currently reported in this App Server process.",
     "runtime application is reported separately",
@@ -109,7 +105,7 @@ it("words repaired, combined, unresolved and uncertain receipts without values",
   const failed = renderRepairInspection([{ target: WORKSPACE, receipt: receipt({ status: "unresolved", after_revision: null, diagnostic: "invalid value" }) }]);
   assert.match(failed, /Status: unresolved — the source is unchanged/);
   assert.match(failed, /Eligible, not applied:/);
-  assert.doesNotMatch(renderRepairInspection([{ target: { kind: "user" }, receipt: receipt({ changes: [{ kind: "removed_field", object_path: "x\u001b[2Jy" }, { kind: "removed_native_tool", position: 0, name: "x\u001b[2Jy", reason: "derived" }] }) }]), /\u001b/);
+  assert.doesNotMatch(renderRepairInspection([{ target: { kind: "user" }, receipt: receipt({ changes: [{ kind: "removed_field", object_path: "x\u001b[2Jy" }] }) }]), /\u001b/);
 });
 
 it("never presents an uncertain publication as a confirmed application", () => {

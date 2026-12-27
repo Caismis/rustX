@@ -19,7 +19,7 @@ import { configurationSystem, type TransactionOwner } from './machines/system';
 import { SettingsPanel } from '../../presentation/settings/SettingsRoot';
 import {
   IconAgentPresetOutline16, IconCodeOutline16, IconDataOutline16, IconPersonalizationOutline16,
-  IconPluginPinwheelOutline16, IconShieldOutline16,
+  IconShieldOutline16,
 } from '../../presentation/primitives/icons';
 import type { ConnectionController } from '../../connection/controller';
 import { ConnectionSettings } from './ConnectionSettings';
@@ -30,7 +30,6 @@ import { SettingsFeedback, SettingsNotice } from './SettingsFeedback';
 import { ModelsPage } from './models/ModelsPage';
 import { AgentPage } from './agent/AgentPage';
 import { ToolsPage } from './tools/ToolsPage';
-import { ExtensionsPage } from './extensions/ExtensionsPage';
 import { AdvancedPage } from './advanced/AdvancedPage';
 import {
   catalogIdentities, catalogProfiles, configAuthoring, settingsLifecycle,
@@ -43,7 +42,6 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 
 export interface SettingsProps {
-  openSubagents?: () => void;
   client: AppServerClient; host?: ProductHostWorkspaces; associations?: WorkspaceAssociations;
   theme?: Theme; setTheme?: (theme: Theme) => void;
   /** The client-owned connection, rendered only where navigation admits the
@@ -63,7 +61,6 @@ const pageIcons: Record<SettingsPage, () => ReactNode> = {
   models: () => <IconDataOutline16 />,
   agent: () => <IconAgentPresetOutline16 />,
   tools: () => <IconShieldOutline16 />,
-  extensions: () => <IconPluginPinwheelOutline16 />,
   advanced: () => <IconCodeOutline16 />,
 };
 
@@ -108,13 +105,12 @@ export function Settings(props: SettingsProps) {
 
 
 
-function SettingsPageContent({ openSubagents, client, host, theme = 'system', setTheme, connection, navigation, target, page: current, focus, visible = true }: SettingsProps & {
+function SettingsPageContent({ client, host, theme = 'system', setTheme, connection, navigation, target, page: current, focus, visible = true }: SettingsProps & {
   target: SettingsTarget; page: SettingsPage; focus: FocusMap;
 }) {
   const tx = useTranslation();
   const activeTarget = target;
   const guard = useNavigationGuard();
-  const [extensionQuery, setExtensionQuery] = useState('');
   const { actor, transport } = useSettingsTarget(client, activeTarget, host);
   const onFocus = (next?: SettingsFocus) => navigation.send({ type: 'FOCUS', focus: next });
   const scopeNav = {
@@ -159,19 +155,8 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
         source={source} models={models} profiles={profiles} bodyDisabled={bodyDisabled} />
       : <MalformedPage title={tx('settings:page.agent')} config={config} bodyDisabled={bodyDisabled} />)}
     {current === 'tools' && (structured
-      ? <ToolsPage openSubagents={openSubagents} client={client} focus={focus.tools?.name} openExtensions={() => guard.guard(() => {
-        navigation.send({ type: 'SELECT', page: 'extensions' });
-      })} source={source} document={config.document} scope={scope} revision={config.revision} bodyDisabled={bodyDisabled} />
+      ? <ToolsPage client={client} source={source} bodyDisabled={bodyDisabled} />
       : <MalformedPage title={tx('settings:page.tools')} config={config} bodyDisabled={bodyDisabled} />)}
-    {current === 'extensions' && <ExtensionsPage
-      query={extensionQuery} setQuery={setExtensionQuery} origin={focus.tools?.name}
-      configure={name => guard.guard(() => {
-        navigation.send({ type: 'SELECT', page: 'tools' });
-        onFocus({ kind: 'tool', name });
-      })}
-      revision={structured ? config.revision : undefined}
-      refresh={() => actor.send({type:'RECONCILE'})} refreshing={busy || reconciling}
-      scopeControl={<PageScopeToolbar />} bodyDisabled={bodyDisabled} />}
     {current === 'advanced' && (structured
       ? <AdvancedPage source={source} scope={scope}
         config={{ document: config.document, revision: config.revision }}
@@ -198,7 +183,6 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
     models: tx('settings:models-page.models'),
     agent: tx('settings:agent-page.agent'),
     tools: tx('settings:tools-page.tools-amp-permissions'),
-    extensions: tx('settings:extensions-page.extensions'),
     advanced: tx('settings:advanced-page.advanced'),
   };
   const pageTitle = loadedTitles[current] ?? tx(`settings:page.${current}`);

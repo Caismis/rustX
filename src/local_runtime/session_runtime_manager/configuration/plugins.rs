@@ -759,8 +759,7 @@ pub(crate) fn is_plugin_config(mutation: &ConfigMutation) -> bool {
     matches!(
         mutation,
         ConfigMutation::PluginPackage { .. } | ConfigMutation::PluginMcpPolicy { .. }
-    ) || matches!(mutation, ConfigMutation::SourceTools { id: crate::capabilities::ToolSourceId::Mcp(id), .. }
-        if id.as_ref().starts_with(crate::tools::mcp::PLUGIN_MCP_NAMESPACE))
+    )
 }
 
 pub(crate) fn client_import(

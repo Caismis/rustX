@@ -76,7 +76,7 @@ export function renderTodoInspection(
   deferredTasks?: string,
 ): string {
   if (!composed) {
-    return "The Todo Extension is off for this generation. Set agent.tools.native.todo to direct or code_mode for the next admission.";
+    return "Todo is unavailable for this generation.";
   }
   if (deferredTasks && snapshot !== undefined && visibleTasks(snapshot).length === 0) {
     return deferredTodoNotice(deferredTasks);

@@ -43,24 +43,25 @@ PROCESS_CASES = (
     "code_mode_permissions::outer_approval_is_bound_to_one_occurrence_and_unchanged_input",
     "code_mode_permissions::cancelling_a_pending_human_approval_prevents_dispatch",
     "code_mode_permissions::child_ask_requires_outer_human_approval_even_after_auxiliary_allow",
-    "code_mode_permissions::approval_cannot_override_deny_or_restore_disabled_or_absent_tools",
+    "code_mode_permissions::approval_cannot_override_deny_or_restore_absent_tools",
     "code_mode_permissions::approved_script_still_needs_a_current_goal_revision_and_unused_human_grant",
     "code_mode_permissions::a_delegated_activation_gets_its_own_review_and_cannot_inherit_the_parent_allow",
     "code_mode_permissions::delegated_mcp_deny_survives_parent_approval_in_every_mode",
     "code_mode_permissions::workflow_nodes_do_not_inherit_the_calling_scripts_review",
+    "code_mode_permissions::admitted_workflow_run_survives_a_throw_after_native_completion",
     "code_mode_permissions::distinct_schedule_children_survive_a_failed_script_exactly_once",
     "code_mode_permissions::a_future_occurrence_reviews_the_pinned_workflow_under_its_own_claim",
     "code_mode_permissions::handing_off_the_same_bash_command_neither_restarts_it_nor_reviews_it_again",
-    "code_mode_permissions::contracts::cancelling_a_question_preserves_prior_todo_children_in_one_canonical_result",
+    "code_mode_permissions::contracts::cancelling_a_job_wait_preserves_prior_todo_children_in_one_canonical_result",
     "code_mode_permissions::contracts::deferred_scheduler_discovery_and_creation_leave_provider_tools_unchanged",
-    "code_mode_permissions::contracts::disabled_and_retired_names_and_recursive_scripts_cannot_dispatch",
+    "code_mode_permissions::contracts::excluded_and_retired_names_and_recursive_scripts_cannot_dispatch",
     "code_mode_permissions::contracts::hosted_callbacks_distinguish_siblings_and_enforce_resource_denial",
     "code_mode_permissions::contracts::invalid_children_reject_and_bash_failures_keep_typed_job_results",
     "code_mode_permissions::contracts::output_limit_preserves_partial_output_and_the_transferred_job",
     "code_mode_permissions::contracts::direct_question_rejoins_a_completed_write_sibling",
     "code_mode_permissions::contracts::parked_agent_wait_recovers_the_captured_activation",
     "code_mode_permissions::contracts::parked_job_recovers_without_starting_another_process",
-    "code_mode_permissions::contracts::parked_question_recovers_twice_without_repeating_a_write",
+    "code_mode_permissions::contracts::parked_jobs_recover_twice_without_repeating_a_write",
     "code_mode_permissions::contracts::stalled_promise_retains_partial_output_and_a_pending_question_can_resume",
     "standalone_server_reads_cold_sessions_without_workspace_or_helpers",
     "app_server_concurrent_sessions_finish_across_external_disconnect",
@@ -104,7 +105,7 @@ CLIENT_CASES = (
     "either_one_way_control_failure_recovers_the_same_authenticated_instance",
 )
 LINUX_CASES = (
-    "code_mode_permissions::contracts::eight_parked_questions_release_workers_before_answer_or_cancellation",
+    "code_mode_permissions::contracts::eight_parked_jobs_release_workers_before_completion_or_cancellation",
     "installed_code_mode::cancellation_reaps_the_installed_worker_before_turn_settlement",
     "local_client_setup_failure_settles_before_retrying_the_same_session",
     "local_restart_requires_namespace_settlement_after_server_sigkill",
@@ -277,7 +278,6 @@ def configure(binary: Path, cwd: Path, environment: dict, endpoint: str) -> Path
     defaults = Path(environment["HOME"]) / "rustx/rustx.toml"
     config = cwd / "config.toml"
     authored = 'approval_mode = "full_access"\n' + defaults.read_text()
-    authored += '\n[agent.tools]\nnative = { read = "direct", bash = "direct", write = "direct" }\n'
     config.write_text(authored)
     return config
 

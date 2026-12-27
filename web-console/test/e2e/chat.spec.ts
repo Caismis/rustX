@@ -6,6 +6,7 @@ import { connectionAction, createBoundSession, returnHome, expectSettled } from 
 import { routeWorkspaceHost } from './workspace-host';
 import { test, expect, type Page } from '@playwright/test';
 import { startDogfood } from './dogfood-server';
+import { AppServerRequestError } from '../../../tui/src/app-server/client';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 
 const DETACHED_TRACE_TOP = 300;
@@ -56,9 +57,16 @@ test('native history, rich settlement, real image previews, reconnect and native
     for (let i = 0; i < 34; i++) {
       await remote.client.call('inbound/queue', { inputId:crypto.randomUUID(), target: attached.target, content: [{ type: 'text', text: `History ${i}` }] }, 'inbound_accepted');
       await expect.poll(async () => {
-        const current = await remote.client.call('session/checkpoint', { target: attached.target }, 'checkpoint');
-        const history=await remote.client.call('session/transcript',{target:attached.target,at:{type:'latest'},limit:32},'transcript_window');
-        return current.checkpoint.snapshot.attempt?.phase.type==='settled' && history.window.page.entries?.some(entry=>entry.item.type==='message' && entry.item.message.role==='assistant' && entry.item.message.content.some(block=>block.type==='text'&&block.text===`Answer ${i}`));
+        try {
+          const current = await remote.client.call('session/checkpoint', { target: attached.target }, 'checkpoint');
+          if (current.checkpoint.snapshot.attempt?.phase.type !== 'settled') return false;
+          const history = await remote.client.call('session/transcript', { target: attached.target, at: { type: 'latest' }, limit: 32 }, 'transcript_window');
+          return history.window.page.entries?.some(entry => entry.item.type === 'message' && entry.item.message.role === 'assistant'
+            && entry.item.message.content.some(block => block.type === 'text' && block.text === `Answer ${i}`));
+        } catch (error) {
+          if (error instanceof AppServerRequestError && error.error.data?.kind === 'read_cut_expired') return false;
+          throw error;
+        }
       }).toBe(true);
     }
     const traceBeforeBrowser = (await remote.client.call('session/trace', { target: attached.target, limit: 32 }, 'trace')).page;
@@ -184,7 +192,7 @@ test('native history, rich settlement, real image previews, reconnect and native
     const picker = page.getByLabel('Attach files');
     await expect(picker).toBeEnabled();
     await picker.setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('file content') });
-    await expect(page.locator('[data-attachment-state=ready]')).toContainText('note.txt');
+    await expect(page.locator('[data-attachment-state=ready]')).toContainText('note.txt', { timeout: 15_000 });
     await expect.poll(() => wire.responses.filter(row => row.method === 'session/uploadStatus').at(-1)?.result.outcome)
       .toMatchObject({ state: 'ready', files: [{ file: { name: 'note.txt' }, receipt: { session_id: id } }] });
     const receipt = wire.responses.filter(row => row.method === 'session/uploadStatus').at(-1)!.result.outcome.files[0].receipt;
@@ -203,6 +211,7 @@ test('native history, rich settlement, real image previews, reconnect and native
     const canonical = page.getByLabel('Canonical conversation');
     const load = canonical.getByRole('button', { name: 'Load attachment' });
     await expect(canonical.locator('[data-tool-call-id="chat-image"]')).toHaveCount(1);
+    await expect(canonical.getByText('Image reference retained for a vision-capable model.', { exact: true })).toBeVisible({ timeout: 30_000 });
     await expectSettled(page, wire);
     expect((await selectedCheckpoint(page, wire)).snapshot.attempt?.phase).toMatchObject({ type: 'settled', outcome: { type: 'completed' } });
     const expandImage = async () => {
@@ -216,23 +225,26 @@ test('native history, rich settlement, real image previews, reconnect and native
       if (await step.getAttribute('aria-expanded') === 'false') await step.click();
       await expect(step).toHaveAttribute('aria-expanded', 'true');
       await expect(tool).toBeVisible();
-      const disclosure = tool.getByRole('button', { expanded: false });
+      const disclosure = tool.getByRole('button', { name: /Code Mode/, expanded: false });
       if (await disclosure.count()) await disclosure.click();
     };
     await expandImage();
     await expect(load).toHaveCount(1);
-    const decode = async () => {
+    const previewButton = canonical.getByRole('button', { name: /^Preview artifact_\d+$/ });
+    const artifactName = async () => (await previewButton.getAttribute('aria-label'))!.replace(/^Preview /, '');
+    const artifact = await artifactName();
+    const decode = async (name = artifact) => {
       if (await load.count()) await load.click();
       const image = canonical.locator('img');
       await expect(image).toBeVisible();
       await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.complete && node.naturalWidth > 0 && node.naturalHeight > 0)).toBe(true);
       await image.click();
       const preview = page.getByRole('complementary', { name: 'Previews', exact: true });
-      const original = preview.getByRole('img', { name: 'artifact_1', exact: true });
+      const original = preview.getByRole('img', { name, exact: true });
       await expect(original).toBeVisible();
       await expect.poll(() => original.evaluate((node: HTMLImageElement) => node.complete && node.naturalWidth > 0)).toBe(true);
       expect(await urlCount()).toBe(2);
-      await preview.getByRole('button', { name: 'Close preview artifact_1', exact: true }).click();
+      await preview.getByRole('button', { name: `Close preview ${name}`, exact: true }).click();
       await expect(preview).toHaveCount(0);
       await expect.poll(urlCount).toBe(1);
     };
@@ -249,7 +261,7 @@ test('native history, rich settlement, real image previews, reconnect and native
     expect(await urlCount()).toBe(1);
     await canonical.getByRole('button', { name: /^Preview / }).click();
     const preview = page.getByRole('complementary', { name: 'Previews', exact: true });
-    const previewImage = preview.getByRole('img', { name: 'artifact_1', exact: true });
+    const previewImage = preview.getByRole('img', { name: artifact, exact: true });
     await expect(previewImage).toBeVisible();
     await expect.poll(() => previewImage.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
     expect(await urlCount()).toBe(2);
@@ -265,29 +277,30 @@ test('native history, rich settlement, real image previews, reconnect and native
     const stableToolId = await tool.getAttribute('data-trace-id');
     await tool.click();
     await expect(inspector).toContainText('render_image');
-    await expect(inspector.getByRole('button', { name: 'Preview artifact_1', exact: true })).toBeVisible();
+    await expect(inspector.getByRole('button', { name: `Preview ${artifact}`, exact: true })).toBeVisible();
     const originalAssistant=inspector.getByRole('button',{name:'Assistant Message',exact:true});
     await expect(originalAssistant).toBeVisible();await originalAssistant.click();
     await expect(inspector.getByRole('combobox')).toHaveCount(0);
-    const originalCall=inspector.getByRole('button',{name:/render_image/});
+    const originalCall=inspector.getByRole('button',{name:/codemode/});
     await expect(originalCall).toBeVisible();
     await page.screenshot({path:'/tmp/rustx-dsh-native-assistant.png',fullPage:true});
     await originalCall.click();
     await expect(inspector).toContainText('render_image');
-    await inspector.getByRole('tab', { name: 'Payload', exact: true }).click();
+    await inspector.getByRole('tab', { name: 'Code', exact: true }).click();
     let selectedField = inspector.getByRole('tabpanel');
-    await expect(selectedField.getByRole('tree',{name:'Payload JSON'})).toBeAttached();
-    await expect(selectedField).toHaveText(/^\{\s*\}$/);
+    await expect(selectedField).toContainText('image((await tools.mcp__image_fixture__render_image({})).content[0])');
+    await selectedField.getByRole('button', { name: 'Original JSON' }).click();
+    await expect(selectedField.getByRole('tree', { name: 'parameters JSON' })).toContainText('mcp__image_fixture__render_image');
     await inspector.getByRole('tab', { name: 'Result', exact: true }).click();
     selectedField = inspector.getByRole('tabpanel');
-    await expect(selectedField.getByRole('button',{name:'Preview artifact_1',exact:true})).toBeVisible();
+    await expect(selectedField.getByRole('button',{name:`Preview ${artifact}`,exact:true})).toBeVisible();
     await expect(selectedField).not.toContainText('tool_call_id');
     await expect(selectedField).not.toContainText('iVBORw0KGgo');
     await expect(selectedField.getByRole('combobox', { name: 'Collection', exact: true })).toHaveCount(0);
     await inspector.getByRole('tab', { name: 'Schema', exact: true }).click();
     selectedField = inspector.getByRole('tabpanel');
-    await expect(selectedField.getByRole('heading',{name:'render_image',exact:true})).toBeVisible();
-    await expect(selectedField.getByRole('tree',{name:'render_image parameters JSON'})).toBeVisible();
+    await expect(selectedField.getByRole('heading',{name:'codemode',exact:true})).toBeVisible();
+    await expect(selectedField.getByRole('tree',{name:'codemode parameters JSON'})).toBeVisible();
     await expect(page.getByRole('button', { name: /Read content|Read original value|Read next chunk|Read first page/ })).toHaveCount(0);
     await expect(page.getByText('Content deferred', { exact: true })).toHaveCount(0);
     await page.screenshot({ path: 'test-results/trajectory-inspector.png', fullPage: true });
@@ -301,7 +314,8 @@ test('native history, rich settlement, real image previews, reconnect and native
     const copiedImage = async () => {
       await expandImage();
       await expect(load).toHaveCount(1);
-      await decode();
+      // Artifact identifiers are scoped to the fork's own conversation.
+      await decode(await artifactName());
     };
     const sourceSession = await selectedSessionId(page);
     const sourceTarget = await wire.attachedTarget(sourceSession);

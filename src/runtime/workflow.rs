@@ -799,6 +799,9 @@ impl WorkflowRuntime {
             agents_consumed: 0,
             model_calls_consumed: 0,
         });
+        if let Some(receipt) = &context.admitted_run {
+            let _ = receipt.set(run.run_id.clone());
+        }
         self.emit_workflow_start_observability(
             RuntimeEvent::WorkflowStarted {
                 tool_call_id,

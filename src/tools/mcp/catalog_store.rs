@@ -389,6 +389,11 @@ impl Drop for CatalogTicket {
     }
 }
 
+/// Order one nonblocking send poll with definition revocation. Never hold across await.
+pub(super) fn dispatch_guard() -> impl Drop {
+    store().lock().expect("MCP catalog store")
+}
+
 pub(crate) fn invalidate_definition(
     isolation: &Path,
     server: &McpServerId,

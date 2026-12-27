@@ -40,6 +40,9 @@ def check(record, candidate):
         if calls[key]['name'] == 'read':
             assert all(f'línea {i:05d} 漢字 🙂 payload' in text for i in range(3998, 4001))
             continue
+        if calls[key]['name'] == 'codemode':
+            header, separator, text = text.partition('\nOutput:\n')
+            assert separator and 'Script completed\n' in header, (key, header[:160])
         receipt = json.JSONDecoder().raw_decode(text)[0]
         assert 'error' not in receipt, str(receipt)[:200]
         receipts[key] = receipt

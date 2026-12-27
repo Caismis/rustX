@@ -7,7 +7,7 @@ import type { FileBytes, FileReadOptions } from '../file-preview.ts';
 export interface DeliveryRead { agent_id?: string; target: AttachmentTarget; locator: CanonicalContentLocator; delivery_index: number; read?: FileReadOptions }
 export interface DeliveryBytes extends FileBytes { file: SessionFileReference }
 export type ResourceTransferMutation = Extract<SourceMutation, { kind: 'resource_transfer' }>;
-type PluginConfigMutation = Extract<Extract<SourceMutation, { kind: 'config' }>['mutation'], { unit: `plugin_${string}` | 'source_tools' }>;
+type PluginConfigMutation = Extract<Extract<SourceMutation, { kind: 'config' }>['mutation'], { unit: `plugin_${string}` }>;
 export type PluginSourceMutation = Extract<SourceMutation, { kind: 'plugin_directory' }> | { kind: 'config'; mutation: PluginConfigMutation };
 export type WorkspacePluginOperation = ({
   kind: 'plugin_list'; query: Omit<PluginList, 'target'>;

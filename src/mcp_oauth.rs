@@ -98,6 +98,7 @@ pub(crate) struct Grant {
     url: String,
     key: String,
     home: PathBuf,
+    transport_revision: Option<std::sync::Arc<std::sync::OnceLock<String>>>,
 }
 
 impl Grant {
@@ -144,7 +145,26 @@ impl Grant {
             home: home.into(),
             url: url.into(),
             key: format!("{:x}", hash.finalize()),
+            transport_revision: None,
         }
+    }
+
+    pub(crate) fn for_transport(
+        mut self,
+        revision: std::sync::Arc<std::sync::OnceLock<String>>,
+    ) -> Self {
+        self.transport_revision = Some(revision);
+        self
+    }
+
+    fn check_account(&self, revision: Option<&String>) -> Result<()> {
+        if let Some(pin) = &self.transport_revision {
+            let current = revision.ok_or(Outcome::Disconnected)?;
+            if pin.get_or_init(|| current.clone()) != current {
+                return Err(Outcome::Expired);
+            }
+        }
+        Ok(())
     }
 
     async fn disconnect(&self) -> Result<Outcome> {
@@ -167,6 +187,7 @@ impl Grant {
     ) -> Result<()> {
         let scopes = challenge.map(required_scopes).transpose()?;
         let (account, saved) = self.account().await?.load().await?;
+        self.check_account(account.revision.as_ref())?;
         if let Some(mut saved) = saved
             && saved
                 .credentials
@@ -201,6 +222,7 @@ impl Grant {
     pub(crate) async fn token(&self) -> Result<String> {
         let (account, saved) = self.account().await?.load().await?;
         let mut saved = saved.ok_or(Outcome::Disconnected)?;
+        self.check_account(account.revision.as_ref())?;
         let store = InMemoryCredentialStore::new();
         store
             .save(saved.credentials.clone())

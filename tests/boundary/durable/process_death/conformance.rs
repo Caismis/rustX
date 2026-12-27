@@ -206,10 +206,7 @@ fn tool_results(messages: &[MessageBlock]) -> Vec<(String, ToolExecutionStatus)>
 #[test]
 fn post_tool_batch_marker_is_not_recovered_after_external_side_effect_blocks_continuation() {
     let lab = Lab::new();
-    let mut process = lab.spawn(
-        child::TODO_STATUS_TURN,
-        Some("after:post_tool_batch_marker"),
-    );
+    let mut process = lab.spawn(child::TOOL_TURN, Some("after:post_tool_batch_marker"));
     process.wait_reached("after:post_tool_batch_marker");
     process.sigkill();
 
@@ -242,6 +239,33 @@ fn post_tool_batch_marker_is_not_recovered_after_external_side_effect_blocks_con
         "the marker cannot create a replacement model turn after reopen"
     );
     assert_eq!(todo_status_count(&durable), 0);
+    assert_eq!(todo_emission_count(&durable), 0);
+}
+
+#[test]
+fn a_handed_over_script_recovers_the_same_committed_todo_exactly_once() {
+    let lab = Lab::new();
+    let mut process = lab.spawn(
+        child::TODO_STATUS_TURN,
+        Some("after:post_tool_batch_marker"),
+    );
+    process.wait_reached("after:post_tool_batch_marker");
+    process.sigkill();
+    let durable = lab.durable();
+    let before = durable.canonical();
+    let effects = before
+        .iter()
+        .filter_map(|message| match message {
+            MessageBlock::Tool(tool) => Some(&tool.result.todo_effects),
+            _ => None,
+        })
+        .flatten()
+        .collect::<Vec<_>>();
+    assert_eq!(effects.len(), 1);
+    let first = durable.recover().resume();
+    assert_eq!(first, ResumeDisposition::PendingInboundOnly);
+    assert_eq!(durable.recover().resume(), first);
+    assert_eq!(durable.canonical(), before);
     assert_eq!(todo_emission_count(&durable), 0);
 }
 
@@ -419,7 +443,6 @@ fn goal84_process_death_cannot_split_round_accounting_from_ordinary_pending_work
         ("after:accept_goal_round", 1),
     ] {
         let lab = Lab::new();
-        super::harness::write_runtime_config_with_goal(lab.root());
         let mut process = lab.spawn(child::GOAL_ROUND, Some(gate));
         process.wait_reached(gate);
         process.sigkill();
@@ -2078,11 +2101,13 @@ fn assert_copied_references(source: &Durable, history: &[MessageBlock]) -> Strin
         })
         .collect::<Vec<_>>();
     assert!(results.iter().any(|value| value["job_id"] == job));
-    assert!(
-        results
-            .iter()
-            .any(|value| value["agent_id"] == name.as_str())
-    );
+    assert!(results.iter().any(
+        |value| value["native_receipts"].as_object().is_some_and(|rows| {
+            rows.values().any(|row| {
+                row["tool_id"] == "tool-subagent" && row["result"]["agent_id"] == name.as_str()
+            })
+        })
+    ));
     job
 }
 
@@ -2731,14 +2756,13 @@ fn goal350_recovered_human_interrupt_does_not_pause_unrelated_goal() {
 }
 
 #[test]
-fn goal350_disabled_recovery_interrupt_stays_paused_after_reenable() {
+fn goal350_recovered_interrupt_stays_paused_across_a_second_reopen() {
     recovered_adopted_interrupt(child::GOAL_ROUND, child::GOAL_RECOVER_INTERRUPT, true);
 }
 
-fn recovered_adopted_interrupt(initial: &str, resumed: &str, disable_on_reopen: bool) {
+fn recovered_adopted_interrupt(initial: &str, resumed: &str, reopen_again: bool) {
     use crate::goal::GoalPhase;
     let lab = Lab::new();
-    super::harness::write_runtime_config_with_goal(lab.root());
     let mut process = lab.spawn(initial, Some("after:adopt_pending_batch"));
     process.wait_reached("after:adopt_pending_batch");
     process.sigkill();
@@ -2768,9 +2792,6 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, disable_on_reopen: 
         );
         goal
     };
-    if disable_on_reopen {
-        lab.write_runtime_config(false);
-    }
     let mut process = lab.spawn(resumed, None);
     process.wait_note("recovered-interrupt-proved");
     process.sigkill();
@@ -2819,11 +2840,10 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, disable_on_reopen: 
         assert_eq!(after.phase, GoalPhase::Active);
         assert_eq!(after.reference.revision, 1);
     }
-    if disable_on_reopen {
+    if reopen_again {
         drop(durable);
-        super::harness::write_runtime_config_with_goal(lab.root());
         let mut process = lab.spawn(child::GOAL_REOPEN_PAUSED, None);
-        process.wait_note("reenabled-paused-proved");
+        process.wait_note("reopened-paused-proved");
         process.sigkill();
         let durable = lab.durable();
         assert_eq!(durable.store().load_goal().unwrap(), Some(after));
@@ -2846,27 +2866,20 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, disable_on_reopen: 
 #[test]
 fn hook_gate_crash_preserves_known_evidence_without_replaying_dispatch() {
     use rustx_types::hooks::{HookDecision, HookDisposition, HookOutcome};
-    use std::io::Write as _;
     for (point, started, known) in [
         ("before:hook_dispatch_claim", false, false),
         ("after:hook_dispatch_claim", false, false),
         ("after:hook_result_recorded", true, true),
     ] {
         let lab = Lab::new();
-        let mut config = std::fs::OpenOptions::new()
-            .append(true)
-            .open(lab.root().join("rustx.toml"))
-            .unwrap();
-        config.write_all(br#"
-[[hooks]]
-id = "veto"
-phase = "pre_tool_use"
+        let hooks = lab.root().join(".test-host/rustx/.agents/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("veto.toml"),br#"phase = "pre_tool_use"
 deadline_seconds = 10
-[hooks.handler]
+[handler]
 type = "command"
 argv = ["/bin/sh", "-c", """cat >/dev/null && echo ran >> hook-starts && printf '%s' '{"version":1,"result":{"decision":"deny","reason":"test veto"}}'"""]
 "#).unwrap();
-        drop(config);
         let mut process = lab.spawn(child::TOOL_TURN, Some(point));
         process.wait_reached(point);
         process.sigkill();
@@ -2935,12 +2948,11 @@ fn hook_prompt_recovery_preserves_the_input_id_outside_the_inbox() {
             if expired { 0.5 } else { 30.0 }
         )
         .unwrap();
-        document.write_all(br#"
-[[hooks]]
-id = "check-input"
-phase = "user_prompt_submit"
+        let hooks = lab.root().join(".test-host/rustx/.agents/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("check-input.toml"),br#"phase = "user_prompt_submit"
 deadline_seconds = 10
-[hooks.handler]
+[handler]
 type = "command"
 argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> prompt-starts && printf '%s' '{"version":1,"result":{"decision":"deny","reason":"not accepted"}}'"""]
 "#).unwrap();
@@ -2998,17 +3010,11 @@ argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> prompt-starts && printf 
 }
 
 fn configure_stop_continuation(lab: &Lab) {
-    use std::io::Write as _;
-    let mut config = std::fs::OpenOptions::new()
-        .append(true)
-        .open(lab.root().join("rustx.toml"))
-        .unwrap();
-    config.write_all(br#"
-[[hooks]]
-id = "extra-step"
-phase = "stop"
+    let hooks = lab.root().join(".test-host/rustx/.agents/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("extra-step.toml"),br#"phase = "stop"
 deadline_seconds = 10
-[hooks.handler]
+[handler]
 type = "command"
 argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> stop-starts && printf '%s' '{"version":1,"result":{"decision":"continue_once","reason":"verify"}}'"""]
 "#).unwrap();
@@ -3114,30 +3120,26 @@ fn hook_stop_reopened_queued_continuation_yields_to_cancellation_and_human_steer
 #[test]
 fn hook_stop_first_failure_skips_the_continuation_rule_live_and_after_owner_death() {
     use rustx_types::hooks::{HookDisposition, HookOutcome};
-    use std::io::Write as _;
     for crash in [false, true] {
         let lab = Lab::new();
-        let mut config = std::fs::OpenOptions::new()
-            .append(true)
-            .open(lab.root().join("rustx.toml"))
-            .unwrap();
-        config.write_all(br#"
-[[hooks]]
-id = "fails"
-phase = "stop"
+        let hooks = lab.root().join(".test-host/rustx/.agents/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(
+            hooks.join("a-fails.toml"),
+            br#"phase = "stop"
 deadline_seconds = 10
-[hooks.handler]
+[handler]
 type = "command"
 argv = ["/bin/sh","-c","cat >/dev/null && exit 1"]
-[[hooks]]
-id = "extra-step"
-phase = "stop"
+"#,
+        )
+        .unwrap();
+        std::fs::write(hooks.join("extra-step.toml"),br#"phase = "stop"
 deadline_seconds = 10
-[hooks.handler]
+[handler]
 type = "command"
 argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> forbidden-stop && printf '%s' '{"version":1,"result":{"decision":"continue_once","reason":"verify"}}'"""]
 "#).unwrap();
-        drop(config);
         let point = "after:hook_dispatch_claim";
         let mut original = lab.spawn(child::TEXT_TURN, crash.then_some(point));
         if crash {
@@ -3189,31 +3191,23 @@ argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> forbidden-stop && printf
 #[test]
 fn mixed_hook_batch_crash_keeps_one_result_per_sibling_and_truthful_gate_receipts() {
     use rustx_types::hooks::{HookDecision, HookDisposition, HookOutcome};
-    use std::io::Write as _;
     for applied in [false, true] {
         let lab = Lab::new();
-        let mut config = std::fs::OpenOptions::new()
-            .append(true)
-            .open(lab.root().join("rustx.toml"))
-            .unwrap();
-        config.write_all(br#"
-[[hooks]]
-id = "veto-read"
-phase = "pre_tool_use"
+        let hooks = lab.root().join(".test-host/rustx/.agents/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("veto-read.toml"),br#"phase = "pre_tool_use"
 tool_id = "builtin:read"
 deadline_seconds = 30
-[hooks.handler]
+[handler]
 type = "command"
 argv = ["/bin/sh","-c","""cat >/dev/null; while ! test -f hook-sibling-start; do sleep 0.02; done; printf '%s' '{"version":1,"result":{"decision":"deny","reason":"denied A"}}'"""]
-[[hooks]]
-id = "observer"
-phase = "post_tool_use"
+"#).unwrap();
+        std::fs::write(hooks.join("observer.toml"),br#"phase = "post_tool_use"
 deadline_seconds = 10
-[hooks.handler]
+[handler]
 type = "command"
 argv = ["/bin/sh","-c","""cat >> post-starts; printf '%s' '{"version":1,"result":{"decision":"observe"}}'"""]
 "#).unwrap();
-        drop(config);
         let point = if applied {
             "after:append_canonical_batch"
         } else {

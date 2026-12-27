@@ -783,8 +783,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
             }
           } else {
             const config = mutation?.kind === 'config' ? mutation.mutation : undefined;
-            const pluginPolicy = config?.unit === 'source_tools' && typeof config.id === 'string' && config.id.startsWith('plugin:');
-            if (!config || (!pluginPolicy && !['plugin_package', 'plugin_mcp_policy'].includes(config.unit))) {
+            if (!config || (!['plugin_package', 'plugin_mcp_policy'].includes(config.unit))) {
               throw new WorkspaceHostError('Expected a Plugin mutation');
             }
           }

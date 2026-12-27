@@ -34,6 +34,9 @@ async fn sibling_mcp_settlement_failures_aggregate_through_one_runtime_drain() {
             },
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         }

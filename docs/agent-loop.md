@@ -659,7 +659,7 @@ See [native contribution lifecycle](native-context-contributions.md).
 The first committed request fixes the Code Mode section of the system prompt.
 Its directory lists namespace summaries, pending connections and ungrouped
 script-only names. It reserves space for a discovery hint within 8,192 UTF-8
-bytes. Use `api()` for current availability and named discovery for signatures.
+bytes. Use `tool_search` for current availability and named discovery for signatures.
 A directory entry grants no permission to execute a tool.
 
 At FreshInbound or PostToolBatch, Agent Status compares the admitted directory

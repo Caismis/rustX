@@ -45,7 +45,6 @@ native = {read = 'direct', find = 'direct', grep = 'direct'}
 
 [agent]
 agents = ["explore"]
-tools.mode = "direct"
 
 [agent.model]
 model = "fixture/subagent-model"
@@ -73,9 +72,6 @@ agents = ["explore"]
 model = "fixture/subagent-model"
 
 
-[agent.tools]
-mode = "direct"
-native = {read = 'direct'}
 
 [agent.context.time]
 enabled = true
@@ -595,8 +591,9 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
 
     let tools = process.capability_tools().await;
     assert!(
-        tools.iter().any(|tool| tool.name.as_str() == "subagent"),
-        "the subagent intrinsic is composed: {:?}",
+        tools.iter().any(|tool| tool.name == "codemode")
+            && tools.iter().all(|tool| tool.name != "subagent"),
+        "delegation is script-only: {:?}",
         tools
             .iter()
             .map(|tool| tool.name.as_str())
@@ -763,7 +760,15 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
         })
         .expect("the subagent tool result is committed");
     let tool_result = serde_json::to_value(&tool_message.result).unwrap();
-    assert_eq!(tool_result["content"][0]["value"]["agent_id"], "explore_1");
+    let receipts = tool_result["content"][0]["value"]["native_receipts"]
+        .as_object()
+        .unwrap();
+    assert!(
+        receipts
+            .values()
+            .any(|receipt| receipt["tool_id"] == "tool-subagent"
+                && receipt["result"]["agent_id"] == "explore_1")
+    );
     let text = tool_result.to_string();
     assert!(!text.contains(subagent.activation_id.as_str()));
     assert!(!text.contains(subagent.agent_id.as_str()));
@@ -1211,6 +1216,16 @@ fn normalized_parent_context(body: &str, workspace: &std::path::Path) -> String 
         text.replace(&cwd, "Current working directory: <fixture-workspace>"),
     );
     for message in messages {
+        if message["role"] == "tool"
+            && let Some(text) = message["content"].as_str()
+            && let Some((prefix, timing)) = text.split_once("Script completed\nWall time: ")
+            && let Some((seconds, output)) = timing.split_once(" seconds\nOutput:")
+        {
+            assert!(seconds.parse::<f64>().unwrap().is_finite());
+            message["content"] = serde_json::Value::String(format!(
+                "{prefix}Script completed\nWall time: <elapsed> seconds\nOutput:{output}"
+            ));
+        }
         let Some(content) = message["content"].as_array_mut() else {
             continue;
         };

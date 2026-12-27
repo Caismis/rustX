@@ -4,7 +4,7 @@ import { traceStateLabel } from '../../bindings/status-labels';
 import type { Translate } from '../../locale/translation';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness ui-trajectory/layout.ts; see PROVENANCE.md. */
 import type { AttemptId, CompactionMode, TraceContextKind, TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v105';
-import type { WorkflowNodes, WorkflowTraceNode } from './workflow';
+import { workflowCalls, type WorkflowNodes, type WorkflowTraceNode } from './workflow';
 
 /** The Harness detail tab identities. Labels follow the locale; ids never do. */
 export type TrajectoryFacet = 'overview' | 'rendered' | 'raw' | 'source' | 'input' | 'output' | 'schema' | 'timing' | 'options' | 'usage' | 'system-prompt' | 'tools' | 'diff' | 'request-input';
@@ -213,7 +213,7 @@ function changesInstructions(record: TraceRecord): boolean {
  * Durable input order orders Turns and Steps, but never establishes ownership.
  * Interleaved records with the same exact location join the same group. Unscoped
  * records remain standalone sections, never members of a nearby Turn. */
-export function projectTrajectory(tx: Translate, records: readonly TraceRecord[]): TrajectoryProjection {
+export function projectTrajectory(tx: Translate, records: readonly TraceRecord[], workflows = workflowCalls(records)): TrajectoryProjection {
   const sections: TrajectorySection[] = [];
   const turns = new Map<string, TrajectoryTurnModel>();
   const groups = new Map<string, TrajectoryGroupModel>();
@@ -232,7 +232,7 @@ export function projectTrajectory(tx: Translate, records: readonly TraceRecord[]
     instructionChange = undefined;
   }
   for (const record of records) {
-    if (record.kind === 'background' || record.kind === 'interaction' || record.kind === 'subagent' || record.kind === 'workflow' && record.originating_tool_call_id != null) continue;
+    if (record.kind === 'background' || record.kind === 'interaction' || record.kind === 'subagent' || record.kind === 'workflow' && record.originating_tool_call_id != null && !workflows.has(record.id)) continue;
     if (record.kind === 'context' && !record.context && !record.has_detail && !record.message_id && !record.preview) continue;
     if (record.kind === 'configuration' && !changesInstructions(record)) continue;
     const attempt = traceAttemptKey(record.location), step = traceStepKey(record.location);

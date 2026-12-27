@@ -466,7 +466,7 @@ auxiliary choice.
 
 ### Root Agent
 
-The root `agent` table supports `description`, `model`, `tools`, `context`,
+The root `agent` table supports `description`, `model`, `context`,
 `agents` and `workflows`. The root Agent receives built-in guidance, the
 execution working directory and the instruction files in User then Workspace
 order. In Settings, choose User to edit `~/rustx/.agents/AGENTS.md` or
@@ -483,82 +483,26 @@ Auxiliary summary requests retain their separate task-specific input.
 [agent]
 agents = ["reviewer"]
 workflows = []
-
-[agent.tools]
-mode = "hybrid"
-
-[agent.tools.native]
-todo = "direct"
-read = "direct"
-find = "direct"
-grep = "direct"
-ls = "direct"
-
-[agent.tools.sources]
-github = { exposure = "direct", selection = ["search"] }
-reference = { exposure = "code_mode", selection = "all" }
-"python:analysis" = { exposure = "direct", selection = "all" }
-unused = { exposure = "disabled", selection = "all" }
-
 ```
 
-Set `agent.tools.mode` to `direct`, `hybrid` (default), or `code_only`.
-Each native tool or group accepts `direct`, `code_mode`, or `disabled`.
-In Hybrid, a Direct tool also runs through scripts. Direct mode leaves
-script-only choices unavailable. Code Only routes business tools through
-`codemode`. The runtime supplies Jobs, Agent controls and resource helpers
-when the corresponding grants need them.
+Root has a fixed [tool menu](tool-source-selection.md). Remove obsolete
+`agent.tools` and `agent.plugins` entries manually after reviewing access. Set method selection
+and resource access in each scope’s `.agents/mcp.toml`.
 
-The Python tools page edits standalone packages in the selected Execution
-Client's User or Workspace `.agents/tools/<name>/` directory. Use lowercase
-letters, digits and single internal hyphens in package names. The editor
-handles up to 64 UTF-8 files totaling 128 KiB, with `server.py`,
-`requirements.txt`, optional `permissions.toml` and additional Python modules
-at the package root. Use an external editor for larger packages, nested
-modules or additional assets. The runtime can still use these packages.
+```toml
+[mcp_servers.github]
+url = "https://github.example.invalid/mcp"
+selection = ["get_issue", "search"]
+resources = true
+```
 
-Opening a file checks Python locally in the editor. Loading tools for a
-trial imports the saved server and can install dependencies and run its
-initialization code. A trial runs under the Execution Client's OS account
-with the Workspace as its working directory. Only load packages you trust.
-Agent exposure controls govern Agent calls. A manual trial is a direct
-user action and can change files or access the network.
+Omitting `selection` allows all permitted raw methods. An empty array leaves
+only independent resource grants and exact workflow leaves. Use `paused = true`
+to stop all access. A Workspace can narrow a User service using `inherit = true`.
+Remove that Workspace entry to restore the personal settings.
 
-MCP and Managed Python policies require both `exposure` and `selection`.
-Select `"all"` or distinct exact raw names. An MCP `tool_exposure` map overrides
-the source default per selected raw name. See [tool owners, exposure, and Code
-Mode](tool-source-selection.md) and the [tool reference](tool-reference.md).
-
-An enabled `"all"` policy with an admitted source binding grants MCP Resources,
-including for Managed Python. One or more grants automatically compose one
-set of three native Tools `list_mcp_resources`, `list_mcp_resource_templates`,
-and `read_mcp_resource`. The helpers use the Agent's frozen grant set. Exact and
-disabled policies grant no Resources, and an independently prepared Workflow or
-hook source does not confer Agent access. The helper names are reserved.
-
-The helper negotiates the source on demand if needed and checks Resources
-support on that transport before dispatch. A peer without Resources reports
-`unsupported` for its source while the frozen helpers remain available. Peers
-with only Resources, empty listings, or only URI templates can serve helpers.
-Admission fetches no resource listings or bodies.
-
-Both list helpers require `server` and accept the peer's optional `cursor`.
-Pass `nextCursor` unchanged to the same server. Reads require `server` and
-`uri`, including expanded templates. Only that peer interprets a `file://` URI.
-Direct access requires direct exposure for both helper group and server.
-Individual tool overrides cannot grant Resources. Large outputs use Client
-paths. Resource contents remain untrusted tool output.
-
-Named and Workflow Agents freeze their own Resources grants and execution bindings.
-An All policy can admit a resource-only source with zero ordinary Tools. Later
-configuration changes affect future admissions. An existing Named Agent retains
-its frozen grants across `send_message` activations.
-
-A Workspace policy replaces the entire User policy for that source, including
-selection, exposure, and exact overrides. Use `disabled` to shadow it. Remove the Workspace
-entry to restore inheritance. An empty source map changes no entries. The Agent
-allowlist is a complete array, default empty. `agent.workflows` is the one
-accumulating unit. The User and Workspace arrays are merged, and each enables
+The Agent allowlist defaults to an empty array. Each scope replaces the whole
+array. Only `agent.workflows` accumulates across scopes. The User and Workspace arrays are merged, and each enables
 only the Workflow files its own scope owns. A Global file enabled in User
 `rustx.toml` is enabled in every Workspace that does not shadow it, and a
 Workspace enables its own files. The Workflows page edits it one
@@ -584,11 +528,9 @@ Root has no child timeout field; it belongs to named profiles.
 
 ### Native Extensions
 
-Select `todo`, `goal`, or `scheduler` under `[agent.tools.native]`.
-All three default to disabled. Named and Workflow Agents can select Todo.
-Goal and Scheduler require Root. Disabling Todo preserves committed lists.
-Disabling Goal disarms pursuit until authorized resume. Disabling Scheduler
-management leaves existing [schedules](scheduler.md) running.
+Root always has Todo, Goal, Job and schedule controls through Code Mode.
+They start with no work queued. Named and Workflow Agents can select Todo.
+Goal and [schedule management](scheduler.md) require Root.
 
 Agent Status supplies eligible Todo reminders, background updates and Code Mode
 changes automatically. Time defaults off. To include local time, set
@@ -650,7 +592,7 @@ Supply a `server.py` exporting a FastMCP instance called `mcp` and a
 and single internal hyphens for the package name. Choose a name distinct
 from every server in `mcp.json`. The Execution Client prepares this package
 from the retained plugin release when it starts the server. Configure
-exposure and approval rules for `plugin:cad:geometry` in Plugins. Omit
+approval rules for `plugin:cad:geometry` in Plugins. Omit
 `permissions.toml` from bundled Python packages. The exclusion
 `mcp:geometry` disables this package independently.
 
@@ -658,10 +600,8 @@ Manage these resources in Plugins. The package switch preserves individual
 choices. For example, `disabled_resources = ["agent:reviewer", "hook:check"]`
 in `[plugin_packages.cad]` leaves the workflow enabled. Use `workflow:release`
 to disable it too. A workflow still needs all of its dependencies to pass
-admission. `skill:review` excludes a skill when the root selects all skills.
-With an exact root selection the Web skill switch edits that list. In the TUI,
-package exclusions and root selection are separate actions. `mcp:tools` stops
-the bundled server without changing its exposure, tool selection or permissions.
+admission. `skill:review` excludes one skill. `mcp:tools` pauses the bundled
+server while preserving its permissions.
 
 A Workspace entry containing only `disabled_resources` excludes those components
 from the inherited User package. It leaves the source, permissions and hook
@@ -689,9 +629,6 @@ has no package directory and its TOML rejects `plugin_packages`.
 [plugin_packages.cad]
 enabled = true
 
-
-[agent.tools.sources]
-"plugin:cad:tools" = { exposure = "direct", selection = ["search"] }
 
 [plugin_packages.cad.mcp.tools.tools.search.permissions]
 plan = "ask"
@@ -981,10 +918,8 @@ units; there is no recursive TOML merge.
 | Providers | Complete `providers.<name>` | An incomplete Provider fails; `{}` map replaces no identities |
 | Models | Complete `models.<name>` | An incomplete Model fails; `{}` map replaces no identities |
 | Root model | Complete `agent.model` | Missing required model fails; optional members use domain defaults |
-| Native selection | Each `agent.tools.native` entry | Omission inherits. `disabled` denies access |
-| Tool mode | `agent.tools.mode` | Omission inherits |
-| MCP source policy | Complete `agent.tools.sources.<server>` object | `exposure = "disabled"` shadows inherited access. Removing the entry restores inheritance. |
-| Python source policy | Complete `agent.tools.sources."python:<package>"` object | Same as MCP source policy. |
+| Ordinary MCP methods | `mcp_servers.<id>.selection` in `.agents/mcp.toml` | Omit for permitted methods or list exact raw names |
+| MCP resources | `mcp_servers.<id>.resources` | Off by default |
 | Skill discovery | Workspace package replaces User package by name | An invalid override keeps its name |
 | Time | Complete `agent.context.time` preference | Omission inherits, an empty table disables time |
 | Agent Plugin packages | Complete `plugin_packages.<binding>` object | `enabled = false` shadows the lower binding |
@@ -1520,21 +1455,18 @@ coerces or invents a value.
 | --- | --- |
 | Field unknown to its closed schema object — including inside policy, approval, security, plugin or isolation objects | The field and its value are deleted; there is no semantic exemption |
 | Unknown configuration table | The table is deleted; unrelated tables stay |
-| Unknown or non-selectable key in `agent.tools.native` | Remove the invalid key and report its owner or validation reason |
+| Obsolete Root tool configuration | Review access and rewrite manually. Repair preserves the file |
 | Obsolete `native_tools` / `mcp_tool_policies` overlay | That unknown top-level table is deleted |
 | Invalid TOML syntax, wrong type or value of a known field, missing required facts, broken Provider/Model references, invalid `request_params` JSON, `app_server` in a Workspace, any other remaining failure | Nothing is edited; the source is unchanged and reported `unresolved` |
 
 Eligibility comes from the generated source schema of `RuntimeLayer`
 (`schemas/rustx.schema.json`): only keys of closed objects
 (`additionalProperties: false`) are fields. Declared open maps — Provider,
-Model and Profile identities, `agent.tools.sources`, `environment` — hold
+Model and Profile identities, `environment` — hold
 authored identities, never unknown fields, and the JSON inside `request_params`
 is an opaque string that is never entered. A union is entered only through the
 one alternative that admits the authored shape, so an unknown `mode` tag
-selects nothing and nothing beneath it is touched. Tool entries are classified
-by the native Tool domain itself (the Agent control vocabulary, the extension
-plane and the definitions a root profile can select), which is also the owner
-of the strict `agent.tools.native` validation.
+selects nothing and nothing beneath it is touched.
 
 Candidate construction uses `toml_edit` in one finite pass over one exact byte
 revision: comments, formatting, quoting, secrets and every unrelated value stay as
@@ -1880,11 +1812,6 @@ output_modalities = ["text"]
 
 [agent.model]
 model = "vision"
-
-[agent.tools.native]
-todo = "direct"
-read = "direct"
-bash = "direct"
 ```
 
 ### MCP settings observation

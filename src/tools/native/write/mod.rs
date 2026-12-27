@@ -27,7 +27,7 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
     native_definition::<WriteInput<'static>>(
         TOOL_ID,
         NAME,
-        "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
+        "Create or overwrite a UTF-8 file, including missing parent directories. Global skills are read-only.",
         policy,
         serde_json::json!({"type":"string"}),
     )

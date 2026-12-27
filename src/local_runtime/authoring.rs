@@ -31,7 +31,7 @@ impl RuntimeLayerParseFailure {
     }
 }
 
-pub(super) const OBSOLETE_TOOLS_DIAGNOSTIC: &str = "replace agent.tools.codemode with agent.tools.mode (direct, hybrid or code_only). Move agent.tools.builtin and agent.plugins tool choices to agent.tools.native. Remove agent.tools.derived and configure time under agent.context.time";
+pub(super) const OBSOLETE_TOOLS_DIAGNOSTIC: &str = "Remove agent.tools and agent.plugins from rustx.toml. Root tools are built in. Review MCP selection and resource access in .agents/mcp.toml first.";
 
 pub(super) fn removed_policy(document: &toml_edit::DocumentMut) -> Option<&'static str> {
     let agent = document.get("agent")?.as_table_like()?;
@@ -57,15 +57,7 @@ pub(super) fn has_obsolete_tools(document: &toml_edit::DocumentMut) -> bool {
     else {
         return false;
     };
-    agent.contains_key("plugins")
-        || agent
-            .get("tools")
-            .and_then(toml_edit::Item::as_table_like)
-            .is_some_and(|tools| {
-                ["builtin", "derived", "codemode"]
-                    .iter()
-                    .any(|key| tools.contains_key(key))
-            })
+    agent.contains_key("plugins") || agent.contains_key("tools")
 }
 
 pub(super) fn has_removed_context(document: &toml_edit::DocumentMut) -> bool {
@@ -157,8 +149,9 @@ pub struct RuntimeLayer<P = crate::model::authoring::Provider, E = AuthoredEnvir
     pub providers: Option<BTreeMap<String, P>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_packages: Option<super::plugin_resources::PluginPackageLayers>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hooks: Option<Vec<crate::runtime::hooks::HookRule>>,
+    // Populated exclusively by HookSources while assembling the effective layer.
+    #[serde(skip)]
+    pub(crate) hooks: Option<Vec<crate::runtime::hooks::HookRule>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_grants: Option<Vec<crate::runtime::hooks::WorkspaceHookGrant>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -253,7 +246,6 @@ pub struct McpStartupPolicyLayer {
 }
 partial!(AgentProfileLayer {
     description: String, model: ModelLayer,
-    tools: ToolsLayer,
     context: ContextLayer,
     agents: Vec<crate::runtime::subagent::SubagentName>,
     workflows: Vec<crate::runtime::workflow::WorkflowId>
@@ -436,9 +428,22 @@ impl AuxiliaryModelAuthoring {
 
 /// Secret-field presence is retained even for empty tables, so project authority
 /// cannot be widened by replacing an authored empty table with a default map.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpAuthoring {
+    /// Workspace restriction on an existing personal service.
+    #[serde(default)]
+    pub inherit: bool,
+    /// Raw ordinary method names. An empty set reserves the service for independent uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<std::collections::BTreeSet<String>>,
+    /// Allow MCP resource operations and application reads.
+    #[serde(default)]
+    pub resources: bool,
+    /// Suspend every operation on this service.
+    #[serde(default)]
+    pub paused: bool,
+
     /// HTTP authentication. Never contains a raw credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<crate::mcp_oauth::McpAuth>,
@@ -470,6 +475,9 @@ pub struct McpAuthoring {
 impl McpAuthoring {
     pub(super) fn resolve(self) -> McpServerDocument {
         McpServerDocument {
+            paused: self.paused,
+            resources: self.resources,
+            selection: self.selection,
             auth: self.auth,
             oauth_home: None,
             description: self.description,
@@ -514,36 +522,6 @@ impl AgentProfileLayer {
                 }
             }
             origins.insert("agent.workflows".into(), origin.clone());
-        }
-        if let Some(mut tools) = layer.tools {
-            let target = self.tools.get_or_insert_default();
-            if matches!(origin, Origin::Workspace { .. }) {
-                use crate::capabilities::selection::SourceExposure::Disabled;
-                if let (Some(user), Some(project)) = (&target.native, &mut tools.native) {
-                    project.retain(|id, _| user.get(id) != Some(&Disabled));
-                }
-                if let (Some(user), Some(project)) = (&target.sources, &mut tools.sources) {
-                    project.retain(|id, _| {
-                        user.get(id)
-                            .is_none_or(|source| source.exposure != Disabled)
-                    });
-                }
-            }
-            replace_units!(target, tools, "agent.tools.", origin, origins; mode);
-            named(
-                &mut target.native,
-                tools.native,
-                "agent.tools.native",
-                origin,
-                origins,
-            );
-            named(
-                &mut target.sources,
-                tools.sources,
-                "agent.tools.sources",
-                origin,
-                origins,
-            );
         }
         if let Some(context) = layer.context {
             let target = self.context.get_or_insert_default();
@@ -621,9 +599,6 @@ impl RuntimeLayer {
         for path in [
             "agent_id",
             "approval_mode",
-            "agent.tools",
-            "agent.tools.native",
-            "agent.tools.mode",
             "agent.model.model",
             "agent.model.profile",
             "agent.model.request_params",
@@ -775,9 +750,6 @@ impl RuntimeLayer {
         if let Some(layer) = self.agent {
             let mut profile = config.agent;
             apply!(layer, profile, description, agents, workflows);
-            if let Some(tools) = layer.tools {
-                profile.tools = tools.resolve();
-            }
             if let Some(time) = layer.context.and_then(|context| context.time) {
                 profile.extensions.time = time;
             }

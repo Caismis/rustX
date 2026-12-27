@@ -78,14 +78,11 @@ async fn t05_complete_policy_registry_publishes_independently_of_instructions() 
     write(
         &fixture,
         0,
-        ConfigMutation::NativeTools {
-            authored: Some(
-                [(
-                    "read".into(),
-                    crate::capabilities::selection::SourceExposure::Direct,
-                )]
-                .into(),
-            ),
+        ConfigMutation::Time {
+            authored: Some(crate::extensions::TimePreference {
+                enabled: false,
+                timezone: None,
+            }),
         },
     )
     .await;
@@ -97,20 +94,11 @@ async fn t05_complete_policy_registry_publishes_independently_of_instructions() 
     write(
         &fixture,
         0,
-        ConfigMutation::NativeTools {
-            authored: Some(
-                [
-                    (
-                        "read".into(),
-                        crate::capabilities::selection::SourceExposure::Direct,
-                    ),
-                    (
-                        "grep".into(),
-                        crate::capabilities::selection::SourceExposure::Direct,
-                    ),
-                ]
-                .into(),
-            ),
+        ConfigMutation::Time {
+            authored: Some(crate::extensions::TimePreference {
+                enabled: true,
+                timezone: None,
+            }),
         },
     )
     .await;
@@ -138,14 +126,26 @@ async fn t05_complete_policy_registry_publishes_independently_of_instructions() 
             .map(|tool| tool.name)
             .collect::<std::collections::BTreeSet<_>>()
     };
-    assert!(!names(&old).contains("grep"));
-    assert!(names(&current).contains("grep"));
+    assert_eq!(names(&old), names(&current));
+    assert!(!names(&current).contains("grep"));
     assert!(
-        crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(&runtime)
+        !old.configuration()
             .unwrap()
-            .available_tools
-            .iter()
-            .any(|tool| tool.name == "grep")
+            .config
+            .agent
+            .extensions
+            .time
+            .enabled
+    );
+    assert!(
+        current
+            .configuration()
+            .unwrap()
+            .config
+            .agent
+            .extensions
+            .time
+            .enabled
     );
     fixture.close().await;
 }
@@ -289,20 +289,11 @@ async fn t02_later_tool_batch_and_model_step_keep_admitted_registry_policy() {
         write(
             &fixture,
             0,
-            ConfigMutation::NativeTools {
-                authored: Some(
-                    [
-                        (
-                            "read".into(),
-                            crate::capabilities::selection::SourceExposure::Direct,
-                        ),
-                        (
-                            "grep".into(),
-                            crate::capabilities::selection::SourceExposure::Direct,
-                        ),
-                    ]
-                    .into(),
-                ),
+            ConfigMutation::Time {
+                authored: Some(crate::extensions::TimePreference {
+                    enabled: true,
+                    timezone: None,
+                }),
             },
         )
         .await;
@@ -569,7 +560,6 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         "approval_mode='full_access'\n[subagents]\nmax_concurrent=3\n",
     )
     .unwrap();
-    document["agent"]["tools"]["native"] = toml::from_str("read = 'direct'").unwrap();
     std::fs::write(&source.user.path, toml::to_string(&document).unwrap()).unwrap();
     fixture
         .manager
@@ -579,20 +569,11 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
     write(
         &fixture,
         0,
-        ConfigMutation::NativeTools {
-            authored: Some(
-                [
-                    (
-                        "read".into(),
-                        crate::capabilities::selection::SourceExposure::Direct,
-                    ),
-                    (
-                        "grep".into(),
-                        crate::capabilities::selection::SourceExposure::Direct,
-                    ),
-                ]
-                .into(),
-            ),
+        ConfigMutation::Time {
+            authored: Some(crate::extensions::TimePreference {
+                enabled: true,
+                timezone: None,
+            }),
         },
     )
     .await;
@@ -635,8 +616,8 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         after.capability().tool_registry()
     ));
     assert_eq!(
-        before.configuration().unwrap().config.agent.tools.native,
-        after.configuration().unwrap().config.agent.tools.native
+        before.configuration().unwrap().config.agent.extensions.time,
+        after.configuration().unwrap().config.agent.extensions.time
     );
     let create = || {
         fixture.manager.create_session(SessionPersistentState {
@@ -719,16 +700,16 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         before.configuration().unwrap().authored.component_revisions[&ApplyUnit::Capabilities]
     );
     assert_eq!(
-        c1i2.config.agent.tools.native,
-        before.configuration().unwrap().config.agent.tools.native
+        c1i2.config.agent.extensions.time,
+        before.configuration().unwrap().config.agent.extensions.time
     );
     assert_eq!(
         c1i2.skill_discovery.packages,
         retained(id).skill_discovery.packages
     );
     assert_eq!(
-        retained(&second).config.agent.tools.native,
-        before.configuration().unwrap().config.agent.tools.native
+        retained(&second).config.agent.extensions.time,
+        before.configuration().unwrap().config.agent.extensions.time
     );
     fixture.manager.load(&second, None).await.unwrap();
     session_applied(&fixture, &second).await;
@@ -741,14 +722,7 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         change.reason,
         crate::runtime::configuration_commit::ConfigurationChangeReason::Reallocation
     );
-    assert!(
-        !change.tools.removed.names.contains(&"grep".to_owned()),
-        "{change:?}"
-    );
-    assert!(
-        change.tools.removed.total > 0 || change.tools.added.names.contains(&"grep".to_owned()),
-        "{change:?}"
-    );
+    assert!(change.tools.is_empty(), "{change:?}");
     let catalog = configuration_catalogs(&second_runtime.tool_runtime().durable_store())
         .pop()
         .unwrap();
@@ -759,8 +733,8 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
             .tool_registry()
             .definitions()
             .iter()
-            .any(|tool| tool.name == "grep"),
-        "grep must remain after reallocation; catalog={catalog}"
+            .any(|tool| tool.name == "tool_search"),
+        "tool_search must remain after reallocation; catalog={catalog}"
     );
     fixture
         .manager
@@ -784,8 +758,8 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         c1i2.component_revisions[&ApplyUnit::Capabilities]
     );
     assert_ne!(
-        c2i2.config.agent.tools.native,
-        c1i2.config.agent.tools.native
+        c2i2.config.agent.extensions.time,
+        c1i2.config.agent.extensions.time
     );
     assert_eq!(
         fixture
@@ -797,9 +771,9 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
             .unwrap()
             .config
             .agent
-            .tools
-            .native,
-        c2i2.config.agent.tools.native
+            .extensions
+            .time,
+        c2i2.config.agent.extensions.time
     );
     assert_eq!(
         retained(&second).component_revisions[&ApplyUnit::Capabilities],

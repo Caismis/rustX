@@ -90,12 +90,7 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
     native_definition::<BashInput>(
         "tool-bash",
         NAME,
-        "Run one non-interactive Bash command in the workspace. Use description for a short UI label. \
-         Foreground waiting defaults to 120 seconds. Set timeout_seconds to a positive number of seconds to \
-         change the wait. A command still running then continues as the same background Job. \
-         Set run_in_background to true for immediate background execution. Background Jobs ignore \
-         timeout_seconds and have no execution deadline. Use job_intent to continue, monitor failures only, or record the outcome. \
-         Do not restart the command or poll rapidly. For example, {\"command\":\"cargo build\",\"run_in_background\":true}",
+        "Run non-interactive Bash in the workspace, including file searches. After 120 seconds by default, a running command continues as the same Job. Use run_in_background for immediate start. Do not restart or poll rapidly.",
         policy,
         remote::command_schema(),
     )

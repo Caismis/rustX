@@ -52,9 +52,8 @@ void after; void before;
 import type { MethodResult, ErrorData } from './v105.js';
 
 const skillPause = { kind: 'skill_paused', name: 'check', paused: true } satisfies Extract<Request1, { method: 'configuration/sourceWrite' }>['params']['mutation'];
-const sourcePolicyEdit = { kind: 'config', mutation: { unit: 'source_tools', id: 'plugin:demo:tools', authored: { exposure: 'direct', selection: ['measure'] } } } satisfies Extract<Request1, { method: 'configuration/sourceWrite' }>['params']['mutation'];
 const restoreGuidance = { kind: 'workspace_guidance', document: null } satisfies Extract<Request1, { method: 'configuration/sourceWrite' }>['params']['mutation'];
-void skillPause; void sourcePolicyEdit; void restoreGuidance;
+void skillPause; void restoreGuidance;
 const jobs = { type: 'checkpoint_page', page:{domain:'jobs',items:[],read_cut:{conversation_id:'conversation',revision:'0',through:'0',domain_revisions:{},collection_cuts:{}},cursor:'0',total:'0',collections:[],next_offset:null} } satisfies MethodResult;
 // @ts-expect-error A bounded list cannot silently omit its discovery metadata.
 const dishonestJobs: MethodResult = { type:'checkpoint_page',page:{domain:'jobs',items:[]} };

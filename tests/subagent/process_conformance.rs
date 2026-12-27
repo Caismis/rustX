@@ -75,9 +75,6 @@ agents = ["conformance"]
 model = "fixture/subagent-model"
 
 
-[agent.tools]
-mode = "direct"
-native = {read = 'direct'}
 "#;
 
 async fn spawn_parent(
@@ -409,7 +406,7 @@ async fn run_real_child_inherits_the_frozen_timeout_policy_and_retries_locally()
         rustx::message::types::MessageBlock::Assistant(assistant) => Some(&assistant.content),
         _ => None,
     }).flatten().filter(|block| matches!(block,
-        rustx::message::types::AssistantContentBlock::ToolCall(call) if call.name == "subagent"
+        rustx::message::types::AssistantContentBlock::ToolCall(call) if call.name == "codemode" && call.arguments.to_string().contains("tools.subagent")
     )).count();
     assert_eq!(parent_delegations, 1, "one authoritative parent delegation");
     assert!(

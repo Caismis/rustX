@@ -298,7 +298,8 @@ it('fleet spawn previews the reviewed modes, workspace and both messaging direct
     review: { fleet: 'Release team', creator_name: 'Lead', creator: { membership_id: 'member-a', session_id: 'session-a', conversation_id: 'conversation-a' },
       creator_mode: 'plan', target_mode: 'automatic', workspace_name: 'Staging', workspace_id: 'workspace-2',
       bidirectional_with: 'member-a', incoming: ['member-b', 'member-c'], outgoing: ['member-d'] } };
-  const kind = { ...original.body.kind, tool_id: 'native.fleet_spawn', tool_name: 'fleet_spawn', arguments: args };
+  const kind = { ...original.body.kind, tool_id: 'native.fleet_spawn', tool_name: 'fleet_spawn', arguments: args,
+    invocation_id: { caller: 'programmatic' as const, attempt_id: 'attempt-7', parent: { assistant_message_id: 'message-3', block_index: 1 }, child_sequence: 4 } };
   current.snapshots.get('A')!.pending_interactions = [{ ...original, body: { ...original.body, kind } }];
   fleetNames(current, { 'member-a': 'Lead', 'member-b': 'Builder', 'member-c': 'Checker' });
   await current.attached('A');
@@ -312,6 +313,7 @@ it('fleet spawn previews the reviewed modes, workspace and both messaging direct
     'Additional recipients from the new member · Member member-d']) expect(preview.textContent).toContain(line);
   for (const id of ['member-a', 'member-b', 'member-c', 'workspace-2', 'rev-4', 'op-10']) expect(preview.textContent).not.toContain(id);
   const details = screen.getByRole('group', { name: 'Approval details' });
+  expect(details.textContent).toContain('attempt-7 · message-3 · 1 · #4');
   expect(JSON.parse(details.querySelector('pre:last-of-type')!.textContent!)).toEqual(args);
   expect(current.replies).toHaveLength(0);
 });
@@ -323,7 +325,8 @@ it('fleet management approval previews the exact action, caller, relations and c
     action: { kind: 'set_edge', source: 'member-a', target: 'member-b', enabled: false },
     review: { fleet_id: 'fleet-1', name: 'Release team', run_id: 'run-3', membership_id: 'member-c',
       affected_edges: [{ source: 'member-a', target: 'member-b' }], groups_before: 1, groups_after: 2 } };
-  const kind = { ...original.body.kind, tool_id: 'native.fleet_manage', tool_name: 'fleet_manage', arguments: args };
+  const kind = { ...original.body.kind, tool_id: 'native.fleet_manage', tool_name: 'fleet_manage', arguments: args,
+    invocation_id: { caller: 'programmatic' as const, attempt_id: 'attempt-7', parent: { assistant_message_id: 'message-3', block_index: 1 }, child_sequence: 4 } };
   current.snapshots.get('A')!.pending_interactions = [{ ...original, body: { ...original.body, kind } }];
   fleetNames(current, { 'member-a': 'Planner', 'member-b': 'Builder', 'member-c': 'Lead' });
   await current.attached('A');
@@ -337,6 +340,7 @@ it('fleet management approval previews the exact action, caller, relations and c
   expect(screen.getByRole('list', { name: 'Affected connections (sender → receiver)' }).textContent).toBe('Planner → Builder');
   expect(screen.getByRole('note').textContent).toContain('splits connected members');
   const details = screen.getByRole('group', { name: 'Approval details' });
+  expect(details.textContent).toContain('attempt-7 · message-3 · 1 · #4');
   expect(JSON.parse(details.querySelector('pre:last-of-type')!.textContent!)).toEqual(args);
   expect(current.replies).toHaveLength(0);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Deny' })));

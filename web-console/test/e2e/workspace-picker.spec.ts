@@ -1,4 +1,3 @@
-import { choose } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -106,22 +105,21 @@ test('Client HOME picker adds and configures independent workspaces before start
     await go(b);
     await add('Picker B');
     expect((await native.listSessions()).sessions).toHaveLength(0);
-    for (const [name, directory, tool, skill] of [['Picker A', a, 'read', 'picker-a'], ['Picker B', b, 'write', 'picker-b']]) {
+    for (const [name, directory, zone, skill] of [['Picker A', a, 'UTC', 'picker-a'], ['Picker B', b, 'Asia/Shanghai', 'picker-b']]) {
       const skills = join(directory, '.agents/skills', skill);
       mkdirSync(skills, { recursive: true });
       writeFileSync(join(skills, 'SKILL.md'), `---\nname: ${skill}\ndescription: ${skill} workspace only\n---\nUse this workspace.\n`);
       expect(existsSync(join(directory, 'rustx.toml'))).toBe(false);
       await openWorkspaceSettings(page, name);
-      await openSettingsPage(page, 'Tools & Permissions');
+      await openSettingsPage(page, 'Advanced');
       await enableWorkspaceCustomization(page);
-      const tools = page.getByRole('form', { name: 'Built-in tools', exact: true });
-      await choose(tools, `Exposure for ${tool}`, 'Disabled');
+      const tools = page.getByRole('form', { name: 'Context', exact: true });
+      await tools.getByLabel('Time zone (IANA)').fill(zone);
       await page.getByRole('region', { name: 'Settings', exact: true }).locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
       await expect(tools).not.toHaveAttribute('data-draft', /./, { timeout: 20_000 });
       const authored = readFileSync(join(directory, 'rustx.toml'), 'utf8');
-      expect(authored).toContain('[agent.tools.native]');
-      expect(authored).toContain(`${tool} = "disabled"`);
-      expect(authored).not.toContain(tool === 'read' ? 'write = "direct"' : 'read = "direct"');
+      expect(authored).toContain('[agent.context.time]');
+      expect(authored).toContain(`timezone = "${zone}"`);
       await returnHome(page);
     }
     expect((await native.listSessions()).sessions).toHaveLength(0);

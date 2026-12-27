@@ -836,10 +836,11 @@ mod tests {
     use crate::session_execution_support::ExecutionFixture;
 
     fn start_policy(budget: u64) -> Arc<CurrentRuntimeConfig> {
-        let layer:crate::local_runtime::authoring::RuntimeLayer=serde_json::from_value(json!({
-            "phase_budget_seconds":{"session_start":rustx_types::Seconds::from_millis(budget)},
-            "hooks":[{"id":"open","phase":"session_start","deadline_seconds":10,"handler":{"type":"command","argv":["/bin/sh","-c",r#"cat >/dev/null && echo started >> session-starts && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"#]}}]
-        })).unwrap();
+        let layer = crate::local_runtime::authoring::RuntimeLayer {
+        hooks:Some(serde_json::from_value(serde_json::json!([{"id":"open","phase":"session_start","deadline_seconds":10,"handler":{"type":"command","argv":["/bin/sh","-c",r#"cat >/dev/null && echo started >> session-starts && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"#]}}])).unwrap()),
+        phase_budget_seconds:Some([(rustx_types::hooks::HookPhase::SessionStart,rustx_types::Seconds::from_millis(budget))].into()),
+        ..Default::default()
+    };
         Arc::new(layer.resolve().unwrap())
     }
 

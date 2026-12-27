@@ -156,7 +156,22 @@ export async function readTraceBlocks(reader: TraceFieldReader, cut: CheckpointR
   if (!frontier) return;
   if (owner?.type === 'by_ledger_position' && frontier.domain !== `messages.ledger:${owner.position}.blocks`) throw Error('Original message blocks owner changed.');
   const start = view.start(frontier.domain, frontier.total);
-  const rows = await readTraceCollection(reader, cut, frontier, current, start ? undefined : first, start, view), blocks: TraceDisplayBlock[] = [];
+  const rows = await readTraceCollection(reader, cut, frontier, current, start ? undefined : first, start, view);
+  return decodeTraceBlocks(reader, cut, rows, current, owner, view);
+}
+
+/** Code Mode receipts are the first JSON block. Never follow the script output continuation here. */
+export async function readTraceJsonHeader(reader: TraceFieldReader, cut: CheckpointReadCut, collections: readonly CollectionFrontier[], current: () => boolean) {
+  const frontier = collections.find(collection => /^messages\.ledger:[1-9][0-9]*\.blocks$/.test(collection.domain));
+  if (!frontier || frontier.total === '0') return;
+  const page = await readTracePage(reader, cut, frontier.domain, 0, current);
+  const first = page.items[0];
+  if (page.total !== frontier.total || first?.identity !== 'json') return;
+  return decodeTraceBlocks(reader, cut, [first], current, undefined, new CollectionView());
+}
+
+async function decodeTraceBlocks(reader: TraceFieldReader, cut: CheckpointReadCut, rows: CheckpointPageItem[], current: () => boolean, owner: CanonicalContentLocator | undefined, view: CollectionView) {
+  const blocks: TraceDisplayBlock[] = [];
   for (const row of rows) {
     const oversized = row.content.filter(binding => binding.content_ref.representation !== 'binary_bytes' && binding.content_ref.readable_end > STRUCTURED_BYTES);
     if (oversized.length) {

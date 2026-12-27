@@ -7,7 +7,7 @@ use crate::tools::types::ToolDefinition;
 
 /// Startup activation controls supplied by current runtime/project settings
 /// and CLI options. They are never Session-persisted.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct AgentActivation {
     /// Complete root profile intent, independent of admitted catalogs.
     pub profile: crate::local_runtime::config::AgentProfileDocument,
@@ -19,19 +19,6 @@ pub struct AgentActivation {
     /// Skill selections of admitted Named Agents/Workflow nodes for capture
     /// comparison. Each Agent prepares its own selected dependency environment.
     pub delegated_skills: Vec<crate::runtime::agent_profile::AgentSkillSelection>,
-}
-
-impl Default for AgentActivation {
-    fn default() -> Self {
-        Self {
-            profile: crate::local_runtime::config::builtin_root_profile(),
-            running_jobs: false,
-            running_delegates: false,
-            admitted_agents: BTreeSet::new(),
-            admitted_workflows: BTreeMap::new(),
-            delegated_skills: Vec::new(),
-        }
-    }
 }
 
 /// The extension that owns `name` as a Tool surface, when one does
@@ -218,7 +205,10 @@ fn validate_root_selection(
                 source,
                 reason: SourceResolutionFailure::Unavailable { .. },
                 ..
-            }) => profile.tool_selection.demand(source) != super::selection::SourceDemand::Lazy,
+            }) => {
+                !matches!(source, super::ToolSourceId::ManagedPython(_))
+                    && profile.tool_selection.demand(source) != super::selection::SourceDemand::Lazy
+            }
             _ => true,
         })
     {
@@ -360,6 +350,7 @@ pub(super) fn routed_registries(
         .get(crate::tools::code_mode::NAME)
         .is_some_and(|route| route.direct == RouteStatus::Allowed)
     {
+        direct.push(crate::tools::code_mode::search_registration());
         direct.push(crate::tools::code_mode::registration());
     }
     let registry = |registrations| {
@@ -548,7 +539,7 @@ mod tests {
     fn resource_existence_grants_no_root_tool_authority() {
         let (available, active) = select_tools(&registrations(), &[], &profile(&[])).unwrap();
         assert_eq!(available.definitions().len(), 3);
-        assert_eq!(names(&active), [WRAPPER]);
+        assert_eq!(names(&active), ["tool_search", WRAPPER]);
         assert!(available.script_registry.is_empty());
     }
 
@@ -564,10 +555,14 @@ mod tests {
             (CodeMode::Direct, vec!["read"], vec![]),
             (
                 CodeMode::Hybrid,
-                vec!["read", WRAPPER],
+                vec!["read", "tool_search", WRAPPER],
                 vec!["read", "bash"],
             ),
-            (CodeMode::CodeOnly, vec![WRAPPER], vec!["read", "bash"]),
+            (
+                CodeMode::CodeOnly,
+                vec!["tool_search", WRAPPER],
+                vec!["read", "bash"],
+            ),
         ] {
             intent.profile.tools.mode = mode;
             let (catalog, active) = select_tools(&registrations(), &[], &intent).unwrap();
@@ -596,19 +591,19 @@ mod tests {
             (
                 CodeMode::Hybrid,
                 ToolExposure::Direct,
-                vec!["review", WRAPPER],
+                vec!["tool_search", WRAPPER],
                 vec!["review"],
             ),
             (
                 CodeMode::Hybrid,
                 ToolExposure::CodeMode,
-                vec![WRAPPER],
+                vec!["tool_search", WRAPPER],
                 vec!["review"],
             ),
             (
                 CodeMode::CodeOnly,
                 ToolExposure::CodeMode,
-                vec![WRAPPER],
+                vec!["tool_search", WRAPPER],
                 vec!["review"],
             ),
         ] {
@@ -643,7 +638,7 @@ mod tests {
             .admitted_workflows
             .insert(id, crate::capabilities::selection::ToolExposure::Direct);
         let (catalog, direct) = select_tools(&available, &[], &intent).unwrap();
-        assert_eq!(names(&direct), [WRAPPER]);
+        assert_eq!(names(&direct), ["tool_search", WRAPPER]);
         assert_eq!(names(&catalog.script_registry), ["lookup", "review"]);
         for (entry, original) in catalog
             .script_registry
@@ -658,7 +653,7 @@ mod tests {
     #[test]
     fn native_whitelist_selects_exactly_and_preserves_invocation_policy() {
         let (available, active) = select_tools(&registrations(), &[], &profile(&["read"])).unwrap();
-        assert_eq!(names(&active), ["read", WRAPPER]);
+        assert_eq!(names(&active), ["read", "tool_search", WRAPPER]);
         assert_eq!(active.definitions()[0], available.definitions()[0]);
         for name in ["missing", "todo_write", "workflow_output"] {
             assert!(select_tools(&registrations(), &[], &profile(&[name])).is_err());
@@ -681,23 +676,29 @@ mod tests {
             tool_exposure: std::collections::BTreeMap::default(),
         };
         for (selection, expected) in [
-            (SourcePolicyDocument::DIRECT_ALL, vec!["search", WRAPPER]),
+            (
+                SourcePolicyDocument::DIRECT_ALL,
+                vec!["search", "tool_search", WRAPPER],
+            ),
             (
                 SourcePolicyDocument::direct(exact.clone()),
-                vec!["search", WRAPPER],
+                vec!["search", "tool_search", WRAPPER],
             ),
             (
                 policy(SourceExposure::CodeMode, exact.clone()),
-                vec![WRAPPER],
+                vec!["tool_search", WRAPPER],
             ),
             (
                 policy(SourceExposure::CodeMode, SourceToolSelection::All),
-                vec![WRAPPER],
+                vec!["tool_search", WRAPPER],
             ),
-            (policy(SourceExposure::Disabled, exact), vec![WRAPPER]),
+            (
+                policy(SourceExposure::Disabled, exact),
+                vec!["tool_search", WRAPPER],
+            ),
             (
                 policy(SourceExposure::Disabled, SourceToolSelection::All),
-                vec![WRAPPER],
+                vec!["tool_search", WRAPPER],
             ),
         ] {
             let mut intent = profile(&[]);
@@ -815,7 +816,7 @@ mod tests {
             ));
             if selected {
                 let active = ToolRegistry::from_registrations(active.registrations()).unwrap();
-                assert_eq!(active.model_definitions().len(), 2);
+                assert_eq!(active.model_definitions().len(), 3);
                 assert!(matches!(
                     active
                         .preflight(&ToolCall {
@@ -841,7 +842,7 @@ mod tests {
                     PreflightOutcome::Rejected { .. }
                 ));
             } else {
-                assert_eq!(names(&active), [WRAPPER]);
+                assert_eq!(names(&active), ["tool_search", WRAPPER]);
             }
         }
     }
@@ -860,7 +861,7 @@ mod tests {
                     .unwrap()
                     .1
             ),
-            [WRAPPER]
+            ["tool_search", WRAPPER]
         );
         intent
             .profile
@@ -868,7 +869,7 @@ mod tests {
             .native
             .insert("todo".into(), SourceExposure::Direct);
         let (available, active) = select_tools(&registrations(), &extension, &intent).unwrap();
-        assert_eq!(names(&active), [todo, WRAPPER]);
+        assert_eq!(names(&active), [todo, "tool_search", WRAPPER]);
         assert!(!available.definition_refs().any(|tool| tool.name == todo));
         intent
             .profile
@@ -876,7 +877,7 @@ mod tests {
             .native
             .insert("todo".into(), SourceExposure::CodeMode);
         let (available, active) = select_tools(&registrations(), &extension, &intent).unwrap();
-        assert_eq!(names(&active), [WRAPPER]);
+        assert_eq!(names(&active), ["tool_search", WRAPPER]);
         assert_eq!(names(&available.script_registry), [todo]);
         intent
             .profile

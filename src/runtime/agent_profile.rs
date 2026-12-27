@@ -401,6 +401,9 @@ fn project_tools(
     let mode = selection.mode;
     for name in BUILTIN_TOOL_NAMES {
         let mut route = selection.native_route(name, ToolOwner::Builtin);
+        if matches!(name, "ask_user_question" | "present") && route.script == RouteStatus::Allowed {
+            route.script = RouteStatus::OutOfScope;
+        }
         if route.reachable()
             && !authority.tools.definition_refs().any(|tool| {
                 tool.origin == ToolOrigin::Builtin
@@ -427,7 +430,12 @@ fn project_tools(
         .filter(|tool| matches!(tool.origin, ToolOrigin::Host { .. }))
     {
         let route = if authority.scope == AgentScope::Root {
-            ToolRoute::project(ToolOwner::Hosted, None, SourceExposure::Direct, mode)
+            ToolRoute::project(
+                ToolOwner::Hosted,
+                None,
+                selection::automatic(mode).into(),
+                mode,
+            )
         } else {
             ToolRoute::blocked(ToolOwner::Hosted, None, RouteStatus::OutOfScope)
         };
@@ -480,7 +488,11 @@ pub fn resolve_agent_profile(
             ToolRoute::project(
                 ToolOwner::Workflow,
                 Some(exposure.into()),
-                exposure.into(),
+                if profile.tools.mode == selection::CodeMode::Direct {
+                    exposure.into()
+                } else {
+                    SourceExposure::CodeMode
+                },
                 profile.tools.mode,
             )
         } else {
@@ -957,7 +969,7 @@ mod tests {
                     .values()
                     .filter(|route| route.script == RouteStatus::Allowed)
                     .count(),
-                28
+                26
             );
             assert_eq!(
                 native[crate::tools::code_mode::NAME].script,
@@ -1112,31 +1124,34 @@ mod composition_tests {
         .into_iter()
         .map(|(definition, _)| definition)
         .collect::<Vec<_>>();
-        let root: AgentProfileDocument = toml::from_str(
-            "agents = ['reviewer']\n[tools]\nmode = 'direct'\nnative = {read = 'direct'}",
-        )
-        .unwrap();
-        let selected = crate::capabilities::select_definitions(
-            &definitions.iter().collect::<Vec<_>>(),
-            &crate::capabilities::AgentActivation {
-                profile: root,
-                admitted_agents: [reviewer].into(),
-                ..Default::default()
-            },
-            &SkillSnapshot::new(Vec::new()),
-            &CapabilityAvailability::new(),
-        )
-        .unwrap();
+        let root: AgentProfileDocument = toml::from_str("agents = ['reviewer']").unwrap();
+        let activation = crate::capabilities::AgentActivation {
+            profile: root,
+            admitted_agents: [reviewer].into(),
+            ..Default::default()
+        };
+        let skills = SkillSnapshot::new(Vec::new());
+        let state = CapabilityAvailability::new();
+        let available = definitions.iter().collect::<Vec<_>>();
+        let selected =
+            crate::capabilities::select_definitions(&available, &activation, &skills, &state)
+                .unwrap();
+        let resolved =
+            crate::capabilities::inspect_profile(&available, &activation, &skills, &state).unwrap();
         for name in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
             assert_eq!(
                 selected.iter().filter(|tool| tool.name == name).count(),
-                1,
+                0,
                 "{name}"
+            );
+            assert_eq!(
+                resolved.routes.native[name].script,
+                crate::capabilities::selection::RouteStatus::Allowed
             );
         }
         assert!(selected.iter().any(|tool| tool.name == "read"));
         assert!(!selected.iter().any(|tool| tool.name == "grep"));
-        assert_eq!(selected.len(), 9);
+        assert_eq!(selected.len(), 6);
         let mut root_registry = crate::tools::executor::ToolRegistry::new();
         crate::tools::native::register_subagent_child_tools(
             &mut root_registry,

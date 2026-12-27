@@ -274,7 +274,7 @@ async fn only_child_routes_bash_jobs_and_todo_without_parent_controls_or_recursi
     let snapshot = core.capability().current_snapshot();
     assert_eq!(
         snapshot.tool_registry().names(),
-        [crate::tools::code_mode::NAME]
+        ["tool_search", crate::tools::code_mode::NAME]
     );
     let mut script = snapshot.script_registry().names();
     script.sort_unstable();
@@ -870,7 +870,7 @@ async fn the_final_report_rule_is_runtime_owned_and_terminal_mode_aware() {
     let snapshot = workflow.capability().current_snapshot();
     assert_eq!(
         snapshot.tool_registry().names(),
-        [crate::tools::code_mode::NAME]
+        ["tool_search", crate::tools::code_mode::NAME]
     );
     assert_eq!(snapshot.script_registry().names(), ["read"]);
     assert!(
@@ -1276,6 +1276,9 @@ fn fixture_binding(test_name: &str, prefix: &str) -> crate::tools::mcp::McpServe
         },
         policy: ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: std::collections::BTreeMap::new(),
         plugin: None,
     }
@@ -1544,6 +1547,9 @@ async fn an_unreachable_required_mcp_server_fails_child_composition() {
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         },

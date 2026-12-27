@@ -144,10 +144,13 @@ async fn withdrawn_prompt_displaces_the_inflight_gate() {
     let mut bundle = new_bundle("conv_978c7a00-2dc9-77bb-883d-e0ffc411cb3c").await;
     let workspace = bundle.runtime.workspace().root().to_owned();
     let client = crate::session_execution_support::ExecutionFixture::new(&workspace);
-    let layer: crate::local_runtime::authoring::RuntimeLayer = serde_json::from_value(serde_json::json!({"hooks":[{
+    let layer = crate::local_runtime::authoring::RuntimeLayer {
+    hooks: Some(serde_json::from_value(serde_json::json!([{
         "id":"prompt", "phase":"user_prompt_submit", "deadline_seconds":10,
         "handler":{"type":"command", "argv":["/bin/sh", "-c", "cat >/dev/null && touch checking-prompt && exec sleep 30"]}
-    }]})).unwrap();
+    }])).unwrap()),
+        ..Default::default()
+    };
     bundle.runtime.hooks = Some(Arc::new(LifecycleHooks::new(
         Arc::new(layer.resolve().unwrap()),
         crate::credentials::CredentialSnapshot::default(),

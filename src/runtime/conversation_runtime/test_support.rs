@@ -174,9 +174,9 @@ pub(super) async fn started_foreground_deadline_fixture(
             workspace: tool_runtime.workspace().clone(),
             agent_activation: {
                 let mut activation = fixture_activation(&tool_runtime);
-                activation.profile.tools.native.extend(
-                    crate::scripted_suites::common::fixture_tool_selection(&registry).native,
-                );
+                let selection = crate::scripted_suites::common::fixture_tool_selection(&registry);
+                activation.profile.tools.mode = selection.mode;
+                activation.profile.tools.native.extend(selection.native);
                 activation
             },
             base_tool_registry: Arc::new(registry),
@@ -400,8 +400,8 @@ pub(super) async fn headless_runtime_with_options(
     )
     .expect("tool runtime");
     let base_tool_registry = base_tool_registry.unwrap_or_default();
-    let mut selected_builtin =
-        crate::scripted_suites::common::fixture_tool_selection(&base_tool_registry).native;
+    let fixture = crate::scripted_suites::common::fixture_tool_selection(&base_tool_registry);
+    let mut selected_builtin = fixture.native;
     for name in options.script_builtins {
         selected_builtin.insert(
             name,
@@ -422,7 +422,12 @@ pub(super) async fn headless_runtime_with_options(
         .map(|source| (source, options.source_policy.clone()))
         .collect();
     let mut activation = fixture_activation(&tool_runtime);
-    activation.profile.tools.mode = options.tool_mode;
+    activation.profile.tools.mode =
+        if options.tool_mode == rustx_types::capabilities::selection::CodeMode::default() {
+            fixture.mode
+        } else {
+            options.tool_mode
+        };
     activation.profile.tools.native.extend(selected_builtin);
     activation.profile.tools.sources = source_selection;
     let coordinator = crate::capabilities::CapabilityCoordinator::new(

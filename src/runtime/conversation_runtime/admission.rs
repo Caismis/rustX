@@ -189,14 +189,6 @@ impl SemanticInboundClass {
 }
 
 impl RuntimeInner {
-    pub(super) fn prefetch_code_mode(&self, capability: &crate::capabilities::CapabilitySnapshot) {
-        if let Some(directory) = &self.instance_code_directory {
-            directory.prefetch_child();
-        } else {
-            self.capability.prefetch_code_mode(capability);
-        }
-    }
-
     /// The one native residency idle rule.
     ///
     /// The coordinator lock serializes the lifecycle transition with inbound
@@ -859,6 +851,7 @@ impl RuntimeInner {
             id
         };
         let mut capability = state.config.resources.capability().clone();
+        Arc::make_mut(&mut capability).permission_mode = state.config.effective_approval_mode;
         if !matches!(
             provenance,
             AttemptProvenance::RecoveredStop(_) | AttemptProvenance::RecoveredTools(_)
@@ -954,8 +947,6 @@ impl RuntimeInner {
         );
         let approval_mode = state.config.effective_approval_mode;
         let resources = state.config.resources.clone();
-        // A configuration change may have published new MCP generations since activation.
-        self.prefetch_code_mode(&capability);
         let lease = self
             .capability
             .acquire_attempt_lease_for(capability)

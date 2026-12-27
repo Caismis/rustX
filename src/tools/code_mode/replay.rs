@@ -1,11 +1,12 @@
 mod content;
+mod effects;
 
 use super::{
     InvocationContext,
     bridge::{Controller, Stop},
 };
 use crate::durable::{ConversationStore, script::ParkDependencies};
-use crate::message::types::ToolCallOccurrenceRef;
+use crate::message::{content::FileReference, types::ToolCallOccurrenceRef};
 use crate::runtime::identity::AttemptId;
 use crate::tools::types::{ToolExecutionResult, ToolInvocationId};
 use futures_util::future::BoxFuture;
@@ -42,6 +43,8 @@ enum Record {
     Park(Vec<RequestId>),
     Dispatched(RequestId, String),
     Completed {
+        receipt: Option<Value>,
+        artifacts: Vec<FileReference>,
         id: RequestId,
         status: crate::tools::types::ToolExecutionStatus,
         todos: Vec<crate::tools::todo::TodoEffect>,
@@ -71,6 +74,7 @@ fn divergence() -> Stop {
 }
 
 struct Cursor {
+    effects: effects::Effects,
     revision: u64,
     position: u64,
     sequence: u32,
@@ -84,6 +88,7 @@ struct Cursor {
 
 #[derive(Default)]
 struct History {
+    effects: effects::Effects,
     projected: u32,
     revision: u64,
     interrupted: BTreeSet<RequestId>,
@@ -110,10 +115,16 @@ impl History {
                 }
                 Record::Completed {
                     id,
+                    receipt,
+                    artifacts,
                     todos,
                     deliveries,
                     ..
                 } => {
+                    self.effects.record_artifacts(id, &artifacts);
+                    if let Some(text) = receipt {
+                        self.effects.record(id, &text);
+                    }
                     program
                         .restore_effects(id, todos, deliveries)
                         .map_err(Stop::Failed)?;
@@ -222,6 +233,7 @@ impl<'a> Replay<'a> {
                 .map_err(control)?;
         }
         let History {
+            effects,
             projected,
             revision,
             candidate,
@@ -239,6 +251,7 @@ impl<'a> Replay<'a> {
             attempt: attempt.clone(),
             environment,
             cursor: Mutex::new(Cursor {
+                effects,
                 revision,
                 position: 2,
                 sequence: 0,
@@ -408,14 +421,20 @@ impl<'a> Replay<'a> {
     pub fn native(
         &self,
         id: u32,
-        name: &str,
+        tool: &crate::tools::types::ToolDefinition,
         fact: &super::NativeInvocationFact,
     ) -> Result<(), crate::tools::invocation::InvocationControlFailure> {
         let record = match fact {
-            super::NativeInvocationFact::Started => Record::Dispatched(id, name.into()),
+            super::NativeInvocationFact::Started => Record::Dispatched(id, tool.name.clone()),
             super::NativeInvocationFact::Completed { status, result } => Record::Completed {
+                receipt: result
+                    .as_deref()
+                    .and_then(|result| effects::receipt(tool, result)),
                 id,
                 status: status.clone(),
+                artifacts: result
+                    .as_ref()
+                    .map_or_else(Vec::new, |r| r.artifacts.clone()),
                 todos: result
                     .as_ref()
                     .map_or_else(Vec::new, |r| r.todo_effects.clone()),
@@ -426,12 +445,29 @@ impl<'a> Replay<'a> {
             _ => return Ok(()),
         };
         let mut c = self.cursor.lock().expect("script cursor");
+        if let Record::Completed {
+            receipt, artifacts, ..
+        } = &record
+        {
+            c.effects.record_artifacts(id, artifacts);
+            if let Some(text) = receipt {
+                c.effects.record(id, text);
+            }
+        }
         self.observe(&mut c, &record).map_err(|stop| {
             crate::tools::invocation::InvocationControlFailure::Authority(match stop {
                 Stop::Control(reason) => reason,
                 _ => "Code Mode native admission diverged".into(),
             })
         })
+    }
+
+    pub fn attach_effects(&self, result: &mut ToolExecutionResult) {
+        self.cursor
+            .lock()
+            .expect("script cursor")
+            .effects
+            .attach(result);
     }
 
     pub fn summary(&self) -> Result<String, Stop> {

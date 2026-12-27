@@ -49,17 +49,12 @@ model = "review"
   writeFileSync(file, reviewer);
   writeFileSync(join(directory, 'rustx.toml'), `[agent]
 agents = ["reviewer"]
-[agent.tools]
-mode = "hybrid"
-native = { bash = "direct", write = "code_mode", goal = "code_mode", scheduler = "code_mode" }
-[agent.tools.sources.github]
-exposure = "code_mode"
-selection = ["get_issue"]
 [plugin_packages.cad]
 enabled = true
 `);
   writeFileSync(join(agents, 'mcp.toml'), `[mcp_servers.github]
 url = "https://example.invalid/github"
+selection = ["get_issue", "get_diff", "list_commits"]
 headers = { Authorization = "fixture-header-secret" }
 permissions = { plan = "deny", automatic = "ask", full_access = "default" }
 `);
@@ -104,7 +99,10 @@ permissions = { plan = "deny", automatic = "ask", full_access = "default" }
     assert.deepEqual(child.tool_selection, {
       mode: local.authored.tools?.mode ?? root.tool_selection.mode,
       native: local.authored.tools?.native ?? {},
-      sources: local.authored.tools?.sources ?? {},
+      sources: Object.fromEntries(Object.entries(local.authored.tools?.sources ?? {}).map(([name, policy]) => [name, {
+        ...policy, resources: policy.resources ?? policy.selection === 'all',
+        selection: Array.isArray(policy.selection) ? [...policy.selection].sort() : policy.selection,
+      }])),
     });
     const body = await open()('agent reviewer');
     const routes = effectiveTools(child, 'Saved · future Agent', source.prospective_approval_mode);
@@ -129,7 +127,7 @@ skills = []
   }
   assert.match(await run('agent reviewer save'), /Saved revision/);
   const before = await reopen();
-  assert.deepEqual(before.root.tool_selection.sources?.github, { exposure: 'code_mode', selection: ['get_issue'] });
+  assert.deepEqual(before.root.tool_selection.sources?.github?.selection, ['get_diff', 'get_issue', 'list_commits']);
   assert.equal(before.root.routes.sources.github?.script, 'pending');
   assert.deepEqual(before.child.tool_selection.sources, {});
   assert.deepEqual(before.child.routes.sources, {});
@@ -156,7 +154,6 @@ skills = []
     assert.ok((await open()('workflow review 1')).includes(effectiveTools(inspection, 'Saved · reviewer')));
   }
 
-  assert.match(await run('root source github remove'), /Saved revision/);
   for (const edit of ['source github code_mode exact get_issue get_diff list_commits',
     'source github tool get_diff direct', 'source plugin:cad:tools code_mode exact search']) {
     await run(`agent reviewer ${edit}`);
@@ -164,8 +161,7 @@ skills = []
   assert.match(await run('agent reviewer save'), /Saved revision/);
   const { root, child, profile, body } = await reopen();
   assert.deepEqual(root.agents, ['reviewer']);
-  assert.equal(root.tool_selection.sources?.github, undefined);
-  assert.equal(root.routes.sources.github, undefined);
+  assert.deepEqual(root.tool_selection, before.root.tool_selection);
   assert.deepEqual(profile, { ...before.profile, tools: {
     mode: 'hybrid', native: { ...readonlyBuiltins, bash: 'disabled', write: 'disabled', edit: 'disabled', todo: 'direct' },
     sources: {
@@ -228,7 +224,7 @@ selection = ["search"]
   assert.equal(initial.profile.model?.model, 'review');
   assert.deepEqual(initial.profile.skills, ['review-guide']);
   assert.equal(initial.profile.permissions?.full_access, 'deny');
-  assert.deepEqual(initial.root.plugins.filter(plugin => plugin.active).map(plugin => plugin.identity).sort(), ['agent_status', 'goal', 'scheduler']);
+  assert.deepEqual(initial.root.plugins.filter(plugin => plugin.active).map(plugin => plugin.identity).sort(), ['agent_status', 'goal', 'scheduler', 'todo']);
   assert.ok(initial.root.agent_controls.length > 0);
   const check = async (tools: ToolSelectionDocument) => {
     const { profile, child, body } = await reopen();
@@ -238,8 +234,9 @@ selection = ["search"]
     assert.deepEqual(child.workflows, []);
     assert.equal(child.routes.native.subagent?.script, 'out_of_scope');
     assert.equal(child.routes.native.codemode?.direct, 'allowed');
-    assert.deepEqual(child.plugins.filter(plugin => plugin.active).map(plugin => plugin.identity), ['agent_status']);
-    assert.equal(child.routes.native.todo_write?.script, 'disabled');
+    const todo = !!tools.native?.todo && tools.native.todo !== 'disabled';
+    assert.deepEqual(child.plugins.filter(plugin => plugin.active).map(plugin => plugin.identity).sort(), todo ? ['agent_status', 'todo'] : ['agent_status']);
+    assert.equal(child.routes.native.todo_write?.script, todo ? 'allowed' : 'disabled');
     assert.doesNotMatch(readFileSync(file, 'utf8'), /fixture-header-secret|plugin_packages|approval_mode|\[plugins\.(goal|scheduler)\]/);
     return child;
   };
@@ -251,21 +248,17 @@ selection = ["search"]
     assert.match(await run('agent reviewer save'), /Saved revision/);
     return check(tools);
   };
-  const fromRoot: ToolSelectionDocument = {
-    mode: 'hybrid', native: { bash: 'direct', write: 'code_mode' },
-    sources: { github: { exposure: 'code_mode', selection: ['get_issue'] } },
-  };
+  const { goal: _goal, scheduler: _scheduler, ...native } = initial.root.tool_selection.native ?? {};
+  const fromRoot: ToolSelectionDocument = { ...initial.root.tool_selection, native };
   const copied = await save('copy root', fromRoot);
   assert.equal(copied.routes.native.job_list?.direct, 'script_only');
   assert.equal(copied.routes.sources.github?.tools.get_issue?.permission_origins?.plan, 'source');
   assert.equal(copied.routes.sources.github?.tools.get_issue?.permissions?.plan, 'deny');
-  assert.match(await run('root source github remove'), /Saved revision/);
-  assert.equal((await reopen()).root.tool_selection.sources?.github, undefined);
   assert.deepEqual((await check(fromRoot)).routes, copied.routes);
 
   const fromAgent: ToolSelectionDocument = {
     mode: 'code_only', native: { edit: 'direct' },
-    sources: { 'plugin:cad:tools': { exposure: 'code_mode', selection: ['search'] } },
+    sources: { 'plugin:cad:tools': { exposure: 'code_mode', selection: ['search'], resources: false } },
   };
   const detached = await save('copy agent donor', fromAgent);
   assert.equal(detached.routes.native.edit?.direct, 'hidden_by_only');

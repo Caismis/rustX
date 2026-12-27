@@ -1,6 +1,6 @@
 # App Server protocol v105
 
-Version 105 adds workspace instruction edits, scoped skill pauses and template previews. It removes the main Agent skill list and instruction inheritance switch. Upgrade the server and both clients together.
+Version 105 adds workspace instruction edits, scoped skill pauses and template previews. It also carries MCP selection, resource access, service pause and workflow run identity. It removes the main Agent skill list, instruction inheritance switch and Root tool route editors. Upgrade the server and both clients together.
 
 Version 104 pages `fleet/list` with `after` and `next` and adds `fleet/resources` and `fleet/cleanupSession`. Upgrade the server, TUI and Web Console together. Version 103 lacks these methods.
 
@@ -2017,10 +2017,7 @@ authored keys, but reports a separate projection onto the source schema:
 as schema property names, `*` for an open-map identity (Provider, Model,
 Profile, MCP policy, Tool source and similar names) and `[n]` for an array
 position — never the removed key itself, which is authored text whatever it
-looks like. A removed `agent.tools.native` element is reported by its
-zero-based `position` and `reason`; `name` is present only when the element
-names a native Tool (a duplicate, an Agent control or a Plugin-owned Tool) and
-is `null` for `unknown`, since a name no native Tool has is authored text. So
+looks like. Obsolete Root tool grants require manual review. Therefore
 no removed value, credential, `request_params` payload, authored key or
 identity, unsupported Tool name, raw parser excerpt, backup path or backup
 byte can reach a receipt. A `diagnostic` is assembled from native constants only — a fixed

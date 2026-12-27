@@ -15,64 +15,74 @@ fn instructions(runtime: &crate::runtime::ConversationRuntime) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn pending_direct_goal_cannot_start_autonomous_work() {
-    bounded(async {
-        let fixture = Fixture::with_session_count(None, 1).await;
-        let id = &fixture.sessions[0].id;
-        fixture.manager.load(id, None).await.unwrap();
-        let runtime = fixture.manager.configuration_runtime(id).unwrap();
-        let mut settlement = SettlementReceiptWait::capture(&runtime);
+async fn root_native_groups_are_callable_without_starting_autonomous_work() {
+    let fixture = Fixture::with_session_count(None, 1).await;
+    let id = &fixture.sessions[0].id;
+    fixture.manager.load(id, None).await.unwrap();
+    let runtime = fixture.manager.configuration_runtime(id).unwrap();
+    let resources = runtime.runtime_resources();
+    let snapshot = resources.capability();
+    let mut direct = snapshot.tool_registry().names();
+    direct.sort_unstable();
+    assert_eq!(
+        direct,
+        [
+            "ask_user_question",
+            "bash",
+            "codemode",
+            "edit",
+            "present",
+            "read",
+            "tool_search",
+            "write"
+        ]
+    );
+    let scripts = snapshot.script_registry().names();
+    for name in [
+        "read",
+        "write",
+        "edit",
+        "bash",
+        "create_goal",
+        "get_goal",
+        "update_goal",
+        "todo_write",
+        "schedule_create",
+        "schedule_view",
+        "schedule_list",
+        "schedule_edit",
+        "job_output",
+        "job_kill",
+        "job_list",
+    ] {
+        assert!(scripts.contains(&name), "{name}: {scripts:?}");
+    }
+    for name in [
+        "ls",
+        "grep",
+        "find",
+        "ask_user_question",
+        "present",
+        "codemode",
+        "tool_search",
+        "workflow_output",
+        "fleet_create",
+    ] {
+        assert!(!scripts.contains(&name));
+    }
+    assert!(
         runtime
-            .submit_inbound(input("establish declarations"))
-            .await
-            .unwrap();
-        fixture.gates[0].wait_entered().await;
-        fixture.gates[0].release();
-        settlement.wait().await;
-        write(
-            &fixture,
-            0,
-            ConfigMutation::NativeTools {
-                authored: Some(
-                    [(
-                        "goal".into(),
-                        crate::capabilities::selection::SourceExposure::Direct,
-                    )]
-                    .into(),
-                ),
-            },
-        )
-        .await;
-        applied(&fixture, 0).await;
-        assert!(
-            runtime
-                .runtime_resources()
-                .capability()
-                .tool_registry()
-                .names()
-                .contains(&"update_goal")
-        );
-        let refusal = runtime
-            .control_goal(crate::goal::GoalControl::Create {
-                objective: "wait for a callable group".into(),
-                budget: 2,
-            })
-            .unwrap_err();
-        assert!(refusal.contains("compaction"), "{refusal}");
-        assert!(
-            runtime
-                .control_goal(crate::goal::GoalControl::Show)
-                .unwrap()
-                .current
-                .is_none()
-        );
-        fixture.close().await;
-    })
-    .await;
+            .control_goal(crate::goal::GoalControl::Show)
+            .unwrap()
+            .current
+            .is_none()
+    );
+    assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
+    fixture.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn issue383_disabled_extension_keeps_admitted_configuration_until_settlement() {
+async fn issue383_time_change_keeps_admitted_configuration_until_settlement() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(Some("read"), 1).await;
         let id = &fixture.sessions[0].id;
@@ -80,14 +90,11 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
         write(
             &fixture,
             0,
-            ConfigMutation::NativeTools {
-                authored: Some(
-                    [(
-                        "todo".to_owned(),
-                        crate::capabilities::selection::SourceExposure::Direct,
-                    )]
-                    .into(),
-                ),
+            ConfigMutation::Time {
+                authored: Some(crate::extensions::TimePreference {
+                    enabled: true,
+                    timezone: None,
+                }),
             },
         )
         .await;
@@ -105,14 +112,11 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
         write(
             &fixture,
             0,
-            ConfigMutation::NativeTools {
-                authored: Some(
-                    [(
-                        "todo".to_owned(),
-                        crate::capabilities::selection::SourceExposure::Disabled,
-                    )]
-                    .into(),
-                ),
+            ConfigMutation::Time {
+                authored: Some(crate::extensions::TimePreference {
+                    enabled: false,
+                    timezone: None,
+                }),
             },
         )
         .await;
@@ -149,12 +153,21 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|tool| tool["function"]["name"] == "todo_write"),
-                "every step of the admitted Attempt retains Todo"
+                    .any(|tool| tool["function"]["name"] == "codemode"),
+                "every step retains the script entry"
             );
         }
-        let change = configuration_changes(&runtime).pop().unwrap();
-        assert_eq!(change.tools.removed.names, ["todo_write"]);
+        assert!(
+            !runtime
+                .runtime_resources()
+                .configuration()
+                .unwrap()
+                .config
+                .agent
+                .extensions
+                .time
+                .enabled
+        );
         runtime.submit_inbound(input("request-B")).await.unwrap();
         fixture.gates[1].wait_entered().await;
         let future: serde_json::Value =
@@ -542,7 +555,7 @@ async fn t06_offside_preparation_allows_admission_and_t07_new_failure_supersedes
         probe.before_configuration_publish.entered().await;
         std::fs::write(
             fixture.workspaces[0].join("rustx.toml"),
-            "[agent.tools.native]\nread='direct'\n",
+            "[agent.context.time]\nenabled=true\n",
         )
         .unwrap();
         probe
@@ -640,14 +653,11 @@ async fn busy_capability_commit_defers_admission_until_the_boundary_releases() {
         write(
             &fixture,
             0,
-            ConfigMutation::NativeTools {
-                authored: Some(
-                    [(
-                        "todo".to_owned(),
-                        crate::capabilities::selection::SourceExposure::Direct,
-                    )]
-                    .into(),
-                ),
+            ConfigMutation::Time {
+                authored: Some(crate::extensions::TimePreference {
+                    enabled: true,
+                    timezone: None,
+                }),
             },
         )
         .await;
@@ -693,10 +703,20 @@ async fn busy_capability_commit_defers_admission_until_the_boundary_releases() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|tool| tool["function"]["name"] == "todo_write"),
+                .any(|tool| tool["function"]["name"] == "codemode"),
             "the deferred Attempt captured the committed successor"
         );
-        assert_eq!(configuration_changes(&runtime).len(), 1);
+        assert!(
+            runtime
+                .runtime_resources()
+                .configuration()
+                .unwrap()
+                .config
+                .agent
+                .extensions
+                .time
+                .enabled
+        );
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         fixture.gates[0].release();
         settlement.wait().await;
@@ -1389,7 +1409,7 @@ async fn workflow_program_only_change_records_one_changed_fact() {
             runtime
                 .runtime_resources()
                 .capability()
-                .tool_registry()
+                .script_registry()
                 .model_definitions()
                 .into_iter()
                 .find(|definition| definition.name == "review")
@@ -1482,7 +1502,7 @@ async fn named_agent_edits_change_exactly_the_tools_that_run_them() {
             runtime
                 .runtime_resources()
                 .capability()
-                .tool_registry()
+                .script_registry()
                 .model_definitions()
         };
         let before = declarations(&runtime);
@@ -1567,7 +1587,7 @@ async fn a_child_only_skill_version_changes_the_tool_that_runs_it() {
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let resources = runtime.runtime_resources();
         assert_eq!(resources.capability().model_skill_entries(), []);
-        let declarations = resources.capability().tool_registry().model_definitions();
+        let declarations = resources.capability().script_registry().model_definitions();
         let prompt = system_prompt(&runtime);
         let reconcile = || async {
             fixture
@@ -1607,7 +1627,7 @@ async fn a_child_only_skill_version_changes_the_tool_that_runs_it() {
         let resources = runtime.runtime_resources();
         assert_eq!(resources.capability().model_skill_entries(), []);
         assert_eq!(
-            resources.capability().tool_registry().model_definitions(),
+            resources.capability().script_registry().model_definitions(),
             declarations
         );
         assert_eq!(system_prompt(&runtime), prompt);
@@ -1884,7 +1904,7 @@ async fn a_workflow_model_node_is_a_model_that_runs() {
             runtime
                 .runtime_resources()
                 .capability()
-                .tool_registry()
+                .script_registry()
                 .definitions()
                 .iter()
                 .any(|tool| tool.name == "generate"),
@@ -2033,7 +2053,7 @@ async fn an_environment_value_change_is_recorded_without_its_value() {
         let declarations = runtime
             .runtime_resources()
             .capability()
-            .tool_registry()
+            .script_registry()
             .model_definitions();
         let facts = configuration_changes(&runtime).len();
         config("value-bravo");
@@ -2057,7 +2077,7 @@ async fn an_environment_value_change_is_recorded_without_its_value() {
             "the child inherits the new value"
         );
         assert_eq!(
-            resources.capability().tool_registry().model_definitions(),
+            resources.capability().script_registry().model_definitions(),
             declarations
         );
         let changes = configuration_changes(&runtime);
@@ -3812,6 +3832,13 @@ async fn membership_after_save(fail: bool) {
             .await
             .unwrap();
         fixture.gates[0].wait_entered().await;
+        assert!(
+            live.runtime_resources()
+                .capability()
+                .script_registry()
+                .names()
+                .contains(&"scheduled")
+        );
         let before = fixture.manager.configuration_application(id);
         let idle = fixture.manager.configuration_application(other);
         let receipt = fixture
@@ -3879,8 +3906,15 @@ async fn membership_after_save(fail: bool) {
                 .iter()
                 .any(|tool| tool["function"]["name"] == "scheduled")
         };
-        assert!(declares(&requests[0]));
-        assert!(!declares(requests.last().unwrap()));
+        assert!(!requests.iter().any(|request| declares(request)));
+        assert!(
+            !live
+                .runtime_resources()
+                .capability()
+                .script_registry()
+                .names()
+                .contains(&"scheduled")
+        );
         assert_eq!(fixture.manager.configuration_application(other), idle);
         fixture.close().await;
     }))

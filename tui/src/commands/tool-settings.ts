@@ -18,17 +18,14 @@ const childHelp = [
 
 const help = [
   '/settings user|workspace ["/directory"] tools root | agent <profile> | workflow <id> [node-number]',
-  'Append an edit below. Root edits save immediately. Agent and Workflow edits update a draft. Append save or discard to that same target.',
+  'Append an edit below. Root accepts time on|off [timezone] or time inherit. Agent and Workflow edits update a draft. Append save or discard to that same target.',
   'mode direct|hybrid|code_only · native <name> direct|code_mode|disabled|remove',
   childHelp,
-  'Root groups · native goal|scheduler direct|code_mode|disabled · skills all for Profile only',
-  'Root can reset a unit with inherit. Goal and Scheduler are Root only. /plugins manages binding, pin, disable and restore.',
   'Workflow can inherit tools|skills|context from its Profile.',
+  'MCP access · /settings … tools mcp <id> pause|resume|all|none|exact <tool>…|resources on|off|inherit',
   'Shared MCP editor · /settings … tools permissions <id> server|tool <raw-name> [inherit | <plan> <automatic> <full_access>]',
-  'Each permission is default, allow, ask or deny. Quote exact names with spaces. Resources follow server selection independently of tool overrides.',
+  'Each permission is default, allow, ask or deny. Quote exact names with spaces. Resource reads are independent of tool selection.',
   'Saved choices apply at the next admission. /tools effective [agent-id] shows frozen routes.',
-  'Disabling Scheduler removes Agent management access. Existing schedules still run. Use /schedules to pause or delete them.',
-  'Disabling Goal disarms pursuit. Use /goal resume after enabling it again. Todo and Code Mode keep saved state while off.',
   'Removing Bash or a Profile leaves existing Jobs and Agents running. Use /jobs supervised or /agents to inspect them.',
 ].join('\n');
 
@@ -122,19 +119,9 @@ function editChild(child: NamedAgentProfileDocument | AgentNode, words: string[]
 function rootEdit(source: SourceSettings, words: string[]): ConfigMutation {
   const [action, key] = words;
   const layer = source[source.target.kind]?.authored?.agent;
-  const local = layer?.tools;
   const reset = key === 'inherit' && words.length === 2;
   switch (action) {
     case 'time': return { unit: 'time', authored: reset ? null : time(words, layer?.context?.time?.timezone ?? source.resolved?.agent?.context?.time?.timezone) };
-    case 'mode': return { unit: 'mode', authored: reset ? null : selectionDraft({}, words).mode };
-    case 'native': return { unit: 'native_tools', authored: reset ? null : selectionDraft({ native: local?.native ?? {} }, words).native };
-    case 'source': {
-      if (!key) invalid();
-      const edit = parsePolicy(words.slice(2), source.target.kind === 'workspace');
-      if (edit.kind === 'inspect') invalid();
-      const current = own(local?.sources, key) ?? own(source.resolved?.agent?.tools?.sources, key);
-      return { unit: 'source_tools', id: key, authored: changePolicy(current, edit) };
-    }
     default: return invalid();
   }
 }
@@ -145,6 +132,37 @@ function permission(value?: string): ResourcePermissionSet['plan'] {
 }
 
 type Write = (revision: string, mutation: SourceMutation) => Promise<string>;
+async function mcpAccess(source: SourceSettings, words: string[], write: Write) {
+  const [id, action, ...names] = words;
+  if (!id || (names.length && action !== 'exact' && action !== 'resources')) invalid();
+  const workspace = source.target.kind === 'workspace';
+  const view = workspace ? source.workspace_mcp : source.user_mcp;
+  if (!view?.authored) throw new Error('MCP settings unavailable.');
+  const local = own(view.authored, id);
+  const global = workspace ? own(source.user_mcp.authored, id) : undefined;
+  if (!local && !global) throw new Error('Unknown MCP server.');
+  const server = local ?? { definition: { inherit: true, resources: !!global?.definition.resources }, retained_env: [], retained_headers: [] };
+  const definition = { ...server.definition };
+  switch (action) {
+    case 'inherit':
+      if (!workspace || !local?.definition.inherit) invalid();
+      return saved(await write(view.revision, { kind: 'mcp', id, authored: null }));
+    case 'pause': case 'resume': definition.paused = action === 'pause'; break;
+    case 'all': delete definition.selection; break;
+    case 'none': definition.selection = []; break;
+    case 'exact':
+      if (!names.length || names.some(name => !name.trim()) || new Set(names).size !== names.length) invalid();
+      definition.selection = names;
+      break;
+    case 'resources':
+      if (names.length !== 1 || !['on', 'off'].includes(names[0]!)) invalid();
+      definition.resources = names[0] === 'on';
+      break;
+    default: return invalid();
+  }
+  return saved(await write(view.revision, { kind: 'mcp', id, authored: { ...server, definition } }));
+}
+
 async function permissions(source: SourceSettings, words: string[], write: Write) {
   const [id, level, name] = words;
   if (!id || level !== 'server' && level !== 'tool' || level === 'tool' && !name) invalid();
@@ -160,7 +178,7 @@ async function permissions(source: SourceSettings, words: string[], write: Write
   if (!modes.length) return inspect(`MCP · ${id} · ${scope}`, JSON.stringify({
     binding: binding ? own(config?.authored?.plugin_packages, binding) : undefined,
     scope, source: id, raw_tool,
-    selection: own(source.prospective_resources?.main?.tool_selection.sources, id),
+    selection: policy?.selection ?? 'all', resources: !!policy?.resources, paused: !!server?.definition.paused,
     server: policy?.permissions ?? 'inherited',
     tools: policy?.tools ?? {}, effective: own(source.prospective_resources?.main?.routes.sources, id) }, null, 2));
   const permissions = modes.length === 1 && modes[0] === 'inherit' ? null : modes.length === 3 ? {
@@ -259,6 +277,7 @@ export class ToolSettings {
     }
     const source = await read();
     const resources = source.prospective_resources;
+    if (kind === 'mcp') return mcpAccess(source, words.slice(1), write);
     if (kind === 'permissions') return permissions(source, words.slice(1), write);
     const mode = source.prospective_approval_mode;
     if (kind === 'root') {

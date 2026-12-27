@@ -83,7 +83,7 @@ PY
 ## Installed-layout restart sample
 
 On the same Linux host, five runs of
-`parked_question_recovers_twice_without_repeating_a_write` used Cargo's test
+`parked_jobs_recover_twice_without_repeating_a_write` used Cargo's test
 profile with all features, the fake provider, and the binaries staged in the
 installed directory structure. Each run began a new conversation, emitted text,
 wrote a file once and asked one question. The harness moved the file, killed
@@ -114,13 +114,14 @@ and retain the harness output.
 
 ```sh
 RUSTX_REQUIRE_PROVIDER_EMULATOR=1 cargo test --locked --all-features --test process \
-  parked_question_recovers_twice_without_repeating_a_write -- --ignored --nocapture
+  parked_jobs_recover_twice_without_repeating_a_write -- --ignored --nocapture
 ```
 
-### Eight simultaneous questionnaires on Linux
+### Historical measurements for eight simultaneous questionnaires on Linux
 
-Run the previous installed-layout command with the filter
-`eight_parked_questions_release_workers_before_answer_or_cancellation`.
+Questionnaires now run directly. The current installed-layout test uses
+`eight_parked_jobs_release_workers_before_completion_or_cancellation`
+to exercise parked scripts.
 Three test-profile repetitions on the same machine each started eight
 independent App Servers using the code from `0e0505db5`. Each submitted
 one real questionnaire and waited for a committed park and worker exit

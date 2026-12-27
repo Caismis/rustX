@@ -86,20 +86,20 @@ fn configure(fixture: &Fixture, user: bool) -> PathBuf {
     } else {
         &workspace_config
     };
-    for (path, section) in [
-        (
-            owner_config,
-            "\n[plugin_packages.fixture]\nenabled = true\n",
-        ),
-        (
-            &workspace_config,
-            "\n[agent.tools.sources.\"plugin:fixture:tools\"]\nexposure = 'direct'\nselection = \"all\"\n",
-        ),
-    ] {
-        let mut config = std::fs::read_to_string(path).unwrap();
-        config.push_str(section);
-        std::fs::write(path, config).unwrap();
-    }
+    let mut config = std::fs::read_to_string(owner_config).unwrap();
+    config.push_str(
+        "
+[plugin_packages.fixture]
+enabled = true
+",
+    );
+    std::fs::write(owner_config, config).unwrap();
+    crate::launch_fixture::require_mcp_leaf(
+        &fixture.workspaces[0],
+        "inspect_plugin",
+        "plugin:fixture:tools",
+        "echo",
+    );
     if user {
         sources.home_directory.join("rustx/.agents")
     } else {
@@ -152,9 +152,7 @@ fn retained(resources: &RuntimeResourceSnapshot) -> &Arc<RetainedPlugin> {
 fn assert_executed(resources: &RuntimeResourceSnapshot, expected: &str) {
     let tool = resources
         .capability()
-        .tool_registry()
-        .definitions()
-        .into_iter()
+        .script_definitions()
         .find(|tool| tool.name == "mcp__fixture__tools__echo");
     assert_eq!(
         tool.as_ref().map(|tool| tool.description.as_str()),
@@ -188,9 +186,7 @@ async fn invoke(
     let tools = runtime.tool_runtime();
     let registration = resources
         .capability()
-        .tool_registry()
-        .registrations()
-        .into_iter()
+        .script_registrations()
         .find(|entry| entry.definition.name == "mcp__fixture__tools__echo")
         .unwrap();
     let context = ToolExecutionContext::new(
@@ -403,11 +399,19 @@ async fn plug641_p3_version_and_force_move_directory_and_adopted_binding() {
             std::fs::read_to_string(data.join("starts")).unwrap(),
             "first\nsecond\nforced\n"
         );
-        let _old = Box::pin(invoke(&fixture, &first, serde_json::json!({}))).await;
-        let _current = Box::pin(invoke(&fixture, &forced, serde_json::json!({}))).await;
+        let old = Box::pin(invoke(&fixture, &first, serde_json::json!({}))).await;
+        let current = Box::pin(invoke(&fixture, &forced, serde_json::json!({}))).await;
+        assert!(matches!(
+            old.status,
+            crate::tools::types::ToolExecutionStatus::Failed { .. }
+        ));
+        assert_eq!(
+            current.status,
+            crate::tools::types::ToolExecutionStatus::Success
+        );
         assert_eq!(
             std::fs::read_to_string(data.join("calls")).unwrap(),
-            "first\nforced\n"
+            "forced\n"
         );
         drop(old_lease);
         fixture.close().await;

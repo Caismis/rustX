@@ -325,7 +325,7 @@ pub fn render_skill_catalog(entries: &[SkillCatalogEntry], reader: SkillReadTool
         SkillReadTool::Read => "the read tool",
         SkillReadTool::Bash => "bash",
         SkillReadTool::Discovery => {
-            "api() in codemode to find an available file reader. If one is available, use it"
+            "tool_search to find an available file reader. If one is available, use it"
         }
     };
     let mut out = format!(

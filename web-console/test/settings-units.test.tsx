@@ -1,5 +1,4 @@
 import { ToolCatalogReads } from '../src/client/tool-catalog';
-import {AvailabilityDetail} from '../src/app/resources/shared/AvailabilityDetail';
 import { changeJson, readJson, jsonValidity } from './json-editor-helpers';
 import { sourceReceipt } from './fixture';
 // @vitest-environment jsdom
@@ -43,8 +42,8 @@ function catalogSource(scope: SourceScope, document: Record<string, unknown>) {
 }
 const modelDetail = (source: SourceSettings, scope: SourceScope, revision: string, id: string) =>
   <ModelsPage {...modelProbeFixture} source={source} scope={scope} revision={revision} focus={{ kind: 'model', id }} onFocus={noop} onRefresh={noop} />;
-const toolsPage = (source: SourceSettings, document: RuntimeLayer, scope: SourceScope, revision: string) =>
-  <ToolsPage source={source} document={document} scope={scope} revision={revision} />;
+const toolsPage = (source: SourceSettings, _document: RuntimeLayer, _scope: SourceScope, _revision: string) =>
+  <ToolsPage source={source} bodyDisabled={false} />;
 
 it('configures a complete reasoning draft, preserves invalid JSON, and clears only the order', async () => {
   const original = cfg3Effective().document.models!.main;
@@ -230,52 +229,11 @@ it('keeps automatically composed Agent controls out of settings', async () => {
 
 it('does not expose obsolete native or MCP execution-policy authoring', async () => {
   const context = workspaceSource();
-  await renderEditor(<>{toolsPage(context, {}, 'workspace', 'p1')}<AvailabilityDetail source={context} scope="workspace" revision="p1" family="mcp" name="search"/></>, { source: context, context });
+  await renderEditor(<>{toolsPage(context, {}, 'workspace', 'p1')}</>, { source: context, context });
   expect(screen.queryByRole('button', { name: 'Advanced Tool policies' })).toBeNull();
   expect(screen.queryByRole('form', { name: 'bash policy' })).toBeNull();
   expect(screen.queryByRole('form', { name: 'MCP policy search' })).toBeNull();
-  expect(screen.getByRole('combobox', { name: 'Root Agent exposure for search' })).toBeTruthy();
-});
-
-it.each([
-  ['Tool mode', 'Code Only', { unit: 'mode', authored: 'code_only' }],
-  ['Exposure for read', 'Code Mode', { unit: 'native_tools', authored: { read: 'code_mode', bash: 'disabled' } }],
-  ['Exposure for todo', 'Direct', { unit: 'native_tools', authored: { read: 'direct', bash: 'disabled', todo: 'direct' } }],
-] as const)('edits only the selected tool setting for %s', async (label, option, mutation) => {
-  const document: RuntimeLayer = { agent: { tools: { native: { read: 'direct', bash: 'disabled' } } } };
-  const source = cfg3Source();
-  source.user.authored = document;
-  const { writes } = await renderEditor(toolsPage(source, document, 'user', 'user-1'), { source, context: source });
-  await chooseOption(label, option);
-  expect(writes).not.toHaveBeenCalled();
-  fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0]);
-  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation }, 'user-1'));
-});
-
-it('disables Scheduler as one group and warns that schedules keep running', async () => {
-  const source = cfg3Source();
-  source.user.authored = { agent: { tools: { native: { scheduler: 'direct' } } } };
-  const { writes } = await renderEditor(toolsPage(source, source.user.authored!, 'user', 'user-1'), { source, context: source });
-  await chooseOption('Exposure for scheduler', 'Disabled');
-  expect(screen.getByText(/Existing schedules keep running/)).toBeTruthy();
-  expect(writes).not.toHaveBeenCalled();
-  fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0]);
-  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation: {
-    unit: 'native_tools', authored: { scheduler: 'disabled' },
-  } }, 'user-1'));
-});
-
-it.each(['search', 'plugin:cad:tools'])('clears an exact raw tool override on %s without broadening the selection', async id => {
-  const source = cfg3Source();
-  source.user.authored = { agent: { tools: { sources: { [id]: {
-    exposure: 'code_mode', selection: ['A.b', 'a.b'], tool_exposure: { 'A.b': 'direct', 'a.b': 'disabled' },
-  } } } } };
-  const { writes } = await renderEditor(<AvailabilityDetail source={source} scope="user" revision="user-1" family="mcp" name={id} />, { source, context: source });
-  fireEvent.click(screen.getByRole('button', { name: `Tool selection for ${id}` }));
-  await chooseOption('Exposure for A.b', 'Inherit (Code Mode)');
-  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'source_tools', id,
-    authored: { exposure: 'code_mode', selection: ['A.b', 'a.b'], tool_exposure: { 'a.b': 'disabled' } },
-  } }, 'user-1'));
+  expect(screen.queryByRole('combobox', { name: /Exposure/ })).toBeNull();
 });
 
 function rootInspection(): AgentInspection {
@@ -332,20 +290,6 @@ it('round-trips an independent Agent profile with guidance and model', async () 
   fireEvent.change(screen.getByLabelText('When to use'), { target: { value: 'Review' } });
   fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
   await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'agent', name: 'reviewer', authored }, 'agent-r1'));
-});
-
-it.each(['search', 'python:analysis'])('Re-enables %s with the saved exact selection', async id => {
-  const source = cfg3Source();
-  const document: RuntimeLayer = { agent: { tools: { sources: { [id]: { exposure: 'disabled', selection: ['inspect'] } } } } };
-  source.user.authored = document;
-  const editor = id === 'search'
-    ? <AvailabilityDetail source={source} scope="user" revision="tools-r1" family="mcp" name="search"/>
-    : toolsPage(source, document, 'user', 'tools-r1');
-  const { writes: write } = await renderEditor(editor, { source, context: source });
-  await chooseOption(`Root Agent exposure for ${id}`, 'Code Mode');
-  if (id.startsWith('python:')) fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0]);
-  await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'source_tools', id,
-    authored: { exposure: 'code_mode', selection: ['inspect'] } } }, 'tools-r1'));
 });
 
 it.each([false, true])('keeps independent resource reads when clearing the last exact tool (missing: %s)', async missing => {
@@ -825,45 +769,6 @@ it('distinguishes actual declarations, pending routes and missing session eviden
   expect(screen.getByText(/Direct call availability unknown/)).toBeTruthy();
 });
 
-
-it('resets a single Workspace group to Global and preserves unrelated overrides through filtering', async () => {
-  const source = cfg3Source();
-  source.user.authored = { agent: { tools: { native: { scheduler: 'code_mode', read: 'direct' } } } };
-  const document: RuntimeLayer = { agent: { tools: { native: { scheduler: 'disabled', write: 'direct' } } } };
-  source.workspace!.authored = document;
-  const { writes } = await renderEditor(toolsPage(source, document, 'workspace', 'workspace-1'), { source, context: source });
-  const search = screen.getByRole('searchbox');
-  fireEvent.change(search, { target: { value: 'schedule_view' } });
-  expect(screen.queryByRole('combobox', { name: 'Exposure for read' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Reset scheduler to Code Mode' }));
-  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Reset' }));
-  expect(screen.getByRole('combobox', { name: 'Exposure for scheduler' }).getAttribute('data-value')).toBe('code_mode');
-  fireEvent.change(search, { target: { value: 'no-such-member' } });
-  expect(screen.getByText(/No matching tools/)).toBeTruthy();
-  fireEvent.change(search, { target: { value: '' } });
-  expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
-  expect(writes).not.toHaveBeenCalled();
-  fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0]);
-  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'native_tools', authored: { write: 'direct' } } }, 'workspace-1'));
-});
-
-it('compares saved and draft routes when mode and inherited tool exposures change together', async () => {
-  const source = cfg3Source();
-  source.user.authored = { agent: { tools: { mode: 'hybrid', native: { todo: 'disabled' } } } };
-  const document: RuntimeLayer = { agent: { tools: { sources: {
-    search: { exposure: 'direct', selection: ['lookup'], tool_exposure: { lookup: 'code_mode' } },
-  } } } };
-  source.workspace!.authored = document;
-  const { writes } = await renderEditor(toolsPage(source, document, 'workspace', 'r1'), { source, context: source });
-  await chooseOption('Tool mode', 'Direct');
-  await chooseOption('Exposure for todo', 'Direct');
-  expect(within(window.document.getElementById('tool-todo')!).getByText('Disabled → Direct only')).toBeTruthy();
-  await chooseOption('Root Agent exposure for search', 'Disabled');
-  const search = window.document.getElementById('tool-search')!;
-  expect(search.textContent).toContain('Direct and through Code Mode → Disabled');
-  expect(search.textContent).toContain('lookup · Through Code Mode only → Disabled');
-  expect(writes).not.toHaveBeenCalled();
-});
 
 it('stages exceptions, removes missing grants and snapshots only the group switched to independent', async () => {
   const source = workspaceSource();

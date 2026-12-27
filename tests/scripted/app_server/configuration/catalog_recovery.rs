@@ -336,7 +336,10 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
                 "fast",
                 ("deep", "{\"temperature\":0.1,\"seed\":3}"),
             );
-            issue459_remove_builtin_tool(document, "find");
+            document["agent"]
+                .as_table_mut()
+                .unwrap()
+                .insert("description".into(), "updated".into());
             issue459_admit_reviewer(document);
         })
         .await;
@@ -392,7 +395,7 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
             ["reviewer"]
         );
         let change = configuration_changes(&runtime).pop().unwrap();
-        assert!(change.tools.removed.names.contains(&"find".to_owned()));
+        assert!(!change.tools.removed.names.contains(&"find".to_owned()));
 
         let view = fixture
             .manager

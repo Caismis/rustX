@@ -470,9 +470,11 @@ async fn hook_child() -> (TestPlane, ExecutionFixture, SubagentChildSpec) {
     let mut plane = plane(1);
     let workspace = plane.registry.config.workspace.clone();
     let execution = ExecutionFixture::new(&workspace);
-    let layer: crate::local_runtime::authoring::RuntimeLayer = serde_json::from_value(serde_json::json!({
-        "hooks":[{"id":"gate","phase":"pre_tool_use","tool_id":"builtin:todo_write","deadline_seconds":10,"handler":{"type":"command","argv":["/bin/sh","-c",r#"cat >> received && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"#]}}]
-    })).unwrap();
+    let layer = crate::local_runtime::authoring::RuntimeLayer {
+        hooks:Some(serde_json::from_value(serde_json::json!([{"id":"gate","phase":"pre_tool_use","tool_id":"builtin:todo_write","deadline_seconds":10,"handler":{"type":"command","argv":["/bin/sh","-c",r#"cat >> received && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"#]}}])).unwrap()),
+
+        ..Default::default()
+    };
     let mut policy = layer.resolve().unwrap();
     let mut ungranted = policy.hooks[0].clone();
     ungranted.workspace = true;

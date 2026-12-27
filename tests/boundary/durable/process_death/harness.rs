@@ -66,30 +66,16 @@ impl RuntimeClock for FixedClock {
     }
 }
 
-pub(super) fn runtime_json(force_ask: bool, include_todo: bool) -> String {
+pub(super) fn runtime_json(force_ask: bool) -> String {
     toml::to_string_pretty(&serde_json::json!({
         "agent_id": "agent-fnd06",
         "providers": {"fixture": {"protocol":"openai_chat_completions","base_url": "https://fixture.invalid/v1", "api_key": "fixture-key-fixture"}},
         "models": {MODEL: {"provider": "fixture", "id": "fnd06", "context_window": 1_000_000, "max_output_tokens": 4096, "capabilities": {"input_modalities": ["text"], "output_modalities": ["text"]}, "compat": {"chat_reasoning_replay": "omit"}}},
-        "agent": {"model": {"model": MODEL}, "tools": {"mode":"direct", "native": {"read":"direct","bash":"direct", "todo":if include_todo {"direct"} else {"disabled"}}}, "context":{"time":{"enabled":true}}, "agents": ["explore"]},
+        "agent": {"model": {"model": MODEL}, "context":{"time":{"enabled":true}}, "agents": ["explore"]},
         "approval_mode": if force_ask { "plan" } else { "full_access" },
         "subagents": {"max_concurrent": 4}
     }))
     .unwrap()
-}
-
-pub(crate) fn write_runtime_config_with_todo(root: &Path) {
-    crate::launch_fixture::write_document(&root.join("rustx.toml"), &runtime_json(false, true));
-}
-
-pub(crate) fn write_runtime_config_with_goal(root: &Path) {
-    let mut document: serde_json::Value =
-        rustx::toml_authoring::parse(runtime_json(false, false).as_bytes()).unwrap();
-    document["agent"]["tools"]["native"]["goal"] = serde_json::json!("direct");
-    crate::launch_fixture::write_document(
-        &root.join("rustx.toml"),
-        &toml::to_string_pretty(&document).unwrap(),
-    );
 }
 
 /// Writes one project Workflow definition, its workflow-only reviewer profile,
@@ -111,7 +97,7 @@ pub(crate) fn write_emulator_workflow_config(
     )
     .expect("reviewer profile toml");
     let mut document: serde_json::Value =
-        rustx::toml_authoring::parse(runtime_json(false, false).as_bytes()).unwrap();
+        rustx::toml_authoring::parse(runtime_json(false).as_bytes()).unwrap();
     document["providers"] = serde_json::json!({
         "emulator": {
             "protocol": "openai_chat_completions",
@@ -133,7 +119,6 @@ pub(crate) fn write_emulator_workflow_config(
         }
     });
     document["agent"]["model"]["model"] = serde_json::json!("emulator/workflow-model");
-    document["agent"]["tools"]["native"] = serde_json::json!({"read":"direct"});
     document["agent"]["agents"] = serde_json::json!([]);
     document["agent"]["workflows"] = serde_json::json!([]);
     crate::launch_fixture::write_document(
@@ -186,13 +171,13 @@ impl Lab {
     pub(crate) fn write_runtime_config(&self, force_ask: bool) {
         crate::launch_fixture::write_document(
             &self.root().join("rustx.toml"),
-            &runtime_json(force_ask, false),
+            &runtime_json(force_ask),
         );
     }
 
     pub(crate) fn write_divergent_full_access_config(&self) {
         let mut document: serde_json::Value =
-            rustx::toml_authoring::parse(runtime_json(false, false).as_bytes()).unwrap();
+            rustx::toml_authoring::parse(runtime_json(false).as_bytes()).unwrap();
         document["subagents"]["max_concurrent"] = serde_json::json!(5);
         crate::launch_fixture::write_document(
             &self.root().join("rustx.toml"),

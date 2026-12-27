@@ -21,7 +21,7 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
     native_definition::<EditInput>(
         TOOL_ID,
         NAME,
-        "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
+        "Edit one UTF-8 file atomically. Match each oldText once against the same original. Overlapping, missing, ambiguous or wholly unchanged edits write nothing.",
         policy,
         serde_json::json!({"type":"string"}),
     )

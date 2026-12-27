@@ -184,8 +184,8 @@ async fn c01_c02_c03_zero_session_source_authority_is_inert_and_isolated() {
                     &target,
                     revision,
                     SourceMutation::Config {
-                        mutation: ConfigMutation::NativeTools {
-                            authored: Some(std::collections::BTreeMap::new()),
+                        mutation: ConfigMutation::Description {
+                            authored: Some("updated".into()),
                         },
                     },
                 )
@@ -387,17 +387,7 @@ async fn c04_workspace_override_empty_and_removal_keep_distinct_source_intent() 
             directory: f.workspaces[0].clone(),
         };
         let original = f.manager.source_settings(&target).await.unwrap();
-        for authored in [
-            Some(
-                [(
-                    "read".into(),
-                    crate::capabilities::selection::SourceExposure::Disabled,
-                )]
-                .into(),
-            ),
-            Some(std::collections::BTreeMap::new()),
-            None,
-        ] {
+        for authored in [Some("review".to_owned()), Some(String::new()), None] {
             let before = f.manager.source_settings(&target).await.unwrap();
             let after = f
                 .manager
@@ -405,7 +395,7 @@ async fn c04_workspace_override_empty_and_removal_keep_distinct_source_intent() 
                     &target,
                     before.workspace.unwrap().revision,
                     SourceMutation::Config {
-                        mutation: ConfigMutation::NativeTools {
+                        mutation: ConfigMutation::Description {
                             authored: authored.clone(),
                         },
                     },
@@ -426,12 +416,11 @@ async fn c04_workspace_override_empty_and_removal_keep_distinct_source_intent() 
                     .authored
                     .unwrap()
                     .agent
-                    .and_then(|a| a.tools)
-                    .and_then(|t| t.native),
+                    .and_then(|a| a.description),
                 authored
             );
-            let resolved = after.resolved.unwrap().agent.unwrap().tools.unwrap().native;
-            let mut expected = original
+            let resolved = after.resolved.unwrap().agent.unwrap().description;
+            let inherited = original
                 .user
                 .authored
                 .as_ref()
@@ -439,14 +428,9 @@ async fn c04_workspace_override_empty_and_removal_keep_distinct_source_intent() 
                 .agent
                 .as_ref()
                 .unwrap()
-                .tools
-                .as_ref()
-                .unwrap()
-                .native
-                .clone()
-                .unwrap();
-            expected.extend(authored.unwrap_or_default());
-            assert_eq!(resolved, Some(expected));
+                .description
+                .clone();
+            assert_eq!(resolved, authored.or(inherited));
         }
         assert!(f.manager.registry.0.lock().unwrap().entries.is_empty());
     })

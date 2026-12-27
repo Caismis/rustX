@@ -667,7 +667,10 @@ async fn issue459_failed_capability_preparation_keeps_published_catalog_and_retr
                 .unwrap()
                 .remove("fast")
                 .unwrap();
-            issue459_remove_builtin_tool(document, "find");
+            document["agent"]
+                .as_table_mut()
+                .unwrap()
+                .insert("description".into(), "updated".into());
             issue459_admit_reviewer(document);
         })
         .await;

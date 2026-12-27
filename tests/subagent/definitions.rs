@@ -146,10 +146,6 @@ impl Lab {
     }
 
     fn write_config(&self, subagents: &serde_json::Value) {
-        self.write_config_with_tools(subagents, &["read"]);
-    }
-
-    fn write_config_with_tools(&self, subagents: &serde_json::Value, builtin_tools: &[&str]) {
         let mut subagents = subagents.clone();
         let definition_names = subagents
             .get("roles")
@@ -167,7 +163,7 @@ impl Lab {
         }
         let root_agents = subagents.as_object_mut().unwrap().remove("agents").unwrap();
         crate::launch_fixture::write_roles(&self.workspace(), &mut subagents);
-        let document = serde_json::json!({"agent_id": "agent-issue144", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "tools": {"mode":"direct", "native": builtin_tools.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}, "agents": root_agents}});
+        let document = serde_json::json!({"agent_id": "agent-issue144", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "agents": root_agents}});
         std::fs::write(
             self.root().join("rustx.toml"),
             format!(
@@ -349,7 +345,7 @@ async fn only_named_catalog_definitions_are_admitted() {
         .runtime()
         .runtime_resources()
         .capability()
-        .tool_registry()
+        .script_registry()
         .definitions()
         .into_iter()
         .find(|definition| definition.name == "subagent")
@@ -366,7 +362,7 @@ async fn only_named_catalog_definitions_are_admitted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_child_may_select_a_capability_that_is_available_but_inactive_for_the_parent() {
     let lab = Lab::new();
-    lab.write_config_with_tools(&explore(&["grep", "find"]), &["read"]);
+    lab.write_config(&explore(&["grep", "find"]));
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -388,19 +384,15 @@ async fn a_child_may_select_a_capability_that_is_available_but_inactive_for_the_
     assert_eq!(
         active,
         [
-            "interrupt_agent",
-            "job_kill",
-            "job_list",
-            "job_output",
-            "list_agents",
+            "ask_user_question",
+            "bash",
+            "codemode",
+            "edit",
+            "present",
             "read",
-            "send_message",
-            "subagent",
-            "wait_agent",
+            "tool_search",
+            "write"
         ]
-        .map(str::to_owned)
-        .to_vec(),
-        "the parent's active ordinary projection is deliberately narrow"
     );
     assert!(
         !available.iter().any(|name| name == "todo_write"),
@@ -542,7 +534,7 @@ async fn a_named_agent_only_source_remains_unprepared_until_child_admission() {
     let lab = Lab::new();
     let mut document = serde_json::json!({"agent_id": "agent-issue144", "mcp_servers": {
             "offline": {"type": "stdio", "command": "missing-rustx-issue144-mcp"}
-        }, "subagents": {"max_concurrent": 4, "roles": {"explore": {"description": "Read-only repository exploration.", "tools": {"sources": {"offline": {"exposure":"direct","selection":["get_issue"]}}}}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"native": {"read": "direct"}}, "agents": ["explore"]}});
+        }, "subagents": {"max_concurrent": 4, "roles": {"explore": {"description": "Read-only repository exploration.", "tools": {"sources": {"offline": {"exposure":"direct","selection":["get_issue"]}}}}}}, "agent": {"model": {"model": "local/model-a"}, "agents": ["explore"]}});
     if let Some(mcp) = document.as_object_mut().unwrap().remove("mcp_servers") {
         crate::launch_fixture::write_mcp(&lab.workspace(), &mcp);
     }
@@ -1052,7 +1044,7 @@ async fn a_product_default_builtin_policy_survives_child_materialization_exactly
     use rustx::tools::types::ToolExecutionPolicy;
 
     let lab = Lab::new();
-    let mut document = serde_json::json!({"agent_id": "agent-issue144", "subagents": explore(&["bash"]), "agent": {"model": {"model": "local/model-a"}, "tools": {"native": {"read": "direct"}}}});
+    let mut document = serde_json::json!({"agent_id": "agent-issue144", "subagents": explore(&["bash"]), "agent": {"model": {"model": "local/model-a"}}});
     document["agent"]["agents"] = document["subagents"]
         .as_object_mut()
         .unwrap()
@@ -1127,7 +1119,7 @@ async fn an_unavailable_source_cannot_hide_a_later_invalid_selector() {
                         // selector order, so the unavailable source is
                         // inspected first.
                         "sources": {"offline": {"exposure":"direct","selection":["get_issue"]}, "python:ghost": {"exposure":"direct","selection":["duplicate", "duplicate"]}},
-                    }}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"native": {"read": "direct"}}, "agents": ["explore"]}});
+                    }}}}, "agent": {"model": {"model": "local/model-a"}, "agents": ["explore"]}});
     if let Some(mcp) = document.as_object_mut().unwrap().remove("mcp_servers") {
         crate::launch_fixture::write_mcp(&lab.workspace(), &mcp);
     }
@@ -1271,7 +1263,7 @@ fn write_config_with_root_extensions(
     }
     let root_agents = subagents.as_object_mut().unwrap().remove("agents").unwrap();
     crate::launch_fixture::write_roles(&lab.workspace(), &mut subagents);
-    let document = serde_json::json!({"agent_id": "agent-issue256", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "context": root_extensions.clone(), "tools": {"native": {"read": "direct"}}, "agents": root_agents}});
+    let document = serde_json::json!({"agent_id": "agent-issue256", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "context": root_extensions.clone(), "agents": root_agents}});
     std::fs::write(
         lab.root().join("rustx.toml"),
         format!(

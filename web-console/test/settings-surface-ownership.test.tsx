@@ -1,4 +1,3 @@
-import { chooseOption } from './settings-harness';
 import { providerAction } from './settings-harness';
 import { waitForSettingsSave } from './settings-harness';
 import {openResourceModule} from './settings-harness';
@@ -46,73 +45,73 @@ it('S1-02 Workspace Settings stays bound to its exact target across Session focu
   const ui = render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'Workspace A')} host={host} />);
   await waitForSettingsRevision('workspace-1');
   expect(screen.getByRole('button', { name: /^A$/ })).toBeTruthy();
-  fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
   enableWorkspaceCustomization();
-  await chooseOption('Exposure for read', 'Direct', screen);
+  fireEvent.click(screen.getByRole('switch', { name: 'Time contributor' }));
   s.state.views = {};
   ui.rerender(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'Workspace A')} host={host} />);
-  await waitFor(() => expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct'));
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Time contributor' }).getAttribute('aria-checked')).toBe('true'));
   expect(sourcesReads(s).every(([op]) => readTarget(op).kind === 'workspace' && readTarget(op).directory === '/workspace/A')).toBe(true);
   revoked = true;
   fireEvent.click(screen.getByRole('button', { name: 'Reload configuration' }));
   await screen.findByRole('alert');
-  expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
+  expect(screen.getByRole('switch', { name: 'Time contributor' }).getAttribute('aria-checked')).toBe('true');
   expect(writes(s)).toHaveLength(0);
   expect(s.request.mock.calls.every(([op]) => op.method !== 'configuration/sourceWrite' || writeTarget(op).kind === 'workspace')).toBe(true);
 });
 
-async function inheritedTools(s: ReturnType<typeof cfg3Client>) {
-  s.source.user.authored = { agent: { tools: { native: { read: 'direct' } } } };
+async function inheritedTime(s: ReturnType<typeof cfg3Client>) {
+  s.source.user.authored = { agent: { context: { time: { enabled: true } } } };
   s.source.resolved = s.source.user.authored as never;
-  s.source.provenance = { 'agent.tools.native': { kind: 'user', document: '/bound/rustx.toml', base: '/bound' } };
+  s.source.provenance = { 'agent.context.time': { kind: 'user', document: '/bound/rustx.toml', base: '/bound' } };
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
-  fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
   enableWorkspaceCustomization();
-  return within(screen.getByRole('form', { name: 'Built-in tools' }));
+  return within(screen.getByRole('form', { name: 'Context' }));
 }
 
 it('S1-04 an inherited unit displays the native effective value and authors nothing', async () => {
-  const s = cfg3Client(); const form = await inheritedTools(s);
-  expect(form.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
-  expect(form.getByRole('combobox', { name: 'Exposure for write' }).getAttribute('data-value')).toBe('disabled');
-  expect(screen.getByRole('form', { name: 'Built-in tools' }).dataset.authored).toBe('absent');
-  expect(screen.getByRole('form', { name: 'Built-in tools' }).dataset.effective).toBe('available');
-  expect((screen.getByRole('form', { name: 'Built-in tools' }) as HTMLFormElement).dataset.draft ?? '').toBe('');
+  const s = cfg3Client(); const form = await inheritedTime(s);
+  expect(form.getByRole('switch', { name: 'Time contributor' }).getAttribute('aria-checked')).toBe('true');
+  expect(form.getByLabelText('Time zone (IANA)')).toHaveProperty('value', '');
+  expect(screen.getByRole('form', { name: 'Context' }).dataset.authored).toBe('absent');
+  expect(screen.getByRole('form', { name: 'Context' }).dataset.effective).toBe('available');
+  expect((screen.getByRole('form', { name: 'Context' }) as HTMLFormElement).dataset.draft ?? '').toBe('');
 });
 
 it('S1-04 opening an inherited unit and saving without an edit writes nothing', async () => {
-  const s = cfg3Client(); await inheritedTools(s);
+  const s = cfg3Client(); await inheritedTime(s);
   expect(footerSave().disabled).toBe(true);
-  fireEvent.submit(screen.getByRole('form', { name: 'Built-in tools' }));
+  fireEvent.submit(screen.getByRole('form', { name: 'Context' }));
   await waitFor(() => expect(sourcesReads(s).length).toBeGreaterThanOrEqual(1));
   expect(writes(s)).toHaveLength(0);
 });
 
 it('S1-04 an explicit edit authors exactly the edited unit', async () => {
-  const s = cfg3Client(); const form = await inheritedTools(s);
-  await chooseOption('Exposure for write', 'Direct', form);
-  expect((screen.getByRole('form', { name: 'Built-in tools' }) as HTMLFormElement).dataset.draft).toBe('true');
+  const s = cfg3Client(); const form = await inheritedTime(s);
+  fireEvent.change(form.getByLabelText('Time zone (IANA)'), { target: { value: 'UTC' } });
+  expect((screen.getByRole('form', { name: 'Context' }) as HTMLFormElement).dataset.draft).toBe('true');
   await savePage(s);
-  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { write: 'direct' } } } } }));
+  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'time', authored: { timezone: 'UTC' } } } } }));
   expect(writes(s)).toHaveLength(1);
 });
 
 it('S1-04 turning Follow global settings off then authoring an explicit denial writes disabled and never null', async () => {
-  const s = cfg3Client(); const form = await inheritedTools(s);
-  expect(form.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
-  await chooseOption('Exposure for read', 'Disabled', form);
-  expect(form.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('disabled');
+  const s = cfg3Client(); const form = await inheritedTime(s);
+  expect(form.getByRole('switch', { name: 'Time contributor' }).getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(form.getByRole('switch', { name: 'Time contributor' }));
+  expect(form.getByRole('switch', { name: 'Time contributor' }).getAttribute('aria-checked')).toBe('false');
   await savePage(s);
-  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'disabled' } } } } }));
-  expect((writes(s)[0][0].params as { mutation: { mutation: { authored: unknown } } }).mutation.mutation.authored).toEqual({ read: 'disabled' });
+  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'time', authored: { enabled: false } } } } }));
+  expect((writes(s)[0][0].params as { mutation: { mutation: { authored: unknown } } }).mutation.mutation.authored).toEqual({ enabled: false });
   expect(writes(s)).toHaveLength(1);
 });
 
 it('S1-04 an inherited unit offers no Use global default, because there is no Workspace override to remove', async () => {
-  const s = cfg3Client(); const form = await inheritedTools(s);
+  const s = cfg3Client(); const form = await inheritedTime(s);
   expect(form.queryByRole('button', { name: /Use global default/ })).toBeNull();
-  expect(form.queryByRole('button', { name: /^Remove Built-in tools/ })).toBeNull();
+  expect(form.queryByRole('button', { name: /^Remove Context/ })).toBeNull();
   expect(screen.getByRole('switch', { name: 'Follow global settings' }).getAttribute('aria-checked')).toBe('false');
   expect(writes(s)).toHaveLength(0);
 });
@@ -121,37 +120,35 @@ it('S1-04 Follow global settings removes a real Workspace override through exact
   const s = cfg3Client(async (op, source) => {
     if (op.method === 'configuration/sourceWrite') {
       delete source.workspace!.authored!.agent;
-      source.user.authored = { agent: { tools: { native: { read: 'direct' } } } };
+      source.user.authored = { agent: { context: { time: { enabled: true } } } };
       source.resolved = source.user.authored as never;
-      source.provenance = { 'agent.tools.native': { kind: 'user', document: '/bound/rustx.toml', base: '/bound' } };
+      source.provenance = { 'agent.context.time': { kind: 'user', document: '/bound/rustx.toml', base: '/bound' } };
     }
   });
-  s.source.resolved = { agent: { tools: { native: { bash: 'direct' } } } } as never;
-  s.source.provenance = { 'agent.tools.native': { kind: 'workspace', document: '/workspace/rustx.toml', base: '/workspace' } };
-  s.source.workspace!.authored = { agent: { tools: { native: { bash: 'direct' } } } };
+  s.source.resolved = { agent: { context: { time: { timezone: 'UTC' } } } } as never;
+  s.source.provenance = { 'agent.context.time': { kind: 'workspace', document: '/workspace/rustx.toml', base: '/workspace' } };
+  s.source.workspace!.authored = { agent: { context: { time: { timezone: 'UTC' } } } };
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
-  fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
-  const before = within(screen.getByRole('form', { name: 'Built-in tools' }));
-  expect(before.getByRole('combobox', { name: 'Exposure for bash' }).getAttribute('data-value')).toBe('direct');
-  expect(screen.getByRole('form', { name: 'Built-in tools' }).dataset.authored).toBe('present');
+  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+  const before = within(screen.getByRole('form', { name: 'Context' }));
+  expect(before.getByLabelText('Time zone (IANA)')).toHaveProperty('value', 'UTC');
+  expect(screen.getByRole('form', { name: 'Context' }).dataset.authored).toBe('present');
   followGlobalSettings();
   fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
-  expect(screen.queryByRole('form', { name: 'Built-in tools' })).toBeNull();
-  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: null } } } }));
+  expect(screen.queryByRole('form', { name: 'Context' })).toBeNull();
+  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'time', authored: null } } } }));
   await waitForSettingsRevision('saved-2');
   expect(footerSave().disabled).toBe(true);
   expect(screen.getByRole('switch', { name: 'Follow global settings' }).getAttribute('aria-checked')).toBe('true');
   expect(writes(s)).toHaveLength(1);
   enableWorkspaceCustomization();
-  const after = within(screen.getByRole('form', { name: 'Built-in tools' }));
-  await waitFor(() => expect(after.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct'));
-  expect(after.getByRole('combobox', { name: 'Exposure for bash' }).getAttribute('data-value')).toBe('disabled');
-  expect(screen.getByRole('form', { name: 'Built-in tools' }).dataset.authored).toBe('absent');
+  const after = within(screen.getByRole('form', { name: 'Context' }));
+  await waitFor(() => expect(after.getByRole('switch', { name: 'Time contributor' }).getAttribute('aria-checked')).toBe('true'));
+  expect(screen.getByRole('form', { name: 'Context' }).dataset.authored).toBe('absent');
 });
 
 it.each([
-  ['an explicit empty map', { agent: { tools: { native: {} } } }, ['Tools & Permissions'], 'Built-in tools'],
   ['an explicit false', { agent: { context: { time: { enabled: false } } } }, ['Advanced'], 'Context'],
   ['an explicit empty object', { agent: { context: { time: {} } } }, ['Advanced'], 'Context'],
 ] as const)('S1-04 %s is an authored Workspace override, never an absent one', async (_label, authored, section, unit) => {
@@ -183,25 +180,25 @@ it('S1-04 an invalid Workspace document offers no unit editor and no removal, be
   s.source.workspace = { path: '/workspace/rustx.toml', revision: 'workspace-1', authored: null, diagnostic: 'invalid rustx.toml' };
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await screen.findByText(/invalid rustx\.toml/);
-  fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
-  expect(screen.queryByRole('form', { name: 'Built-in tools' })).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+  expect(screen.queryByRole('form', { name: 'Context' })).toBeNull();
   expect(screen.queryByRole('button', { name: /Use global default/ })).toBeNull();
   expect(writes(s)).toHaveLength(0);
 });
 
 it('S1-04 an authored Workspace override is displayed and reported as an override, not as inheritance', async () => {
   const s = cfg3Client();
-  s.source.resolved = { agent: { tools: { native: { bash: 'direct' } } } } as never;
-  s.source.provenance = { 'agent.tools.native': { kind: 'workspace', document: '/workspace/rustx.toml', base: '/workspace' } };
-  s.source.workspace!.authored = { agent: { tools: { native: { bash: 'direct' } } } };
+  s.source.resolved = { agent: { context: { time: { timezone: 'UTC' } } } } as never;
+  s.source.provenance = { 'agent.context.time': { kind: 'workspace', document: '/workspace/rustx.toml', base: '/workspace' } };
+  s.source.workspace!.authored = { agent: { context: { time: { timezone: 'UTC' } } } };
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
-  fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
-  const form = within(screen.getByRole('form', { name: 'Built-in tools' }));
-  expect(form.getByRole('combobox', { name: 'Exposure for bash' }).getAttribute('data-value')).toBe('direct');
-  expect(screen.getByRole('form', { name: 'Built-in tools' }).dataset.authored).toBe('present');
-  expect(form.queryByRole('button', { name: 'Override Built-in tools' })).toBeNull();
-  expect((screen.getByRole('form', { name: 'Built-in tools' }) as HTMLFormElement).dataset.draft ?? '').toBe('');
+  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+  const form = within(screen.getByRole('form', { name: 'Context' }));
+  expect(form.getByLabelText('Time zone (IANA)')).toHaveProperty('value', 'UTC');
+  expect(screen.getByRole('form', { name: 'Context' }).dataset.authored).toBe('present');
+  expect(form.queryByRole('button', { name: 'Override Context' })).toBeNull();
+  expect((screen.getByRole('form', { name: 'Context' }) as HTMLFormElement).dataset.draft ?? '').toBe('');
 });
 
 it('S1-13 an unresolvable configuration never presents the effective value as Unset or a default', async () => {
@@ -211,15 +208,15 @@ it('S1-13 an unresolvable configuration never presents the effective value as Un
   s.source.user = { path: '/bound/rustx.toml', revision: 'user-1', authored: null, diagnostic: 'invalid rustx.toml; source was not loaded' };
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
-  fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
   enableWorkspaceCustomization();
-  const form = within(screen.getByRole('form', { name: 'Built-in tools' }));
-  expect(screen.getByRole('form', { name: 'Built-in tools' }).dataset.effective).toBe('invalid');
+  const form = within(screen.getByRole('form', { name: 'Context' }));
+  expect(screen.getByRole('form', { name: 'Context' }).dataset.effective).toBe('invalid');
   expect((await screen.findByText(/This setting could not be applied/)).textContent).toContain('Source cannot be resolved');
-  expect(screen.getByRole('form', { name: 'Built-in tools' }).querySelector('pre')).toBeNull();
-  await chooseOption('Exposure for read', 'Direct', form);
+  expect(screen.getByRole('form', { name: 'Context' }).querySelector('pre')).toBeNull();
+  fireEvent.click(form.getByRole('switch', { name: 'Time contributor' }));
   await savePage(s);
-  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'direct' } } } } }));
+  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'time', authored: { enabled: true } } } } }));
 });
 
 it('S1-06 a successful read clears only the relevant read error, never a distinct write failure', async () => {
@@ -230,9 +227,9 @@ it('S1-06 a successful read clears only the relevant read error, never a distinc
   });
   const host = cfg3Host(s);
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);
-  await waitForSettingsRevision('workspace-1'); fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
+  await waitForSettingsRevision('workspace-1'); fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
   enableWorkspaceCustomization();
-  await chooseOption('Exposure for read', 'Direct', screen);
+  fireEvent.click(screen.getByRole('switch', { name: 'Time contributor' }));
   failWrites = true;
   await savePage(s);
   await screen.findByText(/native write rejected/);
@@ -251,9 +248,9 @@ it('S1-07 a committed save followed by a failed reread is saved plus uncertain, 
   const s = cfg3Client(async op => { if (op.method === 'configuration/sourcesRead' && failReads) throw new Error('authoritative read unavailable'); });
   const host = cfg3Host(s);
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);
-  await waitForSettingsRevision('workspace-1'); fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
+  await waitForSettingsRevision('workspace-1'); fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
   enableWorkspaceCustomization();
-  await chooseOption('Exposure for read', 'Direct', screen);
+  fireEvent.click(screen.getByRole('switch', { name: 'Time contributor' }));
   failReads = true;
   await savePage(s);
   await waitForSettingsSave();
@@ -269,16 +266,16 @@ it('S1-09 a lost write reply rereads authority once and never replays or leaks a
   });
   const host = cfg3Host(s);
   const ui = render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);
-  await waitForSettingsRevision('workspace-1'); fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
+  await waitForSettingsRevision('workspace-1'); fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
   enableWorkspaceCustomization();
-  await chooseOption('Exposure for read', 'Direct', screen);
+  fireEvent.click(screen.getByRole('switch', { name: 'Time contributor' }));
   await savePage(s);
   await screen.findByText(/The save result is unknown/);
   await waitFor(() => expect(sourcesReads(s).length).toBeGreaterThanOrEqual(2));
   expect(writes(s)).toHaveLength(1);
   ui.rerender(<SettingsSurface client={s.client} target={userSettingsTarget} host={host} />);
-  await waitForSettingsRevision('user-1'); fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
-  expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('disabled');
+  await waitForSettingsRevision('user-1'); fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+  expect(screen.getByRole('switch', { name: 'Time contributor' }).getAttribute('aria-checked')).toBe('false');
 });
 
 it.each(['before', 'after'] as const)('S1-09 an uncertain save stays uncertain when the connection generation is replaced %s its outcome arrives', async order => {
@@ -287,8 +284,8 @@ it.each(['before', 'after'] as const)('S1-09 an uncertain save stays uncertain w
   held.catch(() => {});
   const s = cfg3Client(async op => { if (op.method === 'configuration/sourceWrite') return held; });
   render(<SettingsSurface client={s.client} target={userSettingsTarget} />);
-  await waitForSettingsRevision('user-1'); fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
-  await chooseOption('Exposure for read', 'Direct', screen);
+  await waitForSettingsRevision('user-1'); fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Time contributor' }));
   await savePage(s);
   await waitFor(() => expect(writes(s)).toHaveLength(1));
   const outcome = async () => { await act(async () => { fail(); await held.catch(() => {}); }); await screen.findByText(/The save result is unknown/); };
@@ -300,7 +297,7 @@ it.each(['before', 'after'] as const)('S1-09 an uncertain save stays uncertain w
   };
   if (order === 'before') { await replace(); await outcome(); } else { await outcome(); await replace(); }
   expect(screen.getByText(/The save result is unknown/)).toBeTruthy();
-  expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
+  expect(screen.getByRole('switch', { name: 'Time contributor' }).getAttribute('aria-checked')).toBe('true');
   expect(screen.queryByText(/Source saved/)).toBeNull();
   expect(writes(s)).toHaveLength(1);
 });
@@ -388,7 +385,7 @@ it('S1-14 a confirmed Provider literal-secret save drops the submitted payload e
   await waitForSettingsSave();
   await screen.findAllByText(/Saved, but the authoritative reread failed/);
   expect(writes(s)).toHaveLength(1);
-  fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
   expect(retained(s)).not.toContain(SECRET_SENTINEL);
   expect(document.body.innerHTML).not.toContain(SECRET_SENTINEL);
   expect(retained(s)).toContain('"committed":"saved-2"');
@@ -410,7 +407,7 @@ it('S1-14 a confirmed MCP environment-reference save drops the submitted payload
   });
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
-  fireEvent.click(screen.getByRole('tab', { name: 'Extensions' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   await openResourceModule('mcp');
   fireEvent.click(screen.getByRole('button',{name:'＋ New MCP server'}));
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'search' } });
@@ -423,9 +420,9 @@ it('S1-14 a confirmed MCP environment-reference save drops the submitted payload
   fireEvent.click(screen.getByRole('button',{name:'Save'}));
   await screen.findAllByText(/Saved, but the authoritative reread failed/);
   await showSettings();
-  fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
-  await screen.findByRole('tab', { name: 'Tools & Permissions', selected: true });
+  await screen.findByRole('tab', { name: 'Advanced', selected: true });
   expect(retained(s)).not.toContain('$TOKEN');
   expect(retained(s)).toContain('"committed":"mcp-committed"');
   failReads=false;
@@ -521,11 +518,11 @@ it('S1-15 global MCP and named Agent cards are reachable from the Workspace and 
   } }];
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await settingsReady();
-  await openSettingsPage('Extensions');
+  await openSettingsPage('Tools & Permissions');
   await openResourceModule('mcp');
   expect(within(screen.getByRole('group', { name: 'Workspace' })).getByRole('listitem', { name: 'local' })).toBeTruthy();
   expect(within(screen.getByRole('group',{name:'Available from Global'})).getByRole('listitem',{name:'search'})).toBeTruthy();
-  await openSettingsPage('Extensions');
+  await openSettingsPage('Tools & Permissions');
   await openResourceModule('subagents');
   await openResourceRow('reviewer');
   const reviewer = within(screen.getByRole('form', { name: 'Agent reviewer' }));
@@ -620,7 +617,7 @@ it('S1-35 while the page save holds the target mutation barrier every other unit
   const source = cfg3Source();
   const { writes: submitted } = await renderEditor(<>
     <UnitForm title="Tools" blank="" revision="user-1"
-      mutation={value => ({ kind: 'config', mutation: { unit: 'native_tools', authored: value === null ? null : { [value]: 'direct' } } })}>
+      mutation={value => ({ kind: 'config', mutation: { unit: 'model_timeout', authored: value === null ? null : { response_start_timeout_seconds: '10' } } })}>
       {(value, change) => <label>Tool<input value={value} onChange={event => change(event.target.value)} /></label>}
     </UnitForm>
     <UnitForm title="Status" blank="" authored="off" revision="user-1"

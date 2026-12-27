@@ -19,16 +19,10 @@ export const disabledSourcePolicy: SourcePolicyDocument = { exposure: 'disabled'
 type ToolOption = { name: string; description?: string; icons?: McpIcon[] };
 export type SourceCatalogRead = CatalogRead<WorkflowToolSource>;
 
-/** Edits one complete native policy. Only a nonempty exact selection crosses the edit boundary. */
-export function SourcePolicyFields({ name, agent, value: authored, change, disabled, tools, catalog, toolDetails, resetAction, serverPage = false }: {
-  name: string; agent: string; value?: SourcePolicyDocument; change: (policy: SourcePolicyDocument) => void;
-  disabled?: boolean; tools?: readonly ToolOption[]; catalog?: SourceCatalogRead;
-  serverPage?: boolean;
-  resetAction?: ReactNode;
-  toolDetails?: (tools: readonly ToolOption[]) => ReactNode;
+export function CatalogLoader({ catalog, tools, children }: {
+  catalog?: SourceCatalogRead; tools?: readonly ToolOption[]; children: (options?: readonly ToolOption[]) => ReactNode;
 }) {
   const tx = useTranslation();
-  const reset = useContext(UnitReset);
   const listing = useCatalogRead(catalog);
   const request = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => request.current?.abort(), [catalog]);
@@ -38,12 +32,9 @@ export function SourcePolicyFields({ name, agent, value: authored, change, disab
     request.current = controller;
     catalog?.load(refresh, controller.signal);
   };
-  const value = authored ?? disabledSourcePolicy;
   const listed = listing.status === 'ready' && listing.value.state === 'listed' ? listing.value : undefined;
   const failed = listing.status === 'failed' || listing.status === 'ready' && !listed;
   const listedTools = listed?.tools ?? tools;
-  const scope = value.selection === 'all' ? tx('resources:source-policy.all')
-    : tx('resources:source-policy.exact-count', { count: value.selection.length });
   const catalogActions = catalog && <div className="flex min-w-0 flex-wrap items-center gap-2">
     {listed && <CatalogIcon icons={listed.server?.icons} />}
     {listing.status !== 'idle' && <span role="status" className={listed?.tools.length && !failed && listing.status === 'ready' ? 'sr-only' : 'text-xs text-muted-foreground'}>
@@ -55,8 +46,21 @@ export function SourcePolicyFields({ name, agent, value: authored, change, disab
       {tx(failed ? 'resources:subagents.retry-mcp-tools' : listing.status === 'idle' ? 'resources:plugins.load-tools' : 'resources:refresh')}
     </Button>
   </div>;
-  return <div className={serverPage ? 'grid min-w-0 divide-y divide-border' : 'grid gap-2 min-w-0'}>
-    <Choice rowLabel={serverPage ? tx('resources:mcp.access-mode') : undefined} label={tx('resources:source-policy.exposure', { p0: agent, p1: name })} value={value.exposure}
+  return <>{catalogActions}{children(listedTools)}</>;
+}
+
+/** Edits one complete native policy. Only a nonempty exact selection crosses the edit boundary. */
+export function SourcePolicyFields({ name, agent, value: authored, change, disabled, tools, catalog }: {
+  name: string; agent: string; value?: SourcePolicyDocument; change: (policy: SourcePolicyDocument) => void;
+  disabled?: boolean; tools?: readonly ToolOption[]; catalog?: SourceCatalogRead;
+}) {
+  const tx = useTranslation();
+  const reset = useContext(UnitReset);
+  const value = authored ?? disabledSourcePolicy;
+  const scope = value.selection === 'all' ? tx('resources:source-policy.all')
+    : tx('resources:source-policy.exact-count', { count: value.selection.length });
+  return <div className="grid gap-2 min-w-0">
+    <Choice label={tx('resources:source-policy.exposure', { p0: agent, p1: name })} value={value.exposure}
       disabled={disabled} options={[
         ['direct', tx('resources:source-policy.direct')],
         ['code_mode', tx('resources:source-policy.code_mode')],
@@ -67,32 +71,24 @@ export function SourcePolicyFields({ name, agent, value: authored, change, disab
       <Switch disabled={disabled} checked={value.resources ?? value.selection === 'all'}
         onCheckedChange={resources => change({ ...value, resources })} />
     </label>}
-    <Collapsible onOpenChange={open => { if (!open) request.current?.abort(); }}>
-      <CollapsibleTrigger render={<Button variant="ghost" size="sm" className={serverPage ? "group my-2 w-full justify-between px-0" : undefined} />} type="button"
+    <Collapsible>
+      <CollapsibleTrigger render={<Button variant="ghost" size="sm" />} type="button"
         aria-label={tx('resources:source-policy.tools-for', { p0: name })}>
-        {serverPage ? <>
-          <span className="text-[13px]">{tx('resources:mcp.range')}</span>
-          <span className="inline-flex items-center gap-2 px-2 text-[13px] text-muted-foreground"><span className={value.selection === 'all' ? "group-aria-expanded:hidden" : undefined}>{scope}</span>
-            <ChevronDownIcon aria-hidden="true" className="group-aria-expanded:rotate-180" />
-          </span>
-        </> : <>{tx('resources:source-policy.tool-scope')} · {scope}<ChevronDownIcon aria-hidden="true" /></>}
+        {tx('resources:source-policy.tool-scope')} · {scope}<ChevronDownIcon aria-hidden="true" />
       </CollapsibleTrigger>
       <CollapsiblePanel>
-        <div className={serverPage ? 'grid min-w-0 grid-cols-1 gap-3 rounded-lg bg-muted p-3' : 'grid gap-2 pt-2'}>
-          {!serverPage && catalogActions}
-          <PolicySelection catalogActions={serverPage ? catalogActions : undefined} serverPage={serverPage} key={reset} name={name} value={value} change={change} disabled={disabled} tools={listedTools} />
-          {toolDetails?.(listedTools ?? [])}
-          {resetAction && <div className="border-t border-border pt-2">{resetAction}</div>}
+        <div className="grid gap-2 pt-2">
+          <CatalogLoader catalog={catalog} tools={tools}>{listedTools =>
+            <PolicySelection key={reset} name={name} value={value} change={change} disabled={disabled} tools={listedTools} />
+          }</CatalogLoader>
         </div>
       </CollapsiblePanel>
     </Collapsible>
-    {(!serverPage || value.selection !== 'all') && authored?.exposure === 'disabled' && <p className="m-0 pt-2 text-xs text-muted-foreground">{tx('resources:source-policy.retained')}</p>}
+    {authored?.exposure === 'disabled' && <p className="m-0 pt-2 text-xs text-muted-foreground">{tx('resources:source-policy.retained')}</p>}
   </div>;
 }
 
-function PolicySelection({ name, value, change, disabled, tools, serverPage, catalogActions }: {
-  catalogActions?: ReactNode;
-  serverPage: boolean;
+function PolicySelection({ name, value, change, disabled, tools }: {
   name: string; value: SourcePolicyDocument; change: (policy: SourcePolicyDocument) => void;
   disabled?: boolean; tools?: readonly ToolOption[];
 }) {
@@ -157,7 +153,7 @@ function PolicySelection({ name, value, change, disabled, tools, serverPage, cat
       {tx(mode === 'all' ? 'settings:tools-page.override' : 'resources:plugins.select-tool')}
     </Button>
   </div>;
-  const override = (tool: string) => <Choice<SourceExposure | ''> key={tool} hideLabel={serverPage && mode === 'exact'} rowLabel={serverPage && mode === 'all' ? tool : undefined} label={tx('settings:tools-page.exposure', { name: tool })}
+  const override = (tool: string) => <Choice<SourceExposure | ''> key={tool} label={tx('settings:tools-page.exposure', { name: tool })}
       disabled={disabled} value={overrides.get(tool) ?? ''} options={[
         ['', tx('settings:tools-page.follow', { value: tx(`resources:source-policy.${value.exposure}`) })],
         ['direct', tx('resources:source-policy.direct')], ['code_mode', tx('resources:source-policy.code_mode')],
@@ -169,8 +165,8 @@ function PolicySelection({ name, value, change, disabled, tools, serverPage, cat
       }} />;
   return <fieldset className="m-0 grid min-w-0 grid-cols-1 gap-2 border-0 p-0" disabled={disabled}>
     <legend className="sr-only">{tx('resources:source-policy.tools-for', { p0: name })}</legend>
-    <div className={serverPage ? "flex min-w-0 flex-wrap items-center justify-between gap-2" : undefined}>
-      <Choice hideLabel={serverPage} label={tx('settings:controls.selection')} value={mode} disabled={disabled}
+    <div>
+      <Choice label={tx('settings:controls.selection')} value={mode} disabled={disabled}
         options={[
           ['all', tx('resources:source-policy.all')],
           ['exact', tx('resources:mcp.selected-tools')],
@@ -178,20 +174,13 @@ function PolicySelection({ name, value, change, disabled, tools, serverPage, cat
           setChoosingExact(next === 'exact');
           if (next === 'all' && value.selection !== 'all') change(selectTools(value, 'all'));
         }} />
-      {catalogActions}
     </div>
-    {mode === 'all' ? <p className="m-0 text-xs text-muted-foreground">{tx(serverPage ? 'resources:mcp.all-access' : 'resources:mcp.all-tools')}</p> : <>
+    {mode === 'all' ? <p className="m-0 text-xs text-muted-foreground">{tx('resources:mcp.all-tools')}</p> : <>
       {value.selection === 'all' && <p className="m-0 text-xs text-muted-foreground">{tx('resources:source-policy.exact-draft')}</p>}
-      {!!options.size && <ResourceChoices compactTools selectedControl={serverPage ? override : undefined} label={tx('resources:subagents.mcp-tool-list', { p0: name })}
+      {!!options.size && <ResourceChoices compactTools label={tx('resources:subagents.mcp-tool-list', { p0: name })}
         options={[...options.values()]} selected={selectedTools} change={setExact} />}
     </>}
-    {serverPage ? <details className="mt-1 min-w-0">
-      <summary className="w-fit cursor-pointer text-xs text-muted-foreground">{tx('resources:mcp.manual')}</summary>
-      <div className="pt-2">{manual}</div>
-    </details> : manual}
-    {!serverPage && names.map(override)}
-    {serverPage && mode === 'all' && names.length > 0 && <div className="max-h-64 overflow-y-auto divide-y divide-border">
-      {names.map(override)}
-    </div>}
+    {manual}
+    {names.map(override)}
   </fieldset>;
 }

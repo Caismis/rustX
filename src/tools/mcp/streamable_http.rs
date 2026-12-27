@@ -2062,6 +2062,9 @@ mod tests {
             },
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: BTreeMap::new(),
             plugin: None,
         };

@@ -20,10 +20,14 @@ block:
 ";
 
 fn tool_reply(name: &str, arguments: &Value) -> crate::common::FixtureReply {
+    reply(name, name, arguments)
+}
+
+fn reply(id: &str, name: &str, arguments: &Value) -> crate::common::FixtureReply {
     let chunk = json!({"id":"shared-tools", "object":"chat.completion.chunk",
         "created":1, "model":"subagent-model", "choices":[{"index":0,
         "delta":{"role":"assistant", "tool_calls":[{"index":0,
-        "id":format!("shared-{name}"), "type":"function",
+        "id":format!("shared-{id}"), "type":"function",
         "function":{"name":name,"arguments":arguments.to_string()}}]},
         "finish_reason":"tool_calls"}]});
     crate::common::FixtureReply::body(
@@ -48,9 +52,10 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
     let results = child_results(&request);
     if body.contains("ROOT-NATIVE-TOOLS") {
         return if results.is_empty() {
-            tool_reply(
+            reply(
                 "subagent",
-                &json!({"description":"Exercise native file tools", "agent":"explore", "prompt":"CHILD-NATIVE-TOOLS"}),
+                "codemode",
+                &json!({"code":"return await tools.subagent({description:'Exercise native file tools', agent:'explore', prompt:'CHILD-NATIVE-TOOLS'});"}),
             )
         } else {
             assert!(
@@ -58,13 +63,11 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
                 "only the three admitted Root calls"
             );
             assert_eq!(results[0]["tool_call_id"], "shared-subagent");
-            let receipt: Value = serde_json::from_str(
-                results[0]["content"]
-                    .as_str()
-                    .expect("Chat tool content is plain text"),
-            )
-            .expect("the creation result retains its exact business JSON");
-            assert_eq!(receipt, json!({"agent_id":"explore_1", "status":"running"}));
+            let receipt = results[0]["content"].as_str().unwrap();
+            assert!(
+                receipt.contains("explore_1") && receipt.contains("running"),
+                "{receipt}"
+            );
             match results.as_slice() {
                 [_] => tool_reply("read", &json!({"path":"root.txt"})),
                 [_, root] => {
@@ -75,10 +78,14 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
                             .unwrap()
                             .contains("client-root-read")
                     );
-                    tool_reply("inspect_shared_mount", &json!({}))
+                    reply(
+                        "workflow",
+                        "codemode",
+                        &json!({"code":"return await tools.workflow__inspect_shared_mount({});"}),
+                    )
                 }
                 [_, _, workflow] => {
-                    assert_eq!(workflow["tool_call_id"], "shared-inspect_shared_mount");
+                    assert_eq!(workflow["tool_call_id"], "shared-workflow");
                     assert!(
                         workflow["content"]
                             .as_str()
@@ -101,7 +108,7 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
     tools.sort_unstable();
     assert_eq!(
         tools,
-        ["bash", "codemode", "edit", "read", "write"],
+        ["bash", "codemode", "edit", "read", "tool_search", "write"],
         "child scope has no Root controls"
     );
     match results.len() {
@@ -179,6 +186,7 @@ fn stage_parent_with_client_path(
         "bash-supervisor",
         "interactive-supervisor",
         "workflow-renderer",
+        "rustx-code-mode-worker",
     ] {
         let source = binaries.join(name);
         let target = staged.join(name);
@@ -407,7 +415,7 @@ with socket.socket(socket.AF_UNIX) as peer:
         "wait_agent",
         "interrupt_agent",
     ] {
-        assert_eq!(tools.iter().filter(|tool| tool.name == control).count(), 1);
+        assert_eq!(tools.iter().filter(|tool| tool.name == control).count(), 0);
     }
     assert_eq!(
         std::fs::read_to_string(physical.join("child.txt")).unwrap(),

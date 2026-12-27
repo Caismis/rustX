@@ -34,30 +34,16 @@ pub(crate) fn root_hook(
         && !config
             .child_only_hooks
             .contains(&crate::runtime::hooks::lifecycle::scoped_id(rule))
-        && rule
-            .plugin
-            .as_ref()
-            .and_then(|key| config.root_plugins.get(key.as_str()))
-            .is_none_or(|policy| policy.enabled)
 }
 
 /// Apply Root choices after children have resolved against the unfiltered inventory.
 pub(crate) fn apply_root_policy(
     config: &mut CurrentRuntimeConfig,
-    skills: &SkillSnapshot,
-    servers: &McpServerBindings,
     agents: &crate::runtime::subagent::AgentCatalog,
 ) {
     use crate::runtime::hooks::lifecycle::{fingerprint, scoped_id};
     for rule in &mut config.hooks {
-        if rule
-            .plugin
-            .as_ref()
-            .and_then(|key| config.root_plugins.get(key.as_str()))
-            .is_some_and(|policy| !policy.enabled)
-        {
-            config.child_only_hooks.insert(scoped_id(rule));
-        } else if !rule.enabled && rule.plugin.is_none() {
+        if !rule.enabled && rule.plugin.is_none() {
             let id = scoped_id(rule);
             let mut active = rule.clone();
             active.enabled = true;
@@ -70,37 +56,6 @@ pub(crate) fn apply_root_policy(
                 *rule = active;
             }
         }
-    }
-    for (server, binding) in servers {
-        let Some(policy) = binding
-            .plugin
-            .as_ref()
-            .and_then(|p| config.root_plugins.get(p.provenance.binding.as_str()))
-        else {
-            continue;
-        };
-        let id = ToolSourceId::Mcp(server.clone());
-        if !policy.enabled {
-            config.agent.tools.sources.remove(&id);
-        } else if policy.code_mode
-            && let Some(source) = config.agent.tools.sources.get_mut(&id)
-        {
-            source.restrict_to_code();
-        }
-    }
-    if config.root_plugins.values().any(|policy| !policy.enabled) {
-        let names = skills
-            .packages()
-            .iter()
-            .filter(|p| {
-                AgentSkillSelection::All.selects_package(p)
-                    && p.plugin()
-                        .and_then(|origin| config.root_plugins.get(origin.binding.as_str()))
-                        .is_none_or(|policy| policy.enabled)
-            })
-            .map(|p| p.name().to_owned())
-            .collect();
-        config.agent.admitted_skills = Some(AgentSkillSelection::Exact(names));
     }
 }
 
@@ -280,25 +235,52 @@ impl ResourceContext<'_> {
             })
             .collect();
         self.apply_packages(&mut profile, doc, workspace, rules);
+        self.restrict_services(&mut profile)?;
         Ok(profile)
     }
 
+    fn restrict_services(&self, profile: &mut AgentProfile) -> Result<(), String> {
+        for (source, policy) in &mut profile.tools.sources {
+            let ToolSourceId::Mcp(id) = source else {
+                continue;
+            };
+            let ceiling = if let Some(service) = self.config.mcp_servers.get(id) {
+                (&service.selection, service.resources, service.paused)
+            } else if let Some(plugin) = self.plugin_servers.get(id) {
+                (&plugin.selection, plugin.resources, plugin.paused)
+            } else {
+                continue;
+            };
+            if ceiling.2 {
+                policy.exposure = SourceExposure::Disabled;
+            }
+            policy.resources = Some(ceiling.1 && policy.allows_resources());
+            if let Some(names) = ceiling.0 {
+                policy.selection = SourceToolSelection::exact(
+                    names
+                        .iter()
+                        .filter(|name| policy.selection.contains(name))
+                        .cloned()
+                        .collect(),
+                )?;
+                policy
+                    .tool_exposure
+                    .retain(|name, _| policy.selection.contains(name));
+            }
+        }
+        Ok(())
+    }
+
     fn plugin_script_only(
-        &self,
         doc: &NamedAgentProfileDocument,
         rules: &AgentExceptions,
         key: &str,
     ) -> bool {
         if doc.inherit.unwrap_or_default().plugins {
-            rules.plugins.get(key).map_or_else(
-                || {
-                    self.config
-                        .root_plugins
-                        .get(key)
-                        .is_some_and(|policy| policy.code_mode)
-                },
-                |mode| *mode == SourceExposure::CodeMode,
-            )
+            rules
+                .plugins
+                .get(key)
+                .is_none_or(|mode| *mode == SourceExposure::CodeMode)
         } else {
             doc.code_mode_plugins.iter().any(|id| id == key)
         }
@@ -315,15 +297,10 @@ impl ResourceContext<'_> {
         let inherited = doc.inherit.unwrap_or_default();
         let plugin_selected = |binding: &str, default: bool| {
             if inherited.plugins {
-                rules.plugins.get(binding).map_or(
-                    default
-                        && self
-                            .config
-                            .root_plugins
-                            .get(binding)
-                            .is_none_or(|policy| policy.enabled),
-                    |mode| *mode != SourceExposure::Disabled,
-                )
+                rules
+                    .plugins
+                    .get(binding)
+                    .map_or(default, |mode| *mode != SourceExposure::Disabled)
             } else {
                 doc.plugins.iter().any(|id| id == binding)
             }
@@ -348,7 +325,7 @@ impl ResourceContext<'_> {
                     if !policy.is_enabled() {
                         policy.exposure = SourceExposure::Direct;
                     }
-                    if self.plugin_script_only(doc, rules, key) {
+                    if Self::plugin_script_only(doc, rules, key) {
                         policy.restrict_to_code();
                     }
                     profile.tools.sources.insert(id, policy);
@@ -648,66 +625,6 @@ mod tests {
             &crate::local_runtime::plugin_resources::PluginMcpPolicy::default(),
         );
         (id, binding)
-    }
-
-    #[test]
-    fn child_can_enable_a_paused_plugin_and_hook_without_opening_root_routes() {
-        use crate::runtime::subagent::{AgentCatalog, NamedAgentDefinition, SubagentName};
-        let (server, binding) = plugin_binding("kit", "https://example.org/mcp");
-        let id = ToolSourceId::Mcp(server.clone());
-        let mut config = CurrentRuntimeConfig::defaults(None);
-        config.root_plugins.insert(
-            "kit".into(),
-            crate::local_runtime::plugin_resources::PluginRootPolicy {
-                enabled: false,
-                code_mode: false,
-            },
-        );
-        config
-            .agent
-            .tools
-            .sources
-            .insert(id.clone(), SourcePolicyDocument::DIRECT_ALL);
-        config.hooks.push(
-            serde_json::from_value(serde_json::json!({
-                "id":"lint","enabled":false,"phase":"pre_tool_use","deadline_seconds":2,
-                "handler":{"type":"command","argv":["lint"],"cwd":"."}
-            }))
-            .unwrap(),
-        );
-        let skills = SkillSnapshot::new(vec![]);
-        let servers = McpServerBindings::from([(server, binding)]);
-        let context = ResourceContext {
-            config: &config,
-            skills: &skills,
-            plugin_servers: &servers,
-        };
-        let inherited = context
-            .resolve(&parse("[inherit]\nplugins=true\nhooks=true").unwrap(), true)
-            .unwrap();
-        assert!(inherited.hooks.is_empty() && inherited.tools.sources.is_empty());
-        let doc = parse("description='Reviewer'\nhooks=['user:lint']\n[inherit]\nplugins=true\n[exceptions.plugins]\nkit='code_mode'").unwrap();
-        let profile = context.resolve(&doc, true).unwrap();
-        assert_eq!(
-            profile.tools.sources[&id].exposure,
-            SourceExposure::CodeMode
-        );
-        assert!(profile.hooks.contains_key("user:lint"));
-        let agent = NamedAgentDefinition::new(
-            SubagentName::parse("review").unwrap(),
-            profile,
-            "review.toml".into(),
-        )
-        .unwrap();
-        apply_root_policy(
-            &mut config,
-            &skills,
-            &servers,
-            &AgentCatalog::new([agent]).unwrap(),
-        );
-        assert!(!config.agent.tools.sources.contains_key(&id));
-        assert!(!root_hook(&config, &config.hooks[0]));
-        assert!(config.child_only_hooks.contains("user:lint"));
     }
 
     #[test]

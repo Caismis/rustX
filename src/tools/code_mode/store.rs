@@ -93,9 +93,15 @@ impl Batch {
                 }
             }
         };
+        // Preserve the host receipt at the front for native consumers. Script
+        // text and images follow the settlement heading.
+        let index = usize::from(matches!(
+            result.content.first(),
+            Some(ToolResultContent::Json { value }) if value["native_receipts"].is_object()
+        ));
         result
             .content
-            .insert(0, ToolResultContent::Text(TextBlock { text: heading }));
+            .insert(index, ToolResultContent::Text(TextBlock { text: heading }));
         changed
     }
 
@@ -178,6 +184,22 @@ mod tests {
                 ("kept".into(), json!([true, null]))
             ]
             .into()
+        );
+    }
+
+    #[test]
+    fn settlement_preserves_the_native_receipt_before_the_heading() {
+        let mut batch = Batch::new(Values::new(), 1);
+        batch.invocation(0).stage(StoreChanges::default()).unwrap();
+        let mut result = terminal(ToolExecutionStatus::Success);
+        let receipt = ToolResultContent::Json {
+            value: json!({"native_receipts":{"1":{"tool_id":"tool-todo_write"}},"omitted":false}),
+        };
+        result.content.push(receipt.clone());
+        batch.settle(0, &mut result, None);
+        assert_eq!(result.content[0], receipt);
+        assert!(
+            matches!(&result.content[1], ToolResultContent::Text(block) if block.text == "Script completed")
         );
     }
 

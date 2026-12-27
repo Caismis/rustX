@@ -255,7 +255,7 @@ async fn skill_prompt_uses_the_available_reader() {
         CodeMode,
         SourceExposure::{CodeMode as Script, Direct},
     };
-    let discovery = Some("Use api() in codemode to find an available file reader");
+    let discovery = Some("Use tool_search to find an available file reader");
     for (mode, tools, hint) in [
         (CodeMode::Direct, vec![], None),
         (CodeMode::Direct, vec![("write", Direct)], None),
@@ -1340,11 +1340,7 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
         NativeToolPolicies::default(),
     )
     .expect("native tools");
-    let fake_tool = support::fake::FakeTool::new(
-        common::tool("alpha", "tool-alpha"),
-        support::fake::success_result("ok"),
-    );
-    fake_tool.register(&mut tools);
+    std::fs::write(conversation.workspace.root().join("read.txt"), "ok").unwrap();
     let tools = Arc::new(tools);
     let coordinator = CapabilityCoordinator::new(CapabilityCoordinatorConfig {
         source_demand: rustx::capabilities::source::ToolSourceDemand::default(),
@@ -1373,9 +1369,9 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
 
     let call = support::fake::ScriptedCall {
         id: "call-1",
-        tool_id: "tool-alpha",
-        name: "alpha",
-        arguments: serde_json::json!({}),
+        tool_id: "tool-read",
+        name: "read",
+        arguments: serde_json::json!({"path":"read.txt"}),
     };
     let mut first = vec![support::fake::FakeStep::Emit(
         rustx::model::ModelEvent::Started,

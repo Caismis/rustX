@@ -55,16 +55,26 @@ it('keeps interleaved branches and repeated loop nodes in native start order acr
   expect(rows().slice(0, 4)).toEqual(initial);
   expect(rows().map(row => row.getAttribute('data-workflow-node'))).toEqual(['fork', 'read', 'read', 'read', 'done']);
 });
-it('places the run next to its exact native call, without inheriting an adjacent Attempt or another conversation', () => {
+it.each(['workflow', 'codemode'])('places each run next to its exact %s call within the owning attempt and conversation', name => {
   const run = workflowRun(), s = snapshot();
   if(run.id.origin.type!=="tool" || !run.tool_call_id)throw new Error("Tool-origin test fixture");
-  const tool = nativeTool('workflow-native', 'file_checkup', {}, []); tool.call_id = run.tool_call_id;
-  s.transcript.entries = [{ cursor: '1', turn_process: { conversation_id: s.conversation_id, attempt_id: run.id.origin.attempt_id, attempt_id_source: null, outcome: 'running', final_message_id_deferred: false, control_cursor: '1', message_count: 1, tool_call_count: 1 }, tool_calls: [tool], item: { type: 'message', message: { role: 'assistant', id: tool.message_id!, content: [{ type: 'tool_call', id: run.tool_call_id, name: 'file_checkup', tool_id: tool.tool_id!, arguments: {} }] } } }];
+  const args = name === 'codemode' ? { code: 'for (let i = 0; i < 2; i++) await tools.workflow__file_checkup({})' } : {};
+  const tool = nativeTool(name === 'codemode' ? 'tool-codemode' : 'workflow-native', name, args, []);
+  tool.call_id = run.tool_call_id;
+  s.transcript.entries = [{ cursor: '1', turn_process: { conversation_id: s.conversation_id, attempt_id: run.id.origin.attempt_id, attempt_id_source: null, outcome: 'running', final_message_id_deferred: false, control_cursor: '1', message_count: 1, tool_call_count: 1 }, tool_calls: [tool], item: { type: 'message', message: { role: 'assistant', id: tool.message_id!, content: [{ type: 'tool_call', id: run.tool_call_id, name, tool_id: tool.tool_id!, arguments: args }] } } }];
+  const runs = [run];
+  if (name === 'codemode') {
+    const second = structuredClone(run);
+    second.id.invocation = '2';
+    runs.push(second);
+  }
   const other = { ...run, id: { ...run.id, conversation_id: 'other' } };
-  const ui = render(<AgentTranscript snapshot={s} workflows={{ revision: '1', runs: [run, other], omitted_runs: 0 }}/>);
-  const panel = ui.container.querySelector('[data-workflow-run-id]')!;
-  expect(ui.container.querySelectorAll('[data-workflow-run-id]')).toHaveLength(1);
-  expect(panel.parentElement?.querySelector('[data-chat-anchor-key="message:' + tool.message_id + '"]')).toBeTruthy();
+  const adjacent = { ...run, id: { ...run.id, origin: { type: 'tool' as const, attempt_id: 'other' } } };
+  const ui = render(<AgentTranscript snapshot={s} workflows={{ revision: '1', runs: [...runs, other, adjacent], omitted_runs: 0 }}/>);
+  const panels = [...ui.container.querySelectorAll('[data-workflow-run-id]')];
+  expect(panels).toHaveLength(runs.length);
+  expect(new Set(panels.map(panel => panel.getAttribute('data-workflow-run-id'))).size).toBe(runs.length);
+  for (const panel of panels) expect(panel.parentElement?.querySelector('[data-chat-anchor-key="message:' + tool.message_id + '"]')).toBeTruthy();
 });
 it('asks a Human Input on the questionnaire card: Markdown content above its actions, and no skipping', () => {
   const review = workflowReview(), submitted: unknown[] = [];

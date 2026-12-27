@@ -235,7 +235,7 @@ fn cfg235_binary_doctor_discloses_plan_and_preserves_mixed_results() {
     std::fs::create_dir_all(root.path().join("workspace/.agents")).unwrap();
     std::fs::write(
         root.path().join("workspace/.agents/mcp.toml"),
-        "[mcp_servers.unselected]\ncommand = \"must-never-spawn\"\n",
+        "[mcp_servers.paused]\npaused = true\ncommand = \"must-never-spawn\"\n",
     )
     .unwrap();
     let output = run(root.path(), &["doctor", "--probe", "--json"]);
@@ -262,7 +262,7 @@ fn cfg235_binary_doctor_discloses_plan_and_preserves_mixed_results() {
     assert_eq!(
         records[1]["results"].as_array().unwrap().len(),
         2,
-        "discovered sources remain inert without admitted demand"
+        "paused services must remain inert even during an explicit probe"
     );
     assert!(!root.path().join("home/.local/state").exists());
 

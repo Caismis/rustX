@@ -229,145 +229,37 @@ async fn code_mode_arms_the_configured_foreground_hard_deadline() {
     ));
 }
 
-fn ask_submission() -> crate::runtime::interaction::InteractionResponse {
-    use crate::runtime::interaction::{
-        InteractionResponse, OptionsAnswer, QuestionnaireAnswer, QuestionnaireAnswerEntry,
-        QuestionnaireResponse, QuestionnaireSubmission, TextAnswer,
-    };
-    InteractionResponse::Questionnaire {
-        response: QuestionnaireResponse::Submitted(QuestionnaireSubmission {
-            answers: vec![
-                QuestionnaireAnswerEntry {
-                    question_index: 0,
-                    answer: QuestionnaireAnswer::Text(TextAnswer {
-                        value: "Deploy".into(),
-                    }),
-                },
-                QuestionnaireAnswerEntry {
-                    question_index: 1,
-                    answer: QuestionnaireAnswer::Options(OptionsAnswer {
-                        option_indices: vec![1, 0],
-                    }),
-                },
-            ],
-        }),
-    }
-}
-
 #[tokio::test]
-async fn programmatic_ask_waits_for_submission_and_drops_late_answers_on_stop() {
-    use crate::runtime::interaction::{
-        InteractionCoordinator, InteractionKind, RecordingInteractionAudit,
-    };
-    use crate::runtime::types::{CancellationReason, ConversationLifecycle};
-
-    for cancel in [false, true] {
-        let mut fixture = Fixture::new();
-        let services = Arc::get_mut(&mut fixture.services).unwrap();
-        let conversation = services.runtime.conversation_id().clone();
-        let lifecycle = ConversationLifecycle::new();
-        assert!(lifecycle.activate());
-        let audit = RecordingInteractionAudit::new(conversation.clone());
-        let owner = Arc::new(InteractionCoordinator::new(
-            conversation,
-            lifecycle,
-            audit.clone(),
-        ));
-        owner.set_provider_available(true);
-        services.lifecycle = services
-            .lifecycle
-            .clone()
-            .with_native_interaction(owner.clone());
-        let context = fixture.context();
-        let program = ProgrammaticInvocationScope::new(
-            &context,
-            crate::tools::invocation::Review::ModeCleared,
-        )
-        .unwrap();
-        let registrations = [crate::tools::native::test_ask_user_registration()];
-        let scope = NativeInvocationScope::new(
-            &fixture.services,
-            &registrations,
-            context.environment,
-            program.cancellation(),
-        );
-        let id = ToolInvocationId::Programmatic {
-            attempt_id: AttemptId::new("a"),
-            parent: fixture.parent.clone(),
-            child_sequence: 1,
-        };
-        let arguments = json!({"questions":[
-            {"id":"note","question":"Any notes?"},
-            {"id":"target","question":"Which targets?","multi_select":true,"options":[{"label":"A"},{"label":"B"}]},
-            {"id":"skip","question":"Choose?","options":[{"label":"Default"}]}
-        ]});
-        let call = async {
-            let output = ProgrammaticOutput::new();
-            let settled = invoke(
-                &scope,
-                id.clone(),
-                &registrations[0],
-                &arguments,
-                LeafExecutionOptions {
-                    parent: Some((&context, program.review)),
-                    programmatic_output: Some(&output),
-                    ..Default::default()
-                },
-                |_| Ok(()),
-            )
-            .await
+async fn scripts_cannot_invoke_control_or_interactive_tools_even_with_a_registration() {
+    let fixture = Fixture::new();
+    let context = fixture.context();
+    let program =
+        ProgrammaticInvocationScope::new(&context, crate::tools::invocation::Review::HumanApproved)
             .unwrap();
-            output.finish(settled)
-        };
-        tokio::pin!(call);
-        tokio::select! {
-            result = &mut call => panic!("Ask completed before publication: {result:?}"),
-            () = owner.pending_published.notified() => {}
-        }
-        let request = owner.pending_snapshot().pop().unwrap();
+    for name in [
+        "ask_user_question",
+        "present",
+        "tool_search",
+        "codemode",
+        "workflow_output",
+        "fleet_create",
+    ] {
+        let mut tool = definition();
+        tool.name = name.into();
+        let registrations = [ToolRegistration::plain(tool.clone(), Arc::new(Probe))];
+        let result = program
+            .invoke_leaf(
+                1,
+                &registrations,
+                &tool,
+                &json!({"value":0}),
+                |_, _, _| panic!("forbidden tool reached native dispatch"),
+                &|_| panic!("unexpected control failure"),
+            )
+            .await;
         assert!(
-            matches!(&request.kind, InteractionKind::Questionnaire { invocation_id, questionnaire, .. }
-            if invocation_id == &id && questionnaire.questions[0].id.as_deref() == Some("note"))
-        );
-        assert!(futures_util::poll!(&mut call).is_pending());
-        let response = ask_submission();
-        if cancel {
-            program.stop(ToolCancellationCause::Attempt(
-                CancellationReason::UserRequested,
-            ));
-        } else {
-            owner
-                .respond_async(&request.id, response.clone())
-                .await
-                .unwrap();
-        }
-        let result = call.await;
-        assert_eq!(owner.pending_snapshot().len(), 0);
-        assert!(owner.respond_async(&request.id, response).await.is_err());
-        assert_eq!(audit.events().len(), 2);
-        assert_ask_result(cancel, &result);
-    }
-}
-
-fn assert_ask_result(cancel: bool, result: &ProgrammaticInvocationResult) {
-    if cancel {
-        assert!(matches!(
-            result.status,
-            ToolExecutionStatus::Cancelled { .. }
-        ));
-        assert_eq!(result.output, ProgrammaticResultContent::Unavailable);
-    } else {
-        assert_eq!(result.status, ToolExecutionStatus::Success);
-        assert_eq!(
-            result.output,
-            ProgrammaticResultContent::Complete {
-                structured_content: Some(json!({"answers":[
-                    {"id":"note","selected":[],"custom":"Deploy"},
-                    {"id":"target","selected":["A","B"]},
-                    {"id":"skip","selected":[]}
-                ]})),
-                content: vec![]
-            }
+            matches!(result, Err(LeafInvocationError::Unavailable(_))),
+            "{name}"
         );
     }
 }
@@ -519,6 +411,9 @@ async fn raw_http_fixture(
             },
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         },

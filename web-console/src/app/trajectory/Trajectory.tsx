@@ -92,7 +92,8 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
   }, [context.lineageRecords, context.records, search?.records, flight]);
   const historyCursor = search ? search.before : cache.lineageCursor === undefined ? cache.page.next_cursor : cache.page.next_cursor ?? cache.lineageCursor;
   const loadingEarlier = search?.loading ?? cache.loading === true;
-  const projection = useMemo(() => projectTrajectory(tx, records), [tx, records]);
+  const workflowMap = useMemo(() => workflowCalls(records), [records]);
+  const projection = useMemo(() => projectTrajectory(tx, records, workflowMap), [tx, records, workflowMap]);
   const allItems = useMemo(() => trajectoryItems(tx, projection, historyCursor), [tx, projection, historyCursor]);
   const matches = useMemo(() => {
     const local = searchItems(projection, query);
@@ -102,7 +103,6 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
       && (item.type !== 'ContextRow' || item.record.kind === 'context')).map(item => item.display_key)]);
   }, [projection, query, search?.records, allItems]);
   const visible = useMemo(() => visibleItems(tx, allItems, records, calls, matches), [tx, allItems, records, calls, matches]);
-  const workflowMap = useMemo(() => workflowCalls(records), [records]);
   const workflowRoots = useMemo(() => [...new Map([...workflowMap.values()].map(root => [root.id, root])).values()], [workflowMap]);
   const { nodes: workflowNodes, retry: retryWorkflowNodes } = useWorkflowNodes(cache, workflowRoots, openedWorkflows);
   const rows = useMemo(() => withHistoryGaps(withWorkflowNodes(ledgerRows(tx, projection, visible, collapsedTurns, matches !== null), workflowMap, openedWorkflows, workflowNodes), records, cache.gaps), [tx, projection, visible, collapsedTurns, matches, workflowMap, openedWorkflows, workflowNodes, records, cache.gaps]);

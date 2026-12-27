@@ -386,7 +386,7 @@ fn time_is_independent_of_automatic_status() {
     let status = composition.agent_status().unwrap();
     assert!(status.time.enabled && status.background.enabled);
     assert_eq!(status.time.timezone, Some(chrono_tz::Asia::Shanghai));
-    assert!(composition.todo().is_none());
+    assert!(composition.todo().is_some());
 }
 
 #[test]

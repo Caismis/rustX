@@ -73,11 +73,7 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
         Arc::new(Semaphore::new(1)),
     );
     let prompt = directory.guidance(&std::collections::BTreeSet::new());
-    assert!(
-        prompt
-            .render()
-            .contains("- mcp__docs — Connecting in background")
-    );
+    assert!(prompt.render().contains("- mcp__docs — Pending"));
     let path = ["MCP".into(), "Docs".into(), identifier(&echo)];
     assert!(
         matches!(directory.resolve_plan(&path), Ok(Some(PlanTarget::PendingMcp(Some(policy)))) if policy == permissions)
@@ -93,39 +89,14 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
         assert!(directory.resolve_plan(&name).unwrap().is_none());
         assert!(directory.resolve(&name, &cancel()).await.is_err());
     }
-    let overview = ask(&directory, Discovery::Api, vec![]).await;
-    assert!(
-        overview
-            .as_str()
-            .unwrap()
-            .contains("Pending namespaces not searched: mcp__docs, mcp__sleeping")
-    );
+    let overview = search(&directory, json!({"query":"echo"})).await;
+    assert_eq!(overview["pending"], json!(["mcp__docs", "mcp__sleeping"]));
     assert_eq!(first.control.catalog_reads(), 0);
-    first.control.hold_catalog();
-    let named = ask(
-        &directory,
-        Discovery::Api,
-        vec![json!(["docs", {"query":"echo","namespace":"docs"}])],
-    );
+    let named = search(&directory, json!({"namespace":"mcp__docs"}));
     let global = async {
         first.control.wait_catalog(1).await;
-        let all = ask(&directory, Discovery::AllTools, vec![]).await;
-        assert_eq!(all.as_array().unwrap().len(), 1);
-        assert_eq!(all[0]["name"], "local");
-        let found = ask(
-            &directory,
-            Discovery::SearchTools,
-            vec![json!("documentation")],
-        )
-        .await;
-        assert_eq!(found, all);
-        let api = ask(
-            &directory,
-            Discovery::Api,
-            vec![json!({"query":"documentation"})],
-        )
-        .await;
-        assert!(api.as_str().unwrap().contains("api(\"mcp__docs\")"));
+        let result = search(&directory, json!({"query":"echo"})).await;
+        assert_eq!(overview, result);
         assert_eq!(other.control.catalog_reads(), 0);
         first.control.release_catalog();
     };
@@ -136,49 +107,9 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
     .await
     .expect("global discovery must not take a catalog permit");
     let id = format!("mcp__docs__{}", identifier(&echo));
-    assert!(answer.as_str().unwrap().contains(&id));
-    let namespace = ask(
-        &directory,
-        Discovery::DescribeNamespace,
-        vec![json!("docs")],
-    )
-    .await;
-    assert_eq!(namespace["tools"], json!([id]));
-    let instructions = "Use the fixture vocabulary for indexing.";
-    assert_eq!(namespace["instructions"], instructions);
-    assert_eq!(answer.as_str().unwrap().matches(instructions).count(), 1);
-    assert_eq!(
-        ask(
-            &directory,
-            Discovery::SearchTools,
-            vec![json!("vocabulary")]
-        )
-        .await[0]["name"],
-        id
-    );
-    assert!(
-        answer
-            .as_str()
-            .unwrap()
-            .contains("structuredContent?: unknown")
-    );
-    assert_eq!(
-        ask(
-            &directory,
-            Discovery::SearchTools,
-            vec![json!("echo"), json!({"namespace":"docs"})]
-        )
-        .await[0]["name"],
-        id
-    );
-    assert_eq!(
-        ask(&directory, Discovery::AllTools, vec![])
-            .await
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    assert_eq!(answer["tools"][0]["name"], id);
+    assert_eq!(answer["tools"].as_array().unwrap().len(), 1);
+    assert!(!answer.to_string().contains("Use the fixture vocabulary"));
     let Some(PlanTarget::Known(registration)) = directory.resolve_plan(&path).unwrap() else {
         panic!("bound catalog is inspectable")
     };
@@ -190,21 +121,13 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
         let denied = ["docs".to_owned(), identifier(&denied)];
         assert!(directory.resolve_plan(&denied).unwrap().is_none());
         assert!(directory.resolve(&denied, &cancel()).await.is_err());
-        assert!(
-            ask(
-                &directory,
-                Discovery::DescribeTool,
-                vec![json!(denied.join("."))]
-            )
-            .await
-            .is_null()
-        );
+        assert!(!answer.to_string().contains(&denied[1]));
     }
     let current = directory
         .guidance(&std::collections::BTreeSet::new())
         .render();
-    assert!(!current.contains("- mcp__docs — Connecting in background"));
-    assert!(current.contains("- mcp__sleeping — Connecting in background"));
+    assert!(!current.contains("- mcp__docs — Pending"));
+    assert!(current.contains("- mcp__sleeping — Pending"));
     assert_eq!(first.control.catalog_reads(), 1);
     assert_eq!(other.control.catalog_reads(), 0);
     assert_eq!(first.control.accepted_calls(), 0);
@@ -216,7 +139,7 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
 }
 
 #[tokio::test]
-async fn failed_child_prefetch_offers_scoped_retry_and_recovers() {
+async fn failed_targeted_lookup_offers_scoped_retry_and_recovers() {
     let root = tempfile::tempdir().unwrap();
     let retirement = McpRuntimeRetirementRegistry::new();
     let control = HttpFixtureControl::new();
@@ -262,26 +185,18 @@ async fn failed_child_prefetch_offers_scoped_retry_and_recovers() {
             .guidance(&std::collections::BTreeSet::new())
             .render()
     };
-    directory.prefetch_child();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !guidance().contains("retry discovery") {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(!guidance().contains("Connecting in background"));
+    let offline = search(&directory, json!({"namespace":"mcp__docs"})).await;
+    assert_eq!(offline["unavailable"], json!(["mcp__docs"]));
     let address = endpoint
         .strip_prefix("http://")
         .unwrap()
         .strip_suffix("/mcp")
         .unwrap();
     let online = HttpFixture::start_on(address, control).await;
-    let answer = ask(&directory, Discovery::Api, vec![json!("mcp__docs")]).await;
+    let answer = search(&directory, json!({"namespace":"mcp__docs"})).await;
     assert!(
         answer
-            .as_str()
-            .unwrap()
+            .to_string()
             .contains(&identifier(&online.control.echo()))
     );
     assert!(!guidance().contains("retry discovery"));
@@ -311,10 +226,7 @@ async fn failed_child_prefetch_offers_scoped_retry_and_recovers() {
     assert!(discovery.tools.pop().is_some());
     let after = visible(discovery);
     assert_eq!(before.render(), after.render());
-    assert_eq!(
-        before, after,
-        "membership alone must not change Agent Status"
-    );
+    assert_ne!(before, after);
     assert!(server.retire_and_close().await.is_none());
     online.shutdown().await;
 }

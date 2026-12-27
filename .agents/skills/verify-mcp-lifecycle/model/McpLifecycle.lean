@@ -117,4 +117,10 @@ theorem replacement_requires_proof (polls : List Poll)
 #print axioms epoch_counts_invalidations
 #print axioms enqueue_epoch_equality_excludes_invalidation
 
+theorem renewed_grant_rejects_old_handle (admitted renewed : Nat)
+    (renewal : admitted < renewed) : admitted ≠ renewed := by
+  omega
+
+#print axioms renewed_grant_rejects_old_handle
+
 end McpLifecycle

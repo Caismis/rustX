@@ -76,25 +76,26 @@ export async function openConnectionSettings(page: Page) {
   }
   await expect(settings.getByRole('region', { name: 'Connection Settings', exact: true })).toBeVisible();
 }
-export function settingsSectionMenu(page: Page) {
-  return page.getByRole('region', { name: 'Settings', exact: true }).getByRole('button', { name: /^Settings page: / });
+export function settingsSectionMenu(page: Page, locale: 'en' | 'zh' = 'en') {
+  return page.getByRole('region', { name: locale === 'en' ? 'Settings' : '设置', exact: true }).getByRole('button', { name: locale === 'en' ? /^Settings page: / : /^设置页面：/ });
 }
 export async function selectedSettingsPage(page: Page): Promise<string> {
   const menu = settingsSectionMenu(page);
   if (await menu.isVisible()) return (await menu.getAttribute('aria-label'))!.replace(/^Settings page: /, '');
   return page.getByRole('tablist', { name: 'Settings pages', exact: true }).getByRole('tab', { selected: true }).innerText();
 }
-export async function openSettingsPage(page: Page, name: string) {
-  if (!await page.getByRole('region',{name:'Settings',exact:true}).isVisible()) await page.getByRole('button',{name:'Settings',exact:true}).click();
-  const menu = settingsSectionMenu(page);
+export async function openSettingsPage(page: Page, name: string, locale: 'en' | 'zh' = 'en') {
+  const settings = { name: locale === 'en' ? 'Settings' : '设置', exact: true };
+  if (!await page.getByRole('region', settings).isVisible()) await page.getByRole('button', settings).click();
+  const menu = settingsSectionMenu(page, locale);
   if (await menu.isVisible()) {
     await menu.click();
     await page.getByRole('menu').getByRole('menuitem', { name, exact: true }).click();
-    await expect(menu).toHaveAccessibleName(`Settings page: ${name}`);
+    await expect(menu).toHaveAccessibleName(locale === 'en' ? `Settings page: ${name}` : `设置页面：${name}`);
     await expect(page.getByRole('menu')).toHaveCount(0);
     return;
   }
-  const tab = page.getByRole('tablist', { name: 'Settings pages', exact: true }).getByRole('tab', { name, exact: true });
+  const tab = page.getByRole('tablist', { name: locale === 'en' ? 'Settings pages' : '设置页面', exact: true }).getByRole('tab', { name, exact: true });
   await tab.click();
   await expect(tab).toHaveAttribute('aria-selected', 'true');
 }

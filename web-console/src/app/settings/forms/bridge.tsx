@@ -564,6 +564,8 @@ export interface UnitOptions<T> {
    * `rustx.toml` unit and every MCP identity of a parsed `mcp.toml`. A named
    * Agent is its own file, so its call site passes the file's presence. */
   authoredPresent?: boolean;
+  /** A Workspace MCP restriction shares the server ID without shadowing its connection. */
+  mcpRestriction?: boolean;
   /** The neutral seed for authoring a unit this scope does not have yet. */
   blank: T;
   revision: string;
@@ -583,7 +585,7 @@ export interface UnitOptions<T> {
   embedded?: boolean;
 }
 
-export function useUnitEditing<T>({ authored, authoredPresent = authored !== undefined, blank, revision, mutation, inherited = value => value as T, redacted = false, draftKey, onSaved, embedded = false }: UnitOptions<T>): UnitEditing<T> {
+export function useUnitEditing<T>({ authored, mcpRestriction, authoredPresent = authored !== undefined, blank, revision, mutation, inherited = value => value as T, redacted = false, draftKey, onSaved, embedded = false }: UnitOptions<T>): UnitEditing<T> {
   const actor = useSettingsActor();
   const source = useContext(SourceContext);
   const scope = source?.target.kind ?? 'user';
@@ -594,7 +596,7 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
   const inheritance = workspace && ownership === 'value' && unitMutation.kind !== 'workspace_guidance';
   // The lower-scope definition a whole-identity resource would shadow. It is
   // native authored fact of another document, projected without secrets.
-  const shadowed = ownership === 'identity' ? shadowedDefinition(source, scope, unitMutation) : undefined;
+  const shadowed = ownership === 'identity' && !(unitMutation.kind === 'mcp' && mcpRestriction) ? shadowedDefinition(source, scope, unitMutation) : undefined;
   const identity = draftKey ?? JSON.stringify(unitMutation);
   const selector = revisionSelector(unitMutation);
   const snapshot = useUnitTransaction(actor, identity);

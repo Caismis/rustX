@@ -91,12 +91,37 @@
           "default": {},
           "type": "object"
         },
+        "inherit": {
+          "default": false,
+          "description": "Workspace restriction on an existing personal service.",
+          "type": "boolean"
+        },
+        "paused": {
+          "default": false,
+          "description": "Suspend every operation on this service.",
+          "type": "boolean"
+        },
         "permissions": {
           "anyOf": [
             {
               "$ref": "#/$defs/ResourcePermissionSet"
             }
           ]
+        },
+        "resources": {
+          "default": false,
+          "description": "Allow MCP resource operations and application reads.",
+          "type": "boolean"
+        },
+        "selection": {
+          "description": "Raw ordinary method names. An empty set reserves the service for independent uses.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array"
+          ],
+          "uniqueItems": true
         },
         "sensitive_env": {
           "additionalProperties": {

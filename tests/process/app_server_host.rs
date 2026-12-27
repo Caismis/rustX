@@ -17,6 +17,8 @@ use rustx::{
 };
 use std::{path::Path, process::Stdio};
 use tokio::process::{Child, Command};
+#[path = "../support/host_result.rs"]
+mod host_result;
 #[path = "../support/app_server_peer.rs"]
 pub(super) mod peer;
 use peer::Peer;
@@ -79,7 +81,7 @@ async fn host_effect_is_unknown_after_process_death_and_is_never_automatically_r
             // admits Host tools without Ask so the fixture reaches the
             // SIGKILL / OutcomeUnknown boundary.
             "approval_mode":"full_access",
-            "agent":{"model":{"model":"emulator/chat-model"},"tools":{"native": {}}},
+            "agent":{"model":{"model":"emulator/chat-model"}},
             "providers":{"emulator":{"protocol":"openai_chat_completions","base_url":provider.openai_base_url(),"api_key":"$HOST_TEST_KEY"}},
             "models":{"emulator/chat-model":{"provider":"emulator","id":"chat-model","context_window":128_000,"max_output_tokens":1024,"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"compat":{"chat_reasoning_replay":"omit"}}}
         })).unwrap()).unwrap();
@@ -108,8 +110,13 @@ async fn host_effect_is_unknown_after_process_death_and_is_never_automatically_r
         let MethodResult::ThreadToolsPage {definitions,..}=client.rpc(Method::ThreadToolsRead {thread_id:thread.id.clone(),catalog:stored.dynamic_tools,offset:0}).await else {panic!("persisted declarations")};
         assert_eq!(definitions,vec![definition]);
         let target=client.follow(thread.id.clone()).await;
-        let MethodResult::Checkpoint {checkpoint}=client.rpc(Method::SessionCheckpoint {target,trace_records:Vec::new()}).await else {panic!("recovery checkpoint")};
-        assert!(checkpoint.snapshot.attempt.as_ref().is_none_or(|attempt|matches!(attempt.phase,rustx::runtime_client::RuntimeClientAttemptPhase::Settled {..})));
+        loop {
+            let MethodResult::Checkpoint {checkpoint}=client.rpc(Method::SessionCheckpoint {target:target.clone(),trace_records:Vec::new()}).await else {panic!("recovery checkpoint")};
+            if checkpoint.snapshot.attempt.as_ref().is_none_or(|attempt|matches!(attempt.phase,rustx::runtime_client::RuntimeClientAttemptPhase::Settled {..})) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
         drop(client);
         nix::sys::signal::kill(nix::unistd::Pid::from_raw(i32::try_from(reopened.id().unwrap()).unwrap()),nix::sys::signal::Signal::SIGTERM).unwrap();
         assert!(reopened.wait().await.unwrap().success());diagnostics.await.unwrap();
@@ -120,7 +127,18 @@ async fn host_effect_is_unknown_after_process_death_and_is_never_automatically_r
         let results:Vec<_>=canonical.iter().filter_map(|message|if let MessageBlock::Tool(tool)=message {Some(&tool.result)}else {None}).collect();
         assert_eq!(results.len(),1);assert!(matches!(results[0].status,ToolExecutionStatus::OutcomeUnknown {..}));
         assert_eq!(std::fs::read_to_string(effects).unwrap(),"effect committed once\n");
-        assert_eq!(provider.requests().await.len(),1,"recovery never resends model or Host invocation");
+        let requests = provider.requests().await;
+        assert_eq!(requests.len(), 2, "one original request and one distinct continuation");
+        let messages = requests[1]["body"]["messages"].as_array().unwrap();
+        let replies = messages.iter().filter(|message| message["role"] == "tool").collect::<Vec<_>>();
+        let [reply] = replies.as_slice() else {panic!("one unknown tool outcome")};
+        assert_eq!(reply["tool_call_id"], "uncertain-host-call");
+        assert!(reply["content"].as_str().unwrap().contains("without a recoverable result"));
+        let events = store.read_events(None,128).unwrap().events;
+        assert!(events.len() < 128);
+        assert_eq!(events.iter().filter(|entry| matches!(&entry.event, rustx::events::types::RuntimeEvent::NativeToolInvocation {
+            tool_id, fact: rustx::tools::invocation::NativeInvocationFact::Started, ..
+        } if tool_id.as_str().starts_with("tool-host_"))).count(), 1, "recovery cannot repeat the Host effect");
         drop(store);drop(access);drop(sessions);
 provider.finish().await;
     }).await.expect("actual process recovery completes");
@@ -165,7 +183,7 @@ async fn host_stream_without_client_storage(concurrent_candidate: bool) {
         std::fs::write(root.path().join("token"), "trusted-host-test").unwrap();
         std::fs::write(root.path().join("rustx.toml"), toml::to_string_pretty(&json!({
             "approval_mode": "full_access",
-            "agent":{"model":{"model":"emulator/chat-model"},"tools":{"native": {}}},
+            "agent":{"model":{"model":"emulator/chat-model"}},
             "providers":{"emulator":{"protocol":"openai_chat_completions","base_url":provider.openai_base_url(),"api_key":"$HOST_TEST_KEY"}},
             "models":{"emulator/chat-model":{"provider":"emulator","id":"chat-model","context_window":128_000,"max_output_tokens":1024,"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"compat":{"chat_reasoning_replay":"omit"}}}
         })).unwrap()).unwrap();
@@ -331,6 +349,8 @@ async fn host_stream_without_client_storage(concurrent_candidate: bool) {
             _ => None,
         }).collect();
         let [result] = results.as_slice() else { panic!("exactly one canonical tool result") };
+        assert_eq!(result.status, ToolExecutionStatus::Success);
+        let result = host_result::completed(&store, &canonical);
         assert_eq!(result.status, ToolExecutionStatus::Success);
         assert_eq!(result.truncation.as_ref().unwrap().original_bytes, Some(body.len() as u64));
         assert!(matches!(result.managed_output.as_deref(), Some(ManagedOutputContinuation::Unavailable { .. })));

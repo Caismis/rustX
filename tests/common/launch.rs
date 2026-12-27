@@ -45,6 +45,48 @@ pub fn write_mcp(workspace: &Path, definitions: &serde_json::Value) {
     .unwrap();
 }
 
+/// Require an exact independent leaf so startup and refresh exercise a live service.
+pub fn require_mcp_leaf(workspace: &Path, workflow: &str, source: &str, tool: &str) {
+    let workflows = workspace.join(".agents/workflows");
+    std::fs::create_dir_all(&workflows).unwrap();
+    let definition = serde_json::json!({
+        "description": "Inspect a source through a fixed Workflow Tool",
+        "block": {
+            "input": {"type":"object", "additionalProperties":false},
+            "nodes": {
+                "workflow_start": {"type":"start"},
+                "inspect": {"type":"tool", "selector":{"origin":"source", "source_id":source, "name":tool}, "arguments":{"type":"literal", "value":{}}, "result":{"type":"text"}},
+                "done": {"type":"return", "outputs":[]}
+            },
+            "edges": [{"from":"workflow_start", "to":"inspect"}, {"from":"inspect", "to":"done"}]
+        }
+    });
+    std::fs::write(
+        workflows.join(format!("{workflow}.yaml")),
+        definition.to_string(),
+    )
+    .unwrap();
+    let path = workspace.join("rustx.toml");
+    let mut config: toml::Table = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .parse()
+        .unwrap();
+    let agent = config
+        .entry("agent")
+        .or_insert_with(|| toml::Table::new().into())
+        .as_table_mut()
+        .unwrap();
+    let selected = agent
+        .entry("workflows")
+        .or_insert_with(|| toml::Value::Array(Vec::new()))
+        .as_array_mut()
+        .unwrap();
+    if !selected.iter().any(|id| id.as_str() == Some(workflow)) {
+        selected.push(workflow.into());
+    }
+    std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+}
+
 pub fn write_document(config: &Path, source: &str) {
     std::fs::write(config, source).expect("fixture rustx.toml");
 }

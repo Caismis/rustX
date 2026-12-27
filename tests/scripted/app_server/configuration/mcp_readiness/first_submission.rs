@@ -47,42 +47,32 @@ async fn first_request(fixture: &Fixture, session: &SessionSnapshot, expected: &
         .map(|tool| tool["function"]["name"].as_str().unwrap())
         .collect();
     names.sort_unstable();
-    let mut expected = expected.to_vec();
-    expected.push("fleet_create");
-    expected.sort_unstable();
     assert_eq!(
         names,
-        expected,
-        "native capability availability: {:?}",
-        runtime.capability().availability()
+        [
+            "ask_user_question",
+            "bash",
+            "codemode",
+            "edit",
+            "present",
+            "read",
+            "tool_search",
+            "write"
+        ]
     );
+    let resources = runtime.runtime_resources();
+    let definitions: Vec<_> = resources
+        .capability()
+        .script_definitions()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    for name in expected {
+        assert!(definitions.contains(name), "{name} not in {definitions:?}");
+    }
     if expected.contains(&TOOL) {
-        assert_eq!(tool_schema(&bodies[0]).as_deref(), Some("string"));
+        assert_script_contract(&runtime, &bodies[0], "string");
     }
     fixture.gates[0].release();
-}
-fn only_mcp(fixture: &Fixture, workspace: usize) {
-    let path = fixture.workspaces[workspace].join("rustx.toml");
-    let mut document: toml::Value =
-        toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let tools = document["agent"]["tools"].as_table_mut().unwrap();
-    let disabled = [
-        "read",
-        "write",
-        "edit",
-        "find",
-        "ls",
-        "grep",
-        "bash",
-        "present",
-        "ask_user_question",
-    ]
-    .into_iter()
-    .map(|name| (name.into(), toml::Value::from("disabled")))
-    .collect();
-    tools.insert("native".into(), toml::Value::Table(disabled));
-    tools.insert("mode".into(), "direct".into());
-    std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
 }
 
 #[tokio::test]
@@ -98,7 +88,6 @@ async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_re
         let mcp = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
         configure(&fixture, &[("late", &mcp)]);
-        only_mcp(&fixture, 0);
         mcp.control.gate.arm();
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
@@ -170,18 +159,9 @@ async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_re
             assert!(flight.startup.deadline().has_expired());
             mcp.control.gate.release();
             tokio::time::resume();
-            let failure = bounded(flight.wait()).await.operation_result().unwrap_err();
-            assert!(
-                failure
-                    .to_string()
-                    .contains("first-submission wait deadline"),
-                "{failure}"
-            );
-            assert_eq!(
-                fixture.manager.load(&session.id, None).await.unwrap_err(),
-                failure
-            );
-            assert_eq!(fixture.manager.diagnostics().loaded, 0);
+            bounded(flight.wait()).await.operation_result().unwrap();
+            fixture.manager.load(&session.id, None).await.unwrap();
+            assert_eq!(fixture.manager.diagnostics().loaded, 1);
             assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
         }
         assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
@@ -197,12 +177,7 @@ async fn submitted_failure_before_attach_is_terminal_until_an_explicit_new_submi
         let mcp = McpFixture::named("wrong_tool").await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
         configure(&fixture, &[("late", &mcp)]);
-        only_mcp(&fixture, 0);
-        let path = fixture.workspaces[0].join("rustx.toml");
-        let mut document: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
-        document["agent"]["tools"]["sources"]["late"]["selection"] =
-            toml::Value::Array(vec![TOOL.into()]);
-        std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
+        restrict_source(&fixture, "late", &[TOOL]);
         let session = submit(&mut fixture, 0).await;
         let flight = {
             let registry = fixture.manager.registry.0.lock().unwrap();
@@ -278,12 +253,9 @@ async fn submitted_failure_before_attach_is_terminal_until_an_explicit_new_submi
                     failure
                 );
             }
-            assert_eq!(
-                mcp.control.lists.load(Ordering::SeqCst),
-                1,
-                "recovery can reuse the qualified catalog"
-            );
-            assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
+            let attempts = if recovery { 3 } else { 2 };
+            assert_eq!(mcp.control.lists.load(Ordering::SeqCst), attempts);
+            assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), attempts);
             assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
         }
         replace_late_catalog(&fixture, &mcp, TOOL);
@@ -297,8 +269,8 @@ async fn submitted_failure_before_attach_is_terminal_until_an_explicit_new_submi
         )
         .await;
         first_request(&fixture, &session, &[TOOL]).await;
-        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 2);
-        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 2);
+        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 4);
+        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 4);
         fixture.close().await;
         mcp.close().await;
     })
@@ -315,12 +287,7 @@ async fn terminal_submission_failure_preserves_cold_history_and_trace_detail_wit
         let mcp = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
         configure(&fixture, &[("late", &mcp)]);
-        only_mcp(&fixture, 0);
-        let path = fixture.workspaces[0].join("rustx.toml");
-        let mut document: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
-        document["agent"]["tools"]["sources"]["late"]["selection"] =
-            toml::Value::Array(vec![TOOL.into()]);
-        std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
+        restrict_source(&fixture, "late", &[TOOL]);
         let session = submit(&mut fixture, 0).await;
         let identity = fixture.manager.load(&session.id, None).await.unwrap();
         let runtime = identity.inspect_runtime().unwrap();
@@ -472,13 +439,7 @@ async fn cold_branch_after_terminal_submission_failure_loads_the_selected_node_w
             let mcp = McpFixture::start().await;
             let mut fixture = Fixture::with_session_count(None, 0).await;
             configure(&fixture, &[("late", &mcp)]);
-            only_mcp(&fixture, 0);
-            let config = fixture.workspaces[0].join("rustx.toml");
-            let mut document: toml::Value =
-                std::fs::read_to_string(&config).unwrap().parse().unwrap();
-            document["agent"]["tools"]["sources"]["late"]["selection"] =
-                toml::Value::Array(vec![TOOL.into()]);
-            std::fs::write(config, toml::to_string(&document).unwrap()).unwrap();
+            restrict_source(&fixture, "late", &[TOOL]);
             let a = submit(&mut fixture, 0).await;
             let identity = fixture.manager.load(&a.id, None).await.unwrap();
             let runtime = identity.inspect_runtime().unwrap();
@@ -748,8 +709,8 @@ async fn cold_branch_after_terminal_submission_failure_loads_the_selected_node_w
                         .active_node,
                     b.active_node
                 );
-                assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 3);
-                assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 3);
+                assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 4);
+                assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 4);
                 assert_eq!(mcp.control.calls.load(Ordering::SeqCst), 0);
                 assert_eq!(fixture.provider.request_bodies().len(), 1);
                 fixture
@@ -781,13 +742,7 @@ async fn terminal_submission_failure_releases_residency_and_all_recovery_paths_r
                 .policy
                 .max_resident_runtimes = Some(1);
             configure(&fixture, &[("late", &mcp)]);
-            only_mcp(&fixture, 0);
-            let path = fixture.workspaces[0].join("rustx.toml");
-            let mut document: toml::Value =
-                std::fs::read_to_string(&path).unwrap().parse().unwrap();
-            document["agent"]["tools"]["sources"]["late"]["selection"] =
-                toml::Value::Array(vec![TOOL.into()]);
-            std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
+            restrict_source(&fixture, "late", &[TOOL]);
             let a = submit(&mut fixture, 0).await;
             let failure = fixture.manager.load(&a.id, None).await.unwrap_err();
             let diagnostics = fixture.manager.diagnostics();
@@ -876,7 +831,6 @@ async fn committed_creation_durability_warning_keeps_the_loading_flight_and_send
         let mcp = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
         configure(&fixture, &[("late", &mcp)]);
-        only_mcp(&fixture, 0);
         mcp.control.gate.arm();
         fixture
             .manager
@@ -930,29 +884,18 @@ async fn committed_creation_durability_warning_keeps_the_loading_flight_and_send
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn first_model_request_can_use_cached_declaration_without_live_mcp_readiness() {
+async fn first_model_request_never_requires_a_live_connection_for_lazy_mcp() {
     bounded(async {
         let mcp = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
-        configure(&fixture, &[("late", &mcp)]);
-        only_mcp(&fixture, 0);
+        servers(&fixture, &[("late", &mcp)]);
         let session = create(&fixture).await;
         fixture.sessions.push(session.clone());
-        fixture.manager.load(&session.id, None).await.unwrap();
-        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
-        fixture
-            .manager
-            .unload(&session.active_conversation_id)
-            .await
-            .unwrap();
-
-        mcp.control.gate.arm();
-        first_request(&fixture, &session, ALL_TOOLS).await;
+        first_request(&fixture, &session, &ALL_TOOLS[..3]).await;
         assert_eq!(fixture.provider.request_bodies().len(), 1);
-        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
-        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
+        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 0);
+        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 0);
         assert_eq!(mcp.control.calls.load(Ordering::SeqCst), 0);
-        mcp.control.gate.release();
         fixture.close().await;
         mcp.close().await;
     })
@@ -977,7 +920,6 @@ async fn bound_session_first_submission_admits_the_configured_mcp_sources() {
         let mcp = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
         configure(&fixture, &[("late", &mcp)]);
-        only_mcp(&fixture, 0);
         let workspace = &fixture.workspaces[0];
         let marker = workspace.join("stdio-started");
         let command = std::env::current_exe().unwrap();
@@ -995,14 +937,7 @@ async fn bound_session_first_submission_admits_the_configured_mcp_sources() {
             marker.display().to_string(),
         )
         .unwrap();
-        writeln!(
-            std::fs::OpenOptions::new()
-                .append(true)
-                .open(workspace.join("rustx.toml"))
-                .unwrap(),
-            "\n[agent.tools.sources.client]\nexposure = 'direct'\nselection = ['client_echo']",
-        )
-        .unwrap();
+        crate::launch_fixture::require_mcp_leaf(workspace,"inspect_client","client","client_echo");
         let session = create(&fixture).await;
         fixture.sessions.push(session.clone());
         let mut client = fixture.start_execution(0).await;

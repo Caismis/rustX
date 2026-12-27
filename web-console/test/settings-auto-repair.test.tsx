@@ -32,7 +32,7 @@ function receipt(overrides: Partial<ConfigRepairReceipt> = {}): ConfigRepairRece
     changes: [
       { kind: 'removed_field', object_path: 'agent.plugins.stale' },
       { kind: 'removed_field', object_path: 'agent.plugins.todo' },
-      { kind: 'removed_native_tool', position: 1, name: null, reason: 'unknown' },
+      { kind: 'removed_field', object_path: 'agent.context' },
     ],
     truncated: false, backup_available: true, diagnostic: null, ...overrides,
   };
@@ -488,12 +488,8 @@ it('words every change from native vocabulary alone', () => {
   const en = translator('en');
   expect(repairChangeLabel(en, { kind: 'removed_field', object_path: '' })).toBe('Removed an unknown top-level field');
   expect(repairChangeLabel(en, { kind: 'removed_field', object_path: 'models.*.profiles.*' })).toBe('Removed an unknown field from models.*.profiles.*');
-  expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 4, name: null, reason: 'unknown' })).toBe('Removed agent.tools.native[4]: no such Native Tool');
-  expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 2, name: 'job_output', reason: 'derived' })).toBe('Removed job_output (agent.tools.native[2]) because it is provided automatically');
-  expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 0, name: 'todo', reason: 'plugin_owned' })).toBe('Removed todo (agent.tools.native[0]): it is provided by an Extension');
   const zh = translator('zh');
   expect(repairChangeLabel(zh, { kind: 'removed_field', object_path: '' })).toBe('已删除一个未知的顶层字段');
-  expect(repairChangeLabel(zh, { kind: 'removed_native_tool', position: 4, name: null, reason: 'unknown' })).toBe('已删除 agent.tools.native[4]：不存在此原生工具');
 });
 
 it('attributes a receipt delivered during initialization to the authority that connection negotiates', async () => {
@@ -603,7 +599,7 @@ it('renders Auto Repair from the authoritative read and keeps an unsaved draft f
   await leaveSettings('Advanced');
   const repaired = await screen.findByRole('region', { name: 'Auto Repair' });
   expect(within(repaired).getByRole('status').textContent).toBe('Automatically repaired: 3 changes committed.');
-  for (const line of ['Removed an unknown field from agent.plugins.stale', 'Removed an unknown field from agent.plugins.todo', 'Removed agent.tools.native[1]: no such Native Tool'])
+  for (const line of ['Removed an unknown field from agent.plugins.stale', 'Removed an unknown field from agent.plugins.todo', 'Removed an unknown field from agent.context'])
     expect(within(repaired).getByText(line)).toBeTruthy();
   expect(within(repaired).getByText('An exact private copy of the original file is kept in rustX storage.')).toBeTruthy();
   expect(within(repaired).queryByText(/sha256:/)).toBeNull();

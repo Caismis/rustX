@@ -3,7 +3,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use rustx_code_mode_protocol::{
-    Decoder, Delivery, Discovery, Environment, FailureKind, Frontier, HostError, HostMessage,
+    Decoder, Delivery, Environment, FailureKind, Frontier, HostError, HostMessage,
     MAX_DIAGNOSTIC_BYTES, MAX_FRAME_BYTES, MAX_PENDING_REQUESTS, MAX_RECORD_BYTES, Output, Reply,
     Request, RequestId, RunResult, StoreChanges, WorkerMessage, encode_host,
 };
@@ -204,61 +204,13 @@ impl Host {
 }
 
 #[tokio::test]
-async fn discovery_is_demand_driven_and_synchronous_listing_correlates_interleaved_replies() {
-    let mut host = Host::start(
-        r"
-        const query = api('docs', {query: 'lookup'});
-        const entries = ALL_TOOLS;
-        const results = await searchTools('read', {limit: 2, namespace: 'docs'});
-        const tool = await describeTool('missing');
-        const ns = await describeNamespace('missing');
-        return [await query, entries, results, tool === undefined, ns === undefined];
-    ",
-    )
-    .await;
-    let (query, first) = host.request().await;
-    assert_eq!(
-        first,
-        Request::Discover {
-            method: Discovery::Api,
-            arguments: vec![json!("docs"), json!({"query":"lookup"})]
-        }
-    );
-    let (listing, second) = host.request().await;
-    assert_eq!(
-        second,
-        Request::Discover {
-            method: Discovery::AllTools,
-            arguments: vec![]
-        }
-    );
-    let entries = json!([{"name":"read","description":"read a file"}]);
-    host.resolve(listing, entries.clone()).await;
-    for (method, arguments, value) in [
-        (
-            Discovery::SearchTools,
-            vec![json!("read"), json!({"limit":2,"namespace":"docs"})],
-            entries.clone(),
-        ),
-        (Discovery::DescribeTool, vec![json!("missing")], Value::Null),
-        (
-            Discovery::DescribeNamespace,
-            vec![json!("missing")],
-            Value::Null,
-        ),
-    ] {
-        let (id, request) = host.request().await;
-        assert_eq!(request, Request::Discover { method, arguments });
-        if method == Discovery::SearchTools {
-            host.resolve(query, json!("declarations")).await;
-        }
-        host.resolve(id, value).await;
-    }
+async fn discovery_is_exclusively_a_top_level_tool() {
+    let mut host = Host::start("return [typeof api,typeof searchTools,typeof describeTool,typeof describeNamespace,typeof ALL_TOOLS,typeof tool_search]").await;
     host.output(Output::Return {
-        value: json!(["declarations", entries, entries, true, true]),
+        value: json!(vec!["undefined"; 6]),
     })
     .await;
-    assert_eq!(host.success().await, StoreChanges::default());
+    host.success().await;
 }
 
 #[cfg(target_os = "linux")]
@@ -428,9 +380,7 @@ async fn queued_calls_keep_argument_snapshots_beyond_both_old_quotas() {
     let mut outstanding = std::collections::VecDeque::new();
     for i in 0..300 {
         let (id, request) = host.request().await;
-        let Request::Call { arguments, .. } = request else {
-            panic!("expected a call");
-        };
+        let Request::Call { arguments, .. } = request;
         assert_eq!(arguments["i"], i);
         outstanding.push_back((id, i));
         if outstanding.len() == MAX_PENDING_REQUESTS {
@@ -734,7 +684,7 @@ async fn invalid_frames_or_reply_ids_fail_without_waiting_for_more() {
     );
     assert_eq!(host.stdout.read(&mut [0]).await.unwrap(), 0);
     for bytes in [&[][..], &[0, 0, 0, 12, b'{'][..]] {
-        let mut host = Host::start("await api();").await;
+        let mut host = Host::start("await tools.read({});").await;
         let _ = host.request().await;
         host.write(bytes).await;
         drop(host.stdin.take());
@@ -745,7 +695,7 @@ async fn invalid_frames_or_reply_ids_fail_without_waiting_for_more() {
         };
         host.failed(kind).await;
     }
-    let mut host = Host::start("await api();").await;
+    let mut host = Host::start("await tools.read({});").await;
     let (id, _) = host.request().await;
     host.resolve(id + 1, json!({})).await;
     host.failed(FailureKind::Protocol).await;
@@ -765,7 +715,7 @@ async fn virtual_clock_and_random_are_reproducible_across_real_workers() {
                 typeof WeakRef, typeof FinalizationRegistry, performance.now()];
             text(before);
             const first = Math.random();
-            const list = ALL_TOOLS;
+            const list = await tools.list({});
             const sync = Date.now();
             await tools.read({});
             return [first, Math.random(), sync, Date.now(), performance.now(), list];
@@ -795,7 +745,7 @@ async fn virtual_clock_and_random_are_reproducible_across_real_workers() {
         assert_eq!(
             host.frame().await,
             WorkerMessage::Idle {
-                id: 4,
+                id: 5,
                 frontier: Frontier {
                     issued: 2,
                     delivered: 1,
@@ -888,16 +838,15 @@ async fn invalid_delivery_order_or_clock_never_releases_a_callback() {
 #[tokio::test]
 async fn terminal_checkpoint_includes_calls_beyond_the_transport_window() {
     let mut host = Host::start(&format!(
-        "text(1); for(let i=0;i<={MAX_PENDING_REQUESTS};++i) tools.read({{i}}); void ALL_TOOLS; exit();"
-    )).await;
+        "text(1); for(let i=0;i<={MAX_PENDING_REQUESTS};++i) tools.read({{i}}); exit();"
+    ))
+    .await;
     host.output(Output::Text { value: json!(1) }).await;
-    let count = u32::try_from(MAX_PENDING_REQUESTS).unwrap() + 2;
+    let count = u32::try_from(MAX_PENDING_REQUESTS).unwrap() + 1;
     for expected in 1..=count {
-        let (id, request) = host.request().await;
+        let (id, _) = host.request().await;
         assert_eq!(id, expected);
-        assert_eq!(request.synchronous(), id == count);
     }
-    host.resolve(count, json!([])).await;
     let WorkerMessage::Finished {
         frontier, result, ..
     } = host.frame().await
@@ -908,7 +857,7 @@ async fn terminal_checkpoint_includes_calls_beyond_the_transport_window() {
         frontier,
         Frontier {
             issued: count,
-            delivered: 1,
+            delivered: 0,
             outputs: 1
         }
     );
@@ -927,12 +876,14 @@ mod measure;
 
 #[tokio::test]
 async fn exceptions_report_script_coordinates_without_running_custom_accessors() {
-    let mut host =
-        Host::start("// @options: {}\nconst tools = await api().searchTools('web');").await;
-    let _ = host.request().await;
-    let error = host.failed(FailureKind::Script).await;
-    assert!(error.contains("TypeError: not a function"), "{error}");
-    assert!(error.contains("codemode.js:2:27"), "{error}");
+    let error = Host::start("// @options: {}\nawait api();")
+        .await
+        .failed(FailureKind::Script)
+        .await;
+    assert!(
+        error.contains("ReferenceError") && error.contains("codemode.js:2:"),
+        "{error}"
+    );
     let error = Host::start("function bad() { emit(1); }\nbad();")
         .await
         .failed(FailureKind::Script)
@@ -959,11 +910,11 @@ async fn exceptions_report_script_coordinates_without_running_custom_accessors()
         error.contains("codemode.js:1:") && !error.contains("codemode.js:2:"),
         "{error}"
     );
-    let error = Host::start("const api = await api();")
+    let error = Host::start("const tools = await tools.read({});")
         .await
         .failed(FailureKind::Script)
         .await;
-    assert!(error.contains("hides the global api"), "{error}");
+    assert!(error.contains("hides the global tools"), "{error}");
     let error = Host::start("const e = new Error('safe'); for (const key of ['name','stack']) Object.defineProperty(e,key,{get(){ text('unexpected'); throw 1; }}); throw e;")
         .await.failed(FailureKind::Script).await;
     assert!(error.starts_with("Error: safe"), "{error}");

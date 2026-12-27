@@ -3,12 +3,9 @@
   "additionalProperties": false,
   "properties": {
     "questions": {
-      "description": "Questions to ask together before continuing.",
       "type": "array",
-      "minItems": 1,
       "items": {
         "type": "object",
-        "additionalProperties": false,
         "properties": {
           "id": {
             "description": "Unique question ID echoed in the answer.",
@@ -25,11 +22,10 @@
             "type": "string"
           },
           "options": {
-            "description": "Optional choices with distinct labels. Omit for free text. Custom input is always available.",
+            "description": "Distinct choices. Custom input remains available.",
             "type": "array",
             "items": {
               "type": "object",
-              "additionalProperties": false,
               "properties": {
                 "label": {
                   "description": "Nonempty label unique within this question.",
@@ -41,7 +37,10 @@
                   "type": "string"
                 }
               },
-              "required": ["label"]
+              "additionalProperties": false,
+              "required": [
+                "label"
+              ]
             }
           },
           "multi_select": {
@@ -50,9 +49,17 @@
             "default": false
           }
         },
-        "required": ["id", "question"]
-      }
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "question"
+        ]
+      },
+      "description": "Questions to ask together before continuing.",
+      "minItems": 1
     }
   },
-  "required": ["questions"]
+  "required": [
+    "questions"
+  ]
 }

@@ -508,6 +508,9 @@ fn workspace_http_subagent_spec(endpoint: String) -> SubagentStartSpec {
         },
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: BTreeMap::new(),
         plugin: None,
     };

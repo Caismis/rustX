@@ -46,10 +46,7 @@ and deletes its Board. Accepted posts remain in their receiving Sessions.
 
 ## Review a Root’s proposed changes
 
-Ask an independent Root to create a team. It joins in its current Session and
-returns the Fleet ID. If the reply is lost, the creator can repeat the exact
-`fleet_create` request to retrieve the receipt while still bound. Open
-**Fleets**, refresh, select the team and choose
+Open **Fleets**, create a team and select its members. Choose
 **Start** when you want collaboration to begin. Only a user can start or
 restart a team, choose **Stop All**, or disband it.
 
@@ -74,8 +71,8 @@ proposal. An earlier decision cannot authorize a replacement member or Run.
 
 ## Recruit a specialist
 
-Ask a running Root to create a reviewer. In Direct or Hybrid mode it can call
-`fleet_spawn` with the current `fleet_info` revision and a new operation ID.
+A running Root can call `fleet_spawn` through Code Mode with the current
+`fleet_info` revision and a new operation ID.
 
 ```json
 {

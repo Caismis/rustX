@@ -213,6 +213,10 @@ fn s1_mcp_literal_environment_and_headers_stay_redacted() {
     let user = crate::local_runtime::configuration::settings::SourceTarget::User;
     let before = manager.read_source_settings(&user).unwrap();
     let definition = super::authoring::McpAuthoring {
+        inherit: false,
+        selection: None,
+        resources: false,
+        paused: false,
         auth: None,
         description: None,
         sensitive_env: None,

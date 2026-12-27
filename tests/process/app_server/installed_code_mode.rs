@@ -105,12 +105,6 @@ impl InstalledRun {
             .as_table_mut()
             .unwrap()
             .insert("approval_mode".into(), "full_access".into());
-        config["agent"]["tools"] = toml::Value::try_from(json!({
-            "mode": "code_only",
-            "native": {"read": "direct", "write": "code_mode"},
-            "sources": {"fixture": {"exposure": "code_mode", "selection": ["echo", "slow"]}}
-        }))
-        .unwrap();
         std::fs::write(&catalog, toml::to_string_pretty(&config).unwrap()).unwrap();
         std::fs::create_dir_all(home.join(".agents")).unwrap();
         std::fs::write(
@@ -197,8 +191,22 @@ impl InstalledRun {
         let initial = request(before);
         let response = request(before + 1);
         let tools = initial["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 1, "{tools:?}");
-        assert_eq!(tools[0]["function"]["name"], "codemode");
+        assert_eq!(tools.len(), 8, "{tools:?}");
+        for name in [
+            "read",
+            "write",
+            "edit",
+            "bash",
+            "present",
+            "ask_user_question",
+            "codemode",
+            "tool_search",
+        ] {
+            assert!(
+                tools.iter().any(|tool| tool["function"]["name"] == name),
+                "{tools:?}"
+            );
+        }
         assert_eq!(response["tools"], initial["tools"]);
         let tool = response["messages"]
             .as_array()

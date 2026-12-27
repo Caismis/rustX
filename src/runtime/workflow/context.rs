@@ -12,6 +12,7 @@ pub(crate) struct WorkflowExecutionContext {
     pub(super) native: Arc<NativeInvocationServices>,
     pub(super) content: super::content::ContentAccess,
     deadline: Option<Arc<ScheduledDeadline>>,
+    pub(crate) admitted_run: Option<Arc<std::sync::OnceLock<super::WorkflowRunId>>>,
 }
 
 struct ScheduledDeadline {
@@ -30,6 +31,7 @@ impl WorkflowExecutionContext {
             native,
             content: super::content::ContentAccess::default(),
             deadline: None,
+            admitted_run: None,
         }
     }
 
@@ -44,6 +46,7 @@ impl WorkflowExecutionContext {
             capability.effective_environment(),
             cancellation,
         )
+        .with_workflow_resources(capability.script_registry())
     }
 
     pub(super) fn with_workflow_deadline(

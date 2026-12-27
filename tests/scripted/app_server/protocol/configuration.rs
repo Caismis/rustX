@@ -716,7 +716,7 @@ async fn cfg332_workspace_mcp_definition_and_config_have_independent_authoring_o
             panic!("native effective projection")
         };
         let projection = projection.inline.expect("bounded fixture configuration");
-        assert!(projection.root_agent.tools.sources.is_empty());
+        assert_eq!(projection.root_agent.tools.sources.len(), 1);
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
         connection.close();
         f.close().await;

@@ -220,7 +220,9 @@ impl McpConnection {
                 )));
             }
             let invalidation = transport.runtime().invalidation.lock();
-            if invalidation.epoch(&self.server_id) != epoch {
+            if transport.runtime().activation_revoked()
+                || invalidation.epoch(&self.server_id) != epoch
+            {
                 return Err(McpError::Discovery(
                     "MCP tool catalog changed during discovery".into(),
                 ));
@@ -230,13 +232,14 @@ impl McpConnection {
         // A caller deadline can fire just before the lifecycle signals its
         // cancellation. Neither event is a terminal failure of the peer.
         let stopped = || {
-            context.is_some_and(|context| {
-                let cancellation = context.cancellation();
-                cancellation.is_cancelled()
-                    || cancellation
-                        .hard_deadline()
-                        .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
-            })
+            transport.runtime().activation_revoked()
+                || context.is_some_and(|context| {
+                    let cancellation = context.cancellation();
+                    cancellation.is_cancelled()
+                        || cancellation
+                            .hard_deadline()
+                            .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+                })
         };
         if let (Some(ticket), Ok(catalog)) = (observation, &result) {
             ticket.publish_management(catalog.clone(), stopped);

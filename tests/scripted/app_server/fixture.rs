@@ -146,6 +146,7 @@ impl Fixture {
         let tool = if automatic_fleet { Some("fleet") } else { tool };
         let gates = [HeaderGate::new(), HeaderGate::new()];
         let server_gates = gates.clone();
+        let startup_echo_sent = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
         let anthropic = anthropic_title.is_some();
         let provider = FixtureServer::start_with_body(move |attempt, _, body| {
             if tool == Some("fleet") && attempt == 0 && body.contains("Retry the frozen post") {
@@ -164,7 +165,7 @@ impl Fixture {
             } else {
                 usize::from(body.contains("request-B"))
             };
-            if tool == Some("fleet") && let Some(reply) = fleet_reply(&request) {
+            if tool == Some("fleet") && let Some(reply) = fleet_reply(&request, automatic_fleet) {
                 return reply.with_header_gate(server_gates[0].clone());
             }
             if let Some(title) = &anthropic_title {
@@ -191,25 +192,30 @@ impl Fixture {
                 }
                 return FixtureReply::body(200, "OK", "text/event-stream", stream).with_header_gate(server_gates[1].clone());
             }
-            if tool == Some("delivery-child") && request["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "subagent"))
+            if tool == Some("delivery-child") && index == 0 && request["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "codemode"))
                 && !request["messages"].as_array().unwrap().iter().any(|message| message["role"] == "tool") {
                 let arguments = serde_json::json!({"description":"Delivery child","agent":"reviewer","prompt":"request-B"});
-                return tool_call_reply("child-delivery", "subagent", &arguments.to_string()).with_header_gate(server_gates[index].clone());
+                return tool_call_reply("child-delivery", "codemode", &serde_json::json!({"code":format!("return await tools.subagent({arguments})")}).to_string()).with_header_gate(server_gates[index].clone());
             }
             if tool == Some("review") {
                 let offers = |name: &str| request["tools"].as_array().unwrap().iter().any(|tool| tool["function"]["name"] == name);
                 let child = offers("workflow_output");
                 let messages = request["messages"].as_array().unwrap();
-                if child || (offers("review") && messages.last().is_some_and(|message| message["role"] == "user")) {
-                    let name = if child { "workflow_output" } else { "review" };
-                    return tool_call_reply("workflow", name, "{}").with_header_gate(server_gates[index].clone());
+                if child {
+                    return tool_call_reply("workflow", "workflow_output", "{}").with_header_gate(server_gates[index].clone());
+                }
+                if offers("codemode") && messages.last().is_some_and(|message| message["role"] == "user") {
+                    return tool_call_reply("workflow", "codemode", r#"{"code":"return await tools.workflow__review({})"}"#).with_header_gate(server_gates[index].clone());
                 }
             }
+            // A lazy discovery delta may append another user-role message.
+            // Issue one scripted model call per request, even after the delta.
             if tool == Some("startup_echo")
                 && request["messages"].as_array().unwrap().last().is_some_and(|message| message["role"] == "user")
+                && !startup_echo_sent[index].swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 let call = if index == 0 { "old-credential" } else { "new-credential" };
-                return tool_call_reply(call, "startup_echo", r#"{"id":"rotation"}"#)
+                return tool_call_reply(call, "codemode", r#"{"code":"return await tools.mcp__late__startup_echo({id:'rotation'})"}"#)
                     .with_header_gate(server_gates[index].clone());
             }
             if let Some(name) = tool
@@ -324,8 +330,6 @@ impl Fixture {
             .as_table_mut()
             .unwrap()
             .insert("local/b".into(), alternate);
-        catalog["agent"].as_table_mut().unwrap().insert("tools".into(),
-            toml::Value::try_from(serde_json::json!({"mode":"direct", "native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "ls": "direct", "grep": "direct", "bash": "direct", "present": "direct", "ask_user_question": "direct"}})).unwrap());
         if tool.is_some() {
             catalog.as_table_mut().unwrap().insert(
                 "approval_mode".into(),
@@ -561,8 +565,16 @@ impl Fixture {
     }
 }
 
-fn fleet_reply(request: &serde_json::Value) -> Option<FixtureReply> {
+fn fleet_reply(request: &serde_json::Value, automatic: bool) -> Option<FixtureReply> {
     use crate::local_runtime::fleet::BoardTarget;
+    let script = |id: &str, name: &str, arguments: &str| {
+        let mut call =
+            serde_json::json!({"code": format!("return await tools.{name}({arguments})")});
+        if automatic {
+            call["elevation_reason"] = "Review the proposed script".into();
+        }
+        tool_call_reply(id, "codemode", &call.to_string())
+    };
     let messages = request["messages"].as_array()?;
     for message in messages.iter().rev().take_while(|m| m["role"] == "user") {
         let content = &message["content"];
@@ -575,7 +587,11 @@ fn fleet_reply(request: &serde_json::Value) -> Option<FixtureReply> {
         if let Some((name @ ("fleet_create" | "fleet_manage" | "fleet_spawn"), arguments)) =
             prompt.and_then(|text| text.split_once(' '))
         {
-            return Some(tool_call_reply(name, name, arguments));
+            return Some(if name == "fleet_create" {
+                tool_call_reply(name, name, arguments)
+            } else {
+                script(name, name, arguments)
+            });
         }
         let text = content.to_string();
         let (id, body) = if text.contains("Retry the frozen post") {
@@ -585,12 +601,12 @@ fn fleet_reply(request: &serde_json::Value) -> Option<FixtureReply> {
         } else if text.contains("Review the manifest") {
             ("reply", "Manifest approved")
         } else if text.contains("Manifest approved") {
-            return Some(tool_call_reply("history", "fleet_board_read", "{}"));
+            return Some(script("history", "fleet_board_read", "{}"));
         } else {
             continue;
         };
         let arguments = serde_json::json!({"target": BoardTarget::All, "body": body});
-        return Some(tool_call_reply(id, "fleet_post", &arguments.to_string()));
+        return Some(script(id, "fleet_post", &arguments.to_string()));
     }
     None
 }

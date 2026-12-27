@@ -23,7 +23,7 @@
               "type": "string"
             },
             "options": {
-              "description": "Optional choices with distinct labels. Omit for free text. Custom input is always available.",
+              "description": "Distinct choices. Custom input remains available.",
               "type": "array",
               "items": {
                 "type": "object",
@@ -113,7 +113,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -124,11 +124,12 @@
     "type": "object",
     "properties": {
       "code": {
-        "type": "string"
+        "type": "string",
+        "description": "Function body without fences."
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -145,7 +146,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -158,7 +159,7 @@
     "properties": {
       "path": {
         "type": "string",
-        "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+        "description": "Client path, absolute or relative to the execution cwd."
       },
       "edits": {
         "type": "array",
@@ -167,12 +168,12 @@
           "type": "object",
           "properties": {
             "oldText": {
-              "description": "The source text to replace. Exact matching is preferred; when exact\nmatching fails, the executor applies its documented NFKC-based fuzzy\nnormalization without guessing between ambiguous candidates.",
+              "description": "Unique match. Exact first, then Unicode and trailing whitespace normalization.",
               "type": "string",
               "minLength": 1
             },
             "newText": {
-              "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
+              "description": "Replacement. Empty text deletes the match.",
               "type": "string"
             }
           },
@@ -182,12 +183,12 @@
             "newText"
           ]
         },
-        "description": "Replacements matched against one original file snapshot and committed\ntogether as one change.",
+        "description": "Disjoint replacements against the original file.",
         "minItems": 1
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -278,7 +279,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -299,7 +300,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -355,7 +356,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -377,7 +378,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -441,7 +442,7 @@
     "properties": {
       "path": {
         "type": "string",
-        "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+        "description": "Client path, absolute or relative to the execution cwd.",
         "minLength": 1
       },
       "offset": {
@@ -477,7 +478,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -513,7 +514,7 @@
       "workflow_arguments": true,
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -569,7 +570,7 @@
       "workflow_arguments": true,
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -625,7 +626,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -723,7 +724,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -764,6 +765,46 @@
     },
     "required": [
       "todos"
+    ]
+  },
+  "tool_search": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "query": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512,
+        "description": "Exact name or keywords."
+      },
+      "namespace": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Exact group. Omit for global search."
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20,
+        "description": "Defaults to 5 hits or 20 for listings."
+      },
+      "offset": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Resume at next_offset."
+      }
+    },
+    "anyOf": [
+      {
+        "required": [
+          "query"
+        ]
+      },
+      {
+        "required": [
+          "namespace"
+        ]
+      }
     ]
   },
   "update_goal": {
@@ -901,7 +942,7 @@
     "properties": {
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     }
   },
@@ -929,7 +970,7 @@
     "properties": {
       "path": {
         "type": "string",
-        "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+        "description": "Client path, absolute or relative to the execution cwd."
       },
       "content": {
         "anyOf": [
@@ -965,7 +1006,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [

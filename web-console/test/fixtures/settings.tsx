@@ -40,7 +40,7 @@ source.user.authored!.models![longModel] = { provider: longProvider, id: longMod
   capabilities: { input_modalities: ['text', 'image'], output_modalities: ['text'], json_schema_output: false } };
 source.workspace_guidance = { path: '/workspace/AGENTS.md', authored: 'Run the workspace tests.', revision: 'project-1' };
 source.prospective_approval_mode = 'plan';
-source.workspace!.authored = { agent_id: 'rustx', agent: { description: 'A native coding assistant', tools: { native: { read: 'direct', find: 'direct', goal: 'direct', todo: 'direct' }, sources: { 'python:analysis': { exposure: 'direct', selection: 'all' } } } }, models: effective.document.models, providers: source.user.authored!.providers };
+source.workspace!.authored = { agent_id: 'rustx', agent: { description: 'A native coding assistant' }, models: effective.document.models, providers: source.user.authored!.providers };
 effective.document.providers = source.user.authored!.providers;
 effective.provenance = { 'models.main': { kind: 'workspace', base: '/workspace', document: '/workspace/rustx.toml' }, 'providers.transport': { kind: 'user', base: '/bound', document: '/bound/rustx.toml' } };
 effective.resources.definitions = [
@@ -196,7 +196,7 @@ if (variant.get('scenario') === 'mcp-details') {
       source.user_mcp.revision = `mcp-external-${++externalRevision}`;
     };
   }
-  source.user.authored!.agent = { tools: { sources: { notes: { exposure: 'direct', selection: ['previous_tool'] } } } };
+  source.user_mcp.authored!.notes.definition.selection = ['previous_tool'];
   const icons = [{ src: 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2216%22 height=%2216%22%3E%3Crect width=%2216%22 height=%2216%22 fill=%22teal%22/%3E%3C/svg%3E' }];
   const tools = [
     { name: 'read_note', description: 'Read the selected note.', icons },
@@ -222,13 +222,7 @@ if (variant.get('scenario') === 'mcp-details') {
   server.handlers.set('configuration/sourceWrite', request => {
     if (request.method !== 'configuration/sourceWrite') throw new Error('Expected a source write');
     const mutation = request.params.mutation;
-    if (mutation.kind === 'config' && mutation.mutation.unit === 'source_tools') {
-      const { id, authored } = mutation.mutation;
-      const selections = source.user.authored!.agent!.tools!.sources!;
-      if (authored == null) delete selections[id];
-      else selections[id] = authored;
-      source.user.revision += '+';
-    } else if (mutation.kind === 'mcp' && mutation.authored) {
+    if (mutation.kind === 'mcp' && mutation.authored) {
       if (variant.has('tool-rules') && request.params.expected_revision !== source.user_mcp.revision) {
         throw new RpcFailure({ code: -32000, message: 'Conflict', data: {
           kind: 'source_conflict', scope: 'user', expected: request.params.expected_revision, actual: source.user_mcp.revision,
@@ -318,7 +312,6 @@ server.handlers.set('session/effectiveConfiguration', () => ({ type: 'effective_
 
 if (variant.get('scenario') === 'mcp-probe') {
   for (const scope of ['user', 'workspace'] as const) {
-    source[scope]!.authored!.agent = { tools: { sources: { exa: { exposure: 'direct', selection: 'all' }, broken: { exposure: 'direct', selection: 'all' } } } };
     source[scope === 'user' ? 'user_mcp' : 'workspace_mcp']!.authored = {
       exa:{definition:{url:'https://example.invalid/mcp'},retained_env:[],retained_headers:[]},
       broken:{definition:{command:'missing-mcp'},retained_env:[],retained_headers:[]},

@@ -622,8 +622,9 @@ not cover the current panel entry and read-only QuestionFlow.
 The upstream pill is offered for its timed-question projection; native rustX
 uses exact pending Interaction references and its recorded Tool/Review receipts
 to provide the same presentation. No timed continuation, late-answer protocol,
-Remote, Cordis store or speculative execution state is imported. Question data
-still pairs by native question index. Option labels must resolve against the
+Remote, Cordis store or speculative execution state is imported. Live drafts and submissions
+use `question_index`. Historical `ask_user_question` cards match each answer
+by its original question ID before projecting the read-only form. Option labels must resolve against the
 original authored list before a Tool record offers a read-only panel. Missing
 or ambiguous original options do not acquire invented choices. Native Review
 Markdown, bounded settlement-only summaries and Trace navigation remain intact.

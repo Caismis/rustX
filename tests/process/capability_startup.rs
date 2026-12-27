@@ -194,54 +194,25 @@ async fn execute_committed_tool(
     result
 }
 
-/// A selected malformed Python package still refuses composition. Optional
-/// MCP startup must not weaken the managed-package admission contract.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn selected_invalid_python_refuses_composition_without_publication() {
-    let root = tempfile::tempdir().expect("temp root");
-    let (_canonical, paths) = startup(
-        &root,
-        &format!(
-            "{SESSION_TOML}\n[agent.tools]\nnative = {{read = 'direct', write = 'direct', edit = 'direct', find = 'direct', grep = 'direct', bash = 'direct'}}\n[agent.tools.sources.\"python:broken-tool\"]\nexposure = 'direct'\nselection = \"all\"\n"
-        ),
-    );
-    // A package without `requirements.txt`: demanded preparation rejects it in place,
-    // and its `python:broken-tool` source becomes unavailable.
+async fn invalid_optional_python_does_not_prevent_native_calls() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, paths) = startup(&root, SESSION_TOML);
     write_broken_python_package(&paths.workspace, "broken-tool");
-
-    let failure = LocalConversationRuntime::compose(&paths.resolve(), &dependencies())
+    let runtime = LocalConversationRuntime::compose(&paths.resolve(), &dependencies())
         .await
-        .expect_err("selected invalid package refuses startup");
-    assert!(
-        format!("{failure:?}").contains("SourceUnavailable"),
-        "{failure:?}"
-    );
-    assert!(!paths.runtime_root.join("sessions/catalog.json").exists());
+        .unwrap();
+    prove_native_tool_executes(&runtime).await;
+    runtime.shutdown().await.unwrap();
 }
 
-/// Python store initialization itself fails (Issue #81 follow-up, revised
-/// by Issue #174): the core environment store is valid, but a conflicting
-/// regular file sits exactly where the managed package store must create
-/// its `packages/` directory. The runtime composes, the discovered
-/// package's source is observably unavailable with the storage diagnostic,
-/// the native tools are committed and really execute, and Runtime Client
-/// `initialize` succeeds. This exercises the exact constructor/store-opening
-/// failure that previously escaped the optional boundary — deterministically,
-/// without permission bits.
+/// Managed Python preparation belongs to the Execution Client. A conflicting
+/// host package store must not interfere with preparation or native tools.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unselected_python_never_opens_its_unusable_store() {
+async fn managed_python_uses_the_client_instead_of_the_host_store() {
     let root = tempfile::tempdir().expect("temp root");
-    let (_, paths) = startup(
-        &root,
-        &format!(
-            "{SESSION_TOML}\n[agent.tools]\nnative = {{read = 'direct', bash = 'direct'}}\n[agent.tools.sources.\"python:fixture-tool\"]\nexposure = \"disabled\"\nselection = \"all\"\n"
-        ),
-    );
-    // A valid Python package exists, so the failure cannot be attributed
-    // to discovery: only opening the Python store can fail.
+    let (_, paths) = startup(&root, SESSION_TOML);
     write_python_package(&paths.workspace, "fixture-tool");
-    // The deterministic filesystem conflict: a regular file where
-    // `PythonToolStore` must create `python-tools/packages`.
     let environments = paths.environment_store_root_for(&ConversationId::new(
         "conv_9add3a87-aac5-73c8-8191-ffa50f4b3d32",
     ));
@@ -254,13 +225,13 @@ async fn unselected_python_never_opens_its_unusable_store() {
 
     let runtime = LocalConversationRuntime::compose(&(paths).resolve(), &dependencies())
         .await
-        .expect("a Python store initialization failure must not terminate composition");
+        .expect("a conflicting host package store must not terminate composition");
     let snapshot = attach_snapshot(&runtime);
 
-    assert!(matches!(
+    assert_eq!(
         source_state(&snapshot, &python_source("fixture-tool")),
-        Some(CapabilitySourceStateView::Unprepared)
-    ));
+        Some(CapabilitySourceStateView::Ready)
+    );
     assert!(
         runtime
             .runtime()
@@ -330,7 +301,10 @@ fn base_only_capability_setup_is_structurally_independent_of_python_storage() {
         .prepare_base_only_candidate()
         .expect("base-only preparation must not depend on Python storage");
     let snapshot = coordinator.commit(candidate).expect("base-only commit");
-    assert_eq!(snapshot.tool_registry().names(), ["codemode"]);
+    assert_eq!(
+        snapshot.tool_registry().names(),
+        ["tool_search", "codemode"]
+    );
     assert_eq!(snapshot.available_tools().tools(), []);
     let repeated = coordinator.prepare_base_only_candidate().unwrap();
     assert_eq!(
@@ -416,7 +390,7 @@ mod mcp {
     use rustx::tools::mcp::fixture::{self, FixtureServer, PROTOCOL_VERSIONS_ENV};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    use super::{dependencies, execute_committed_tool, prove_native_tool_executes_with, startup};
+    use super::{dependencies, prove_native_tool_executes_with, startup};
 
     const LIVENESS: std::time::Duration = std::time::Duration::from_mins(2);
     const STARTUP_GATE_ENV: &str = "RUSTX_ISSUE81_STARTUP_GATE";
@@ -595,12 +569,17 @@ mod mcp {
                 },
             }),
         );
-        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "sources": {"good": {"exposure":"direct","selection":"all"}, "bad": {"exposure":"direct","selection":"all"}}}}}))
-        .unwrap()
+        crate::launch_fixture::require_mcp_leaf(
+            &root.join("workspace"),
+            "inspect_good",
+            "good",
+            "echo",
+        );
+        super::SESSION_TOML.to_owned()
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn failing_direct_source_rejects_the_entire_candidate() {
+    async fn offline_source_cannot_block_a_required_healthy_leaf() {
         if serve_delayed_startup_fixture(StartupCompletion::ListTools).await {
             return;
         }
@@ -611,41 +590,12 @@ mod mcp {
             .display()
             .to_string();
         let args = fixture::fixture_spawn_args(
-            "capability_startup::mcp::failing_direct_source_rejects_the_entire_candidate",
+            "capability_startup::mcp::offline_source_cannot_block_a_required_healthy_leaf",
         );
         let session =
             session_with_two_servers(root.path(), &program, &args, gate.local_addr().unwrap());
         let (_canonical, paths) = startup(&root, &session);
 
-        let mut composing = tokio::spawn(async move {
-            HeadlessConversationRuntime::compose(&paths.resolve(), &dependencies()).await
-        });
-        let mut peer = held_startup(&gate, &mut composing).await;
-        release_startup(&mut peer).await;
-        let error = tokio::time::timeout(LIVENESS, composing)
-            .await
-            .expect("composition settles after discovery")
-            .expect("composition task")
-            .expect_err("failed Direct source refuses the candidate");
-        assert!(
-            matches!(&error, rustx::local_runtime::LocalRuntimeError::Capability { detail }
-            if detail.contains("SourceUnavailable") && detail.contains("selector: \"bad\"")),
-            "{error}"
-        );
-
-        let mut corrected: toml::Value = session.parse().unwrap();
-        corrected["agent"]["tools"]["sources"]
-            .as_table_mut()
-            .unwrap()
-            .remove("bad");
-        let recovered = tempfile::tempdir().expect("fresh runtime root");
-        session_with_two_servers(
-            recovered.path(),
-            &program,
-            &args,
-            gate.local_addr().unwrap(),
-        );
-        let (_canonical, paths) = startup(&recovered, &toml::to_string(&corrected).unwrap());
         let mut composing = tokio::spawn(async move {
             HeadlessConversationRuntime::compose(&paths.resolve(), &dependencies()).await
         });
@@ -675,22 +625,8 @@ mod mcp {
                 .all(|source| matches!(source, rustx::capabilities::ToolSourceId::Mcp(_)))
         );
         let snapshot = runtime.capability().current_snapshot();
-        let definitions = snapshot.tool_registry().definitions();
-        for name in ["echo", "mutate", "slow", "bash"] {
-            assert!(definitions.iter().any(|tool| tool.name == name));
-        }
-        let result = execute_committed_tool(
-            runtime.capability(),
-            runtime.tool_runtime(),
-            "echo",
-            serde_json::json!({}),
-        )
-        .await;
-        assert!(
-            serde_json::to_string(&result.content)
-                .unwrap()
-                .contains("fixture echo")
-        );
+        assert!(snapshot.tool_registry().names().contains(&"bash"));
+        assert!(!snapshot.tool_registry().names().contains(&"echo"));
         tokio::time::timeout(LIVENESS, async {
             peer.write_u8(3).await.expect("query discovery count");
             assert_eq!(peer.read_u64().await.unwrap(), 1);
@@ -734,7 +670,7 @@ mod mcp {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn no_shared_mcp_revision_rejects_direct_admission() {
+    async fn no_shared_mcp_revision_closes_the_affected_source() {
         if serve_delayed_startup_fixture(StartupCompletion::Discover).await {
             return;
         }
@@ -745,7 +681,7 @@ mod mcp {
             .display()
             .to_string();
         let args = fixture::fixture_spawn_args(
-            "capability_startup::mcp::no_shared_mcp_revision_rejects_direct_admission",
+            "capability_startup::mcp::no_shared_mcp_revision_closes_the_affected_source",
         );
         crate::launch_fixture::write_mcp(
             &root.path().join("workspace"),
@@ -761,25 +697,37 @@ mod mcp {
                 },
             }),
         );
-        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "sources": {"alien": {"exposure":"direct","selection":"all"}}}}}))
-        .unwrap();
-        let (_canonical, paths) = startup(&root, &session);
-
+        let (_, paths) = startup(&root, super::SESSION_TOML);
+        crate::launch_fixture::require_mcp_leaf(&paths.workspace, "inspect_alien", "alien", "echo");
         let mut composing = tokio::spawn(async move {
             HeadlessConversationRuntime::compose(&paths.resolve(), &dependencies()).await
         });
         let mut peer = held_startup(&gate, &mut composing).await;
         release_startup(&mut peer).await;
-        let error = tokio::time::timeout(LIVENESS, composing)
+        let runtime = tokio::time::timeout(LIVENESS, composing)
             .await
-            .expect("composition settles after discovery")
-            .expect("composition task")
-            .expect_err("failed Direct source refuses the candidate");
-        assert!(
-            matches!(&error, rustx::local_runtime::LocalRuntimeError::Capability { detail }
-            if detail.contains("SourceUnavailable") && detail.contains("selector: \"alien\"") && detail.len() < 4096),
-            "{error}"
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let source = rustx::capabilities::ToolSourceId::Mcp(
+            rustx::runtime::identity::McpServerId::new("alien"),
         );
+        let availability = runtime.capability().availability();
+        let rustx::capabilities::CapabilitySourceState::Unavailable { reason } =
+            &availability[&source]
+        else {
+            panic!("invalid MCP must be unavailable")
+        };
+        assert!(reason.len() < 4096);
+        assert!(
+            runtime
+                .capability()
+                .current_snapshot()
+                .tool_registry()
+                .names()
+                .contains(&"bash")
+        );
+        runtime.shutdown().await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -819,25 +767,37 @@ mod mcp {
                 },
             }),
         );
-        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "sources": {"loud": {"exposure":"direct","selection":"all"}}}}}))
-        .unwrap();
-        let (_canonical, paths) = startup(&root, &session);
-
+        let (_, paths) = startup(&root, super::SESSION_TOML);
+        crate::launch_fixture::require_mcp_leaf(&paths.workspace, "inspect_loud", "loud", "echo");
         let mut composing = tokio::spawn(async move {
             HeadlessConversationRuntime::compose(&paths.resolve(), &dependencies()).await
         });
         let mut peer = held_startup(&gate, &mut composing).await;
         release_startup(&mut peer).await;
-        let error = tokio::time::timeout(LIVENESS, composing)
+        let runtime = tokio::time::timeout(LIVENESS, composing)
             .await
-            .expect("composition settles after discovery")
-            .expect("composition task")
-            .expect_err("failed Direct source refuses the candidate");
-        assert!(
-            matches!(&error, rustx::local_runtime::LocalRuntimeError::Capability { detail }
-            if detail.contains("SourceUnavailable") && detail.contains("selector: \"loud\"") && detail.contains("[truncated]") && detail.len() < 4096),
-            "{error}"
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let source = rustx::capabilities::ToolSourceId::Mcp(
+            rustx::runtime::identity::McpServerId::new("loud"),
         );
+        let availability = runtime.capability().availability();
+        let rustx::capabilities::CapabilitySourceState::Unavailable { reason } =
+            &availability[&source]
+        else {
+            panic!("invalid MCP must be unavailable")
+        };
+        assert!(reason.len() < 4096);
+        assert!(
+            runtime
+                .capability()
+                .current_snapshot()
+                .tool_registry()
+                .names()
+                .contains(&"bash")
+        );
+        runtime.shutdown().await.unwrap();
     }
 }
 
@@ -915,13 +875,9 @@ async fn the_process_stays_alive_and_serves_when_optional_capabilities_fail() {
         "from fastmcp import FastMCP\nmcp = FastMCP('broken')\n",
     )
     .expect("server source without the required requirements.txt");
-    let session = serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "sources": {"exa": {"exposure":"disabled","selection":"all"}, "python:broken-tool": {"exposure":"disabled","selection":"all"}}}}});
     crate::launch_fixture::write_document(
         &root.path().join("rustx.toml"),
-        &format!(
-            "{}\n{MODELS_TOML}",
-            toml::to_string_pretty(&session).unwrap()
-        ),
+        &format!("{SESSION_TOML}\n{MODELS_TOML}"),
     );
     let thread_id = rustx::local_runtime::session_controller::SessionController::open(
         &root.path().join("private"),

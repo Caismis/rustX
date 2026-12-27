@@ -289,6 +289,26 @@ fn private_home() -> tempfile::TempDir {
 }
 
 #[tokio::test]
+async fn transport_uses_refresh_but_cannot_adopt_a_regranted_account() {
+    let home = private_home();
+    let (url, _) = provider().await;
+    let account = grant(home.path(), &url);
+    authorize(&account, true).await;
+    let transport = account.clone().for_transport(std::sync::Arc::default());
+    assert_eq!(transport.token().await.unwrap(), "access-first");
+    transport.reject("access-first").await.unwrap();
+    assert_eq!(transport.token().await.unwrap(), "access-next");
+    account.disconnect().await.unwrap();
+    authorize(&account, true).await;
+    assert_eq!(transport.token().await, Err(Outcome::Expired));
+    assert_eq!(
+        transport.reject("access-first").await,
+        Err(Outcome::Expired)
+    );
+    assert_eq!(account.token().await.unwrap(), "access-first");
+}
+
+#[tokio::test]
 async fn different_owners_overrides_and_late_rejections_are_isolated() {
     let home = private_home();
     let (url, _) = provider().await;

@@ -294,8 +294,6 @@ agents = []
 model = "emulator/workflow-model"
 
 
-[agent.tools]
-native = {read = 'direct'}
 "#;
 
 const ENABLE: &str = "approval_mode = \"full_access\"\n[agent]\nworkflows = [\"review_pr\"]\n";
@@ -951,7 +949,14 @@ impl Driver {
         );
         assert!(resources.delegatable_agents().is_empty());
 
-        let tools = resources.capability().tool_registry().names();
+        assert!(
+            !resources
+                .capability()
+                .tool_registry()
+                .names()
+                .contains(&"review_pr")
+        );
+        let tools = resources.capability().script_registry().names();
         assert!(tools.contains(&"review_pr"));
         assert!(
             resources
@@ -2165,16 +2170,19 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
             _ => None,
         })
         .unwrap();
-    let [rustx::tools::types::ToolResultContent::Json { value: output }] =
-        outer.result.content.as_slice()
-    else {
-        panic!(
-            "the Workflow result is one JSON part: {:?}",
-            outer.result.content
-        )
-    };
+    let output = outer
+        .result
+        .content
+        .iter()
+        .find_map(|part| {
+            let rustx::tools::types::ToolResultContent::Text(block) = part else {
+                return None;
+            };
+            serde_json::from_str::<serde_json::Value>(&block.text).ok()
+        })
+        .expect("script returns the exact Workflow output");
     assert_eq!(
-        *output,
+        output,
         if exhausted {
             serde_json::json!({
                 "passed": false,

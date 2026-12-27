@@ -766,6 +766,9 @@ async fn bound_stdio_startup_stderr_is_redacted_or_omitted() {
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         };
@@ -868,6 +871,9 @@ for raw in sys.stdin:
         },
         policy: ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: std::collections::BTreeMap::new(),
         plugin: None,
     };

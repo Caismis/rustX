@@ -182,7 +182,8 @@ fn fixture_with_executor(
     input: &Inputs<'_>,
     executor: Arc<dyn ToolExecutor>,
 ) -> ScheduledWorkflowPreparation {
-    let configuration_source = "[agent]\nworkflows=['scheduled']\n[agent.model]\nmodel='local/model'\n[agent.tools]\nnative={}\n";
+    let configuration_source =
+        "[agent]\nworkflows=['scheduled']\n[agent.model]\nmodel='local/model'\n";
     let mut config = crate::local_runtime::config::CurrentRuntimeConfig::from_toml_slice(
         configuration_source.as_bytes(),
     )
@@ -636,6 +637,9 @@ fn scheduled_workflow_source_identity_excludes_native_credential_values() {
         },
         policy: ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: std::collections::BTreeMap::new(),
         plugin: None,
     };

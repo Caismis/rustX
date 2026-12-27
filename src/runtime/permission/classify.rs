@@ -45,7 +45,7 @@ pub fn classify_tool_kind(
         return (BuiltinToolKind::ProgrammaticOrchestration, None);
     }
     match tool_name {
-        "read" | "find" | "ls" | "grep" => (BuiltinToolKind::NativeRead, None),
+        "read" | "find" | "ls" | "grep" | "tool_search" => (BuiltinToolKind::NativeRead, None),
         "write" | "edit" => {
             if is_workspace_plan_file(hints.workspace_root, hints.mutation_target) {
                 (BuiltinToolKind::PlanFileMutation, None)

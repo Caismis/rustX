@@ -8,7 +8,7 @@ use crate::message::types::{AssistantContentBlock, MessageBlock, UserContentBloc
 use crate::model::event::ModelEvent;
 use crate::model::finish::ModelFinishReason;
 use crate::model::types::{ModelProtocol, ModelRequest};
-use crate::runtime::identity::{McpServerId, ToolCallId, ToolId};
+use crate::runtime::identity::{ToolCallId, ToolId};
 use crate::scripted_suites::support::fake::{FakeModel, FakeStep, fake_model};
 use crate::scripted_suites::support::model::{
     FixtureModel, ScriptedAdapterFactory, fixture_registry,
@@ -40,7 +40,11 @@ fn paths(root: &std::path::Path, workspace: std::path::PathBuf) -> LaunchFixture
     }
 }
 
-fn mcp_call_script(tool_id: &ToolId, arguments: serde_json::Value) -> Vec<FakeStep> {
+fn echo_script(arguments: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"code": format!("return await tools.mcp__fixture__fixture_echo({arguments});")})
+}
+
+fn mcp_call_script(tool_id: &ToolId, arguments: &serde_json::Value) -> Vec<FakeStep> {
     let call_id = ToolCallId::new("mcp-call-163");
     vec![
         FakeStep::Emit(ModelEvent::Started),
@@ -49,7 +53,7 @@ fn mcp_call_script(tool_id: &ToolId, arguments: serde_json::Value) -> Vec<FakeSt
             call: ToolCallStart {
                 id: call_id.clone(),
                 tool_id: tool_id.clone(),
-                name: TOOL_NAME.to_owned(),
+                name: "codemode".to_owned(),
             },
         }),
         FakeStep::Emit(ModelEvent::ToolCallCompleted {
@@ -57,8 +61,8 @@ fn mcp_call_script(tool_id: &ToolId, arguments: serde_json::Value) -> Vec<FakeSt
             call: ToolCall {
                 id: call_id,
                 tool_id: tool_id.clone(),
-                name: TOOL_NAME.to_owned(),
-                arguments,
+                name: "codemode".to_owned(),
+                arguments: echo_script(arguments),
                 arguments_error: None,
             },
         }),
@@ -115,11 +119,10 @@ async fn compose_fixture_observed(
     )
     .expect("subagent instructions");
 
-    let server_id = McpServerId::new(SERVER_NAME);
-    let tool_id = ToolId::new(crate::tools::mcp::mcp_tool_id(&server_id, TOOL_NAME));
+    let tool_id = ToolId::new(crate::tools::code_mode::TOOL_ID);
     let model = fake_model(
         scripts
-            .unwrap_or_else(|| vec![mcp_call_script(&tool_id, arguments), final_answer_script()]),
+            .unwrap_or_else(|| vec![mcp_call_script(&tool_id, &arguments), final_answer_script()]),
     );
     if let Some(observed) = observed_model {
         let _ = observed.send(model.clone());
@@ -161,7 +164,7 @@ compat = { chat_reasoning_replay = "omit" }
 
                     "tools": {"native": {"read": "direct"}},
                 },
-            }}, "agent": {"model": {"model": "scripted/scripted"}, "tools": {"mode":"direct", "native": {"read": "direct"}, "sources": {SERVER_NAME: {"exposure":"direct","selection":[TOOL_NAME]}}}, "agents": [TEST_AGENT]}});
+            }}, "agent": {"model": {"model": "scripted/scripted"}, "agents": [TEST_AGENT]}});
     if let Some(endpoint) = mcp_endpoint {
         config_document["mcp_servers"][SERVER_NAME] = serde_json::json!({"url": endpoint});
     }
@@ -290,14 +293,21 @@ async fn named_subagent_and_mcp_share_one_frozen_parent_generation() {
     assert_eq!(requests[0].tools, frozen_tools);
     assert_eq!(requests[1].tools, requests[0].tools);
     let names = request_tool_names(&requests[0]);
-    assert!(names.iter().any(|name| name == "subagent"), "{names:?}");
-    assert!(names.iter().any(|name| name == TOOL_NAME), "{names:?}");
+    assert!(!names.iter().any(|name| name == "subagent"), "{names:?}");
+    assert!(
+        request_surface
+            .capability()
+            .script_registry()
+            .names()
+            .contains(&"subagent")
+    );
+    assert!(!names.iter().any(|name| name == TOOL_NAME), "{names:?}");
 
     let expected_call = ToolCall {
         id: ToolCallId::new("mcp-call-163"),
         tool_id: fixture.tool_id.clone(),
-        name: TOOL_NAME.to_owned(),
-        arguments: serde_json::json!({}),
+        name: "codemode".to_owned(),
+        arguments: echo_script(&serde_json::json!({})),
         arguments_error: None,
     };
     let ledger = fixture
@@ -386,8 +396,8 @@ async fn malformed_mcp_arguments_remain_a_normal_preflight_rejection() {
         ToolCall {
             id: expected_call_id.clone(),
             tool_id: fixture.tool_id.clone(),
-            name: TOOL_NAME.to_owned(),
-            arguments: serde_json::json!({"unexpected": true}),
+            name: "codemode".to_owned(),
+            arguments: echo_script(&serde_json::json!({"unexpected": true})),
             arguments_error: None,
         }
     );
@@ -404,8 +414,7 @@ async fn malformed_mcp_arguments_remain_a_normal_preflight_rejection() {
             tool_result.result.status
         );
     };
-    assert!(error.contains("canonical schema"));
-    assert!(error.contains("unexpected"));
+    assert!(error.contains("unexpected"), "{error}");
     assert_eq!(
         std::fs::read_to_string(&fixture.echo_call_count_file)
             .unwrap_or_default()
@@ -422,10 +431,12 @@ async fn malformed_mcp_arguments_remain_a_normal_preflight_rejection() {
             if tool.tool_call_id == expected_call_id
     )));
     let events = journal(&fixture);
-    assert!(
-        !events
+    assert_eq!(
+        events
             .iter()
-            .any(|event| matches!(event, RuntimeEvent::ToolExecutionStarted { .. }))
+            .filter(|event| matches!(event, RuntimeEvent::ToolExecutionStarted { .. }))
+            .count(),
+        1
     );
     assert!(events.iter().any(|event| matches!(
         event,
@@ -529,33 +540,21 @@ async fn headless_startup_server(
 }
 
 #[tokio::test]
-async fn first_request_waits_for_complete_selected_mcp_discovery() {
+async fn first_request_leaves_mcp_discovery_cold() {
     let gate = Arc::new(crate::tools::mcp::test_sync::ConnectOwnershipPause::default());
     let (endpoint, server, control) = headless_startup_server(gate.clone()).await;
     let (model_tx, model_rx) = tokio::sync::oneshot::channel();
     let loading = tokio::spawn(async move {
         compose_fixture_observed(
-            "local_runtime::composition::tests::first_request_waits_for_complete_selected_mcp_discovery",
-            serde_json::json!({}), Some(vec![final_answer_script()]), Some(&endpoint), Some(model_tx),
-        ).await
+            "local_runtime::composition::tests::first_request_leaves_mcp_discovery_cold",
+            serde_json::json!({}),
+            Some(vec![final_answer_script()]),
+            Some(&endpoint),
+            Some(model_tx),
+        )
+        .await
     });
     let model = model_rx.await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(15), gate.wait_entered())
-        .await
-        .unwrap();
-    tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_secs(60)).await;
-    tokio::task::yield_now().await;
-    assert!(
-        !loading.is_finished(),
-        "selected MCP discovery remains a startup prerequisite"
-    );
-    assert_eq!(
-        model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
-    );
-    tokio::time::resume();
-    gate.release();
     let fixture = tokio::time::timeout(std::time::Duration::from_secs(15), loading)
         .await
         .unwrap()
@@ -574,8 +573,9 @@ async fn first_request_waits_for_complete_selected_mcp_discovery() {
         .unwrap();
     let requests = model.requests();
     assert_eq!(requests.len(), 1);
-    assert!(request_tool_names(&requests[0]).contains(&TOOL_NAME.to_owned()));
-    assert_eq!(control.lists.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(!request_tool_names(&requests[0]).contains(&TOOL_NAME.to_owned()));
+    assert_eq!(control.lists.load(std::sync::atomic::Ordering::SeqCst), 0);
+    gate.release();
     fixture.runtime.shutdown().await.unwrap();
     server.abort();
     let _ = server.await;
@@ -583,7 +583,7 @@ async fn first_request_waits_for_complete_selected_mcp_discovery() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn headless_first_submission_waits_ten_seconds_for_exact_selected_tools() {
+async fn headless_first_submission_keeps_mcp_cold() {
     use crate::scripted_suites::common::{FixtureReply, FixtureServer as ProviderServer};
 
     let gate = Arc::new(crate::tools::mcp::test_sync::ConnectOwnershipPause::default());
@@ -608,8 +608,7 @@ async fn headless_first_submission_waits_ten_seconds_for_exact_selected_tools() 
     crate::launch_fixture::write_document(
         &root.path().join("rustx.toml"),
         &toml::to_string_pretty(&serde_json::json!({
-            "agent":{"model":{"model":"scripted/scripted"},
-                "tools":{"native": {"read": "direct"},"sources":{SERVER_NAME:{"exposure":"direct","selection":[TOOL_NAME]}}}},
+            "agent":{"model":{"model":"scripted/scripted"}},
             "providers":{"scripted":{"protocol":"openai_chat_completions","base_url":provider.url("/v1"),"api_key":"fixture"}},
             "models":{"scripted/scripted":{"provider":"scripted","id":"scripted",
                 "context_window":1_000_000,
@@ -620,7 +619,6 @@ async fn headless_first_submission_waits_ten_seconds_for_exact_selected_tools() 
         .unwrap(),
     );
     let launch = paths(root.path(), workspace).resolve();
-    let submitted_at = tokio::time::Instant::now();
     let loading = tokio::spawn(async move {
         crate::local_runtime::HeadlessConversationRuntime::compose_and_submit(
             &launch,
@@ -631,22 +629,6 @@ async fn headless_first_submission_waits_ten_seconds_for_exact_selected_tools() 
         )
         .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(15), gate.wait_entered())
-        .await
-        .unwrap();
-    // The real execution client uses std::time deadlines, including during
-    // shutdown. Advancing Tokio's clock leaves those deadlines in the past
-    // even after resume. Count composition time toward the same ten seconds.
-    let elapsed_wait = std::time::Duration::from_secs(10);
-    tokio::time::sleep_until(submitted_at + elapsed_wait).await;
-    assert!(submitted_at.elapsed() >= elapsed_wait);
-    assert!(
-        !loading.is_finished(),
-        "headless initialization settled before selected MCP discovery was released: {:?}",
-        loading.await
-    );
-    assert_eq!(provider.request_bodies(), [] as [std::string::String; 0]);
-    gate.release();
     let runtime = tokio::time::timeout(std::time::Duration::from_secs(15), loading)
         .await
         .unwrap()
@@ -668,10 +650,20 @@ async fn headless_first_submission_waits_ten_seconds_for_exact_selected_tools() 
         .map(|tool| tool["function"]["name"].as_str().unwrap())
         .collect();
     names.sort_unstable();
-    let mut expected = [TOOL_NAME, "read", "codemode"];
+    let mut expected = [
+        "read",
+        "write",
+        "bash",
+        "edit",
+        "present",
+        "ask_user_question",
+        "tool_search",
+        "codemode",
+    ];
     expected.sort_unstable();
     assert_eq!(names, expected);
-    assert_eq!(control.lists.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(control.lists.load(std::sync::atomic::Ordering::SeqCst), 0);
+    gate.release();
     assert!(
         runtime
             .tool_runtime()

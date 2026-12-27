@@ -470,11 +470,20 @@ pub fn fixture_tool_selection(
     tools: &rustx::tools::executor::ToolRegistry,
 ) -> rustx::capabilities::selection::ToolSelectionDocument {
     use rustx::capabilities::selection::{
-        BUILTIN_TOOL_NAMES, SourceExposure, ToolSelectionDocument,
+        BUILTIN_TOOL_NAMES, CodeMode, SourceExposure, ToolSelectionDocument,
+    };
+    let definitions = tools.definitions();
+    let mode = if definitions
+        .iter()
+        .any(|tool| matches!(tool.origin, rustx::tools::types::ToolOrigin::Host { .. }))
+    {
+        CodeMode::Direct
+    } else {
+        CodeMode::default()
     };
     ToolSelectionDocument {
-        native: tools
-            .definitions()
+        mode,
+        native: definitions
             .into_iter()
             .filter(|tool| {
                 tool.origin == rustx::tools::types::ToolOrigin::Builtin

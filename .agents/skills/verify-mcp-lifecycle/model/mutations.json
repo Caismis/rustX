@@ -1,4 +1,6 @@
 [
+  ["FreshEnqueue", "state.grant = state.admitted[r]", "state.grant # 0"],
+  ["lean:renewed_grant_rejects_old_handle", "(renewal : admitted < renewed)", "(renewal : admitted ≤ renewed)"],
   ["DrainSettles", "/\\ state.closing /\\ state.phase = \"suspended\"", "/\\ FALSE"],
   ["NoForgottenSettlement", "!.phase = \"drainCleanup\"", "!.phase = \"closed\""],
   ["NoForgottenSettlement", "!.unproven = ~proven, !.failure = ~proven", "!.unproven = ~proven, !.failure = FALSE"],

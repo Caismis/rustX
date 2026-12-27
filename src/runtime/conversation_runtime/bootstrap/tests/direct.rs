@@ -151,13 +151,13 @@ async fn direct_addition_waits_through_reopen_retry_and_guessed_calls_until_comp
         assert_eq!(
             current
                 .effective_system_prompt
-                .contains("api() in codemode to find an available file reader"),
+                .contains("tool_search to find an available file reader"),
             step != 3
         );
         if step == 1 {
             assert_eq!(turns[0].messages, turns[1].messages);
             let visible = serde_json::to_string(&turns[2].messages).unwrap();
-            assert!(visible.contains("not declared"));
+            assert!(visible.contains("No call was made") && visible.contains("tools.read(args)"));
             assert!(visible.contains("Added script tool read"));
             assert!(!visible.contains("PRIVATE_BODY"));
         }
@@ -268,36 +268,30 @@ async fn direct_schema_replacement_rejects_old_arguments_without_exposing_pendin
 
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn code_mode_background_discovery_preserves_adapter_prefix_and_global_search() {
+async fn code_mode_targeted_discovery_preserves_adapter_prefix_and_global_search() {
     use crate::capabilities::selection::{
         SourceExposure, SourcePolicyDocument, SourceToolSelection,
     };
     use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
     let directory = tempfile::tempdir().unwrap();
     let peer = HttpFixture::start(HttpFixtureControl::new()).await;
-    let script = |id, code: &str| {
-        call(
-            id,
-            "codemode",
-            crate::tools::code_mode::TOOL_ID,
-            json!({"code":code}),
-        )
-    };
     let mut requests = Vec::new();
-    for (task, code) in [
-        (
-            "global",
-            "return 'global-' + JSON.stringify(await searchTools('echo'))",
-        ),
-        (
-            "named",
-            "const hits = await searchTools('echo', {namespace:'mcp__fixture'}); text(hits); return await tools.read({})",
-        ),
-    ] {
+    for task in ["global", "named"] {
         let named = task == "named";
+        let args = if named {
+            json!({"namespace":"mcp__fixture","query":"echo"})
+        } else {
+            json!({"query":"echo"})
+        };
+        let lookup = call(
+            task,
+            "tool_search",
+            crate::tools::code_mode::SEARCH_ID,
+            args,
+        );
         let (runtime, model) = headless_runtime_with_options(
             &directory,
-            vec![script(task, code), one_turn_script()],
+            vec![lookup, one_turn_script()],
             named.then(|| {
                 let mut registry = ToolRegistry::new();
                 FakeTool::new(
@@ -327,23 +321,10 @@ async fn code_mode_background_discovery_preserves_adapter_prefix_and_global_sear
         )
         .await;
         runtime.activate();
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while !runtime
-                .capability()
-                .current_snapshot()
-                .code_mode_directory()
-                .unwrap()
-                .render()
-                .contains("fixture vocabulary")
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        assert_eq!(peer.control.catalog_reads(), 0);
         runtime.submit_inbound(text_content(task)).await.unwrap();
         await_settled_ledger(&runtime, 0).await;
-        assert_eq!(peer.control.catalog_reads(), 1);
+        assert_eq!(peer.control.catalog_reads(), u32::from(named));
         let turns = model.requests();
         assert_eq!(turns.len(), 2);
         assert!(!turns[0].tools.iter().any(|tool| tool.name == "read"));
@@ -351,14 +332,14 @@ async fn code_mode_background_discovery_preserves_adapter_prefix_and_global_sear
         runtime.shutdown().await.unwrap();
     }
     let result = serde_json::to_string(&requests[3].messages).unwrap();
-    assert!(result.contains("script-only-receipt"), "{result}");
     let echo = peer.control.echo().replace('-', "_");
+    let first = serde_json::to_string(&requests[1].messages).unwrap();
+    assert!(first.contains("pending") && !first.contains(&echo));
     assert!(
-        serde_json::to_string(&requests[1].messages)
-            .unwrap()
-            .contains(&echo)
+        result.contains(&echo) && !result.contains("fixture vocabulary"),
+        "{result}"
     );
-    assert!(result.contains(&echo), "{result}");
+    assert_eq!(peer.control.accepted_calls(), 0);
     assert_wire_prefix(&requests).await;
     peer.shutdown().await;
 }
@@ -444,4 +425,102 @@ async fn code_mode_correction_reaches_the_next_request_without_repeating_work() 
     );
     assert_eq!(calls.borrow().len(), 1);
     runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provider_menu_and_first_lookup_are_bounded_across_catalog_sizes() {
+    use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument};
+    use crate::model::adapter::gateway_headers::tests::capture_bodies;
+    use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
+    struct FixedClock;
+    impl crate::context::AgentStatusClock for FixedClock {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            chrono::DateTime::UNIX_EPOCH
+        }
+    }
+
+    let workspace = tempfile::tempdir().unwrap();
+    let mut previous = Vec::new();
+    for count in [1, 1000] {
+        let mut control = HttpFixtureControl::new();
+        control.paginated_tools = Some(count);
+        let peer = HttpFixture::start(control).await;
+        let lookup = call(
+            "lookup",
+            "tool_search",
+            crate::tools::code_mode::SEARCH_ID,
+            json!({"namespace":"mcp__fixture","query":"tool_00000","limit":1}),
+        );
+        let mut policy = SourcePolicyDocument::DIRECT_ALL;
+        policy.exposure = SourceExposure::CodeMode;
+        let directory = tempfile::tempdir_in(workspace.path()).unwrap();
+        let (runtime, model) = headless_runtime_with_options(
+            &directory,
+            vec![lookup, one_turn_script()],
+            None,
+            None,
+            HeadlessRuntimeOptions {
+                mcp_servers: [(
+                    crate::runtime::identity::McpServerId::new("fixture"),
+                    peer.binding(),
+                )]
+                .into(),
+                source_policy: policy,
+                status_engine: crate::context::AgentStatusEngine::new(
+                    crate::context::AgentStatusConfig::default(),
+                    std::sync::Arc::new(FixedClock),
+                ),
+                ..HeadlessRuntimeOptions::default()
+            },
+        )
+        .await;
+        runtime.activate();
+        assert_eq!(peer.control.catalog_reads(), 0);
+        runtime
+            .submit_inbound(text_content("Locate tool_00000"))
+            .await
+            .unwrap();
+        await_settled_ledger(&runtime, 0).await;
+        let requests = model.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(peer.control.accepted_calls(), 0);
+        assert_eq!(peer.control.catalog_reads() as usize, count.div_ceil(16));
+        for (index, protocol) in [
+            ModelProtocol::OpenAiChatCompletions,
+            ModelProtocol::OpenAiResponses,
+            ModelProtocol::AnthropicMessages,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bodies = capture_bodies(protocol, &requests).await;
+            let first = &bodies[0];
+            let system = match protocol {
+                ModelProtocol::OpenAiChatCompletions => &first["messages"][0],
+                ModelProtocol::OpenAiResponses => &first["instructions"],
+                ModelProtocol::AnthropicMessages => &first["system"],
+            };
+            let size = |v: &Value| serde_json::to_vec(v).unwrap().len();
+            let tools = &first["tools"];
+            assert_eq!(tools, &bodies[1]["tools"]);
+            assert!(!system.to_string().contains("tool_00000"));
+            assert!(!tools.to_string().contains("tool_00000"));
+            assert!(bodies[1].to_string().contains("mcp__fixture__tool_00000"));
+            let normalized = first
+                .to_string()
+                .replace(directory.path().to_str().unwrap(), "<FIXTURE>");
+            let summary = (normalized, size(system), size(first));
+            if count == 1 {
+                previous.push(summary);
+            } else {
+                assert_eq!(summary, previous[index]);
+            }
+            eprintln!(
+                "{}",
+                json!({"protocol":protocol,"methods":count,"system_bytes":size(system),"tools_bytes":size(tools),"input_bytes":size(first),"follow_up_bytes":size(&bodies[1]),"requests":requests.len(),"business_calls":peer.control.accepted_calls()})
+            );
+        }
+        runtime.shutdown().await.unwrap();
+        peer.shutdown().await;
+    }
 }

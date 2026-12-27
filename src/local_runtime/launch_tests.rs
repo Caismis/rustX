@@ -735,7 +735,7 @@ fn cfg235_prospective_values_and_origins_equal_runtime_resolution() {
     assert_eq!(prospective.workspace, runtime.workspace);
     assert_eq!(prospective.runtime_root, runtime.runtime_root);
     assert!(
-        !prospective
+        prospective
             .inspection
             .main
             .as_ref()
@@ -1054,12 +1054,9 @@ async fn cfg235_probe_verifies_mcp_without_business_calls_and_respects_inert_sou
         false,
         json!({
             "enabled":{"url":fixture.endpoint},
-            "disabled":{"command":"must-never-execute"},
-            "unconfigured":{"command":"must-never-execute"}
+            "disabled":{"command":"must-never-execute","paused":true},
+            "unconfigured":{"command":"must-never-execute","selection":[]}
         }),
-    );
-    f.project(
-        json!({"agent":{"tools":{"sources":{"enabled":{"exposure":"direct","selection":"all"}}}}}),
     );
     std::fs::create_dir_all(f.host.launch_directory.join(".agents/tools/optional")).unwrap();
     let (report, launch) = super::diagnostics::inspect("doctor", &f.request, &f.host);
@@ -1098,7 +1095,6 @@ async fn doctor_refuses_replaced_workspace_before_preparation() {
     fixture.mcp(false, json!({
         "local": {"command": "/bin/sh", "args": ["-c", format!("touch -- {}", marker.display())]}
     }));
-    fixture.project(json!({"agent": {"tools": {"sources": {"local": {"exposure":"direct","selection":"all"}}}}}));
     let launch = analyze(&fixture.request, &fixture.host).unwrap();
     let prepared = plan(&launch, false);
     assert!(
@@ -1184,9 +1180,7 @@ with socket.socket(socket.AF_UNIX) as witness:
                 "args": ["-c", script, witness.to_str().unwrap()],
             }}),
         );
-        f.user(
-            json!({ "agent": {"model": {"model":"host/one"}, "tools":{"sources":{"owned":{"exposure":"direct","selection":"all"}}}}}),
-        );
+        f.user(json!({ "agent": {"model": {"model":"host/one"}}}));
         let launch = analyze(&f.request, &f.host).unwrap();
         let mut plan = plan(&launch, false);
         let expire = Arc::new(tokio::sync::Notify::new());
@@ -1259,9 +1253,6 @@ async fn cfg235_probe_close_is_awaited_and_failed_close_is_not_verified() {
     let fixture = HttpFixture::start_workspace(HttpFixtureControl::new()).await;
     let f = Fixture::new();
     f.mcp(false, json!({"owned":{"url":fixture.endpoint}}));
-    f.project(
-        json!({"agent":{"tools":{"sources":{"owned":{"exposure":"direct","selection":"all"}}}}}),
-    );
     let launch = analyze(&f.request, &f.host).unwrap();
     let mut plan = plan(&launch, false);
     let close = Arc::new(crate::tools::mcp::test_sync::CloseProbe::parking());
@@ -1373,7 +1364,7 @@ fn cfg235_incomplete_missing_explicit_workflow_and_credential_reference_states()
 }
 
 #[tokio::test]
-async fn cfg271_probe_cannot_turn_discovery_into_python_preparation() {
+async fn cfg271_probe_requires_explicit_authorization_for_python_preparation() {
     let f = Fixture::new();
     let package = f.host.launch_directory.join(".agents/tools/optional");
     std::fs::create_dir_all(&package).unwrap();
@@ -1381,14 +1372,20 @@ async fn cfg271_probe_cannot_turn_discovery_into_python_preparation() {
     std::fs::write(package.join("requirements.txt"), "").unwrap();
     f.project(json!({}));
     let launch = analyze(&f.request, &f.host).unwrap();
-    for authorized in [false, true, true] {
+    for authorized in [true, false] {
         let plan = super::probes::plan(&launch, authorized);
         let target = plan
             .targets
             .iter()
             .find(|target| target.target == "python:optional")
             .unwrap();
-        assert!(!target.admitted && !target.spawn_process && !target.prepare_environment);
+        assert_eq!(target.admitted, authorized);
+        assert_eq!(target.spawn_process, authorized);
+        assert_eq!(target.prepare_environment, authorized);
+        assert!(!launch.runtime_root.exists());
+        if authorized {
+            continue;
+        }
         let results =
             super::probes::execute(&launch, &plan, crate::runtime::CancellationSignal::new()).await;
         let result = results
@@ -1407,9 +1404,7 @@ async fn cfg235_probe_credential_use_and_failures_never_leak_values() {
     let fixture = HttpFixture::start(HttpFixtureControl::new()).await;
     let f = Fixture::new();
     f.mcp(true, json!({"secret":{"url":fixture.endpoint,"sensitive_headers":{"Authorization":"$CFG235_TOKEN"}}}));
-    f.user(
-        json!({ "agent": {"model": {"model":"host/one"}, "tools":{"sources":{"secret":{"exposure":"direct","selection":"all"}}}}}),
-    );
+    f.user(json!({ "agent": {"model": {"model":"host/one"}}}));
     let launch = analyze(&f.request, &f.host).unwrap();
     for present in [false, true] {
         let mut plan = super::probes::plan(&launch, false);
@@ -1716,31 +1711,15 @@ async fn cfg233_provider_binding_uses_launch_snapshot_and_ignores_unused_missing
 }
 
 #[tokio::test]
-async fn cfg3_direct_root_failures_reject_admission_without_evaluating_unused_sources() {
-    for (source, selection) in [
-        ("credential", json!("all")),
-        ("connection", json!(["echo"])),
-    ] {
-        let f = Fixture::new();
-        f.mcp(true, json!({
-            "credential":{"command":"/does/not/exist","sensitive_env":{"TOKEN":"$REQUIRED_KEY"}},
-            "connection":{"command":"/does/not/exist"},
-            "unused":{"command":"must-never-spawn","sensitive_env":{"TOKEN":"$IGNORED_KEY"}}
-        }));
-        f.project(
-            json!({"agent":{"tools":{"sources":{source:{"exposure":"direct","selection":selection}}}}}),
-        );
-        let error = compose_admitted(&f.resolve()).await.unwrap_err();
-        let LocalRuntimeError::Capability { detail } = error else {
-            panic!("failed Direct selection must reject the candidate: {error:?}");
-        };
-        assert!(detail.contains("SourceUnavailable"), "{detail}");
-        assert!(detail.contains(source), "{detail}");
-        if source == "credential" {
-            assert!(detail.contains("REQUIRED_KEY"), "{detail}");
-        }
-        assert!(!detail.contains("IGNORED_KEY"), "{detail}");
-    }
+async fn ordinary_root_does_not_require_a_live_mcp_catalog() {
+    let f = Fixture::new();
+    f.mcp(true, json!({
+        "credential":{"command":"/does/not/exist","sensitive_env":{"TOKEN":"$REQUIRED_KEY"}},
+        "connection":{"command":"/does/not/exist","selection":["echo"]},
+        "unused":{"command":"must-never-spawn","selection":[],"sensitive_env":{"TOKEN":"$IGNORED_KEY"}}
+    }));
+    let runtime = compose_admitted(&f.resolve()).await.unwrap();
+    runtime.shutdown().await.unwrap();
 }
 
 #[cfg(feature = "mcp-fixture")]
@@ -1791,10 +1770,7 @@ async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_i
     )
     .unwrap();
     f.project(json!({"agent": {
-        "tools": {"native": {"read":"direct"}, "sources": {
-            "offline": {"exposure": "code_mode", "selection": "all"},
-            "healthy": {"exposure": "code_mode", "selection": "all"}
-        }}, "workflows": ["example", "sibling"]
+        "workflows": ["example", "sibling"]
     }}));
 
     let launch = f.resolve();
@@ -1823,7 +1799,8 @@ async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_i
     assert!(resources.workflows().executable(&sibling).is_ok());
     let snapshot = product.capability().current_snapshot();
     let tools = snapshot.tool_registry().definitions();
-    for name in ["read", "sibling", crate::tools::code_mode::NAME] {
+    assert!(snapshot.script_registry().names().contains(&"sibling"));
+    for name in ["read", "tool_search", crate::tools::code_mode::NAME] {
         assert!(tools.iter().any(|tool| tool.name == name), "missing {name}");
     }
     assert!(!tools.iter().any(|tool| tool.name == "example"));
@@ -1844,13 +1821,14 @@ async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_i
     product.shutdown().await.unwrap();
 
     configure(false);
-    let error = compose_admitted_with_controller(&f.resolve(), &controller)
+    let product = compose_admitted_with_controller(&f.resolve(), &controller)
         .await
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("Code Mode source offline"),
-        "{error}"
-    );
+        .unwrap();
+    let resources = product.runtime().runtime_resources();
+    assert!(resources.workflows().executable(&broken).is_err());
+    assert!(resources.workflows().executable(&sibling).is_ok());
+    assert_eq!(fixture.control.accepted_calls(), 0);
+    product.shutdown().await.unwrap();
     fixture.shutdown().await;
 }
 
@@ -1868,19 +1846,19 @@ async fn unavailable_code_mode_source_keeps_its_required_hook_fail_closed() {
         true,
         json!({
             "offline": {"command":"/does/not/exist"},
-            "healthy": {"url":fixture.endpoint}
+            "healthy": {"url":fixture.endpoint, "selection":[fixture.control.echo()]}
         }),
     );
-    f.user(json!({
-        "agent": {"model": {"model":"host/one"}, "tools": {
-            "native": {"read":"direct"}, "sources": {
-                "offline": {"exposure": "code_mode", "selection": "all"},
-                "healthy": {"exposure": "direct", "selection": [fixture.control.echo()]}
-            }
-        }},
-        "hooks": [{"id":"required", "phase":"user_prompt_submit", "deadline_seconds":1,
-            "handler":{"type":"mcp_tool", "server":"offline", "tool":"decide", "arguments":{}}}]
-    }));
+    let hooks = f.host.home_directory.join("rustx/.agents/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(
+        hooks.join("required.toml"),
+        r#"phase = "user_prompt_submit"
+deadline_seconds = 1
+handler = { type="mcp_tool", server="offline", tool="decide", arguments={} }
+"#,
+    )
+    .unwrap();
     let launch = f.resolve();
     let config = launch.config();
     assert!(crate::runtime::hooks::mcp_authority(config, &config.hooks[0]).is_some());
@@ -1894,18 +1872,11 @@ async fn unavailable_code_mode_source_keeps_its_required_hook_fail_closed() {
     ));
     assert_eq!(
         availability[&ToolSourceId::Mcp(healthy.clone())],
-        CapabilitySourceState::Ready
+        CapabilitySourceState::Unprepared
     );
     let snapshot = product.capability().current_snapshot();
     assert!(snapshot.hook_mcp_binding(&offline).is_none());
-    let sibling = crate::tools::mcp::mcp_tool_id(&healthy, &fixture.control.echo());
-    assert!(
-        snapshot
-            .tool_registry()
-            .definitions()
-            .iter()
-            .any(|tool| tool.id.as_str() == sibling)
-    );
+    assert!(snapshot.mcp_servers().contains_key(&healthy));
     let result = product
         .runtime()
         .submit_inbound(vec![UserContentBlock::Text(TextBlock {
@@ -1915,7 +1886,7 @@ async fn unavailable_code_mode_source_keeps_its_required_hook_fail_closed() {
     assert!(
         matches!(result, Err(InboundAdmissionError::HookGate { reason }) if reason.contains("authorized current tool contract"))
     );
-    assert_eq!(fixture.control.catalog_reads(), 1);
+    assert_eq!(fixture.control.catalog_reads(), 0);
     assert_eq!(fixture.control.accepted_calls(), 0);
     product.shutdown().await.unwrap();
     fixture.shutdown().await;
@@ -2006,17 +1977,14 @@ async fn cfg233_http_credential_failure_redacts_peer_echo_and_configuration() {
         socket.write_all(format!("HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
     });
     f.mcp(true, json!({"authenticated":{"url":format!("http://{endpoint}/mcp"),"sensitive_headers":{"Authorization":"$AUTH"}}}));
-    f.user(json!({ "agent": {"model": {"model":"host/one"}, "tools": {"sources":{"authenticated":{"exposure":"direct","selection":"all"}}}}}));
+    f.user(json!({ "agent": {"model": {"model":"host/one"}}}));
     let launch = f.resolve();
-    let error = compose_admitted(&launch).await.unwrap_err();
+    let mut plan = super::probes::plan(&launch, false);
+    plan.hooks.credentials = Some(f.credentials.clone());
+    let error =
+        super::probes::execute(&launch, &plan, crate::runtime::CancellationSignal::new()).await;
     peer.await.unwrap();
-    let LocalRuntimeError::Capability { detail } = &error else {
-        panic!("failed authentication must reject Direct admission: {error:?}");
-    };
-    assert!(
-        detail.contains("SourceUnavailable") && detail.contains("authenticated"),
-        "{detail}"
-    );
+    assert_eq!(error[1].state, super::probes::ProbeState::Failed);
     assert!(!format!("{error:?} {launch:?}").contains(SENTINEL));
     assert!(
         !serde_json::to_string(launch.config())
@@ -2039,10 +2007,10 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
     assert_eq!(builtin.config.agent_id.as_str(), "rustx");
     assert_eq!(builtin.provenance["agent_id"], Origin::Builtin);
     f.mcp(true, json!({"service":{"command":"old-command","args":["old"]},"retained":{"command":"retained"}}));
-    f.user(json!({"agent_id": "user", "environment": {"USER_ENTRY":"one","REPLACED":"old"},  "subagents": {}, "agent": {"model": {"model":"host/one", "profile":"custom"}, "tools": {"native": {"read":"direct","bash":"direct"}}}}));
+    f.user(json!({"agent_id": "user", "environment": {"USER_ENTRY":"one","REPLACED":"old"},  "subagents": {}, "agent": {"model": {"model":"host/one", "profile":"custom"}}}));
     f.mcp(false, json!({"service":{"command":"new-command"}}));
     f.project(
-        json!({"environment": {"REPLACED":"new"},  "subagents": {}, "agent": {"model": {"model":"host/two"}, "tools": {"native": {}}}}),
+        json!({"environment": {"REPLACED":"new"},  "subagents": {}, "agent": {"model": {"model":"host/two"}}}),
     );
     let resolved = f.resolve();
     assert!(matches!(
@@ -2050,21 +2018,12 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
         Origin::Workspace { .. }
     ));
     assert_eq!(resolved.config.agent_id.as_str(), "user");
-    assert_eq!(
-        resolved
-            .config
-            .agent
-            .tools
-            .native
+    assert!(
+        !resolved
+            .provenance
             .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        ["bash", "read"]
+            .any(|key| key.starts_with("agent.tools"))
     );
-    assert!(matches!(
-        resolved.provenance["agent.tools.native.read"],
-        Origin::User { .. }
-    ));
     assert_eq!(resolved.config.environment.len(), 2);
     assert_eq!(resolved.config.environment["REPLACED"], "new");
     let service =
@@ -2098,8 +2057,8 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
         [] as [crate::runtime::subagent::catalog::SubagentName; 0]
     );
     assert_eq!(
-        empty.config.agent.tools.native.keys().collect::<Vec<_>>(),
-        ["bash", "read"]
+        empty.config.agent.tools.native,
+        resolved.config.agent.tools.native
     );
 }
 
@@ -2451,7 +2410,10 @@ fn workspace_authors_approval_mode_without_granting_root_tools() {
         resolved.config.approval_mode,
         crate::runtime::ApprovalMode::Plan
     );
-    assert!(resolved.config.agent.tools.native.is_empty());
+    assert_eq!(
+        resolved.config.agent.tools.native,
+        super::config::builtin_root_profile().tools.native
+    );
     assert!(matches!(
         resolved.provenance["approval_mode"],
         Origin::Workspace { .. }
@@ -2518,7 +2480,7 @@ async fn launch_freezes_discovered_skills_with_workspace_precedence() {
         )
         .unwrap();
     }
-    f.project(json!({"agent":{"tools":{"native": {"read":"direct"}}}}));
+    f.project(json!({}));
     let launch = f.resolve();
     let shared = launch
         .inspection
@@ -2750,10 +2712,10 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
     let f = Fixture::new();
     f.mcp(
         false,
-        json!({"optional": {"command": "must-never-spawn", "env": {"TOKEN": "SECRET_SOURCE_ENV"}}}),
+        json!({"optional": {"command": "must-never-spawn","selection":["inspect"], "env": {"TOKEN": "SECRET_SOURCE_ENV"}}}),
     );
     f.project(json!({
-        "agent": {"tools": {"native": {"read":"direct"}, "sources": {"optional": {"exposure":"direct","selection":["inspect"]}}}, "workflows": ["example"]}
+        "agent":{"workflows":["example"]}
     }));
     f.role(false, "reviewer", json!({"description":"Review", "tools":{"native": {"read":"direct"},"sources":{"absent":{"exposure":"direct","selection":["inspect"]}}}, "skills":["review"]}), "SECRET_AGENT_BODY");
     for root in [
@@ -2791,7 +2753,14 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
             .iter()
             .map(|tool| tool.name.as_str())
             .collect::<Vec<_>>(),
-        ["read"]
+        [
+            "ask_user_question",
+            "bash",
+            "edit",
+            "present",
+            "read",
+            "write"
+        ]
     );
 
     assert!(matches!(

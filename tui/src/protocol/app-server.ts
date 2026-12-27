@@ -70,7 +70,6 @@ export type {
   ConfigurationApplication,
   BoundedNames,
   ConfigurationChange,
-  NativeToolRemoval,
   SourceSettings,
   SourceTarget,
   AdmittedSettings,

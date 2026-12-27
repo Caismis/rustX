@@ -27,12 +27,12 @@ import type { ExtensionFamily } from './projection';
  * ---------------------------------------------------------------------------
  * provider    resolved   config/provider                 (not a selection)
  * model       resolved   config/model                    config/root_model
- * mcp         native     mcp                             config/source_tools
+ * mcp         native     mcp                             mcp
  * agent       native     agent                           config/agents
  * skill       native     none                            none
  * workflow    native     none                            config/workflows
- * python      native     none                            config/source_tools
- * native      n/a        config/native_tools   (it is the config)
+ * python      native     none                            none
+ * native      n/a        none                            none
  * ```
  *
  * `inventory` distinguishes where identities come from: `resolved` means the
@@ -53,7 +53,7 @@ export interface ResourceCapability {
   /** The `rustx.toml` semantic unit that makes this family available to the
    * root/default Agent, or `none` when the family has no selection concept.
    * It is always an independent mutation from `authoring`. */
-  readonly selection: 'source_tools' | 'agents' | 'workflows' | 'none';
+  readonly selection: 'mcp' | 'agents' | 'workflows' | 'none';
   /** Native reports a preparation/runtime status for identities of this family. */
   readonly preparation: boolean;
   /** Native reports per-identity diagnostics for this family. */
@@ -61,11 +61,11 @@ export interface ResourceCapability {
 }
 
 const capabilities: Readonly<Record<ExtensionFamily, ResourceCapability>> = {
-  mcp: { family: 'mcp', inventory: 'native', authoring: 'mcp', selection: 'source_tools', preparation: true, diagnostics: true },
+  mcp: { family: 'mcp', inventory: 'native', authoring: 'mcp', selection: 'mcp', preparation: true, diagnostics: true },
   agent: { family: 'agent', inventory: 'native', authoring: 'agent', selection: 'agents', preparation: false, diagnostics: true },
   skill: { family: 'skill', inventory: 'native', authoring: 'none', selection: 'none', preparation: false, diagnostics: true },
   workflow: { family: 'workflow', inventory: 'native', authoring: 'none', selection: 'workflows', preparation: true, diagnostics: true },
-  managed_python: { family: 'managed_python', inventory: 'native', authoring: 'none', selection: 'source_tools', preparation: true, diagnostics: true },
+  managed_python: { family: 'managed_python', inventory: 'native', authoring: 'none', selection: 'none', preparation: true, diagnostics: true },
   native: { family: 'native', inventory: 'config', authoring: 'config', selection: 'none', preparation: false, diagnostics: false },
 };
 
@@ -73,7 +73,7 @@ export function resourceCapability(family: ExtensionFamily): ResourceCapability 
   return capabilities[family];
 }
 
-/** The native `source_tools` identity of one resource, which is the Tool-source
+/** The native `mcp` identity of one resource, which is the Tool-source
  * identity native itself uses: a Managed Python package is addressed as
  * `python:<name>`, every other source by its bare identity. */
 export function toolSourceId(family: ResourceFamily, name: string): string {

@@ -445,12 +445,11 @@
             "minLength": 1,
             "type": "string"
           },
-          "minItems": 1,
           "type": "array",
           "uniqueItems": true
         }
       ],
-      "description": "Source-wide authority or a nonempty set of original tool names."
+      "description": "Source-wide authority or an exact set of original tool names."
     },
     "TimePreference": {
       "additionalProperties": false,

@@ -1,6 +1,6 @@
 import { createServer, type Socket } from 'node:net';
 import { once } from 'node:events';
-import { accessSync, constants, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -90,8 +90,7 @@ export async function mcpStartupGate(workspace: string, signal: AbortSignal, too
     if (typeof address !== 'object' || address === null) throw new Error('Missing MCP startup address');
     mkdirSync(join(workspace, '.agents'), { recursive: true });
     const script = fileURLToPath(new URL('./gated-mcp.py', import.meta.url));
-    writeFileSync(join(workspace, '.agents/mcp.toml'), `[mcp_servers.startup]\ntype = "stdio"\ncommand = "python3"\nargs = [${JSON.stringify(script)}, "${address.port}", ${JSON.stringify(toolName)}]\n`);
-    writeFileSync(join(workspace, 'rustx.toml'), '[agent.tools]\nmode = "direct"\nnative = {}\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
+    writeFileSync(join(workspace, '.agents/mcp.toml'), `[mcp_servers.startup]\nselection = [${JSON.stringify(toolName)}]\ntype = "stdio"\ncommand = "python3"\nargs = [${JSON.stringify(script)}, "${address.port}", ${JSON.stringify(toolName)}]\n`);
   } catch (error) {
     await close(error);
     throw error;
@@ -115,14 +114,24 @@ export async function mcpStartupGate(workspace: string, signal: AbortSignal, too
   };
 }
 
-export const startupToolSchema = {
-  type: 'object',
-  properties: {
-    message: { type: 'string' },
-    elevation_reason: {
-      type: 'string',
-      description: 'Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval.',
+export const rootToolNames = ['ask_user_question', 'bash', 'codemode', 'edit', 'present', 'read', 'tool_search', 'write'];
+
+// Only a fixed workflow leaf requires discovery at attachment.
+export function requireStartupLeaf(workspace: string, name = 'startup_echo') {
+  const workflows = join(workspace, '.agents/workflows');
+  mkdirSync(workflows, { recursive: true });
+  writeFileSync(join(workflows, 'startup_check.yaml'), JSON.stringify({
+    description: 'Inspect the startup service',
+    block: {
+      input: { type: 'object', additionalProperties: false },
+      nodes: {
+        start: { type: 'start' },
+        inspect: { type: 'tool', selector: { origin: 'source', source_id: 'startup', name },
+          arguments: { type: 'literal', value: { message: 'startup' } }, result: { type: 'text' } },
+        done: { type: 'return', outputs: [] },
+      },
+      edges: [{ from: 'start', to: 'inspect' }, { from: 'inspect', to: 'done' }],
     },
-  },
-  required: ['message'],
-};
+  }));
+  appendFileSync(join(workspace, 'rustx.toml'), '\n[agent]\nworkflows = ["startup_check"]\n');
+}

@@ -43,9 +43,7 @@ async fn present_is_admitted_for_selected_named_child_and_invocation_override() 
         &serde_json::json!({
             "delivery_child": {"description": "Child delivery", "tools": {"native": {"present": "direct"}}},
             "plain": {"description": "Ordinary child", "tools": {"native": {"read": "direct"}}}
-        }),
-        &["present"],
-    );
+        }));
     let product = lab.compose().await;
     assert!(
         product
@@ -81,7 +79,7 @@ async fn goal84_root_only_scope_is_enforced_for_definition_and_invocation_overri
     lab.write_config(&serde_json::json!({
         "goal_role": {"description": "Root-only extension in a named child", "tools": {"native": {"goal":"direct"}}},
         "plain": {"description": "Ordinary child", "tools": {"native": {}}}
-    }), &[]);
+    }));
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
     assert!(delegate(&resources, "goal_role", None).is_err());
@@ -220,7 +218,7 @@ impl Lab {
         .expect("SKILL.md");
     }
 
-    fn write_config(&self, roles: &serde_json::Value, builtin_tools: &[&str]) {
+    fn write_config(&self, roles: &serde_json::Value) {
         let mut subagents = serde_json::json!({"max_concurrent": 4, "roles": roles});
         let names = subagents["roles"]
             .as_object()
@@ -230,7 +228,7 @@ impl Lab {
             .collect::<Vec<_>>();
         let root_agents = serde_json::Value::Array(names);
         crate::launch_fixture::write_roles(&self.workspace(), &mut subagents);
-        let document = serde_json::json!({"agent_id": "agent-issue258", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "tools": {"native": builtin_tools.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}, "agents": root_agents, "workflows": []}});
+        let document = serde_json::json!({"agent_id": "agent-issue258", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "agents": root_agents, "workflows": []}});
         std::fs::write(
             self.root().join("rustx.toml"),
             format!(
@@ -266,7 +264,7 @@ fn reviewer_roles() -> serde_json::Value {
 async fn sub258_no_override_and_an_empty_override_both_reproduce_the_definition() {
     let lab = Lab::new();
     lab.write_skill("review-guidance", "How to review", "guidance body");
-    lab.write_config(&reviewer_roles(), &["read"]);
+    lab.write_config(&reviewer_roles());
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -297,7 +295,7 @@ async fn sub258_each_present_dimension_replaces_and_missing_dimensions_inherit()
     let lab = Lab::new();
     lab.write_skill("review-guidance", "How to review", "guidance body");
     lab.write_skill("security-review", "How to review security", "security body");
-    lab.write_config(&reviewer_roles(), &["read", "grep"]);
+    lab.write_config(&reviewer_roles());
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -358,7 +356,7 @@ async fn sub258_each_present_dimension_replaces_and_missing_dimensions_inherit()
 async fn sub258_explicit_empty_dimensions_have_their_documented_meaning() {
     let lab = Lab::new();
     lab.write_skill("review-guidance", "How to review", "guidance body");
-    lab.write_config(&reviewer_roles(), &["read"]);
+    lab.write_config(&reviewer_roles());
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -395,7 +393,7 @@ async fn sub258_explicit_empty_dimensions_have_their_documented_meaning() {
 async fn sub258_concurrent_invocations_do_not_mutate_each_other_or_the_role() {
     let lab = Lab::new();
     lab.write_skill("review-guidance", "How to review", "guidance body");
-    lab.write_config(&reviewer_roles(), &["read", "grep"]);
+    lab.write_config(&reviewer_roles());
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -465,7 +463,7 @@ async fn sub258_concurrent_invocations_do_not_mutate_each_other_or_the_role() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cfg3_named_agent_and_invocation_tools_are_independent_of_root_visibility() {
     let lab = Lab::new();
-    lab.write_config(&serde_json::json!({"reviewer":{"description":"Independent child", "tools":{"native": {"read": "direct", "todo":"direct"}}}}), &[]);
+    lab.write_config(&serde_json::json!({"reviewer":{"description":"Independent child", "tools":{"native": {"read": "direct", "todo":"direct"}}}}));
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
     assert!(
@@ -474,7 +472,7 @@ async fn cfg3_named_agent_and_invocation_tools_are_independent_of_root_visibilit
             .tool_registry()
             .definitions()
             .iter()
-            .all(|tool| tool.name != "read")
+            .any(|tool| tool.name == "read")
     );
     let own = delegate(&resources, "reviewer", None).unwrap();
     assert_eq!(tool_names(&own), ["builtin:read"]);
@@ -492,12 +490,11 @@ async fn cfg3_child_skill_and_plugin_selection_is_independent_of_root_visibility
     let lab = Lab::new();
     lab.write_skill("review-guidance", "Review", "Review body");
     lab.write_skill("security-review", "Security", "Security body");
-    lab.write_config(&reviewer_roles(), &[]);
+    lab.write_config(&reviewer_roles());
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
     let prompt = resources.skill_catalog().unwrap();
-    assert!(prompt.contains("Use api() in codemode"));
-    assert!(!prompt.contains("Use the read tool"));
+    assert!(prompt.contains("Use the read tool"));
     assert_eq!(
         skill_names(&delegate(&resources, "reviewer", None).unwrap()),
         ["review-guidance"]
@@ -515,7 +512,7 @@ async fn cfg3_child_skill_and_plugin_selection_is_independent_of_root_visibility
 async fn sub258_unknown_references_keep_their_own_failure_class() {
     let lab = Lab::new();
     lab.write_skill("review-guidance", "How to review", "guidance body");
-    lab.write_config(&reviewer_roles(), &["read"]);
+    lab.write_config(&reviewer_roles());
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -558,7 +555,7 @@ async fn sub258_unknown_references_keep_their_own_failure_class() {
 async fn sub258_equivalent_dynamic_overrides_have_one_frozen_identity() {
     let lab = Lab::new();
     lab.write_skill("review-guidance", "How to review", "guidance body");
-    lab.write_config(&reviewer_roles(), &["read", "grep"]);
+    lab.write_config(&reviewer_roles());
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -585,7 +582,7 @@ async fn sub258_equivalent_dynamic_overrides_have_one_frozen_identity() {
 async fn sub258_a_replaced_away_default_is_no_longer_a_requirement() {
     let lab = Lab::new();
     lab.write_skill("review-guidance", "How to review", "guidance body");
-    lab.write_config(&reviewer_roles(), &["read", "grep"]);
+    lab.write_config(&reviewer_roles());
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -618,7 +615,7 @@ async fn sub258_the_effective_profile_digest_follows_its_documented_contract() {
     let lab = Lab::new();
     lab.write_skill("review-guidance", "How to review", "guidance body");
     lab.write_skill("security-review", "How to review security", "security body");
-    lab.write_config(&reviewer_roles(), &["read", "grep"]);
+    lab.write_config(&reviewer_roles());
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -699,7 +696,7 @@ async fn sub258_the_effective_profile_digest_follows_its_documented_contract() {
 async fn sub258_extension_composition_is_not_an_ordinary_tool_selection() {
     let lab = Lab::new();
     lab.write_skill("review-guidance", "How to review", "guidance body");
-    lab.write_config(&reviewer_roles(), &["read"]);
+    lab.write_config(&reviewer_roles());
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -737,7 +734,7 @@ async fn sub258_extension_composition_is_not_an_ordinary_tool_selection() {
 async fn sub258_a_child_override_never_mutates_the_parent() {
     let lab = Lab::new();
     lab.write_skill("review-guidance", "How to review", "guidance body");
-    lab.write_config(&reviewer_roles(), &["read", "grep"]);
+    lab.write_config(&reviewer_roles());
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -786,16 +783,13 @@ async fn sub258_a_child_override_never_mutates_the_parent() {
 async fn ext259_a_role_todo_default_and_its_invocation_override_freeze_exactly() {
     let lab = Lab::new();
     lab.write_skill("review-guidance", "How to review", "guidance body");
-    lab.write_config(
-        &serde_json::json!({
-            "reviewer": {
-                "description": "Review one bounded change.",
-                "tools": {"native": {"read": "direct", "todo":"direct"}},
-                "skills": ["review-guidance"],
-            }
-        }),
-        &["read"],
-    );
+    lab.write_config(&serde_json::json!({
+        "reviewer": {
+            "description": "Review one bounded change.",
+            "tools": {"native": {"read": "direct", "todo":"direct"}},
+            "skills": ["review-guidance"],
+        }
+    }));
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
     let role_default = delegate(&resources, "reviewer", None).unwrap();
@@ -860,7 +854,7 @@ async fn ext259_a_role_todo_default_and_its_invocation_override_freeze_exactly()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cfg3_child_todo_override_needs_no_root_plugin_ceiling() {
     let lab = Lab::new();
-    lab.write_config(&serde_json::json!({"reviewer":{"description":"No default Plugins", "tools":{"native": {}}}}), &[]);
+    lab.write_config(&serde_json::json!({"reviewer":{"description":"No default Plugins", "tools":{"native": {}}}}));
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
     assert!(
@@ -878,6 +872,6 @@ async fn cfg3_child_todo_override_needs_no_root_plugin_ceiling() {
             .todo()
             .is_some()
     );
-    assert!(product.runtime().native_extensions().todo().is_none());
+    assert!(product.runtime().native_extensions().todo().is_some());
     product.shutdown().await.unwrap();
 }

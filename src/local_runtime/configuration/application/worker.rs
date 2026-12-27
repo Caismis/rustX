@@ -226,6 +226,11 @@ impl ConfigurationApplications {
         let mut adopted = retained();
         #[cfg(test)]
         manager.configuration_catalog_gate(&session).await;
+        // A pause followed by regrant may restore the same source bytes while
+        // the active attempt still owns the permanently revoked generation.
+        let renew_mcp = runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.capability().needs_mcp_renewal());
         let mut provider_published = false;
         {
             let mut state = self.lock();
@@ -236,7 +241,8 @@ impl ConfigurationApplications {
                 && capture.preserves_adopted_models(old, |_| false)
                 && (capture.same_session_model(old) || capture.selection_unavailable().is_some())
             {
-                let others_unchanged = capture.same_capabilities(old)
+                let others_unchanged = !renew_mcp
+                    && capture.same_capabilities(old)
                     && capture.same_context(old)
                     && capture.same_skill_catalog(old);
                 if others_unchanged
@@ -332,12 +338,13 @@ impl ConfigurationApplications {
             self.notify(&state);
             return;
         };
-        let context_only = adopted.as_ref().is_some_and(|old| {
-            capture.same_capabilities(old)
-                && (provider_published
-                    || (capture.same_session_model(old)
-                        && capture.preserves_adopted_models(old, |_| false)))
-        });
+        let context_only = !renew_mcp
+            && adopted.as_ref().is_some_and(|old| {
+                capture.same_capabilities(old)
+                    && (provider_published
+                        || (capture.same_session_model(old)
+                            && capture.preserves_adopted_models(old, |_| false)))
+            });
         let bindings = |capture: &crate::local_runtime::configuration::ProspectiveSessionConfig| {
             capture
                 .models

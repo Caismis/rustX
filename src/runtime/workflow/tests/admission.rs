@@ -48,6 +48,9 @@ fn cfg274_admit_child(
             },
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         },
@@ -596,15 +599,28 @@ fn cfg274_model_exposure_requires_agent_selection_and_enabled_admission() {
     let ordinary = definition();
     let definitions = vec![&workflow, &ordinary];
     let mut activation = crate::capabilities::AgentActivation {
-        profile: toml::from_str("workflows=['test_workflow']").unwrap(),
+        profile: crate::local_runtime::config::AgentProfileDocument {
+            workflows: vec![source.id().clone()],
+            ..Default::default()
+        },
         admitted_workflows: catalog.enabled_exposures(),
         ..Default::default()
     };
     let skills = SkillSnapshot::new(Vec::new());
     let availability = crate::capabilities::CapabilityAvailability::new();
     let select = |activation: &crate::capabilities::AgentActivation| {
-        crate::capabilities::select_definitions(&definitions, activation, &skills, &availability)
-            .unwrap()
+        let profile =
+            crate::capabilities::inspect_profile(&definitions, activation, &skills, &availability)
+                .unwrap();
+        definitions
+            .iter()
+            .copied()
+            .filter(|tool| {
+                crate::capabilities::selection::definition_route(&profile.routes, tool).is_some_and(
+                    |route| route.script == crate::capabilities::selection::RouteStatus::Allowed,
+                )
+            })
+            .collect::<Vec<_>>()
     };
     assert_eq!(select(&activation), [&workflow]);
     assert!(

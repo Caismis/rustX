@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use rustx_code_mode_protocol::Discovery;
 use serde_json::{Value, json};
 
 use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection};
@@ -110,11 +109,8 @@ async fn check_list_changed(first_use: FirstUse) {
         assert!(runtime.connection().published_runtime().is_some());
     }
 
-    let namespace = || vec![json!("fixture")];
-    let before = bound
-        .discover(Discovery::DescribeNamespace, namespace(), &cancellation)
-        .await
-        .unwrap();
+    let namespace = || json!({"namespace":"mcp__fixture"});
+    let before = bound.search(&namespace(), &cancellation).await.unwrap();
     assert_eq!(tool_names(&before), ["echo", "mutate", "slow"]);
     assert_eq!(lists(), 1);
     let (mutate, _) = bound
@@ -156,10 +152,7 @@ async fn check_list_changed(first_use: FirstUse) {
     };
     assert_eq!(lists(), lists_after_mutate);
     assert_eq!(
-        bound
-            .discover(Discovery::DescribeNamespace, namespace(), &cancellation)
-            .await
-            .unwrap(),
+        bound.search(&namespace(), &cancellation).await.unwrap(),
         before
     );
     assert_eq!(
@@ -185,7 +178,7 @@ async fn check_list_changed(first_use: FirstUse) {
         } else {
             let view = next
                 .build_code_directory(&fresh)
-                .discover(Discovery::DescribeNamespace, namespace(), &cancellation)
+                .search(&namespace(), &cancellation)
                 .await
                 .unwrap();
             assert_eq!(
@@ -222,7 +215,7 @@ fn coordinator(
     let conversation_id = ConversationId::generate();
     let environment_store_root = product.join("environments").join(conversation_id.as_str());
     let source = ToolSourceId::Mcp(id.clone());
-    let mut profile = crate::local_runtime::config::builtin_root_profile();
+    let mut profile = crate::local_runtime::config::AgentProfileDocument::default();
     profile.tools.sources.insert(
         source.clone(),
         SourcePolicyDocument {
@@ -258,6 +251,9 @@ fn coordinator(
                 },
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             },
@@ -290,7 +286,8 @@ fn tool_names(view: &Value) -> Vec<&str> {
         .unwrap()
         .iter()
         .map(|tool| {
-            tool.as_str()
+            tool["name"]
+                .as_str()
                 .unwrap()
                 .strip_prefix("mcp__fixture__")
                 .unwrap()
