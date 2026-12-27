@@ -999,7 +999,7 @@ test('skill preview keeps long instructions scrollable and copies the full path 
   } finally { await fixture.stop(false); }
 });
 
-test('an open standalone skill reloads a changed body after the catalog refreshes', async ({page}) => {
+test('an open standalone skill requires a fresh decision after its body changes', async ({page}) => {
   const fixture = await startDogfood();
   try {
     const root = join(fixture.directory, 'home/rustx/.agents/skills');
@@ -1016,8 +1016,13 @@ test('an open standalone skill reloads a changed body after the catalog refreshe
     await expect(preview).toContainText('First instructions.');
     writeFileSync(file, header + 'Fresh instructions.');
     await preview.getByRole('switch').click();
+    await expect(preview.getByRole('alert')).toContainText('Skill changed');
+    await expect(preview.getByRole('switch')).toBeDisabled();
+    await preview.getByRole('button', { name: 'Refresh' }).click();
     await expect(preview).toContainText('Fresh instructions.', {timeout: 5000});
     await expect(preview).not.toContainText('First instructions.');
+    await expect(preview.getByRole('switch')).toBeChecked();
+    await preview.getByRole('switch').click();
     await expect(preview.getByRole('switch')).not.toBeChecked();
   } finally { await fixture.stop(false); }
 });

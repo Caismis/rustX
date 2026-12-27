@@ -103,7 +103,7 @@ export function ResourceBrowser({ active, onPause, client, source: observedSourc
     ];
     const controls = <>{source && revision !== undefined && skill?.disable_model_invocation === false
         && <SkillAvailability key={JSON.stringify([key, skill.pause_revision, refresh])} skill={skill}
-          pending={sourceReading || !!effective?.pending} onPause={onPause} />}
+          pending={sourceReading || !!effective?.pending} onPause={onPause} onRefresh={onRefresh} />}
       {!!items.length && <CardMenu label={tx('resources:card.actions', { p0: name })} items={items}
         onSelect={id => {
           setPreview(undefined);

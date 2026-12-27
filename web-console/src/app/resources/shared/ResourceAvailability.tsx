@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import type { SkillDescriptor, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v105';
+import { RpcFailure } from '../../../client/errors';
+import { WorkspaceHostError } from '../../../../shared/workspaces/host';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { UnitOutcomeNotice, useUnitEditing, type UnitEditing } from '../../settings/forms/bridge';
 import { resourceCatalogCss } from './resourceCatalogCss';
 
-export function SkillAvailability({ skill, pending, onPause }: {
+export function SkillAvailability({ skill, pending, onPause, onRefresh }: {
+  onRefresh: () => void;
   skill: SkillDescriptor; pending: boolean; onPause: (skill: SkillDescriptor, paused: boolean) => Promise<void>;
 }) {
   const tx = useTranslation();
@@ -17,9 +20,16 @@ export function SkillAvailability({ skill, pending, onPause }: {
       disabled={pending || saving || !skill.pause_revision || !!error}
       onCheckedChange={enabled => {
         setSaving(true);
-        void onPause(skill, !enabled).catch(reason => setError(String(reason))).finally(() => setSaving(false));
+        void onPause(skill, !enabled).catch(reason => {
+          const conflict = (reason instanceof RpcFailure && reason.error.data?.kind === 'source_conflict')
+            || (reason instanceof WorkspaceHostError && reason.kind === 'source_conflict');
+          setError(conflict ? tx('resources:skills.changed') : String(reason));
+        }).finally(() => setSaving(false));
       }} />
-    {error && <span role="alert">{error}</span>}
+    {error && <>
+      <span role="alert" className="text-sm wrap-anywhere">{error}</span>
+      <Button variant="outline" size="sm" disabled={pending} onClick={onRefresh}>{tx('resources:refresh')}</Button>
+    </>}
   </div>;
 }
 
