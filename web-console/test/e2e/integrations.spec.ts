@@ -104,7 +104,15 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await expect(rules.getByRole('combobox', { name: 'Plan' })).toHaveText('Ask');
     await expect(rules.getByRole('combobox', { name: 'Automatic' })).toHaveText('Allow');
     await expect(rules.getByRole('combobox', { name: 'Full Access' })).toHaveText('Deny');
-    await expect(settings.getByRole('combobox', { name: 'Root Agent exposure for local-fixture' })).toHaveText('Disabled');
+    await settings.getByRole('button', { name: 'MCP servers', exact: true }).click();
+    const server = installedMcp.getByRole('listitem', { name: 'local-fixture', exact: true });
+    await expect(server.getByRole('switch')).toBeChecked();
+    await server.getByRole('button', { name: 'Actions for local-fixture' }).click();
+    await page.getByRole('menuitem', { name: 'Tool access' }).click();
+    const access = page.getByRole('dialog', { name: 'local-fixture' });
+    await expect(access.getByRole('combobox', { name: 'Tool selection' })).toHaveText('All tools');
+    await expect(access.getByRole('switch', { name: 'Read resources' })).not.toBeChecked();
+    await page.keyboard.press('Escape');
     settings=await openResourceModule(page,'subagents','Workspace A');
     await newSubagent(settings,'reviewer');
     await settings.getByLabel('When to use', { exact: true }).fill('Independent review profile');

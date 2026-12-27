@@ -1432,7 +1432,7 @@ fn bash_compiles_flat_fields_and_describes_foreground_waiting() {
     assert_eq!(fields["timeout_seconds"]["minimum"], 0.001);
     assert_eq!(fields["description"]["maxLength"], 160);
     assert!(bash.description.contains("120 seconds"));
-    assert!(bash.description.contains("no execution deadline"));
+    assert!(bash.description.contains("continues as the same Job"));
     assert!(!bash.description.contains("600"));
 }
 

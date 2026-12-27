@@ -2092,7 +2092,18 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
     assert_eq!(provider.attempt_count(), u64::from(!reopening));
     let agent = registry.agent_snapshot(&agent_id).unwrap();
     assert_eq!(agent.state, crate::runtime::subagent::AgentState::Inactive);
-    assert_eq!(registry.with_goal_idle(|| true), Some(true));
+    let assert_idle = async || {
+        assert_eq!(registry.unproven_settlements(), []);
+        let mut activity = registry.activity_changes();
+        loop {
+            activity.borrow_and_update();
+            if registry.with_goal_idle(|| ()).is_some() {
+                return;
+            }
+            activity.changed().await.unwrap();
+        }
+    };
+    assert_idle().await;
     note(&format!(
         "physical-agent:{}:{}:{}",
         agent.agent_id, agent.conversation_id, agent.latest_activation
@@ -2132,7 +2143,7 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
                 inactive.state,
                 crate::runtime::subagent::AgentState::Inactive
             );
-            assert_eq!(registry.with_goal_idle(|| true), Some(true));
+            assert_idle().await;
         } else {
             registry
                 .wait_agent(&agent_id)

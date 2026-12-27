@@ -639,6 +639,28 @@ def stderr_log(text: str) -> str:
 }
 
 #[cfg(unix)]
+fn managed_failure<'a>(
+    profile: &'a rustx::runtime::agent_profile::ResolvedAgentProfile,
+    package: &str,
+) -> &'a str {
+    use rustx::capabilities::selection::{SourceResolutionFailure, ToolSelectionError};
+    use rustx::runtime::agent_profile::AgentProfileDiagnostic;
+
+    profile
+        .diagnostics
+        .iter()
+        .find_map(|diagnostic| match diagnostic {
+            AgentProfileDiagnostic::Tool(ToolSelectionError::SourceUnavailable {
+                source: rustx::capabilities::ToolSourceId::ManagedPython(name),
+                reason: SourceResolutionFailure::Unavailable { reason },
+                ..
+            }) if name == package => Some(reason.as_str()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected an unavailable Python package: {package}"))
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_server_failing_at_startup_is_isolated_and_diagnosed() {
     require_uv!();
@@ -707,20 +729,16 @@ async fn a_server_failing_at_startup_is_isolated_and_diagnosed() {
     )
     .expect("coordinator");
 
-    let before = coordinator.current_snapshot();
-    let failure = tokio::time::timeout(LIVENESS, coordinator.prepare_candidate())
+    let candidate = tokio::time::timeout(LIVENESS, coordinator.prepare_candidate())
         .await
         .expect("startup failure must not hang the capability preparation")
-        .expect_err("selected source failure rejects the whole candidate");
-    assert!(matches!(
-        failure,
-        rustx::capabilities::CapabilityPreparationError::ToolActivation(_)
-    ));
-    assert!(
-        failure.to_string().contains("issue174-import-boom"),
-        "{failure}"
-    );
-    assert!(Arc::ptr_eq(&before, &coordinator.current_snapshot()));
+        .expect("a broken package is isolated from its siblings");
+    let snapshot = coordinator.commit(candidate).unwrap();
+    let profile = snapshot.resolved_profile().unwrap();
+    assert_eq!(profile.diagnostics.len(), 2);
+    assert!(managed_failure(profile, "crasher").contains("issue174-import-boom"));
+    assert!(managed_failure(profile, "exportless").contains("MCP discovery failed"));
+    assert_eq!(profile.tools, []);
     assert_eq!(
         execution
             .managed_store()
@@ -1410,16 +1428,16 @@ def ping() -> str:
     )
     .expect("coordinator");
 
-    let before = coordinator.current_snapshot();
-    let failure = tokio::time::timeout(LIVENESS, coordinator.prepare_candidate())
+    let candidate = tokio::time::timeout(LIVENESS, coordinator.prepare_candidate())
         .await
         .expect("a dependency conflict must not hang the capability preparation")
-        .expect_err("selected source failure rejects the whole candidate");
-    assert!(matches!(
-        failure,
-        rustx::capabilities::CapabilityPreparationError::ToolActivation(_)
-    ));
-    assert!(Arc::ptr_eq(&before, &coordinator.current_snapshot()));
+        .expect("a broken package is isolated from its siblings");
+    let snapshot = coordinator.commit(candidate).unwrap();
+    let profile = snapshot.resolved_profile().unwrap();
+    assert_eq!(profile.diagnostics.len(), 1);
+    assert!(managed_failure(profile, "conflicting").contains("Python environment"));
+    assert!(snapshot.tool_registry().names().contains(&"read"));
+    assert!(snapshot.tool_registry().names().contains(&"ping"));
     let [healthy] = selected_environments(&execution.managed_store())
         .try_into()
         .expect("only the healthy package selected an environment");

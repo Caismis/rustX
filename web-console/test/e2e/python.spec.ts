@@ -55,7 +55,8 @@ test('Python catalog shows inherited tools but keeps workspace packages out of G
       await page.getByLabel('Directory name').fill(name);
       await page.getByRole('button', { name: 'Create', exact: true }).click();
       await surface.getByRole('button', { name: 'Save', exact: true }).click();
-      await expect(surface.getByRole('switch')).toBeVisible();
+      await expect(surface.getByText(tab, { exact: true })).toBeVisible();
+      await expect(surface.getByRole('tabpanel', { name: 'Files' })).toContainText('Saved');
       await surface.getByRole('button', { name: 'Python tools', exact: true }).click();
       await expect(surface.getByRole('listitem', { name })).toBeVisible();
     }
