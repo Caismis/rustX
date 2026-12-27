@@ -31,9 +31,12 @@ export function SkillDeleteDialog({ name, scope, path, inheritedPath, remove, cl
       <Button variant="outline" size="sm" disabled={busy} onClick={dismiss}>{tx('resources:cancel')}</Button>
       <Button variant="destructive" size="sm" disabled={busy || failed} onClick={() => void submit()}>{tx(inheritedPath ? 'resources:skills.restore' : 'resources:skills.delete')}</Button>
     </div>}>
-    <div className="px-6 flex flex-col gap-2">
-      <code className="font-mono text-xs text-muted-foreground wrap-anywhere">{path}</code>
-      {inheritedPath && <p>{tx('resources:skills.restore-body', { p0: inheritedPath })}</p>}
+    <div className="grid min-w-0 gap-2">
+      <code className="font-mono text-[13px] text-muted-foreground wrap-anywhere">{path}</code>
+      {inheritedPath && <>
+        <span className="text-sm font-medium">{tx('resources:skills.restore-body')}</span>
+        <code className="font-mono text-[13px] text-muted-foreground wrap-anywhere">{inheritedPath}</code>
+      </>}
       {failed && <p role="alert" className="m-0 text-xs text-destructive-foreground">{tx('resources:skills.delete-failed')}</p>}
     </div>
   </Modal>;

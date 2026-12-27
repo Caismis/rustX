@@ -28,8 +28,13 @@ export function AgentPage({ scope, config, source, models, profiles, closed, bod
   const personal = source.global_guidance;
   const file = workspace ? source.workspace_guidance : personal;
   const instructions = tx(workspace ? 'settings:agent-page.workspace-instructions' : 'settings:agent-page.global-instructions');
-  const restricted = workspace && config?.document.approval_mode && source.prospective_approval_mode
-    && config.document.approval_mode !== source.prospective_approval_mode;
+  const modes = {
+    plan: tx('settings:copy.plan'),
+    automatic: tx('settings:copy.automatic'),
+    full_access: tx('settings:copy.full-access'),
+  };
+  const effective = source.prospective_approval_mode;
+  const restricted = workspace && config?.document.approval_mode && config.document.approval_mode !== effective;
   const permission = tx('settings:agent-page.permission-mode');
   return (
     <SettingsPageShell
@@ -43,12 +48,12 @@ export function AgentPage({ scope, config, source, models, profiles, closed, bod
       {config && <>
         <DefaultModel source={source} scope={scope} revision={config.revision} models={models} profiles={profiles} />
         <SettingsGroup title={permission}>
-          {restricted && <SettingsNotice text={tx('settings:agent-page.permission-limit', { p0: source.prospective_approval_mode! })} />}
+          {restricted && effective && <SettingsNotice text={tx('settings:agent-page.permission-limit', { p0: modes[effective] })} />}
           <UnitForm<ExecutionPermissionMode> title={permission} legendHidden authored={config.document.approval_mode ?? undefined}
             blank={source.prospective_approval_mode ?? 'plan'} revision={config.revision}
             mutation={authored => ({ kind: 'config', mutation: { unit: 'approval', authored } })}>
             {(value, change) => <Choice hideLabel label={permission} value={value}
-              options={[['plan', tx('settings:copy.plan')], ['automatic', tx('settings:copy.automatic')], ['full_access', tx('settings:copy.full-access')]]} onChange={change} />}
+              options={[['plan', modes.plan], ['automatic', modes.automatic], ['full_access', modes.full_access]]} onChange={change} />}
           </UnitForm>
         </SettingsGroup>
       </>}

@@ -1303,7 +1303,9 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
   const provider = await ProviderEmulator.start("tui_subagent_inspection");
   const server = ServerFixture.create("rustx-child-transcript-", provider.url());
   const workspace = server.workspace("parent");
-  writeFileSync(join(workspace, "rustx.toml"), 'approval_mode = "full_access"\n[agent]\nagents = ["researcher"]\n[agent.tools]\nmode = "direct"\nnative = { ask_user_question = "direct" }\n');
+  const config = join(server.home, "rustx/rustx.toml");
+  writeFileSync(config, 'approval_mode = "full_access"\n' + readFileSync(config, 'utf8'));
+  writeFileSync(join(workspace, "rustx.toml"), '[agent]\nagents = ["researcher"]\n[agent.tools]\nmode = "direct"\nnative = { ask_user_question = "direct" }\n');
   mkdirSync(join(workspace, ".agents/agents"), { recursive: true });
   writeFileSync(join(workspace, ".agents/agents/researcher.toml"), 'description = "Research history"\ninstructions = "Inspect canonical child history"\n[tools]\nnative = { ask_user_question = "direct" }\n');
   const launch = server.launch('parent', 'unrelated');
@@ -1475,7 +1477,9 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native Agent interrup
   const provider = await ProviderEmulator.start("tui_agent_interrupt");
   const server = ServerFixture.create("rustx-agent-interrupt-", provider.url());
   const workspace = server.workspace("parent");
-  writeFileSync(join(workspace, "rustx.toml"), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n[agent.tools]\nmode = "direct"\n');
+  const config = join(server.home, "rustx/rustx.toml");
+  writeFileSync(config, 'approval_mode = "full_access"\n' + readFileSync(config, 'utf8'));
+  writeFileSync(join(workspace, "rustx.toml"), '[agent]\nagents = ["reviewer"]\n[agent.tools]\nmode = "direct"\n');
   mkdirSync(join(workspace, ".agents/agents"), { recursive: true });
   writeFileSync(join(workspace, ".agents/agents/reviewer.toml"), 'description = "Review"\ninstructions = "Inspect the workspace"\n[tools]\nnative = { read = "direct" }\n');
   const launch = server.launch('parent');

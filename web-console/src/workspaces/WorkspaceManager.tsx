@@ -1,6 +1,8 @@
 import { createContext, useRef, useState } from 'react';
 import { CatalogHeader } from '../presentation/catalog/CatalogHeader';
 import { Button } from '@/components/ui/button';
+import { ChevronDownIcon } from 'lucide-react';
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tabs, TabsList, TabsTab } from '@/components/ui/tabs';
 import { Select, SelectTrigger, SelectValue, SelectPopup, SelectItem } from '@/components/ui/select';
@@ -82,6 +84,10 @@ function readCreations(prefix: string) {
   return requests;
 }
 
+function focusRestoredName(node: HTMLInputElement | null) {
+  if (node?.value) node.focus();
+}
+
 function focusTitle(node: HTMLHeadingElement | null) {
   node?.focus({ preventScroll: true });
 }
@@ -116,8 +122,8 @@ export function WorkspaceManager({
   const { scope } = mutation;
   const [page, setPage] = useState<Page>(request.page);
   const [templates, setTemplates] = useState(false);
-  const [blank, setBlank] = useState(false);
   const eligible = rows.filter((row) => row.templateEligible && !row.removing);
+  const [blank, setBlank] = useState(() => !eligible.length && !request.id);
   const [target, setTarget] = useState(request.id ?? eligible[0]?.id);
   const row = rows.find((w) => w.id === target);
   const [name, setName] = useState('');
@@ -276,60 +282,56 @@ export function WorkspaceManager({
       <code className="text-[13px]">{item.displayPath}</code>
     </div>
   );
-  const reviewCommands = inspection && (inspection.reviewHooks || inspection.reviewMcp || !!inspection.pluginManifests.length);
-  const inspect = (item: Row) => (
-    <>
-      <Button
-        variant="outline"
-        disabled={!!item.removing}
-        onClick={() =>
-          run(async () => {
-            setReviewed(false);
-            setInspection(undefined);
-            const expected = generation.current;
-            const result = await host.inspectTemplate!(scope, item.id);
-            if (expected === generation.current && current()) setInspection(result);
-          })
-        }
-      >
-        {tx('workspace:managed.inspect')}
-      </Button>
-      {inspection && (
-        <>
-          <div className="grid gap-2 wrap-anywhere">
-            <strong>{tx('workspace:managed.copy')}</strong>
-            <div className="max-h-32 overflow-auto rounded-lg bg-muted p-3">
-              {inspection.files.length
-                ? inspection.files.map((file) => (
-                    <code className="block text-[13px]" key={file}>
-                      {file}
-                    </code>
-                  ))
-                : tx('workspace:managed.none')}
-            </div>
-            {!!inspection.userSources.length && <>
-              <strong>{tx('workspace:managed.userSources')}</strong>
-              <code className="text-[13px]">{inspection.userSources.join(' · ')}</code>
-            </>}
-            <p>{tx('workspace:managed.exclusions')}</p>
-            {reviewCommands && <p>{tx('workspace:managed.trust')}</p>}
-            {inspection.pythonOmitted && <p>{tx('workspace:managed.python')}</p>}
-            {inspection.pluginManifests.map(path => <p key={path}>{tx('workspace:managed.plugin', { p0: path })}</p>)}
-            {(reviewCommands || inspection.pythonOmitted) && <details>
-              <summary className="cursor-pointer">{tx('workspace:managed.repair')}</summary>
-              <p>{tx('workspace:managed.repairNote')}</p>
-            </details>}
-          </div>
-          {(page === 'add' || !item.templateEligible) && (
-            <label className="flex items-start gap-2">
-              <Checkbox checked={reviewed} onCheckedChange={(v) => setReviewed(v === true)} />
-              {tx('workspace:managed.review')}
-            </label>
-          )}
-        </>
+  const inspect = (item: Row) =>
+    run(async () => {
+      setReviewed(false);
+      setInspection(undefined);
+      const expected = generation.current;
+      const result = await host.inspectTemplate!(scope, item.id);
+      if (expected === generation.current && current()) setInspection(result);
+    });
+  const preview = (item: Row) => inspection && (
+    <div className="grid min-w-0 gap-3 wrap-anywhere">
+      <div className="grid gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium">{tx('workspace:managed.copy')} <span className="text-muted-foreground">({inspection.files.length})</span></span>
+          <Collapsible className="contents">
+            <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="group" />}>
+              {tx('workspace:managed.excluded')}
+              <ChevronDownIcon className="size-3.5 group-data-panel-open:rotate-180" />
+            </CollapsibleTrigger>
+            <CollapsiblePanel className="basis-full text-sm text-muted-foreground">
+              {tx('workspace:managed.exclusions')}
+            </CollapsiblePanel>
+          </Collapsible>
+        </div>
+        {inspection.files.length ? (
+          <ul className="m-0 max-h-40 list-none overflow-auto rounded-lg bg-muted px-3 py-2 text-[13px]">
+            {inspection.files.map(file => <li key={file}><code>{file}</code></li>)}
+          </ul>
+        ) : <p>{tx('workspace:managed.none')}</p>}
+        {!!inspection.userSources.length && <div className="flex flex-wrap items-baseline gap-x-2 text-[13px]">
+          <span className="text-muted-foreground">{tx('workspace:managed.userSources')}</span>
+          {inspection.userSources.map(path => <code key={path}>{path}</code>)}
+        </div>}
+      </div>
+      {(inspection.pythonOmitted || inspection.pluginManifests.length > 0 || inspection.reviewHooks || inspection.reviewMcp) && (
+        <ul className="m-0 grid gap-1 border-t border-border pt-3 pl-4 text-[13px] leading-5 text-muted-foreground list-disc">
+          {inspection.pythonOmitted && <li>{tx('workspace:managed.python')}</li>}
+          {!!inspection.pluginManifests.length && <li>{tx('workspace:managed.plugin')}</li>}
+          {(inspection.reviewHooks || inspection.reviewMcp || !!inspection.pluginManifests.length) && <li>{tx('workspace:managed.trust')}</li>}
+        </ul>
       )}
-    </>
+      {(page === 'add' || !item.templateEligible) && (
+        <label className="flex items-start gap-2 text-sm">
+          <Checkbox checked={reviewed} onCheckedChange={(v) => setReviewed(v === true)} />
+          {tx('workspace:managed.review')}
+        </label>
+      )}
+    </div>
   );
+  const reviewing = page === 'add' && !blank && !!inspection && !!row?.templateEligible;
+  const destination = parent?.path ?? '~/rustx/workspaces';
   const add = tx('workspace:workspace-navigation.add-workspace');
   const unregister = tx('workspace:workspace-navigation.unregister');
   const title = {
@@ -370,7 +372,7 @@ export function WorkspaceManager({
             >
               <Button
                 onClick={() => {
-                  setBlank(false);
+                  setBlank(!eligible.length);
                   go('add', eligible[0]?.id);
                 }}
               >
@@ -438,9 +440,40 @@ export function WorkspaceManager({
             closeLabel={tx('workspace:workspace-navigation.close-dialog')}
             onClose={dismiss}
             className="w-lg! max-w-full"
+            footer={page === 'add' ? <>
+              {(reviewing || requests.size > 0) && (
+                <Button variant="ghost" size="sm" disabled={busy} onClick={() => go(reviewing ? 'add' : 'lookup')}>
+                  {reviewing ? tx('workspace:managed.back') : title.lookup}
+                </Button>
+              )}
+              {!blank && !inspection && row?.templateEligible ? (
+                <Button disabled={busy || !name.trim() || !!row.removing} onClick={() => inspect(row)}>
+                  {tx('workspace:managed.inspect')}
+                </Button>
+              ) : (
+                <Button disabled={busy || !name.trim() || (!blank && (!row?.templateEligible || !!row.removing || !inspection || !reviewed))}
+                  onClick={create}>
+                  {tx('workspace:managed.create')}
+                </Button>
+              )}
+            </> : undefined}
           >
             <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
-              {page === 'add' && (
+              {reviewing && (
+                <>
+                  <div className="grid min-w-0 gap-2 wrap-anywhere">
+                    <h3 tabIndex={-1} ref={focusTitle} className="w-fit rounded-sm text-base font-semibold">{name.trim()}</h3>
+                    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
+                      <dt className="text-muted-foreground">{tx('workspace:managed.destination')}</dt>
+                      <dd><code className="text-[13px]">{destination}</code></dd>
+                      <dt className="text-muted-foreground">{tx('workspace:managed.source')}</dt>
+                      <dd>{row.displayName} <code className="text-[13px] text-muted-foreground wrap-anywhere">{row.displayPath}</code></dd>
+                    </dl>
+                  </div>
+                  {preview(row)}
+                </>
+              )}
+              {page === 'add' && !reviewing && (
                 <>
                   <Tabs
                     value={blank ? 'blank' : 'template'}
@@ -455,24 +488,25 @@ export function WorkspaceManager({
                       <TabsTab value="existing">{tx('workspace:managed.existing')}</TabsTab>
                     </TabsList>
                   </Tabs>
+                  <label className="grid gap-2 font-medium">
+                    {tx('workspace:managed.name')}
+                    <Input ref={focusRestoredName} data-modal-autofocus="" maxLength={48} value={name} onChange={(e) => setName(e.target.value)} />
+                  </label>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    {parent ? <code className="wrap-anywhere">{parent.path}</code> : tx('workspace:managed.default')}
+                    <div className="grid min-w-0 gap-1">
+                      <span className="font-medium">{tx('workspace:managed.destination')}</span>
+                      <code className="wrap-anywhere text-[13px] text-muted-foreground">{destination}</code>
+                    </div>
                     <Button variant="outline" size="sm" onClick={() => go('parent')}>{tx('workspace:managed.choose')}</Button>
                   </div>
-                  {blank ? (
-                    <p>{tx('workspace:managed.blankNote')}</p>
-                  ) : (
-                    <>
+                  {!blank && (
+                    <div className="grid min-w-0 gap-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        {tx('workspace:managed.source')}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            setTemplates(true);
-                            go('manage');
-                          }}
-                        >
+                        <span className="font-medium">{tx('workspace:managed.source')}</span>
+                        <Button variant="ghost" size="sm" onClick={() => {
+                          setTemplates(true);
+                          go('manage');
+                        }}>
                           {tx('workspace:managed.manageTemplates')}
                         </Button>
                       </div>
@@ -483,35 +517,11 @@ export function WorkspaceManager({
                           change={(id) => go('add', id)}
                           items={new Map(eligible.map((w) => [w.id, w.displayName]))}
                         />
-                      ) : (
-                        <p>{tx('workspace:managed.empty')}</p>
-                      )}
-                      {row?.templateEligible && (
-                        <>
-                          <code>{row.displayPath}</code>
-                          {inspect(row)}
-                        </>
-                      )}
-                    </>
+                      ) : <p>{tx('workspace:managed.noTemplates')}</p>}
+                      {row?.templateEligible && <code className="text-[13px] text-muted-foreground wrap-anywhere">{row.displayPath}</code>}
+                    </div>
                   )}
-                  <label className="grid gap-2">
-                    {tx('workspace:managed.name')}
-                    <Input maxLength={48} value={name} onChange={(e) => setName(e.target.value)} />
-                  </label>
-                  <Button
-                    disabled={
-                      !name.trim() || (!blank && (!row?.templateEligible || !!row.removing || !inspection || !reviewed))
-                    }
-                    onClick={create}
-                  >
-                    {tx('workspace:managed.create')}
-                  </Button>
                 </>
-              )}
-              {page === 'add' && (
-                <Button variant="ghost" onClick={() => go('lookup')}>
-                  {tx('workspace:managed.lookup')}
-                </Button>
               )}
               {page === 'lookup' && (
                 <>
@@ -541,7 +551,8 @@ export function WorkspaceManager({
               {page === 'details' && row && (
                 <>
                   {identity(row)}
-                  {inspect(row)}
+                  <Button variant="outline" disabled={!!row.removing} onClick={() => inspect(row)}>{tx('workspace:managed.inspect')}</Button>
+                  {preview(row)}
                   {row.templateEligible && <p>{tx('workspace:managed.stopNote')}</p>}
                   <div className="flex flex-wrap gap-2">
                     <Button

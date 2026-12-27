@@ -138,7 +138,11 @@ selection = ["render_image"]
 enabled = true
 timezone = "UTC"
 ` : '';
-    const rootApprovalMode = (chunked || ['web_composer_context', 'web_chat_history', 'web_goal_schedule_cas'].includes(scenario))
+    const rootApprovalMode = (chunked || [
+      'web_composer_context', 'web_chat_history', 'web_goal_schedule_cas', 'codemode_observation',
+      'web_agent_continuation', 'web_child_capabilities', 'web_large_write', 'web_removed_capability_history',
+      'web_workflow_conformance', 'web_workflow_observation', 'web_workflow_review',
+    ].includes(scenario))
       ? 'full_access'
       : 'plan';
     const streamIdleTimeoutSeconds = scenario === 'web_timeout_retry' ? 5 : 600;

@@ -49,7 +49,6 @@ model = "review"
   writeFileSync(file, reviewer);
   writeFileSync(join(directory, 'rustx.toml'), `[agent]
 agents = ["reviewer"]
-skills = []
 [agent.tools]
 mode = "hybrid"
 native = { bash = "direct", write = "code_mode", goal = "code_mode", scheduler = "code_mode" }
@@ -189,8 +188,10 @@ skills = []
   writeFileSync(file, '[tools.native]\nread = "invalid"\n');
   const invalid = await read();
   assert.ok(invalid.agents.some(row => row.scope === 'user' && row.name === 'reviewer' && row.source.authored));
-  assert.equal(invalid.prospective_resources, null);
-  assert.ok(invalid.prospective_diagnostic);
+  const resources = invalid.prospective_resources;
+  assert.ok(resources?.main);
+  assert.equal(resources.agents.reviewer, undefined);
+  assert.ok(resources.resource_diagnostics.some(diagnostic => diagnostic.file === file && diagnostic.field === 'agents.reviewer'));
   assert.ok(invalid.agents.some(row => row.scope === 'workspace' && row.name === 'reviewer' && row.source.diagnostic));
   const unavailable = await open()('agent reviewer');
   assert.match(unavailable, /Effective Tools unavailable[\s\S]*invalid named Agent definition/);
