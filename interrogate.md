@@ -4,7 +4,7 @@ The intent is to let an Agent run a bounded shell with no Job grant. Only a dire
 
 ## Interrogate
 
-Three Astra 6.3 medium reviewers received independent copies of the changes above #754. The role and IPC reviewer ended before producing evidence. The other two reviewers reported five failures. I reran each against the submitted snapshot before making corrections. No reported finding was dropped.
+The first three Astra 6.3 medium reviewers received independent copies of the changes above #754. The role and IPC reviewer ended before producing evidence. The other two reviewers reported five failures. I reran each against the submitted snapshot before making corrections. A fourth Astra 6.3 medium reviewer tested the subsequent settlement changes and found one additional failure. All six findings reproduced and passed their probes after correction. No reported finding was dropped.
 
 | Reviewer | Reproduction | Observed before the fix | Required result |
 | --- | --- | --- | --- |
@@ -13,15 +13,24 @@ Three Astra 6.3 medium reviewers received independent copies of the changes abov
 | C | Confirm stop from a script receipt, then deliver an older running snapshot | Receipt showed Job stopped, panel showed running with Stop enabled | Keep both views at cancelled |
 | C | Request stops for two live Jobs and return two accepted receipts | One pending label | Keep both Jobs stopping until confirmation |
 | C | Read completed output, interrupt the status read and deliver an old checkpoint | State reverted to running | Keep succeeded and retain the output |
+| D | Delay the first Client process query by 650 ms during direct promotion | Applying the optional preview timeout to the state check lost the only handoff opportunity. The fixture timed out after 120 seconds | Keep the state check cancellable through the transport deadline. Transfer the live shell once and retain exit 7 |
 
 Reproduce in the retained test suites with these commands after preparing the repository dependencies.
 
 ```sh
 pnpm --dir web-console exec vitest run test/workflow-tool-catalog.test.ts test/background-jobs.test.tsx test/background-presentation.test.tsx
-cargo test --locked --all-features -p rustx --lib fixed_bash_lossy_yaml
+cargo test --locked --all-features -p rustx --lib fixed_bash_lossy_yaml tools::background::tests::contract
 ```
 
 The installed process test also reproduced ReadCutExpired on session/checkpoint after a successful failure_only Job. SQLite had advanced the pending revision while collecting a silent completion. The native batch now includes the pending snapshot at that same revision. It still sends no completion wake.
+
+## Follow-up verification
+
+- The installed 64 MiB fixture exceeded the 16-exchange limit twice in ten local runs. Unchanged file work was accompanied by status requests every 20 ms. Doubling the interval from 20 ms through 160 ms allows four polls across 300 ms while retaining the first fast check. All 20 repeats used 13 to 16 exchanges without changing the limits. Cancellation has its own relay.
+- The direct path checks the Client again at the deadline. In `client_exit_before_the_next_poll_cannot_be_promoted`, the real Client reaped the shell while the Server clock was paused. Twenty runs retained exit 7 with no Job or pending wake.
+- For review D, a local Linux transport probe delayed only the first Query send in `cancelling_after_transfer_preserves_the_same_shell_write_and_exit`. The original 500 ms cutoff caused `Elapsed(())` after 120.70 s. With the cutoff confined to the preview, both the tracing and delay-only probes passed. The probes were external to the product. The retained test controls the shell and ownership gate.
+- The 146 focused native tests passed. The earlier Client lock failure did not reproduce in that test locally. Four different lock-related tests failed during a parallel run. All 361 enabled Client binary tests passed serially. The Client library passed 67 tests.
+- The four desktop and mobile message-refresh cases passed after retaining complete Job output while a newer read is pending.
 
 ## Native verification
 
