@@ -153,6 +153,7 @@ impl BashCaptureOwner {
 }
 
 pub(crate) struct PreparedBash {
+    pub(crate) authority: Option<crate::tools::invocation::JobAuthority>,
     pub(crate) activity: Arc<std::sync::Mutex<JobActivity>>,
     pub(crate) intent: rustx_types::tools::background::JobIntent,
     operation: std::sync::Mutex<Option<RemoteBash>>,
@@ -179,12 +180,29 @@ impl PreparedBash {
         )
         .await?;
         Ok(Self {
+            authority: cancellation.hard_deadline().map(|deadline| {
+                Arc::new(move || tokio::time::Instant::now() < deadline)
+                    as crate::tools::invocation::JobAuthority
+            }),
             intent: operation.intent,
             activity: operation.activity.clone(),
             output: operation.capture.output_path(conversation, None).await?,
             capture: operation.capture.clone(),
             operation: std::sync::Mutex::new(Some(operation)),
         })
+    }
+
+    pub(crate) fn with_authority(
+        mut self,
+        grant: Option<crate::tools::invocation::JobAuthority>,
+    ) -> Self {
+        if let Some(grant) = grant {
+            let clock = self.authority.take();
+            self.authority = Some(Arc::new(move || {
+                clock.as_ref().is_none_or(|active| active()) && grant()
+            }));
+        }
+        self
     }
 
     pub(crate) fn set_start_gate(&self, gate: StartGate) {
@@ -228,7 +246,7 @@ impl PreparedBash {
     }
 }
 
-pub(super) async fn run(
+pub(crate) async fn run(
     invocation: &ToolInvocation,
     context: &ToolExecutionContext<'_>,
 ) -> ToolExecutionResult {
@@ -244,6 +262,9 @@ pub(super) async fn run(
     .await
     {
         Ok(operation) => operation.run(context).await,
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            terminal(ToolExecutionStatus::TimedOut)
+        }
         Err(error) if error.kind() == io::ErrorKind::Interrupted => terminal(
             context
                 .cancellation
@@ -288,6 +309,26 @@ fn workflow_stdin(
     Ok((payload, stdin))
 }
 
+fn process_timeout(
+    input: &BashInput,
+    cancellation: &ExecutionCancellation,
+    live_output: bool,
+) -> io::Result<rustx_execution_protocol::Seconds> {
+    use rustx_execution_protocol::Seconds;
+    if live_output {
+        return Ok(Seconds::from_secs(0));
+    }
+    let command = crate::tools::limits::bash_foreground_budget(input.explicit_timeout());
+    let remaining = cancellation.hard_deadline().map_or(command, |deadline| {
+        command.min(deadline.saturating_duration_since(tokio::time::Instant::now()))
+    });
+    let millis = u64::try_from(remaining.as_millis()).map_err(io::Error::other)?;
+    if millis == 0 {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(Seconds::from_millis(millis))
+}
+
 impl RemoteBash {
     #[allow(clippy::too_many_arguments)]
     async fn register(
@@ -325,6 +366,7 @@ impl RemoteBash {
         }
         let (payload, stdin) = workflow_stdin(workflow)?;
         let key = endpoint.process_key(OperationId::new())?;
+        let timeout_seconds = process_timeout(&input, cancellation, live_output)?;
         let spec = ProcessSpec {
             cwd: PathBuf::new(),
             program: ProcessProgram::Shell {
@@ -337,7 +379,7 @@ impl RemoteBash {
                 .iter()
                 .map(|(key, value)| (key.clone(), Some(value.clone())))
                 .collect(),
-            timeout_seconds: rustx_execution_protocol::Seconds::from_secs(0),
+            timeout_seconds,
             pty: None,
             stdin,
             capture: workflow.is_some(),
@@ -876,8 +918,12 @@ enum CommandStatus {
     Failed,
 }
 
+pub(super) fn foreground_output_schema() -> serde_json::Value {
+    crate::tools::native::registration::output_schema::<CommandResult<'static>>()
+}
+
 pub(super) fn command_schema() -> serde_json::Value {
-    let schema = crate::tools::native::registration::output_schema::<CommandResult<'static>>();
+    let schema = foreground_output_schema();
     serde_json::json!({"anyOf":[schema, {
         "type":"object", "properties":{
             "job_id":{"type":"string"}, "status":{"type":"string"}, "background_reason":{"type":"string"},

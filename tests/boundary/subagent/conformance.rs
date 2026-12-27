@@ -55,10 +55,10 @@ fn inherited_policy() -> ModelTimeoutPolicy {
 }
 
 fn inherited_tool_deadline_policy() -> rustx::tools::deadline::ToolExecutionDeadlinePolicy {
-    rustx::tools::deadline::ToolExecutionDeadlinePolicy {
-        hard_deadline: Duration::from_secs(42),
-        idle_liveness: Some(Duration::from_secs(2)),
-    }
+    rustx::tools::deadline::ToolExecutionDeadlinePolicy::new(
+        Duration::from_secs(42),
+        Some(Duration::from_secs(2)),
+    )
 }
 
 fn transient_failure(message: &str, retry_after_ms: Option<u64>) -> ModelEvent {
@@ -403,8 +403,12 @@ fn child_ask_user_tools() -> ToolRegistry {
     let definition = crate::tools::native::subagent_child_definition("ask_user_question", policy)
         .expect("ask_user_question is a child-plane capability");
     let mut tools = ToolRegistry::new();
-    rustx::tools::native::register_subagent_child_tools(&mut tools, &[definition])
-        .expect("explicit ask_user_question selection materializes");
+    rustx::tools::native::register_subagent_child_tools(
+        &mut tools,
+        &[definition],
+        rustx_types::tools::types::TerminalPolicy::Background,
+    )
+    .expect("explicit ask_user_question selection materializes");
     tools
 }
 
@@ -1309,7 +1313,12 @@ async fn long_delegation_survives_reap_in_child_history_and_the_frozen_request()
         crate::tools::types::ToolInvocationPolicy::default(),
     )
     .unwrap();
-    crate::tools::native::register_subagent_child_tools(&mut tools, &[read]).unwrap();
+    crate::tools::native::register_subagent_child_tools(
+        &mut tools,
+        &[read],
+        rustx_types::tools::types::TerminalPolicy::Background,
+    )
+    .unwrap();
     let child = child_fixture(
         &dir,
         &ConversationId::new("conv_c959e31c-c2f7-79e0-81c4-69631cbd39ee"),

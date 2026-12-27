@@ -103,6 +103,19 @@ fn route_native_tools(
         };
     }
     assert!(body.contains("CHILD-NATIVE-TOOLS"));
+    let bash = request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["function"]["name"] == "bash")
+        .unwrap();
+    let properties = bash["function"]["parameters"]["properties"]
+        .as_object()
+        .unwrap();
+    assert!(properties.contains_key("timeout_seconds"));
+    for key in ["run_in_background", "job_intent", "job_kind"] {
+        assert!(!properties.contains_key(key));
+    }
     let mut tools: Vec<_> = request["tools"]
         .as_array()
         .unwrap()

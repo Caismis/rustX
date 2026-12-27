@@ -482,6 +482,11 @@ async fn cfg3_named_agent_and_invocation_tools_are_independent_of_root_visibilit
         let child = delegate(&resources, "reviewer", Some(&requested)).unwrap();
         assert_eq!(tool_names(&child), [format!("builtin:{name}")]);
     }
+    let expanded = parse_override(serde_json::json!({
+        "tools":{"native":{"bash":"direct", "background":"direct"}}
+    }));
+    let error = delegate(&resources, "reviewer", Some(&expanded)).unwrap_err();
+    assert!(error.to_string().contains("background grant"));
     product.shutdown().await.unwrap();
 }
 

@@ -219,7 +219,7 @@ it('keeps automatically composed Agent controls out of settings', async () => {
   composed.prospective_resources = {
     definitions: [], resource_diagnostics: [], agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [],
     main: {
-      identity: { kind: 'main' }, tools: [], tool_selection: {}, routes: { native: {}, registered: {}, sources: {} }, skills: [], agents: ['reviewer'], workflows: [], plugins: [], diagnostics: [],
+      identity: { kind: 'main' }, tools: [], tool_selection: {}, terminal: 'background', routes: { native: {}, registered: {}, sources: {} }, skills: [], agents: ['reviewer'], workflows: [], plugins: [], diagnostics: [],
       agent_controls: controls.map(name => ({ id: `tool-${name}`, name, origin: 'builtin' as const })),
     },
   };
@@ -241,7 +241,7 @@ function rootInspection(): AgentInspection {
     identity: { kind: 'main' }, tools: [], agent_controls: [], skills: [], agents: [], workflows: [], plugins: [], diagnostics: [],
     tool_selection: { mode: 'code_only', native: { read: 'direct', todo: 'code_mode', scheduler: 'direct', goal: 'direct' },
       sources: { search: { exposure: 'code_mode', selection: 'all', tool_exposure: { find: 'direct' } } } },
-    routes: { native: {}, registered: {}, sources: {} },
+    terminal: 'background', routes: { native: {}, registered: {}, sources: {} },
   };
 }
 
@@ -757,11 +757,13 @@ it.each([
 
 it('distinguishes actual declarations, pending routes and missing session evidence', async () => {
   const inspection = rootInspection();
+  inspection.terminal = 'foreground';
   inspection.declared_direct = ['read'];
   for (const name of ['read', 'write', 'edit']) inspection.routes.native[name] = {
     owner: 'builtin', origin: 'configured', configured: 'direct', direct: 'allowed', script: name === 'edit' ? 'code_mode_off' : 'allowed',
   };
   await renderEditor(<EffectiveTools context="instance" inspection={inspection} />);
+  expect(screen.getByText(/Foreground only/)).toBeTruthy();
   expect(screen.getByText(/^Available through Code Mode now/)).toBeTruthy();
   expect(screen.getByText(/^Direct calls start/)).toBeTruthy();
   expect(screen.getByText('Direct calls available')).toBeTruthy();

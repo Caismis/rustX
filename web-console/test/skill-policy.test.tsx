@@ -124,7 +124,7 @@ it.each(['fallback', 'replacement', 'second page'] as const)('keeps preview cont
   subject.source.prospective_resources = { ...subject.effective.resources, agents: { reviewer: {
     identity: { kind: 'named', name: 'reviewer' }, tools: [], agent_controls: [], skills: [original.provenance], agents: [],
     workflows: [], plugins: [], diagnostics: [], tool_selection: { native: {}, sources: {} },
-    routes: { native: {}, registered: {}, sources: {} },
+    terminal: 'background', routes: { native: {}, registered: {}, sources: {} },
   } } };
   render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(subject)} />);
   await settingsReady();

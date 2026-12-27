@@ -101,8 +101,12 @@ failure does not undo the operation.
 Bash runs once. `description` is a nonblank display label of 1 to 160 Unicode
 characters. `timeout_seconds` sets the foreground wait in seconds, default 120.
 Use a positive number with millisecond precision, such as `0.001`, `0.5` or `30`.
-If the wait expires, the same running process becomes a Job.
-`run_in_background: true` requests immediate handoff and ignores the wait.
+Only a direct call with background access can hand off the same running
+process on expiry. Foreground-only roles and scripts stop the command and
+its descendants instead. With background access, a direct call or script
+can request immediate handoff with `run_in_background: true`, ignoring the
+wait. A foreground-only caller cannot supply any of the three Job fields.
+Fixed workflow Bash requires `timeout_seconds` and always runs in the foreground.
 Background Bash has no default deadline. Set `job_intent` to `continue`
 (the default), `failure_only` or `record_only`. The choice applies to either
 kind of handoff. A successful `failure_only` Job remains available for explicit reads

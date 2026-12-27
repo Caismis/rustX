@@ -421,13 +421,13 @@ impl ModelTimeoutPolicyDocument {
 /// containing only finite [`std::time::Duration`] values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
-#[derive(schemars::JsonSchema)]
+#[derive(Default, schemars::JsonSchema)]
 pub struct ToolDeadlinePolicyDocument {
     /// The total maximum execution lifetime of one admitted foreground Tool
     /// call, measured from its executor-start frontier. Progress never
     /// extends it.
     #[serde(rename = "hard_deadline_seconds")]
-    pub hard_deadline_seconds: Seconds,
+    pub hard_deadline_seconds: Option<Seconds>,
     /// The optional idle-liveness window: the maximum time one started
     /// execution may go without meaningful executor progress evidence.
     /// Omitted means no idle watchdog. The window applies only to
@@ -435,17 +435,6 @@ pub struct ToolDeadlinePolicyDocument {
     /// all other executions run under the hard deadline only.
     #[serde(rename = "idle_liveness_seconds")]
     pub idle_liveness_seconds: Option<Seconds>,
-}
-
-impl Default for ToolDeadlinePolicyDocument {
-    fn default() -> Self {
-        Self {
-            hard_deadline_seconds: Seconds::from_secs(
-                crate::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE.as_secs(),
-            ),
-            idle_liveness_seconds: None,
-        }
-    }
 }
 
 impl ToolDeadlinePolicyDocument {
@@ -457,7 +446,10 @@ impl ToolDeadlinePolicyDocument {
     /// window is zero.
     #[must_use = "the validated policy must be used by runtime composition"]
     pub fn to_policy(self) -> Result<crate::tools::deadline::ToolExecutionDeadlinePolicy, String> {
-        if self.hard_deadline_seconds.duration().is_zero() {
+        if self
+            .hard_deadline_seconds
+            .is_some_and(|hard| hard.duration().is_zero())
+        {
             return Err("tool_deadline_policy.hard_deadline_seconds must be positive".to_owned());
         }
         if let Some(idle) = self.idle_liveness_seconds
@@ -465,10 +457,12 @@ impl ToolDeadlinePolicyDocument {
         {
             return Err("tool_deadline_policy.idle_liveness_seconds must be positive".to_owned());
         }
-        Ok(crate::tools::deadline::ToolExecutionDeadlinePolicy::new(
-            self.hard_deadline_seconds.duration(),
-            self.idle_liveness_seconds.map(Seconds::duration),
-        ))
+        Ok(
+            crate::tools::deadline::ToolExecutionDeadlinePolicy::from_host(
+                self.hard_deadline_seconds.map(Seconds::duration),
+                self.idle_liveness_seconds.map(Seconds::duration),
+            ),
+        )
     }
 }
 

@@ -245,6 +245,9 @@ impl RuntimeInner {
         availability: crate::capabilities::CapabilityAvailability,
     ) {
         let resources = &state.config.resources;
+        if let Some(subagents) = &self.subagents {
+            subagents.publish_terminal_grants(resources, state.config.effective_approval_mode);
+        }
         let model = state
             .config
             .model

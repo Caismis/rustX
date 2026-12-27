@@ -1257,6 +1257,9 @@ export function WorkflowRunCanvas({
                         {currentVisit.instance.block.invocations.length > 1 && <span>
                           {tx('workflows:run-canvas.iterations', { p0: currentVisit.instance.block.invocations.slice(1).join('.') })}
                         </span>}
+                        {currentVisit.instanceView?.bash_deadline && <span>
+                          {tx(`workflows:run-canvas.bash-limit-${currentVisit.instanceView.bash_deadline.source}`, { p0: deadlineSeconds(currentVisit.instanceView.bash_deadline.effective_millis) })}
+                        </span>}
                         {currentVisit.instanceView?.iteration != null && <span>
                           {tx('workflows:run-canvas.loop-iteration', { p0: `${currentVisit.instanceView.iteration}/${currentVisit.instanceView.iterations_max ?? '—'}` })}
                         </span>}
@@ -1316,4 +1319,11 @@ export function WorkflowRunCanvas({
       </div>
     </div></section>
   </DialogSurface>;
+}
+
+// Keep the native u64 duration exact, including limits below one second.
+function deadlineSeconds(milliseconds: string): string {
+  const digits = milliseconds.padStart(4, '0');
+  const fraction = digits.slice(-3).replace(/0+$/, '');
+  return fraction ? `${digits.slice(0, -3)}.${fraction}` : digits.slice(0, -3);
 }

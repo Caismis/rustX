@@ -110,12 +110,15 @@ impl<'de> Visitor<'de> for Check<'_> {
     }
 }
 
-pub(super) fn check(block: &WorkflowBlock, bytes: &[u8]) -> Result<(), serde_yaml_ng::Error> {
+pub(super) fn check<'de, D: serde::Deserializer<'de>>(
+    block: &WorkflowBlock,
+    decoder: D,
+) -> Result<(), D::Error> {
     Check {
         field: Field::Root(block),
         json: false,
     }
-    .deserialize(serde_yaml_ng::Deserializer::from_slice(bytes))
+    .deserialize(decoder)
 }
 
 pub(super) fn check_json(block: &WorkflowBlock, json: &str) -> Result<(), serde_json::Error> {
@@ -133,13 +136,13 @@ mod tests {
         let bytes = yaml.as_bytes();
         serde_yaml_ng::from_slice::<crate::workflow_file::YamlExpansion>(bytes)?;
         let doc: WorkflowFileDocument = serde_yaml_ng::from_slice(bytes)?;
-        doc.check_seconds(bytes)
+        doc.check_seconds(serde_yaml_ng::Deserializer::from_slice(bytes))
     }
     #[test]
     fn exact_duration_scope_follows_the_resolved_selector() {
         for args in [
-            "{type: literal, value: {timeout_seconds: 0.5}}",
-            "{type: object, fields: {timeout_seconds: {type: literal, value: 0.5}}}",
+            "{type: literal, value: {command: true_cmd, timeout_seconds: 0.5}}",
+            "{type: object, fields: {command: {type: literal, value: true_cmd}, timeout_seconds: {type: literal, value: 0.5}}}",
         ] {
             let yaml = format!(
                 "description: test\nblock:\n  nodes:\n    shell:\n      type: tool\n      arguments: {args}\n      selector: {{origin: builtin, name: bash}}\n      result: {{type: text}}"

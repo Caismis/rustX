@@ -767,7 +767,7 @@ impl RuntimeLayer {
         }
         if let Some(layer) = self.tool_deadline_policy {
             let mut policy = config.tool_deadline_policy;
-            apply!(layer, policy, hard_deadline_seconds);
+            policy.hard_deadline_seconds = layer.hard_deadline_seconds;
             if let Some(idle) = layer.idle_liveness_seconds {
                 policy.idle_liveness_seconds = idle.resolve();
             }

@@ -2993,6 +2993,7 @@ async fn effective_tool_deadline(
         return configuration
             .tool_deadline
             .hard_deadline_seconds
+            .unwrap()
             .as_millis();
     }
     let policy = projection

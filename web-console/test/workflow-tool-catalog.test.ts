@@ -1,3 +1,8 @@
+import { translator } from '../src/locale/translation';
+import { insertNode } from '../src/app/workflows/document/commands';
+import { bashSeconds, selectedInputs } from '../src/app/workflows/document/tool-inputs';
+import { chosenNode } from '../src/app/workflows/ui/editor/NodeChooser';
+import { rootBlock } from './workflow-root';
 import { expect, it, vi } from 'vitest';
 import type { WorkflowToolCatalogCursor, WorkflowToolSource } from '../../protocol/app-server/v105';
 import { readToolCatalog, type ToolCatalogPage } from '../../protocol/app-server/tool-catalog';
@@ -65,4 +70,33 @@ it('shares a listing within one scope, cancels only the last reader, and expires
     await vi.advanceTimersByTimeAsync(30 * 60_000);
     expect(mcp.getSnapshot()).toEqual({ status: 'idle' });
   } finally { vi.useRealTimers(); }
+});
+
+it('prefills only a newly selected built-in Bash and preserves authored timeouts', () => {
+  const input = insertNode({ description: 'Check', block: rootBlock() }, [], 0, 'tool', 'check');
+  const choose = (name: string, source?: string) => chosenNode(translator('en'), input, [], 'check', {
+    kind: 'tool', source, tool: { name, description: '', input_schema: {}, result: { type: 'text' } },
+  }).document.block.nodes.check;
+  expect(choose('bash')).toMatchObject({ arguments: { type: 'literal', value: { timeout_seconds: 120 } } });
+  for (const other of [choose('bash', 'provider'), choose('read_file')]) expect(other).toMatchObject({ arguments: { type: 'object', fields: {} } });
+  for (const timeout_seconds of [300, 7200.001, null]) {
+    const literal = { type: 'literal' as const, value: { command: 'true', timeout_seconds } };
+    expect(selectedInputs({ origin: 'builtin', name: 'bash' }, literal)).toEqual(literal);
+  }
+});
+
+it('removes hidden provider arguments only when switching to built-in Bash', () => {
+  const selector = { origin: 'builtin' as const, name: 'bash' };
+  const literal = { type: 'literal' as const, value: { path: 'old.txt', command: 'echo', timeout_seconds: 7200.001 } };
+  expect(selectedInputs({ origin: 'source', source_id: 'provider', name: 'bash' }, literal)).toBe(literal);
+  expect(selectedInputs(selector, literal)).toEqual({ type: 'literal', value: { command: 'echo', timeout_seconds: 7200.001 } });
+  const command = { type: 'literal' as const, value: 'echo' };
+  expect(selectedInputs(selector, { type: 'object', fields: { command, path: command } })).toEqual({
+    type: 'object', fields: { command, timeout_seconds: { type: 'literal', value: 120 } },
+  });
+});
+
+it('accepts only positive, exactly editable Bash durations with millisecond precision', () => {
+  for (const invalid of ['', ' ', 'null', '0', '-1', '1e309', 'NaN', '0.0001', '9007199254740992', '9007199254740991.001']) expect(bashSeconds(invalid)).toBeUndefined();
+  for (const seconds of [0.001, 300, 7200.001]) expect(bashSeconds(String(seconds))).toBe(seconds);
 });

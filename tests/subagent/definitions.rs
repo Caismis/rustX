@@ -1088,8 +1088,12 @@ async fn a_product_default_builtin_policy_survives_child_materialization_exactly
         .map(|tool| tool.definition().clone())
         .collect();
     let mut registry = ToolRegistry::new();
-    register_subagent_child_tools(&mut registry, &wire_definitions)
-        .expect("the child materializes the frozen definitions");
+    register_subagent_child_tools(
+        &mut registry,
+        &wire_definitions,
+        over_the_wire.selection.terminal,
+    )
+    .expect("the child materializes the frozen definitions");
 
     let child_definition = registry
         .definitions()

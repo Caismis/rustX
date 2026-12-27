@@ -1,7 +1,8 @@
 /* Copyright (c) 2026 DeepSeek. MIT. JobListAction task rows adapted to native Jobs; see PROVENANCE.md. */
-import { useEffect, useId, useRef, useState } from 'react';
+import { readJob, regressesJob } from '../../client/job-observation';
+import { useReadSnapshot } from '../useReadSnapshot';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { RuntimeClientJob, TraceTiming } from '../../../../protocol/app-server/v105';
-import { domainOriginalValue } from '../../../../protocol/app-server/domain-observation';
 import type { AppServerClient } from '../../client/app-server';
 import { jobResultOutput } from '../../bindings/jobs';
 import { jobStateLabel } from '../../bindings/status-labels';
@@ -34,10 +35,8 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
   job: RuntimeClientJob; timing?: TraceTiming; now: number | undefined; stale?: boolean; expanded: boolean; onToggle: () => void;
   armed: boolean; onArm: () => void; stopping: boolean; onStopped: (current: () => boolean) => void; client?: AppServerClient; sessionId?: string;
 }) {
-  const tx = useTranslation(), source = useRef(job); source.current = job;
+  const tx = useTranslation();
   const stop = useActivityRequest({ client, sessionId });
-  const [readError, setReadError] = useState<{ source: RuntimeClientJob; message: string }>();
-  const [loaded, setLoaded] = useState<{ client: AppServerClient; sessionId: string; value: RuntimeClientJob; current: () => boolean }>();
   const [retry, setRetry] = useState(0), [showFailure, setShowFailure] = useState(false);
   const [onStop, setOnStop] = useState(false);
   const labelRef = useRef<HTMLSpanElement>(null);
@@ -51,49 +50,44 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
     return () => clearTimeout(timer);
   }, [stop.error]);
 
-  const retained = loaded && loaded.client === client && loaded.sessionId === sessionId && loaded.value.job_id === job.job_id && loaded.current() ? loaded.value : undefined;
-  const value = job.deferred_fields?.length ? retained ?? job : job;
-  const deferred = !!value.deferred_fields?.length;
-
-  useEffect(() => {
+  const tail = useLiveJobOutput(client, sessionId, job, expanded && jobActive(job) && job.state !== 'publishing_terminal');
+  // A terminal receipt controls lifecycle even when its full result is unavailable.
+  const observed = tail?.settled && jobActive(job) ? tail.settled : job;
+  const needsDetails = !!observed.deferred_fields?.length || !jobActive(observed) && !observed.result;
+  const refresh = useMemo(() => ({ observed, retry }), [observed, retry]);
+  const loaded = useReadSnapshot<{ value?: RuntimeClientJob; error?: string; current: () => boolean }>((signal, publish, previous) => {
     if (!client || !sessionId) return;
     const proof = client.getSnapshot().views[sessionId]?.attachmentObservation;
-    if (!client.isAttachmentObservationCurrent(sessionId, proof)) return;
     const current = () => client.isAttachmentObservationCurrent(sessionId, proof);
-    if (!job.deferred_fields?.length) { setLoaded({ client, sessionId, value: job, current }); return; }
-    if (!expanded) return;
-    const target = client.target(sessionId);
-    let observing = true;
-    const owned = () => observing && current() && source.current === job;
-    setReadError(undefined);
-    void (async () => {
-      const { page } = await client.request({ method: 'job/status', params: { target, job_id: job.job_id } }, 'domain_page', undefined, owned);
-      if (page.domain !== `jobs.${job.job_id}` || page.read_cut.conversation_id !== target.conversation_id) throw new Error('Job details source changed.');
-      const original = await domainOriginalValue<RuntimeClientJob>(page, client.reads.domainReader(target, owned));
-      if (original.job_id !== job.job_id) throw new Error('Job details named another native execution.');
-      if (owned()) setLoaded({ client, sessionId, value: original, current });
-    })().catch(cause => { if (owned()) setReadError({ source: job, message: cause instanceof Error ? cause.message : String(cause) }); });
-    return () => { observing = false; };
-  }, [expanded, job, client, sessionId, retry]);
-
-  const live = jobActive(job);
-  const status = stale ? tx('common:session-product.observation-unavailable') : job.state === 'succeeded' ? tx('common:activity.job-completed') : job.state === 'cancelled' ? tx('common:activity.job-cancelled') : job.state === 'failed' ? tx('common:activity.job-failed') : jobStateLabel(tx, job.state);
+    const owned = () => !signal.aborted && current();
+    if (!owned()) return;
+    const prior = previous?.current() ? previous.value : undefined;
+    void readJob(client, sessionId, job, owned, signal).then(original => {
+      if (owned()) publish({ value: prior && regressesJob(prior.state, original.state) ? prior : original, current });
+    }).catch(cause => {
+      if (owned()) publish({ value: prior, current, error: cause instanceof Error ? cause.message : String(cause) });
+    });
+  }, [client, sessionId, job.job_id, job.handle], expanded && needsDetails, refresh);
+  const retained = loaded?.current() ? loaded.value : undefined;
+  const value = retained && (regressesJob(retained.state, observed.state) || needsDetails && observed.state === retained.state) ? retained : observed;
+  const deferred = !!value.deferred_fields?.length;
+  const live = jobActive(value);
+  const status = stale ? tx('common:session-product.observation-unavailable') : value.state === 'succeeded' ? tx('common:activity.job-completed') : value.state === 'cancelled' ? tx('common:activity.job-cancelled') : value.state === 'failed' ? tx('common:activity.job-failed') : jobStateLabel(tx, value.state);
   const label = value.bash?.command ?? value.tool_name;
   const progress = value.progress ? [value.progress.message, value.progress.completed == null ? undefined : value.progress.total == null ? tx('common:activity.completed', { n: value.progress.completed }) : `${value.progress.completed} / ${value.progress.total}`].filter(Boolean).join(' · ') : undefined;
   const elapsed = live ? timing && now !== undefined ? now - Date.parse(timing.started_at) : undefined : value.result ? Number(value.result.duration_ms) : timing?.duration_ms ? Number(timing.duration_ms) : undefined;
   const durationText = elapsed !== undefined && Number.isFinite(elapsed) ? duration(elapsed, tx) : undefined;
   const durationCell = durationText !== undefined ? <span className={backgroundJobsCss.duration}>{durationText}</span> : null;
-  const tail = useLiveJobOutput(client, sessionId, expanded && live ? job.handle : undefined, expanded && live && job.state !== 'publishing_terminal');
-  const output = value.result ? jobResultOutput({ content: value.result.content }) ?? (live ? tail?.text : undefined) : tail?.text;
+  const output = value.result ? jobResultOutput({ content: value.result.content }) ?? tail?.text : tail?.text;
   const diagnostic = value.result && value.result.status.type !== 'cancelled' ? jobResultOutput({ status: value.result.status }) : undefined;
   const exitDetail = !live && value.result?.exit_code != null && value.result.exit_code !== 0 ? tx('tools:copy.exit-value', { p0: value.result.exit_code }) : undefined;
   const detail = live ? progress : diagnostic ?? exitDetail;
   const stateText = stale ? status : detail ?? status;
-  const dot = stale ? 'warning' : jobDot(job.state, value.result?.exit_code);
-  const observable = live || deferred || !!output || !!diagnostic || !!value.result?.artifacts?.length || !!value.result?.managed_output;
+  const dot = stale ? 'warning' : jobDot(value.state, value.result?.exit_code);
+  const observable = live || needsDetails || !!output || !!diagnostic || !!value.result?.artifacts?.length || !!value.result?.managed_output;
   const pending = stop.pending || stopping;
-  const detailError = readError?.source === job ? readError.message : undefined;
-  const canStop = job.state === 'starting' || job.state === 'running';
+  const detailError = needsDetails && loaded?.current() ? loaded.error : undefined;
+  const canStop = value.state === 'starting' || value.state === 'running';
   const failure = canStop && showFailure ? stop.error : undefined;
   const stopTitle = armed ? tx('common:activity.job-stop-confirm') : failure ? tx('common:activity.job-stop-failed') : tx('common:activity.job-stop-tooltip');
   const stopAria = armed || failure ? stopTitle : tx('common:activity.job-stop', { label });
@@ -149,7 +143,7 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
     </div>
   );
 
-  return <li className={backgroundJobsCss.item}><section data-job-id={job.job_id} data-job-handle={job.handle} data-job-state={job.state} aria-label={tx('common:activity.job-label', { name: job.tool_name })}>
+  return <li className={backgroundJobsCss.item}><section data-job-id={job.job_id} data-job-handle={job.handle} data-job-state={value.state} aria-label={tx('common:activity.job-label', { name: job.tool_name })}>
     <HoverCard
       grouped
       disabled={onStop && canStop}
@@ -172,12 +166,13 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
         </div>
       }
     />
+    {!stale && live && (pending || value.state === 'cancelling') && <p role="status" className={backgroundJobsCss.notice}>{tx('common:activity.stopping')}</p>}
     {failure && <p role="alert" className={`${backgroundJobsCss.notice} ${backgroundJobsCss.noticeError}`}>{displayText(tx, failure)}</p>}
     {expanded && observable && <div className={backgroundJobsCss.panel}>
       {detailError && <div className={backgroundJobsCss.notice}><span role="alert">{detailError}</span><button type="button" className={backgroundJobsCss.sectionClear} onClick={() => setRetry(value => value + 1)}>{tx('common:activity.job-details')}</button></div>}
-      {deferred ? !detailError && <div className={backgroundJobsCss.notice}>{tx('common:activity.loading')}</div> : <>
-        {tail?.truncated && <div className={backgroundJobsCss.notice}>{tx('common:activity.job-output-gap')}</div>}
-        {tail?.error && <div className={`${backgroundJobsCss.notice} ${backgroundJobsCss.noticeError}`} role="alert">{tx('common:activity.job-output-error', { error: tail.error })}</div>}
+      {deferred && !tail?.text ? !detailError && <div className={backgroundJobsCss.notice}>{tx('common:activity.loading')}</div> : <>
+        {!value.result && tail?.truncated && <div className={backgroundJobsCss.notice}>{tx('common:activity.job-output-gap')}</div>}
+        {!value.result && tail?.error && <div className={`${backgroundJobsCss.notice} ${backgroundJobsCss.noticeError}`} role="alert">{tx('common:activity.job-output-error', { error: tail.error })}</div>}
         <TerminalBlock command={label} output={output} running={!stale && jobActive(value)} copyText={label} runStateDot={false} maxLines={Infinity} lifecycle={{ state: dot, label: status }} labels={{
           copy: tx('tools:tool-card.copy'), copied: tx('tools:tool-card.copied'), signal: signal => tx('tools:copy.signal-value', { p0: signal }), exitCode: code => tx('tools:copy.exit-value', { p0: code }), noExitCode: tx('tools:tool-card.exit-status-unavailable'),
           running: tx('tools:tool-card.running'), failed: tx('tools:tool-card.failed'), done: tx('tools:tool-card.done'), noOutput: tx(value.result?.managed_output ? 'common:activity.job-output-retained' : 'tools:tool-card.no-output'), collapseAria: tx('tools:tool-card.collapse-output'), collapse: tx('tools:tool-card.collapse'), expandAria: n => tx('tools:tool-card.show-value-more-lines', { p0: n }), expand: n => tx('tools:tool-card.show-value-more-lines', { p0: n }),

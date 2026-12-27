@@ -17,12 +17,58 @@ use crate::tools::background::{
 use crate::tools::managed_output::ManagedToolOutput;
 use crate::tools::workspace::Workspace;
 
+pub(super) struct TerminalGrants {
+    pub(super) approval: crate::runtime::types::ApprovalMode,
+    pub(super) roles: std::collections::BTreeSet<crate::runtime::subagent::SubagentName>,
+}
+
 pub(super) struct JobSupervision {
     lifecycle: ConversationLifecycle,
     sink: Arc<dyn BackgroundDurabilityFailureSink>,
 }
 
 impl SubagentRegistry {
+    pub(crate) fn publish_terminal_grants(
+        &self,
+        resources: &crate::runtime::RuntimeResourceSnapshot,
+        approval: crate::runtime::types::ApprovalMode,
+    ) {
+        let roles = resources
+            .subagents()
+            .definitions()
+            .filter_map(|definition| {
+                let profile = resources.resolved_agent(definition.name())?;
+                (profile.terminal == crate::tools::types::TerminalPolicy::Background)
+                    .then(|| definition.name().clone())
+            })
+            .collect();
+        *self
+            .terminal_grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(TerminalGrants { approval, roles });
+    }
+
+    pub(crate) fn background_authority(
+        &self,
+        spec: &crate::runtime::subagent::ipc::SubagentChildSpec,
+    ) -> crate::tools::invocation::JobAuthority {
+        let grants = self.terminal_grants.clone();
+        let role = spec.resolved.agent.clone();
+        let approval = spec.approval_mode;
+        let background =
+            spec.resolved.selection.terminal == crate::tools::types::TerminalPolicy::Background;
+        Arc::new(move || {
+            background
+                && grants
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|current| {
+                        current.approval == approval && current.roles.contains(&role)
+                    })
+        })
+    }
+
     pub(crate) fn install_job_supervision(
         &self,
         lifecycle: ConversationLifecycle,
@@ -129,6 +175,22 @@ impl SubagentRegistry {
             .entry(conversation.clone())
             .or_insert(owner)
             .clone())
+    }
+
+    /// The workflow child has finished and cannot submit more work. Unlike
+    /// a resumable Agent, its private conversation has no later activation.
+    pub(crate) async fn drain_workflow_jobs(&self, conversation: &ConversationId) -> bool {
+        let Some(owner) = self.job_owner(conversation) else {
+            return true;
+        };
+        for job in owner.unsettled_snapshot() {
+            owner.cancel_with_reason(&job.execution_id, CancellationReason::ParentCancelled);
+        }
+        let mut settled = true;
+        for job in owner.active_snapshot() {
+            settled &= owner.wait_job(&job.execution_id).await.is_ok();
+        }
+        settled
     }
 
     pub(crate) fn cancel_child_jobs(&self) {

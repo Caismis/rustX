@@ -4,7 +4,9 @@
 //! and publication remain outside the driver.
 
 mod bash;
-pub(crate) use bash::{BashHandoff, dispatch_bash, is_native_bash, resolve_background};
+pub(crate) use bash::{
+    AgentBash, JobAuthority, command_budget, dispatch_bash, is_native_bash, resolve_background,
+};
 mod leaf;
 mod programmatic;
 
@@ -316,8 +318,9 @@ impl ForegroundInvocation<'_> {
         let ingress = tokio::time::Instant::now();
         let started = self.clock.now_millis();
         let policy = self.registration.resolve(self.policy);
-        let hard_deadline = (self.handoff.is_none() && context.code_mode.is_none())
-            .then(|| policy.hard_deadline_millis(started));
+        let hard_deadline = ((self.handoff.is_none() || policy.explicit_cap().is_some())
+            && context.code_mode.is_none())
+        .then(|| policy.hard_deadline_millis(started));
         #[cfg(test)]
         if let (Some(armed), Some(hard_deadline)) = (self.deadline_armed, hard_deadline) {
             armed(hard_deadline);

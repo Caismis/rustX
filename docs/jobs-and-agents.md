@@ -45,7 +45,7 @@ ancestor can manage descendant Jobs. A child cannot manage parent or sibling
 Jobs. A Session owner retains the registry, execution environment, and logs for
 each Conversation across child Activations.
 
-A direct foreground call can specify a wait in seconds.
+A direct call with background permission can specify a wait in seconds.
 
 ```json
 {"command":"cargo test","description":"Run the Rust tests","timeout_seconds":30}
@@ -58,6 +58,13 @@ wait ends, the registry takes ownership and the receipt identifies the Job with
 `background_reason: "foreground_timeout"`. The default wait is 120 seconds.
 `run_in_background: true` requests handoff at startup with reason `requested`.
 Neither path restarts the command or gives it a background deadline.
+
+For a foreground-only Agent or a foreground `tools.bash` call in Code Mode,
+the same timeout stops the command and its descendants. No Job is created.
+A script can request an immediate Job only with background permission.
+A fixed workflow Bash node cannot launch Jobs and must include
+`timeout_seconds` in its input. The editor starts new nodes at 120 seconds.
+An earlier host limit or parent deadline takes precedence.
 
 Use the returned ID on the available route. For example, with script-only Jobs,
 the following script reads a snapshot and waits at most 30 seconds.

@@ -73,7 +73,7 @@ const approvalTools: Pick<Extract<InteractionKind, { type: 'approval' }>, 'tool_
 for (const bounded of [false, true]) it.each(approvalTools)('approval renders the exact $tool_id arguments before consent (bounded: '+bounded+')', async tool => {
   const current = server = new Server(), original = interaction('approval');
   if (!original.body || original.body.kind.type !== 'approval') throw new Error('Expected approval fixture.');
-  const args = { code: 'await tools.ls({})', command: 'delete', target: '/workspace/待删除', recursive: true };
+  const args = { code: 'await tools.ls({})', command: 'delete', description: 'Read files', target: '/workspace/待删除', recursive: true };
   const kind = { ...original.body.kind, ...tool, arguments: args, cwd: '/work', elevation_reason: 'Review all selected files' };
   const header: RuntimeClientInteractionHeader = bounded
     ? { ...original, body: null, body_complete: false, approval: { tool_id: tool.tool_id, tool_name: tool.tool_name, reason: kind.reason, mode: kind.mode, approval_mode: kind.approval_mode, deferred_fields: [['arguments']] } }
@@ -111,7 +111,7 @@ it('a deferred approval with no canonical tool identity preserves all arguments'
   const current = server = new Server(), original = interaction('approval');
   current.snapshots.get('A')!.pending_interactions = [{ ...original, body: null, body_complete: false,
     approval: { tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground', approval_mode: 'plan', deferred_fields: [['arguments']] } }];
-  const args = { command: 'delete', target: '/workspace/data', recursive: true };
+  const args = { command: 'delete', description: 'Read files', target: '/workspace/data', recursive: true };
   const routed = interactionBody(original)!;
   if (routed.request.kind.type !== 'approval') throw Error('Expected approval');
   routed.request.kind.arguments = args;

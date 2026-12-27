@@ -57,8 +57,7 @@ pub const MAX_PROCESS_DATA_BYTES: usize = 64 * 1024;
 /// inline inputs object, and the exact JSON framing around those two values.
 pub const MAX_IMMUTABLE_STDIN_BYTES: usize = 17 * 1024 * 1024 + br#"{"code":,"inputs":}"#.len();
 
-/// Maximum `timeout_seconds` one spec may carry — the product command bound
-/// of one hour, never unbounded.
+/// Maximum execution time for non-shell processes.
 pub const MAX_PROCESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// Maximum PTY rows or columns — the product terminal bound.
@@ -514,10 +513,14 @@ impl ProcessSpec {
         if self.output_cap > u32::try_from(MAX_PROCESS_OUTPUT_BYTES).unwrap_or(u32::MAX) {
             return Err(SpecRefusal::OutputCapTooLarge);
         }
-        if self.timeout_seconds.duration() > MAX_PROCESS_TIMEOUT
-            || (self.timeout_seconds.duration().is_zero()
-                && !matches!(self.program, ProcessProgram::Shell { .. }))
-        {
+        let timeout = self.timeout_seconds.duration();
+        let invalid = match self.program {
+            ProcessProgram::Shell { .. } => {
+                std::time::Instant::now().checked_add(timeout).is_none()
+            }
+            _ => timeout.is_zero() || timeout > MAX_PROCESS_TIMEOUT,
+        };
+        if invalid {
             return Err(SpecRefusal::InvalidTimeout);
         }
         if let Some(pty) = self.pty
@@ -1196,6 +1199,18 @@ mod tests {
                 .validate()
                 .is_err()
         );
+        let mut shell = spec();
+        shell.program = ProcessProgram::Shell {
+            command: "true".into(),
+            conversation: "workflow".into(),
+            live_output: false,
+        };
+        shell.stdin = ProcessStdin::Closed;
+        shell.timeout_seconds = crate::Seconds::from_millis(7_200_001);
+        let shell: ProcessSpec =
+            serde_json::from_slice(&serde_json::to_vec(&shell).unwrap()).unwrap();
+        shell.validate().unwrap();
+        assert_eq!(shell.timeout_seconds.as_millis(), 7_200_001);
         wire["timeout_ms"] = 5000.into();
         assert!(serde_json::from_value::<ProcessSpec>(wire).is_err());
     }

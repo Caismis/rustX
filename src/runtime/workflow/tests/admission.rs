@@ -139,7 +139,7 @@ fn cfg274_missing_role_and_required_child_exact_tool_disable_instead_of_suppress
 #[test]
 fn workflow_cannot_promote_script_only_helpers_to_direct_calls() {
     let agents = cfg274_agents(
-        "description='Review'\n[tools]\nmode='hybrid'\n[tools.native]\nbash='direct'\n[tools.sources.github]\nexposure='direct'\nselection='all'",
+        "description='Review'\n[tools]\nmode='hybrid'\n[tools.native]\nbash='direct'\nbackground='direct'\n[tools.sources.github]\nexposure='direct'\nselection='all'",
     );
     let base = agents.get(&profile("reviewer")).unwrap().profile();
     for jobs in [true, false] {
@@ -151,6 +151,10 @@ fn workflow_cannot_promote_script_only_helpers_to_direct_calls() {
             requested.tools.native.clear();
         }
         assert!(crate::runtime::workflow::validate_agent_limits(base, &requested, None).is_err());
+        if jobs {
+            requested.tools.native.remove("background");
+            crate::runtime::workflow::validate_agent_limits(base, &requested, None).unwrap();
+        }
     }
 }
 

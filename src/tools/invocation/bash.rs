@@ -13,8 +13,8 @@ use crate::tools::executor::{
 };
 use crate::tools::mcp::McpRuntimeLeaseSet;
 use crate::tools::types::{
-    ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
-    ToolInvocationMode, ToolOrigin,
+    TerminalPolicy, ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus,
+    ToolInvocation, ToolInvocationId, ToolInvocationMode, ToolOrigin,
 };
 
 pub(crate) fn is_native_bash(prepared: &PreparedInvocation) -> bool {
@@ -52,13 +52,27 @@ pub(crate) async fn dispatch_bash(
     capability: &AttemptCapabilityLease,
     cancellation: &ExecutionCancellation,
 ) -> ToolExecutionResult {
+    let authority = capability.background_authority();
+    if !authority() {
+        return failed_result(
+            "Background Bash requires access to job_list, job_output and job_kill",
+        );
+    }
     let Some(leases) = capability.mcp_leases() else {
         return failed_result("the admitted MCP generation is already physically retired");
     };
     if let Some(client) = registry.child_job_client() {
         return client.invoke(invocation, None, cancellation).await;
     }
-    dispatch_owned(invocation, environment, registry, leases, cancellation).await
+    dispatch_owned(
+        invocation,
+        environment,
+        registry,
+        leases,
+        cancellation,
+        Some(authority),
+    )
+    .await
 }
 
 async fn dispatch_owned(
@@ -67,9 +81,10 @@ async fn dispatch_owned(
     registry: &ConversationBackgroundRegistry,
     leases: McpRuntimeLeaseSet,
     cancellation: &ExecutionCancellation,
+    authority: Option<JobAuthority>,
 ) -> ToolExecutionResult {
     let dispatch = match registry
-        .prepare_native_bash_with_leases(invocation, environment, leases, cancellation)
+        .prepare_native_bash_with_leases(invocation, environment, leases, cancellation, authority)
         .await
     {
         Ok(prepared) => {
@@ -93,13 +108,15 @@ async fn dispatch_owned(
     }
 }
 
-pub(crate) struct BashHandoff<'a> {
+pub(crate) type JobAuthority = Arc<dyn Fn() -> bool + Send + Sync>;
+
+pub(crate) struct AgentBash<'a> {
     registry: &'a ConversationBackgroundRegistry,
     capability: &'a crate::capabilities::AttemptCapabilityLease,
-    pub(crate) handoff: ForegroundHandoff,
+    pub(crate) handoff: Option<ForegroundHandoff>,
 }
 
-impl ToolExecutor for BashHandoff<'_> {
+impl ToolExecutor for AgentBash<'_> {
     fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
         crate::tools::deadline::ToolProgressCapability::None
     }
@@ -111,18 +128,35 @@ impl ToolExecutor for BashHandoff<'_> {
     ) -> ToolExecutionHandle<'a> {
         let cancellation = context.cancellation.clone();
         let operation = async move {
-            let Some(leases) = self.capability.mcp_leases() else {
-                return failed_result("the admitted MCP generation is already physically retired");
-            };
             let output = context.programmatic_output;
-            let result = if let Some(client) = self.registry.child_job_client() {
+            let client = self.registry.child_job_client();
+            let result = if let Some(handoff) = &self.handoff {
+                let authority = self.capability.background_authority();
+                if !authority() {
+                    return failed_result(
+                        "Background Bash requires access to job_list, job_output and job_kill",
+                    );
+                }
+                let Some(leases) = self.capability.mcp_leases() else {
+                    return failed_result(
+                        "the admitted MCP generation is already physically retired",
+                    );
+                };
+                if let Some(client) = client {
+                    client
+                        .invoke(&invocation, Some(handoff), &context.cancellation)
+                        .await
+                } else {
+                    self.registry
+                        .foreground_bash(invocation, context, leases, handoff, Some(authority))
+                        .await
+                }
+            } else if let Some(client) = client {
                 client
-                    .invoke(&invocation, Some(&self.handoff), &context.cancellation)
+                    .invoke(&invocation, None, &context.cancellation)
                     .await
             } else {
-                self.registry
-                    .foreground_bash(invocation, context, leases, &self.handoff)
-                    .await
+                crate::tools::native::run_foreground_bash(&invocation, &context).await
             };
             if let Some(output) = output
                 && let ToolExecutionStatus::Failed { .. } = result.status
@@ -151,12 +185,19 @@ impl ConversationBackgroundRegistry {
         invocation: ToolInvocation,
         context: ToolExecutionContext<'_>,
         budget: Option<std::time::Duration>,
+        authority: JobAuthority,
     ) -> (ToolExecutionResult, bool) {
+        if invocation.mode == ToolInvocationMode::Foreground && budget.is_none() {
+            return (
+                crate::tools::native::run_foreground_bash(&invocation, &context).await,
+                false,
+            );
+        }
         let leases = McpRuntimeLeaseSet::default();
         if let Some(budget) = budget {
             let handoff = ForegroundHandoff::new(budget);
             let result = self
-                .foreground_bash(invocation, context, leases, &handoff)
+                .foreground_bash(invocation, context, leases, &handoff, Some(authority))
                 .await;
             (result, handoff.transferred())
         } else {
@@ -166,6 +207,7 @@ impl ConversationBackgroundRegistry {
                 self,
                 leases,
                 &context.cancellation,
+                Some(authority),
             )
             .await;
             (result, false)
@@ -178,6 +220,7 @@ impl ConversationBackgroundRegistry {
         context: ToolExecutionContext<'_>,
         leases: McpRuntimeLeaseSet,
         handoff: &ForegroundHandoff,
+        authority: Option<JobAuthority>,
     ) -> ToolExecutionResult {
         if let Err(error) = self.ensure_job_admission() {
             return failed_result(&error.to_string());
@@ -193,7 +236,7 @@ impl ConversationBackgroundRegistry {
         )
         .await
         {
-            Ok(prepared) => prepared,
+            Ok(prepared) => prepared.with_authority(authority),
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
                 return cancelled_result(context.cancellation.reason());
             }
@@ -227,25 +270,31 @@ impl ConversationBackgroundRegistry {
     }
 }
 
-impl<'a> BashHandoff<'a> {
+pub(crate) fn command_budget(invocation: &ToolInvocation) -> std::time::Duration {
+    let timeout = invocation.arguments.get("timeout_seconds").map(|value| {
+        serde_json::from_value::<rustx_execution_protocol::Seconds>(value.clone())
+            .expect("validated Bash timeout_seconds")
+            .duration()
+    });
+    crate::tools::limits::bash_foreground_budget(timeout)
+}
+
+impl<'a> AgentBash<'a> {
     pub(crate) fn prepare(
-        invocation: &mut ToolInvocation,
+        invocation: &ToolInvocation,
         registry: &'a ConversationBackgroundRegistry,
         capability: &'a AttemptCapabilityLease,
     ) -> Self {
-        let timeout = invocation
-            .arguments
-            .as_object_mut()
-            .and_then(|args| args.remove("timeout_seconds"))
-            .map(|value| {
-                serde_json::from_value::<rustx_execution_protocol::Seconds>(value)
-                    .expect("validated Bash timeout_seconds")
-                    .duration()
-            });
+        let direct = matches!(invocation.id, ToolInvocationId::Agent { .. });
+        let background = capability
+            .snapshot()
+            .resolved_profile()
+            .is_some_and(|profile| profile.terminal == TerminalPolicy::Background);
         Self {
             registry,
             capability,
-            handoff: ForegroundHandoff::new(crate::tools::limits::bash_foreground_budget(timeout)),
+            handoff: (direct && background)
+                .then(|| ForegroundHandoff::new(command_budget(invocation))),
         }
     }
 }

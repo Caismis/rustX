@@ -229,3 +229,45 @@ for (const operation of ['add', 'remove_other', 'remove_before'] as const) test(
     expect((await fixture.control('requests')).requests).toHaveLength(0);
   } finally { await stopDogfoodPage(page, fixture, false); }
 });
+
+test('fixed Bash keeps literal deadlines and rejects invalid drafts', async ({ page }, testInfo) => {
+  const fixture = await startDogfood('web_console_dogfood');
+  try {
+    const directory = join(fixture.workspaceA, '.agents/workflows'); mkdirSync(directory, { recursive: true });
+    const file = join(directory, 'shell_check.yaml');
+    writeFileSync(file, JSON.stringify({ description: 'Check tests', block: { input: { type: 'object', properties: {}, additionalProperties: false },
+      nodes: { start: { type: 'start' }, check: { type: 'tool', selector: { origin: 'builtin', name: 'bash' }, arguments: { type: 'literal', value: { command: 'cargo test --locked', timeout_seconds: 120 } }, result: { type: 'text' } }, done: { type: 'return', outputs: [] } },
+      edges: [{ from: 'start', to: 'check' }, { from: 'check', to: 'done' }] } }));
+    await editor(page, fixture, 'shell_check');
+    const tool = page.getByLabel('Tool node check', { exact: true });
+    await tool.focus(); await tool.press('Enter');
+    const panel = page.getByRole('complementary', { name: 'Inspector' });
+    await expect(panel.getByText('command', { exact: true })).toBeVisible();
+    const timeout = panel.getByRole('textbox', { name: 'timeout_seconds' });
+    await expect(timeout).toHaveValue('120');
+    await expect(timeout).toHaveAttribute('aria-required', 'true');
+    await page.evaluate(() => document.fonts.ready);
+    await panel.getByText('Input variables', { exact: true }).evaluate(element => element.scrollIntoView({ block: 'start' }));
+    await panel.screenshot({ path: testInfo.outputPath('bash-timeout.png') });
+    const saved = () => parse(readFileSync(file, 'utf8')).block.nodes.check.arguments;
+    for (const invalid of ['', '0', '0.0001', 'null']) {
+      await timeout.fill(invalid); await timeout.press('ControlOrMeta+s');
+      await expect(timeout).toHaveAttribute('aria-invalid', 'true');
+      expect(saved().value.timeout_seconds).toBe(120);
+    }
+    for (const seconds of [300, 7200.001]) {
+      await timeout.fill(String(seconds)); await timeout.press('ControlOrMeta+s');
+      await expect(page.getByText('No unsaved changes', { exact: true })).toBeVisible();
+      await expect.poll(saved).toEqual({ type: 'literal', value: { command: 'cargo test --locked', timeout_seconds: seconds } });
+    }
+    const selector = panel.getByRole('combobox', { name: 'Tool name' });
+    await selectCossOption(selector, 'read');
+    await selectCossOption(selector, 'bash');
+    await expect(timeout).toHaveValue('7200.001');
+    const command = panel.getByRole('textbox', { name: 'command', exact: true });
+    await command.click(); await command.press('End'); await command.pressSequentially(' --quiet');
+    await command.press('ControlOrMeta+s');
+    await expect.poll(saved).toEqual({ type: 'literal', value: { command: 'cargo test --locked --quiet', timeout_seconds: 7200.001 } });
+    expect((await fixture.control('requests')).requests).toHaveLength(0);
+  } finally { await stopDogfoodPage(page, fixture, false); }
+});

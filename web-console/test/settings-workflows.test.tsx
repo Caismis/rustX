@@ -153,7 +153,7 @@ function inventory(): CapabilityInspection {
     resource_diagnostics: [{ subject: { kind: 'resource', family: 'mcp', name: 'broken' }, file: '/home/user/rustx/.agents/mcp.toml', field: 'mcp_servers.broken', reason: 'missing command' }],
     main: {
       identity: 'main', tools: [], skills: [{ name: 'docs' }], agents: [], workflows: [], plugins: [], diagnostics: [],
-      tool_selection: { sources: { search: { exposure: 'direct', selection: 'all' } } }, routes: { native: {}, registered: {}, sources: {} },
+      tool_selection: { sources: { search: { exposure: 'direct', selection: 'all' } } }, terminal: 'background', routes: { native: {}, registered: {}, sources: {} },
     },
     agents: {}, workflows: { nightly: { status: 'disabled', diagnostics: [] } },
     sources: { search: { status: 'ready' }, broken: { status: 'unprepared' }, 'python:analysis': { status: 'unavailable' } },

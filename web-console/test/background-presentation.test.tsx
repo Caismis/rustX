@@ -6,11 +6,11 @@ import { Tool } from '../src/app/agent/Tool';
 import { InboundMessage } from '../src/app/agent/InboundMessage';
 import { backgroundNotice } from '../src/bindings/jobs';
 import { toolCard } from '../src/bindings/tools';
-import { BackgroundJobsSection } from '../src/app/agent/BackgroundJobs';
+import { BackgroundJobs, BackgroundJobsSection } from '../src/app/agent/BackgroundJobs';
 import { traceRecord } from './trace-fixture';
 import { SubagentContext } from '../src/app/agent/subagent-context';
 import { incrementalAgent } from './incremental-agent-fixture';
-import { Server } from './fixture';
+import { Server, snapshot } from './fixture';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 const receipt = { job_id: 'job-one', status: 'starting', background_reason: 'requested', full_output_path: '/workspace/output.txt', note: 'Native execution continuation instructions' };
@@ -37,6 +37,8 @@ it('renders a successful background launch with its recorded Job identity, witho
 it('keeps ordered, progressively disclosed Bash Job controls after a script fails', async () => {
   const server = new Server();
   try {
+    const live = { handle: receipt.job_id, job_id: 'native', tool_name: 'bash', state: 'running' as const, bash: { command: 'sleep 5' } };
+    server.snapshots.set('A', { ...snapshot(), jobs: [live] });
     await server.attached('A');
     const job = { id: receipt.job_id, owner_agent_id: 'root', kind: 'bash', label: 'sleep 5', started_at: null };
     server.handlers.set('job/output', () => ({ type: 'job_output', result: {
@@ -72,6 +74,15 @@ it('keeps ordered, progressively disclosed Bash Job controls after a script fail
     expect(await ui.findByText('Job stopped')).toBeTruthy();
     expect((await server.waitFor('job/kill', 1)).params).toMatchObject({ target: source.target, job_id: job.id });
     expect(ui.queryByRole('button', { name: 'Stop task job-one' })).toBeNull();
+    await act(async () => { fireEvent.click(ui.getByRole('button', { name: 'Refresh observation' })); });
+    expect(server.requests.filter(row => row.request.method === 'job/output')).toHaveLength(2);
+    expect(ui.getByText('Job stopped')).toBeTruthy();
+    expect(ui.queryByRole('button', { name: 'Stop task job-one' })).toBeNull();
+    await act(async () => server.update('A', { ...snapshot(), jobs: [live] }));
+    render(<BackgroundJobs client={server.client} sessionId="A"/>);
+    expect(document.querySelector('[data-job-id="native"]')?.getAttribute('data-job-state')).toBe('cancelled');
+    expect(screen.queryByRole('button', { name: 'Stop task sleep 5' })).toBeNull();
+    expect(ui.getByText('still working')).toBeTruthy();
   } finally { server.client.disconnect(); }
 });
 

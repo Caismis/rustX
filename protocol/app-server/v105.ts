@@ -5846,6 +5846,11 @@ export type WorkflowNodeKind =
   | 'assigner'
   | 'return';
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BashDeadlineSource".
+ */
+export type BashDeadlineSource = 'command' | 'host' | 'ancestor';
+/**
  * Why a Loop finished, as Dify's `completed_reason`.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -6195,6 +6200,13 @@ export type ResourceDiagnosticSubject =
       family: ResourceFamily;
       kind: 'collection';
     };
+/**
+ * Native shell authority for one resolved Agent, independent of invocation mode.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TerminalPolicy".
+ */
+export type TerminalPolicy = 'off' | 'foreground' | 'background';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "AgentIdentity".
@@ -17068,6 +17080,7 @@ export interface WorkflowInstanceView {
    */
   child_agent_id?: AgentId | null;
   invocation?: ToolInvocationId | null;
+  bash_deadline?: BashDeadline | null;
   tool_id?: ToolId | null;
   /**
    * Logical Auxiliary identity only; prompts and output stay with their owners.
@@ -17078,6 +17091,14 @@ export interface WorkflowInstanceView {
   iterations_max?: number | null;
   loop_exit?: WorkflowLoopExit | null;
   checks_passed?: boolean | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BashDeadline".
+ */
+export interface BashDeadline {
+  source: BashDeadlineSource;
+  effective_millis: string;
 }
 /**
  * The root-facing address of a conversation-local interaction.
@@ -18912,6 +18933,7 @@ export interface ResourceDiagnostic {
  * via the `definition` "AgentInspection".
  */
 export interface AgentInspection {
+  terminal: TerminalPolicy;
   identity: AgentIdentity;
   source?: string | null;
   declared_direct?: string[] | null;
@@ -22771,7 +22793,7 @@ export interface ToolDeadlinePolicyDocument {
    * call, measured from its executor-start frontier. Progress never
    * extends it.
    */
-  hard_deadline_seconds?: string;
+  hard_deadline_seconds?: string | null;
   /**
    * The optional idle-liveness window: the maximum time one started
    * execution may go without meaningful executor progress evidence.

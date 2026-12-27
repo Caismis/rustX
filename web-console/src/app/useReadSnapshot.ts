@@ -9,7 +9,7 @@ export function useReadSnapshot<T>(
   read: (signal: AbortSignal, publish: (value: T) => void, previous: T | undefined) => void,
   owner: DependencyList,
   enabled = true,
-  refreshKey?: string,
+  refreshKey?: unknown,
 ) {
   const store = useMemo<{ snapshot?: T }>(() => ({}), owner);
   const subscribe = useCallback((notify: () => void) => {

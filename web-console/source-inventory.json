@@ -360,11 +360,11 @@
       "upstream_sha256": "ae1b9aac19c1d50cfc915c909edfefd07ff54371a26af43ecc2e323d253914d7",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/domain-observation",
         "../../../../protocol/app-server/v105",
         "../../bindings/jobs",
         "../../bindings/status-labels",
         "../../client/app-server",
+        "../../client/job-observation",
         "../../locale/react",
         "../../locale/translation",
         "../../presentation/primitives/HoverCard",
@@ -374,6 +374,7 @@
         "../../presentation/primitives/icons",
         "../components/Artifact",
         "../components/useActivityRequest",
+        "../useReadSnapshot",
         "./JobStateDot",
         "./backgroundJobsCss",
         "./job-state",
@@ -381,7 +382,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "1879b9b366c1e936556cbbc30fb9f5614fcfff886fe4a6bc4b08e34dcc072167"
+      "local_sha256": "571a8dd452493d70b3468cac3c2a0c5580a94adf2e5ef8fb16bbef03b3546498"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -394,7 +395,9 @@
       "retained_dependencies": [
         "../../../../protocol/app-server/v105",
         "../../client/app-server",
+        "../../client/job-observation",
         "../../client/selectors",
+        "../../client/trace-content",
         "../../locale/react",
         "../../presentation/primitives/HoverCard",
         "../../presentation/primitives/icons",
@@ -406,7 +409,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "daa3465f01f1555dcbfa04223d96498b9ef36b0443277fe3b192901dea2f0ca3"
+      "local_sha256": "a1fe7f71320d2cca22d303714538e50d0a81b8275ec32562d4f1b1501753408f"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/ContextInjectionRow.tsx",
@@ -3305,7 +3308,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "0ad0d4567538fffd456858967a52cb82b7f8950467e82dc84d7bcc49544fef48"
+      "local_sha256": "1f2d8d32b11cc41ac863111dcd0a43cab139fe67f5caa797394ee0d0ec5afca9"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",
@@ -3358,7 +3361,7 @@
           "treatment": "Use the localized read-family image title."
         }
       ],
-      "local_sha256": "7c0c55c520f3b099c26d7a8d2b89e343f704f764429d4ebf73ac539261e095b2"
+      "local_sha256": "af55521b1942dc220c1d08ead3977e71838ed1606f347ee48ab75f524255d2b2"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",

@@ -733,7 +733,7 @@ chat_reasoning_replay = "omit"
         future.model_timeout_policy.response_start_timeout_seconds =
             rustx_execution_protocol::Seconds::from_millis(41_000);
         future.tool_deadline_policy.hard_deadline_seconds =
-            rustx_execution_protocol::Seconds::from_millis(42_000);
+            Some(rustx_execution_protocol::Seconds::from_millis(42_000));
         plane.subagents.publish_configuration(&future);
         let new = crate::runtime::subagent::InheritedExecutionPolicy {
             model_timeout: future.timeout_policy().unwrap(),

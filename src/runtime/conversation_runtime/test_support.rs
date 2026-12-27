@@ -322,6 +322,7 @@ pub(super) struct HeadlessRuntimeOptions {
     pub(super) agent_profile: Option<String>,
     pub(super) workflow_catalog: crate::runtime::WorkflowCatalog,
     pub(super) root_workflows: std::collections::BTreeSet<crate::runtime::workflow::WorkflowId>,
+    pub(super) with_native_bash: bool,
     pub(super) with_subagents: bool,
     pub(super) mcp_servers: std::collections::BTreeMap<
         crate::runtime::identity::McpServerId,
@@ -347,6 +348,7 @@ impl Default for HeadlessRuntimeOptions {
             agent_profile: None,
             workflow_catalog: crate::runtime::WorkflowCatalog::empty(),
             root_workflows: std::collections::BTreeSet::new(),
+            with_native_bash: false,
             with_subagents: false,
             mcp_servers: std::collections::BTreeMap::new(),
             pre_activation_mcp_close_probe: None,
@@ -360,7 +362,12 @@ pub(super) fn with_native_read(mut registry: ToolRegistry) -> ToolRegistry {
         crate::tools::NativeToolPolicies::default().read,
     )
     .unwrap();
-    crate::tools::native::register_subagent_child_tools(&mut registry, &[read]).unwrap();
+    crate::tools::native::register_subagent_child_tools(
+        &mut registry,
+        &[read],
+        rustx_types::tools::types::TerminalPolicy::Background,
+    )
+    .unwrap();
     registry
 }
 
@@ -399,7 +406,17 @@ pub(super) async fn headless_runtime_with_options(
         config,
     )
     .expect("tool runtime");
-    let base_tool_registry = base_tool_registry.unwrap_or_default();
+    let mut base_tool_registry = base_tool_registry.unwrap_or_default();
+    if options.with_native_bash {
+        base_tool_registry
+            .register_registration(crate::tools::native::test_bash_registration())
+            .unwrap();
+        for job in crate::tools::native::jobs::registrations(tool_runtime.background()) {
+            base_tool_registry
+                .register_registration(job.into_tool_registration())
+                .unwrap();
+        }
+    }
     let fixture = crate::scripted_suites::common::fixture_tool_selection(&base_tool_registry);
     let mut selected_builtin = fixture.native;
     for name in options.script_builtins {

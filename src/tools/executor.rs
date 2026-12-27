@@ -913,6 +913,12 @@ impl ToolRegistration {
             {
                 return Err("runtime control tools cannot be invoked by scripts".into());
             }
+            if expected.origin == crate::tools::types::ToolOrigin::Builtin
+                && expected.id.as_str() == "tool-bash"
+                && arguments.get("elevation_reason").is_some()
+            {
+                return Err("Request elevation on the outer codemode call".into());
+            }
             let (mode, _, business) = resolve_invocation_metadata(expected, arguments, true)
                 .map_err(|error| error.to_string())?;
             return Ok(ToolRegistry::prepare_arguments(

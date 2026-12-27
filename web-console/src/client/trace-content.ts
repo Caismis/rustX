@@ -12,6 +12,16 @@ import type { TraceFieldReader } from './trace';
 
 export const MAX_CUT_RECOVERY_ATTEMPTS = 2;
 
+/** Restart a read-only request at its head. Never replay a control operation. */
+export async function readFreshCut<T>(current: () => boolean, read: (retry: boolean) => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try { return await read(attempt > 0); }
+    catch (error) {
+      if (!isReadCutExpiredError(error) || attempt >= MAX_CUT_RECOVERY_ATTEMPTS || !current()) throw error;
+    }
+  }
+}
+
 export interface CutReadState {
   readonly cut: CheckpointReadCut;
   readonly reader: TraceFieldReader;

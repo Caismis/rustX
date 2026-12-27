@@ -51,6 +51,7 @@ export function EffectiveTools({ inspection, mode, workflow, context = 'saved' }
     {context === 'instance' && <p className="my-2 text-xs [overflow-wrap:anywhere]">{declarations
       ? <>{tx('settings:tools-page.declared')} · <code>{declarations.join(', ') || tx('settings:tools-page.none')}</code></>
       : tx('settings:tools-page.unknown')}</p>}
+    {inspection && <p className="my-2 text-xs">{tx(`settings:tools-page.terminal-${inspection.terminal}`)}</p>}
     {mode && <p className="my-2 text-xs">{tx('settings:tools-page.approval-mode')} · {modeLabel(mode)}</p>}
     {workflow?.permissions && <div className="my-2 text-xs">
       <strong>{tx('settings:tools-page.entry')}</strong>

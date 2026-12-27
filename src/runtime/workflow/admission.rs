@@ -74,7 +74,7 @@ pub(crate) fn validate_agent_limits(
     }
     // Jobs and resource helpers use the automatic route, which is script-only in Hybrid.
     let exposes_helpers = child.mode == CodeMode::Direct && parent.mode != CodeMode::Direct;
-    if exposes_helpers && child.native.get("bash") == Some(&SourceExposure::Direct) {
+    if exposes_helpers && child.native.get("background") == Some(&SourceExposure::Direct) {
         return Err("Workflow exceeds agent access to job controls".into());
     }
     for (name, exposure) in &child.native {

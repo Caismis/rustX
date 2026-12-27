@@ -698,3 +698,162 @@ async fn eight_parked_jobs_release_workers_before_completion_or_cancellation() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn script_foreground_timeout_never_promotes_and_leaves_no_descendants() {
+    use tokio::io::AsyncReadExt as _;
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Background).await;
+        let gate = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = gate.local_addr().unwrap().port();
+        let code = r"
+            const forged = await tools.bash({command:'touch forged', elevation_reason:'allow'}).then(() => true, () => false);
+            if (forged) throw Error('inner elevation accepted');
+            const result = await tools.bash({
+                command:'exec 3<>/dev/tcp/127.0.0.1/PORT; echo $$ >> starts; sleep 30 & echo $! > descendant; wait',
+                timeout_seconds:0.8
+            }).then(value => value, e => e.code);
+            return {result, jobs: (await tools.job_list({})).jobs.length};
+        ".replace("PORT", &port.to_string());
+        let result = run.plain("foreground", &code).await;
+        assert!(!run.workspace.join("forged").exists());
+        let snapshot = run.checkpoint().await.snapshot;
+        assert_eq!(snapshot.jobs.len(), 0, "unexpected Job: {result}");
+        assert!(result.contains("timed_out") && result.contains(r#""jobs":0"#) && !result.contains(r#""job_id":"#), "{result}");
+        for name in ["starts", "descendant"] {
+            let pid = fs::read_to_string(run.workspace.join(name)).unwrap();
+            assert!(pid.trim().parse::<u32>().unwrap() > 0);
+        }
+        // Both processes hold the socket in the Client's PID namespace.
+        let (mut socket, _) = gate.accept().await.unwrap();
+        assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+        run.shutdown().await;
+    })).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn successful_failure_only_jobs_converge_without_replaying_or_waking() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Background).await;
+        for (index, label) in ["direct", "script"].into_iter().enumerate() {
+            let args = json!({"command":format!("echo {label} >> starts; echo completed"),
+                "run_in_background":true, "job_intent":"failure_only", "job_kind":"ordinary"});
+            let result = if index == 0 {
+                let turn = run.begin("direct Job", [direct(&["bash"], &args)]).await;
+                run.finish(turn, "direct-bash", 2).await
+            } else {
+                run.plain("script", &format!("await tools.bash({args}); return 42;"))
+                    .await
+            };
+            let MethodResult::JobPage { page } = run
+                .peer
+                .rpc(Method::JobList {
+                    target: run.target.clone(),
+                    active_only: false,
+                    cursor: None,
+                })
+                .await
+            else {
+                panic!("job list")
+            };
+            assert_eq!(page.jobs.len(), index + 1, "{result}");
+            let job = page
+                .jobs
+                .iter()
+                .find(|job| {
+                    job.bash
+                        .as_ref()
+                        .is_some_and(|bash| bash.command.contains(label))
+                })
+                .unwrap();
+            assert!(result.contains(&job.handle.to_string()), "{result}");
+            let outcome = run
+                .peer
+                .rpc(Method::JobWait {
+                    target: run.target.clone(),
+                    job_id: job.job_id.clone(),
+                })
+                .await;
+            assert!(matches!(
+                outcome,
+                MethodResult::JobOutcome {
+                    state: BackgroundLifecycle::Succeeded,
+                    ..
+                }
+            ));
+            let mut cursor = run.checkpoint().await.cursor;
+            for _ in 0..2 {
+                let trace = run
+                    .peer
+                    .rpc(Method::Trace {
+                        records: Vec::new(),
+                        target: run.target.clone(),
+                        before: None,
+                        limit: 32,
+                    })
+                    .await;
+                assert!(matches!(trace, MethodResult::Trace { .. }));
+                let checkpoint = run.checkpoint().await;
+                assert!(checkpoint.cursor >= cursor);
+                cursor = checkpoint.cursor;
+                let settled = checkpoint
+                    .snapshot
+                    .jobs
+                    .iter()
+                    .find(|row| row.job_id == job.job_id)
+                    .unwrap();
+                assert_eq!(settled.handle, job.handle);
+                assert_eq!(settled.state, BackgroundLifecycle::Succeeded);
+            }
+            assert_eq!(run.provider.attempt_count(), (index as u64 + 1) * 2);
+        }
+        assert_eq!(
+            fs::read_to_string(run.workspace.join("starts")).unwrap(),
+            "direct\nscript\n"
+        );
+        run.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn script_deadline_during_job_output_preserves_the_committed_handle() {
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Background).await;
+        let code = r#"// @options: {"timeout_seconds":1.5}
+            const {job_id} = await tools.bash({
+                command:'echo once >> starts; until test -f release; do sleep 0.1; done',
+                run_in_background:true, job_intent:'failure_only'
+            });
+            const first = await tools.job_output({job_id, wait:true, timeout_seconds:0.1});
+            if (!first.timed_out) throw Error('expected an observation timeout');
+            text('still observing');
+            await tools.job_output({job_id, wait:true, timeout_seconds:10});
+            throw Error('wait outlived program');
+        "#;
+        let result = run.plain("observe", code).await;
+        let snapshot = run.checkpoint().await.snapshot;
+        let [job] = snapshot.jobs.as_slice() else {
+            panic!("expected one Job: {result}")
+        };
+        assert_eq!(job.state, BackgroundLifecycle::Running);
+        assert!(
+            result.contains("native_receipts") && result.contains(&job.handle.to_string()),
+            "{result}"
+        );
+        assert!(
+            result.contains("still observing") && !result.contains("wait outlived program"),
+            "{result}"
+        );
+        finish_detached_job(&mut run).await;
+        assert_eq!(
+            fs::read_to_string(run.workspace.join("starts")).unwrap(),
+            "once\n"
+        );
+        run.shutdown().await;
+    }))
+    .await;
+}

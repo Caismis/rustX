@@ -81,6 +81,7 @@ fn assert_one_reaped_shell(fixture: &TestRegistry, pid: &str) {
 enum Winner {
     Completion,
     Cancellation,
+    Revocation,
     Transfer,
 }
 
@@ -90,11 +91,8 @@ async fn race_at_handoff(winner: Winner) {
     let root = jobs.resources().workspace.root();
     let mut call = bash("read -r _ < release; echo $$ >> writes; echo done-$$; exit 7");
     call.mode = ToolInvocationMode::Foreground;
-    call.id = ToolInvocationId::Programmatic {
-        attempt_id: AttemptId::new("attempt"),
-        parent: ToolCallOccurrenceRef::new(MessageId::new("assistant"), ContentBlockIndex::new(0)),
-        child_sequence: 1,
-    };
+    let permitted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let live = permitted.clone();
     let attempt = AgentCancellation::new(CancellationReason::UserRequested);
     let gate = Arc::new(DurabilityGate::new());
     let hold = gate.enter_ownership_commit().unwrap();
@@ -104,9 +102,13 @@ async fn race_at_handoff(winner: Winner) {
     let environment = ToolEnvironment::new();
     let drive = jobs.execute_child_job_tool(
         call,
-        Some(Duration::ZERO),
+        Some(Duration::from_millis(1)),
         &environment,
         attempt.execution_cancellation(),
+        (
+            crate::tools::types::TerminalPolicy::Background,
+            Arc::new(move || live.load(std::sync::atomic::Ordering::Acquire)),
+        ),
     );
     // The budget has fired, but ownership cannot commit until the chosen
     // competitor has acted. The shell cannot exit naturally until released.
@@ -127,6 +129,7 @@ async fn race_at_handoff(winner: Winner) {
                 settled.notified().await;
             }
             Winner::Cancellation => attempt.cancel(),
+            Winner::Revocation => permitted.store(false, std::sync::atomic::Ordering::Release),
             Winner::Transfer => {}
         }
         drop(hold);
@@ -170,7 +173,7 @@ async fn race_at_handoff(winner: Winner) {
         }
     }
     assert_one_reaped_shell(&fixture, &pid);
-    if matches!(winner, Winner::Cancellation) {
+    if matches!(winner, Winner::Cancellation | Winner::Revocation) {
         assert!(!root.join("writes").exists());
     } else {
         assert_eq!(
@@ -193,6 +196,60 @@ async fn cancelling_before_transfer_reaps_the_private_shell_without_a_job() {
     timeout(TEST_LIVENESS_GUARD, race_at_handoff(Winner::Cancellation))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn revocation_during_promotion_keeps_the_private_shell_owned() {
+    timeout(TEST_LIVENESS_GUARD, race_at_handoff(Winner::Revocation))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn script_timeout_settles_the_process_tree_without_creating_a_job() {
+    let (fixture, execution, _ready, _release) = shell();
+    let jobs = &fixture.registry;
+    let root = jobs.resources().workspace.root();
+    let mut call = bash("sleep 120 & echo $! > descendant; wait");
+    call.mode = ToolInvocationMode::Foreground;
+    call.id = ToolInvocationId::Programmatic {
+        attempt_id: AttemptId::new("attempt"),
+        parent: ToolCallOccurrenceRef::new(MessageId::new("assistant"), ContentBlockIndex::new(0)),
+        child_sequence: 1,
+    };
+    call.arguments["timeout_seconds"] = serde_json::json!(0.8);
+    let attempt = AgentCancellation::new(CancellationReason::UserRequested);
+    let environment = ToolEnvironment::new();
+    let (result, transferred) = timeout(
+        TEST_LIVENESS_GUARD,
+        jobs.execute_child_job_tool(
+            call,
+            None,
+            &environment,
+            attempt.execution_cancellation(),
+            (
+                crate::tools::types::TerminalPolicy::Background,
+                Arc::new(|| true),
+            ),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.status, ToolExecutionStatus::TimedOut);
+    assert!(!transferred);
+    assert_eq!(jobs.job_list().unwrap().jobs.len(), 0);
+    assert!(fixture.mailbox.select_pending_batch().unwrap().is_none());
+    let starts = fs::read_to_string(root.join("starts")).unwrap();
+    assert_one_reaped_shell(&fixture, starts.trim());
+    let pid = fs::read_to_string(root.join("descendant")).unwrap();
+    assert_eq!(
+        nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid.trim().parse().unwrap()),
+            None
+        ),
+        Err(nix::errno::Errno::ESRCH)
+    );
+    execution.settle().await;
 }
 
 #[tokio::test]
@@ -220,6 +277,10 @@ async fn explicit_job_outlives_deadlines_and_keeps_its_growing_log_across_reads(
                 None,
                 &ToolEnvironment::new(),
                 attempt.execution_cancellation(),
+                (
+                    crate::tools::types::TerminalPolicy::Background,
+                    std::sync::Arc::new(|| true),
+                ),
             )
             .await;
         assert_eq!(launch.0.status, ToolExecutionStatus::Success);

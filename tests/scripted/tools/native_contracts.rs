@@ -699,7 +699,12 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
             .find(|tool| tool.name == "read")
             .unwrap();
         let mut child = rustx::tools::executor::ToolRegistry::new();
-        rustx::tools::native::register_subagent_child_tools(&mut child, &[frozen_read]).unwrap();
+        rustx::tools::native::register_subagent_child_tools(
+            &mut child,
+            &[frozen_read],
+            rustx_types::tools::types::TerminalPolicy::Background,
+        )
+        .unwrap();
         assert_eq!(child.names(), ["read"]);
         assert_ne!(snapshot.model_skill_entries(), []);
         assert!(matches!(
@@ -962,7 +967,12 @@ async fn main_no_direct_tools_coexists_with_independent_workflow_terminal_author
         .find(|tool| tool.name == "read")
         .unwrap();
     let mut child = rustx::tools::executor::ToolRegistry::new();
-    rustx::tools::native::register_subagent_child_tools(&mut child, &[admitted_read]).unwrap();
+    rustx::tools::native::register_subagent_child_tools(
+        &mut child,
+        &[admitted_read],
+        rustx_types::tools::types::TerminalPolicy::Background,
+    )
+    .unwrap();
     let child_capability = common::capability_lease(child, &fixture.runtime).await;
     let model = support::fake::fake_model(native_tool_turn(&support::fake::ScriptedCall {
         id: "terminal",

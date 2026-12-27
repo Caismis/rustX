@@ -421,8 +421,11 @@ impl ScheduledExecutor {
             .limits
             .timeout_seconds
             .as_millis();
+        let ingress = tokio::time::Instant::now();
         let deadline = self.monotonic_clock.now_millis().saturating_add(timeout);
         let (trigger, execution_cancel) = cancellation.execution().child_execution();
+        let execution_cancel = execution_cancel
+            .with_hard_deadline(ingress + std::time::Duration::from_millis(timeout));
         let deadline_view = execution_cancel.clone();
         let trigger = Arc::new(trigger);
         let agent = preparation

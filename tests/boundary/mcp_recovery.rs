@@ -654,10 +654,7 @@ async fn an_unanswered_mcp_call_is_bounded_by_the_generic_hard_deadline() {
         lease,
         "hang",
         recovery::TOOL_HANG,
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_secs(5),
-            idle_liveness: None,
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_secs(5), None),
         move |mut controls| async move {
             controls.wait_started().await;
             await_journal_entry(&dispatch_gate, &accepted_call_entry(recovery::TOOL_HANG)).await;
@@ -777,10 +774,7 @@ async fn mcp_progress_refreshes_idle_liveness_and_never_extends_the_hard_deadlin
         lease,
         "hang",
         recovery::TOOL_HANG,
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_secs(3),
-            idle_liveness: Some(Duration::from_secs(1)),
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_secs(3), Some(Duration::from_secs(1))),
         move |mut controls| async move {
             controls.wait_started().await;
             await_journal_entry(&dispatch_gate, &accepted_call_entry(recovery::TOOL_HANG)).await;
@@ -874,10 +868,7 @@ async fn transport_loss_after_dispatch_is_unknown_and_reconnect_never_replays_it
         capability.coordinator.acquire_attempt_lease(),
         "loss",
         &[recovery::TOOL_ECHO, recovery::TOOL_ECHO],
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_mins(1),
-            idle_liveness: None,
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_mins(1), None),
         |_controls| async move {},
     )
     .await;
@@ -982,10 +973,7 @@ async fn a_failed_reconnect_is_a_pre_frontier_failure_and_never_replays_the_ambi
         capability.coordinator.acquire_attempt_lease(),
         "reconnect",
         &[recovery::TOOL_ECHO, recovery::TOOL_ECHO],
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_mins(1),
-            idle_liveness: None,
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_mins(1), None),
         |_controls| async move {},
     )
     .await;
@@ -1057,10 +1045,7 @@ async fn cancellation_without_a_remote_response_is_exactly_one_outcome_unknown()
         lease,
         "cancel",
         recovery::TOOL_HANG,
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_mins(1),
-            idle_liveness: None,
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_mins(1), None),
         move |mut controls| async move {
             controls.wait_started().await;
             await_journal_entry(&dispatch_gate, &accepted_call_entry(recovery::TOOL_HANG)).await;
@@ -1133,10 +1118,7 @@ async fn a_remote_response_that_won_arbitration_survives_a_later_cancellation() 
         lease,
         "won",
         recovery::TOOL_ECHO,
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_mins(1),
-            idle_liveness: None,
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_mins(1), None),
         move |mut controls| async move {
             controls.wait_physical_won().await;
             controls.cancellation.cancel();
@@ -1199,10 +1181,7 @@ async fn drain_closes_every_connection_generation_and_refuses_reconnection() {
         capability.coordinator.acquire_attempt_lease(),
         "drain",
         &[recovery::TOOL_ECHO, recovery::TOOL_ECHO],
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_mins(1),
-            idle_liveness: None,
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_mins(1), None),
         |_controls| async move {},
     )
     .await;
@@ -1491,10 +1470,7 @@ async fn a_poisoned_generation_fails_closed_and_is_replaced_without_replay() {
         capability.coordinator.acquire_attempt_lease(),
         "poison",
         &[recovery::TOOL_ECHO, recovery::TOOL_ECHO],
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_mins(1),
-            idle_liveness: None,
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_mins(1), None),
         |_controls| async move {},
     )
     .await;
@@ -1597,10 +1573,7 @@ async fn remote_progress_delivered_just_before_the_response_is_never_discarded()
         capability.coordinator.acquire_attempt_lease(),
         "announce",
         recovery::TOOL_ANNOUNCE,
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_mins(1),
-            idle_liveness: None,
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_mins(1), None),
         |_controls| async move {},
     )
     .await;
@@ -1740,10 +1713,7 @@ async fn a_silent_streamable_http_call_settles_inside_the_mcp_settlement_plane()
         lease,
         "http-hard-deadline",
         &server.control.withhold(),
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_mins(1),
-            idle_liveness: None,
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_mins(1), None),
         move |mut controls| async move {
             controls.wait_started().await;
             accepted.wait_accepted(1).await;
@@ -1837,10 +1807,7 @@ async fn repeated_ambiguous_http_calls_release_progress_on_one_live_generation()
         capability.coordinator.acquire_attempt_lease(),
         "http-repeated-ambiguous",
         &turns,
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_mins(1),
-            idle_liveness: None,
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_mins(1), None),
         Some(Arc::clone(&ordered)),
         move |controls| async move {
             for count in 1..=CALLS {
@@ -1938,10 +1905,7 @@ async fn a_streamable_http_response_that_won_arbitration_survives_a_later_cancel
         lease,
         "http-won",
         &server.control.withhold(),
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_mins(1),
-            idle_liveness: None,
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_mins(1), None),
         move |mut controls| async move {
             controls.wait_started().await;
             control.wait_accepted(1).await;
@@ -2338,10 +2302,7 @@ async fn concurrent_mcp_progress_refreshes_every_idle_watchdog_above_the_old_rou
         "http-progress",
         &server.control.pulse(),
         PROGRESS_CONCURRENCY,
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_millis(1800),
-            idle_liveness: Some(Duration::from_secs(1)),
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_millis(1800), Some(Duration::from_secs(1))),
         move |mut controls| async move {
             controls.wait_started().await;
             control.wait_accepted(concurrency).await;
@@ -2439,10 +2400,7 @@ async fn a_correlated_response_never_deletes_progress_the_caller_has_not_claimed
         lease,
         "http-progress-retention",
         &announce,
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_mins(10),
-            idle_liveness: Some(Duration::from_secs(1)),
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_mins(10), Some(Duration::from_secs(1))),
         &ordered,
         move |mut controls| async move {
             controls.wait_started().await;
@@ -2682,10 +2640,7 @@ async fn progress_that_beats_every_subscription_still_refreshes_every_idle_watch
         "http-pre-subscription",
         &server.control.pulse(),
         PRE_SUBSCRIPTION_CONCURRENCY,
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_millis(1800),
-            idle_liveness: Some(Duration::from_secs(1)),
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_millis(1800), Some(Duration::from_secs(1))),
         move |mut controls| async move {
             controls.wait_started().await;
             parking.wait_parked(PRE_SUBSCRIPTION_CONCURRENCY).await;
@@ -2933,10 +2888,7 @@ async fn a_streamable_http_request_cancelled_before_dispatch_never_reaches_the_s
         lease,
         "http-pre-dispatch",
         &echo,
-        ToolExecutionDeadlinePolicy {
-            hard_deadline: Duration::from_millis(1500),
-            idle_liveness: None,
-        },
+        ToolExecutionDeadlinePolicy::new(Duration::from_millis(1500), None),
         move |mut controls| async move {
             controls.wait_started().await;
             parking.wait_parked(1).await;

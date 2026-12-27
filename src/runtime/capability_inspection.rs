@@ -41,6 +41,7 @@ pub struct CapabilityInspection {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct AgentInspection {
+    pub terminal: crate::tools::types::TerminalPolicy,
     pub identity: AgentIdentity,
     pub source: Option<std::path::PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,6 +140,7 @@ pub struct ResourceDefinition {
 impl AgentInspection {
     pub(crate) fn from_resolved(profile: &ResolvedAgentProfile, skills: &SkillSnapshot) -> Self {
         Self {
+            terminal: profile.terminal,
             declared_direct: None,
             tool_selection: profile.tool_selection.clone(),
             routes: (&profile.routes).into(),
@@ -195,17 +197,13 @@ impl AgentInspection {
     }
 
     pub(crate) fn set_root_agents(&mut self, agents: impl IntoIterator<Item = SubagentName>) {
-        use crate::capabilities::selection::RouteStatus;
         use crate::runtime::agent_profile::{AgentScope, supervision_routes};
 
         let agents = agents
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>();
-        let bash = self.routes.native.get("bash").is_some_and(|route| {
-            route.direct == RouteStatus::Allowed || route.script == RouteStatus::Allowed
-        });
         let (controls, jobs) = supervision_routes(
-            bash,
+            self.terminal == crate::tools::types::TerminalPolicy::Background,
             &self.tool_selection,
             AgentScope::Root,
             !agents.is_empty(),

@@ -146,12 +146,59 @@ impl ConversationBackgroundRegistry {
         }
     }
 
+    pub(crate) fn valid_child_call(
+        invocation: &super::ToolInvocation,
+        budget: Option<std::time::Duration>,
+        terminal: crate::tools::types::TerminalPolicy,
+    ) -> bool {
+        use crate::tools::native::{BASH_TOOL_NAME, jobs};
+        use crate::tools::types::{TerminalPolicy, ToolInvocationId, ToolInvocationMode};
+        let name = invocation.tool_name.as_str();
+        if invocation.tool_id.as_str() != format!("tool-{name}") {
+            return false;
+        }
+        if name == BASH_TOOL_NAME {
+            if terminal == TerminalPolicy::Off
+                || matches!(invocation.id, ToolInvocationId::Workflow { .. })
+            {
+                return false;
+            }
+            let background = terminal == TerminalPolicy::Background;
+            if !background
+                && crate::tools::native::BACKGROUND_FIELDS
+                    .iter()
+                    .any(|key| invocation.arguments.get(*key).is_some())
+            {
+                return false;
+            }
+            return match (invocation.mode, budget) {
+                (ToolInvocationMode::Foreground, None) => true,
+                (ToolInvocationMode::Foreground, Some(wait)) => {
+                    background
+                        && invocation.id.canonical_call_id().is_some()
+                        && !wait.is_zero()
+                        && std::time::Instant::now().checked_add(wait).is_some()
+                }
+                (ToolInvocationMode::Background, None) => background,
+                _ => false,
+            };
+        }
+        terminal == TerminalPolicy::Background
+            && jobs::NAMES.contains(&name)
+            && invocation.mode == ToolInvocationMode::Foreground
+            && budget.is_none()
+    }
+
     pub(crate) async fn execute_child_job_tool(
         &self,
         invocation: super::ToolInvocation,
         budget: Option<std::time::Duration>,
         environment: &super::ToolEnvironment,
         cancellation: super::ExecutionCancellation,
+        (terminal, authority): (
+            crate::tools::types::TerminalPolicy,
+            crate::tools::invocation::JobAuthority,
+        ),
     ) -> (ToolExecutionResult, bool) {
         struct NoProgress;
         impl super::ProgressReporter for NoProgress {
@@ -167,8 +214,20 @@ impl ConversationBackgroundRegistry {
             &self.resources.tool_output,
             environment,
         );
-        if invocation.tool_name == crate::tools::native::BASH_TOOL_NAME {
-            self.supervised_bash(invocation, context, budget).await
+        let bash = invocation.tool_name == crate::tools::native::BASH_TOOL_NAME;
+        if !Self::valid_child_call(&invocation, budget, terminal)
+            || (bash && terminal == crate::tools::types::TerminalPolicy::Background && !authority())
+        {
+            return (
+                crate::tools::native::support::failed_result(
+                    "Tool invocation exceeds the Agent's terminal permission",
+                ),
+                false,
+            );
+        }
+        if bash {
+            self.supervised_bash(invocation, context, budget, authority)
+                .await
         } else {
             (
                 crate::tools::native::jobs::execute(self, invocation, context).await,

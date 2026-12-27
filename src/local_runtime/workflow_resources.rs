@@ -322,11 +322,13 @@ pub(crate) fn parse_source(
         serde_path_to_error::deserialize(decode()).map_err(yaml_error)?;
     let document: WorkflowFileDocument =
         serde_path_to_error::deserialize(decode()).map_err(yaml_error)?;
-    document.check_seconds(bytes).map_err(|error| {
-        let mut failure = RuntimeResourceLoadError::new(error.to_string()).at(path, "$");
-        failure.inspection.category = Some("workflow_language");
-        failure
-    })?;
+    let mut track = serde_path_to_error::Track::new();
+    document
+        .check_seconds(serde_path_to_error::Deserializer::new(decode(), &mut track))
+        .map_err(|error| {
+            yaml_error(serde_path_to_error::Error::new(track.path(), error))
+                .because("duration must be exactly representable with millisecond precision")
+        })?;
     document.validate().map_err(|error| {
         let mut failure = RuntimeResourceLoadError::new(error.reason.clone())
             .at(path, error.path)
@@ -470,6 +472,30 @@ fn safe_parser_path(path: &serde_path_to_error::Path) -> String {
 mod tests {
     use super::*;
     const PROGRAM: &str = "description: Return a literal\nblock:\n  input: {type: object, properties: {}, additionalProperties: false}\n  edges:\n  - from: workflow_start\n    to: done\n  nodes:\n    workflow_start:\n      type: start\n    done:\n      type: return\n      outputs: []\n";
+    #[test]
+    fn fixed_bash_lossy_yaml_reports_the_timeout_path() {
+        let yaml = b"description: test
+block:
+  nodes:
+    shell:
+      type: tool
+      arguments: {type: literal, value: {command: echo, timeout_seconds: 0.00099999999999999999}}
+      selector: {origin: builtin, name: bash}
+      result: {type: text}
+  edges: []
+";
+        let error = parse_source(
+            &WorkflowId::parse("probe").unwrap(),
+            Path::new("probe.yaml"),
+            yaml,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.field_path.as_deref(),
+            Some("block.nodes.shell.arguments.value.timeout_seconds")
+        );
+    }
+
     #[test]
     fn membership_checks_only_selected_sources_and_rejects_changed_winners() {
         let temp = tempfile::tempdir().unwrap();

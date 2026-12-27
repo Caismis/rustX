@@ -239,8 +239,12 @@ async fn domain_tool_metadata_matches_registered_authority() {
         {
             let mut child = crate::tools::executor::ToolRegistry::new();
             assert!(
-                crate::tools::native::register_subagent_child_tools(&mut child, &[definition])
-                    .is_err()
+                crate::tools::native::register_subagent_child_tools(
+                    &mut child,
+                    &[definition],
+                    rustx_types::tools::types::TerminalPolicy::Background
+                )
+                .is_err()
             );
             assert_eq!(
                 child.definitions(),

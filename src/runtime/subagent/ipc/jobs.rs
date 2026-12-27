@@ -5,7 +5,7 @@
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -23,7 +23,7 @@ use crate::tools::environment::ToolEnvironment;
 use crate::tools::invocation::{ForegroundHandoff, terminal};
 use crate::tools::native::{BASH_TOOL_NAME, jobs, support};
 use crate::tools::types::{
-    ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
+    TerminalPolicy, ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -34,30 +34,44 @@ enum Service {
 
 mod hooks;
 
+// Both ends of this Unix socket use the host monotonic clock. Sample in
+// opposite orders so translating the Instant never extends its budget.
+#[derive(Serialize, Deserialize)]
+struct RelayDeadline(Duration);
+
+impl RelayDeadline {
+    fn now() -> Duration {
+        rustix::time::clock_gettime(rustix::time::ClockId::Monotonic)
+            .try_into()
+            .expect("nonnegative monotonic clock")
+    }
+
+    fn capture(deadline: Instant) -> Self {
+        let now = Self::now();
+        Self(now.saturating_add(deadline.saturating_duration_since(Instant::now())))
+    }
+
+    fn local(&self, limit: Duration) -> Instant {
+        let now = Instant::now();
+        now.checked_add(self.0.saturating_sub(Self::now()).min(limit))
+            .unwrap_or(now)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Request {
     invocation: ToolInvocation,
     foreground_wait: Option<Duration>,
+    hard_deadline: Option<RelayDeadline>,
 }
 
 impl Request {
-    fn valid(&self) -> bool {
-        let name = self.invocation.tool_name.as_str();
-        if self.invocation.tool_id.as_str() != format!("tool-{name}") {
-            return false;
-        }
-        if name == BASH_TOOL_NAME {
-            return match (self.invocation.mode, self.foreground_wait) {
-                (ToolInvocationMode::Foreground, Some(wait)) => {
-                    !wait.is_zero() && std::time::Instant::now().checked_add(wait).is_some()
-                }
-                (ToolInvocationMode::Background, None) => true,
-                _ => false,
-            };
-        }
-        jobs::NAMES.contains(&name)
-            && self.invocation.mode == ToolInvocationMode::Foreground
-            && self.foreground_wait.is_none()
+    fn valid(&self, terminal: TerminalPolicy) -> bool {
+        ConversationBackgroundRegistry::valid_child_call(
+            &self.invocation,
+            self.foreground_wait,
+            terminal,
+        )
     }
 }
 
@@ -139,6 +153,9 @@ impl Client {
         let request = Request {
             invocation: invocation.clone(),
             foreground_wait: handoff.map(|value| value.budget),
+            hard_deadline: cancellation
+                .hard_deadline()
+                .map(|deadline| RelayDeadline::capture(deadline.into_std())),
         };
         match self.call(request, cancellation).await {
             Ok(reply) => {
@@ -196,34 +213,14 @@ impl Relay {
         agents: &SubagentRegistry,
         spec: &SubagentChildSpec,
     ) -> io::Result<Self> {
-        let routes = &spec.resolved.selection.routes.native;
-        if spec.has_bash()
-            && !jobs::NAMES
-                .iter()
-                .all(|name| routes.get(*name).is_some_and(|route| route.reachable()))
-        {
-            return Err(io::Error::other("Bash requires reachable Job controls"));
-        }
-        if spec.has_bash() && agents.execution_scope.is_none() {
-            return Err(io::ErrorKind::NotConnected.into());
-        }
+        let jobs = ShellAuthority::new(agents, spec)?;
         let hooks = Arc::new(hooks::Authority::new(agents, spec)?);
-        let jobs = if spec.has_bash() {
-            Some(Arc::new(JobAuthority {
-                agents: agents.clone(),
-                conversation: spec.child_conversation_id.clone(),
-                agent: spec.child_agent_id.clone(),
-                workspace: spec.workspace.clone(),
-                environment: ToolEnvironment::from_configured(spec.resolved.environment.clone())
-                    .map_err(io::Error::other)?,
-                owner: tokio::sync::OnceCell::new(),
-            }))
-        } else {
-            None
-        };
-        let ids = jobs.as_ref().map_or_else(Vec::new, |jobs| {
-            agents.supervised_job_ids(&jobs.conversation)
-        });
+        let ids = jobs
+            .as_ref()
+            .filter(|jobs| jobs.policy == TerminalPolicy::Background)
+            .map_or_else(Vec::new, |jobs| {
+                agents.supervised_job_ids(&jobs.conversation)
+            });
         let (mut parent, child) = UnixStream::pair()?;
         descriptor::send(startup, [&child.into_std()?]).await?;
         tokio::time::timeout(
@@ -268,7 +265,11 @@ impl Relay {
                             };
                             match (service,jobs) {
                                 (Ok(Service::Hook(request)),_) => hooks.serve(peer,request,stop).await,
-                                (Ok(Service::Job(request)),Some(jobs)) if request.valid() => jobs.serve(peer,request,stop).await,
+                                (Ok(Service::Job(request)),Some(jobs)) if request.valid(jobs.policy) => jobs.serve(peer,request,stop).await,
+                                (Ok(Service::Job(_)),_) => {
+                                    let _ = send(&mut peer, &Reply { result: support::failed_result("Terminal policy does not authorize this request"), transferred: false }).await;
+                                    Ok(())
+                                }
                                 _ => Ok(()),
                             }
                         });
@@ -312,7 +313,10 @@ impl Drop for Relay {
     }
 }
 
-struct JobAuthority {
+struct ShellAuthority {
+    grant: crate::tools::invocation::JobAuthority,
+    host_cap: Option<Duration>,
+    policy: TerminalPolicy,
     agents: SubagentRegistry,
     conversation: ConversationId,
     agent: AgentId,
@@ -321,7 +325,48 @@ struct JobAuthority {
     owner: tokio::sync::OnceCell<ConversationBackgroundRegistry>,
 }
 
-impl JobAuthority {
+impl ShellAuthority {
+    fn new(agents: &SubagentRegistry, spec: &SubagentChildSpec) -> io::Result<Option<Arc<Self>>> {
+        let routes = &spec.resolved.selection.routes.native;
+        let policy = spec.resolved.selection.terminal;
+        if spec.has_bash() != (policy != TerminalPolicy::Off) {
+            return Err(io::Error::other(
+                "Bash route conflicts with frozen terminal policy",
+            ));
+        }
+        if policy == TerminalPolicy::Background {
+            for name in jobs::NAMES {
+                if !routes.get(name).is_some_and(|route| {
+                    route.owner == crate::capabilities::selection::ToolOwner::Jobs
+                        && route.reachable()
+                }) {
+                    return Err(io::Error::other(format!(
+                        "Background Bash requires reachable Job controls: missing {name}"
+                    )));
+                }
+            }
+        }
+        if spec.has_bash() && agents.execution_scope.is_none() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        Ok(if spec.has_bash() {
+            Some(Arc::new(Self {
+                grant: agents.background_authority(spec),
+                host_cap: spec.tool_deadline_policy.explicit_cap(),
+                policy,
+                agents: agents.clone(),
+                conversation: spec.child_conversation_id.clone(),
+                agent: spec.child_agent_id.clone(),
+                workspace: spec.workspace.clone(),
+                environment: ToolEnvironment::from_configured(spec.resolved.environment.clone())
+                    .map_err(io::Error::other)?,
+                owner: tokio::sync::OnceCell::new(),
+            }))
+        } else {
+            None
+        })
+    }
+
     async fn serve(
         self: Arc<Self>,
         mut peer: UnixStream,
@@ -357,11 +402,30 @@ impl JobAuthority {
         let (trigger, cancellation) =
             ExecutionCancellation::detached(stop, CancellationReason::ParentCancelled)
                 .child_execution();
+        let cancellation = if request.invocation.tool_name == BASH_TOOL_NAME {
+            let limit = self.host_cap.unwrap_or(Duration::MAX);
+            let deadline = request
+                .hard_deadline
+                .map(|deadline| deadline.local(limit))
+                .or_else(|| {
+                    self.host_cap
+                        .and_then(|cap| Instant::now().checked_add(cap))
+                });
+            match deadline {
+                Some(deadline) => cancellation.with_hard_deadline(deadline.into()),
+                None => cancellation,
+            }
+        } else {
+            cancellation
+        };
+        let foreground = request.invocation.mode == ToolInvocationMode::Foreground
+            && request.invocation.tool_name == BASH_TOOL_NAME;
         let run = owner.execute_child_job_tool(
             request.invocation,
             request.foreground_wait,
             &self.environment,
             cancellation,
+            (self.policy, self.grant.clone()),
         );
         tokio::pin!(run);
         let (result, transferred) = tokio::select! {
@@ -372,8 +436,8 @@ impl JobAuthority {
             }
             reply = &mut run => reply,
         };
-        let unconfirmed = request.foreground_wait.is_some()
-            && matches!(result.status, ToolExecutionStatus::OutcomeUnknown { .. });
+        let unconfirmed =
+            foreground && matches!(result.status, ToolExecutionStatus::OutcomeUnknown { .. });
         let _ = send(
             &mut peer,
             &Reply {

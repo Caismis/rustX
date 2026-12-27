@@ -4830,10 +4830,14 @@ MCP lifecycle owner's responsibility; it cannot republish configuration.
   Full paths identify actual Client output. A partial log, unavailable Client,
   or storage failure must remain distinguishable from preview truncation.
   A transport record size does not limit the total business result.
-- Bash admission requires a process owner and reachable `job_list`, `job_output`,
-  and `job_kill`. Completion, cancellation and handoff have one winner.
-  `timeout_seconds` measures foreground waiting in seconds, default 120.
-  `run_in_background` requests immediate handoff. The same process and log
+- Bash requires a process owner. Background admission also requires live
+  authority and reachable `job_list`, `job_output` and `job_kill`. Completion,
+  cancellation and handoff have one winner. Only direct background-capable
+  calls may transfer when `timeout_seconds` expires. For foreground-only
+  calls and scripts the timeout stops the command. The default is 120 seconds.
+  Fixed workflow Bash requires an explicit timeout and always runs in the
+  foreground. With permission, `run_in_background` requests immediate
+  handoff. The same process and log
   move to the registry once. Script exit, cancellation and foreground deadlines
   cannot end a transferred Job. Log loss cannot trigger a relaunch.
 - A Job owner or authorized ancestor can read a repeatable snapshot. A wait
