@@ -1,4 +1,6 @@
 [
+  ["PrivateShell", "Dispatch == /\\ background", "Dispatch == /\\ TRUE"],
+  ["lean:privateShell", "Run true true", "Run false true"],
   ["ForegroundReleased", "foreground' = FALSE", "foreground' = foreground"],
   ["ShutdownKeepsJob", "job' = job", "job' = \"none\""],
   ["Custody", "job' = job", "job' = IF job = \"live\" THEN \"stopping\" ELSE job"],

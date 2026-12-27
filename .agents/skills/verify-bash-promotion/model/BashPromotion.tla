@@ -1,38 +1,45 @@
 ---- MODULE BashPromotion ----
-VARIABLES stage, cancelled, finished, stopped, privateWinner, log
-vars == <<stage, cancelled, finished, stopped, privateWinner, log>>
+VARIABLES entry, eligible, stage, cancelled, finished, stopped, privateWinner, log
+vars == <<entry, eligible, stage, cancelled, finished, stopped, privateWinner, log>>
 Private == stage \in {"waiting", "preview", "refused"}
-Init == /\ stage = "waiting" /\ cancelled = FALSE /\ finished = FALSE
+Init == /\ entry \in {"direct", "script", "foreground", "fixed"} /\ eligible = TRUE
+        /\ stage = "waiting" /\ cancelled = FALSE /\ finished = FALSE
         /\ stopped = FALSE /\ privateWinner = FALSE /\ log = "original"
 
 Budget == /\ stage = "waiting" /\ ~cancelled /\ ~finished
           /\ stage' = "preview"
-          /\ UNCHANGED <<cancelled, finished, stopped, privateWinner, log>>
+          /\ UNCHANGED <<entry, eligible, cancelled, finished, stopped, privateWinner, log>>
 
 Cancel == /\ ~cancelled /\ cancelled' = TRUE
           /\ stopped' = (Private /\ ~finished)
-          /\ UNCHANGED <<stage, finished, privateWinner, log>>
+          /\ UNCHANGED <<entry, eligible, stage, finished, privateWinner, log>>
 
 Exit == /\ ~finished /\ finished' = TRUE
         /\ privateWinner' = Private
-        /\ UNCHANGED <<stage, cancelled, stopped, log>>
+        /\ UNCHANGED <<entry, eligible, stage, cancelled, stopped, log>>
 
 Release == /\ Private /\ finished /\ stage' = "foreground"
-           /\ UNCHANGED <<cancelled, finished, stopped, privateWinner, log>>
+           /\ UNCHANGED <<entry, eligible, cancelled, finished, stopped, privateWinner, log>>
 
 GoalBusy == /\ stage = "preview" /\ stage' = "refused"
-            /\ UNCHANGED <<cancelled, finished, stopped, privateWinner, log>>
+            /\ UNCHANGED <<entry, eligible, cancelled, finished, stopped, privateWinner, log>>
+
+Revoke == /\ Private /\ eligible /\ eligible' = FALSE
+          /\ UNCHANGED <<entry, stage, cancelled, finished, stopped, privateWinner, log>>
 
 Handoff == /\ stage = "preview"
+           /\ entry = "direct" /\ eligible
            /\ ~finished /\ ~cancelled
            /\ stage' = "adopted" /\ log' = log
-           /\ UNCHANGED <<cancelled, finished, stopped, privateWinner>>
+           /\ UNCHANGED <<entry, eligible, cancelled, finished, stopped, privateWinner>>
 
-Next == Budget \/ Cancel \/ Exit \/ Release \/ GoalBusy \/ Handoff
+Next == Revoke \/ Budget \/ Cancel \/ Exit \/ Release \/ GoalBusy \/ Handoff
         \/ (finished /\ ~Private /\ UNCHANGED vars)
 
 CompletionWins == privateWinner => stage # "adopted"
 CancellationWins == stopped => stage # "adopted"
 AttemptDetached == (stage = "adopted" /\ cancelled /\ ~finished) => ~stopped
+DirectOnly == stage = "adopted" => entry = "direct"
+LiveGrant == stage = "adopted" => eligible
 SameLog == log = "original"
 ====
