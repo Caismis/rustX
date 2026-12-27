@@ -185,7 +185,7 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       const retryInput = frozenInput.locator(retryButton);
       await expect(frozenInput).toContainText(copy('Request input unavailable', '无法读取本次输入'));
       await retryInput.click();
-      const history = frozenInput.getByText(copy('Retained history · 6', '保留的历史 · 6 条'), { exact: true });
+      const history = frozenInput.getByText(copy('Retained history · 5', '保留的历史 · 5 条'), { exact: true });
       await expect(history).toBeVisible();
       await expect(frozenInput.locator('[data-input-role="tool"]')).toHaveCount(0);
       failInput = 'block';
@@ -195,6 +195,9 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       const failedOrdinal = await frozenInput.locator('[data-input-ordinal]').filter({ has: retryButton }).getAttribute('data-input-ordinal');
       await retryInput.click();
       await expect(retryInput).toHaveCount(0);
+      await expect(frozenInput.locator('[data-input-role="tool"]')).toContainText(
+        JSON.stringify({ answers: [{ id: 'continuation', selected: ['Continue'] }] }),
+      );
       await expect(frozenInput.locator(`[data-input-ordinal="${failedOrdinal}"]`)).toContainText('Continue after compaction?');
       await expect(frozenInput.getByText(copy('CONTEXT · Content after compaction', '上下文 · 压缩之后的内容'), { exact: false })).toBeVisible();
       await expect(frozenInput).toContainText("Preserve compaction-evidence-435 and the user's instruction to continue.");
