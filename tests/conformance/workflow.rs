@@ -1767,6 +1767,10 @@ impl Driver {
                 .unwrap();
         let catalog: toml::Value =
             toml::from_str(&models_json(emulator).replace("1024", "4096")).unwrap();
+        config
+            .as_table_mut()
+            .unwrap()
+            .insert("approval_mode".into(), "full_access".into());
         config["providers"] = catalog["providers"].clone();
         config["models"] = catalog["models"].clone();
         config["agent"]["model"]["model"] = "emulator/workflow-model".into();
@@ -1787,7 +1791,6 @@ impl Driver {
         std::fs::write(
             workspace.join("rustx.toml"),
             toml::to_string(&toml::toml! {
-                approval_mode = "full_access"
                 [agent]
                 workflows = enabled
             })

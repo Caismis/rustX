@@ -110,21 +110,9 @@ fn root_identity_and_description_are_independent_cas_units() {
         removed,
         removed_projection.workspace.as_ref().unwrap().revision
     );
-    let removed = removed_projection;
-    assert!(
-        removed
-            .workspace
-            .as_ref()
-            .unwrap()
-            .authored
-            .as_ref()
-            .unwrap()
-            .agent
-            .as_ref()
-            .unwrap()
-            .description
-            .is_none()
-    );
+    let document = removed_projection.workspace.unwrap().authored.unwrap();
+    assert_eq!(document.agent_id.unwrap().as_str(), "reviewer");
+    assert!(document.agent.is_none());
 }
 
 #[test]

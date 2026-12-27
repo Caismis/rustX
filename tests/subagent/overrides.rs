@@ -82,14 +82,11 @@ async fn goal84_root_only_scope_is_enforced_for_definition_and_invocation_overri
         "goal_role": {"description": "Root-only extension in a named child", "tools": {"native": {"goal":"direct"}}},
         "plain": {"description": "Ordinary child", "tools": {"native": {}}}
     }), &[]);
-    let error = lab.paths().try_resolve().unwrap_err();
-    assert!(error.contains("Root Agent"), "{error}");
-    lab.write_config(
-        &serde_json::json!({"plain": {"description": "Ordinary child", "tools": {"native": {}}}}),
-        &[],
-    );
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
+    assert!(delegate(&resources, "goal_role", None).is_err());
+    let error = &resources.subagents().invalid()[&agent("goal_role")];
+    assert!(error.to_string().contains("Root Agent"), "{error}");
     for extension in ["goal", "scheduler"] {
         let invocation =
             parse_override(serde_json::json!({"tools":{"native":{(extension):"direct"}}}));

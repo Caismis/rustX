@@ -560,7 +560,10 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
     let project_file = fixture.workspaces[0].join("AGENTS.md");
     std::fs::write(&project_file, "Workspace I2 project input").unwrap();
     set_file_guidance(&fixture, "independent instructions P2");
-    document["approval_mode"] = toml::Value::String("full_access".into());
+    document.as_table_mut().unwrap().insert(
+        "approval_mode".into(),
+        toml::Value::String("full_access".into()),
+    );
     std::fs::write(
         fixture.workspaces[0].join("rustx.toml"),
         "approval_mode='full_access'\n[subagents]\nmax_concurrent=3\n",

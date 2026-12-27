@@ -537,11 +537,17 @@ async fn t06_offside_preparation_allows_admission_and_t07_new_failure_supersedes
         runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         assert!(Arc::ptr_eq(&before, &runtime.runtime_resources()));
+        probe.before_configuration_publish.arm();
+        probe.before_configuration_prepare.release();
+        probe.before_configuration_publish.entered().await;
         std::fs::write(
             fixture.workspaces[0].join("rustx.toml"),
-            "[agent]\nagents=['missing']\n",
+            "[agent.tools.native]\nread='direct'\n",
         )
         .unwrap();
+        probe
+            .fail_configuration_once
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         fixture
             .manager
             .reconcile_configuration(
@@ -551,13 +557,16 @@ async fn t06_offside_preparation_allows_admission_and_t07_new_failure_supersedes
             )
             .await
             .unwrap();
-        probe.before_configuration_prepare.release();
+        probe.before_configuration_publish.release();
         let latest = settled(&fixture, 0).await;
         assert_ne!(latest.desired, old);
-        assert!(matches!(
-            latest.units[&ApplyUnit::Capabilities],
-            UnitApplication::Failed { .. }
-        ));
+        assert!(
+            matches!(
+                latest.units[&ApplyUnit::Capabilities],
+                UnitApplication::Failed { .. }
+            ),
+            "{latest:?}"
+        );
         assert_eq!(
             latest.units[&ApplyUnit::Instructions],
             UnitApplication::Ready

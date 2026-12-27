@@ -5806,7 +5806,6 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             std::fs::write(config.join("rustx.toml"), catalog).unwrap();
             let authored = config.join("rustx.toml");
             let mut source: toml::Value = toml::from_str(&std::fs::read_to_string(&authored).unwrap()).unwrap();
-            source["agent"].as_table_mut().unwrap().insert("skills".into(), "all".into());
             source.as_table_mut().unwrap().insert(
                 "approval_mode".into(),
                 toml::Value::String("full_access".into()),

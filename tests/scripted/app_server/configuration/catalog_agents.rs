@@ -651,23 +651,39 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
             .capability()
             .tool_registry()
             .clone();
-        let invalid = issue462_admit(&fixture, &["missing"]).await;
+        fixture
+            .manager
+            .probe(&fixture.sessions[0].active_conversation_id)
+            .fail_configuration_once
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let failed = issue462_admit(&fixture, &["reviewer"]).await;
         assert!(
-            invalid
-                .units
-                .values()
-                .all(|unit| *unit != UnitApplication::Ready),
-            "{invalid:?}"
+            matches!(
+                failed.units[&ApplyUnit::Capabilities],
+                UnitApplication::Failed { .. }
+            ),
+            "{failed:?}"
         );
         assert!(Arc::ptr_eq(
             &tools,
             runtime.runtime_resources().capability().tool_registry()
         ));
         let from = fixture.provider.request_bodies().len();
-        attempt("request-A after invalid").await;
+        attempt("request-A after failed preparation").await;
         for (names, routing) in issue462_offered_controls(&fixture, from) {
             assert!(five(&names), "{names:?}");
             assert!(routing.contains("- explorer: Explore code"), "{routing}");
+        }
+
+        issue462_admit(&fixture, &["missing"]).await;
+        applied(&fixture, 0).await;
+        let from = fixture.provider.request_bodies().len();
+        attempt("request-A missing role").await;
+        let offered = issue462_offered_controls(&fixture, from);
+        assert_ne!(offered, [] as [(Vec<String>, String); 0]);
+        for (names, routing) in offered {
+            assert!(names.is_empty(), "{names:?}");
+            assert!(!routing.contains("explorer"), "{routing}");
         }
 
         issue462_admit(&fixture, &[]).await;

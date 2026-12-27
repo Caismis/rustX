@@ -429,8 +429,7 @@ async fn a_child_may_select_a_capability_that_is_available_but_inactive_for_the_
 async fn statically_invalid_child_references_fail_admission_closed() {
     let lab = Lab::new();
     lab.write_config(&explore(&["not_a_builtin"]));
-    let error = lab.paths().try_resolve().unwrap_err();
-    assert!(error.contains("not_a_builtin"), "{error}");
+    assert_invalid_explore(&lab, "not_a_builtin").await;
     for (subagents, expected) in [
         (
             serde_json::json!({
@@ -504,18 +503,28 @@ async fn statically_invalid_child_references_fail_admission_closed() {
     }
 }
 
+async fn assert_invalid_explore(lab: &Lab, expected: &str) {
+    let product = lab.paths().compose(&dependencies()).await.unwrap();
+    let resources = product.runtime().runtime_resources();
+    let name = agent("explore");
+    assert!(!resources.delegatable_agents().contains(&name));
+    let error = &resources.subagents().invalid()[&name];
+    assert!(error.to_string().contains(expected), "{error}");
+    assert!(
+        resources
+            .inspection()
+            .resource_diagnostics
+            .iter()
+            .any(|issue| issue.field == "agents.explore")
+    );
+    product.shutdown().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recursive_and_execution_selections_are_rejected_at_admission() {
-    {
-        let capability = "subagent";
-        let lab = Lab::new();
-        lab.write_config(&explore(&[capability]));
-        let error = lab.paths().try_resolve().unwrap_err();
-        assert!(
-            error.contains(capability),
-            "the refusal names {capability}: {error}"
-        );
-    }
+    let lab = Lab::new();
+    lab.write_config(&explore(&["subagent"]));
+    assert_invalid_explore(&lab, "subagent").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1132,15 +1141,7 @@ async fn an_unavailable_source_cannot_hide_a_later_invalid_selector() {
     )
     .expect("rustx.toml");
 
-    let error = lab
-        .paths()
-        .try_resolve()
-        .expect_err("a statically invalid selector rejects shared launch analysis");
-    let rendered = error;
-    assert!(
-        rendered.contains("duplicate"),
-        "the selector after the unavailable source is still validated: {rendered}"
-    );
+    assert_invalid_explore(&lab, "duplicate").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

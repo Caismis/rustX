@@ -221,7 +221,6 @@ input_modalities = ["text"]
 output_modalities = ["text"]
 [agent]
 description = "Review changes"
-skills = []
 [agent.model]
 model = "local/a"
 "#,

@@ -97,7 +97,8 @@ fn user_config(root: &std::path::Path) -> UserConfigManager {
     let config_path = home.join("rustx/rustx.toml");
     fs::write(
         &config_path,
-        r#"[providers.local]
+        r#"approval_mode = "full_access"
+[providers.local]
 protocol = "openai_responses"
 base_url = "http://127.0.0.1:9/v1"
 api_key = "fixture"
@@ -171,6 +172,7 @@ fn spawn_recovers_the_original_root_after_reply_loss_and_deletion() {
         config.resolve_session(input).map_err(|e| e.to_string())
     };
     let resolve = |s: &SpawnSettings| s.resolve(&workspace, capture).unwrap().0;
+    fs::write(&project, "approval_mode = 'plan'\n").unwrap();
     let baseline = resolve(&settings);
     assert_eq!(baseline.mode, ApprovalMode::Plan);
     let authored = "approval_mode = 'full_access'\n";
