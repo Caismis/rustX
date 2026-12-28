@@ -9,6 +9,8 @@ pub const MAX_QUERY_BYTES: usize = 1024;
 /// Maximum number of parsed terms accepted in a raw search query.
 pub const MAX_QUERY_TERMS: usize = 32;
 
+const SENTINEL_SEPARATOR: char = '\u{FFFD}';
+
 /// Compiled FTS5 `MATCH` expressions derived from a validated user query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledQuery {
@@ -45,9 +47,7 @@ pub fn compile_query(raw: &str) -> Result<Option<CompiledQuery>, SearchError> {
         });
     }
 
-    // Replace sentinels with a non-whitespace separator so e.g. `压\0缩` stays one term
-    // and gets a CJK gap token instead of splitting into `压 AND 缩`.
-    let sanitized = replace_internal_sentinels(raw, '\u{FFFD}');
+    let sanitized = replace_internal_sentinels(raw, SENTINEL_SEPARATOR);
     let parsed_terms = parse_raw_terms(&sanitized);
     if parsed_terms.len() > MAX_QUERY_TERMS {
         return Err(SearchError::QueryTooLarge {
@@ -128,7 +128,7 @@ pub fn compile_single_term(term: &str) -> Result<Option<String>, SearchError> {
             terms: 1,
         });
     }
-    let sanitized = replace_internal_sentinels(term, '\u{FFFD}');
+    let sanitized = replace_internal_sentinels(term, SENTINEL_SEPARATOR);
     Ok(format_term_phrase(&sanitized, false))
 }
 

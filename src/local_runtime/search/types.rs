@@ -149,10 +149,9 @@ pub struct CrossSessionSearchScope {
 }
 
 /// Authorization and visibility boundary applied before deduplication and pagination.
-#[allow(clippy::large_enum_variant)] // Keep the contract unboxed for M2/M3 callers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchScope {
-    Conversation(ConversationSearchScope),
+    Conversation(Box<ConversationSearchScope>),
     Sessions(CrossSessionSearchScope),
 }
 
@@ -368,18 +367,31 @@ impl Default for CatchUpBudget {
     }
 }
 
+/// Terminal disposition of one bounded catch-up pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatchUpStatus {
+    Complete,
+    BudgetExhausted,
+    TimedOut,
+    Cancelled,
+    SessionDeleted,
+}
+
 /// Outcome of one bounded catch-up pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)] // Explicit domain status flags consumed independently by M2/M3 callers.
 pub struct CatchUpOutcome {
-    pub complete: bool,
-    pub timed_out: bool,
-    pub cancelled: bool,
+    pub status: CatchUpStatus,
     pub rewound: bool,
-    pub session_deleted: bool,
     pub entries_scanned: usize,
     pub documents_inserted: usize,
     pub revision: Option<IndexRevision>,
+}
+
+impl CatchUpOutcome {
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.status == CatchUpStatus::Complete
+    }
 }
 
 /// Batch sizing for low-priority historical backfill passes.

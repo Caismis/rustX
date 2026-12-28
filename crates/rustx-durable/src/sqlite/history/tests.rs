@@ -424,7 +424,6 @@ fn repeated_compaction_continuous_prefix_and_tail_ordering() {
     assert!(scope1.is_ordinal_active(3));
     assert!(scope1.is_ordinal_active(6));
 
-    // Retire the derived summary plus m3 (history item index 0 and 1).
     let cp2 = checkpoint_fixture(&store, "cp-2", 2, "summary 2");
     store
         .commit_projection(checkpoint_commit_fixture(&store, cp2, None))
@@ -554,10 +553,8 @@ fn multi_level_tree_fork_enforces_recursive_min_and_excludes_siblings() {
             .append_canonical(&user_message(&format!("b-{index}"), &format!("B {index}")))
             .unwrap();
     }
-    // C inherits B through ordinal 30 (entry_through = 30 < B's parent_through = 80).
     let branch_source_cut = store_b.read_lineage_cut(SurfaceRevision::new(85)).unwrap();
     SqliteConversationStore::create_fork(&path, &conv_c, &branch_source_cut, 30).unwrap();
-    // Sibling D forks B at ordinal 85.
     SqliteConversationStore::create_fork(&path, &conv_d, &branch_source_cut, 85).unwrap();
 
     let store_d = SqliteConversationStore::open(conv_d.clone(), &path).unwrap();
@@ -595,7 +592,6 @@ fn multi_level_tree_fork_enforces_recursive_min_and_excludes_siblings() {
             .all(|record| record.source_conversation_id == conv_a)
     );
 
-    // Expanding around a-30 must never pull in a-31, b-81, or sibling d-only.
     let items = store_c
         .read_history_items(
             &scope_c,
@@ -617,13 +613,11 @@ fn multi_level_tree_fork_enforces_recursive_min_and_excludes_siblings() {
         vec!["a-25", "a-26", "a-27", "a-28", "a-29", "a-30"]
     );
 
-    // around = usize::MAX clamps cleanly to [1, readable_end_ordinal].
     let clamped = store_c
         .read_history_items(&scope_c, &[MessageId::new("a-1")], usize::MAX)
         .unwrap();
     assert_eq!(clamped.len(), 30);
 
-    // Wrong-owner scope is rejected.
     assert!(
         store_b
             .read_history_range(&scope_c, None, None, None, 10)
@@ -691,8 +685,6 @@ fn tree_fork_with_zero_retained_and_inherited_context_reset() {
     assert_eq!(rows.records[0].source_conversation_id, zero_fork_id);
     assert_eq!(rows.records[0].message_id, MessageId::new("local-1"));
 
-    // On a fork inheriting the context=2 message, rustx_inherited_context resets it,
-    // while the owning parent still sees its original context=2 message.
     SqliteConversationStore::create_fork(&path, &context_fork_id, &cut, 1).unwrap();
     let context_fork = SqliteConversationStore::open(context_fork_id, &path).unwrap();
     let parent_scope = parent.capture_history_scope().unwrap();
@@ -794,7 +786,6 @@ fn tree_fork_inherits_parent_checkpoint_and_supports_local_checkpoint() {
     let cut = parent.read_lineage_cut(SurfaceRevision::new(4)).unwrap();
     SqliteConversationStore::create_fork(&path, &fork_id, &cut, 4).unwrap();
 
-    // Advance parent with a newer checkpoint and message; fork must stay on cp-parent-1.
     parent
         .append_canonical(&user_message("m5", "five"))
         .unwrap();
@@ -822,7 +813,6 @@ fn tree_fork_inherits_parent_checkpoint_and_supports_local_checkpoint() {
         vec!["m1", "m2"]
     );
 
-    // Committing a local checkpoint on the fork overrides the inherited head.
     fork.append_canonical(&user_message("f5", "fork five"))
         .unwrap();
     let fork_local_cp = build_fork_local_checkpoint(&fork, "cp-fork-local");
@@ -1089,7 +1079,6 @@ fn physical_conversation_lineages_and_reader_include_retired_ancestors() {
     assert!(!lineages[2].retired);
     assert_eq!(lineages[2].physical_entry_frontier, 0);
 
-    // Physical reader can open the retired ancestor read-only and scan its rows.
     let reader = SqliteConversationStore::open_physical_reader(root_id.clone(), &path).unwrap();
     let scanned = reader.scan_physical_messages(0, 10, 1024 * 1024).unwrap();
     assert_eq!(scanned.records.len(), 2);

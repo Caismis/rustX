@@ -1,5 +1,3 @@
-//! SQLite implementation of bounded canonical history reads and physical row scans.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;

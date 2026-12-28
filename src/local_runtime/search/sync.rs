@@ -21,8 +21,9 @@ use super::extract::{excluded_recall_tool_occurrence, extract_documents};
 use super::store::{SearchIndexStore, rebuild_atomically};
 use super::types::{
     BackfillBatchConfig, BackfillPassReport, BatchApplyOutcome, CatchUpBudget, CatchUpOutcome,
-    ConversationSearchScope, IndexBatch, IndexRevision, LineageEdge, ResolvedSourceHit,
-    RewindOutcome, SearchError, SearchPage, SearchQueryRequest, SearchScope, TermFrequencyReport,
+    CatchUpStatus, ConversationSearchScope, IndexBatch, IndexRevision, LineageEdge,
+    ResolvedSourceHit, RewindOutcome, SearchError, SearchPage, SearchQueryRequest, SearchScope,
+    TermFrequencyReport,
 };
 
 const MAX_CONCURRENT_RETRY_ATTEMPTS: usize = 4;
@@ -45,7 +46,6 @@ struct FileIdentity {
 
 impl FileIdentity {
     fn stat(path: &Path) -> Option<Self> {
-        // Read file identity via stat(2) without opening a separate descriptor.
         let metadata = fs::metadata(path).ok()?;
         #[cfg(unix)]
         {
@@ -588,11 +588,8 @@ impl ConversationSearchIndex {
             })
             .map_err(SyncError::into_search_error)?;
         Ok(CatchUpOutcome {
-            complete: res.stop == SyncStop::Complete,
-            timed_out: res.stop == SyncStop::TimedOut,
-            cancelled: res.stop == SyncStop::Cancelled,
+            status: sync_stop_to_catch_up_status(res.stop),
             rewound: res.rewound,
-            session_deleted: res.stop == SyncStop::SessionDeleted,
             entries_scanned: res.entries_scanned,
             documents_inserted: res.documents_inserted,
             revision: res.revision,
@@ -627,8 +624,7 @@ impl ConversationSearchIndex {
         let deadline = Instant::now().checked_add(budget.max_duration);
         let mut remaining_entries = budget.max_entries;
         let mut remaining_bytes = budget.max_bytes;
-        let mut complete = true;
-        let mut timed_out = false;
+        let mut status = CatchUpStatus::Complete;
         let mut rewound = false;
         let mut entries_scanned = 0usize;
         let mut documents_inserted = 0usize;
@@ -640,11 +636,8 @@ impl ConversationSearchIndex {
             }
             if cancel_guard.token().is_cancelled() || !self.is_session_live(session_id) {
                 return Ok(CatchUpOutcome {
-                    complete: false,
-                    timed_out,
-                    cancelled: false,
+                    status: CatchUpStatus::SessionDeleted,
                     rewound,
-                    session_deleted: true,
                     entries_scanned,
                     documents_inserted,
                     revision,
@@ -678,19 +671,15 @@ impl ConversationSearchIndex {
             remaining_bytes = remaining_bytes.saturating_sub(res.bytes_scanned);
             if res.stop == SyncStop::SessionDeleted {
                 return Ok(CatchUpOutcome {
-                    complete: false,
-                    timed_out,
-                    cancelled: false,
+                    status: CatchUpStatus::SessionDeleted,
                     rewound,
-                    session_deleted: true,
                     entries_scanned,
                     documents_inserted,
                     revision,
                 });
             }
             if res.stop != SyncStop::Complete {
-                complete = false;
-                timed_out |= res.stop == SyncStop::TimedOut;
+                status = sync_stop_to_catch_up_status(res.stop);
                 if res.stop == SyncStop::TimedOut
                     || res.stop == SyncStop::BudgetExhausted
                     || remaining_entries == 0
@@ -702,11 +691,8 @@ impl ConversationSearchIndex {
         }
 
         Ok(CatchUpOutcome {
-            complete,
-            timed_out,
-            cancelled: false,
+            status,
             rewound,
-            session_deleted: false,
             entries_scanned,
             documents_inserted,
             revision,
@@ -1856,13 +1842,20 @@ fn zero_term_report(revision: IndexRevision, terms: &[String]) -> TermFrequencyR
     TermFrequencyReport { revision, counts }
 }
 
+const fn sync_stop_to_catch_up_status(stop: SyncStop) -> CatchUpStatus {
+    match stop {
+        SyncStop::Complete => CatchUpStatus::Complete,
+        SyncStop::BudgetExhausted => CatchUpStatus::BudgetExhausted,
+        SyncStop::TimedOut => CatchUpStatus::TimedOut,
+        SyncStop::Cancelled => CatchUpStatus::Cancelled,
+        SyncStop::SessionDeleted => CatchUpStatus::SessionDeleted,
+    }
+}
+
 fn deleted_catch_up_outcome() -> CatchUpOutcome {
     CatchUpOutcome {
-        complete: false,
-        timed_out: false,
-        cancelled: false,
+        status: CatchUpStatus::SessionDeleted,
         rewound: false,
-        session_deleted: true,
         entries_scanned: 0,
         documents_inserted: 0,
         revision: None,

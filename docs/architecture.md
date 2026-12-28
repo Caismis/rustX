@@ -7929,8 +7929,8 @@ The module exposes these shared contracts for M2 (#763) and M3 (#764).
   `has_more`.
 - `TermFrequencyReport` returns distinct matching message counts per term from
   `count_term_message_frequencies` for read-only M2 prechecks.
-- `CatchUpBudget` and `CatchUpOutcome` bound and report synchronous catch-up
-  work in entries, bytes, and duration.
+- `CatchUpBudget`, `CatchUpOutcome`, and `CatchUpStatus` bound and report
+  synchronous catch-up work in entries, bytes, and duration.
 - `ResolvedSourceHit` and `LineageVisibility`, with variants `ActiveLocal`,
   `ActiveInherited`, and `InactiveBranch`, resolve hit visibility from
   `CatalogLiveIndex` and the mirrored `conversation_lineage` table without

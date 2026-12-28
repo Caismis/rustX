@@ -414,7 +414,6 @@ pub(crate) use lineage::{lineage_cut, remap_seed};
 pub(crate) mod deletion;
 pub mod uploads;
 
-/// Metadata-only liveness and active-lineage snapshot mirrored from committed catalog state.
 #[derive(Debug, Clone)]
 struct LiveSessionEntry {
     database_path: PathBuf,
@@ -423,7 +422,6 @@ struct LiveSessionEntry {
     conversation_to_node: BTreeMap<ConversationId, SessionNodeId>,
 }
 
-/// Lock-free-to-read snapshot of live and deleted/retired Session metadata.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CatalogLiveIndex {
     ordered_live_session_ids: Vec<SessionId>,
@@ -592,61 +590,8 @@ impl SessionCatalog {
         Arc::clone(&self.live_index)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "metadata-only liveness contract mirrored by CatalogLiveIndex for lock-free search checks"
-        )
-    )]
-    pub(crate) fn is_session_live(&self, id: &SessionId) -> bool {
-        self.document.sessions.contains_key(id)
-            && !self.document.deletions.contains_key(id)
-            && !self.document.retired.sessions.contains(id)
-    }
-
     pub(crate) fn is_session_deleted_or_retired(&self, id: &SessionId) -> bool {
         self.document.deletions.contains_key(id) || self.document.retired.sessions.contains(id)
-    }
-
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "metadata-only path contract mirrored by CatalogLiveIndex for lock-free search checks"
-        )
-    )]
-    pub(crate) fn session_database_path(&self, id: &SessionId) -> Option<PathBuf> {
-        self.is_session_live(id).then(|| self.database_path(id))
-    }
-
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "metadata-only lineage contract mirrored by CatalogLiveIndex for lock-free search checks"
-        )
-    )]
-    pub(crate) fn session_active_lineage_info(
-        &self,
-        id: &SessionId,
-    ) -> Option<(
-        SessionNodeId,
-        ConversationId,
-        BTreeMap<ConversationId, SessionNodeId>,
-    )> {
-        if !self.is_session_live(id) {
-            return None;
-        }
-        let session = self.document.sessions.get(id)?;
-        let active_node = session.active_node.clone();
-        let active_conversation_id = session.nodes.get(&active_node)?.conversation_id.clone();
-        let conversation_to_node = session
-            .nodes
-            .iter()
-            .map(|(node_id, node)| (node.conversation_id.clone(), node_id.clone()))
-            .collect();
-        Some((active_node, active_conversation_id, conversation_to_node))
     }
 
     pub(crate) fn scheduled_root_binding(

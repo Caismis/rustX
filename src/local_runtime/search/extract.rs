@@ -333,7 +333,6 @@ fn extract_tool_call_text(call: &ToolCall) -> Option<String> {
     } else if keys.iter().any(|k| matches!(*k, "codemode" | "run_code")) {
         collect_string_fields(&call.arguments, &["description", "summary"], &mut parts);
     }
-    // Unknown and MCP tools keep only call.name and omit all unreviewed argument fields.
 
     let joined = parts.join(" ");
     sanitize_and_cap(&joined, MAX_TOOL_METADATA_CHARS)

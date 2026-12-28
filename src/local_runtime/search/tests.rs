@@ -235,7 +235,7 @@ fn seed_unicode_store(dir: &TempDir) -> (SearchIndexStore, SearchScope) {
     apply_docs(&store, "s1", "c1", 0, 9, docs);
     (
         store,
-        SearchScope::Conversation(uncompacted_scope("s1", "c1", 9, 9)),
+        SearchScope::Conversation(Box::new(uncompacted_scope("s1", "c1", 9, 9))),
     )
 }
 
@@ -574,7 +574,7 @@ fn extraction_assistant_redaction_recall_and_dedup() {
         .search(&search_req(
             "check OR write",
             QueryPolicy::Strict,
-            SearchScope::Conversation(uncompacted_scope("s1", "c1", 3, 3)),
+            SearchScope::Conversation(Box::new(uncompacted_scope("s1", "c1", 3, 3))),
         ))
         .expect("dedup");
     assert_eq!(page.total_unique_messages, 1);
@@ -738,7 +738,7 @@ fn scope_before_limit_months_recency_and_frequencies() {
     let mut req = search_req(
         "needle",
         QueryPolicy::Strict,
-        SearchScope::Conversation(scope.clone()),
+        SearchScope::Conversation(Box::new(scope.clone())),
     );
     req.limit = 1;
     req.include_month_buckets = true;
@@ -761,7 +761,7 @@ fn scope_before_limit_months_recency_and_frequencies() {
         .search(&search_req(
             "needle",
             QueryPolicy::Strict,
-            SearchScope::Conversation(active_scope),
+            SearchScope::Conversation(Box::new(active_scope)),
         ))
         .expect("active");
     assert_eq!(
@@ -816,7 +816,7 @@ fn scope_before_limit_months_recency_and_frequencies() {
     let mut relaxed_req = search_req(
         "rareterm missingword",
         QueryPolicy::Relaxed,
-        SearchScope::Conversation(uncompacted_scope("s1", "c1", 5, 5)),
+        SearchScope::Conversation(Box::new(uncompacted_scope("s1", "c1", 5, 5))),
     );
     relaxed_req.ranking = RankingMode::RecencyWeightedBm25 {
         now_ms: now_ts,
@@ -842,7 +842,7 @@ fn scope_before_limit_months_recency_and_frequencies() {
         .search(&search_req(
             "needle",
             QueryPolicy::Strict,
-            SearchScope::Conversation(prefix_scope),
+            SearchScope::Conversation(Box::new(prefix_scope)),
         ))
         .expect("prefix");
     assert_eq!(
@@ -857,7 +857,7 @@ fn scope_before_limit_months_recency_and_frequencies() {
     let mut stale = search_req(
         "needle",
         QueryPolicy::Strict,
-        SearchScope::Conversation(scope),
+        SearchScope::Conversation(Box::new(scope)),
     );
     stale.expected_revision = Some(super::IndexRevision {
         index_epoch: "wrong".to_owned(),
@@ -896,7 +896,7 @@ fn lifecycle_reopen_readonly_rebuild_and_transient_preserves_db() {
         ro.search(&search_req(
             "persistent",
             QueryPolicy::Strict,
-            SearchScope::Conversation(uncompacted_scope("s1", "c1", 1, 1))
+            SearchScope::Conversation(Box::new(uncompacted_scope("s1", "c1", 1, 1)))
         ))
         .expect("ro")
         .total_unique_messages,
@@ -1147,7 +1147,7 @@ fn batch_state_machine_rewind_and_purge() {
             .search(&search_req(
                 "seven",
                 QueryPolicy::Strict,
-                SearchScope::Conversation(uncompacted_scope("s1", "c1", 12, 5))
+                SearchScope::Conversation(Box::new(uncompacted_scope("s1", "c1", 12, 5)))
             ))
             .expect("rewound")
             .total_unique_messages,
@@ -1184,7 +1184,7 @@ fn batch_state_machine_rewind_and_purge() {
             .search(&search_req(
                 "entry",
                 QueryPolicy::Strict,
-                SearchScope::Conversation(uncompacted_scope("s1", "c1", 10, 5))
+                SearchScope::Conversation(Box::new(uncompacted_scope("s1", "c1", 10, 5)))
             ))
             .expect("purged")
             .total_unique_messages,
@@ -1376,7 +1376,6 @@ fn retroactive_exclusion_deletes_prior_and_same_batch_code_mode_tool_calls() {
         1
     );
 
-    // Exclude from a forked conversation referencing the ancestor assistant occurrence.
     let occ = ToolOccurrenceAnchor {
         assistant_message_id: msg("a1"),
         block_index: ContentBlockIndex::new(0),
@@ -1414,7 +1413,6 @@ fn retroactive_exclusion_deletes_prior_and_same_batch_code_mode_tool_calls() {
         0
     );
 
-    // Same-batch insertion + exclusion also leaves zero indexed documents.
     let same_batch_doc =
         make_code_mode_call_doc("s1", "c_same", 1, 200, "a2", 1, "run_code samebatch_beta");
     let _ = store
@@ -1448,7 +1446,6 @@ fn retroactive_exclusion_deletes_prior_and_same_batch_code_mode_tool_calls() {
 fn rebuild_atomically_preserves_live_db_and_wal_on_partial_failure() {
     let dir = TempDir::new().expect("tempdir");
 
-    // Subcase A: failure while removing -journal preserves live DB and -wal untouched.
     let db_a = dir.path().join("a/index.sqlite");
     fs::create_dir_all(db_a.parent().expect("parent")).expect("mkdir");
     fs::write(&db_a, b"live-db-bytes").expect("write db");
@@ -1469,7 +1466,6 @@ fn rebuild_atomically_preserves_live_db_and_wal_on_partial_failure() {
         .collect();
     assert!(leftover_a.is_empty(), "temp rebuild file leaked");
 
-    // Subcase B: failure during final rename restores -wal backup and removes temp file.
     let db_b = dir.path().join("b/index.sqlite");
     fs::create_dir_all(db_b.join("nonempty")).expect("dir target");
     let wal_b = dir.path().join("b/index.sqlite-wal");
@@ -1540,7 +1536,7 @@ fn cjk_iteration_marks_respect_gaps() {
         .search(&search_req(
             "人々",
             QueryPolicy::Strict,
-            SearchScope::Conversation(uncompacted_scope("s1", "c1", 2, 2)),
+            SearchScope::Conversation(Box::new(uncompacted_scope("s1", "c1", 2, 2))),
         ))
         .expect("iteration mark search");
     assert_eq!(
@@ -1694,7 +1690,6 @@ fn code_mode_status_exclusion_and_query_bound_errors() {
         );
     }
 
-    // limit/offset overflow maps to SearchError::InvalidQuery (not InvalidBatch).
     let dir = TempDir::new().expect("tempdir");
     let (store, scope) = seed_unicode_store(&dir);
     let mut over_limit = search_req("Rust", QueryPolicy::Strict, scope.clone());

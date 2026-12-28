@@ -27,7 +27,7 @@ pub use text::{
 };
 pub use types::{
     BackfillBatchConfig, BackfillPassReport, BatchApplyOutcome, CatchUpBudget, CatchUpOutcome,
-    ConversationSearchScope, CrossSessionSearchScope, CursorState, DocumentPartKind,
+    CatchUpStatus, ConversationSearchScope, CrossSessionSearchScope, CursorState, DocumentPartKind,
     ExtractedSearchDocument, HighlightSpan, IndexBatch, IndexRevision, LineageEdge,
     LineageVisibility, QueryPolicy, RankingMode, ResolvedSourceHit, RetirementFilter,
     RewindOutcome, SearchError, SearchExcerpt, SearchHit, SearchMessageRole, SearchPage,

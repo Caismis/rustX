@@ -13,7 +13,6 @@ pub const TOKEN_BREAK: char = '\u{001F}';
 /// FTS5 phrases ignore separators, so this sentinel prevents `压缩` from matching `解压，缩小`.
 pub const GAP_TOKEN: &str = "\u{E000}gap\u{E000}";
 
-/// Internal marker sentinels reserved exclusively for per-query highlight wrappers.
 pub(crate) const HIGHLIGHT_START_SENTINEL: char = '\u{E001}';
 pub(crate) const HIGHLIGHT_END_SENTINEL: char = '\u{E002}';
 

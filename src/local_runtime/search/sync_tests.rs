@@ -37,7 +37,7 @@ use crate::runtime::conversation_runtime::Gate;
 use crate::session_archive::SessionArchiveProducer;
 
 use super::{
-    BackfillBatchConfig, BatchApplyOutcome, CatchUpBudget, ConversationSearchScope,
+    BackfillBatchConfig, BatchApplyOutcome, CatchUpBudget, CatchUpStatus, ConversationSearchScope,
     CrossSessionSearchScope, DocumentPartKind, ExtractedSearchDocument, IndexBatch,
     LineageVisibility, QueryPolicy, RankingMode, RetirementFilter, SearchError, SearchIndexStore,
     SearchMessageRole, SearchQueryRequest, SearchScope,
@@ -247,7 +247,6 @@ async fn format_four_session_backfills_without_activation_and_resolves_lineage_w
     assert!(report.documents_inserted >= 4);
     assert!(index.index_path().exists());
 
-    // Idempotent second pass inserts zero docs and does not advance revision.
     let rev_after_first = report.revision.clone().expect("revision after backfill");
     let second = index
         .run_backfill_pass(&CancellationToken::new(), BackfillBatchConfig::default())
@@ -261,7 +260,6 @@ async fn format_four_session_backfills_without_activation_and_resolves_lineage_w
         .expect("current rev");
     assert_eq!(current_rev, rev_after_first);
 
-    // Search sees ancestor, root-branch, and fork-branch content with excerpts.
     let ancestor_page = index
         .search(sessions_query(vec![original.id.clone()], "cedar"))
         .expect("ancestor search");
@@ -286,7 +284,6 @@ async fn format_four_session_backfills_without_activation_and_resolves_lineage_w
     let fork_hit = &fork_page.hits[0];
     let root_only_hit = &root_only_page.hits[0];
 
-    // Lineage resolution must open ZERO conversation stores on this thread.
     let opens_before = conversation_store_opens_on_this_thread();
     let local_vis = index
         .resolve_source_hit(
@@ -332,13 +329,20 @@ async fn format_four_session_backfills_without_activation_and_resolves_lineage_w
         "resolve_source_hit must open zero session stores"
     );
 
-    // SessionCatalog metadata-only helpers stay consistent without opening stores.
     let opens_meta = conversation_store_opens_on_this_thread();
     let catalog = controller.catalog.lock().await;
-    assert!(catalog.is_session_live(&original.id));
     assert!(!catalog.is_session_deleted_or_retired(&original.id));
-    assert_eq!(catalog.session_database_path(&original.id), Some(db_path));
-    let (active_node, active_conv, conv_map) = catalog
+    let live = catalog
+        .live_index_handle()
+        .read()
+        .expect("live index")
+        .clone();
+    assert!(live.is_session_live(&original.id));
+    assert_eq!(
+        live.session_database_path(&original.id),
+        Some(db_path.as_path())
+    );
+    let (active_node, active_conv, conv_map) = live
         .session_active_lineage_info(&original.id)
         .expect("lineage info");
     assert_eq!(active_node, forked.active_node);
@@ -386,11 +390,10 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
     assert!(!cancelled.complete);
     assert_eq!(cancelled.sessions_visited, 0);
 
-    // Run full backfill on s1 via catch-up, then simulate batch edge cases on a synthetic conv.
     let caught = index
         .catch_up_conversation(&s1.id, &s1.active_conversation_id, CatchUpBudget::default())
         .expect("catch up s1");
-    assert!(caught.complete);
+    assert!(caught.is_complete());
     assert!(!caught.rewound);
     assert_eq!(
         index
@@ -424,7 +427,6 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
             ..
         }
     ));
-    // Duplicate batch.
     assert_eq!(
         index
             .apply_batch_for_test(&IndexBatch {
@@ -440,7 +442,6 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
             .expect("duplicate"),
         BatchApplyOutcome::AlreadyCovered { current_through: 5 }
     );
-    // Out-of-order gap batch.
     assert_eq!(
         index
             .apply_batch_for_test(&IndexBatch {
@@ -456,7 +457,6 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
             .expect("gap"),
         BatchApplyOutcome::GapRejected { current_through: 5 }
     );
-    // Overlapping + empty follow-up batches.
     assert!(matches!(
         index
             .apply_batch_for_test(&IndexBatch {
@@ -496,7 +496,6 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
         }
     ));
 
-    // Simulate a rewound/lost tail directly in s1's SQLite entries table.
     let s1_db = controller.catalog.lock().await.database_path(&s1.id);
     let max_entry_id: i64 = {
         let conn = Connection::open(&s1_db).expect("open s1 sqlite");
@@ -510,7 +509,7 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
     let rewound = index
         .catch_up_conversation(&s1.id, &s1.active_conversation_id, CatchUpBudget::default())
         .expect("catch up after rewind");
-    assert!(rewound.complete);
+    assert!(rewound.is_complete());
     assert!(rewound.rewound);
     assert_eq!(
         index
@@ -520,7 +519,6 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
         0
     );
 
-    // Pre-rewind batch with generation 0 must be rejected with StaleGeneration.
     let cur_cursor = SearchIndexStore::open_readonly(index.index_path())
         .expect("readonly")
         .cursor_state(&s1.id, &s1.active_conversation_id)
@@ -550,7 +548,6 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
         }
     );
 
-    // Restart: drop controller, reopen from disk, verify durable cursors continue incrementally.
     drop(controller);
     let reopened = SessionController::open(root.path()).expect("reopen controller");
     let reopened_index = reopened.search_index();
@@ -573,7 +570,7 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
     let delta = reopened_index
         .catch_up_conversation(&s2.id, &s2.active_conversation_id, CatchUpBudget::default())
         .expect("incremental post-restart catch-up");
-    assert!(delta.complete);
+    assert!(delta.is_complete());
     assert_eq!(delta.documents_inserted, 1);
     assert_eq!(
         reopened_index
@@ -588,7 +585,6 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
 #[allow(clippy::too_many_lines)]
 async fn deletion_fences_immediately_rejects_delayed_batch_even_after_rebuild_and_retries_failed_purge()
  {
-    // Subcase C: deleting when index.sqlite does not exist creates zero files under search/.
     let absent_root = TempDir::new().expect("tempdir");
     let absent_ctrl = SessionController::open(absent_root.path()).expect("open");
     let ephemeral = absent_ctrl
@@ -607,7 +603,6 @@ async fn deletion_fences_immediately_rejects_delayed_batch_even_after_rebuild_an
     assert!(matches!(deleted, SessionDeleteResult::Deleted { .. }));
     assert!(!absent_root.path().join("search").exists());
 
-    // Subcase A: race deletion against a delayed writer batch AND a full rebuild().
     let root = TempDir::new().expect("tempdir");
     let controller = SessionController::open(root.path()).expect("open");
     let target = controller
@@ -659,7 +654,6 @@ async fn deletion_fences_immediately_rejects_delayed_batch_even_after_rebuild_an
 
     gate.wait_entered_async().await;
 
-    // Immediately fence and verify zero hits leak.
     index.fence_deleting_session(&target.id);
     assert_eq!(
         index
@@ -685,7 +679,6 @@ async fn deletion_fences_immediately_rejects_delayed_batch_even_after_rebuild_an
         SessionDeleteResult::Deleted { .. }
     ));
 
-    // Full rebuild wipes deleted_sessions tombstones and rotates index_epoch.
     let rebuilt_rev = index.rebuild().expect("rebuild");
     assert_ne!(rebuilt_rev.index_epoch, old_epoch);
 
@@ -694,10 +687,11 @@ async fn deletion_fences_immediately_rejects_delayed_batch_even_after_rebuild_an
         .join()
         .expect("join writer")
         .expect("writer ok");
-    assert!(writer_res.session_deleted || writer_res.documents_inserted == 0);
+    assert!(
+        writer_res.status == CatchUpStatus::SessionDeleted || writer_res.documents_inserted == 0
+    );
     index.install_before_apply_gate(None);
 
-    // Even a delayed batch carrying the POST-rebuild epoch is rejected by live_session_check.
     assert_eq!(
         index
             .apply_batch_for_test(&IndexBatch {
@@ -732,7 +726,6 @@ async fn deletion_fences_immediately_rejects_delayed_batch_even_after_rebuild_an
     assert_eq!(page.total_unique_messages, 1);
     assert_eq!(page.hits[0].session_id, survivor.id);
 
-    // Subcase B: failed search purge keeps CommittedCleanupPending and retries cleanly on restart.
     {
         let conn = Connection::open(index.index_path()).expect("open index sqlite");
         conn.execute_batch(
@@ -763,7 +756,6 @@ async fn deletion_fences_immediately_rejects_delayed_batch_even_after_rebuild_an
         0
     );
 
-    // Simulate transient failure resolved before restart recovery.
     {
         let conn = Connection::open(index.index_path()).expect("open index sqlite");
         conn.execute_batch("DROP TRIGGER fail_doc_delete;")
@@ -812,7 +804,6 @@ async fn bounded_catch_up_readonly_precheck_and_canonical_read_isolation() {
     let index = controller.search_index();
     let terms = vec!["obsidian".to_owned(), "missing".to_owned()];
 
-    // Read-only precheck on uninitialized index creates zero files and triggers no backfill.
     let pre = index
         .count_term_message_frequencies(&search_scope, &terms)
         .expect("precheck");
@@ -820,7 +811,6 @@ async fn bounded_catch_up_readonly_precheck_and_canonical_read_isolation() {
     assert_eq!(pre.counts.get("missing"), Some(&0));
     assert!(!index.index_path().exists());
 
-    // Zero duration budget times out immediately without scanning.
     let timed_out = index
         .catch_up_conversation(
             &session.id,
@@ -832,11 +822,9 @@ async fn bounded_catch_up_readonly_precheck_and_canonical_read_isolation() {
             },
         )
         .expect("timed out catch up");
-    assert!(!timed_out.complete);
-    assert!(timed_out.timed_out);
+    assert_eq!(timed_out.status, CatchUpStatus::TimedOut);
     assert_eq!(timed_out.entries_scanned, 0);
 
-    // Entry-bounded catch-up stops cleanly with complete == false.
     let partial = index
         .catch_up_conversation(
             &session.id,
@@ -848,22 +836,19 @@ async fn bounded_catch_up_readonly_precheck_and_canonical_read_isolation() {
             },
         )
         .expect("partial catch up");
-    assert!(!partial.complete);
-    assert!(!partial.timed_out);
+    assert_eq!(partial.status, CatchUpStatus::BudgetExhausted);
     assert_eq!(partial.entries_scanned, 3);
 
-    // Full lineage catch-up finishes and precheck returns exact counts read-only.
     let full = index
         .catch_up_lineage(&session.id, &scope, CatchUpBudget::default())
         .expect("full lineage catch up");
-    assert!(full.complete);
+    assert!(full.is_complete());
     let freqs = index
         .count_term_message_frequencies(&search_scope, &terms)
         .expect("term frequencies");
     assert_eq!(freqs.counts.get("obsidian"), Some(&12));
     assert_eq!(freqs.counts.get("missing"), Some(&0));
 
-    // Corrupting index.sqlite on disk fails search calls cleanly while canonical reads stay healthy.
     let index_path = index.index_path().to_path_buf();
     drop(index);
     drop(controller);
@@ -923,7 +908,6 @@ async fn archive_export_excludes_search_index_and_sidecars() {
         .expect("backfill");
     assert!(index.index_path().exists());
 
-    // Keep a read-only handle open so WAL/SHM sidecars are present during export.
     let _ro = SearchIndexStore::open_readonly(index.index_path()).expect("open readonly");
     let cut = SessionArchiveProducer::prepare(root.path(), &session.id, &CancellationToken::new())
         .expect("prepare archive");
@@ -1058,7 +1042,6 @@ async fn benchmark_cold_backfill_hot_query_footprint_and_contention() {
         0.0
     };
 
-    // Concurrent read/write contention test: reader queries while writer appends and backfills.
     let done = Arc::new(AtomicBool::new(false));
     let reader_done = Arc::clone(&done);
     let reader_index = Arc::clone(&index);
@@ -1184,7 +1167,6 @@ async fn live_two_scan_code_mode_recall_retroactively_removes_tool_call() {
         )
         .expect("append assistant");
 
-    // Scan #1 happens BEFORE the programmatic child and Tool message commit.
     let index = controller.search_index();
     let scan1 = index
         .catch_up_conversation(
@@ -1193,7 +1175,7 @@ async fn live_two_scan_code_mode_recall_retroactively_removes_tool_call() {
             CatchUpBudget::default(),
         )
         .expect("scan 1");
-    assert!(scan1.complete);
+    assert!(scan1.is_complete());
     assert_eq!(
         index
             .search(sessions_query(
@@ -1205,7 +1187,6 @@ async fn live_two_scan_code_mode_recall_retroactively_removes_tool_call() {
         1
     );
 
-    // Commit programmatic recall child invocation and Tool result message.
     store
         .append_event(test_envelope(
             conv_id,
@@ -1287,7 +1268,6 @@ async fn live_two_scan_code_mode_recall_retroactively_removes_tool_call() {
         )
         .expect("tool msg");
 
-    // Scan #2 sees the excluded recall-mediating Tool message and removes the earlier ToolCall doc.
     let scan2 = index
         .catch_up_conversation(
             &session.id,
@@ -1295,7 +1275,7 @@ async fn live_two_scan_code_mode_recall_retroactively_removes_tool_call() {
             CatchUpBudget::default(),
         )
         .expect("scan 2");
-    assert!(scan2.complete);
+    assert!(scan2.is_complete());
     assert_eq!(
         index
             .search(sessions_query(
@@ -1345,7 +1325,7 @@ async fn stale_epoch_retry_resyncs_conversation_lineage() {
             CatchUpBudget::default(),
         )
         .expect("catch up parent");
-    assert!(parent_done.complete);
+    assert!(parent_done.is_complete());
 
     let gate = Arc::new(Gate::default());
     gate.arm();
@@ -1364,7 +1344,7 @@ async fn stale_epoch_retry_resyncs_conversation_lineage() {
 
     let outcome = writer.join().expect("join").expect("catch up ok");
     index.install_before_apply_gate(None);
-    assert!(outcome.complete);
+    assert!(outcome.is_complete());
     assert_eq!(
         outcome.revision.expect("revision").index_epoch,
         rebuilt_rev.index_epoch
@@ -1404,7 +1384,6 @@ async fn catch_up_enforces_cumulative_byte_budget_and_allows_first_oversize_reco
     }
 
     let index = controller.search_index();
-    // Single message exceeds max_bytes (16): first record still proceeds, then stops.
     let first = index
         .catch_up_conversation(
             &session.id,
@@ -1416,10 +1395,9 @@ async fn catch_up_enforces_cumulative_byte_budget_and_allows_first_oversize_reco
             },
         )
         .expect("oversize first");
-    assert!(!first.complete);
+    assert_eq!(first.status, CatchUpStatus::BudgetExhausted);
     assert_eq!(first.entries_scanned, 1);
 
-    // Budget fits 1 message (~350B JSON) but not 2 (~700B): stops after 1 record.
     let second = index
         .catch_up_conversation(
             &session.id,
@@ -1431,10 +1409,9 @@ async fn catch_up_enforces_cumulative_byte_budget_and_allows_first_oversize_reco
             },
         )
         .expect("cumulative byte cap");
-    assert!(!second.complete);
+    assert_eq!(second.status, CatchUpStatus::BudgetExhausted);
     assert_eq!(second.entries_scanned, 1);
 
-    // Forked lineage: parent 1 msg + fork 1 msg under tiny max_bytes scans parent then stops before leaf.
     let root2 = TempDir::new().expect("tempdir2");
     let ctrl2 = SessionController::open(root2.path()).expect("open ctrl2");
     let orig = ctrl2
@@ -1464,13 +1441,13 @@ async fn catch_up_enforces_cumulative_byte_budget_and_allows_first_oversize_reco
             },
         )
         .expect("lineage byte cap");
-    assert!(!lineage_partial.complete);
+    assert_eq!(lineage_partial.status, CatchUpStatus::BudgetExhausted);
     assert_eq!(lineage_partial.entries_scanned, 1);
 
     let lineage_rest = idx2
         .catch_up_lineage(&fork.id, &scope, CatchUpBudget::default())
         .expect("lineage complete");
-    assert!(lineage_rest.complete);
+    assert!(lineage_rest.is_complete());
 }
 
 #[tokio::test]
@@ -1500,7 +1477,6 @@ async fn catch_up_lineage_clamps_ancestor_scan_to_fork_cutoff() {
         .expect("scope");
 
     let index = controller.search_index();
-    // parent_through == 2 plus 1 fork leaf message == 3 entries total.
     let outcome = index
         .catch_up_lineage(
             &forked.id,
@@ -1512,7 +1488,7 @@ async fn catch_up_lineage_clamps_ancestor_scan_to_fork_cutoff() {
             },
         )
         .expect("clamped catch up lineage");
-    assert!(outcome.complete);
+    assert!(outcome.is_complete());
     assert_eq!(outcome.entries_scanned, 3);
     assert_eq!(
         index
@@ -1598,7 +1574,6 @@ async fn unfence_session_clears_cancelled_token_and_guards_new_waiter_epoch() {
         "new waiter after unfence must receive a fresh uncancelled token"
     );
 
-    // Dropping the old waiter must not remove the newer waiter's entry.
     drop(old_waiter);
     index.fence_deleting_session(&session.id);
     assert!(
@@ -1615,8 +1590,7 @@ async fn unfence_session_clears_cancelled_token_and_guards_new_waiter_epoch() {
             CatchUpBudget::default(),
         )
         .expect("catch up after unfence");
-    assert!(outcome.complete);
-    assert!(!outcome.session_deleted);
+    assert_eq!(outcome.status, CatchUpStatus::Complete);
     assert_eq!(
         index
             .search(sessions_query(vec![session.id], "unfence_phoenix"))

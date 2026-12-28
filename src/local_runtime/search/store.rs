@@ -1,5 +1,3 @@
-//! Private SQLite FTS5 adapter backing the rebuildable conversation search index.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -327,60 +325,13 @@ impl SearchIndexStore {
             return Ok(BatchApplyOutcome::GapRejected { current_through });
         }
 
-        let mut insert_stmt = tx
-            .prepare_cached(
-                "INSERT OR IGNORE INTO documents (
-                    session_id, source_conversation_id, entry_id, message_ordinal,
-                    message_id, anchor_message_id, committed_at_ms, role, part_kind,
-                    part_index, tool_name, tool_id, tool_call_id,
-                    tool_occurrence_assistant_message_id, tool_occurrence_block_index,
-                    indexed_text
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-            )
-            .map_err(|error| map_sqlite_error(&error, "prepare document insert"))?;
+        let inserted_documents = insert_batch_documents(&tx, current_through, &batch.documents)?;
 
-        let mut inserted_documents = 0usize;
-        for doc in &batch.documents {
-            if doc.entry_id <= current_through {
-                continue;
-            }
-            let indexed_text = split_cjk(&doc.plain_text);
-            let occ_assistant = doc
-                .tool_occurrence
-                .as_ref()
-                .map(|occ| occ.assistant_message_id.as_str());
-            let occ_block = doc
-                .tool_occurrence
-                .as_ref()
-                .map(|occ| i64::from(occ.block_index.get()));
-            let changes = insert_stmt
-                .execute(params![
-                    doc.session_id.as_str(),
-                    doc.source_conversation_id.as_str(),
-                    to_i64(doc.entry_id, "document entry_id")?,
-                    to_i64(doc.message_ordinal, "document message_ordinal")?,
-                    doc.message_id.as_str(),
-                    doc.anchor_message_id.as_str(),
-                    doc.committed_at_ms,
-                    doc.role.as_str(),
-                    doc.part_kind.as_str(),
-                    i64::from(doc.part_index),
-                    doc.tool_name.as_deref(),
-                    doc.tool_id.as_ref().map(ToolId::as_str),
-                    doc.tool_call_id.as_ref().map(ToolCallId::as_str),
-                    occ_assistant,
-                    occ_block,
-                    indexed_text,
-                ])
-                .map_err(|error| map_sqlite_error(&error, "insert search document"))?;
-            inserted_documents = inserted_documents.saturating_add(changes);
-        }
-        drop(insert_stmt);
-
-        // Delete retroactively excluded recall-mediating tool occurrences after insert so
-        // both prior-scan and same-batch tool calls are purged atomically (with documents_ad
-        // updating documents_fts). Deliberately omit source_conversation_id for fork cases.
-        delete_excluded_tool_occurrences(&tx, &batch.session_id, &batch.excluded_tool_occurrences)?;
+        delete_excluded_tool_occurrences_across_session(
+            &tx,
+            &batch.session_id,
+            &batch.excluded_tool_occurrences,
+        )?;
 
         tx.execute(
             "INSERT INTO cursors (session_id, conversation_id, index_epoch, examined_through, generation)
@@ -857,7 +808,7 @@ impl SearchIndexStore {
             .map_err(|error| map_sqlite_error(&error, "begin term frequency snapshot"))?;
 
         let revision = read_revision(&tx)?;
-        let scope_enum = SearchScope::Conversation(scope.clone());
+        let scope_enum = SearchScope::Conversation(Box::new(scope.clone()));
         let scope_sql = build_scope_sql(&scope_enum)?;
         let mut counts = BTreeMap::new();
 
@@ -1525,7 +1476,63 @@ fn decode_search_hit(
     })
 }
 
-fn delete_excluded_tool_occurrences(
+fn insert_batch_documents(
+    tx: &Connection,
+    current_through: u64,
+    documents: &[super::types::ExtractedSearchDocument],
+) -> Result<usize, SearchError> {
+    let mut insert_stmt = tx
+        .prepare_cached(
+            "INSERT OR IGNORE INTO documents (
+                session_id, source_conversation_id, entry_id, message_ordinal,
+                message_id, anchor_message_id, committed_at_ms, role, part_kind,
+                part_index, tool_name, tool_id, tool_call_id,
+                tool_occurrence_assistant_message_id, tool_occurrence_block_index,
+                indexed_text
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        )
+        .map_err(|error| map_sqlite_error(&error, "prepare document insert"))?;
+
+    let mut inserted_documents = 0usize;
+    for doc in documents {
+        if doc.entry_id <= current_through {
+            continue;
+        }
+        let indexed_text = split_cjk(&doc.plain_text);
+        let occ_assistant = doc
+            .tool_occurrence
+            .as_ref()
+            .map(|occ| occ.assistant_message_id.as_str());
+        let occ_block = doc
+            .tool_occurrence
+            .as_ref()
+            .map(|occ| i64::from(occ.block_index.get()));
+        let changes = insert_stmt
+            .execute(params![
+                doc.session_id.as_str(),
+                doc.source_conversation_id.as_str(),
+                to_i64(doc.entry_id, "document entry_id")?,
+                to_i64(doc.message_ordinal, "document message_ordinal")?,
+                doc.message_id.as_str(),
+                doc.anchor_message_id.as_str(),
+                doc.committed_at_ms,
+                doc.role.as_str(),
+                doc.part_kind.as_str(),
+                i64::from(doc.part_index),
+                doc.tool_name.as_deref(),
+                doc.tool_id.as_ref().map(ToolId::as_str),
+                doc.tool_call_id.as_ref().map(ToolCallId::as_str),
+                occ_assistant,
+                occ_block,
+                indexed_text,
+            ])
+            .map_err(|error| map_sqlite_error(&error, "insert search document"))?;
+        inserted_documents = inserted_documents.saturating_add(changes);
+    }
+    Ok(inserted_documents)
+}
+
+fn delete_excluded_tool_occurrences_across_session(
     tx: &Connection,
     session_id: &SessionId,
     occurrences: &[ToolOccurrenceAnchor],
