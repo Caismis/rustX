@@ -349,7 +349,7 @@
         "react"
       ],
       "upstream_sha256": "bb87019d9291d93af6e69ed02ca4f47f040272244af0d023112ec565be9e3427",
-      "local_sha256": "ff82dce15681cd10b39603db32fc9c2a60f0f6b3f2d0d2a8267fa5245428a516"
+      "local_sha256": "9e8bd88275099c85d0847ad69fe642f13eb171d89760b5b6fc4d15a5c90aaa05"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -5870,7 +5870,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "6bbce065e9d7cff8060111943d73cd15f05547806ea7a8cd91cae13ec4424ee6",
+      "local_sha256": "a875c1044d7e622fb5dea685bb3fcb9cc49db66fe955e640a71871c68e6c0a86",
       "additional_sources": [
         {
           "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",

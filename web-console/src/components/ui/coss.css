@@ -42,6 +42,7 @@
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-process-foreground: var(--process-foreground);
+  --color-context-surface: var(--context-surface);
   --color-tool-foreground: var(--tool-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
@@ -243,6 +244,7 @@
   --muted: --alpha(var(--color-black) / 4%);
   /* Harness cool gray, darkened for AA on white. */
   --process-foreground: #70757c;
+  --context-surface: #f9fafb;
   --tool-foreground: #61666b;
   --muted-foreground: color-mix(in srgb, var(--color-neutral-500) 90%, var(--color-black));
   --accent: --alpha(var(--color-black) / 4%);
@@ -286,6 +288,7 @@ body[data-ds-dark-theme] {
   --muted: --alpha(var(--color-white) / 4%);
   --muted-foreground: var(--color-neutral-400);
   --process-foreground: var(--muted-foreground);
+  --context-surface: var(--muted);
   --tool-foreground: var(--color-neutral-300);
   --accent: --alpha(var(--color-white) / 4%);
   --accent-foreground: var(--color-neutral-100);

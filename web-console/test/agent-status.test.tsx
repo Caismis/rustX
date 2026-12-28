@@ -123,7 +123,7 @@ describe('single-anchor Agent Status placement', () => {
     const note = screen.getByRole('note', { name: 'Agent Status' });
     const toggle = within(note).getByRole('button', { expanded: false });
     expect(within(toggle).getByText('Context injection')).toBeTruthy();
-    expect(within(toggle).getByText('agent-status')).toBeTruthy();
+    expect(within(toggle).getByText('todo · background')).toBeTruthy();
     expect(ui.container.textContent).not.toContain('rendered prose');
     fireEvent.click(toggle);
     const sections = [...note.querySelectorAll('[data-status-section]')].map(node => node.getAttribute('data-status-section'));
@@ -133,6 +133,12 @@ describe('single-anchor Agent Status placement', () => {
     expect(note.textContent).toContain('… and 1 more');
     expect(note.textContent).toContain('Todo progress is stale');
     expect(note.textContent).toContain('<status id="s1">rendered prose s1</status>');
+  });
+
+  it('names code mode even when the composition has no task or time details', () => {
+    render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [status('code', fresh('u1'), [{ type: 'code_mode', changes: [] }])])} />);
+    const note = screen.getByRole('note', { name: 'Agent Status' });
+    expect(within(note).getByText('code_mode')).toBeTruthy();
   });
 
   it('is a subordinate annotation, not a conversation speaker or a response with actions', () => {

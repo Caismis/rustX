@@ -4,7 +4,7 @@ import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted ContextInjectionRow chrome; native status semantics. See PROVENANCE.md. */
 import { useState } from 'react';
 import type { AgentStatusView } from '../../../../protocol/app-server/v106';
-import { agentStatusFacets } from '../../bindings/agent-status';
+import { agentStatusFacets, agentStatusModules } from '../../bindings/agent-status';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconContextInjectionOutline16 } from '../../presentation/primitives/icons';
 
@@ -30,27 +30,29 @@ function StatusInput({ status }: { status: AgentStatusView }) {
 export function AgentStatusAnnotation({ status }: { status: AgentStatusView }) {
   const tx = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  const facets = agentStatusFacets(tx, status);
+  const modules = agentStatusModules(status).join(' · ');
+  const facets = expanded ? agentStatusFacets(tx, status) : [];
   const scope = useSubagents();
   return <div className="w-full min-w-0 text-muted-foreground" role="note" aria-label={tx('agent:agent-status.agent-status')} data-agent-status={statusIdentity(status)}>
-    <DisclosureRow
+    <DisclosureRow className="data-[open]:pb-1"
       icon={<IconContextInjectionOutline16 size={14} />} title={tx('agent:agent-status.context-injection')} open={expanded} expandable expandOnRowClick
       keepContentWhenOpen onToggle={() => setExpanded(value => !value)}
-      collapsedContent={<><span className={`${blockCss.separator} opacity-60`} aria-hidden/><span className={blockCss.summary}>agent-status</span></>}>
-      <dl className={`${blockCss.inset} ${blockCss.detail} flex flex-col gap-1 m-0`}>{facets.map(facet => <div key={facet.kind} className="flex gap-[8px] min-w-0" data-status-section={facet.kind}>
-        <dt className="flex-none min-w-[72px] text-muted-foreground">{facet.label}</dt>
-        <dd className="flex flex-col min-w-0 m-0 wrap-anywhere">{facet.values.map((value, index) => {
-          const task = facet.tasks?.[index];
-          const agent = task?.kind === 'child' && scope?.agents.find(child => child.agent_id === task.id);
-          return <div key={index}>{value}
-            {task?.kind === 'job' && task.id && <LinkedJob jobId={task.id}/>}
-            {agent && scope && <Button variant="ghost" size="sm" onClick={() => scope.open(agent.agent_id)}>{tx('common:subagents.open', { name: agent.title })}</Button>}
-          </div>;
-        })}</dd>
-      </div>)}
+      collapsedContent={modules && <><span className={`${blockCss.separator} opacity-60`} aria-hidden/><span className={blockCss.summary}>{modules}</span></>}>
+      <dl data-injection-body className={`${blockCss.code} box-border mt-1 mb-0 ml-(--message-inset) mr-0 max-h-[141px] overflow-auto overscroll-contain rounded-[12px] bg-context-surface pt-[10px] pr-4 pb-3 pl-3 text-muted-foreground wrap-anywhere`}>
+        {facets.map(facet => <div key={facet.kind} className="mb-[6px]" data-status-section={facet.kind}>
+          <dt className={facet.kind === 'temporal' ? 'sr-only' : undefined}>{facet.label}</dt>
+          <dd className="m-0">{facet.kind === 'temporal' ? facet.values.join(' · ') : facet.values.map((value, index) => {
+            const task = facet.tasks?.[index];
+            const agent = task?.kind === 'child' && scope?.agents.find(child => child.agent_id === task.id);
+            return <div key={index}>{value}
+              {task?.kind === 'job' && task.id && <LinkedJob jobId={task.id}/>}
+              {agent && scope && <Button variant="ghost" size="sm" onClick={() => scope.open(agent.agent_id)}>{tx('common:subagents.open', { name: agent.title })}</Button>}
+            </div>;
+          })}</dd>
+        </div>)}
         <div>
-          <dt>{tx('agent:agent-status.input')}</dt>
-          <dd className="m-0 max-h-80 overflow-auto text-foreground"><StatusInput status={status}/></dd>
+          <dt className="mb-[2px]"><span className="sr-only">{tx('agent:agent-status.input')}</span>{modules}</dt>
+          <dd className="m-0 text-tool-foreground"><StatusInput status={status}/></dd>
         </div>
       </dl>
     </DisclosureRow>

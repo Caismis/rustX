@@ -3,7 +3,7 @@ import { backgroundWork } from '../../../protocol/app-server/work-evidence';
 import { statusIdentity } from '../../../protocol/app-server/projection';
 import { jobStateLabel } from './status-labels';
 import type { Translate } from '../locale/translation';
-import type { AgentStatusView, RuntimeClientStatusSection, RuntimeClientProjectionHeadView, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v106';
+import type { AgentStatusModuleId, AgentStatusView, RuntimeClientStatusSection, RuntimeClientProjectionHeadView, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v106';
 
 /** Where one composed Agent Status belongs, per the runtime's own published facts.
  *
@@ -168,6 +168,17 @@ export function isRuntimeStatusContext(message: { role: string; kind?: unknown }
   if (typeof kind === 'string') return kind === 'context/goal_status' || kind === 'context/agent_status';
   return !!kind && typeof kind === 'object' && 'context' in kind
     && typeof kind.context === 'object' && kind.context !== null && ('agent_status' in kind.context || 'goal_status' in kind.context);
+}
+
+const moduleBySection: Record<RuntimeClientStatusSection['type'], AgentStatusModuleId> = {
+  temporal: 'time',
+  background_executions: 'background',
+  todo: 'todo',
+  code_mode: 'code_mode',
+};
+
+export function agentStatusModules(status: AgentStatusView) {
+  return [...new Set(status.sections.map(section => moduleBySection[section.type]))];
 }
 
 /** One typed section reduced to presentation values. `kind` mirrors the runtime's
