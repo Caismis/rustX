@@ -183,7 +183,7 @@ jobs:
     needs: plan
     if: fromJSON(needs.plan.outputs.run)['quality']
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
