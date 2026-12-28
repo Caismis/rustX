@@ -74,7 +74,7 @@ test('shows each native node in the Dify-style card and grouped settings panel',
     await checkCardHeight(page, start, 'start', info);
     await captureEvidence(page, 'start-panel', info);
     const cases: { id: string; kind: NodeKind; row: string; section: string }[] = [
-      { id: 'agent', kind: 'agent', row: 'reviewer', section: 'Agent configuration' },
+      { id: 'agent', kind: 'agent', row: 'reviewer', section: 'Role' },
       { id: 'model', kind: 'model', row: 'Follow Attempt model', section: 'Output variables' },
       { id: 'tool', kind: 'tool', row: 'path', section: 'Input variables' },
       { id: 'done', kind: 'return', row: 'text', section: 'Output variables' },

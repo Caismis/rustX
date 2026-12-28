@@ -151,9 +151,6 @@ pub struct WorkflowFileSummary {
     /// Informational: a Workspace file whose id also names a User (Global)
     /// file, which it shadows in this Workspace. Edits never redirect.
     pub shadows_global: bool,
-    /// Enabled for this scope's Sessions: named by the scope's own
-    /// `agent.workflows`. A file that fails its check is never admitted.
-    pub enabled: bool,
 }
 
 /// The Workflow files physically owned by one source scope.
@@ -170,9 +167,6 @@ pub struct WorkflowLibrary {
     pub files: Vec<WorkflowFileSummary>,
     /// A directory-level failure; `files` is then empty, never partial.
     pub diagnostic: Option<WorkflowDiagnostic>,
-    /// The revision of the scope's `rustx.toml`, the CAS token of enabling
-    /// or disabling a file; absent while that document does not parse.
-    pub configuration_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -427,7 +421,6 @@ fn summary_row(
         nodes: None,
         diagnostic: None,
         shadows_global,
-        enabled: false,
     })
 }
 
@@ -526,28 +519,7 @@ impl UserConfigManager {
             absent_revision: super::settings::revision(None),
             files: Vec::new(),
             diagnostic: None,
-            configuration_revision: None,
         };
-        let config = self.config_path(target);
-        let bytes = match std::fs::read(&config) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        };
-        let layer = bytes.as_ref().ok().and_then(|bytes| {
-            let layer = super::configuration::capture::parse_layer(
-                &config,
-                bytes.as_deref().unwrap_or_default(),
-                matches!(target, SourceTarget::Workspace { .. }),
-            )
-            .ok()?;
-            library.configuration_revision = Some(super::settings::revision(bytes.as_deref()));
-            Some(layer)
-        });
-        let enabled = layer
-            .and_then(|layer| layer.agent)
-            .and_then(|agent| agent.workflows)
-            .unwrap_or_default();
         let paths =
             match super::resource_directory::files(&scope.boundary, &scope.directory, "yaml") {
                 Ok(paths) => paths,
@@ -590,10 +562,9 @@ impl UserConfigManager {
                 })?))
                 .map_err(SettingsError::Io)?
                 .is_some();
-            let Some(mut summary) = summarize(&scope, &directory, &path, shadows_global) else {
+            let Some(summary) = summarize(&scope, &directory, &path, shadows_global) else {
                 continue;
             };
-            summary.enabled = summary.id.as_ref().is_some_and(|id| enabled.contains(id));
             library.files.push(summary);
         }
         library
@@ -656,31 +627,12 @@ impl UserConfigManager {
     ) -> Result<WorkflowLibrary, SettingsError> {
         use super::resource_directory::BoundDefinitions;
         let scope = Scope::of(self, target);
-        let relative = Path::new("rustx.toml");
-        let config = endpoint
-            .workspace_document(relative)
-            .map_err(SettingsError::Io)?;
-        let config_bytes = config.document.as_ref().map(|(bytes, _)| bytes.as_slice());
-        let layer = super::configuration::capture::parse_layer(
-            &endpoint.workspace().join(relative),
-            config_bytes.unwrap_or_default(),
-            true,
-        )
-        .ok();
-        let configuration_revision = layer
-            .as_ref()
-            .map(|_| super::settings::revision(config_bytes));
-        let enabled = layer
-            .and_then(|layer| layer.agent)
-            .and_then(|agent| agent.workflows)
-            .unwrap_or_default();
         let mut library = WorkflowLibrary {
             target: target.clone(),
             directory: scope.directory.clone(),
             absent_revision: super::settings::revision(None),
             files: Vec::new(),
             diagnostic: None,
-            configuration_revision,
         };
         let collected = BoundDefinitions::capture_workflows(endpoint)
             .and_then(|catalog| Ok((catalog.files(&scope.directory)?, catalog)));
@@ -716,7 +668,6 @@ impl UserConfigManager {
                 }
             };
             summary.modified_ms = stamp.modified_at_ms;
-            summary.enabled = summary.id.as_ref().is_some_and(|id| enabled.contains(id));
             library.files.push(fill_summary(summary, &path, &bytes));
         }
         catalog.verify().map_err(|error| {

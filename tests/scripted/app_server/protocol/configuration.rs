@@ -7,10 +7,10 @@ async fn web08_source_and_session_cas_cross_the_real_protocol_boundary() {
     use crate::model::{catalog::ModelRef, session::SessionModelConfig};
     bounded(async {
         let f = Fixture::with_session_count(None, 1).await;
-        // Authorized, canonical TOML; only full-runtime Workflow semantics fail.
+        // Removed Root membership is rejected without blocking the independent User scope.
         std::fs::write(
             f.workspaces[0].join("rustx.toml"),
-            "[agent]\nworkflows = ['check', 'check']\n",
+            "[agent]\nworkflows = ['check']\n",
         )
         .unwrap();
         let connection = AppServerConnection::new(f.host.clone());
@@ -108,7 +108,7 @@ async fn web08_source_and_session_cas_cross_the_real_protocol_boundary() {
             .err()
             .unwrap()
             .to_string();
-        assert!(error.contains("duplicate"), "{error}");
+        assert!(error.contains("unknown field `workflows`"), "{error}");
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
         f.close().await;
     })

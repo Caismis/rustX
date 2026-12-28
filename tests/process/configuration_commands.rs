@@ -65,13 +65,6 @@ fn cfg237_binary_workflow_commands_share_json_exit_and_read_only_contract() {
         include_bytes!("../../examples/local-runtime/minimal/rustx.toml"),
     )
     .unwrap();
-    std::fs::write(
-        workspace.join("rustx.toml"),
-        r"[agent]
-workflows = ['human_plan']
-",
-    )
-    .unwrap();
     let file = workflows.join("human_plan.yaml");
     let valid = include_bytes!(
         "../../examples/local-runtime/workflow-templates/.agents/workflows/human_plan.yaml"
@@ -90,6 +83,8 @@ workflows = ['human_plan']
         assert_eq!(value["validity"], "valid");
         assert_eq!(value["readiness"], "unresolved");
         assert_eq!(value["workflow"]["admission"]["status"], "enabled");
+        assert_eq!(value["workflow"]["requestable"], true);
+        assert_eq!(value["workflow"]["timeout_seconds"].as_f64(), Some(120.0));
         assert_eq!(
             value["workflow"]["program"].is_object(),
             operation == "explain"

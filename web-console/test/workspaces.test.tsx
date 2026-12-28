@@ -1174,7 +1174,7 @@ it('requires reviewed files and resolves a lost creation reply by ID without rep
     const catalog = await list();
     return { ...catalog, workspaces: catalog.workspaces.map(w => ({ ...w, templateEligible: w.id === 'wA' })) };
   };
-  host.inspectTemplate = vi.fn(async () => ({ userSources: ['rustx.toml'], pythonOmitted: true, pluginManifests: ['.agents/plugins/cad/plugin.json'], reviewMcp: true, reviewHooks: false, files: ['.agents/skills/demo/SKILL.md'], revision: 'reviewed' }));
+  host.inspectTemplate = vi.fn(async () => ({ missingSetup: ['release_check · git/get_pull_request'], userSources: ['rustx.toml'], pythonOmitted: true, pluginManifests: ['.agents/plugins/cad/plugin.json'], reviewMcp: true, reviewHooks: false, files: ['.agents/skills/demo/SKILL.md'], revision: 'reviewed' }));
   host.createManagedWorkspace = vi.fn(async () => { throw new Error('lost'); });
   host.lookupManagedWorkspace = vi.fn(async () => ({ status: 'created' as const, id: 'wB' }));
   await mount(host);
@@ -1183,6 +1183,9 @@ it('requires reviewed files and resolves a lost creation reply by ID without rep
   fireEvent.change(dialog.getByRole('textbox', { name: 'Workspace name' }), { target: { value: 'Demo' } });
   fireEvent.click(dialog.getByRole('button', { name: 'Preview files' }));
   await dialog.findByText('.agents/skills/demo/SKILL.md');
+  expect(dialog.getByText('Inherited from User')).toBeTruthy();
+  expect(dialog.getByText('Missing local setup')).toBeTruthy();
+  expect(dialog.getByText('release_check · git/get_pull_request')).toBeTruthy();
   const create = dialog.getByRole('button', { name: 'Create and open chat' });
   expect(create.hasAttribute('disabled')).toBe(true);
   fireEvent.click(dialog.getByRole('checkbox'));
@@ -1221,7 +1224,7 @@ it('retains the sidebar in management and resumes only an observed pending creat
 it('creates a blank Workspace without inspection and keeps existing folder registration separate', async () => {
   const host = hostFixture();
   host.createManagedWorkspace = vi.fn(async () => 'wB');
-  host.inspectTemplate = vi.fn(async () => ({ userSources: ['rustx.toml'], pythonOmitted: true, pluginManifests: ['.agents/plugins/cad/plugin.json'], reviewMcp: true, reviewHooks: false, files: [], revision: 'rev' }));
+  host.inspectTemplate = vi.fn(async () => ({ missingSetup: [], userSources: ['rustx.toml'], pythonOmitted: true, pluginManifests: ['.agents/plugins/cad/plugin.json'], reviewMcp: true, reviewHooks: false, files: [], revision: 'rev' }));
   await mount(host);
   fireEvent.click(screen.getByRole('button', { name: 'Add Workspace' }));
   fireEvent.click(await screen.findByRole('tab', { name: 'Existing folder' }));
@@ -1270,7 +1273,7 @@ it('retains a lost template request when a later blank creation succeeds', async
     const catalog = await list();
     return { ...catalog, workspaces: catalog.workspaces.map(w => ({ ...w, templateEligible: w.id === 'wA' })) };
   };
-  host.inspectTemplate = vi.fn(async () => ({ userSources: ['rustx.toml'], pythonOmitted: true, pluginManifests: ['.agents/plugins/cad/plugin.json'], reviewMcp: true, reviewHooks: false, files: ['AGENTS.md'], revision: 'original' }));
+  host.inspectTemplate = vi.fn(async () => ({ missingSetup: [], userSources: ['rustx.toml'], pythonOmitted: true, pluginManifests: ['.agents/plugins/cad/plugin.json'], reviewMcp: true, reviewHooks: false, files: ['AGENTS.md'], revision: 'original' }));
   host.createManagedWorkspace = vi.fn(async () => 'wB').mockRejectedValueOnce(new Error('lost'));
   host.lookupManagedWorkspace = vi.fn(async () => ({ status: 'pending' as const }));
   await mount(host);
@@ -1329,7 +1332,7 @@ it('binds template review to the chosen parent and requires another review after
     return { ...catalog, workspaces: catalog.workspaces.map(w => ({ ...w, templateEligible: w.id === 'wA' })) };
   };
   host.inspectTemplate = vi.fn(async () => ({
-    userSources: ['rustx.toml'], pythonOmitted: true, pluginManifests: ['.agents/plugins/cad/plugin.json'],
+    missingSetup: [], userSources: ['rustx.toml'], pythonOmitted: true, pluginManifests: ['.agents/plugins/cad/plugin.json'],
     reviewMcp: true, reviewHooks: false, files: ['AGENTS.md'], revision: 'original',
   }));
   host.createManagedWorkspace = vi.fn(async () => { throw new WorkspaceHostError('stale', 'invalid'); });

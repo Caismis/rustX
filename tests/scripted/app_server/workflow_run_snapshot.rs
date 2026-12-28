@@ -496,6 +496,7 @@ async fn issue552_live_and_cold_workflow_run_snapshots_preserve_admitted_revisio
         let missing_run = WorkflowRunId {
             conversation_id: conv0.clone(),
             origin: WorkflowRunOrigin::Tool {
+                occurrence: None,
                 attempt_id: AttemptId::new("missing-attempt"),
             },
             invocation: 0,
@@ -1466,6 +1467,7 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         let child_scoped_run = WorkflowRunId {
             conversation_id: child_conv.clone(),
             origin: WorkflowRunOrigin::Tool {
+                occurrence: None,
                 attempt_id: AttemptId::new("child-missing-run"),
             },
             invocation: 0,
@@ -1473,6 +1475,7 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         let parent_scoped_run = WorkflowRunId {
             conversation_id: parent_cp.read_cut.conversation_id.clone(),
             origin: WorkflowRunOrigin::Tool {
+                occurrence: None,
                 attempt_id: AttemptId::new("parent-run"),
             },
             invocation: 0,
@@ -1841,6 +1844,7 @@ async fn issue552_workflow_trace_locator_routes_exact_reads_without_execution_or
         let run = WorkflowRunId {
             conversation_id: checkpoint.read_cut.conversation_id.clone(),
             origin: WorkflowRunOrigin::Tool {
+                occurrence: None,
                 attempt_id: AttemptId::new("absent-workflow"),
             },
             invocation: 1,

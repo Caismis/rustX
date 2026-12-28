@@ -95,12 +95,7 @@ impl LocalRuntimeResourceLoader {
             let mcp_servers = session_mcp_bindings(&capture, &self.paths.credentials)
                 .map_err(|error| RuntimeResourceLoadError::new(error.to_string()))?;
             let inputs = CapabilityResourceInputs {
-                source_demand: admitted_source_demand(
-                    config,
-                    &subagents,
-                    &workflows,
-                    managed_python.clone(),
-                ),
+                source_demand: admitted_source_demand(config, managed_python.clone()),
                 base_tool_registry: Arc::new(registry),
                 agent_activation: AgentActivation {
                     profile: config.agent.clone(),
@@ -169,12 +164,10 @@ impl LocalRuntimeResourceLoader {
 
 pub(in crate::local_runtime) fn admitted_source_demand(
     config: &CurrentRuntimeConfig,
-    agents: &crate::runtime::subagent::AgentCatalog,
-    workflows: &WorkflowCatalog,
     python: crate::runtime::resources::ManagedPythonCatalog,
 ) -> crate::capabilities::source::ToolSourceDemand {
     let mut sources: BTreeSet<_> = config.agent.tools.preparation_sources().cloned().collect();
-    let mut live_mcp = workflow_source_demand(config, agents, workflows);
+    let mut live_mcp = BTreeSet::new();
     live_mcp.extend(config.hooks.iter().filter_map(|rule| {
         let crate::runtime::hooks::HookHandler::McpTool { server, .. } = &rule.handler else {
             return None;
@@ -200,43 +193,14 @@ pub(in crate::local_runtime) fn delegated_skill_selections(
         .filter_map(|name| agents.get(name))
         .map(|definition| definition.profile().skills.clone())
         .collect();
-    for (id, entry) in workflows.entries() {
-        if config.agent.workflows.contains(id) {
-            for node in entry.source.agent_nodes() {
-                if let Some(definition) = agents.get(&node.profile) {
-                    selected.push(definition.profile().skills.clone());
-                }
+    for entry in workflows.entries().values() {
+        for node in entry.source.agent_nodes() {
+            if let Some(definition) = agents.get(&node.profile) {
+                selected.push(definition.profile().skills.clone());
             }
         }
     }
     selected
-}
-
-fn workflow_source_demand(
-    config: &CurrentRuntimeConfig,
-    agents: &crate::runtime::subagent::AgentCatalog,
-    workflows: &WorkflowCatalog,
-) -> BTreeSet<crate::capabilities::ToolSourceId> {
-    let mut sources = BTreeSet::new();
-    for (id, entry) in workflows.entries() {
-        if !config.agent.workflows.contains(id) {
-            continue;
-        }
-        let program = &entry.source;
-        sources.extend(
-            program
-                .inspect()
-                .tools
-                .iter()
-                .filter_map(|selector| selector.source().cloned()),
-        );
-        for node in program.agent_nodes() {
-            if let Some(profile) = agents.get(&node.profile) {
-                sources.extend(profile.tools().preparation_sources().cloned());
-            }
-        }
-    }
-    sources
 }
 
 pub(crate) fn captured_mcp_bindings(
@@ -338,89 +302,8 @@ pub(super) fn validate_workflow_tool_name_collisions(
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use crate::capabilities::{
-        ToolSourceId,
-        selection::{SourcePolicyDocument, ToolSelectionDocument},
-    };
-    use crate::runtime::subagent::{AgentCatalog, NamedAgentDefinition, SubagentName};
-    use crate::runtime::workflow::WorkflowCatalog;
-
-    #[test]
-    fn exact_workflow_leaves_and_agent_profile_sources_coalesce_source_demand() {
-        use crate::runtime::workflow::{WorkflowId, WorkflowProgram};
-        use serde_json::json;
-        let mut config: CurrentRuntimeConfig =
-            serde_json::from_value(json!({"agent": {"model": {"model":"local/test"}}})).unwrap();
-        let id = WorkflowId::parse("source-demand").unwrap();
-        config.agent.workflows = vec![id.clone()];
-        let selector = json!({"origin":"source","source_id":"github","name":"get_issue"});
-        let authored = json!({
-            "description":"Demand contract",
-            "block":{
-                "input":{"type":"object"}, "nodes": {"workflow_start":{"type":"start"},
-                    "leaf":{"type":"tool","selector":selector,"arguments":{"type":"literal","value":{}},
-                        "result":{"type":"json","schema":{"type":"object"}}},
-                    "agent":{"type":"agent","profile":"reviewer","task":[{"type":"literal","value":"Review"}],"output":{"type":"json_schema","schema":{"type":"object"}}},
-                    "done":{"type":"return","outputs":[]}
-                },"edges": [{"from":"workflow_start","to":"leaf"},{"from":"leaf","to":"agent"},{"from":"agent","to":"done"}],}
-        });
-        let workflows = WorkflowCatalog::new([WorkflowProgram::compile(
-            id.clone(),
-            serde_json::from_value(authored).unwrap(),
-        )
-        .unwrap()])
-        .unwrap();
-        let agents = |text: &str| {
-            let document = super::super::super::config::AgentProfileDocument {
-                tools: toml::from_str(text).unwrap(),
-                ..Default::default()
-            };
-            AgentCatalog::new([NamedAgentDefinition::new(
-                SubagentName::parse("reviewer").unwrap(),
-                document.lower().unwrap(),
-                "reviewer.md".into(),
-            )
-            .unwrap()])
-            .unwrap()
-        };
-        let demand = |config: &CurrentRuntimeConfig, agents: &AgentCatalog| {
-            admitted_source_demand(
-                config,
-                agents,
-                &workflows,
-                crate::runtime::resources::ManagedPythonCatalog::default(),
-            )
-            .sources
-        };
-        let sourced = agents(
-            "[sources.github]\nexposure='direct'\nselection='all'\n[sources.'python:data-analysis']\nexposure='direct'\nselection='all'",
-        );
-        let github = ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new("github"));
-        let expected = [
-            github.clone(),
-            ToolSourceId::ManagedPython("data-analysis".into()),
-        ]
-        .into();
-        assert_eq!(demand(&config, &sourced), expected);
-        config.agent.tools = crate::capabilities::selection::ToolSelectionDocument::default();
-        assert_eq!(demand(&config, &sourced), expected);
-
-        let code_mode = agents(
-            "[sources.github]\nexposure='code_mode'\nselection=['get_issue']\n[sources.other]\nexposure='code_mode'\nselection='all'",
-        );
-        config.agent.tools.sources.insert(
-            github.clone(),
-            crate::capabilities::selection::SourcePolicyDocument {
-                exposure: crate::capabilities::selection::SourceExposure::Disabled,
-                selection: crate::capabilities::selection::SourceToolSelection::All,
-                resources: None,
-                resume_code_mode: false,
-                resume_code_tools: std::collections::BTreeSet::new(),
-                tool_exposure: std::collections::BTreeMap::new(),
-            },
-        );
-        assert_eq!(demand(&config, &code_mode), [github].into());
-    }
+    use crate::capabilities::ToolSourceId;
+    use crate::runtime::subagent::SubagentName;
 
     #[test]
     fn ordinary_mcp_lookup_leaves_unreferenced_servers_cold() {
@@ -432,8 +315,6 @@ mod tests {
         .unwrap();
         let demand = admitted_source_demand(
             &config,
-            &AgentCatalog::default(),
-            &WorkflowCatalog::empty(),
             crate::runtime::resources::ManagedPythonCatalog::default(),
         );
         assert!(demand.sources.is_empty());
@@ -461,8 +342,6 @@ mod tests {
         let demand = |config: &CurrentRuntimeConfig| {
             admitted_source_demand(
                 config,
-                &AgentCatalog::empty(),
-                &WorkflowCatalog::empty(),
                 crate::runtime::resources::ManagedPythonCatalog::default(),
             )
         };
@@ -501,53 +380,20 @@ mod tests {
     }
 
     #[test]
-    fn allowlisting_named_agents_does_not_materialize_their_sources() {
+    fn only_root_and_hook_demand_materialize_sources_at_startup() {
         let shared = ToolSourceId::ManagedPython("shared".into());
-        let unused = ToolSourceId::ManagedPython("unused".into());
-        let make = |name: &str, source: ToolSourceId| {
-            NamedAgentDefinition::new(
-                SubagentName::parse(name).unwrap(),
-                crate::runtime::agent_profile::AgentProfile {
-                    description: "Test Agent".into(),
-                    instructions: "Test instructions".into(),
-                    model: None,
-                    tools: ToolSelectionDocument {
-                        sources: [(source, SourcePolicyDocument::DIRECT_ALL)].into(),
-                        ..Default::default()
-                    },
-                    skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
-                    hooks: std::collections::BTreeMap::new(),
-                    inherit_project_instructions: false,
-                    extensions: crate::extensions::NativeAgentExtensions::none(),
-                    workflows: std::collections::BTreeSet::default(),
-                    permissions: None,
-                },
-                PathBuf::from("instructions.md"),
-            )
-            .unwrap()
-        };
-        let agents = AgentCatalog::new([
-            make("alpha", shared.clone()),
-            make("beta", shared.clone()),
-            make("unused", unused),
-        ])
-        .unwrap();
         let mut config: CurrentRuntimeConfig = serde_json::from_value(
             serde_json::json!({"agent": {"model": {"model": "local/test"}}}),
         )
         .unwrap();
         let empty = || crate::runtime::resources::ManagedPythonCatalog::default();
-        assert!(
-            admitted_source_demand(&config, &agents, &WorkflowCatalog::empty(), empty())
-                .sources
-                .is_empty()
-        );
+        assert!(admitted_source_demand(&config, empty()).sources.is_empty());
         config.agent.agents = ["beta", "alpha"]
             .map(|name| SubagentName::parse(name).unwrap())
             .into();
-        let first = admitted_source_demand(&config, &agents, &WorkflowCatalog::empty(), empty());
+        let first = admitted_source_demand(&config, empty());
         config.agent.agents.reverse();
-        let second = admitted_source_demand(&config, &agents, &WorkflowCatalog::empty(), empty());
+        let second = admitted_source_demand(&config, empty());
         assert!(first.sources.is_empty());
         assert_eq!(first.sources, second.sources);
         config.agent.tools.sources.insert(
@@ -555,7 +401,7 @@ mod tests {
             crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
         );
         assert_eq!(
-            admitted_source_demand(&config, &agents, &WorkflowCatalog::empty(), empty()).sources,
+            admitted_source_demand(&config, empty()).sources,
             [shared].into()
         );
     }

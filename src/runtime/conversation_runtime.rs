@@ -982,6 +982,20 @@ impl core::fmt::Debug for ConversationRuntime {
 }
 
 impl ConversationRuntime {
+    pub(crate) async fn prepare_scheduled_workflow(
+        &self,
+        binding: &crate::scheduler::ScheduleBinding,
+        id: &crate::runtime::workflow::WorkflowId,
+        arguments: &serde_json::Value,
+    ) -> Result<Box<crate::runtime::workflow::scheduled::PinnedScheduledWorkflow>, String> {
+        self.inner
+            .scheduled_executor
+            .prepare_workflow_command(binding, id, arguments)
+            .await
+            .map(|native| Box::new(native.contract().clone()))
+            .map_err(|error| error.to_string())
+    }
+
     pub(crate) fn schedule_operation(
         &self,
         binding: &crate::scheduler::ScheduleBinding,
@@ -995,18 +1009,6 @@ impl ConversationRuntime {
                 .inner
                 .scheduled_executor
                 .reconcile(binding, id, (*after, *limit));
-        }
-        if let crate::scheduler::ScheduleOperation::PrepareWorkflow { id, arguments } = operation {
-            let native = self
-                .inner
-                .scheduled_executor
-                .prepare_workflow_command(binding, id, arguments)
-                .map_err(|error| {
-                    crate::durable::ConversationStoreError::InvalidReference(error.to_string())
-                })?;
-            return Ok(crate::scheduler::ScheduleOperationResult::Prepared(
-                Box::new(native.contract().clone()),
-            ));
         }
         let result = self.inner.mailbox.schedule_operation(
             self.inner.tool_runtime.sqlite_store().as_ref(),

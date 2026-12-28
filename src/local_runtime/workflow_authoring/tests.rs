@@ -717,56 +717,25 @@ fn switching_invocation_keeps_unfinished_workflow_instructions_and_diagnostic() 
 }
 
 #[test]
-fn each_scope_enables_its_own_files_in_its_own_configuration() {
+fn discovering_workflows_needs_no_configuration_write() {
     let roots = Roots::new();
     let a = workspace(&roots.a);
     roots.create(&SourceTarget::User, "daily", "Daily");
     roots.create(&a, "local", "Local");
-    let enable = |target: &SourceTarget, expected: &str, name: &str, enabled: bool| {
-        roots.manager.write_source_settings(
-            target,
-            expected,
-            SourceMutation::Config {
-                mutation: super::super::configuration::settings::ConfigMutation::WorkflowEnabled {
-                    id: id(name),
-                    enabled,
-                },
-            },
-        )
-    };
-    let enabled = |target: &SourceTarget| {
-        let library = roots.manager.workflow_library(target).unwrap();
-        let ids = library
+    let files = |target: &SourceTarget| {
+        roots
+            .manager
+            .workflow_library(target)
+            .unwrap()
             .files
-            .iter()
-            .filter(|file| file.enabled)
-            .map(|file| file.file_name.clone())
-            .collect::<Vec<_>>();
-        (library.configuration_revision.unwrap(), ids)
+            .into_iter()
+            .map(|file| file.file_name)
+            .collect::<Vec<_>>()
     };
-    let (user, none) = enabled(&SourceTarget::User);
-    assert_eq!(none, [] as [std::string::String; 0]);
-    let user = enable(&SourceTarget::User, &user, "daily", true).unwrap();
-    assert_eq!(
-        enabled(&SourceTarget::User),
-        (user.clone(), vec!["daily.yaml".into()])
-    );
-    let (missing, none) = enabled(&a);
-    assert_eq!((missing.as_str(), none.len()), ("missing", 0));
-    let local = enable(&a, "missing", "local", true).unwrap();
-    assert_eq!(enabled(&a), (local, vec!["local.yaml".into()]));
-    assert_eq!(
-        enabled(&workspace(&roots.b)).1,
-        [] as [std::string::String; 0]
-    );
-    assert!(matches!(
-        enable(&SourceTarget::User, "missing", "daily", false),
-        Err(SettingsError::Conflict { .. })
-    ));
-    let user = enable(&SourceTarget::User, &user, "daily", false).unwrap();
-    assert_eq!(enabled(&SourceTarget::User), (user, vec![]));
-    let text = std::fs::read_to_string(roots.home.join("rustx/rustx.toml")).unwrap();
-    assert!(text.contains("[models.a]") && !text.contains("workflows"));
+    assert_eq!(files(&SourceTarget::User), ["daily.yaml"]);
+    assert_eq!(files(&a), ["local.yaml"]);
+    assert_eq!(files(&workspace(&roots.b)), Vec::<String>::new());
+    assert!(!roots.a.join("rustx.toml").exists());
 }
 
 #[test]
@@ -1424,7 +1393,6 @@ fn one_listing_entry_is_reduced_to_its_share_without_losing_its_identity() {
             )
         }),
         shadows_global: false,
-        enabled: false,
     };
     assert!(serde_json::to_vec(&summary).unwrap().len() > MAX_LISTED_ENTRY_BYTES);
     let fitted = fit_listing_share(summary);
@@ -2258,7 +2226,7 @@ fn issue527_incomplete_unused_tree_keeps_startup_and_settings_usable_with_comple
 }
 
 #[test]
-fn cross_scope_transfer_rejects_enabled_names_and_keeps_source_until_destination_is_durable() {
+fn cross_scope_transfer_keeps_source_until_destination_is_durable() {
     use super::super::configuration::settings::{
         ResourceTransfer, TransferOperation, TransferRejection,
     };
@@ -2282,19 +2250,6 @@ fn cross_scope_transfer_rejects_enabled_names_and_keeps_source_until_destination
             },
         )
     };
-    std::fs::write(
-        roots.a.join("rustx.toml"),
-        "[agent]\nworkflows = ['already-enabled']\n",
-    )
-    .unwrap();
-    assert!(matches!(
-        transfer(TransferOperation::Copy, "already-enabled", &source),
-        Err(SettingsError::TransferRejected(
-            TransferRejection::NameEnabled
-        ))
-    ));
-    assert_eq!(roots.read(&target, "already-enabled").revision, "missing");
-
     assert!(matches!(
         transfer(TransferOperation::Copy, "copy", "stale"),
         Err(SettingsError::Conflict { .. })

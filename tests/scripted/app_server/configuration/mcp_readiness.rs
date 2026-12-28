@@ -389,20 +389,31 @@ async fn execute_current_tool(
         .await
 }
 
+fn user_root(fixture: &Fixture) -> std::path::PathBuf {
+    fixture
+        .manager
+        .configuration
+        .source_bindings()
+        .home_directory
+        .join("rustx")
+}
+
 fn configure(fixture: &Fixture, sources: &[(&str, &McpFixture)]) {
     use std::fmt::Write as _;
     let workspace = &fixture.workspaces[0];
-    std::fs::create_dir_all(workspace.join(".agents")).unwrap();
+    let user = user_root(fixture);
+    std::fs::create_dir_all(user.join(".agents")).unwrap();
     let mut servers = String::new();
     for (id, server) in sources {
         writeln!(
             servers,
             "[mcp_servers.{id}]\nresources = true\nurl = {:?}",
-            server.endpoint
+            server.personal_endpoint
         )
         .unwrap();
+        crate::launch_fixture::require_mcp_hook(&user, id, *server.control.name.lock().unwrap());
     }
-    std::fs::write(workspace.join(".agents/mcp.toml"), servers).unwrap();
+    std::fs::write(user.join(".agents/mcp.toml"), servers).unwrap();
     for (id, server) in sources {
         crate::launch_fixture::require_mcp_leaf(
             workspace,
@@ -414,7 +425,7 @@ fn configure(fixture: &Fixture, sources: &[(&str, &McpFixture)]) {
 }
 
 fn restrict_source(fixture: &Fixture, source: &str, methods: &[&str]) {
-    let path = fixture.workspaces[0].join(".agents/mcp.toml");
+    let path = user_root(fixture).join(".agents/mcp.toml");
     let mut document: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
     document["mcp_servers"][source]
         .as_table_mut()
@@ -431,9 +442,7 @@ fn require_source_in_workflow_only(fixture: &Fixture, source: &str, tool: &str) 
 fn replace_late_catalog(fixture: &Fixture, mcp: &McpFixture, name: &'static str) {
     *mcp.control.name.lock().unwrap() = name;
     fixture.manager.configuration.invalidate_mcp_catalog(
-        &crate::local_runtime::configuration::settings::SourceTarget::Workspace {
-            directory: fixture.workspaces[0].clone(),
-        },
+        &crate::local_runtime::configuration::settings::SourceTarget::User,
         &McpServerId::new("late"),
     );
 }
@@ -456,12 +465,11 @@ async fn bound_credential_rotation_fences_the_admitted_attempt_and_closes_after_
         let mcp = McpFixture::with_lifecycle(TOOL, true).await;
         let mut fixture = Fixture::with_session_count(Some(TOOL), 0).await;
         configure(&fixture, &[("late", &mcp)]);
-        let workspace = &fixture.workspaces[0];
-        let config = workspace.join(".agents/mcp.toml");
+        let config = user_root(&fixture).join(".agents/mcp.toml");
         let write_binding = |credential| {
             std::fs::write(
                 &config,
-                format!("[mcp_servers.late]\nurl = {:?}\nheaders = {{ Authorization = {credential:?} }}\n", mcp.endpoint),
+                format!("[mcp_servers.late]\nurl = {:?}\nheaders = {{ Authorization = {credential:?} }}\n", mcp.personal_endpoint),
             )
             .unwrap();
         };
@@ -480,9 +488,7 @@ async fn bound_credential_rotation_fences_the_admitted_attempt_and_closes_after_
         fixture.gates[0].wait_entered().await;
         let admitted = runtime.configuration_cut().admitted_attempt.unwrap();
         write_binding(NEW_CREDENTIAL);
-        let target = crate::local_runtime::configuration::settings::SourceTarget::Workspace {
-            directory: workspace.clone(),
-        };
+        let target = crate::local_runtime::configuration::settings::SourceTarget::User;
         fixture.manager.reconcile_configuration(&target).await.unwrap();
         let staged = settled(&fixture, 0).await;
         assert_eq!(staged.units.get(&ApplyUnit::Capabilities), Some(&UnitApplication::Ready));
@@ -655,8 +661,11 @@ async fn live_schema_recovery_preserves_whole_attempt_and_commits_authored_inten
         );
 
         std::fs::write(
-            fixture.workspaces[0].join(".agents/mcp.toml"),
-            format!("[mcp_servers.late]\nurl = {:?}\n", replacement.endpoint),
+            user_root(&fixture).join(".agents/mcp.toml"),
+            format!(
+                "[mcp_servers.late]\nurl = {:?}\n",
+                replacement.personal_endpoint
+            ),
         )
         .unwrap();
         write_guidance(&fixture, "unadopted instructions".into()).await;
@@ -1994,8 +2003,11 @@ async fn superseded_refresh_completion_cannot_publish_into_authored_source_bindi
             let refresh = tokio::spawn(async move { refreshing.refresh_runtime_catalogs().await });
             super::super::gate_entered(&completed).await;
             std::fs::write(
-                fixture.workspaces[0].join(".agents/mcp.toml"),
-                format!("[mcp_servers.late]\nurl = {:?}\n", replacement.endpoint),
+                user_root(&fixture).join(".agents/mcp.toml"),
+                format!(
+                    "[mcp_servers.late]\nurl = {:?}\n",
+                    replacement.personal_endpoint
+                ),
             )
             .unwrap();
             write_guidance(&fixture, "adopted replacement instructions".into()).await;
@@ -2275,16 +2287,9 @@ async fn sibling_live_catalog_success_preserves_failed_source_refresh_diagnostic
 }
 
 async fn remove_duplicate_workflow(fixture: &Fixture) {
-    // The fixture declares both workflow memberships in the workspace.
-    // Apply a full capture while the completed refresh is still parked.
-    let path = fixture.workspaces[0].join("rustx.toml");
-    let mut config: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
-    config["agent"]["workflows"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|id| id.as_str() != Some("inspect_recovering"));
-    std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
-    write_guidance(fixture, "Rebase over updated workflow membership".into()).await;
+    std::fs::remove_file(fixture.workspaces[0].join(".agents/workflows/inspect_recovering.yaml"))
+        .unwrap();
+    write_guidance(fixture, "Rebase over removed workflow".into()).await;
     let adoption = applied(fixture, 0).await;
     assert_eq!(
         adoption.units.get(&ApplyUnit::Capabilities),
@@ -2682,19 +2687,17 @@ async fn implementation_change_records_one_fact_for_the_leaf_and_its_workflow() 
             .tool_registry()
             .model_definitions();
         std::fs::write(
-            fixture.workspaces[0].join(".agents/mcp.toml"),
+            user_root(&fixture).join(".agents/mcp.toml"),
             format!(
                 "[mcp_servers.moved]\nresources = true\nurl = {:?}\n",
-                second.endpoint
+                second.personal_endpoint
             ),
         )
         .unwrap();
         fixture
             .manager
             .reconcile_configuration(
-                &crate::local_runtime::configuration::settings::SourceTarget::Workspace {
-                    directory: fixture.workspaces[0].clone(),
-                },
+                &crate::local_runtime::configuration::settings::SourceTarget::User,
             )
             .await
             .unwrap();
@@ -2912,7 +2915,7 @@ async fn a_moved_source_beneath_a_workflow_changes_it(node: serde_json::Value, a
         })).unwrap()).unwrap();
         std::fs::write(
             workspace.join("rustx.toml"),
-            "[agent]\nworkflows=['review']\n",
+            "",
         )
         .unwrap();
         let session = create(&fixture).await;

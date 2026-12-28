@@ -1,6 +1,6 @@
 import { showSchemaJson } from './workflow-editor-actions';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createActor } from 'xstate';
 import { exampleSource } from './workflow-fixtures';
 import type { WorkflowFileDocument } from '../../protocol/app-server/v105';
@@ -15,7 +15,7 @@ import { chooseCossOption } from './coss-select';
 const writes: { expected: string; edit: WorkflowEdit }[] = [];
 let rawInput: Record<string, unknown> | undefined;
 const port: WorkflowScopePort = {
-  endpoint: 'ws://127.0.0.1:1/', scope: { kind: 'user' }, enable: () => new Promise(() => {}),
+  endpoint: 'ws://127.0.0.1:1/', scope: { kind: 'user' },
   analyze: () => new Promise(() => {}), toolCatalog: async () => ({ sources: [] }), modelChoices: () => new Promise(() => {}), list: () => new Promise(() => {}),
   read: async id => {
     const source = exampleSource('parallel_review');
@@ -32,6 +32,27 @@ beforeEach(() => {
   vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1; constructor() {} });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
+
+it('clears the failed check notice after a successful dependency recheck', async () => {
+  const check = vi.spyOn(port, 'check').mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+    revision: null, profiles: ['reviewer'], agent_nodes: [], structure: { status: 'valid', outputs: {} },
+    dependencies: { status: 'not_checked' }, explanation: null,
+  });
+  try {
+    await mountSettings();
+    const recheck = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'More file actions' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /check dependencies/i }));
+    };
+    recheck();
+    expect((await screen.findByRole('alert')).textContent).toContain('offline');
+    recheck();
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(check).toHaveBeenCalledTimes(2);
+  } finally {
+    check.mockRestore();
+  }
+});
 
 async function mountSettings() {
   const surface = createActor(workflowSurfaceMachine, { input: { ports: () => port } }).start();
@@ -51,8 +72,18 @@ async function openBlockSettings() {
 }
 const saveShortcut = (target: Element) => fireEvent.keyDown(target, { key: 's', ctrlKey: true });
 
+it('offers total timeout presets and restores the omitted one-hour default', async () => {
+  const editor = await mountSettings();
+  const preset = screen.getByRole('combobox', { name: 'Total timeout' });
+  for (const [label, seconds] of [['10 minutes', '600'], ['30 minutes', '1800'], ['2 hours', '7200'], ['4 hours', '14400'], ['1 hour (default)', undefined]] as const) {
+    await chooseCossOption(preset, label);
+    expect(editor.getSnapshot().context.document!.timeout_seconds).toBe(seconds);
+  }
+});
+
 it('keeps an invalid total timeout draft and saves an omitted timeout when cleared', async () => {
   const editor = await mountSettings();
+  await chooseCossOption(screen.getByRole('combobox', { name: 'Total timeout' }), 'Custom seconds');
   const timeout = screen.getByRole('textbox', { name: 'Total timeout (seconds)' });
   fireEvent.change(timeout, { target: { value: '1.001' } }); fireEvent.blur(timeout);
   expect(editor.getSnapshot().context.document!.timeout_seconds).toBe('1.001');

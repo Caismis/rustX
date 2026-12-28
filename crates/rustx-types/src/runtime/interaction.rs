@@ -100,7 +100,8 @@ impl InteractionExecution {
                 crate::runtime::workflow::WorkflowRunOrigin::Scheduled { start_id } => {
                     format!("scheduled:{start_id}")
                 }
-                crate::runtime::workflow::WorkflowRunOrigin::Tool { .. } => {
+                crate::runtime::workflow::WorkflowRunOrigin::Tool { .. }
+                | crate::runtime::workflow::WorkflowRunOrigin::Programmatic { .. } => {
                     "invalid-scheduled-origin".into()
                 }
             },

@@ -102,21 +102,75 @@ async fn managed_workspace_recovers_process_exit() {
     }
 }
 
+const REVIEW_FILE: &str = ".agents/workflows/review.yaml";
+const REVIEW_DOCUMENT: &str = r"description: Review an external change.
+block:
+  input: {type: object, properties: {}, additionalProperties: false}
+  nodes:
+    start: {type: start}
+    changes:
+      type: tool
+      selector: {origin: source, source_id: git, name: get_pull_request}
+      arguments: {type: literal, value: {}}
+      result: {type: text}
+    review:
+      type: agent
+      profile: reviewer
+      task: [{type: reference, path: [changes, text]}]
+      output: {type: text}
+    done: {type: return, outputs: []}
+  edges: [{from: start, to: changes}, {from: changes, to: review}, {from: review, to: done}]
+";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_workspace_template_reports_only_missing_setup() {
+    let (root, manager, _) = fixture(0).await;
+    let path = root.path().join("workspace");
+    std::fs::create_dir_all(path.join(".agents/workflows")).unwrap();
+    std::fs::write(path.join(REVIEW_FILE), REVIEW_DOCUMENT).unwrap();
+    manager.seed_workspaces(from_ref(&path)).await.unwrap();
+    let source = manager.list_workspaces().unwrap().pop().unwrap();
+    let preview = manager.inspect_workspace_template(source.id).await.unwrap();
+    let missing = manager
+        .template_workflow_setup(source.id, &preview.files)
+        .await;
+    assert!(
+        missing
+            .iter()
+            .any(|line| line.contains("changes.selector") && line.contains("git")),
+        "{missing:?}"
+    );
+    assert!(
+        missing
+            .iter()
+            .any(|line| line.contains("review.profile") && line.contains("reviewer")),
+        "{missing:?}"
+    );
+    let mcp = path.join(".agents/mcp.toml");
+    std::fs::write(&mcp, "[mcp_servers.git]\nurl = 'http://127.0.0.1:9/mcp'\n").unwrap();
+    let cold = manager.inspect_workspace_template(source.id).await.unwrap();
+    let missing = manager
+        .template_workflow_setup(source.id, &cold.files)
+        .await;
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(missing[0].contains("review.profile"), "{missing:?}");
+    manager.shutdown_workspace_machine().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_workspace_template_and_session_admission() {
     let (root, manager, _) = fixture(0).await;
     let path = root.path().join("workspace");
     std::fs::write(path.join("AGENTS.md"), "independent").unwrap();
     std::fs::write(path.join("project"), "do not copy").unwrap();
+    std::fs::create_dir_all(path.join(".agents/workflows")).unwrap();
+    std::fs::write(path.join(REVIEW_FILE), REVIEW_DOCUMENT).unwrap();
     manager.seed_workspaces(from_ref(&path)).await.unwrap();
     let source = manager.list_workspaces().unwrap().pop().unwrap();
     assert!(source.template_eligible);
     assert!(manager.delete_managed_workspace(source.id).await.is_err());
-    let revision = manager
-        .inspect_workspace_template(source.id)
-        .await
-        .unwrap()
-        .digest;
+    let preview = manager.inspect_workspace_template(source.id).await.unwrap();
+    let revision = preview.digest;
     let parent = root.path().join("copies");
     std::fs::create_dir(&parent).unwrap();
     let alias = root.path().join("alias");
@@ -176,6 +230,10 @@ async fn managed_workspace_template_and_session_admission() {
             "independent"
         );
         assert!(!row.path.join("project").exists());
+        assert_eq!(
+            std::fs::read_to_string(row.path.join(REVIEW_FILE)).unwrap(),
+            REVIEW_DOCUMENT
+        );
     }
     std::fs::write(first.path.join("AGENTS.md"), "first edit").unwrap();
     assert_eq!(

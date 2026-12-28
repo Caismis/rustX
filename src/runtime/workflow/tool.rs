@@ -22,6 +22,7 @@ pub(super) fn eligible(definition: &ToolDefinition) -> bool {
             .starts_with(super::WORKFLOW_TOOL_ID_PREFIX)
         && !(definition.origin == crate::tools::types::ToolOrigin::Builtin
             && (crate::tools::native::is_agent_control(&definition.name)
+                || crate::tools::native::fleet::NAMES.contains(&definition.name.as_str())
                 || crate::tools::native::is_domain_control(&definition.name)))
 }
 
@@ -43,7 +44,10 @@ pub struct WorkflowToolChoice {
 
 #[derive(Debug, Clone)]
 pub enum WorkflowToolArguments {
-    Value(super::WorkflowValue),
+    Value {
+        value: super::WorkflowValue,
+        schema: std::sync::Arc<Value>,
+    },
     Code {
         language: super::WorkflowCodeLanguage,
         variables: super::BTreeMap<String, super::WorkflowValue>,
@@ -58,7 +62,7 @@ impl WorkflowToolArguments {
         values: &execution::Variables,
     ) -> Result<FixedLeafArguments, WorkflowRunError> {
         match self {
-            Self::Value(value) => {
+            Self::Value { value, .. } => {
                 super::evaluate_value(value, input, values).map(FixedLeafArguments::Native)
             }
             Self::Code {
@@ -339,9 +343,7 @@ impl WorkflowRuntime {
                 }
                 Ok((settled.result, confirmed))
             }
-            Err(LeafInvocationError::Rejected(error)) => {
-                Ok((terminal(ToolExecutionStatus::Failed { error }), true))
-            }
+            Err(LeafInvocationError::Rejected(error)) => Err(WorkflowRunError::InvalidValue(error)),
             Err(LeafInvocationError::Unavailable(error)) => {
                 Err(WorkflowRunError::IdentityChanged(error))
             }
@@ -490,6 +492,25 @@ pub(super) fn tool_result_schema(result: &WorkflowToolResult) -> Value {
     }
 }
 
+pub(super) fn validate_provider_output(
+    definition: &ToolDefinition,
+    result: &ToolExecutionResult,
+) -> Result<(), WorkflowRunError> {
+    let Some(schema) = crate::tools::mcp::structured_output(definition) else {
+        return Ok(());
+    };
+    let mut parts = result.content.iter().filter_map(|part| match part {
+        ToolResultContent::Json { value } => Some(value),
+        _ => None,
+    });
+    let (Some(value), None) = (parts.next(), parts.next()) else {
+        return Err(WorkflowRunError::InvalidValue(
+            "Expected one structured result from the provider".into(),
+        ));
+    };
+    execution::validate_commit(schema, value)
+}
+
 pub(super) fn tool_result_project(
     result: &WorkflowToolResult,
     execution: &crate::tools::types::ToolExecutionResult,
@@ -521,6 +542,16 @@ pub(super) fn tool_result_project(
         }
         WorkflowToolResult::Text {} => {
             let mut text = String::new();
+            if execution.deliveries.is_empty()
+                && !execution
+                    .content
+                    .iter()
+                    .any(|part| matches!(part, ToolResultContent::Text(_)))
+            {
+                return Err(WorkflowRunError::InvalidValue(
+                    "Tool result has no text part".into(),
+                ));
+            }
             for part in &execution.content {
                 if let ToolResultContent::Text(block) = part {
                     if !text.is_empty() {

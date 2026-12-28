@@ -1132,7 +1132,7 @@
     ],
     "src/presentation/agent/RunningStatus.tsx": [
       {
-        "owner": "<module>",
+        "owner": "useElapsedClock",
         "hash": "019b21d2bc05"
       }
     ],

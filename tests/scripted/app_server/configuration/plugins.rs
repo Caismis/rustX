@@ -930,7 +930,7 @@ async fn plugin_listing_does_not_prepare_missing_dependencies() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn plug641_review_inventory_explains_missing_client_dependencies() {
+async fn plug641_review_inventory_keeps_workflow_dependencies_unprepared() {
     use crate::capabilities::selection::{SourceResolutionFailure, ToolSelectionError};
     use crate::runtime::workflow::{WorkflowDependencyFailure, WorkflowId, WorkflowRunError};
 
@@ -970,10 +970,6 @@ async fn plug641_review_inventory_explains_missing_client_dependencies() {
                 }
             }).to_string(),
         ).unwrap();
-        let config = workspace.join("rustx.toml");
-        let mut authored = std::fs::read_to_string(&config).unwrap();
-        authored.push_str("\n[agent]\nworkflows = ['inspect']\n");
-        std::fs::write(config, authored).unwrap();
         install_missing_command_plugin(&fixture, &connection).await;
         let mut client = fixture.start_execution(0).await;
         let runtime = fixture.load(0).await.unwrap().unwrap();
@@ -990,24 +986,20 @@ async fn plug641_review_inventory_explains_missing_client_dependencies() {
         })).await;
         let components = page["page"]["data"].as_array().unwrap();
         assert_eq!(components.len(), MISSING_PLUGIN_COMMANDS.len(), "{page}");
-        for (server, command) in MISSING_PLUGIN_COMMANDS {
+        for (server, _) in MISSING_PLUGIN_COMMANDS {
             let item = components.iter().map(|entry| &entry["item"])
                 .find(|item| item["raw_server"] == server).unwrap();
-            assert_eq!(item["preparation"], "unavailable", "{item}");
-            let diagnostic = item["preparation_diagnostic"].as_str().unwrap();
-            assert!(
-                diagnostic.contains("The Execution Client could not start") && diagnostic.contains(command),
-                "{diagnostic}"
-            );
+            assert_eq!(item["preparation"], "unprepared", "{item}");
+            assert!(item["preparation_diagnostic"].is_null(),"{item}");
             let source_id = format!("plugin:demo:{server}");
             assert!(
                 diagnostics.iter().any(|entry| matches!(
                     &entry.reason,
                     WorkflowDependencyFailure::Tool(ToolSelectionError::SourceUnavailable {
                         source,
-                        reason: SourceResolutionFailure::Unavailable { reason },
+                        reason: SourceResolutionFailure::Unprepared,
                         ..
-                    }) if source.to_string() == source_id && reason == diagnostic
+                    }) if source.to_string() == source_id
                 )),
                 "{server}: {diagnostics:?}"
             );

@@ -493,7 +493,6 @@ fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor
             inherit_project_instructions: false,
             permissions: None,
             extensions: rustx::extensions::NativeAgentExtensions::none(),
-            workflows: std::collections::BTreeSet::default(),
         },
         "worker.md".into(),
     )

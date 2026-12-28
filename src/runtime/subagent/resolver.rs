@@ -1444,7 +1444,6 @@ mod tests {
                     crate::context::AgentStatusConfig::default(),
                 )
                 .and_todo(),
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/explore.md"),
         )
@@ -1786,7 +1785,6 @@ mod tests {
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions,
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/reviewer.md"),
         )
@@ -1854,7 +1852,6 @@ mod tests {
                         crate::context::AgentStatusConfig::default(),
                     )
                     .and_todo(),
-                    workflows: std::collections::BTreeSet::default(),
                 },
                 std::path::PathBuf::from("/w/research.md"),
             )
@@ -1874,7 +1871,6 @@ mod tests {
                         crate::context::AgentStatusConfig::default(),
                     )
                     .and_todo(),
-                    workflows: std::collections::BTreeSet::default(),
                 },
                 std::path::PathBuf::from("/w/explore.md"),
             )

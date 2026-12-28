@@ -41,7 +41,7 @@ with a manual clock, without scheduler timing or sleeps.
 
 Trusted registrations, not `ToolExecutor`, freeze `ForegroundPolicy`: ordinary Leaf uses the current
 ordinary finite execution policy; Composite supplies a validated finite hard-only
-total policy. Workflow defaults to ten minutes (at most 24 hours), ordinary Tools
+total policy. Workflow defaults to one hour (at most 24 hours), ordinary Tools
 still default to two minutes. Both start at their native execution-start frontier.
 Progress and nested nodes cannot extend a total deadline. Descendants retain their
 own leaf deadlines and also observe ancestor cancellation. Composite cleanup drains

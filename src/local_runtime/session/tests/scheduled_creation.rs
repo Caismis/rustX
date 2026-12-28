@@ -250,7 +250,9 @@ async fn concurrent_scheduled_creation_keeps_the_captured_client_and_session_inp
         .create_session(SessionPersistentState {
             cwd,
             model: None,
-            session_config: Some(SessionConfigContent("[agent]\nworkflows=[]\n".into())),
+            session_config: Some(SessionConfigContent(
+                "[agent]\ndescription='Session'\n".into(),
+            )),
             session_resources: Some(SessionResources {
                 agents: [(
                     SubagentName::parse("reviewer").unwrap(),

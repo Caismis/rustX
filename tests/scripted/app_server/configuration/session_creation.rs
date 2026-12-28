@@ -1447,11 +1447,7 @@ async fn disabled_workflow_missing_agent_does_not_block_session_creation() {
             "review":{"type":"agent","profile":"missing","task":[{"type":"literal","value":"Review"}],"output":{"type":"json_schema","schema":schema}},
             "done":{"type":"return","outputs":[]}},"edges":[{"from":"start","to":"review"},{"from":"review","to":"done"}]}
     })).unwrap()).unwrap();
-    std::fs::write(
-        directory.join("rustx.toml"),
-        "[agent]\nworkflows=['review']\n",
-    )
-    .unwrap();
+    std::fs::write(directory.join("rustx.toml"), "").unwrap();
     let session = fixture
         .manager
         .create_session(SessionPersistentState {
@@ -1477,13 +1473,14 @@ async fn disabled_workflow_missing_agent_does_not_block_session_creation() {
                 crate::runtime::agent_profile::AgentProfileDiagnostic::AgentUnavailable { .. })) )));
     assert_eq!(
         std::fs::read_to_string(directory.join("rustx.toml")).unwrap(),
-        "[agent]\nworkflows=['review']\n"
+        ""
     );
     fixture.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn disabled_workflow_external_sources_do_not_block_session_creation_or_reload() {
+async fn unresolved_workflow_external_sources_do_not_block_session_creation_or_reload() {
+    use crate::runtime::workflow::WorkflowAdmission;
     for case in ["missing", "failed_mcp", "failed_python", "missing_agent"] {
         let fixture = Fixture::with_session_count(None, 0).await;
         let directory = fixture.workspaces[0].clone();
@@ -1525,7 +1522,7 @@ async fn disabled_workflow_external_sources_do_not_block_session_creation_or_rel
         std::fs::write(agents.join("workflows/inspect.yaml"), serde_json::to_string(&serde_json::json!({
             "description":"Optional external inspection", "block":{"input":schema,"nodes":nodes,"edges":edges}
         })).unwrap()).unwrap();
-        let configuration = "[agent]\nworkflows=['inspect']\n";
+        let configuration = "";
         std::fs::write(directory.join("rustx.toml"), configuration).unwrap();
         let created = fixture
             .manager
@@ -1556,11 +1553,17 @@ async fn disabled_workflow_external_sources_do_not_block_session_creation_or_rel
                 "{case}, reload={reload}"
             );
             let id = crate::runtime::workflow::WorkflowId::parse("inspect").unwrap();
-            assert!(
-                matches!(&resources.workflows().entries()[&id].admission,
-                crate::runtime::workflow::WorkflowAdmission::Disabled(diagnostics) if !diagnostics.is_empty()),
-                "{case}, reload={reload}"
-            );
+            let admission = &resources.workflows().entries()[&id].admission;
+            match case {
+                "failed_mcp" | "failed_python" => assert!(
+                    matches!(admission, WorkflowAdmission::Unprepared(diagnostics) if !diagnostics.is_empty()),
+                    "{case}, reload={reload}: {admission:?}"
+                ),
+                _ => assert!(
+                    matches!(admission, WorkflowAdmission::Disabled(diagnostics) if !diagnostics.is_empty()),
+                    "{case}, reload={reload}: {admission:?}"
+                ),
+            }
             assert_eq!(
                 std::fs::read_to_string(directory.join("rustx.toml")).unwrap(),
                 configuration
@@ -1806,7 +1809,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         let write_config = |millis| {
             let deadline = rustx_execution_protocol::Seconds::from_millis(millis);
             std::fs::write(&document, format!(
-                "[agent]\nworkflows=['client-resource']\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
+                "[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
             )).unwrap();
         };
         write_config(23_456);
@@ -2101,7 +2104,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         let workflows = workspace.join(".agents/workflows");
         std::fs::create_dir_all(&workflows).unwrap();
         std::fs::write(workflows.join("review.yaml"), workflow_document("Workspace review")).unwrap();
-        std::fs::write(workspace.join("rustx.toml"), "[agent]\nworkflows=['review']\n").unwrap();
+        std::fs::write(workspace.join("rustx.toml"), "").unwrap();
 
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
@@ -2133,15 +2136,15 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         assert_eq!(first, revision + 1);
         let _ = applied(&fixture, 0).await;
         assert_eq!(description(), "Session review");
-        assert!(!ready(), "the Session Workflow cannot inherit its lower definition's grant");
+        assert!(ready(), "explicit Session resources grant their own definition");
 
-        let config = SessionConfigContent("[agent]\nworkflows=['review']\n[tool_deadline_policy]\nhard_deadline_seconds=23.456\n".into());
+        let config = SessionConfigContent("[tool_deadline_policy]\nhard_deadline_seconds=23.456\n".into());
         let MethodResult::SessionInputsWritten { revision: second } = call(
             &connection, 31, request(first, Some(SessionInputChange::Replace(config.clone())), None),
         ).await else { panic!("saved Session config"); };
         assert_eq!(second, first + 1);
         let _ = applied(&fixture, 0).await;
-        assert!(ready(), "the Session now grants the selected Workflow definition");
+        assert!(ready(), "the Session grant survives unrelated policy changes");
         assert_eq!(catalog().subagents().get(&helper).unwrap().instructions(), "session-only sentinel");
         let result = call(&connection, 32, Method::SettingsRead { session_id: id.clone() }).await;
         let MethodResult::Settings { projection } = &result else { panic!("Session settings"); };
@@ -2225,7 +2228,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let admitted = runtime.configuration_cut().admitted_attempt.unwrap();
-        let session_config = SessionConfigContent("[agent]\nworkflows=['review']\n".into());
+        let session_config = SessionConfigContent("[agent]\ndescription='Session'\n".into());
         let session_resources = SessionResources {
             workflows: BTreeMap::from([(review.clone(), workflow_document("Replacement review"))]),
             ..SessionResources::default()

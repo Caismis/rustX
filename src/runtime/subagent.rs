@@ -307,6 +307,7 @@ impl ActivationPermissions {
     }
 }
 
+#[derive(Clone)]
 struct NativeExecutionContextInner {
     capability: crate::capabilities::CapabilityCoordinator,
     origin: crate::runtime::workflow::WorkflowRunOrigin,
@@ -466,11 +467,32 @@ impl NativeExecutionContext {
     pub(crate) fn origin(&self) -> &crate::runtime::workflow::WorkflowRunOrigin {
         &self.inner.origin
     }
-    pub(crate) fn prepare_schedule_workflow(
+    pub(crate) async fn prepare_workflow(
+        &mut self,
+        id: &crate::runtime::workflow::WorkflowId,
+        signal: &crate::runtime::CancellationSignal,
+    ) -> Result<
+        crate::runtime::workflow::InvocationResources,
+        crate::runtime::workflow::WorkflowRunError,
+    > {
+        let prepared = crate::runtime::workflow::InvocationResources::prepare(
+            &self.inner.capability,
+            self.resources(),
+            id,
+            self.approval_mode(),
+            signal,
+        )
+        .await?;
+        Arc::make_mut(&mut self.inner).resources = prepared.snapshot.clone();
+        Ok(prepared)
+    }
+
+    pub(crate) async fn prepare_schedule_workflow(
         &self,
         binding: crate::scheduler::ScheduleBinding,
         id: &crate::runtime::workflow::WorkflowId,
         args: &serde_json::Value,
+        signal: &crate::runtime::CancellationSignal,
     ) -> Result<crate::runtime::workflow::scheduled::PinnedScheduledWorkflow, String> {
         let preparation = crate::runtime::workflow::scheduled::ScheduledWorkflowPreparation::new(
             binding,
@@ -478,7 +500,10 @@ impl NativeExecutionContext {
             self.inner.model.clone(),
         )
         .map_err(|e| e.to_string())?
-        .with_approval_mode(self.inner.approval_mode);
+        .with_approval_mode(self.inner.approval_mode)
+        .admit(&self.inner.capability, id, signal)
+        .await
+        .map_err(|e| e.to_string())?;
         preparation
             .prepare(id, args)
             .map(|prepared| prepared.contract().clone())

@@ -21,6 +21,8 @@ pub(super) struct AnchorFacts {
     pub native_id: Option<String>,
     pub agent_id: Option<crate::runtime::identity::AgentId>,
     pub activation_id: Option<crate::runtime::identity::SubagentId>,
+    pub workflow_deadline: Option<rustx_types::runtime::workflow::WorkflowDeadline>,
+    pub workflow_run_id: Option<rustx_types::runtime::workflow::WorkflowRunId>,
     pub activation_origin: Option<crate::runtime::subagent::AgentActivationOrigin>,
     pub originating_tool_call_id: Option<crate::runtime::identity::ToolCallId>,
     pub message_id: Option<crate::runtime::identity::MessageId>,
@@ -62,6 +64,8 @@ impl AnchorFacts {
             native_id: None,
             agent_id: None,
             activation_id: None,
+            workflow_deadline: None,
+            workflow_run_id: None,
             activation_origin: None,
             originating_tool_call_id: None,
             message_id: None,
@@ -345,10 +349,14 @@ impl TraceProjection<'_> {
             }
             subagent @ D::SubagentStart { .. } => subagent_start(facts, subagent),
             D::WorkflowStart {
+                deadline,
+                run_id,
                 native_id,
                 originating_tool_call_id,
             } => {
                 facts.kind = TraceKind::Workflow;
+                facts.workflow_deadline = *deadline;
+                facts.workflow_run_id.clone_from(run_id);
                 facts.native_id.clone_from(native_id);
                 facts
                     .originating_tool_call_id

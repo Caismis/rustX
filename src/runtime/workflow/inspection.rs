@@ -455,7 +455,7 @@ fn block(program: &WorkflowBlockProgram, path: &str, result: &mut WorkflowInspec
                 view.kind = "tool".into();
                 view.selector = Some(selector.clone());
                 match arguments {
-                    super::tool::WorkflowToolArguments::Value(value) => {
+                    super::tool::WorkflowToolArguments::Value { value, .. } => {
                         view.bindings.insert("arguments".into(), binding(value));
                     }
                     super::tool::WorkflowToolArguments::Code { variables, .. } => {

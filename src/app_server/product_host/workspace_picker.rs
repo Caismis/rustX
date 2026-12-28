@@ -310,6 +310,7 @@ struct TemplatePreview {
     files: Vec<String>,
     revision: String,
     user_sources: Vec<String>,
+    missing_setup: Vec<String>,
     python_omitted: bool,
     plugin_manifests: Vec<String>,
     review_mcp: bool,
@@ -323,7 +324,11 @@ async fn manage_instance(
     Ok(match request {
         ManagedRequest::InspectTemplate { workspace_id } => {
             let preview = manager.inspect_workspace_template(workspace_id).await?;
+            let missing_setup = manager
+                .template_workflow_setup(workspace_id, &preview.files)
+                .await;
             serde_json::to_value(TemplatePreview {
+                missing_setup,
                 review_mcp: preview.files.iter().any(|path| path == ".agents/mcp.toml"),
                 review_hooks: preview
                     .files

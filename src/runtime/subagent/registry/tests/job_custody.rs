@@ -41,7 +41,7 @@ async fn child_with_terminal(
         .unwrap();
     let database = session_store_path(plan.product_root.root(), &plan.session_id);
     crate::durable::SqliteConversationStore::open(conversation.clone(), &database).unwrap();
-    let mut frozen = resolved("explore");
+    let mut frozen = resolved("builder");
     *plane.registry.terminal_grants.lock().unwrap() = Some(super::super::jobs::TerminalGrants {
         roles: [frozen.agent.clone()].into(),
         approval: crate::runtime::types::ApprovalMode::FullAccess,
@@ -176,6 +176,59 @@ async fn workflow_agent_controls_only_its_own_job_after_reactivation() {
     drop(client);
     relay.settle().await.unwrap();
     assert_eq!(plane.registry.drain_child_jobs().await.len(), 0);
+    execution.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_child_collects_output_before_returning_a_result() {
+    let mut plane = plane(1);
+    let execution = ExecutionFixture::new(&plane.registry.config.workspace);
+    plane.registry = plane
+        .registry
+        .with_execution_scope(Some(execution.scope.clone()));
+    let terminal = workflow_spec(&plane.conversation_id, "run the build")
+        .admission
+        .terminal;
+    let owner = child_with_terminal(&plane, 1, &terminal).await;
+    let (relay, client) = activate(&plane, &owner).await;
+    let mut shell = invocation(
+        "bash",
+        serde_json::json!({"command":"printf joined","run_in_background":true}),
+    );
+    shell.mode = ToolInvocationMode::Background;
+    let receipt = job_reply(&client, &shell).await;
+    let validate = |value: &serde_json::Value| {
+        plane
+            .registry
+            .validate_workflow_job_result(&owner.child_conversation_id, &value.to_string())
+    };
+    assert!(validate(&receipt).is_err());
+    assert!(
+        plane
+            .registry
+            .validate_workflow_job_result(
+                &owner.child_conversation_id,
+                receipt["job_id"].as_str().unwrap()
+            )
+            .is_err()
+    );
+    let output = invocation(
+        "job_output",
+        serde_json::json!({"job_id":receipt["job_id"], "wait":true}),
+    );
+    let mut collected = job_reply(&client, &output).await;
+    assert!(collected["output"].as_str().unwrap().contains("joined"));
+    validate(&collected).unwrap();
+    collected["output"] = serde_json::json!("invented");
+    assert!(validate(&collected).is_err());
+    drop(client);
+    timeout(GUARD, relay.settle()).await.unwrap().unwrap();
+    assert!(
+        plane
+            .registry
+            .drain_workflow_jobs(&owner.child_conversation_id)
+            .await
+    );
     execution.settle().await;
 }
 

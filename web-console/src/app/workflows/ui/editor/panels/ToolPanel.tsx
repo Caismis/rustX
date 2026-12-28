@@ -100,6 +100,11 @@ function ToolSelection(props: PanelProps & { tool: ToolNode }) {
   const selectedSource = node.selector.origin === 'source' ? node.selector.source_id : '';
   const selected = catalog.sources.find(entry => entry.source.source_id === selectedSource);
   const tools = selected?.source.tools ?? [];
+  const choices = (value: string, names: string[]) => [
+    { value: '', label: tx('workflows:tool.choose') },
+    ...(value && !names.includes(value) ? [{ value, label: value }] : []),
+    ...names.map(name => ({ value: name, label: name })),
+  ];
   return <Section title={tx('workflows:panel.tool-config')}>
     <SelectField label={tx('workflows:inspector.tool-origin')} value={node.selector.origin} options={[{ value: 'builtin', label: tx('workflows:inspector.tool-origin-builtin') }, { value: 'source', label: tx('workflows:inspector.tool-origin-source') }]}
       onChange={origin => { if (origin === node.selector.origin) return;
@@ -107,24 +112,24 @@ function ToolSelection(props: PanelProps & { tool: ToolNode }) {
         else update(current => ({ ...current, selector: { origin, source_id: '', name: current.selector.name } }), at('selector')); }} />
     {node.selector.origin === 'source' && (sources.length
       ? <SelectField label={tx('workflows:inspector.tool-source')} value={node.selector.source_id}
-        options={[{ value: '', label: tx('workflows:tool.choose') }, ...sources.map(item => ({ value: item.source_id, label: item.source_id }))]}
+        field={encodeField(at('selector', 'source_id'))} options={choices(selectedSource, sources.map(item => item.source_id))}
         onChange={source_id => {
           update(current => ({ ...current, selector: { origin: 'source', source_id, name: current.selector.name } }), at('selector', 'source_id'));
           catalog.loadSource(source_id);
         }} />
       : <TextField label={tx('workflows:inspector.tool-source')} value={node.selector.source_id} invalid={!node.selector.source_id} field={encodeField(at('selector', 'source_id'))}
         onChange={(source_id, session) => update(current => ({ ...current, selector: { origin: 'source', source_id, name: current.selector.name } }), at('selector', 'source_id'), undefined, session)} />)}
-    {node.selector.origin === 'source' && (catalog.status !== 'ready' || selected) &&
+    {node.selector.origin === 'source' &&
       <button type="button" className={editorCss.chooserRetry} disabled={catalog.status === 'loading' || selected?.loading}
-        onClick={() => void catalog.loadSource(selectedSource, !!selected && selected.source.state !== 'pending')}>
+        onClick={() => void catalog.loadSource(selectedSource, catalog.status === 'ready' && selected?.source.state !== 'pending')}>
         {tx(selected?.source.state === 'listed' ? 'resources:refresh' : 'resources:plugins.load-tools')}
       </button>}
     {node.selector.origin === 'builtin'
-      ? <SelectField label={tx('workflows:inspector.tool-name')} value={node.selector.name} options={[{ value: '', label: tx('workflows:tool.choose') }, ...(props.vocabulary?.builtin_tools ?? []).map(item => ({ value: item.name, label: item.name }))]}
+      ? <SelectField label={tx('workflows:inspector.tool-name')} value={node.selector.name} field={encodeField(at('selector', 'name'))} options={choices(node.selector.name, (props.vocabulary?.builtin_tools ?? []).map(item => item.name))}
         onChange={selectBuiltin} />
       : tools.length
         ? <SelectField label={tx('workflows:inspector.tool-name')} value={node.selector.name}
-          options={[{ value: '', label: tx('workflows:tool.choose') }, ...tools.map(item => ({ value: item.name, label: item.name }))]}
+          field={encodeField(at('selector', 'name'))} options={choices(node.selector.name, tools.map(item => item.name))}
           onChange={name => update(current => ({ ...current, selector: { ...current.selector, name } }), at('selector', 'name'))} />
         : <TextField label={tx('workflows:inspector.tool-name')} value={node.selector.name} invalid={!node.selector.name} field={encodeField(at('selector', 'name'))}
           onChange={(name, session) => update(current => ({ ...current, selector: { ...current.selector, name } }), at('selector', 'name'), undefined, session)} />}

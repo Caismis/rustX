@@ -83,6 +83,7 @@ impl WorkflowRuntime {
                 request.await
             }
         };
+        context.check_workflow_deadline(cancellation);
         if cancellation.is_cancelled() {
             return Err(WorkflowRunError::from_cancellation(cancellation));
         }

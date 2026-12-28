@@ -155,6 +155,8 @@ impl ToolExecutor for Executor {
                     }
                     return *result;
                 }
+                let program =
+                    program.with_script_deadline(bridge::Controller::deadline(&controller));
                 let controller = &controller;
                 let program = &program;
                 let control = &control_failure;

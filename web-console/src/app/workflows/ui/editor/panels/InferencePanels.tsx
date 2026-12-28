@@ -129,24 +129,31 @@ export function RetrySettings({ retry, setRetry, interval }: { interval: FieldAd
 
 /** As Dify's error handling: the strategy menu, what it leaves behind, and
  * the fail branch's card. */
-export function ErrorStrategy({ strategy, choose, note, children }: { strategy: Strategy['type']; choose: (type: Strategy['type']) => void; note?: string; children?: ReactNode }) {
+export function ErrorStrategy({ strategy, choose, note, children, collapsible = false }: { collapsible?: boolean; strategy: Strategy['type']; choose: (type: Strategy['type']) => void; note?: string; children?: ReactNode }) {
   const tx = useTranslation();
+  const [open, setOpen] = useState(!collapsible || strategy !== 'stop');
   return <section className={editorCss.group} aria-label={tx('workflows:failure.title')}>
     <h3 className={editorCss.groupHeading}>
-      <span className={editorCss.headingText}>{tx('workflows:failure.title')}
+      <span className={editorCss.headingText}>{collapsible
+        ? <button type="button" className={editorCss.outputToggle} aria-expanded={open} onClick={() => setOpen(value => !value)}>
+          {tx('workflows:failure.title')}<IconChevronDownOutline14 />
+        </button>
+        : tx('workflows:failure.title')}
         <Tooltip label={tx('workflows:failure.tip')} side="bottom" maxWidth={240}><span className={editorCss.promptHint} tabIndex={0} aria-label={tx('workflows:failure.tip')}><IconQuestionOutline14 /></span></Tooltip></span>
-      <Menu modal={false}>
+      {open && <Menu modal={false}>
         <MenuTrigger className={editorCss.strategyTrigger} aria-label={tx('workflows:failure.strategy')}>{tx(`workflows:failure.${STRATEGY_TEXT[strategy]}`)}<IconChevronDownOutline14 /></MenuTrigger>
         <MenuPopup side="bottom" align="end" sideOffset={4} className={editorCss.strategyPopup}>
             {STRATEGIES.map(type => <MenuItem key={type} className={editorCss.strategyItem} onClick={() => choose(type)}>
               <b>{tx(`workflows:failure.${STRATEGY_TEXT[type]}`)}</b><small>{tx(`workflows:failure.${STRATEGY_TEXT[type]}-desc`)}</small>
             </MenuItem>)}
           </MenuPopup>
-      </Menu>
+      </Menu>}
     </h3>
+    {open && <>
     {note && <p className={editorCss.noteCls}>{note}</p>}
     {children}
     {strategy === 'fail_branch' && <div className={editorCss.failBranchCard}><b>{tx('workflows:failure.branch-customize')}</b><p>{tx('workflows:failure.branch-tip')}</p></div>}
+    </>}
   </section>;
 }
 
@@ -210,18 +217,20 @@ export function InsertVariable() {
 }
 
 export function AgentPanel(props: PanelProps) {
-  const tx = useTranslation();
+  const tx = useTranslation(), { node } = useNode(props, 'agent');
+  const saved = props.vocabulary?.agent_nodes?.find(entry => entry.profile === (node.profile === undefined ? 'general-purpose' : node.profile)
+    && entry.address.node === props.id && sameBlockPath(entry.address.block, props.block));
   return <>
     {/* As Dify's Agent panel: the Agent is picked from a list, its task is
         written in the LLM node's prompt editor, then its output variables. */}
     <section className={editorCss.group}>
       <h3 className={editorCss.groupHeading}>
-        <span className={editorCss.headingText}>{tx('workflows:panel.agent-config')}
-          <Tooltip label={tx('workflows:inspector.agent-profile-hint')} side="bottom" maxWidth={240}><span className={editorCss.promptHint} tabIndex={0} aria-label={tx('workflows:inspector.agent-profile-hint')}><IconQuestionOutline14 /></span></Tooltip></span>
+        <span className={editorCss.headingText}>{tx('workflows:panel.agent-config')}</span>
       </h3>
       <ProfileSelection {...props} />
     </section>
     <section className={editorCss.group}><AgentTask {...props} /></section>
+    {saved && <EffectiveTools context="workflow" workflow={saved} inspection={saved.inspection} />}
     <AgentOutputs {...props} />
     <AgentRoutes {...props} />
     <AgentFailure {...props} />
@@ -302,7 +311,7 @@ function AgentFailure(props: PanelProps) {
       return { ...rest, on_error: { type, value: route ? { ...base, switch: route } : base } };
     });
   };
-  return <ErrorStrategy strategy={strategy.type} choose={choose} note={tx('workflows:failure.agent-no-retry')}>
+  return <ErrorStrategy strategy={strategy.type} choose={choose} collapsible note={tx('workflows:failure.agent-no-retry')}>
     {strategy.type === 'default_value' && <div className={editorCss.failureDefaults}>
       <JsonField label={tx('workflows:failure.default-value')} value={strategy.value} rows={4} address={at('on_error', 'value')} />
     </div>}
@@ -313,7 +322,7 @@ function AgentFailure(props: PanelProps) {
  * structured output on, the declared fields are the node's variables. */
 function AgentOutputs(props: PanelProps) {
   const tx = useTranslation(), { node, at, update } = useNode(props, 'agent');
-  const [open, setOpen] = useState(true), [configuring, setConfiguring] = useState(false);
+  const [open, setOpen] = useState(false), [configuring, setConfiguring] = useState(false);
   const schema = node.output.type === 'json_schema' ? node.output.schema : undefined;
   const switchRow = node.routes?.length ? <div><dt><b>{/* i18n-raw: native output field name */ 'switch'}</b><code>{/* i18n-raw: JSON Schema type name */ 'string'}</code></dt><dd>{tx('workflows:prompt.agent-switch')}</dd></div> : undefined;
   return <section className={editorCss.group} aria-label={tx('workflows:prompt.output-variables')}>
@@ -345,11 +354,10 @@ function StructuredFields({ schema, document, address }: { schema: unknown; docu
 
 function ProfileSelection(props: PanelProps) {
   const tx = useTranslation(), { node, at, update } = useNode(props, 'agent'), profiles = props.vocabulary?.profiles ?? [];
-  const saved = props.vocabulary?.agent_nodes?.find(entry => entry.profile === (node.profile === undefined ? 'general-purpose' : node.profile)
-    && entry.address.node === props.id && sameBlockPath(entry.address.block, props.block));
+  const owner = useContext(DraftOwner);
   const invalid = node.profile !== undefined && (!node.profile?.trim() || !!props.vocabulary && !profiles.includes(node.profile));
   return <><Menu modal={false}>
-    <MenuTrigger className={editorCss.modelTrigger} aria-label={tx('workflows:inspector.agent-profile')} aria-invalid={invalid || undefined} title={tx('workflows:inspector.agent-profile-hint')}>
+    <MenuTrigger className={editorCss.modelTrigger} data-workflow-field={encodeField(at('profile'))} aria-label={tx('workflows:inspector.agent-profile')} aria-invalid={invalid || undefined} title={tx('workflows:inspector.agent-profile-hint')}>
       <span className={`${editorCss.modelTriggerIcon} ${editorCss.kind_agent}`}><KindIcon kind="agent" size={14} /></span>
       <span className={editorCss.modelTriggerName}>{profileLabel(node.profile, tx)}</span>
       <span className={editorCss.modelTriggerSettings} aria-hidden><IconChevronDownOutline14 /></span>
@@ -366,8 +374,10 @@ function ProfileSelection(props: PanelProps) {
         }}><b>{profileLabel(name, tx)}</b></MenuItem>)}
     </MenuPopup>
   </Menu>
-    {invalid && <p role="alert" className="text-xs text-destructive-foreground">{tx('workflows:inspector.agent-profile-invalid')}</p>}
-    {saved && <EffectiveTools context="workflow" workflow={saved} inspection={saved.inspection} />}
+    {invalid && <div className="mt-2 flex flex-wrap items-center gap-2">
+      <span role="alert" className="text-xs text-destructive-foreground">{tx('workflows:inspector.agent-profile-invalid')}</span>
+      <button type="button" className={editorCss.smallButton} onClick={() => owner?.editor.send({ type: 'CHECK' })}>{tx('workflows:editor.check-dependencies')}</button>
+    </div>}
   </>;
 }
 

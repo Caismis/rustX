@@ -3215,7 +3215,7 @@ the launch-boundary policy inheritance.
   model-facing prompt visibility.
 - **Discovery and admission are independent.** Whole project Agents replace user
   Agents without merging instructions or capabilities. Root can delegate to
-  discovered roles. `agent.workflows` selects available Workflow tools.
+  discovered roles. The effective file supplies the Workflow identity.
   Workflow YAML alone declares static Workflow Agent dependencies.
   Discovery never prepares Python packages or grants execution or approval authority.
 - **One candidate publishes atomically.** Exact YAML loading, program
@@ -3276,10 +3276,9 @@ the launch-boundary policy inheritance.
   pending membership changes in its own scopes. A later edit during preparation
   requires another check before admission. Existing Attempts retain their frozen
   tools and history. A displayed switch confers no execution permission.
-- **Tool exposure is per Workflow.** Every `agent.workflows` id is one
-  independent concrete Tool named by the configured id, with its description
-  and input schema. There is no generic dispatcher and no implicit exposure
-  of discovered Workflows or Subagents. Parent canonical history receives one
+- **Tool exposure is per Workflow.** Each request names one concrete
+  workflow and carries its description and input schema. Admission freezes
+  the executable program before dispatch. Parent canonical history receives one
   bounded terminal Workflow ToolResult, not intermediate values or child
   transcripts.
 - **Native authorities remain native.** WorkflowRuntime composes the named

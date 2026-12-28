@@ -5,16 +5,7 @@ Copy `.agents/workflows/typed_agent.yaml` and the canonical
 user settings (`model.model = "your-provider/your-model"`), or supply
 `--config <absolute-rustx.toml> --model <model-name>` at launch and inspection.
 
-Minimum project selection:
-
-```toml
-[agent]
-workflows = ["typed_agent"]
-```
-
-Workflow YAML references the discovered Agent directly. `agent.workflows`
-permits this concrete Workflow Tool to be exposed to the main model. Inspection
-changes none of those lists.
+Workflow YAML references the discovered Agent directly. Inspection leaves the role and workflow unchanged.
 
 Run `rustx workflow check typed_agent` and `rustx workflow explain typed_agent`.
 The explicit `args.topic` binding enters `summarize`; `return_summary` returns

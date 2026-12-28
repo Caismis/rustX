@@ -391,7 +391,6 @@ if (params.has('search')) {
 let authorWrites = 0;
 const authorPort: WorkflowScopePort = {
   endpoint: 'ws://127.0.0.1:1/', scope: USER_SCOPE,
-  enable: async () => { throw Error('Unexpected authoring enable'); },
   analyze: async () => { throw Error('Unexpected authoring analysis'); },
   toolCatalog: async () => ({ sources: [] }),
   modelChoices: async () => ({ type: 'models', revision: '1', models: [], next_offset: null }),

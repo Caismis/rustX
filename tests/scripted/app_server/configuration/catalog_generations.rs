@@ -306,7 +306,6 @@ async fn issue459_publication_selection_race(selection_first: bool) {
             .remove("fast")
             .unwrap();
         set_file_guidance(&fixture, "issue459 raced instructions");
-        issue459_admit_reviewer(document);
     };
 
     if selection_first {
@@ -679,7 +678,6 @@ async fn issue459_failed_capability_preparation_keeps_published_catalog_and_retr
                 .as_table_mut()
                 .unwrap()
                 .insert("description".into(), "updated".into());
-            issue459_admit_reviewer(document);
         })
         .await;
         let application = settled(&fixture, 0).await;

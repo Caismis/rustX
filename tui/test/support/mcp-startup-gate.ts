@@ -1,6 +1,6 @@
 import { createServer, type Socket } from 'node:net';
 import { once } from 'node:events';
-import { accessSync, appendFileSync, constants, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -116,22 +116,12 @@ export async function mcpStartupGate(workspace: string, signal: AbortSignal, too
 
 export const rootToolNames = ['ask_user_question', 'bash', 'codemode', 'edit', 'present', 'read', 'tool_search', 'write'];
 
-// Only a fixed workflow leaf requires discovery at attachment.
-export function requireStartupLeaf(workspace: string, name = 'startup_echo') {
-  const workflows = join(workspace, '.agents/workflows');
-  mkdirSync(workflows, { recursive: true });
-  writeFileSync(join(workflows, 'startup_check.yaml'), JSON.stringify({
-    description: 'Inspect the startup service',
-    block: {
-      input: { type: 'object', additionalProperties: false },
-      nodes: {
-        start: { type: 'start' },
-        inspect: { type: 'tool', selector: { origin: 'source', source_id: 'startup', name },
-          arguments: { type: 'literal', value: { message: 'startup' } }, result: { type: 'text' } },
-        done: { type: 'return', outputs: [] },
-      },
-      edges: [{ from: 'start', to: 'inspect' }, { from: 'inspect', to: 'done' }],
-    },
-  }));
-  appendFileSync(join(workspace, 'rustx.toml'), '\n[agent]\nworkflows = ["startup_check"]\n');
+export function requireStartupHook(userRoot: string) {
+  const hooks = join(userRoot, '.agents/hooks');
+  mkdirSync(hooks, { recursive: true });
+  writeFileSync(join(hooks, 'startup.toml'), `phase = "pre_tool_use"
+tool_id = "fixture_unused"
+deadline_seconds = 1
+handler = { type="mcp_tool", server="startup", tool="startup_echo", arguments={} }
+`);
 }

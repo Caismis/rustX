@@ -156,6 +156,8 @@ pub enum TraceFactData {
         agent_preview: TracePreview,
     },
     WorkflowStart {
+        deadline: Option<rustx_types::runtime::workflow::WorkflowDeadline>,
+        run_id: Option<rustx_types::runtime::workflow::WorkflowRunId>,
         native_id: Option<String>,
         originating_tool_call_id: Option<rustx_types::runtime::identity::ToolCallId>,
     },

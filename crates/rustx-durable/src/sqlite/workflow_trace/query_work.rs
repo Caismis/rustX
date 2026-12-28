@@ -43,6 +43,7 @@ fn start_run(connection: &Connection, sequence: &mut u64, instance: &WorkflowNod
         sequence,
         instance,
         E::WorkflowStarted {
+            deadline: None,
             tool_call_id: None,
             workflow_id: WorkflowId::parse("query_work").unwrap(),
             run_id: instance.block.run.clone(),

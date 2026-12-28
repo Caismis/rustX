@@ -235,7 +235,7 @@ impl Driver {
             .unwrap();
             std::fs::write(
                 workspace.join("rustx.toml"),
-                "approval_mode = \"full_access\"\n[agent]\nworkflows = [\"image_review\"]\n",
+                "approval_mode = \"full_access\"\n",
             )
             .unwrap();
         }

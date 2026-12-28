@@ -613,12 +613,10 @@ fn plugin_resources_follow_package_and_individual_switches() {
     let name = crate::runtime::subagent::SubagentName::parse("plugin_kit__reviewer").unwrap();
     let id = crate::runtime::workflow::WorkflowId::parse("plugin_kit__release").unwrap();
     assert!(live.config.agent.agents.contains(&name));
-    assert!(live.config.agent.workflows.contains(&id));
     assert!(live.workflows.executable(&id).is_ok());
     assert_eq!(live.config.hooks[0].id, "plugin_kit__check");
     let child = live.subagents.get(&name).unwrap().profile();
     assert_eq!(child.hooks.len(), 1);
-    assert!(child.workflows.is_empty());
     assert_eq!(
         live.inspection
             .definitions
@@ -723,7 +721,7 @@ fn invalid_plugin_graph_does_not_block_sibling_resources() {
     let kit = live.plugin_bindings.enabled().next().unwrap();
     assert_eq!(kit.descriptor.diagnostics.len(), 3);
     assert_eq!(kit.descriptor.resources.len(), 2);
-    assert_eq!(live.config.agent.workflows.len(), 0);
+    assert_eq!(live.workflows.entries().len(), 0);
     assert!(
         live.config
             .agent
@@ -768,7 +766,7 @@ fn invalid_plugin_agent_is_isolated_and_disabled_hooks_can_be_inspected() {
     let kit = live.plugin_bindings.enabled().next().unwrap();
     assert_eq!(kit.descriptor.diagnostics.len(), 3);
     assert_eq!(live.config.agent.agents.len(), 2);
-    assert_eq!(live.config.agent.workflows.len(), 1);
+    assert_eq!(live.workflows.entries().len(), 1);
 }
 
 #[test]
@@ -860,7 +858,7 @@ fn plugin_session_pin_does_not_mount_unreviewable_hooks() {
     let live = manager.resolve_session(&input).unwrap();
     assert_eq!(live.config.hooks.len(), 0);
     assert_eq!(live.config.agent.agents.len(), 3);
-    assert_eq!(live.config.agent.workflows.len(), 1);
+    assert_eq!(live.workflows.entries().len(), 1);
 }
 
 #[test]

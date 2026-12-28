@@ -58,24 +58,57 @@ it('keeps interleaved branches and repeated loop nodes in native start order acr
 it.each(['workflow', 'codemode'])('places each run next to its exact %s call within the owning attempt and conversation', name => {
   const run = workflowRun(), s = snapshot();
   if(run.id.origin.type!=="tool" || !run.tool_call_id)throw new Error("Tool-origin test fixture");
-  const args = name === 'codemode' ? { code: 'for (let i = 0; i < 2; i++) await tools.workflow__file_checkup({})' } : {};
+  const args = name === 'codemode' ? { code: 'for (let i = 0; i < 2; i++) await tools.workflow__file_checkup({}); return 42' } : {};
   const tool = nativeTool(name === 'codemode' ? 'tool-codemode' : 'workflow-native', name, args, []);
   tool.call_id = run.tool_call_id;
   s.transcript.entries = [{ cursor: '1', turn_process: { conversation_id: s.conversation_id, attempt_id: run.id.origin.attempt_id, attempt_id_source: null, outcome: 'running', final_message_id_deferred: false, control_cursor: '1', message_count: 1, tool_call_count: 1 }, tool_calls: [tool], item: { type: 'message', message: { role: 'assistant', id: tool.message_id!, content: [{ type: 'tool_call', id: run.tool_call_id, name, tool_id: tool.tool_id!, arguments: args }] } } }];
   const runs = [run];
+  const parent = { assistant_message_id: tool.message_id!, block_index: tool.block_index };
+  const differentBlock = structuredClone(run);
+  differentBlock.id.origin = { ...run.id.origin, occurrence: { ...parent, block_index: parent.block_index + 1 } };
   if (name === 'codemode') {
+    run.id.origin = { type: 'programmatic', attempt_id: run.id.origin.attempt_id, parent, child_sequence: 1 };
+    delete run.tool_call_id;
     const second = structuredClone(run);
-    second.id.invocation = '2';
+    second.id.origin = { ...run.id.origin, child_sequence: 2 };
     runs.push(second);
   }
   const other = { ...run, id: { ...run.id, conversation_id: 'other' } };
   const adjacent = { ...run, id: { ...run.id, origin: { type: 'tool' as const, attempt_id: 'other' } } };
-  const ui = render(<AgentTranscript snapshot={s} workflows={{ revision: '1', runs: [...runs, other, adjacent], omitted_runs: 0 }}/>);
+  const ui = render(<AgentTranscript snapshot={s} workflows={{ revision: '1', runs: [...runs, other, adjacent, differentBlock], omitted_runs: 0 }}/>);
   const panels = [...ui.container.querySelectorAll('[data-workflow-run-id]')];
   expect(panels).toHaveLength(runs.length);
   expect(new Set(panels.map(panel => panel.getAttribute('data-workflow-run-id'))).size).toBe(runs.length);
   for (const panel of panels) expect(panel.parentElement?.querySelector('[data-chat-anchor-key="message:' + tool.message_id + '"]')).toBeTruthy();
+  if (name === 'codemode') {
+    const statuses = () => panels.map(panel => panel.getAttribute('data-run-status'));
+    runs[1].state = { type: 'settled', outcome: 'completed' };
+    ui.rerender(<AgentTranscript snapshot={s} workflows={{ revision: '2', runs: [...runs].reverse(), omitted_runs: 0 }}/>);
+    expect(statuses()).toEqual(['waiting', 'settled']);
+    runs[0].state = { type: 'settled', outcome: 'failed' };
+    ui.rerender(<AgentTranscript snapshot={s} workflows={{ revision: '3', runs, omitted_runs: 0 }}/>);
+    expect(statuses()).toEqual(['settled', 'settled']);
+    expect(ui.container.querySelectorAll('[data-workflow-run-id]')).toHaveLength(2);
+  }
 });
+it('shows time left under the limiting caller and freezes at settlement', () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(3_510_000);
+    const run = workflowRun();
+    run.deadline = { started_at_millis: 0, source: 'ancestor', effective_millis: 3_600_000 };
+    const ui = render(<WorkflowRunPanel run={run}/>);
+    expect(ui.getByText('0:58:30 elapsed · 0:01:30 left · Caller limit')).toBeTruthy();
+    act(() => vi.advanceTimersByTime(30_000));
+    expect(ui.getByText('0:59:00 elapsed · 0:01:00 left · Caller limit')).toBeTruthy();
+    run.deadline.settled_at_millis = Date.now();
+    run.state = { type: 'settled', outcome: 'failed' };
+    ui.rerender(<WorkflowRunPanel run={run}/>);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(ui.getByText('0:59:00 elapsed · 0:01:00 left · Caller limit')).toBeTruthy();
+  } finally { vi.useRealTimers(); }
+});
+
 it('asks a Human Input on the questionnaire card: Markdown content above its actions, and no skipping', () => {
   const review = workflowReview(), submitted: unknown[] = [];
   const ui = render(<Questionnaire questions={review.questionnaire.questions} form={{ eyebrow: 'workflow · gate', title: 'Human Input' }} disabled={false}

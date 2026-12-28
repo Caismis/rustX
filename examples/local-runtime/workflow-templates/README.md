@@ -32,9 +32,7 @@ only one, use the minimum configuration in its guide:
 - [Model JSON Schema](.agents/workflows/model_json.yaml): an explicit registered model and one validated object schema. The conservative example capability selects prompt guidance; verified native-schema models use their protocol's native schema field.
 
 Invoke each by its concrete Tool name from an ordinary foreground Agent turn,
-using the JSON input in its guide. There is no `workflow run` command. Root `agent.workflows`
-selects model-facing Workflows; discovery alone grants
-neither model exposure nor a running Workflow's frozen execution authority.
+using the JSON input in its guide. There is no `workflow run` command. The effective file supplies the request. Admission checks every required dependency before the first step.
 
 Keep the full `../.agents/workflows/implement_and_review.yaml` and
 `parallel_review.yaml` reference stack. Those examples and their provider-emulator

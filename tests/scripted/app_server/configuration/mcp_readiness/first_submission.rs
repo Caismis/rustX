@@ -751,6 +751,13 @@ async fn terminal_submission_failure_releases_residency_and_all_recovery_paths_r
                 0
             );
 
+            let other = fixture.workspaces[1].join(".agents");
+            std::fs::create_dir_all(&other).unwrap();
+            std::fs::write(
+                other.join("mcp.toml"),
+                "[mcp_servers.late]\ninherit = true\npaused = true\n",
+            )
+            .unwrap();
             let b = submit(&mut fixture, 1).await;
             let resident = fixture.manager.load(&b.id, None).await.unwrap();
             assert_eq!(fixture.manager.diagnostics().loaded, 1);
@@ -930,14 +937,14 @@ async fn bound_session_first_submission_admits_the_configured_mcp_sources() {
         writeln!(
             std::fs::OpenOptions::new()
                 .append(true)
-                .open(workspace.join(".agents/mcp.toml"))
+                .open(user_root(&fixture).join(".agents/mcp.toml"))
                 .unwrap(),
             "\n[mcp_servers.client]\ncommand = {:?}\nargs = {args:?}\nenv = {{ {FIXTURE_MODE_ENV} = {:?}, {TOOL_PREFIX_ENV} = 'client_' }}",
             command.display().to_string(),
             marker.display().to_string(),
         )
         .unwrap();
-        crate::launch_fixture::require_mcp_leaf(workspace,"inspect_client","client","client_echo");
+        crate::launch_fixture::require_mcp_hook(&user_root(&fixture), "client", "client_echo");
         let session = create(&fixture).await;
         fixture.sessions.push(session.clone());
         let mut client = fixture.start_execution(0).await;

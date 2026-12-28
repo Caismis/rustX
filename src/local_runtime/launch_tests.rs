@@ -159,7 +159,7 @@ fn cfg237_check_explain_zero_effects_precise_errors_and_authority() {
         json!({"description":"Review","capabilities":[]}),
         "SECRET_ROLE_PROMPT",
     );
-    let config = json!({"subagents": {}, "agent": {"workflows": []}});
+    let config = json!({"subagents": {}});
     let original = template_source("typed_agent");
     let mut invalid_reference: serde_json::Value = serde_yaml_ng::from_str(&original).unwrap();
     invalid_reference["block"]["nodes"]["summarize"]["task"][2]["path"] =
@@ -300,7 +300,7 @@ fn cfg237_graph_paths_reach_diagnostics_with_zero_side_effects() {
 }
 
 #[test]
-fn cfg237_online_schema_unresolved_and_disabled_source_are_distinct() {
+fn cfg237_cold_workflow_is_requestable_but_offline_inspection_is_incomplete() {
     use crate::capabilities::selection::{SourceResolutionFailure, ToolSelectionError};
     use crate::runtime::workflow::WorkflowDependencyFailure;
     let f = Fixture::new();
@@ -334,10 +334,11 @@ block:
         });
         assert_eq!(effects, [0; 11]);
         assert_eq!(report.validity, super::diagnostics::Validity::Incomplete);
-        let crate::runtime::capability_inspection::WorkflowInspection::Disabled(facts) =
+        assert!(report.workflow.as_ref().unwrap().requestable);
+        let crate::runtime::capability_inspection::WorkflowInspection::Unprepared(facts) =
             &report.workflow.as_ref().unwrap().admission
         else {
-            panic!("dependency disables Workflow")
+            panic!("expected an unprepared workflow")
         };
         assert_eq!(facts[0].path, "block.nodes.inspect.selector");
         let WorkflowDependencyFailure::Tool(ToolSelectionError::SourceUnavailable {
@@ -1320,7 +1321,6 @@ fn cfg235_incomplete_missing_explicit_workflow_and_credential_reference_states()
         .join(".agents/workflows/broken.yaml");
     std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
     std::fs::write(&workflow, "RUSTX_SECRET_SENTINEL_DO_NOT_LEAK: [").unwrap();
-    f.project(json!({"agent": {"workflows": ["broken"]}}));
     let ((report, _), counts) = super::static_effects::measure(|| {
         super::diagnostics::inspect("config_check", &f.request, &f.host)
     });
@@ -1346,7 +1346,6 @@ fn cfg235_incomplete_missing_explicit_workflow_and_credential_reference_states()
         valid.replace("to: read", "to: missing_node"),
     )
     .unwrap();
-    f.project(json!({"agent": {"workflows": ["broken"]}}));
     let ((report, _), counts) = super::static_effects::measure(|| {
         super::diagnostics::inspect("config_check", &f.request, &f.host)
     });
@@ -1732,7 +1731,7 @@ async fn ordinary_root_does_not_require_a_live_mcp_catalog() {
 
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test]
-async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_it() {
+async fn workflow_discovery_is_cold_and_admission_prepares_only_selected_sources() {
     use crate::capabilities::selection::{SourceResolutionFailure, ToolSelectionError};
     use crate::runtime::workflow::{WorkflowDependencyFailure, WorkflowId, WorkflowRunError};
     use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
@@ -1777,9 +1776,6 @@ async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_i
         workflow.replace(offline, &healthy),
     )
     .unwrap();
-    f.project(json!({"agent": {
-        "workflows": ["example", "sibling"]
-    }}));
 
     let launch = f.resolve();
     let controller = super::session_controller::SessionController::open(&launch.runtime_root)
@@ -1790,10 +1786,49 @@ async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_i
     let resources = product.runtime().runtime_resources();
     let broken = WorkflowId::parse("example").unwrap();
     let sibling = WorkflowId::parse("sibling").unwrap();
+    assert_eq!(fixture.control.catalog_reads(), 0);
+    assert_eq!(fixture.control.accepted_calls(), 0);
+    assert!(resources.workflows().executable(&sibling).is_err());
+    let snapshot = product.capability().current_snapshot();
+    let directory = product.capability().build_code_directory(&snapshot);
+    let catalog = directory.review_capabilities();
+    for name in ["workflow__example", "workflow__sibling"] {
+        assert!(
+            catalog["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool == name),
+            "{catalog}"
+        );
+    }
+    let signal = crate::runtime::CancellationSignal::default();
+    let admitted = crate::runtime::workflow::InvocationResources::prepare(
+        product.capability(),
+        &resources,
+        &sibling,
+        crate::runtime::ApprovalMode::FullAccess,
+        &signal,
+    )
+    .await
+    .unwrap();
+    assert!(admitted.snapshot.workflows().executable(&sibling).is_ok());
+    assert!(admitted.snapshot.workflows().get(&broken).is_none());
+    assert_eq!(fixture.control.catalog_reads(), 1);
+    assert_eq!(fixture.control.accepted_calls(), 0);
+    assert!(resources.workflows().executable(&sibling).is_err());
+    drop(admitted);
     let Err(WorkflowRunError::Disabled { diagnostics, .. }) =
-        resources.workflows().executable(&broken)
+        crate::runtime::workflow::InvocationResources::prepare(
+            product.capability(),
+            &resources,
+            &broken,
+            crate::runtime::ApprovalMode::FullAccess,
+            &signal,
+        )
+        .await
     else {
-        panic!("no part of a Workflow with an unavailable dependency may execute");
+        panic!("a missing dependency must block every node");
     };
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].path, "block.nodes.required.selector");
@@ -1804,27 +1839,6 @@ async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_i
             ..
         })
     ));
-    assert!(resources.workflows().executable(&sibling).is_ok());
-    let snapshot = product.capability().current_snapshot();
-    let tools = snapshot.tool_registry().definitions();
-    assert!(snapshot.script_registry().names().contains(&"sibling"));
-    for name in ["read", "tool_search", crate::tools::code_mode::NAME] {
-        assert!(tools.iter().any(|tool| tool.name == name), "missing {name}");
-    }
-    assert!(!tools.iter().any(|tool| tool.name == "example"));
-    let directory = product.capability().build_code_directory(&snapshot);
-    let catalog = directory.review_capabilities();
-    let pending = catalog["pending_mcp"].as_object().unwrap();
-    assert!(pending.is_empty());
-    let echo = format!("mcp__healthy__{}", fixture.control.echo().replace('-', "_"));
-    assert!(
-        catalog["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool == &echo)
-    );
-    assert_eq!(fixture.control.catalog_reads(), 1);
     assert_eq!(fixture.control.accepted_calls(), 0);
     product.shutdown().await.unwrap();
 
@@ -1834,7 +1848,12 @@ async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_i
         .unwrap();
     let resources = product.runtime().runtime_resources();
     assert!(resources.workflows().executable(&broken).is_err());
-    assert!(resources.workflows().executable(&sibling).is_ok());
+    assert!(
+        resources.workflows().entries()[&sibling]
+            .request()
+            .is_some()
+    );
+    assert!(resources.workflows().entries()[&broken].request().is_none());
     assert_eq!(fixture.control.accepted_calls(), 0);
     product.shutdown().await.unwrap();
     fixture.shutdown().await;
@@ -2728,9 +2747,6 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
         false,
         json!({"optional": {"command": "must-never-spawn","selection":["inspect"], "env": {"TOKEN": "SECRET_SOURCE_ENV"}}}),
     );
-    f.project(json!({
-        "agent":{"workflows":["example"]}
-    }));
     f.role(
         false,
         "reviewer",

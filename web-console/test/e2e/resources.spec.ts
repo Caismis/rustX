@@ -671,7 +671,6 @@ test('Workspace cards edit Global resources and transfer definitions in both dir
     writeFileSync(join(local, 'agents/local-agent.md'), '---\ndescription: Workspace profile\n---\n\nReview changes.\n');
     writeFileSync(join(user, 'mcp.toml'), '[mcp_servers.shared-mcp]\ntype = "http"\nurl = "http://127.0.0.1:9/mcp"\n');
     writeFileSync(join(local, 'mcp.toml'), '[mcp_servers.local-mcp]\ntype = "http"\nurl = "http://127.0.0.1:9/mcp"\n');
-    writeFileSync(fixture.settings, readFileSync(fixture.settings, 'utf8') + '\n[agent]\nworkflows = ["shared-flow"]\n');
     await routeWorkspaceHost(page, fixture);
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
@@ -699,7 +698,7 @@ test('Workspace cards edit Global resources and transfer definitions in both dir
     const globalFlows = workflows.getByRole('region', { name: 'Available from Global', exact: true });
     const workflowCard = (scope: Locator, name: string) => scope.getByRole('listitem').filter({ has: page.getByRole('button', { name, exact: true }) });
     const sharedFlow = workflowCard(globalFlows, 'shared-flow');
-    await expect(sharedFlow.getByRole('switch')).toBeChecked();
+    await expect(sharedFlow.getByRole('switch')).toHaveCount(0);
     await sharedFlow.getByRole('button', { name: 'shared-flow', exact: true }).click();
     await expect(page.getByRole('region', { name: 'Workflow canvas' })).toBeVisible();
     await page.getByRole('button', { name: 'Back to Workflows', exact: true }).first().click();
@@ -727,10 +726,10 @@ test('Workspace cards edit Global resources and transfer definitions in both dir
     await page.keyboard.press('Escape');
     await transfer(sharedFlow, 'Copy to Workspace', 'shared-flow-copy', 'Copy');
     const copiedFlow = workflows.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Actions for shared-flow-copy.yaml', exact: true }) });
-    await expect(copiedFlow.getByRole('switch')).not.toBeChecked();
+    await expect(copiedFlow.getByRole('switch')).toHaveCount(0);
     expect(readFileSync(join(local, 'workflows/shared-flow-copy.yaml'), 'utf8')).toBe(savedFlow);
     await transfer(workflowCard(workflows, 'local-flow'), 'Copy to Global', 'local-flow-copy', 'Copy');
-    await expect(workflowCard(globalFlows, 'local-flow-copy').getByRole('switch')).not.toBeChecked();
+    await expect(workflowCard(globalFlows, 'local-flow-copy').getByRole('switch')).toHaveCount(0);
     await transfer(workflowCard(workflows, 'local-flow'), 'Move to Global', 'local-flow', 'Move');
     await expect(workflowCard(globalFlows, 'local-flow')).toBeVisible();
     expect(existsSync(join(local, 'workflows/local-flow.yaml'))).toBe(false);

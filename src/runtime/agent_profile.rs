@@ -69,7 +69,6 @@ pub struct AgentProfile {
     pub tools: ToolSelectionDocument,
     pub skills: AgentSkillSelection,
     pub extensions: NativeAgentExtensions,
-    pub workflows: BTreeSet<WorkflowId>,
     pub hooks: BTreeMap<String, String>,
     pub inherit_project_instructions: bool,
     /// Source-default three-mode permission object for Agent control tools.
@@ -109,9 +108,6 @@ pub enum AgentProfileDiagnostic {
     AgentUnavailable {
         name: SubagentName,
     },
-    WorkflowUnavailable {
-        id: WorkflowId,
-    },
     ScopeUnsupported {
         capability: ScopeCapability,
     },
@@ -121,7 +117,6 @@ pub enum AgentProfileDiagnostic {
 #[serde(tag = "kind", content = "identity", rename_all = "snake_case")]
 #[derive(schemars::JsonSchema)]
 pub enum ScopeCapability {
-    Workflow(WorkflowId),
     Goal,
     Scheduler,
     BuiltinTool(crate::runtime::identity::ToolId),
@@ -129,7 +124,6 @@ pub enum ScopeCapability {
 impl ScopeCapability {
     fn key(&self) -> String {
         match self {
-            Self::Workflow(id) => format!("workflow:{id}"),
             Self::Goal => "extension:goal".into(),
             Self::Scheduler => "extension:scheduler".into(),
             Self::BuiltinTool(id) => format!("builtin:{id}"),
@@ -161,7 +155,6 @@ impl AgentProfileDiagnostic {
             }
             Self::SkillUnavailable { name } => (3, name.clone()),
             Self::AgentUnavailable { name } => (5, name.to_string()),
-            Self::WorkflowUnavailable { id } => (6, id.to_string()),
             Self::ScopeUnsupported { capability } => (7, capability.key()),
         }
     }
@@ -521,15 +514,10 @@ pub fn resolve_agent_profile(
         .collect();
     let skills = select_skills(&profile.skills, authority.skills, &mut diagnostics);
     let mut workflows = BTreeSet::new();
-    for id in &profile.workflows {
-        let route = if authority.scope == AgentScope::OneShotChild {
-            diagnostics.push(AgentProfileDiagnostic::ScopeUnsupported {
-                capability: ScopeCapability::Workflow(id.clone()),
-            });
-            ToolRoute::blocked(ToolOwner::Workflow, None, RouteStatus::OutOfScope)
-        } else if let Some(&exposure) = authority.workflows.get(id) {
+    if authority.scope == AgentScope::Root {
+        for (id, &exposure) in authority.workflows {
             workflows.insert(id.clone());
-            ToolRoute::project(
+            let route = ToolRoute::project(
                 ToolOwner::Workflow,
                 Some(exposure.into()),
                 if profile.tools.mode == selection::CodeMode::Direct {
@@ -538,14 +526,11 @@ pub fn resolve_agent_profile(
                     SourceExposure::CodeMode
                 },
                 profile.tools.mode,
-            )
-        } else {
-            diagnostics.push(AgentProfileDiagnostic::WorkflowUnavailable { id: id.clone() });
-            ToolRoute::blocked(ToolOwner::Workflow, None, RouteStatus::Unresolved)
-        };
-        routes
-            .registered
-            .insert(crate::tools::native::workflow_tool_id(id), route);
+            );
+            routes
+                .registered
+                .insert(crate::tools::native::workflow_tool_id(id), route);
+        }
     }
     let mut extensions = profile.extensions.clone();
     if authority.scope == AgentScope::OneShotChild {
@@ -846,9 +831,6 @@ mod tests {
         );
         profile.skills = AgentSkillSelection::Exact(vec!["zeta".into(), "alpha".into()]);
         let agents = ["zeta", "alpha"].map(|name| SubagentName::parse(name).unwrap());
-        profile.workflows = ["zeta", "alpha"]
-            .map(|name| WorkflowId::parse(name).unwrap())
-            .into();
         let first = resolve(
             &profile,
             &only_read,
@@ -866,7 +848,7 @@ mod tests {
         .with_root_agents(&agents, &BTreeSet::new());
         assert_eq!(first, second);
         assert_eq!(first.tools.len(), 1);
-        assert_eq!(first.diagnostics.len(), 7);
+        assert_eq!(first.diagnostics.len(), 5);
         assert!(matches!(
             first.diagnostics[0],
             AgentProfileDiagnostic::Tool(ToolSelectionError::UnknownCapability { .. })

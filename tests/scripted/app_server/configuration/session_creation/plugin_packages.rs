@@ -130,12 +130,21 @@ fn endpoint(fixture: &Fixture) -> Arc<LocalExecutionEndpoint> {
         .unwrap()
 }
 
-fn resources(fixture: &Fixture) -> Arc<RuntimeResourceSnapshot> {
-    fixture
+async fn prepare_plugin(fixture: &Fixture) -> crate::runtime::workflow::InvocationResources {
+    let runtime = fixture
         .manager
         .configuration_runtime(&fixture.sessions[0].id)
-        .unwrap()
-        .runtime_resources()
+        .unwrap();
+    let resources = runtime.runtime_resources();
+    crate::runtime::workflow::InvocationResources::prepare(
+        runtime.capability(),
+        &resources,
+        &crate::runtime::workflow::WorkflowId::parse("inspect_plugin").unwrap(),
+        crate::runtime::ApprovalMode::FullAccess,
+        &CancellationSignal::new(),
+    )
+    .await
+    .unwrap()
 }
 
 fn retained(resources: &RuntimeResourceSnapshot) -> &Arc<RetainedPlugin> {
@@ -152,7 +161,10 @@ fn retained(resources: &RuntimeResourceSnapshot) -> &Arc<RetainedPlugin> {
 fn assert_executed(resources: &RuntimeResourceSnapshot, expected: &str) {
     let tool = resources
         .capability()
-        .script_definitions()
+        .available_tools()
+        .registrations()
+        .iter()
+        .map(|entry| &entry.definition)
         .find(|tool| tool.name == "mcp__fixture__tools__echo");
     assert_eq!(
         tool.as_ref().map(|tool| tool.description.as_str()),
@@ -186,8 +198,11 @@ async fn invoke(
     let tools = runtime.tool_runtime();
     let registration = resources
         .capability()
-        .script_registrations()
+        .available_tools()
+        .registrations()
+        .iter()
         .find(|entry| entry.definition.name == "mcp__fixture__tools__echo")
+        .cloned()
         .unwrap();
     let context = ToolExecutionContext::new(
         tools.conversation_id(),
@@ -259,7 +274,8 @@ async fn plug641_p3_new_client_gets_one_full_copy_and_hot_retain_reads_zero_asse
         let mut client = start_isolated_client(&fixture).await;
         fixture.load(0).await.unwrap().unwrap();
         let endpoint = endpoint(&fixture);
-        let old = resources(&fixture);
+        let old_invocation = Box::pin(prepare_plugin(&fixture)).await;
+        let old = old_invocation.snapshot.clone();
         let copy = retained(&old);
         let wire_bytes = endpoint.plugin_io.transferred_bytes.load(Relaxed);
         assert_eq!(
@@ -302,7 +318,8 @@ async fn plug641_p3_new_client_gets_one_full_copy_and_hot_retain_reads_zero_asse
         );
         std::fs::write(source.join("mcp.json"), b"invalid replacement").unwrap();
         reconcile(&fixture, &SourceTarget::User).await;
-        let warm = resources(&fixture);
+        let warm_invocation = Box::pin(prepare_plugin(&fixture)).await;
+        let warm = warm_invocation.snapshot.clone();
         assert_eq!(retained(&warm).root, copy.root);
         assert_executed(&warm, "original payload");
         assert_eq!(
@@ -325,7 +342,8 @@ async fn plug641_p3_workspace_copy_uses_no_wire_asset_chunks() {
         let mut client = fixture.start_execution(0).await;
         fixture.load(0).await.unwrap().unwrap();
         let endpoint = endpoint(&fixture);
-        let snapshot = resources(&fixture);
+        let snapshot_invocation = Box::pin(prepare_plugin(&fixture)).await;
+        let snapshot = snapshot_invocation.snapshot.clone();
         assert_executed(&snapshot, "workspace payload");
         assert_ne!(retained(&snapshot).root, original);
         assert_eq!(endpoint.plugin_io.workspace_copies.load(Relaxed), 1);
@@ -346,7 +364,8 @@ async fn plug641_p3_version_and_force_move_directory_and_adopted_binding() {
         package(&agents, Some("1"), "first");
         let mut client = fixture.start_execution(0).await;
         fixture.load(0).await.unwrap().unwrap();
-        let first = resources(&fixture);
+        let first_invocation = Box::pin(prepare_plugin(&fixture)).await;
+        let first = first_invocation.snapshot.clone();
         assert_executed(&first, "first");
         let first_copy = retained(&first);
         let data = data_path(&fixture, first_copy);
@@ -355,7 +374,8 @@ async fn plug641_p3_version_and_force_move_directory_and_adopted_binding() {
 
         package(&agents, Some("2"), "second");
         reconcile(&fixture, &SourceTarget::User).await;
-        let second = resources(&fixture);
+        let second_invocation = Box::pin(prepare_plugin(&fixture)).await;
+        let second = second_invocation.snapshot.clone();
         assert_ne!(second.revision(), first.revision());
         assert_ne!(
             second.capability().revision(),
@@ -374,7 +394,8 @@ async fn plug641_p3_version_and_force_move_directory_and_adopted_binding() {
             .reference;
         force_local_plugin_refresh(&agents, reference, None).unwrap();
         reconcile(&fixture, &SourceTarget::User).await;
-        let forced = resources(&fixture);
+        let forced_invocation = Box::pin(prepare_plugin(&fixture)).await;
+        let forced = forced_invocation.snapshot.clone();
         assert_ne!(forced.revision(), second.revision());
         assert_ne!(
             forced.capability().revision(),
@@ -668,7 +689,8 @@ async fn plug641_p3_uncertain_disconnect_never_replays_call() {
         package(&configure(&fixture, true), Some("1"), "dispatched");
         let mut client = fixture.start_execution(0).await;
         fixture.load(0).await.unwrap().unwrap();
-        let snapshot = resources(&fixture);
+        let snapshot_invocation = Box::pin(prepare_plugin(&fixture)).await;
+        let snapshot = snapshot_invocation.snapshot.clone();
         let data = data_path(&fixture, retained(&snapshot));
         let result = Box::pin(invoke(
             &fixture,
@@ -761,7 +783,8 @@ exec "$bin/client" "$@"
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         fixture.load(0).await.unwrap().unwrap();
-        let snapshot = resources(&fixture);
+        let snapshot_invocation = Box::pin(prepare_plugin(&fixture)).await;
+        let snapshot = snapshot_invocation.snapshot.clone();
         assert_ne!(retained(&snapshot).root, source);
         std::fs::write(package.join("value.txt"), "changed").unwrap();
         let result = Box::pin(invoke(&fixture, &snapshot, serde_json::json!({}))).await;

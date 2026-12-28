@@ -467,9 +467,10 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         openOwningSettings={openOwningSettings} conversationMode={conversationMode} setConversationMode={setConversationMode}/>
 
       {setup && setup.id === workspace && setup.authorityId === catalog?.authorityId && center.kind === 'new-conversation' &&
-        (setup.preview.pythonOmitted || setup.preview.pluginManifests.length > 0 || setup.preview.reviewMcp || setup.preview.reviewHooks) &&
+        (setup.preview.missingSetup.length > 0 || setup.preview.pythonOmitted || setup.preview.pluginManifests.length > 0 || setup.preview.reviewMcp || setup.preview.reviewHooks) &&
         <div role="status" className="notice flex flex-wrap items-center gap-2">
           {tx('workspace:managed.setup')}
+          {!!setup.preview.missingSetup.length && <Button size="sm" variant="outline" onClick={() => shell.send({ type: 'WORKFLOWS' })}>{tx('workspace:managed.reviewWorkflows')}</Button>}
           {setup.preview.pythonOmitted && <Button size="sm" variant="outline" onClick={() => shell.send({ type: 'RESOURCES', module: 'python' })}>{tx('workspace:managed.setupPython')}</Button>}
           {setup.preview.pluginManifests.length > 0 && <Button size="sm" variant="outline" onClick={() => shell.send({ type: 'RESOURCES', module: 'plugins' })}>{tx('workspace:managed.setupPlugins')}</Button>}
           {setup.preview.reviewMcp && <Button size="sm" variant="outline" onClick={() => shell.send({ type: 'RESOURCES', module: 'mcp' })}>{tx('workspace:managed.setupMcp')}</Button>}

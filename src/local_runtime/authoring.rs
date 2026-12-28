@@ -250,9 +250,9 @@ pub struct McpStartupPolicyLayer {
     pub wait_timeout_seconds: Option<Seconds>,
 }
 partial!(AgentProfileLayer {
-    description: String, model: ModelLayer,
-    context: ContextLayer,
-    workflows: Vec<crate::runtime::workflow::WorkflowId>
+    description: String,
+    model: ModelLayer,
+    context: ContextLayer
 });
 partial!(ContextLayer {
     time: crate::extensions::TimePreference
@@ -499,19 +499,6 @@ impl AgentProfileLayer {
         replace_units!(self, layer, "agent.", origin, origins;
             description, model
         );
-        if let Some(ids) = layer.workflows {
-            let target = self.workflows.get_or_insert_default();
-            if matches!(origin, Origin::Session { .. }) {
-                target.clear();
-            }
-            let lower = target.len();
-            for id in ids {
-                if !target[..lower].contains(&id) {
-                    target.push(id);
-                }
-            }
-            origins.insert("agent.workflows".into(), origin.clone());
-        }
         if let Some(context) = layer.context {
             let target = self.context.get_or_insert_default();
             replace_units!(target, context, "agent.context.", origin, origins; time);
@@ -600,7 +587,6 @@ impl RuntimeLayer {
             "mcp_startup_policy.wait_timeout_seconds",
             "agent.context.time",
             "subagents.max_concurrent",
-            "agent.workflows",
         ] {
             let mut parent = path;
             let mut owner = Origin::Builtin;
@@ -737,7 +723,7 @@ impl RuntimeLayer {
         }
         if let Some(layer) = self.agent {
             let mut profile = config.agent;
-            apply!(layer, profile, description, workflows);
+            apply!(layer, profile, description);
             if let Some(time) = layer.context.and_then(|context| context.time) {
                 profile.extensions.time = time;
             }

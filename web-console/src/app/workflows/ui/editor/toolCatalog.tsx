@@ -28,7 +28,10 @@ export function useToolCatalog() {
     loadSource: async (id: string, refresh = false) => {
       if (!catalog) return;
       const owner = signal();
-      if (catalog.sources.getSnapshot().status !== 'ready') await catalog.sources.load(false, owner);
+      const current = catalog.sources.getSnapshot();
+      if (current.status !== 'ready' || (refresh && !current.value.some(source => source.source_id === id))) {
+        await catalog.sources.load(refresh, owner);
+      }
       if (owner.aborted) return;
       const directory = catalog.sources.getSnapshot();
       const source = directory.status === 'ready' ? directory.value.find(source => source.source_id === id) : undefined;

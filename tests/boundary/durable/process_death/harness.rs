@@ -119,14 +119,13 @@ pub(crate) fn write_emulator_workflow_config(
         }
     });
     document["agent"]["model"]["model"] = serde_json::json!("emulator/workflow-model");
-    document["agent"]["workflows"] = serde_json::json!([]);
     crate::launch_fixture::write_document(
         &lab.root().join("rustx.toml"),
         &toml::to_string_pretty(&document).unwrap(),
     );
     crate::launch_fixture::write_document(
         &lab.workspace().join("rustx.toml"),
-        &format!("approval_mode = \"full_access\"\n[agent]\nworkflows = [\"{id}\"]\n"),
+        "approval_mode = \"full_access\"\n",
     );
 }
 

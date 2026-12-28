@@ -276,6 +276,71 @@ async fn workflow_output_requires_the_reserved_terminal_protocol() {
 }
 
 #[tokio::test]
+async fn workflow_output_retry_does_not_replenish_the_correction() {
+    let (result, _, _, adapter) = run_workflow_output_script(
+        vec![
+            workflow_output_turn(&[], Some("first")),
+            vec![ModelEvent::Failed {
+                error: crate::model::error::ModelError {
+                    kind: ModelErrorKind::Transport,
+                    message: "transient".into(),
+                    retry_disposition: crate::model::error::ModelRetryDisposition::Transient,
+                    retry_after_ms: None,
+                    provider_code: None,
+                    context_overflow: None,
+                    malformed_tool_proposal: None,
+                    timeout_phase: None,
+                    generation: None,
+                },
+            }],
+            workflow_output_turn(&[], Some("still no submission")),
+        ],
+        ToolRegistry::new(),
+    )
+    .await;
+    assert!(matches!(
+        result.outcome,
+        AttemptOutcome::Failed {
+            error: crate::events::types::AttemptFailure::Runtime {
+                error: crate::runtime::types::RuntimeError::MissingWorkflowOutput
+            }
+        }
+    ));
+    let requests = adapter.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        runtime_feedback(&requests[1]),
+        runtime_feedback(&requests[2])
+    );
+}
+
+#[tokio::test]
+async fn workflow_output_second_plain_final_is_terminal() {
+    let (result, latch, store, adapter) = run_workflow_output_script(
+        vec![
+            workflow_output_turn(&[], Some("first")),
+            workflow_output_turn(&[], Some("second")),
+        ],
+        ToolRegistry::new(),
+    )
+    .await;
+    assert!(matches!(
+        result.outcome,
+        AttemptOutcome::Failed {
+            error: crate::events::types::AttemptFailure::Runtime {
+                error: crate::runtime::types::RuntimeError::MissingWorkflowOutput
+            }
+        }
+    ));
+    assert_eq!(adapter.request_count(), 2);
+    assert_eq!(latch.committed_value(), None);
+    assert!(
+        !crate::durable::store::request::RequestStore::consume_workflow_correction(store.as_ref())
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn workflow_output_rejections_are_atomic_and_correctable() {
     let invalid = workflow_call(
         "workflow-invalid",
@@ -1475,6 +1540,12 @@ async fn activation_budget_charges_parallel_work_once_and_reserves_the_final_rep
             );
         }
         assert_eq!(store.activation_budget().unwrap().unwrap().calls, 100);
+        if workflow && !valid {
+            assert!(
+                store.consume_workflow_correction().unwrap(),
+                "an exhausted activation cannot request a correction"
+            );
+        }
         assert_eq!(
             event_history(store.as_ref())
                 .iter()

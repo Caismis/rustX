@@ -4,6 +4,7 @@ import { traceStateLabel } from '../../bindings/status-labels';
 import type { Translate } from '../../locale/translation';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness ui-trajectory/layout.ts; see PROVENANCE.md. */
 import type { AttemptId, CompactionMode, TraceContextKind, TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v105';
+import { workflowKey } from '../../bindings/workflow-children';
 import { workflowCalls, type WorkflowNodes, type WorkflowTraceNode } from './workflow';
 
 /** The Harness detail tab identities. Labels follow the locale; ids never do. */
@@ -364,8 +365,7 @@ export function displayUniverse(base: readonly TrajectoryDisplayItem[], current:
 
 function workflowNodeIdentity(node: Pick<WorkflowTraceNode, 'id' | 'instance'>): string {
   const { block, node: name, visit } = node.instance, { run, definition } = block;
-  return JSON.stringify([node.id, run.conversation_id, run.origin.type,
-    run.origin.type === 'tool' ? run.origin.attempt_id : run.origin.start_id, run.invocation,
+  return JSON.stringify([node.id, workflowKey(run),
     definition.workflow_id, definition.blocks, block.invocations, name, visit]);
 }
 

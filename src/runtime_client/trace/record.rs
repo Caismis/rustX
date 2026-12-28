@@ -31,6 +31,12 @@ impl TraceProjection<'_> {
             None
         };
         self.enrich_record(anchor, &mut facts)?;
+        if let Some(deadline) = &mut facts.workflow_deadline {
+            deadline.settled_at_millis = facts
+                .timing
+                .ended_at
+                .and_then(|at| at.timestamp_millis().try_into().ok());
+        }
         let AnchorFacts {
             id,
             position,
@@ -43,6 +49,8 @@ impl TraceProjection<'_> {
             native_id,
             agent_id,
             activation_id,
+            workflow_deadline,
+            workflow_run_id,
             activation_origin,
             originating_tool_call_id,
             message_id,
@@ -69,6 +77,8 @@ impl TraceProjection<'_> {
             native_id,
             agent_id,
             activation_id,
+            workflow_deadline,
+            workflow_run_id,
             activation_origin,
             originating_tool_call_id,
             message_id,

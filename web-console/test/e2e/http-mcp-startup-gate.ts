@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
-import { requireStartupLeaf, startupWait } from '../../../tui/test/support/mcp-startup-gate.ts';
+import { requireStartupHook, startupWait } from '../../../tui/test/support/mcp-startup-gate.ts';
 
 interface Session {
   id: string;
@@ -181,6 +181,14 @@ export async function startHttpMcpPeer(
         throw new Error(`HTTP MCP session did not settle: ${events.map(event => event.kind).join(', ')}`, { cause: error });
       }
     },
+    releaseSession(index: number) {
+      const session = [...sessions.values()][index];
+      if (session?.held.size !== 1) throw new Error('Expected one pending discovery');
+      for (const response of session.held) {
+        heldLists.get(response)!();
+        heldLists.delete(response);
+      }
+    },
     release(outcome?: { error: string }) {
       if (!heldLists.size) throw new Error('MCP discovery has not entered');
       for (const release of heldLists.values()) release(outcome);
@@ -189,12 +197,17 @@ export async function startHttpMcpPeer(
   };
 }
 
-export async function mcpHttpStartupGate(workspace: string, signal: AbortSignal, toolName = 'startup_echo') {
-  const peer = await startHttpMcpPeer(signal, undefined, toolName);
+export async function mcpHttpStartupGate(userRoot: string, signal: AbortSignal, pausedWorkspace?: string) {
+  const peer = await startHttpMcpPeer(signal);
   try {
-    mkdirSync(join(workspace, '.agents'), { recursive: true });
-    writeFileSync(join(workspace, '.agents/mcp.toml'), `[mcp_servers.startup]\nselection = [${JSON.stringify(toolName)}]\nurl = "${peer.url}"\n`);
-    requireStartupLeaf(workspace, toolName);
+    const server = `[mcp_servers.startup]\nselection = ["startup_echo"]\nurl = "${peer.url}"\n`;
+    mkdirSync(join(userRoot, '.agents'), { recursive: true });
+    writeFileSync(join(userRoot, '.agents/mcp.toml'), server);
+    requireStartupHook(userRoot);
+    if (pausedWorkspace) {
+      mkdirSync(join(pausedWorkspace, '.agents'), { recursive: true });
+      writeFileSync(join(pausedWorkspace, '.agents/mcp.toml'), server + 'paused = true\n');
+    }
     return peer;
   } catch (error) {
     await peer.close(error);

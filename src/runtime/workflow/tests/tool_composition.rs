@@ -125,7 +125,7 @@ async fn committed_completion_is_not_overwritten_by_later_cancel_or_deadline() {
     });
     let context = context.with_test_workflow(&program());
     let executor = crate::tools::native::test_workflow_executor(runtime, program());
-    let (result, facts) = drive_executor(executor, context, cancellation, Some(hook)).await;
+    let (result, facts) = drive_executor(executor, context, cancellation, Some(hook), None).await;
     assert_eq!(result.status, ToolExecutionStatus::Success);
     assert_eq!(facts, [] as [crate::tools::invocation::InvocationFact; 0]);
     let events = plane.store.read_events(None, 128).unwrap().events;
@@ -163,6 +163,10 @@ fn projection_rejects_oversized_or_missing_parts_without_parsing_text() {
     };
     assert!(super::super::tool::tool_result_project(&structured, &result, &node).is_err());
     result.content = Vec::new();
+    assert!(
+        super::super::tool::tool_result_project(&WorkflowToolResult::Text {}, &result, &node)
+            .is_err()
+    );
     assert!(super::super::tool::tool_result_project(&structured, &result, &node).is_err());
     result.content = vec![
         ToolResultContent::Json { value: json!("a") },
@@ -213,6 +217,7 @@ async fn a_broken_composite_without_owned_children_still_has_a_finite_control_gu
         ),
         context,
         cancellation,
+        None,
         None,
     ));
     started.wait_for(|count| *count == 1).await.unwrap();

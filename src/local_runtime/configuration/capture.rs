@@ -8,7 +8,7 @@ use super::{
     SourceScope, UserConfigManager, UserConfigSources, WorkspaceResourceAuthority,
     WorkspaceResourceIdentity, application, read_bounded, repair,
 };
-use crate::local_runtime::resource_directory::BoundDefinitions;
+use crate::local_runtime::resource_directory::{BoundDefinitions, WorkflowRevision};
 use crate::local_runtime::session_runtime_manager::{
     LocalExecutionEndpoint, WorkspaceDocumentSnapshot,
 };
@@ -17,12 +17,6 @@ use crate::local_runtime::session_runtime_manager::{
 enum ResourceSource<'a> {
     Authored,
     Bound(&'a std::sync::Arc<LocalExecutionEndpoint>),
-}
-
-#[derive(Default)]
-struct RetainedResources<'a> {
-    python: Option<crate::runtime::resources::ManagedPythonCatalog>,
-    membership: Option<&'a ProspectiveSessionConfig>,
 }
 
 enum WorkspaceDocument<'a> {
@@ -176,7 +170,7 @@ impl UserConfigManager {
             request,
             credentials,
             None,
-            RetainedResources::default(),
+            None,
             &mut application::BoundSourceReads::default(),
             || {},
         )
@@ -191,7 +185,7 @@ impl UserConfigManager {
             request,
             None,
             Some(workspace),
-            RetainedResources::default(),
+            None,
             &mut application::BoundSourceReads::default(),
             || {},
         )
@@ -211,7 +205,7 @@ impl UserConfigManager {
             &user,
             SourceScope::User,
             &self.resource_io,
-            Some(&mut super::super::resource_directory::WorkflowRevision::default()),
+            Some(&mut WorkflowRevision::Unobserved),
         );
         if !super::super::resource_directory::same_capture(revisions.get(&user)?, &actual)
             || BoundDefinitions::capture(endpoint)
@@ -364,53 +358,13 @@ impl UserConfigManager {
         prefetched_python: Option<crate::runtime::resources::ManagedPythonCatalog>,
         observed: &mut application::BoundSourceReads,
     ) -> Result<application::CapturedApplication, String> {
-        self.capture_session_resources(
-            input,
-            credentials,
-            workspace,
-            RetainedResources {
-                python: prefetched_python,
-                membership: None,
-            },
-            observed,
-        )
-    }
-
-    pub(in crate::local_runtime) fn capture_session_membership(
-        &self,
-        input: &SessionConfigInput,
-        credentials: &crate::credentials::CredentialSnapshot,
-        workspace: &std::sync::Arc<LocalExecutionEndpoint>,
-        previous: Option<&ProspectiveSessionConfig>,
-        observed: &mut application::BoundSourceReads,
-    ) -> Result<application::CapturedApplication, String> {
-        self.capture_session_resources(
-            input,
-            credentials,
-            Some(workspace),
-            RetainedResources {
-                python: None,
-                membership: previous,
-            },
-            observed,
-        )
-    }
-
-    fn capture_session_resources(
-        &self,
-        input: &SessionConfigInput,
-        credentials: &crate::credentials::CredentialSnapshot,
-        workspace: Option<&std::sync::Arc<LocalExecutionEndpoint>>,
-        retained: RetainedResources<'_>,
-        observed: &mut application::BoundSourceReads,
-    ) -> Result<application::CapturedApplication, String> {
         let mut default = input.clone();
         default.model = None;
         let mut captured = self.capture_application_with_workspace(
             &default,
             Some(credentials),
             workspace,
-            retained,
+            prefetched_python,
             observed,
             || {},
         )?;
@@ -431,7 +385,7 @@ impl UserConfigManager {
             request,
             credentials,
             None,
-            RetainedResources::default(),
+            None,
             &mut application::BoundSourceReads::default(),
             after_layers,
         )
@@ -442,7 +396,7 @@ impl UserConfigManager {
         request: &SessionConfigInput,
         credentials: Option<&crate::credentials::CredentialSnapshot>,
         workspace: Option<&std::sync::Arc<LocalExecutionEndpoint>>,
-        retained: RetainedResources<'_>,
+        prefetched_python: Option<crate::runtime::resources::ManagedPythonCatalog>,
         observed: &mut application::BoundSourceReads,
         after_layers: impl FnOnce(),
     ) -> Result<application::CapturedApplication, String> {
@@ -469,19 +423,6 @@ impl UserConfigManager {
         let policy_effective = layers.merged.clone();
         let process = layers.merged.app_server.clone().unwrap_or_default();
         process.validate()?;
-        let previous = retained.membership.filter(|source| {
-            source.locations == layers.locations
-                && source.input.authoring == request.authoring
-                && workspace.is_some_and(|endpoint| {
-                    source.workflow_client == Some(endpoint.plugin_pair_revision())
-                        && super::super::workflow_resources::selection_unchanged(
-                            &source.workflows,
-                            &policy.agent.workflows,
-                            endpoint,
-                            &self.sources.home_directory.join("rustx/.agents"),
-                        )
-                })
-        });
         let context = self
             .resolve_captured_layers(
                 layers,
@@ -489,7 +430,6 @@ impl UserConfigManager {
                 credentials,
                 workspace,
                 request.authoring.session_resources.as_ref(),
-                previous,
             )
             .and_then(|capture| {
                 capture
@@ -503,10 +443,7 @@ impl UserConfigManager {
                     request,
                     capture,
                     workspace.map_or(ResourceSource::Authored, ResourceSource::Bound),
-                    RetainedResources {
-                        python: retained.python,
-                        membership: previous,
-                    },
+                    prefetched_python,
                     observed,
                 )
             })
@@ -547,7 +484,7 @@ impl UserConfigManager {
             request,
             resolved,
             ResourceSource::Authored,
-            RetainedResources::default(),
+            None,
             &mut application::BoundSourceReads::default(),
         )?;
         self.verify_documents(&documents, &prospective.source_revisions)?;
@@ -565,7 +502,6 @@ impl UserConfigManager {
             None,
             None,
             request.authoring.session_resources.as_ref(),
-            None,
         )?;
         let config = &capture.config;
         let (primary, auxiliary) = crate::model::session::analyze_session_model_config(
@@ -683,13 +619,6 @@ impl UserConfigManager {
         let mut provenance = BTreeMap::new();
         let scoped_plugins =
             [&user, &project].map(|layer| layer.plugin_packages.clone().unwrap_or_default());
-        let scoped_workflows = [&user, &project].map(|layer| {
-            layer
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.workflows.clone())
-                .unwrap_or_default()
-        });
         for (layer, origin) in [
             (
                 user,
@@ -768,7 +697,6 @@ impl UserConfigManager {
                 identity,
                 merged,
                 provenance,
-                scoped_workflows,
                 scoped_plugins,
                 plugin_catalogs,
             },
@@ -864,7 +792,6 @@ impl UserConfigManager {
         credentials: Option<&crate::credentials::CredentialSnapshot>,
         workspace_endpoint: Option<&std::sync::Arc<LocalExecutionEndpoint>>,
         session_resources: Option<&super::super::session_inputs::SessionResources>,
-        previous: Option<&ProspectiveSessionConfig>,
     ) -> Result<SourceCapture, LaunchFailure> {
         let LayerCapture {
             mut revisions,
@@ -872,7 +799,6 @@ impl UserConfigManager {
             identity,
             merged,
             mut provenance,
-            scoped_workflows,
             scoped_plugins: [user_plugins, workspace_plugins],
             mut plugin_catalogs,
         } = capture;
@@ -893,8 +819,7 @@ impl UserConfigManager {
                 .map_err(|error| LaunchFailure::from(error.to_string()))?;
         }
         let workspace_endpoint = workspace_endpoint.map(std::sync::Arc::as_ref);
-        let mut user_workflow_revision =
-            previous.map_or_else(Default::default, |source| source.user_workflow_revision);
+        let mut user_workflow_revision = WorkflowRevision::Unobserved;
         for (root, scope) in [(
             self.sources.home_directory.join("rustx/.agents"),
             SourceScope::User,
@@ -1114,7 +1039,6 @@ impl UserConfigManager {
         RuntimeLayer::record_default_origins(&config, &mut provenance);
         provenance.insert("runtime_root".into(), self.runtime_root_origin.clone());
         Ok(SourceCapture {
-            user_workflow_revision,
             definitions,
             diagnostics,
             revisions,
@@ -1124,7 +1048,6 @@ impl UserConfigManager {
             config,
             models,
             provenance,
-            scoped_workflows,
             plugin_catalogs,
             plugin_bindings,
             plugin_mcp_servers,
@@ -1136,13 +1059,12 @@ impl UserConfigManager {
         request: &SessionConfigInput,
         resolved: SourceCapture,
         resource_source: ResourceSource<'_>,
-        retained: RetainedResources<'_>,
+        prefetched_python: Option<crate::runtime::resources::ManagedPythonCatalog>,
         observed: &mut application::BoundSourceReads,
     ) -> Result<ProspectiveSessionConfig, LaunchFailure> {
         crate::package_io::check_cancelled(&self.resource_io)
             .map_err(|error| LaunchFailure::from(error.to_string()))?;
         let SourceCapture {
-            user_workflow_revision,
             definitions: mut resource_definitions,
             mut diagnostics,
             mut revisions,
@@ -1152,7 +1074,6 @@ impl UserConfigManager {
             mut config,
             models,
             provenance,
-            scoped_workflows,
             plugin_catalogs,
             plugin_bindings,
             plugin_mcp_servers,
@@ -1168,13 +1089,7 @@ impl UserConfigManager {
         let workflow_client = workspace_endpoint.map(|endpoint| endpoint.plugin_pair_revision());
         let authored_workspace = authored_identity.map(|_| locations.workspace.as_path());
         let bound_definitions = workspace_endpoint
-            .map(|endpoint| {
-                if retained.membership.is_some() {
-                    BoundDefinitions::capture_agents(endpoint)
-                } else {
-                    BoundDefinitions::capture(endpoint)
-                }
-            })
+            .map(|endpoint| BoundDefinitions::capture(endpoint))
             .transpose()
             .map_err(LaunchFailure::resource)?;
         let definitions_workspace =
@@ -1195,56 +1110,25 @@ impl UserConfigManager {
             .map(|endpoint| BoundInstructions::read(endpoint, &locations.workspace, observed))
             .transpose()?;
         let session_resources = request.authoring.session_resources.as_ref();
-        let selected = config.agent.workflows.clone();
-        let mut workflows = if let Some(previous) = retained.membership {
-            let root = locations.workspace.join(".agents/workflows");
-            revisions.insert(
-                root.clone(),
-                previous
-                    .source_revisions
-                    .get(&root)
-                    .ok_or("missing Workspace Workflow revision")?
-                    .clone(),
-            );
-            previous.workflows.as_ref().clone()
-        } else {
-            self.workflow_cache
-                .load(
-                    definitions_workspace,
-                    &host.home_directory.join("rustx/.agents"),
-                    bound_definitions.as_ref(),
-                )
-                .map_err(LaunchFailure::resource)?
-        };
+        let mut workflows = self
+            .workflow_cache
+            .load(
+                definitions_workspace,
+                &host.home_directory.join("rustx/.agents"),
+                bound_definitions.as_ref(),
+            )
+            .map_err(LaunchFailure::resource)?;
         if let Some(resources) = session_resources {
-            if retained.membership.is_none() {
-                workflows = super::super::workflow_resources::apply_session(workflows, resources)
-                    .map_err(LaunchFailure::resource)?;
-            }
+            workflows = super::super::workflow_resources::apply_session(workflows, resources)
+                .map_err(LaunchFailure::resource)?;
+            workflows.authorize_session_definitions(resources.workflows.keys());
             let bytes = serde_json::to_vec(resources).map_err(|error| error.to_string())?;
             revisions.insert(
                 super::super::session_inputs::RESOURCES_DOCUMENT.into(),
                 super::super::settings::revision(Some(&bytes)),
             );
         }
-        workflows.clear_plugins();
-        let session_workflows = matches!(
-            provenance.get("agent.workflows"),
-            Some(Origin::Session { .. })
-        )
-        .then(|| config.agent.workflows.clone());
-        if let Some(selection) = &session_workflows {
-            workflows.authorize_session_definitions(selection);
-        }
-        config.agent.workflows.retain(|id| {
-            workflows.enabled_by_owning_scope(
-                id,
-                &scoped_workflows[0],
-                &scoped_workflows[1],
-                session_workflows.as_deref(),
-            )
-        });
-        plugin_bindings.mount_workflows(&plugin_catalogs, &mut config, &mut workflows)?;
+        plugin_bindings.mount_workflows(&plugin_catalogs, &mut workflows)?;
         let skill_workspace =
             workspace_endpoint.map_or(authored_workspace, |_| Some(locations.workspace.as_path()));
         let skill_sources = skill_workspace.map_or_else(
@@ -1296,7 +1180,7 @@ impl UserConfigManager {
             .admit_plugin_packages(plugin_skill_packages(&plugin_catalogs, &plugin_bindings));
         let skills = crate::skills::SkillSnapshot::from_discovery(skill_discovery.clone());
         let python_user = host.home_directory.join("rustx/.agents");
-        let managed_python = if let Some(catalog) = retained.python {
+        let managed_python = if let Some(catalog) = prefetched_python {
             catalog
         } else if let Some(endpoint) = workspace_endpoint {
             super::super::managed_python_resources::discover_bound(endpoint, &self.resource_io)
@@ -1395,7 +1279,7 @@ impl UserConfigManager {
             running_jobs: false,
             running_delegates: false,
             admitted_agents: subagents.names().into_iter().cloned().collect(),
-            admitted_workflows: workflows.enabled_exposures(),
+            admitted_workflows: workflows.requestable_exposures(),
             delegated_skills: super::super::composition::delegated_skill_selections(
                 &config, &subagents, &workflows,
             ),
@@ -1515,22 +1399,8 @@ impl UserConfigManager {
         }
         if workspace_endpoint
             .is_some_and(|endpoint| Some(endpoint.plugin_pair_revision()) != workflow_client)
-            || retained
-                .membership
-                .is_some_and(|previous| previous.workflow_client != workflow_client)
         {
             return Err("Workflow execution Client changed during capture; rescan to retry".into());
-        }
-        if retained.membership.is_some()
-            && let Some(endpoint) = workspace_endpoint
-            && !super::super::workflow_resources::selection_unchanged(
-                &workflows,
-                &selected,
-                endpoint,
-                &user_resource_root,
-            )
-        {
-            return Err("Workflow sources changed during capture; rescan to retry".into());
         }
         for (root, scope) in
             std::iter::once((host.home_directory.join("rustx/.agents"), SourceScope::User)).chain(
@@ -1539,9 +1409,7 @@ impl UserConfigManager {
                     .map(|root| (root.join(".agents"), SourceScope::Workspace)),
             )
         {
-            let mut workflow_revision = retained
-                .membership
-                .map_or_else(Default::default, |_| user_workflow_revision);
+            let mut workflow_revision = WorkflowRevision::Unobserved;
             let actual = super::super::resource_directory::resource_revision(
                 &root,
                 scope,
@@ -1672,7 +1540,6 @@ impl UserConfigManager {
             plugin_binding_revision(source_manifest_revision(&revisions), &plugin_bindings);
         Ok(ProspectiveSessionConfig {
             workflow_client,
-            user_workflow_revision,
             component_revisions: [
                 application::ApplyUnit::ExecutionPolicy,
                 application::ApplyUnit::SharedCapacity,

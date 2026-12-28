@@ -834,10 +834,12 @@ fn activation_budget_survives_reopen_retries_and_failed_starts() {
     assert_eq!(initial.activation, activation);
     assert_eq!(initial.calls, 0);
     let first = selected(&child, "initial");
+    assert!(child.consume_workflow_correction().unwrap());
     start(&child, &first);
     drop(child);
     let child = SqliteConversationStore::open(id, &path).unwrap();
     let replay = start(&child, &first);
+    assert!(!child.consume_workflow_correction().unwrap());
     assert_eq!(
         replay.disposition,
         crate::ModelTurnStartCommitDisposition::IdempotentReplay

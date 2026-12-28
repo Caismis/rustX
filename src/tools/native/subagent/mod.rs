@@ -223,7 +223,6 @@ mod tests {
                     inherit_project_instructions: true,
                     permissions: None,
                     extensions: crate::extensions::NativeAgentExtensions::none(),
-                    workflows: std::collections::BTreeSet::default(),
                 },
                 std::path::PathBuf::from("/w/research.md"),
             )
@@ -240,7 +239,6 @@ mod tests {
                     inherit_project_instructions: true,
                     permissions: None,
                     extensions: crate::extensions::NativeAgentExtensions::none(),
-                    workflows: std::collections::BTreeSet::default(),
                 },
                 std::path::PathBuf::from("/w/explore.md"),
             )
@@ -421,7 +419,6 @@ chat_reasoning_replay = "omit"
                 hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: false,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
                 permissions: None,
             },
             workspace_root.join("reviewer.md"),

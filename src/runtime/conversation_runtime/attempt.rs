@@ -14,6 +14,7 @@ pub(crate) enum NativeAttemptOutcome {
     TimedOut,
     LimitExceeded,
     ModelFailed,
+    MissingWorkflowOutput,
     RuntimeFailed,
 }
 
@@ -28,6 +29,12 @@ impl NativeAttemptOutcome {
             AttemptOutcome::Failed {
                 error: AttemptFailure::Model { .. },
             } => Self::ModelFailed,
+            AttemptOutcome::Failed {
+                error:
+                    AttemptFailure::Runtime {
+                        error: crate::runtime::types::RuntimeError::MissingWorkflowOutput,
+                    },
+            } => Self::MissingWorkflowOutput,
             AttemptOutcome::Failed {
                 error: AttemptFailure::Runtime { .. },
             } => Self::RuntimeFailed,

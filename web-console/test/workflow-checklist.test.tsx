@@ -64,10 +64,11 @@ it('words why the native admission blocks a node', () => {
     { path: 'block.nodes.start', reason: { kind: 'tool', detail: { kind: 'source_unavailable', selector: 'exa/web_fetch_exa', source: 'exa', reason: { kind: 'unprepared' } } } },
   ] } };
   const start = checklist(document, blocked).find(item => item.node === 'start')!;
-  expect(start.messages).toEqual([{ text: { kind: 'dependency', failure: blocked.dependencies.status === 'blocked' && blocked.dependencies.diagnostics[0].reason }, field: undefined }]);
+  expect(start.messages).toEqual([{ text: { kind: 'dependency', path: 'block.nodes.start', failure: blocked.dependencies.status === 'blocked' && blocked.dependencies.diagnostics[0].reason }, field: undefined }]);
   render(<Checklist items={[start]} onGo={() => {}} />);
   fireEvent.click(screen.getByRole('button', { name: /Checklist/ }));
-  expect(screen.getByText('Tool source exa is not connected yet')).toBeTruthy();
+  expect(screen.getByText('block.nodes.start')).toBeTruthy();
+  expect(screen.getByText('exa/web_fetch_exa is unprepared. It will be prepared on first use.')).toBeTruthy();
 });
 
 it('changes a node in place, keeping its incoming connection and its ordinary exit', () => {

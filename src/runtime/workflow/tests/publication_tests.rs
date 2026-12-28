@@ -21,6 +21,7 @@ fn t10_t14_failed_workflow_append_does_not_release_uncommitted_source_revisions(
         }));
     let call = ToolCallId::new("failed-source-publication");
     runtime.read_model.register(read_model::WorkflowRunView {
+        deadline: None,
         id: id.clone(),
         workflow_id: program.id().clone(),
         program_digest: program.digest.clone(),
@@ -35,6 +36,7 @@ fn t10_t14_failed_workflow_append_does_not_release_uncommitted_source_revisions(
         model_calls_consumed: 0,
     });
     let fact = RuntimeEvent::WorkflowStarted {
+        deadline: None,
         tool_call_id: Some(call),
         workflow_id: program.id().clone(),
         run_id: id,

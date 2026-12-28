@@ -866,6 +866,23 @@ impl ToolRegistration {
         self
     }
 
+    pub(crate) fn validated_arguments(
+        &self,
+        arguments: &serde_json::Value,
+        elevation_reason: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let normalized = (self.normalizer)(arguments)?;
+        let validator = self.business.validator().map_err(ToString::to_string)?;
+        validate_with(
+            validator,
+            &self.definition.input_schema,
+            &normalized,
+            elevation_reason,
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(normalized)
+    }
+
     pub(crate) fn prepare_fixed(
         &self,
         id: crate::tools::types::ToolInvocationId,
@@ -1325,7 +1342,7 @@ impl ToolRegistry {
         elevation_reason: Option<String>,
         arguments: &serde_json::Value,
     ) -> PreflightOutcome {
-        let normalized = match (entry.normalizer)(arguments) {
+        let normalized = match entry.validated_arguments(arguments, elevation_reason.as_deref()) {
             Ok(arguments) => arguments,
             Err(error) => {
                 return PreflightOutcome::Rejected {
@@ -1335,28 +1352,6 @@ impl ToolRegistry {
                 };
             }
         };
-        let validator = match entry.business.validator() {
-            Ok(validator) => validator,
-            Err(error) => {
-                return PreflightOutcome::Rejected {
-                    tool_id: entry.definition.id.clone(),
-                    origin: entry.definition.origin.clone(),
-                    error: error.to_string(),
-                };
-            }
-        };
-        if let Err(error) = validate_with(
-            validator,
-            &entry.definition.input_schema,
-            &normalized,
-            elevation_reason.as_deref(),
-        ) {
-            return PreflightOutcome::Rejected {
-                tool_id: entry.definition.id.clone(),
-                origin: entry.definition.origin.clone(),
-                error: error.to_string(),
-            };
-        }
         let mut prepared = PreparedInvocation {
             invocation: ToolInvocation {
                 id,

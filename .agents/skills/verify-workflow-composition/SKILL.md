@@ -23,6 +23,7 @@ Compare the first divergent step with the corresponding Rust witness. Reproduce 
 
 | Rule | Rust boundary | Witness |
 | --- | --- | --- |
+| AllDependenciesBeforeEffects | `InvocationResources::prepare` in `src/runtime/workflow/admission.rs` requires admission of every branch before dispatch. | `workflow_discovery_is_cold_and_admission_prepares_only_selected_sources`, `release_check_reports_both_blockers_before_dispatch`, `invalid_fixed_arguments_in_an_inactive_branch_block_the_first_call` |
 | SharedBudget | `admit` in `src/runtime/workflow/execution.rs` charges the shared run budget under a lock. Finish leaves cumulative charges intact. | `shared_admission_counts_agents_separately_and_rejection_commits_nothing`, `sibling_agents_share_one_budget_across_serial_graph_waves` |
 | OnlyLeaves | `src/runtime/workflow/tool.rs` filters fixed tools by eligibility and foreground policy. Agents enter through their own node type. | `fixed_admission_rejects_orchestration_background_and_composite_leaves`, `agent_tool_branch_return_uses_committed_typed_binding` |
 | UnknownDominates | `tool.rs` converts unproven terminality into OutcomeUnknown when the nested settlement guard expires. | `nested_control_guard_failure_preserves_unknown_instead_of_outer_timeout` |
@@ -30,7 +31,7 @@ Compare the first divergent step with the corresponding Rust witness. Reproduce 
 
 ## Bounds and assumptions
 
-TLC explores two competing agent siblings, one agent allowance, a fixed leaf and a forbidden composite candidate. A successful path joins one agent and one leaf. The second agent represents an alternative contender for the last allowance. Expire models the outer deadline. GuardFailure ends the local wait without establishing physical settlement. The model omits tool payloads, permissions and elapsed time.
+Two inspections represent an initial dependency and a final branch that may have a missing reference. Lean generalizes this check to any dependency count. TLC explores two competing agent siblings, one agent allowance, a fixed leaf and a forbidden composite candidate. A successful path joins one agent and one leaf. The second agent represents an alternative contender for the last allowance. Expire models the outer deadline. GuardFailure ends the local wait without establishing physical settlement. The model omits tool payloads, permissions and elapsed time.
 
 Lean checks atomic rejection at the agent limit, a leaf step charge independent of that limit and unknown status through deadline arbitration. It assumes node classification is correct.
 

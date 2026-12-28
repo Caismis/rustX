@@ -358,10 +358,17 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   }
   const workflowPanels = (selected: typeof runs) => selected.filter(run => !workflowDeliveries.has(workflowKey(run.id)))
     .map(run => <WorkflowRunPanel key={workflowKey(run.id)} run={run} pending={snapshot.pending_interactions}/>);
-  const invocationPanels = (owner: StepMessageHead['owner'] | null, tools: readonly ForegroundToolExecution[] = [], blocks: readonly (AssistantContentBlock | InFlightBlock)[] = []) =>
-    workflowPanels(runs.filter(run => owner?.conversation_id === run.id.conversation_id && run.id.origin.type === 'tool'
-      && owner.attempt_id === run.id.origin.attempt_id && run.tool_call_id != null
-      && (tools.some(tool => tool.call_id === run.tool_call_id) || blocks.some(block => block.type === 'tool_call' && ('id' in block ? block.id : block.call_id) === run.tool_call_id))));
+  const invocationPanels = (owner: StepMessageHead['owner'] | null, messageId?: string | null,
+    tools: readonly ForegroundToolExecution[] = [], blocks: readonly (AssistantContentBlock | InFlightBlock)[] = []) =>
+    workflowPanels(runs.filter(run => {
+      const { origin } = run.id;
+      if (owner?.conversation_id !== run.id.conversation_id || origin.type === 'scheduled' || owner.attempt_id !== origin.attempt_id) return false;
+      const occurrence = origin.type === 'programmatic' ? origin.parent : origin.occurrence;
+      if (occurrence) return tools.some(tool => (tool.message_id ?? messageId) === occurrence.assistant_message_id && tool.block_index === occurrence.block_index)
+        || (messageId === occurrence.assistant_message_id && blocks[occurrence.block_index]?.type === 'tool_call');
+      return run.tool_call_id != null && (tools.some(tool => tool.call_id === run.tool_call_id)
+        || blocks.some(block => block.type === 'tool_call' && ('id' in block ? block.id : block.call_id) === run.tool_call_id));
+    }));
   const transcriptPositions = [...entries.map(entry => entry.cursor), ...descriptorPositions.map(row => row.cursor)];
   const trailingCompaction = durableFlow.filter(node => node.kind === 'compaction' && transcriptPositions.every(cursor => BigInt(node.marker.head.transcript_anchor) >= BigInt(cursor))).at(-1);
   const pendingMessages = !history?.window ? messages.filter(message => !durableIds.has(message.id) && message.role !== 'tool'
@@ -649,7 +656,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
           {!collapsed && withTurnMentions(descriptorTurnKey, <DescriptorContent descriptor={descriptor} stopped={stoppedDraft(descriptorProvenance(descriptor))} editor={user.editor} actions={user.actions && <div className={turnTailCss.actions} data-clock="start">{user.actions}</div>}/>)}
           {descriptorResponse(descriptor)}
           {!collapsed && descriptor.tool_calls.map(tool=><Tool key={`${canonicalLocatorKey(tool.occurrence.locator)}:${tool.block_index}`} tool={tool}/>)}
-          {invocationPanels(descriptor.turn_process, descriptor.tool_calls)}
+          {invocationPanels(descriptor.turn_process, descriptor.identity, descriptor.tool_calls)}
         </section>;
       }
       if (node.kind === 'accepted') return submissionBubble(node.submission);
@@ -670,7 +677,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
         const descriptor = allDescriptors.find(item => item.identity === message.id);
         const grouped = steps.get(headStepSeatKey(message.id));
         const tools = toolsOfHead(head);
-        const panels = invocationPanels(head.owner, tools, head.blocks ?? (message.role === 'assistant' ? message.content : []));
+        const panels = invocationPanels(head.owner, message.id, tools, head.blocks ?? (message.role === 'assistant' ? message.content : []));
         if (!panels.length && grouped?.length === 0 && !requestFeedback?.messages.has(message.id) && !descriptor?.completed_response) return null;
         const childUser = !!receiver && isUserBubble(message, receiver.parent_agent_id);
         const response = message.role === 'assistant' && (grouped ? grouped.some(piece => piece.kind === 'reply') : (head.blocks ?? message.content).some(block => block.type === 'text' || block.type === 'refusal'));
@@ -683,7 +690,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       if (node.kind === 'streaming') {
         const tools = snapshot.attempt?.foreground?.filter(tool => tool.message_id === node.streaming.message_id) ?? [];
         const grouped = steps.get(headStepSeatKey(node.streaming.message_id));
-        const panels = invocationPanels(activeOwner, tools, node.streaming.blocks);
+        const panels = invocationPanels(activeOwner, node.streaming.message_id, tools, node.streaming.blocks);
         if (!panels.length && grouped?.length === 0 && !requestFeedback?.messages.has(node.streaming.message_id)) return null;
         const response = grouped ? grouped.some(piece => piece.kind === 'reply') : node.streaming.blocks?.some(block => block.type === 'text' || block.type === 'refusal');
         return <div className={`${chatCss.flowItem} ${chatCss.flow}`} data-chat-group-part={response ? 'response' : undefined} key={retrySeat(node.streaming.message_id) ?? `message:${node.streaming.message_id}`}><MessageSeat key="seat" id={retrySeat(node.streaming.message_id) ?? `message:${node.streaming.message_id}`}
@@ -715,6 +722,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
         const code = failure?.type === 'model' ? failure.kind : error?.type;
         const message = failure?.type === 'model'
           ? failure.kind === 'authentication' ? tx('agent:failure.auth') : failure.message
+          : error?.type === 'missing_workflow_output' ? tx('agent:failure.missing-workflow-output')
           : error ? 'message' in error ? error.message : 'reason' in error ? error.reason : tx('agent:failure.malformed-tool-call-limit', { batches: error.batches })
             : tx('agent:failure.unavailable');
         return <div key={entryIdentity(entry)} data-chat-anchor-key={entryIdentity(entry)} data-chat-turn-owner={turnAnchor(turn)}>
@@ -745,7 +753,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       const entrySeat = group?.seat?.kind === 'entry' && group.seat.cursor === entry.cursor && firstHeader(key!);
       const statusSeat = statusRows.some(row => row.header);
       const batch = entry.item.type === 'message' ? steering.rows.get(entry.item.message.id) : undefined;
-      const runPanels = invocationPanels(entry.turn_process, entry.tool_calls, entry.item.type === 'message' && entry.item.message.role === 'assistant' ? entry.item.message.content : []);
+      const runPanels = invocationPanels(entry.turn_process, entry.item.type === 'message' ? entry.item.message.id : undefined, entry.tool_calls, entry.item.type === 'message' && entry.item.message.role === 'assistant' ? entry.item.message.content : []);
       const feedback = entry.item.type === 'message' ? requestFeedback?.messages.get(entry.item.message.id)
         : undefined;
       // An entry whose rows all render in an earlier step group keeps no seat of its own.

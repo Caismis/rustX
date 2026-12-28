@@ -86,7 +86,7 @@ impl ProfileMetadata {
             running_jobs: false,
             running_delegates: false,
             admitted_agents: self.agents.names().into_iter().cloned().collect(),
-            admitted_workflows: self.workflows.enabled_exposures(),
+            admitted_workflows: self.workflows.requestable_exposures(),
             delegated_skills: composition::delegated_skill_selections(
                 &self.config,
                 &self.agents,
@@ -158,9 +158,7 @@ impl UserConfigManager {
         let workspace = target.workspace();
 
         let mut workflows = workflow_resources::load(workspace, &root).ok()?;
-        bindings
-            .mount_workflows(catalogs, &mut config, &mut workflows)
-            .ok()?;
+        bindings.mount_workflows(catalogs, &mut workflows).ok()?;
         let python =
             managed_python_resources::discover_controlled(workspace, &root, &self.resource_io)
                 .ok()?;

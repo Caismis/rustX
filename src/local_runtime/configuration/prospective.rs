@@ -9,24 +9,22 @@ impl ProspectiveSessionConfig {
     ) -> std::collections::BTreeSet<crate::runtime::subagent::SubagentName> {
         let mut names: std::collections::BTreeSet<_> =
             self.config.agent.agents.iter().cloned().collect();
-        for id in &self.config.agent.workflows {
-            if let Some(entry) = self.workflows.entries().get(id) {
-                if entry
+        for entry in self.workflows.entries().values() {
+            if entry
+                .source
+                .agent_nodes()
+                .iter()
+                .any(|node| self.subagents.get(&node.profile).is_none())
+            {
+                continue;
+            }
+            names.extend(
+                entry
                     .source
                     .agent_nodes()
                     .iter()
-                    .any(|node| self.subagents.get(&node.profile).is_none())
-                {
-                    continue;
-                }
-                names.extend(
-                    entry
-                        .source
-                        .agent_nodes()
-                        .iter()
-                        .map(|node| node.profile.clone()),
-                );
-            }
+                    .map(|node| node.profile.clone()),
+            );
         }
         names
     }
@@ -44,12 +42,8 @@ impl ProspectiveSessionConfig {
         config.mcp_startup_policy = super::super::config::McpStartupPolicyDocument::default();
         config.subagents = super::super::config::SubagentsDocument::default();
         config.agent.model = None;
-        let demand = super::super::composition::admitted_source_demand(
-            &config,
-            &self.subagents,
-            &self.workflows,
-            self.managed_python.clone(),
-        );
+        let demand =
+            super::super::composition::admitted_source_demand(&config, self.managed_python.clone());
         config.plugin_packages.clear();
         config.hooks.clear();
         config.hook_grants.clear();
@@ -72,14 +66,8 @@ impl ProspectiveSessionConfig {
                 include(&agent.profile().tools);
             }
         }
-        for id in &config.agent.workflows {
-            if let Some(entry) = self.workflows.entries().get(id) {
-                for node in entry.source.agent_nodes() {
-                    if let Some(agent) = self.subagents.get(&node.profile) {
-                        include(agent.tools());
-                    }
-                }
-            }
+        for entry in self.workflows.entries().values() {
+            selected.extend(entry.source.required_sources().cloned());
         }
         config.mcp_servers.retain(|id, _| {
             let id = crate::capabilities::ToolSourceId::Mcp(id.clone());
@@ -107,17 +95,24 @@ impl ProspectiveSessionConfig {
         {
             return false;
         }
-        if a.agent.workflows.iter().any(|id| {
-            let view = |source: &Self| {
-                source.workflows.entries().get(id).map(|entry| {
-                    (
-                        entry.source.tool_identity(),
-                        entry.source.run_snapshot().source_revision.clone(),
-                    )
-                })
-            };
-            view(self) != view(other)
-        }) {
+        if self.workflows.locations != other.workflows.locations
+            || self
+                .workflows
+                .entries()
+                .keys()
+                .ne(other.workflows.entries().keys())
+            || self.workflows.entries().keys().any(|id| {
+                let view = |source: &Self| {
+                    source.workflows.entries().get(id).map(|entry| {
+                        (
+                            entry.source.tool_identity(),
+                            entry.source.run_snapshot().source_revision.clone(),
+                        )
+                    })
+                };
+                view(self) != view(other)
+            })
+        {
             return false;
         }
         if self.managed_python != other.managed_python {
@@ -210,11 +205,9 @@ impl ProspectiveSessionConfig {
         (crate::runtime::workflow::WorkflowId, String),
         crate::model::ModelSelection,
     > {
-        self.config
-            .agent
-            .workflows
+        self.workflows
+            .entries()
             .iter()
-            .filter_map(|id| Some((id, self.workflows.entries().get(id)?)))
             .flat_map(|(id, entry)| {
                 entry
                     .source

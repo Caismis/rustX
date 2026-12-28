@@ -22,6 +22,27 @@ pub struct WorkflowToolIdentity {
     pub program_digest: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowDeadlineSource {
+    Workflow,
+    Ancestor,
+}
+
+/// Frozen wall-clock projection. Execution uses the native monotonic deadline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowDeadline {
+    #[schemars(range(max = 9_007_199_254_740_991_u64))]
+    pub started_at_millis: u64,
+    #[schemars(range(max = 9_007_199_254_740_991_u64))]
+    pub effective_millis: u64,
+    pub source: WorkflowDeadlineSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 9_007_199_254_740_991_u64))]
+    pub settled_at_millis: Option<u64>,
+}
+
 /// A real native execution origin. Scheduled work has no Human Attempt.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, schemars::JsonSchema,
@@ -30,29 +51,73 @@ pub struct WorkflowToolIdentity {
 pub enum WorkflowRunOrigin {
     Tool {
         attempt_id: rustx_identity::AttemptId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occurrence: Option<crate::message::types::ToolCallOccurrenceRef>,
+    },
+    Programmatic {
+        attempt_id: rustx_identity::AttemptId,
+        parent: crate::message::types::ToolCallOccurrenceRef,
+        child_sequence: u32,
     },
     Scheduled {
         start_id: scheduled::lifecycle::ScheduledWorkflowStartId,
     },
 }
 impl WorkflowRunOrigin {
+    /// Each coordinate is included in journal and node identities.
+    #[must_use]
+    pub fn has_valid_components(&self) -> bool {
+        fn valid(component: &str) -> bool {
+            !component.is_empty() && component.len() <= MAX_RUN_ID_COMPONENT_BYTES
+        }
+        match self {
+            Self::Tool {
+                attempt_id,
+                occurrence,
+            } => {
+                valid(attempt_id.as_str())
+                    && occurrence
+                        .as_ref()
+                        .is_none_or(|call| valid(call.assistant_message_id.as_str()))
+            }
+            Self::Programmatic {
+                attempt_id, parent, ..
+            } => valid(attempt_id.as_str()) && valid(parent.assistant_message_id.as_str()),
+            Self::Scheduled { start_id } => valid(start_id.as_str()),
+        }
+    }
+
     #[must_use]
     pub fn attempt_id(&self) -> Option<&rustx_identity::AttemptId> {
         match self {
-            Self::Tool { attempt_id } => Some(attempt_id),
+            Self::Tool { attempt_id, .. } | Self::Programmatic { attempt_id, .. } => {
+                Some(attempt_id)
+            }
             Self::Scheduled { .. } => None,
         }
     }
 }
 impl From<rustx_identity::AttemptId> for WorkflowRunOrigin {
     fn from(attempt_id: rustx_identity::AttemptId) -> Self {
-        Self::Tool { attempt_id }
+        Self::Tool {
+            attempt_id,
+            occurrence: None,
+        }
     }
 }
 impl std::fmt::Display for WorkflowRunOrigin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Tool { attempt_id } => write!(f, "tool:{attempt_id}"),
+            Self::Tool { attempt_id, .. } => write!(f, "tool:{attempt_id}"),
+            Self::Programmatic {
+                attempt_id,
+                parent,
+                child_sequence,
+            } => write!(
+                f,
+                "programmatic:{attempt_id}:{}:{}:{child_sequence}",
+                parent.assistant_message_id, parent.block_index
+            ),
             Self::Scheduled { start_id } => write!(f, "scheduled:{start_id}"),
         }
     }

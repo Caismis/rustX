@@ -1222,7 +1222,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const authorPort: WorkflowScopePort = {
       endpoint: 'ws://127.0.0.1:1/',
       scope: USER_SCOPE,
-      enable: async () => { throw Error('Unexpected authoring enable'); },
       analyze: async () => { throw Error('Unexpected authoring analysis'); },
       toolCatalog: async () => ({ sources: [] }),
       modelChoices: async () => ({ type: 'models', revision: 'catalog-1', models: [], next_offset: null }),
@@ -1381,7 +1380,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
     let reads = 0, writes = 0;
     const port: WorkflowScopePort = {
       endpoint: 'ws://127.0.0.1:1/', scope: USER_SCOPE,
-      enable: async () => { throw Error('Unexpected enable'); }, analyze: async () => { throw Error('Unexpected analysis'); },
+ analyze: async () => { throw Error('Unexpected analysis'); },
       toolCatalog: async () => ({ sources: [] }), modelChoices: async () => ({ type: 'models', revision: '1', models: [], next_offset: null }),
       list: async () => ({ target: { kind: 'user' }, directory: '/fixture', absent_revision: 'missing', diagnostic: null, files: [] }),
       read: async () => { reads++; return structuredClone(source); },

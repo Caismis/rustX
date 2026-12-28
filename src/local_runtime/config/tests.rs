@@ -422,26 +422,10 @@ fn authored_role_allowlists_are_rejected() {
 }
 
 #[test]
-fn workflow_selection_resolves_after_discovery() {
-    let valid = MINIMAL.replace(
-        r"[agent]",
-        r"[agent]
-workflows = []",
-    );
-    let config = CurrentRuntimeConfig::from_toml_slice(valid.as_bytes()).expect("valid");
-    assert_eq!(
-        config.agent.workflows,
-        [] as [crate::runtime::workflow::WorkflowId; 0]
-    );
-    assert_eq!(
-        config.agent.workflows,
-        [] as [crate::runtime::workflow::WorkflowId; 0]
-    );
-
-    let unknown = MINIMAL.replace(
-        r"[agent]",
-        r#"[agent]
-workflows = ["investigate"]"#,
-    );
-    assert!(CurrentRuntimeConfig::from_toml_slice(unknown.as_bytes()).is_ok());
+fn rejects_workflow_membership_even_when_empty() {
+    for ids in ["[]", "['review']"] {
+        let text = MINIMAL.replace("[agent]", &format!("[agent]\nworkflows = {ids}"));
+        let err = CurrentRuntimeConfig::from_toml_slice(text.as_bytes()).unwrap_err();
+        assert!(err.to_string().contains("workflows"), "{err}");
+    }
 }

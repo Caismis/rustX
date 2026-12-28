@@ -317,6 +317,13 @@ impl ExecutionCancellation {
     }
 
     #[must_use]
+    pub fn ancestor_hard_deadline(&self) -> Option<tokio::time::Instant> {
+        self.native_cause
+            .as_ref()
+            .map_or(self.deadline, |authority| authority.parent.hard_deadline())
+    }
+
+    #[must_use]
     pub fn with_hard_deadline(mut self, deadline: tokio::time::Instant) -> Self {
         self.deadline = Some(
             self.deadline

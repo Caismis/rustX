@@ -14,12 +14,11 @@ use std::sync::atomic::Ordering;
 pub(crate) struct OperationLease(Option<Arc<ResidentRuntime>>);
 
 impl OperationLease {
-    pub(super) fn schedule_operation(
+    pub(super) fn schedule_runtime(
         &self,
-        binding: &crate::scheduler::ScheduleBinding,
-        operation: &crate::scheduler::ScheduleOperation,
-    ) -> Result<crate::scheduler::ScheduleOperationResult, RuntimeManagerError> {
-        self.0
+    ) -> Result<crate::runtime::ConversationRuntime, RuntimeManagerError> {
+        Ok(self
+            .0
             .as_ref()
             .expect("operation resident")
             .composition
@@ -28,6 +27,15 @@ impl OperationLease {
             .as_ref()
             .ok_or(RuntimeManagerError::StaleIncarnation)?
             .runtime()
+            .clone())
+    }
+
+    pub(super) fn schedule_operation(
+        &self,
+        binding: &crate::scheduler::ScheduleBinding,
+        operation: &crate::scheduler::ScheduleOperation,
+    ) -> Result<crate::scheduler::ScheduleOperationResult, RuntimeManagerError> {
+        self.schedule_runtime()?
             .schedule_operation(binding, operation)
             .map_err(|e| match e {
                 crate::runtime::inbound::MailboxError::Durable(e) => {

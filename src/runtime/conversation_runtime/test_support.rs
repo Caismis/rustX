@@ -320,7 +320,6 @@ pub(super) struct HeadlessRuntimeOptions {
     pub(super) project_context_files: Vec<crate::runtime::ProjectContextFile>,
     pub(super) agent_profile: Option<String>,
     pub(super) workflow_catalog: crate::runtime::WorkflowCatalog,
-    pub(super) root_workflows: std::collections::BTreeSet<crate::runtime::workflow::WorkflowId>,
     pub(super) with_native_bash: bool,
     pub(super) with_subagents: bool,
     pub(super) mcp_servers: std::collections::BTreeMap<
@@ -346,7 +345,6 @@ impl Default for HeadlessRuntimeOptions {
             project_context_files: Vec::new(),
             agent_profile: None,
             workflow_catalog: crate::runtime::WorkflowCatalog::empty(),
-            root_workflows: std::collections::BTreeSet::new(),
             with_native_bash: false,
             with_subagents: false,
             mcp_servers: std::collections::BTreeMap::new(),
@@ -497,10 +495,10 @@ pub(super) async fn headless_runtime_with_options(
         coordinator.current_snapshot(),
     )
     .with_workflow_catalog(options.workflow_catalog);
-    let resources = if options.root_workflows.is_empty() {
+    let resources = if resources.workflows().entries().is_empty() {
         Arc::new(resources)
     } else {
-        let resources = resources.with_test_root_workflows(options.root_workflows);
+        let resources = resources.with_test_root_workflows();
         coordinator.replace_snapshot_for_test(resources.capability().clone());
         Arc::new(resources)
     };

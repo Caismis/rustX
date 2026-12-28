@@ -101,6 +101,7 @@ pub struct ExtensionInspection {
 #[derive(schemars::JsonSchema)]
 pub enum WorkflowInspection {
     Enabled,
+    Unprepared(Vec<WorkflowAdmissionDiagnostic>),
     Disabled(Vec<WorkflowAdmissionDiagnostic>),
 }
 
@@ -394,6 +395,14 @@ impl CapabilityInspection {
                         id.clone(),
                         match &entry.admission {
                             WorkflowAdmission::Enabled(_) => WorkflowInspection::Enabled,
+                            WorkflowAdmission::Unprepared(reasons) => {
+                                WorkflowInspection::Unprepared(
+                                    reasons
+                                        .iter()
+                                        .map(WorkflowAdmissionDiagnostic::redacted)
+                                        .collect(),
+                                )
+                            }
                             WorkflowAdmission::Disabled(reasons) => WorkflowInspection::Disabled(
                                 reasons
                                     .iter()

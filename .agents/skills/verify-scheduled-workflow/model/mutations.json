@@ -6,5 +6,7 @@
   ["ProofBeforeSettlement", "\"unknown\"} /\\ ~owned", "\"unknown\"}"],
   ["DeletionBlocked", "phase = \"settled\" /\\ ~deleted", "phase \\in {\"unknown\", \"settled\"} /\\ ~deleted"],
   ["lean:stable_retry", "some id => some id", "some _ => some candidate"],
-  ["lean:missing_proof", "(finished || unknown) && pending == 0", "(finished && pending == 0) || unknown"]
+  ["lean:missing_proof", "(finished || unknown) && pending == 0", "(finished && pending == 0) || unknown"],
+  ["RevalidatePin", "currentPin /\\ phase = \"accepted\"", "phase = \"accepted\""],
+  ["lean:stale_pin", "accepted && saved == current", "accepted || saved == current"]
 ]

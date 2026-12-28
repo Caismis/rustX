@@ -278,12 +278,6 @@ pub enum ConfigMutation {
     Time {
         authored: Option<crate::extensions::TimePreference>,
     },
-    /// Enable or disable one Workflow for this scope's Sessions: its
-    /// membership in `agent.workflows`, every other identity untouched.
-    WorkflowEnabled {
-        id: crate::runtime::workflow::WorkflowId,
-        enabled: bool,
-    },
     AgentIdentity {
         authored: Option<crate::runtime::identity::AgentId>,
     },
@@ -443,23 +437,6 @@ fn revision(bytes: Option<&[u8]>) -> String {
     super::super::settings::revision(bytes)
 }
 
-fn raw_workflow_selection(
-    document: &super::super::settings::AdmittedSource,
-    workspace: bool,
-) -> Result<Vec<crate::runtime::workflow::WorkflowId>, SettingsError> {
-    let Some(bytes) = document
-        .read()
-        .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?
-    else {
-        return Ok(Vec::new());
-    };
-    let layer = super::capture::parse_layer(document.path(), &bytes, workspace)
-        .map_err(|_| SettingsError::Invalid)?;
-    Ok(layer
-        .agent
-        .and_then(|agent| agent.workflows)
-        .unwrap_or_default())
-}
 fn source_resolution_diagnostic(document: &RuntimeLayer) -> Option<String> {
     match super::semantics::composition_semantics(document) {
         Ok(_) => None,
@@ -833,15 +810,6 @@ pub(in crate::local_runtime) fn apply(
                 .get_or_insert_default()
                 .time = authored;
         }
-        M::WorkflowEnabled { id, enabled } => {
-            let agent = document.agent.get_or_insert_default();
-            let mut ids = agent.workflows.take().unwrap_or_default();
-            ids.retain(|item| *item != id);
-            if enabled {
-                ids.push(id);
-            }
-            agent.workflows = (!ids.is_empty()).then_some(ids);
-        }
         M::AgentIdentity { authored } => document.agent_id = authored,
         M::Description { authored } => {
             document.agent.get_or_insert_default().description = authored;
@@ -1181,27 +1149,6 @@ impl UserConfigManager {
     ) -> Result<(SourceSettings, String), SettingsError> {
         self.with_source_documents(target, |user, workspace| {
             self.capture_round(target, user, workspace)
-        })
-    }
-
-    pub(super) fn scoped_workflow_selections(
-        &self,
-        workspace: &SourceTarget,
-    ) -> Result<
-        (
-            Vec<crate::runtime::workflow::WorkflowId>,
-            Vec<crate::runtime::workflow::WorkflowId>,
-        ),
-        SettingsError,
-    > {
-        self.with_source_documents(workspace, |user, workspace_document| {
-            Ok((
-                raw_workflow_selection(user, false)?,
-                workspace_document
-                    .map(|document| raw_workflow_selection(document, true))
-                    .transpose()?
-                    .unwrap_or_default(),
-            ))
         })
     }
 

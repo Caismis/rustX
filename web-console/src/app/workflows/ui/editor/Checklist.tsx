@@ -18,6 +18,7 @@ export function Checklist({ items, onGo }: { items: readonly ChecklistItem[]; on
   const label = tx('workflows:checklist.title');
   const text = ({ text }: ChecklistMessage) => text.kind === 'required'
     ? tx('workflows:checklist.required', { p0: tx(text.field === 'if' ? 'workflows:branch.if' : text.field === 'elif' ? 'workflows:branch.elif' : `workflows:checklist.field-${text.field}`) })
+    : text.kind === 'review_timeout' ? tx('workflows:review.total-warning')
     : text.kind === 'unconnected' ? tx('workflows:checklist.unconnected') : text.kind === 'dependency' ? dependency(tx, text.failure) : text.reason;
   const title = (item: ChecklistItem) => item.node === undefined ? tx('workflows:checklist.workflow')
     : item.type === 'start' ? item.title || tx(item.block.length ? 'workflows:canvas.nested-start' : 'workflows:canvas.start-title') : item.title || item.node;
@@ -27,7 +28,7 @@ export function Checklist({ items, onGo }: { items: readonly ChecklistItem[]; on
     </PopoverTrigger>
     <PopoverPopup side="bottom" align="end" sideOffset={10} className={editorCss.checklist} finalFocus={() => !going.current}>
       <div className={editorCss.checklistHead}>
-        <PopoverTitle className={editorCss.checklistTitle}>{label}{!!items.length && `(${items.length})`}</PopoverTitle>
+        <PopoverTitle className={editorCss.checklistTitle}>{label}{!!items.length && ` (${items.length})`}</PopoverTitle>
         <PopoverClose className={editorCss.iconButton} aria-label={tx('workflows:dialog.close')}><IconCloseOutline16 /></PopoverClose>
       </div>
       {items.length ? <>
@@ -40,7 +41,10 @@ export function Checklist({ items, onGo }: { items: readonly ChecklistItem[]; on
             <span className={editorCss.checklistNodeTitle}>{title(item)}</span>
           </div>
           {item.messages.map((message, index) => <button key={index} type="button" className={editorCss.checklistMessage} title={text(message)} onClick={() => { going.current = true; setOpen(false); onGo(item, message); }}>
-            <span className={editorCss.checklistDot} aria-hidden /><span className={editorCss.checklistText}>{text(message)}</span>
+            <span className={editorCss.checklistDot} aria-hidden /><span className={editorCss.checklistText}>
+              {message.text.kind === 'dependency' && <code className="block text-muted-foreground">{message.text.path}</code>}
+              {text(message)}
+            </span>
             <span className={editorCss.checklistGo}>{tx('workflows:checklist.go')}<IconArrowLeft size={13} className={editorCss.checklistArrow} /></span>
           </button>)}
         </li>)}</ul>
@@ -52,7 +56,7 @@ export function Checklist({ items, onGo }: { items: readonly ChecklistItem[]; on
 function dependency(tx: ReturnType<typeof useTranslation>, failure: WorkflowDependencyFailure): string {
   const tool = (error: Extract<WorkflowDependencyFailure, { kind: 'tool' }>['detail']) => {
     switch (error.kind) {
-      case 'source_unavailable': return tx(`workflows:checklist.dependency-source-${error.reason.kind}`, { p0: error.source });
+      case 'source_unavailable': return tx(`workflows:checklist.dependency-source-${error.reason.kind}`, { p0: error.selector });
       case 'exact_tool_absent': return tx('workflows:checklist.dependency-tool-absent', { p0: error.source, p1: error.name });
       case 'unknown_capability': return tx('workflows:checklist.dependency-unknown-tool', { p0: error.selector });
     }
@@ -71,7 +75,6 @@ function dependency(tx: ReturnType<typeof useTranslation>, failure: WorkflowDepe
         case 'tool': return tool(agent.detail);
         case 'skill_unavailable': return tx('workflows:checklist.dependency-skill', { p0: agent.detail.name });
         case 'agent_unavailable': return tx('workflows:checklist.dependency-agent', { p0: agent.detail.name });
-        case 'workflow_unavailable': return tx('workflows:checklist.dependency-workflow', { p0: agent.detail.id });
         case 'scope_unsupported': {
           const capability = agent.detail.capability;
           return tx('workflows:checklist.dependency-scope', { p0: capability.kind === 'goal' ? tx('workflows:checklist.dependency-goal') : capability.kind === 'scheduler' ? tx('settings:owner.scheduler') : capability.identity });

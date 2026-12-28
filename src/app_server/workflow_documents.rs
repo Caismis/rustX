@@ -643,6 +643,7 @@ mod tests {
         let documents = WorkflowDocuments::default();
         let target = SourceTarget::User;
         let report = WorkflowCheckReport {
+            profiles: None,
             agent_nodes: Vec::new(),
             revision: None,
             structure: WorkflowStructure::Valid {

@@ -152,7 +152,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                 session_id: target.session_id.clone(),
                 expected_revision: 2,
                 session_config: Some(crate::local_runtime::session_inputs::SessionInputChange::Replace(
-                    crate::local_runtime::session_inputs::SessionConfigContent("[agent]\nworkflows = []\n".into()),
+                    crate::local_runtime::session_inputs::SessionConfigContent("[agent]\ndescription='Session'\n".into()),
                 )),
                 session_resources: Some(crate::local_runtime::session_inputs::SessionInputChange::Clear),
             },
@@ -821,6 +821,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                     workflows: crate::runtime::workflow::read_model::WorkflowSnapshot {
                         revision: crate::runtime::workflow::read_model::WorkflowRevision(EXACT),
                         runs: vec![crate::runtime::workflow::read_model::WorkflowRunView {
+                            deadline: None,
                             id: run.clone(),
                             workflow_id: crate::runtime::WorkflowId::parse("workflow-fixture")
                                 .expect("workflow fixture"),
@@ -1174,11 +1175,9 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
                         nodes: Some(definition.block.nodes.len()),
                         diagnostic: None,
                         shadows_global: false,
-                        enabled: true,
                     })
                     .collect(),
                 diagnostic: None,
-                configuration_revision: Some("missing".into()),
             },
         },
     ));
@@ -1326,6 +1325,7 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
         "workflow-check",
         MethodResult::WorkflowCheck {
             report: report_reference(&WorkflowCheckReport {
+                profiles: None,
                 agent_nodes: Vec::new(),
                 revision: Some(revision.clone()),
                 presentation: Vec::new(),
@@ -1386,6 +1386,7 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
     let run_id = crate::runtime::workflow::WorkflowRunId {
         conversation_id: attachment_target.conversation_id.clone(),
         origin: crate::runtime::workflow::WorkflowRunOrigin::Tool {
+            occurrence: None,
             attempt_id: crate::runtime::identity::AttemptId::new("attempt-run-fixture"),
         },
         invocation: 1,

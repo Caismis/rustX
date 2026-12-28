@@ -1,7 +1,6 @@
 //! Mount package-owned resources from the same immutable cut as Skills and MCP.
 use super::{
     agent_resources::{self, selection::ResourceContext},
-    config::CurrentRuntimeConfig,
     plugin_resources::{EffectivePlugin, PluginBindingSet, PluginCatalogs},
     workflow_resources,
 };
@@ -109,7 +108,6 @@ impl PluginBindingSet {
     pub(super) fn mount_workflows(
         &self,
         catalogs: &PluginCatalogs,
-        config: &mut CurrentRuntimeConfig,
         workflows: &mut WorkflowCatalog,
     ) -> Result<(), String> {
         for Mounted {
@@ -134,7 +132,6 @@ impl PluginBindingSet {
             )
             .map_err(|e| e.to_string())?;
             workflows.insert_plugin(program, location, package.provenance.clone());
-            config.agent.workflows.push(id);
         }
         Ok(())
     }

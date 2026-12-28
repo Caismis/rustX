@@ -108,12 +108,8 @@ pub(super) fn render_results(results: &[ProbeResult], json: bool) -> String {
 }
 
 pub(super) fn plan(launch: &ProspectiveSessionConfig, prepare: bool) -> ProbePlan {
-    let demand = super::composition::admitted_source_demand(
-        &launch.config,
-        &launch.subagents,
-        &launch.workflows,
-        launch.managed_python.clone(),
-    );
+    let demand =
+        super::composition::admitted_source_demand(&launch.config, launch.managed_python.clone());
     let mut targets = vec![ProbeTarget {
         target: launch.session_model().model.to_string(),
         kind: "provider",

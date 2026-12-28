@@ -315,6 +315,10 @@ export function WorkspaceManager({
           {inspection.userSources.map(path => <code key={path}>{path}</code>)}
         </div>}
       </div>
+      {!!inspection.missingSetup.length && <div className="grid gap-1 text-sm text-warning-foreground wrap-anywhere">
+        <span className="font-medium">{tx('workspace:managed.missingSetup')}</span>
+        <ul className="m-0 ps-5">{inspection.missingSetup.map(reason => <li key={reason}>{reason}</li>)}</ul>
+      </div>}
       {(inspection.pythonOmitted || inspection.pluginManifests.length > 0 || inspection.reviewHooks || inspection.reviewMcp) && (
         <ul className="m-0 grid gap-1 border-t border-border pt-3 pl-4 text-[13px] leading-5 text-muted-foreground list-disc">
           {inspection.pythonOmitted && <li>{tx('workspace:managed.python')}</li>}

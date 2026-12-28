@@ -6,9 +6,7 @@ import { TextShimmer } from '../primitives/TextShimmer';
 import { RunningWhaleTail } from './RunningWhaleTail';
 import { chatCss } from './chatCss';
 
-/** Isolate clock ticks from the transcript; announce activity, not every second. */
-export const RunningStatus = memo(function RunningStatus({ startTime, holding = false }: { startTime?: number; holding?: boolean }) {
-  const tx = useTranslation();
+export function useElapsedClock(startTime?: number, holding = false) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (startTime === undefined || holding) return;
@@ -16,6 +14,13 @@ export const RunningStatus = memo(function RunningStatus({ startTime, holding = 
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [startTime, holding]);
+  return now;
+}
+
+/** Isolate clock ticks from the transcript; announce activity, not every second. */
+export const RunningStatus = memo(function RunningStatus({ startTime, holding = false }: { startTime?: number; holding?: boolean }) {
+  const tx = useTranslation();
+  const now = useElapsedClock(startTime, holding);
   const seconds = startTime === undefined ? undefined : Math.max(1, Math.floor((now - startTime) / 1000));
   const duration = seconds === undefined ? undefined : seconds < 60
     ? tx('agent:duration.seconds', { n: seconds })

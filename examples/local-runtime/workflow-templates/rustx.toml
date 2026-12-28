@@ -2,10 +2,6 @@
 [subagents]
 max_concurrent = 2
 
-# One Agent Profile selects from admitted resources. It does not create them.
-[agent]
-workflows = ["typed_agent", "agent_text", "parallel_checks", "human_plan", "model_text", "model_json"]
-
 [agent.model]
 model = "example/demo-model"
 

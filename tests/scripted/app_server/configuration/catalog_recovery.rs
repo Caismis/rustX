@@ -340,7 +340,6 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
                 .as_table_mut()
                 .unwrap()
                 .insert("description".into(), "updated".into());
-            issue459_admit_reviewer(document);
         })
         .await;
         let application = applied(&fixture, 0).await;

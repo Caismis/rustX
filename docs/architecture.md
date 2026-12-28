@@ -878,13 +878,13 @@ their futures, because `Drop` merely requesting a shutdown is a cancellation
 signal, not proof of settlement.
 
 Initial MCP preparation uses this same ownership graph. Only the finite native
-Root/enabled-Workflow demand closure starts work, under the shared four-source
+Root and required Hook demand starts work, under the shared four-source
 preparation bound. A fresh Conversation owns its physical connections. Root
 Direct All and Exact require complete source-qualified declarations from a
 qualified catalog snapshot or live discovery. Discovery failure, timeout, or
 any missing exact name rejects initialization before the first model request.
-Workflow Tool nodes and MCP hooks keep separate live preparation requirements.
-Affected Workflows are disabled with diagnostics. Named Agents resolve and
+Workflow requests prepare their own fixed sources after authorization.
+Named Agents resolve and
 validate their own Direct selections before starting a child.
 
 Preparation without accepted executable intent has no elapsed-time startup deadline.
@@ -6103,19 +6103,17 @@ Tool Plane, Subagent runtime, Workflow scheduler, or approval authority.
 ### Configuration and identity
 
 Workflow YAML resources use the two `.agents/workflows` roots and complete
-identity shadowing. Root `agent.workflows` is an explicit allowlist. Unused
-invalid resources warn; selected invalid resources fail admission. A Workflow's
+identity shadowing. Invalid resources stay visible for repair. Cold resources
+can be requested through their concrete tools. A Workflow's
 static dependencies do not grant Root direct Tool capability. A run freezes its
 admitted configuration generation and complete bounded compiled program.
 
-A Workflow or plugin membership edit publishes a revision on the owning
+A workflow definition or plugin membership edit publishes a revision on the owning
 configuration scope. The native runtime compares the User and Workspace
 revisions with its applied revision before admitting new work. Only a stale
 consumer requests resolution through its resident observer. The configuration
 owner combines current sources with Session overrides and stages any changed
-capabilities through the existing commit boundary. It can reuse the validated
-Workflow catalog after checking the execution binding, selected files, and
-shadowing. Ordinary file notifications still invalidate definitions. A matching
+capabilities through the existing commit boundary. Ordinary file notifications still invalidate definitions. A matching
 notification for the committed configuration document needs no second capture.
 
 

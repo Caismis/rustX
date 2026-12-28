@@ -370,7 +370,11 @@ fn terminal_owner(
         | E::WorkflowFailed { run_id, .. }
         | E::WorkflowCancelled { run_id, .. } => {
             let (kind, identity) = match &run_id.origin {
-                rustx_types::runtime::workflow::WorkflowRunOrigin::Tool { attempt_id } => {
+                rustx_types::runtime::workflow::WorkflowRunOrigin::Programmatic {
+                    attempt_id,
+                    ..
+                } => ("programmatic", attempt_id.as_str()),
+                rustx_types::runtime::workflow::WorkflowRunOrigin::Tool { attempt_id, .. } => {
                     ("tool", attempt_id.as_str())
                 }
                 rustx_types::runtime::workflow::WorkflowRunOrigin::Scheduled { start_id } => {
@@ -379,13 +383,14 @@ fn terminal_owner(
             };
             find(
                 connection,
-                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_workflow_coordinates_idx WHERE conversation_id=rustx_conversation_row() AND json_extract(event_json,'$.event.run_id.conversation_id')=?1 AND json_extract(event_json,'$.event.run_id.origin.type')=?2 AND coalesce(json_extract(event_json,'$.event.run_id.origin.attempt_id'),json_extract(event_json,'$.event.run_id.origin.start_id'))=?3 AND json_extract(event_json,'$.event.run_id.invocation')=?4 AND event_kind='workflow_started' AND wire_sequence<?5 ORDER BY wire_sequence DESC LIMIT 1",
+                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_workflow_coordinates_idx WHERE conversation_id=rustx_conversation_row() AND json_extract(event_json,'$.event.run_id.conversation_id')=?1 AND json_extract(event_json,'$.event.run_id.origin.type')=?2 AND coalesce(json_extract(event_json,'$.event.run_id.origin.attempt_id'),json_extract(event_json,'$.event.run_id.origin.start_id'))=?3 AND json_extract(event_json,'$.event.run_id.invocation')=?4 AND event_kind='workflow_started' AND wire_sequence<?5 AND json_extract(event_json,'$.event.run_id')=?6 ORDER BY wire_sequence DESC LIMIT 1",
                 params![
                     run_id.conversation_id.as_str(),
                     kind,
                     identity,
                     run_id.invocation,
-                    before
+                    before,
+                    serde_json::to_string(run_id).map_err(|error| storage(error.to_string()))?
                 ],
             )
         }
@@ -649,6 +654,7 @@ fn actor_data(
             })
         }
         E::WorkflowStarted {
+            deadline,
             run_id,
             tool_call_id,
             ..
@@ -673,6 +679,8 @@ fn actor_data(
                 )?);
             }
             Ok(TraceFactData::WorkflowStart {
+                deadline: *deadline,
+                run_id: crate::observation::bounded::bounded_clone(run_id, 4096),
                 native_id,
                 originating_tool_call_id: tool_call_id
                     .as_ref()

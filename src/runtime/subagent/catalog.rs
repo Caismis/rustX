@@ -121,7 +121,6 @@ impl NamedAgentDefinition {
             hooks,
             inherit_project_instructions,
             extensions,
-            workflows,
             permissions,
         } = profile;
         if description.len() > MAX_SUBAGENT_DESCRIPTION_BYTES {
@@ -141,11 +140,6 @@ impl NamedAgentDefinition {
             detail,
         };
         tools.validate_child().map_err(invalid)?;
-        if !workflows.is_empty() {
-            return Err(invalid(
-                "Workflow invocation requires the Root Agent".into(),
-            ));
-        }
         if let Some(unsupported) = crate::extensions::unsupported_child_scope(&extensions) {
             return Err(invalid(unsupported.reason.into()));
         }
@@ -166,7 +160,6 @@ impl NamedAgentDefinition {
             &hooks,
             inherit_project_instructions,
             &extensions,
-            &workflows,
             permissions,
         );
         Ok(Self {
@@ -180,7 +173,6 @@ impl NamedAgentDefinition {
                 tools,
                 skills,
                 extensions,
-                workflows,
                 hooks,
                 inherit_project_instructions,
                 permissions,
@@ -478,7 +470,6 @@ fn compute_digest(
     hooks: &BTreeMap<String, String>,
     inherit_project_instructions: bool,
     extensions: &crate::extensions::NativeAgentExtensions,
-    workflows: &BTreeSet<crate::runtime::workflow::WorkflowId>,
     permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
 ) -> NamedAgentDefinitionDigest {
     let mut hasher = Sha256::new();
@@ -487,9 +478,6 @@ fn compute_digest(
     for (hook, digest) in hooks {
         field(&mut hasher, "hook", hook);
         field(&mut hasher, "hook_revision", digest);
-    }
-    for workflow in workflows {
-        field(&mut hasher, "workflow", workflow.as_str());
     }
     field(&mut hasher, "name", name.as_str());
     field(&mut hasher, "description", description);
@@ -584,7 +572,6 @@ mod tests {
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/explore.md"),
         )
@@ -605,7 +592,6 @@ mod tests {
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/reviewer.md"),
         )
@@ -750,15 +736,11 @@ mod tests {
             "subagent".into(),
             crate::capabilities::selection::SourceExposure::Direct,
         );
-        let mut workflow = agent.profile().clone();
-        workflow
-            .workflows
-            .insert(crate::runtime::workflow::WorkflowId::parse("audit").unwrap());
         let mut goal = agent.profile().clone();
         goal.extensions = goal.extensions.and_goal();
         let mut scheduler = agent.profile().clone();
         scheduler.extensions = scheduler.extensions.and_scheduler();
-        for profile in [recursive, workflow, goal, scheduler] {
+        for profile in [recursive, goal, scheduler] {
             assert!(matches!(
                 NamedAgentDefinition::new(agent.name().clone(), profile, "reviewer.md".into()),
                 Err(NamedAgentDefinitionError::InvalidChildProfile { .. })
@@ -786,7 +768,6 @@ mod tests {
                 inherit_project_instructions: false,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/explore.md"),
         )
@@ -803,7 +784,6 @@ mod tests {
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/.agents/agents/explore.md"),
         )
@@ -832,7 +812,6 @@ mod tests {
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/a.md"),
         )
@@ -849,7 +828,6 @@ mod tests {
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/elsewhere/b.md"),
         )

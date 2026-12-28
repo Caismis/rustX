@@ -479,11 +479,6 @@ will see and what both instruction files contain before resuming execution.
 
 Auxiliary summary requests retain their separate task-specific input.
 
-```toml
-[agent]
-workflows = []
-```
-
 Root has a fixed [tool menu](tool-source-selection.md). Remove obsolete
 `agent.tools` and `agent.plugins` entries manually after reviewing access. Set method selection
 and resource access in each scope’s `.agents/mcp.toml`.
@@ -500,13 +495,10 @@ only independent resource grants and exact workflow leaves. Use `paused = true`
 to stop all access. A Workspace can narrow a User service using `inherit = true`.
 Remove that Workspace entry to restore the personal settings.
 
-The Agent allowlist defaults to an empty array. Each scope replaces the whole
-array. Only `agent.workflows` accumulates across scopes. The User and Workspace arrays are merged, and each enables
-only the Workflow files its own scope owns. A Global file enabled in User
-`rustx.toml` is enabled in every Workspace that does not shadow it, and a
-Workspace enables its own files. The Workflows page edits it one
-file at a time (`workflow_enabled`). Dispatcher capabilities follow admission
-of those selections. Definition existence never selects a resource.
+Workflows come from effective YAML files in `.agents/workflows/`.
+A Workspace file shadows a User file with the same name, including when the
+Workspace file needs repair. Discovery leaves providers cold. A request prepares
+only the selected program's required dependencies and checks session grants.
 
 Automatic instruction discovery reads
 `AGENTS.md` from `~/rustx/.agents/`, then from the resolved Workspace root.
@@ -925,7 +917,7 @@ units; there is no recursive TOML merge.
 | Time | Complete `agent.context.time` preference | Omission inherits, an empty table disables time |
 | Agent Plugin packages | Complete `plugin_packages.<binding>` object | `enabled = false` shadows the lower binding |
 | Agent delegation | Built-ins and discovered Markdown roles | Omit `profile` to select `general-purpose` |
-| Workflow enablement | `agent.workflows` array, merged across User and Workspace | `[]` adds none; it never disables a Global Workflow |
+| Workflows | Whole YAML file by id | A Workspace definition shadows the User definition |
 | Instructions | Append Workspace guidance after User guidance | Removing Workspace guidance leaves User guidance intact |
 | Model timeouts | Each `model_timeout_policy` field | Omitted fields inherit |
 | Tool deadlines | Each `tool_deadline_policy` field | Omitted fields inherit |
@@ -1200,13 +1192,13 @@ its exact bytes, so a name that is not UTF-8 — where the operating system and
 filesystem allow one — is written like any other. The App Server process
 bindings still require a lossless UTF-8 representation for the JSON protocol.
 
-Workflow and plugin membership switches show the latest choice while a save is
+Plugin switches show the latest choice while a save is
 pending. The Web Console starts the first write immediately and keeps the last
 choice for each item. Concurrent edits to the same document wait for the previous
 receipt. A missing receipt requires a fresh observation before another write.
 Built-in tool settings remain local until Save. Cancel discards those drafts.
 
-A successful membership write publishes a User or Workspace revision. Each
+Saving a workflow or changing plugin membership publishes a User or Workspace revision. Each
 Session checks those revisions when it next has work to admit. An application
 failure belongs to the Session and leaves the saved source intact. Queued work
 stays blocked until the capabilities apply. Correct the source or retry with

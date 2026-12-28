@@ -105,6 +105,7 @@ pub struct ScheduledWorkflowPreparation {
     policy: InheritedExecutionPolicy,
     approval_mode: ApprovalMode,
     root_agent_id: AgentId,
+    prepared_sources: Option<super::InvocationResources>,
 }
 
 impl ScheduledWorkflowPreparation {
@@ -143,9 +144,41 @@ impl ScheduledWorkflowPreparation {
             policy,
             approval_mode,
             root_agent_id,
+            prepared_sources: None,
         })
     }
 
+    pub(crate) async fn admit(
+        mut self,
+        capability: &crate::capabilities::CapabilityCoordinator,
+        id: &WorkflowId,
+        signal: &crate::runtime::CancellationSignal,
+    ) -> Result<Self, Error> {
+        if !self
+            .resources
+            .root_profile()
+            .is_some_and(|root| root.workflows.contains(id))
+        {
+            return Err(Error::RootPermissionDenied);
+        }
+        let prepared = super::InvocationResources::prepare(
+            capability,
+            &self.resources,
+            id,
+            self.approval_mode,
+            signal,
+        )
+        .await
+        .map_err(|error| match error {
+            super::WorkflowRunError::Disabled { .. }
+            | super::WorkflowRunError::InvalidProgram(_) => Error::DefinitionUnavailable,
+            super::WorkflowRunError::InvocationAuthority(_) => Error::ContractChanged,
+            _ => Error::DependencyUnavailable,
+        })?;
+        self.resources = prepared.snapshot.clone();
+        self.prepared_sources = Some(prepared);
+        Ok(self)
+    }
     /// Resolve every native dependency and freeze a bounded inert descriptor.
     /// # Errors
     /// Refuses root permission, unavailable dependencies, invalid input or bounds.
@@ -420,6 +453,9 @@ fn prepare_arguments(
 }
 
 fn validate_pin(contract: &PinnedScheduledWorkflow) -> Result<(), Error> {
+    if !(1..=86_400_000).contains(&contract.limits.timeout_seconds.as_millis()) {
+        return Err(Error::InvalidPolicy);
+    }
     if contract.compiler_contract != SCHEDULED_WORKFLOW_COMPILER_CONTRACT {
         return Err(Error::UnsupportedCompilerContract);
     }

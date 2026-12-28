@@ -794,6 +794,7 @@ fn workflow_start_detail_exposes_typed_run_identity_even_when_native_id_is_omitt
         .run;
     run.conversation_id = conversation;
     run.origin = crate::runtime::workflow::WorkflowRunOrigin::Tool {
+        occurrence: None,
         attempt_id: AttemptId::new("att-\"\\".to_owned() + &"a".repeat(520)),
     };
     run.invocation = 9_007_199_254_740_993;
@@ -808,6 +809,7 @@ fn workflow_start_detail_exposes_typed_run_identity_even_when_native_id_is_omitt
             event(
                 &store,
                 E::WorkflowStarted {
+                    deadline: None,
                     tool_call_id: None,
                     workflow_id: workflow_id.clone(),
                     run_id: run.clone(),

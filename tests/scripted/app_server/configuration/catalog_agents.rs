@@ -14,8 +14,7 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(Some("review"), 1).await;
         let id = fixture.sessions[0].id.clone();
-        issue459_reviewer_sources(&fixture);
-        issue459_global_review(&fixture);
+        issue459_write_reviewer(&fixture, "issue459 reviewer");
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
         let target = attach(&connection, &fixture, 0).await;
@@ -38,7 +37,7 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
         };
         let before = runtime.runtime_resources();
         let old = before.configuration().unwrap().clone();
-        assert!(old.config.agent.agents.len() == 3 && old.config.agent.workflows.is_empty());
+        assert_eq!(old.config.agent.agents.len(), 3);
         let selected = runtime.model_view();
         let binding =
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
@@ -52,8 +51,9 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
 
         probe.before_configuration_prepare.arm();
         issue459_edit(&fixture, |document| {
+            issue459_reviewer_sources(&fixture);
+            issue459_global_review(&fixture);
             issue459_replace_a_with_c(document);
-            issue459_admit_reviewer(document);
         })
         .await;
         probe.before_configuration_prepare.entered().await;
@@ -98,10 +98,7 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
         let published = runtime.runtime_resources();
         assert!(Arc::ptr_eq(before.capability(), published.capability()));
         let new = published.configuration().unwrap().clone();
-        assert!(
-            new.config.agent.agents == old.config.agent.agents
-                && new.config.agent.workflows.is_empty()
-        );
+        assert_eq!(new.config.agent.agents, old.config.agent.agents);
         assert_eq!(new.authored.source_revisions, old.authored.source_revisions);
         assert_eq!(
             new.authored.component_revisions[&ApplyUnit::Provider],
@@ -275,11 +272,7 @@ async fn issue459_explicit_agent_edit() {
     let fixture = Fixture::with_tool(Some("review")).await;
     let id = fixture.sessions[0].id.clone();
     issue459_reviewer_sources(&fixture);
-    std::fs::write(
-        fixture.workspaces[0].join("rustx.toml"),
-        "[agent]\nworkflows=['review']\n",
-    )
-    .unwrap();
+    std::fs::write(fixture.workspaces[0].join("rustx.toml"), "").unwrap();
     fixture.manager.load(&id, None).await.unwrap();
     let runtime = fixture.manager.configuration_runtime(&id).unwrap();
     let model = |id: &str| SessionModelConfig::of(ModelRef::parse(id).unwrap());
@@ -349,11 +342,7 @@ async fn issue459_admitted_child_stays_frozen_across_mixed_agent_publication() {
         let fixture = Fixture::with_tool(Some("review")).await;
         let id = fixture.sessions[0].id.clone();
         issue459_reviewer_sources(&fixture);
-        std::fs::write(
-            fixture.workspaces[0].join("rustx.toml"),
-            "[agent]\nworkflows=['review']\n",
-        )
-        .unwrap();
+        std::fs::write(fixture.workspaces[0].join("rustx.toml"), "").unwrap();
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let model = |id: &str| SessionModelConfig::of(ModelRef::parse(id).unwrap());

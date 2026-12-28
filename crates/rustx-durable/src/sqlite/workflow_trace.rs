@@ -54,16 +54,7 @@ pub fn validate_run_id(
             "Workflow run belongs to another conversation".into(),
         ));
     }
-    let origin = match &run_id.origin {
-        rustx_types::runtime::workflow::WorkflowRunOrigin::Tool { attempt_id } => {
-            attempt_id.as_str()
-        }
-        rustx_types::runtime::workflow::WorkflowRunOrigin::Scheduled { start_id } => {
-            start_id.as_str()
-        }
-    };
-    if origin.is_empty()
-        || origin.len() > rustx_types::runtime::workflow::MAX_RUN_ID_COMPONENT_BYTES
+    if !run_id.origin.has_valid_components()
         || run_id.conversation_id.as_str().len()
             > rustx_types::runtime::workflow::MAX_RUN_ID_COMPONENT_BYTES
     {

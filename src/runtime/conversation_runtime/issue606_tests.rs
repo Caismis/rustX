@@ -1137,7 +1137,7 @@ async fn scheduled_fixture_with(
         ScheduleAdmission, ScheduleBinding, ScheduleClaim, ScheduleContext, ScheduleId,
         SchedulePayload, ScheduleTarget, ScheduleTriggerId, SchedulerStore,
     };
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     let dir = tempfile::tempdir().expect("temp dir");
     let workflow_id = crate::runtime::workflow::WorkflowId::parse("scheduled").unwrap();
@@ -1200,7 +1200,6 @@ async fn scheduled_fixture_with(
         probe,
         test_support::HeadlessRuntimeOptions {
             workflow_catalog: workflows,
-            root_workflows: BTreeSet::from([workflow_id.clone()]),
             with_subagents: true,
             ..test_support::HeadlessRuntimeOptions::default()
         },

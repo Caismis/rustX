@@ -194,7 +194,7 @@ function PluginInventory({ executionSession, activations, client, visible, read,
   const send = (mutation: PluginSourceMutation, revision: string, current: () => boolean) => {
     if (mutation.kind !== 'config' || !page || page.target.kind === 'session' || !read) return dispatch(mutation, revision, current);
     const target = page.target;
-    return writeMembership(client, target, 'plugin', revision, async () => {
+    return writeMembership(client, target, revision, async () => {
       const fresh = await read({ limit: 1 }, current, new AbortController().signal);
       if (!fresh.document_revision || (fresh.authority !== 'server' && fresh.authority !== 'client') ||
         (target.kind === 'workspace' && (fresh.target.kind !== 'workspace' || fresh.target.directory !== target.directory))) {
