@@ -221,6 +221,18 @@ it('places one running indicator after streaming output and removes it on settle
   expect(ui.container.querySelector('[data-chat-running]')).toBeNull();
 });
 
+it('reserves a silent tail for a completed attempt awaiting its response, never a cancelled one', () => {
+  const s = snapshot();
+  s.attempt = { attempt_id: 'a', turn: 1, phase: { type: 'settled', outcome: { type: 'completed', finish_reason: { type: 'stop' } } } };
+  const ui = render(<AgentTranscript snapshot={s}/>);
+  const slot = ui.container.querySelector('[data-chat-running][data-holding]');
+  expect(slot?.getAttribute('aria-hidden')).toBe('true');
+  expect(slot?.querySelector('[role=status]')).toBeNull();
+  s.attempt.phase = { type: 'settled', outcome: { type: 'cancelled', reason: 'user_requested' } };
+  ui.rerender(<AgentTranscript snapshot={s}/>);
+  expect(ui.container.querySelector('[data-chat-running]')).toBeNull();
+});
+
 it('ticks the running clock without changing the live announcement and cleans up its timer', () => {
   vi.useFakeTimers();
   try {

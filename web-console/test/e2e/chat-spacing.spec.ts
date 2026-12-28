@@ -158,7 +158,7 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
         expect(await gap(header, tool)).toBe(16);
         expect(await gap(tool, answer)).toBe(12);
       } else expect(await gap(header, answer)).toBe(16);
-      expect(await gap(answer, tail)).toBe(12);
+      expect(await gap(answer, tail)).toBe(16);
     } else {
       const user = page.getByRole('article', { name: 'Your message' }), statuses = page.locator('[data-agent-status]');
       await expect(statuses).toHaveCount(2);

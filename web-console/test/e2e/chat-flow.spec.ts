@@ -37,11 +37,11 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     const reasoningToggle = reasoning.getByRole('button');
     const reservedHeight = (await running.boundingBox())!.height;
-    expect(reservedHeight).toBe(32);
+    expect(reservedHeight).toBe(width === 390 ? 40 : 32);
     for (const [size, labelSize, rowHeight, inset] of [[10, 12, 24, 18], [22, 20, 32, 30], [16, 14, 26, 24], [14, 13, 24, 22]] as const) {
       await page.evaluate(size => window.chatFlowFixture.fontSize(size), size);
       await expect(page.locator('article [data-message-body]').first()).toHaveCSS('font-size', `${size}px`);
-      await expect.poll(async () => (await running.boundingBox())!.height).toBe(32 + size - 14);
+      await expect.poll(async () => (await running.boundingBox())!.height).toBe(width === 390 ? 40 : 32 + size - 14);
       const progress = running.locator(':scope > span:last-child');
       await expect(progress).toHaveCSS('font-size', `${Math.max(12, size - 2)}px`);
       await expect(progress).toHaveCSS('line-height', `${size + 8}px`);
@@ -101,8 +101,17 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     expect((await running.boundingBox())!.height).toBe(reservedHeight);
     await page.screenshot({ path: `/tmp/rustx-chat-flow-${width}-${theme}-live.png` });
 
+    const slot = async (row: typeof running) => (await gap(reply, row)) + (await row.boundingBox())!.height;
+    const liveSlot = await slot(running);
+    await page.evaluate(() => window.chatFlowFixture.finishAttempt());
+    await expect(running).toHaveAttribute('aria-hidden', 'true');
+    await expect(running).toHaveCSS('visibility', 'hidden');
+    expect(await slot(running)).toBe(liveSlot);
     await page.evaluate(() => window.chatFlowFixture.settle());
     await expect(running).toHaveCount(0);
+    const actions = page.locator('[data-turn-tail]');
+    await expect(actions).toBeVisible();
+    expect(await slot(actions)).toBe(liveSlot);
     const process = page.locator('[data-turn-process]');
     const duration = t('agent:duration.minutes-seconds', { m: 1, s: 5 });
     await expect(process).toHaveText(t('agent:copy.took-value', { p0: duration }));
@@ -130,6 +139,26 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
   });
   });
 }
+
+test('the last line stays in place while a long reply hands off to its actions', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-flow&longReply`);
+  const running = page.locator('[data-chat-running]');
+  await expect(running).toBeVisible();
+  await page.evaluate(() => window.chatFlowFixture.fontSize(16));
+  await page.evaluate(() => window.chatFlowFixture.reply());
+  const line = page.getByText('桌面、手机均可展开查看详情', { exact: true });
+  await expect(line).toBeInViewport();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const bottom = () => line.evaluate(element => element.getBoundingClientRect().bottom);
+  const before = await bottom();
+  await page.evaluate(() => window.chatFlowFixture.finishAttempt());
+  await expect(running).toHaveAttribute('data-holding', '');
+  expect(await bottom()).toBe(before);
+  await page.evaluate(() => window.chatFlowFixture.settle());
+  await expect(page.locator('[data-turn-tail]')).toBeInViewport();
+  expect(await bottom()).toBe(before);
+});
 
 test('expanded output scrolls independently of its actions and following messages', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

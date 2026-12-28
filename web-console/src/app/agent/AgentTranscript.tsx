@@ -539,6 +539,20 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   // annotation): only a not-yet-durable Goal continuation remains here.
   const currentContext = messages.filter(message => message.role === 'user' && !isPlainMessageKind(message.kind) && !durableIds.has(message.id) && !isContextInjection(message));
   const latestTurn = snapshot.transcript.statistics?.latest_turn;
+  // The live attempt can end before the transcript publishes its actions.
+  // Keep the same space until the open turn closes, without announcing activity.
+  const holdingTail = (() => {
+    if (history?.window || runningAttempt || retrying) return false;
+    const phase = snapshot.attempt?.phase;
+    const needsActions = (owner: Parameters<typeof attemptOwnerKey>[0]) =>
+      !latestResponse || attemptOwnerKey(latestResponse.origin) !== attemptOwnerKey(owner);
+    if (phase?.type === 'settled') return phase.outcome.type === 'completed' && activeOwner && needsActions(activeOwner);
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const turn = entries[i].turn_process;
+      if (turn) return turn.outcome === 'running' && needsActions(turn);
+    }
+    return false;
+  })();
   const startedAt = runningAttempt && (latestTurn?.attempt_id != null && latestTurn.attempt_id === runningAttempt.attempt_id ? latestTurn.started_at
     : entries.find(entry => entry.turn_process?.conversation_id === snapshot.conversation_id && attemptOwnerKey(entry.turn_process)===attemptOwnerKey({conversation_id:snapshot.conversation_id,...runningAttempt}))?.turn_process?.started_at);
   const startTime = startedAt ? Date.parse(startedAt) : undefined;
@@ -819,6 +833,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     {!!workflows?.omitted_runs && <p>{tx('common:workflow.omitted-runs', { count: workflows.omitted_runs })}</p>}
     {snapshot.attempt && <LiveContinuation/>}
     {contextActivity}
+    {holdingTail && <RunningStatus holding/>}
     {retrying && <RunningStatus/>}
     {runningAttempt && (pause ? <PausedStatus label={pause}/> : <RunningStatus key={attemptOwnerKey({conversation_id:snapshot.conversation_id,...runningAttempt})} startTime={startTime !== undefined && Number.isFinite(startTime) ? startTime : undefined}/>)}
   </div><div className={chatCss.turnSpacer} data-chat-turn-spacer="" aria-hidden="true"/></ToolDisclosureContext.Provider></McpToolsProvider>;
