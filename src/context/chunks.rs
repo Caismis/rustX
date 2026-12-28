@@ -198,6 +198,32 @@ fn failure(kind: ContextErrorKind, message: &str) -> ContextError {
     ContextError::new(kind, message)
 }
 
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_only, verus_spec(next =>
+    requires index < usize::MAX,
+    ensures
+        next.is_some() == (start == offset && end <= len && (start < end || (len == 0 && start == 0))),
+        next.is_some() && end == len ==> next.unwrap().0 == index + 1 && next.unwrap().1 == 0,
+        next.is_some() && end != len ==> next.unwrap().0 == index && next.unwrap().1 == end,
+))]
+fn fragment_cursor(
+    index: usize,
+    offset: usize,
+    start: usize,
+    end: usize,
+    len: usize,
+) -> Option<(usize, usize)> {
+    if start != offset || end > len || end < start || (end == start && len != 0) {
+        None
+    } else if end == len {
+        Some((index + 1, 0))
+    } else {
+        Some((index, end))
+    }
+}
+
 impl ChunkPlan {
     fn window(&self, source: &Source, start: usize, limit: usize) -> Result<String, ContextError> {
         let mut bodies = self.bodies.lock().expect("source spool");
@@ -654,13 +680,11 @@ impl ChunkPlan {
             if range.projection_index as usize != index
                 || range.role != source.role
                 || fragment.sources[position] != source.identity
-                || start != offset
-                || end > source.len
-                || end < start
-                || (end == start && source.len != 0)
             {
                 return Err(invalid());
             }
+            let next =
+                fragment_cursor(index, offset, start, end, source.len).ok_or_else(invalid)?;
             remaining = remaining.checked_sub(end - start).ok_or_else(invalid)?;
             let slice = self.window(&source, start, end - start)?;
             if slice.len() != end - start {
@@ -673,15 +697,10 @@ impl ChunkPlan {
                 text = text.strip_prefix(&slice).ok_or_else(invalid)?;
                 separated = true;
             }
-            if end == source.len {
-                index += 1;
-                offset = 0;
-            } else {
-                if position + 1 != fragment.ranges.len() {
-                    return Err(invalid());
-                }
-                offset = end;
+            if end != source.len && position + 1 != fragment.ranges.len() {
+                return Err(invalid());
             }
+            (index, offset) = next;
         }
         if !text.is_empty() {
             return Err(invalid());

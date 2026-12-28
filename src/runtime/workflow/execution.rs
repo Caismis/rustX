@@ -102,11 +102,56 @@ pub(super) struct RunBudgets {
     reserved_bytes: usize,
 }
 
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+verus! {
+    #[verifier::external_type_specification]
+    pub struct VWorkflowLimit(super::WorkflowLimit);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_only, derive(Structural), verus_verify)]
 enum StepCharge {
     StepOnly,
     Agent,
     Model,
+    Retry,
+}
+
+type Usage = (usize, usize, usize);
+
+#[cfg_attr(verus_only, verus_spec(result => ensures ({
+    let step = !(charge is Retry);
+    let agent = charge is Agent;
+    let model = charge is Model || charge is Retry;
+    &&& result.is_ok() == ((!step || used.0 < limit.0) && (!agent || used.1 < limit.1) && (!model || used.2 < limit.2))
+    &&& result.is_ok() ==> result.unwrap().0 == used.0 + (if step { 1int } else { 0int })
+    &&& result.is_ok() ==> result.unwrap().1 == used.1 + (if agent { 1int } else { 0int })
+    &&& result.is_ok() ==> result.unwrap().2 == used.2 + (if model { 1int } else { 0int })
+})))]
+fn next_usage(
+    used: Usage,
+    limit: Usage,
+    charge: StepCharge,
+) -> Result<Usage, super::WorkflowLimit> {
+    let (steps, agents, calls) = used;
+    if charge != StepCharge::Retry && steps >= limit.0 {
+        return Err(super::WorkflowLimit::Steps);
+    }
+    if matches!(charge, StepCharge::Model | StepCharge::Retry) && calls >= limit.2 {
+        return Err(super::WorkflowLimit::ModelCalls);
+    }
+    if charge == StepCharge::Agent && agents >= limit.1 {
+        return Err(super::WorkflowLimit::Agents);
+    }
+    Ok(match charge {
+        StepCharge::StepOnly => (steps + 1, agents, calls),
+        StepCharge::Agent => (steps + 1, agents + 1, calls),
+        StepCharge::Model => (steps + 1, agents, calls + 1),
+        StepCharge::Retry => (steps, agents, calls + 1),
+    })
 }
 
 impl RunBudgets {
@@ -124,27 +169,34 @@ impl RunBudgets {
         }
     }
 
+    fn checked_usage(&self, charge: StepCharge) -> Result<Usage, WorkflowRunError> {
+        next_usage(
+            (self.steps, self.agents, self.model_calls),
+            (
+                self.policy.steps as usize,
+                self.policy.agent_runs as usize,
+                self.policy.model_calls as usize,
+            ),
+            charge,
+        )
+        .map_err(WorkflowRunError::LimitExceeded)
+    }
+
     fn check_model_retry(
         &self,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
-    ) -> Result<(), WorkflowRunError> {
+    ) -> Result<Usage, WorkflowRunError> {
         if cancellation.is_cancelled() {
             return Err(WorkflowRunError::from_cancellation(cancellation));
         }
-        if self.model_calls >= self.policy.model_calls as usize {
-            return Err(WorkflowRunError::LimitExceeded(
-                super::WorkflowLimit::ModelCalls,
-            ));
-        }
-        Ok(())
+        self.checked_usage(StepCharge::Retry)
     }
 
     fn admit_model_retry(
         &mut self,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(), WorkflowRunError> {
-        self.check_model_retry(cancellation)?;
-        self.model_calls += 1;
+        (self.steps, self.agents, self.model_calls) = self.check_model_retry(cancellation)?;
         Ok(())
     }
 
@@ -156,25 +208,11 @@ impl RunBudgets {
         if cancellation.is_cancelled() {
             return Err(WorkflowRunError::from_cancellation(cancellation));
         }
-        if self.steps >= self.policy.steps as usize {
-            return Err(WorkflowRunError::LimitExceeded(super::WorkflowLimit::Steps));
-        }
-        if charge == StepCharge::Model && self.model_calls >= self.policy.model_calls as usize {
-            return Err(WorkflowRunError::LimitExceeded(
-                super::WorkflowLimit::ModelCalls,
-            ));
-        }
-        if charge == StepCharge::Agent && self.agents >= self.policy.agent_runs as usize {
-            return Err(WorkflowRunError::LimitExceeded(
-                super::WorkflowLimit::Agents,
-            ));
-        }
+        let next = self.checked_usage(charge)?;
         if cancellation.is_cancelled() {
             return Err(WorkflowRunError::from_cancellation(cancellation));
         }
-        self.steps += 1;
-        self.agents += usize::from(charge == StepCharge::Agent);
-        self.model_calls += usize::from(charge == StepCharge::Model);
+        (self.steps, self.agents, self.model_calls) = next;
         Ok(())
     }
 }

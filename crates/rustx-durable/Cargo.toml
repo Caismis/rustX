@@ -38,6 +38,7 @@ libc = "0.2"
 [dev-dependencies]
 rustx-types = { path = "../rustx-types", features = ["test-fixtures"] }
 rustx-identity = { path = "../rustx-identity", features = ["test-fixtures"] }
+proptest.workspace = true
 
 [features]
 test-hooks = ["rustx-types/test-fixtures"]

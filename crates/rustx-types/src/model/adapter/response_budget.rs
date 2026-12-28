@@ -2,18 +2,44 @@
 //! A total response budget also bounds a frame with no terminating delimiter.
 use futures_util::StreamExt;
 
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_only, verus_verify)]
 const AUXILIARY_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+#[cfg_attr(verus_only, verus_spec(next => ensures
+    next.is_some() == (used + bytes <= limit),
+    next.is_some() ==> next.unwrap() == used + bytes,
+))]
+fn charge(used: usize, bytes: usize, limit: usize) -> Option<usize> {
+    if used <= limit && bytes <= limit - used {
+        Some(used + bytes)
+    } else {
+        None
+    }
+}
 
 /// Budget JSON escapes (up to six bytes per normalized byte) separately
 /// from SSE framing. The framing allowance budgets a 256-byte event per
 /// output token across all deltas, including reasoning and stream metadata.
 #[must_use]
+#[cfg_attr(verus_only, verus_spec(result => ensures ({
+    let n = generated_bytes * 6 + output_tokens * 256;
+    result == (if n < 2097152 { 2097152int } else if n > 67108864 { 67108864int } else { n })
+})))]
 pub fn auxiliary_limit(generated_bytes: u64, output_tokens: u32) -> usize {
-    let encoded = generated_bytes.saturating_mul(6);
-    let framing = u64::from(output_tokens) * 256;
-    usize::try_from(encoded.saturating_add(framing))
-        .unwrap_or(usize::MAX)
-        .clamp(AUXILIARY_RESPONSE_BYTES, 64 * 1024 * 1024)
+    let total = u128::from(generated_bytes) * 6 + u128::from(output_tokens) * 256;
+    if total > 64 * 1024 * 1024 {
+        64 * 1024 * 1024
+    } else if total < AUXILIARY_RESPONSE_BYTES as u128 {
+        AUXILIARY_RESPONSE_BYTES
+    } else {
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            total as usize
+        }
+    }
 }
 
 /// A local wire limit, distinct from a provider token limit or disconnect.
@@ -47,8 +73,8 @@ pub fn bounded(response: reqwest::Response, limit: usize) -> reqwest::Response {
                 None
             } else {
                 match chunk {
-                    Ok(bytes) if bytes.len() <= limit.saturating_sub(*used) => {
-                        *used += bytes.len();
+                    Ok(bytes) if let Some(total) = charge(*used, bytes.len(), limit) => {
+                        *used = total;
                         Some(Ok(bytes))
                     }
                     Ok(_) => {

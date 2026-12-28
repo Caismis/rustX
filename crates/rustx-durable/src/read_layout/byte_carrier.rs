@@ -152,3 +152,42 @@ impl Seek for Reader {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn spill_and_reopen_preserve_each_byte(
+            size in prop_oneof![16_382_usize..=16_386, 0_usize..=131_073],
+            widths in prop::collection::vec(1_usize..=80_000, 1..8),
+            pattern in prop::collection::vec(any::<u8>(), 1..64),
+        ) {
+            let expected: Vec<_> = pattern.into_iter().cycle().take(size).collect();
+            let mut carrier = Bytes::default();
+            let mut directory = None;
+            let mut written = 0;
+            for width in widths.into_iter().cycle() {
+                if written == size { break; }
+                let end = size.min(written + width);
+                let n = carrier.write(&expected[written..end], &mut directory).unwrap();
+                prop_assert!((1..=width.min(65_536)).contains(&n));
+                written += n;
+                prop_assert_eq!(directory.is_some(), written > 16_384);
+            }
+            carrier.seal();
+            prop_assert!(carrier.write(b"late", &mut directory).is_err());
+            let mut reader = carrier.reader(directory.as_ref()).unwrap();
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).unwrap();
+            prop_assert_eq!(&bytes, &expected);
+            let start = size.saturating_sub(17);
+            let mut tail = vec![0; size - start];
+            carrier.reader(directory.as_ref()).unwrap().read_exact_at(&mut tail, start as u64).unwrap();
+            prop_assert_eq!(&tail, &expected[start..]);
+            prop_assert_eq!(reader.read_exact_at(&mut [0], size as u64).unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+        }
+    }
+}

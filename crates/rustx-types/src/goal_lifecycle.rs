@@ -82,14 +82,34 @@ pub fn validate_text(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= MAX_OBJECTIVE_BYTES
 }
 
-fn revised(mut goal: GoalSnapshot, current: Option<&GoalSnapshot>) -> GoalResult {
-    if current != Some(&goal) {
-        goal.reference.revision = goal
-            .reference
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| reject("Goal revision exhausted", current))?;
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_only, verus_spec(next => ensures
+    next.is_some() == (!changed || revision < u64::MAX),
+    next.is_some() ==> next.unwrap() == revision + (if changed { 1int } else { 0int }),
+))]
+fn next_revision(revision: u64, changed: bool) -> Option<u64> {
+    if changed {
+        revision.checked_add(1)
+    } else {
+        Some(revision)
     }
+}
+
+#[cfg_attr(verus_only, verus_spec(ok => ensures ok == ((limit as int) - consumed > 0)))]
+fn can_resume(limit: u32, consumed: u32) -> bool {
+    consumed < limit
+}
+
+#[cfg_attr(verus_only, verus_spec(ok => ensures ok == (limit != 0 && (limit as int) - consumed >= 0)))]
+fn valid_budget(limit: u32, consumed: u32) -> bool {
+    limit > 0 && limit >= consumed
+}
+
+fn revised(mut goal: GoalSnapshot, current: Option<&GoalSnapshot>) -> GoalResult {
+    goal.reference.revision = next_revision(goal.reference.revision, current != Some(&goal))
+        .ok_or_else(|| reject("Goal revision exhausted", current))?;
     Ok(goal)
 }
 
@@ -125,7 +145,7 @@ pub fn transition(current: Option<&GoalSnapshot>, write: GoalWrite) -> GoalResul
             }
             let revision = current
                 .as_ref()
-                .map_or(Some(1), |g| g.reference.revision.checked_add(1))
+                .map_or(Some(1), |g| next_revision(g.reference.revision, true))
                 .ok_or_else(|| reject("Goal revision exhausted", current))?;
             Ok(GoalSnapshot {
                 reference: GoalRef {
@@ -177,7 +197,10 @@ fn mutate(
             goal.blocked_reason = None;
         }
         GoalMutation::Resume => {
-            if goal.autonomous_rounds_consumed >= goal.autonomous_round_budget {
+            if !can_resume(
+                goal.autonomous_round_budget,
+                goal.autonomous_rounds_consumed,
+            ) {
                 return Err(reject(
                     "No autonomous rounds remain. Ask the user to adjust the budget through runtime controls before resuming.",
                     current,
@@ -201,7 +224,7 @@ fn mutate(
             goal.objective = objective;
         }
         GoalMutation::Budget { rounds }
-            if rounds > 0 && rounds >= goal.autonomous_rounds_consumed =>
+            if valid_budget(rounds, goal.autonomous_rounds_consumed) =>
         {
             goal.autonomous_round_budget = rounds;
             if rounds == goal.autonomous_rounds_consumed {
@@ -310,6 +333,110 @@ mod tests {
             );
             assert_eq!(blocked.is_ok(), valid);
         }
+    }
+
+    #[test]
+    fn every_mutation_checks_both_parts_of_the_observed_reference() {
+        let original = create(1).unwrap();
+        let current = transition(
+            Some(&original),
+            GoalWrite::Mutate {
+                expected: original.reference.clone(),
+                mutation: GoalMutation::Pause,
+            },
+        )
+        .unwrap();
+        let mut foreign = current.reference.clone();
+        foreign.id.push_str("-other");
+        for mutation in [
+            GoalMutation::Pause,
+            GoalMutation::Resume,
+            GoalMutation::Complete,
+            GoalMutation::Budget { rounds: 2 },
+            GoalMutation::Block {
+                reason: "hold".into(),
+            },
+            GoalMutation::Edit {
+                objective: "updated".into(),
+            },
+        ] {
+            let apply = |expected| {
+                transition(
+                    Some(&current),
+                    GoalWrite::Mutate {
+                        expected,
+                        mutation: mutation.clone(),
+                    },
+                )
+            };
+            for stale in [&original.reference, &foreign] {
+                let rejection = apply(stale.clone()).expect_err("stale revision or foreign goal");
+                assert_eq!(rejection.current.as_ref(), Some(&current));
+            }
+            let updated = apply(current.reference.clone()).unwrap();
+            assert_eq!(updated.reference.id, current.reference.id);
+            let changed = !matches!(mutation, GoalMutation::Pause);
+            assert_eq!(
+                updated.reference.revision,
+                current.reference.revision + u64::from(changed)
+            );
+        }
+    }
+
+    #[test]
+    fn budget_and_resume_guards_at_consumption_and_revision_limits() {
+        for consumed in [0, 1, u32::MAX - 1, u32::MAX] {
+            let mut goal = create(u32::MAX).unwrap();
+            goal.autonomous_rounds_consumed = consumed;
+            for rounds in [
+                0,
+                1,
+                consumed.saturating_sub(1),
+                consumed,
+                consumed.saturating_add(1),
+                u32::MAX,
+            ] {
+                let result = transition(
+                    Some(&goal),
+                    GoalWrite::Mutate {
+                        expected: goal.reference.clone(),
+                        mutation: GoalMutation::Budget { rounds },
+                    },
+                );
+                if rounds == 0 || rounds < consumed {
+                    assert_eq!(result.unwrap_err().current.as_ref(), Some(&goal));
+                    continue;
+                }
+                let edited = result.unwrap();
+                assert_eq!(edited.autonomous_rounds_consumed, consumed);
+                assert_eq!(edited.autonomous_round_budget, rounds);
+                assert_eq!(edited.can_continue(), rounds > consumed);
+                let resume = transition(
+                    Some(&edited),
+                    GoalWrite::Mutate {
+                        expected: edited.reference.clone(),
+                        mutation: GoalMutation::Resume,
+                    },
+                );
+                assert_eq!(resume.is_ok(), rounds > consumed);
+            }
+        }
+        let mut last = create(1).unwrap();
+        last.reference.revision = u64::MAX;
+        let disarmed = transition(Some(&last), GoalWrite::Disarm).unwrap();
+        assert_eq!(disarmed.reference, last.reference);
+        assert!(!disarmed.can_continue());
+        let edit = |rounds| {
+            transition(
+                Some(&last),
+                GoalWrite::Mutate {
+                    expected: last.reference.clone(),
+                    mutation: GoalMutation::Budget { rounds },
+                },
+            )
+        };
+        assert_eq!(edit(1).unwrap(), last);
+        assert_eq!(edit(2).unwrap_err().current, Some(last));
     }
 
     #[test]
