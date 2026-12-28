@@ -28,3 +28,13 @@ body {
   --type-xxs-12: 12px/18px var(--font-sans);
   --type-xxxs-11: 12px/16px var(--font-sans);
 }
+
+/* Keep step and injection headers compact through the standard reading sizes. */
+[data-process-activity],
+[data-agent-status] [data-disclosure-header] {
+  --step-header-delta: max(0px, calc(var(--dsh-content-font-size, 14px) - 16px));
+  --dsh-content-font-size-secondary: calc(13px + var(--step-header-delta));
+  --message-row-height: calc(24px + var(--step-header-delta));
+  --message-glyph: calc(14px + var(--step-header-delta));
+  --message-icon-slot: calc(var(--message-glyph) + 2px);
+}

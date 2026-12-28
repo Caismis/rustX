@@ -349,7 +349,7 @@
         "react"
       ],
       "upstream_sha256": "bb87019d9291d93af6e69ed02ca4f47f040272244af0d023112ec565be9e3427",
-      "local_sha256": "89c55191f7e6a9700ab53bd59472096034977bc33f11327992f4167b65cd1cc3"
+      "local_sha256": "ff82dce15681cd10b39603db32fc9c2a60f0f6b3f2d0d2a8267fa5245428a516"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -5603,7 +5603,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "1c3366cceb0a9d4107c1cf69de8da9b8fdff1f6a59bc37f71e8ee28663b2b63b",
+      "local_sha256": "f4271b9a65311d014f5eeb00671e0577abd74600d580b244207b5cfd123b829c",
       "classification": "A",
       "additional_sources": [
         {
@@ -5870,7 +5870,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "0e39a3c14c5d2a419c28be62bddf698dad987f6215a733b2a80461859e1e55b3",
+      "local_sha256": "6bbce065e9d7cff8060111943d73cd15f05547806ea7a8cd91cae13ec4424ee6",
       "additional_sources": [
         {
           "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",

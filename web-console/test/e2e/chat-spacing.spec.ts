@@ -124,13 +124,14 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       for (const header of await headers.all()) await header.press('Enter');
       const summaries = [0, 1].map(index => page.locator(`[data-turn-process-owner='["conversation-A","workflow-turn-${index + 1}"]'] [data-process-activity]:visible`).last());
       for (const summary of summaries) await expect(summary).toBeVisible();
-      if (kind === 'workflow-turns-status') await expect(page.locator('[data-agent-status]')).toBeVisible();
+      if (kind === 'workflow-turns-status') await expect(page.locator('[data-agent-status]')).toBeHidden();
       const processClearance = () => Promise.all(summaries.map((summary, index) => gap(summary, cards.nth(index))));
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await headers.first().scrollIntoViewIfNeeded();
       expect(await processClearance()).toEqual([4, 4]);
       for (const [index, summary] of summaries.entries()) {
         await summary.press('Enter');
+        if (kind === 'workflow-turns-status' && index === 0) await expect(summary.locator('..').locator('[data-agent-status]')).toBeVisible();
         expect(await gap(summary.locator('..'), cards.nth(index))).toBe(4);
         await summary.press('Enter');
         expect(await processClearance()).toEqual([4, 4]);
@@ -170,7 +171,23 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       await toggle.press('Enter');
       await page.evaluate(() => window.chatFlowFixture.settle());
       const process = page.locator('[data-turn-process]'); await process.press('Enter');
-      expect(await gap(process, statuses.last())).toBeGreaterThanOrEqual(16);
+      await page.evaluate(() => window.chatFlowFixture.fontSize(16));
+      const group = page.locator('[data-step-process]').filter({ has: page.locator('[data-agent-status]') });
+      const step = group.locator('[data-process-activity]');
+      await expect(group.locator('[data-agent-status]')).toHaveCount(2);
+      await expect(statuses.first()).toBeHidden();
+      await step.press('Enter');
+      await expect(statuses.first()).toBeVisible();
+      await expect(statuses.first().locator('[data-disclosure-row]')).toHaveCSS('height', '24px');
+      await expect(statuses.first().getByText('Context injection')).toHaveCSS('font-size', '13px');
+      await expect(statuses.first().locator('svg').first()).toHaveCSS('width', '14px');
+      expect(await gap(process, step)).toBe(16);
+      await expect(step).toHaveCSS('height', '24px');
+      expect(await gap(step, statuses.first())).toBe(8);
+      expect(await gap(statuses.first(), group.locator('[data-variant=think]'))).toBe(4);
+      expect(await gap(group.locator('[data-tool-call-id="flow-bash"]'), statuses.last())).toBe(4);
+      await step.press('Enter');
+      await expect(statuses.last()).toBeHidden();
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);

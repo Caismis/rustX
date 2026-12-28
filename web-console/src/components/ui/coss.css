@@ -241,7 +241,8 @@
   --secondary: --alpha(var(--color-black) / 4%);
   --secondary-foreground: var(--color-neutral-800);
   --muted: --alpha(var(--color-black) / 4%);
-  --process-foreground: var(--color-neutral-500);
+  /* Harness cool gray, darkened for AA on white. */
+  --process-foreground: #70757c;
   --tool-foreground: #61666b;
   --muted-foreground: color-mix(in srgb, var(--color-neutral-500) 90%, var(--color-black));
   --accent: --alpha(var(--color-black) / 4%);

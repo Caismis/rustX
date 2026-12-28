@@ -16,7 +16,7 @@ import { toolCard } from '../../bindings/tools';
 import { useConversationPreferences } from '../conversation-preferences';
 import { LiveContinuation } from './LiveContinuation';
 import { useTranslation } from '../../locale/react';
-import { cloneElement, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Fragment, cloneElement, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { modelRecovery, retryMessageId, stoppedDraft, stoppedTurn } from '../../bindings/model-retry';
 import { useModelRetryFeedback } from './ModelRetry';
 import { turnPresentation } from '../../bindings/turn-presentation';
@@ -29,7 +29,7 @@ import { PausedStatus, RunningStatus } from '../../presentation/agent/RunningSta
 import { TurnProcess } from '../../presentation/agent/TurnProcess';
 import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v106';
 import { conversation } from '../../bindings/projection';
-import { agentStatusPlacement, isContextInjection, isRoutineStatus, statusesAt } from '../../bindings/agent-status';
+import { agentStatusPlacement, isContextInjection, isRoutineStatus, statusesAt, stepInjections } from '../../bindings/agent-status';
 import { TranscriptContinuation } from './TranscriptContinuation';
 import { AgentStatusAnnotation } from './AgentStatus';
 import { Message, Content } from './Message';
@@ -429,6 +429,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       return !!binding && binding.content_ref.readable_end > 0
         && (binding.deferred || new TextEncoder().encode(text).length !== binding.content_ref.readable_end);
     }, heads);
+  const injections = stepInjections(entries, placement, steps);
   const toolsOf = (entry: RuntimeClientTranscriptEntry) => (entry.tool_calls ?? []).map(tool => history?.window || tool.state.type === 'settled' ? tool : snapshot.attempt?.foreground?.find(live => sameToolOccurrence(live, tool) && (tool.metadata_ref == null || live.metadata_ref == null || live.metadata_ref.conversation_id === tool.metadata_ref.conversation_id)) ?? tool);
   const liveGroup = (tools: readonly ForegroundToolExecution[], reasoning?: string) => {
     if (!liveAttempt) return {};
@@ -469,8 +470,12 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       {...(!entry && snapshot.attempt?.phase.type === 'running' || entry?.turn_process?.outcome === 'running' ? liveGroup(piece.group.members.flatMap(memberTools), piece.group.members.flatMap(member => 'head' in member ? (member.head.blocks ?? (member.head.message.role === 'assistant' ? member.head.message.content : [])).filter(block => block.type === 'reasoning').map(block => block.text ?? '') : member.entry.item.type === 'message' && member.entry.item.message.role === 'assistant' ? member.entry.item.message.content.filter(block => block.type === 'reasoning').map(block => block.text ?? '') : []).at(-1)) : {})}
       onReveal={() => openSteps(keys)}
       onToggle={() => toggleSteps(keys)}>
-      {piece.group.members.map(member => <div key={'head' in member ? 'message:' + member.head.message.id : entryIdentity(member.entry)}>{'head' in member ? headBody(member.head, member.blocks) : member.blocks && member.entry.item.type === 'message'
-        ? <Message message={member.entry.item.message} include={member.blocks} tools={toolsOf(member.entry)}/> : audit(member.entry)}</div>)}
+      {piece.group.members.map(member => <Fragment key={'head' in member ? 'message:' + member.head.message.id : entryIdentity(member.entry)}>
+        {injections.before.get(member)?.map(status => <AgentStatusAnnotation key={statusIdentity(status)} status={status}/>)}
+        <div>{'head' in member ? headBody(member.head, member.blocks) : member.blocks && member.entry.item.type === 'message'
+        ? <Message message={member.entry.item.message} include={member.blocks} tools={toolsOf(member.entry)}/> : audit(member.entry)}</div>
+        {injections.after.get(member)?.map(status => <AgentStatusAnnotation key={statusIdentity(status)} status={status}/>)}
+      </Fragment>)}
     </StepGroup></div>;
   });
   const messageSegments = (value: MessageBlock, blocks: (InFlightBlock | AssistantContentBlock)[], tools: ForegroundToolExecution[], { streaming = false, actions }: { streaming?: boolean; actions?: ReactNode; } = {}) => {
@@ -762,8 +767,9 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       const statusRows = statuses.map(status => {
         const owner = statusOwner(status), seat = owner ? process.groups.get(owner)?.seat : undefined;
         const header = seat?.kind === 'status' && seat.statusId === statusIdentity(status) && firstHeader(owner!);
-        const bodyHidden = isRoutineStatus(status) && !!owner && process.groups.get(owner)?.owner.outcome === 'completed' && !processExpanded(owner);
-        return { status, owner, header, bodyHidden, hidden: bodyHidden && !header };
+        const grouped = injections.grouped.has(status);
+        const bodyHidden = grouped || isRoutineStatus(status) && !!owner && process.groups.get(owner)?.owner.outcome === 'completed' && !processExpanded(owner);
+        return { status, owner, header, grouped, bodyHidden, hidden: bodyHidden && !header };
       });
       const visibleStatus = statusRows.some(row => !row.bodyHidden);
       const body = !!reply || hasBody(entry) && !toldByCall(entry);
@@ -797,7 +803,8 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
         {...(entry.item.type === 'message' && userControls(entry.item.message))}
         tools={toolsOf(entry)}
         other={withTurnMentions(turnKey, seatContent)}
-        suffix={<>{statusRows.map(({ status, owner, header, bodyHidden, hidden }) => {
+        suffix={<>{statusRows.map(({ status, owner, header, grouped, bodyHidden, hidden }) => {
+          if (grouped) return header ? <div className={chatCss.flow} key={statusIdentity(status)}>{disclosure(owner!)}</div> : null;
           // Keep the native anchor, while sharing its exact completed Attempt's
           // disclosure. Never borrow the adjacent row's ownership for a status.
           return <div className={chatCss.flow} hidden={hidden} key={statusIdentity(status)}>{header && disclosure(owner!)}<div hidden={bodyHidden}><AgentStatusAnnotation status={status}/></div></div>;

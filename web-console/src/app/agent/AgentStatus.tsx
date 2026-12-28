@@ -36,7 +36,7 @@ export function AgentStatusAnnotation({ status }: { status: AgentStatusView }) {
     <DisclosureRow
       icon={<IconContextInjectionOutline16 size={14} />} title={tx('agent:agent-status.context-injection')} open={expanded} expandable expandOnRowClick
       keepContentWhenOpen onToggle={() => setExpanded(value => !value)}
-      collapsedContent={<><span className={blockCss.separator} aria-hidden/><span className={blockCss.summary}>agent-status</span></>}>
+      collapsedContent={<><span className={`${blockCss.separator} opacity-60`} aria-hidden/><span className={blockCss.summary}>agent-status</span></>}>
       <dl className={`${blockCss.inset} ${blockCss.detail} flex flex-col gap-1 m-0`}>{facets.map(facet => <div key={facet.kind} className="flex gap-[8px] min-w-0" data-status-section={facet.kind}>
         <dt className="flex-none min-w-[72px] text-muted-foreground">{facet.label}</dt>
         <dd className="flex flex-col min-w-0 m-0 wrap-anywhere">{facet.values.map((value, index) => {

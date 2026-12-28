@@ -1,3 +1,4 @@
+import type { StepMember, StepPiece } from './step-groups';
 import { backgroundWork } from '../../../protocol/app-server/work-evidence';
 import { statusIdentity } from '../../../protocol/app-server/projection';
 import { jobStateLabel } from './status-labels';
@@ -87,7 +88,7 @@ export function agentStatusPlacement(
   return placement;
 }
 
-function append(index: Map<string, AnchoredStatus[]>, key: string, anchored: AnchoredStatus) {
+function append<K, T>(index: Map<K, T[]>, key: K, anchored: T) {
   const bucket = index.get(key);
   if (bucket) bucket.push(anchored); else index.set(key, [anchored]);
 }
@@ -100,6 +101,48 @@ export function statusesAt(placement: AgentStatusPlacement, entry: { messageId?:
   const standalone = placement.byCursor.get(entry.cursor) ?? [];
   if (!attached.length && !standalone.length) return [];
   return [...attached, ...standalone].sort((a, b) => a.order - b.order).map(anchored => anchored.status);
+}
+
+/** Place routine input before the first step of its own completed attempt.
+ * A tool observation belongs after the member at its exact transcript cursor. */
+export function stepInjections(entries: readonly RuntimeClientTranscriptEntry[], placement: AgentStatusPlacement, steps: ReadonlyMap<string, StepPiece[]>) {
+  const before = new Map<StepMember, AgentStatusView[]>();
+  const after = new Map<StepMember, AgentStatusView[]>();
+  const grouped = new Set<AgentStatusView>();
+  const pending = new Map<string, AgentStatusView[]>();
+  const lastMember = new Map<string, StepMember>();
+  for (const entry of entries) {
+    const owner = entry.turn_process;
+    const pieces = steps.get(entry.cursor);
+    if (owner?.outcome === 'completed' && owner.attempt_id && pieces?.length) {
+      const first = pieces[0];
+      if (first.kind === 'group') {
+        for (const status of pending.get(owner.attempt_id) ?? []) {
+          append(before, first.group.members[0], status);
+          grouped.add(status);
+        }
+      }
+      pending.delete(owner.attempt_id);
+      for (const piece of pieces) {
+        if (piece.kind !== 'group') continue;
+        for (const member of piece.group.members) {
+          if (member.entry) lastMember.set(member.entry.cursor, member);
+        }
+      }
+    }
+    const messageId = entry.item.type === 'message' ? entry.item.message.id : undefined;
+    for (const status of statusesAt(placement, { cursor: entry.cursor, messageId })) {
+      if (!isRoutineStatus(status)) continue;
+      if (status.opportunities.fresh_inbound) append(pending, status.attempt_id, status);
+      else {
+        const member = lastMember.get(entry.cursor);
+        if (!member || owner?.attempt_id !== status.attempt_id || pieces?.at(-1)?.kind === 'reply') continue;
+        append(after, member, status);
+        grouped.add(status);
+      }
+    }
+  }
+  return { before, after, grouped };
 }
 
 /** Native status Context messages, by typed kind — never by text.
