@@ -1114,7 +1114,7 @@ impl McpHttpClient {
         let token = Box::pin(grant.token()).await.map_err(|_| {
             StreamableHttpError::Io(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                "Reconnect OAuth in MCP connection settings",
+                "Check credentials in MCP connection settings",
             ))
         })?;
         redactions.remember(&token);

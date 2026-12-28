@@ -209,6 +209,19 @@ async fn bash_completion_wakes_follow_intent_and_reads_preserve_command_exit() {
         )
         .await;
         let pending = fixture.runtime.mailbox().select_idle_batch().unwrap();
+        if let Some(batch) = &pending {
+            let [UserContentBlock::Text(block)] = batch.items()[0].message().content.as_slice()
+            else {
+                panic!()
+            };
+            assert!(
+                block
+                    .text
+                    .contains(&format!("Command: echo once; exit {exit}"))
+            );
+            assert!(block.text.contains(&format!("exit code: {exit}")));
+            assert!(block.text.ends_with("Output:\nonce\n"), "{}", block.text);
+        }
         assert_eq!(
             pending.map_or(0, |batch| batch.items().len()),
             wakes,
@@ -1017,10 +1030,9 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
         blocks => panic!("the terminal inbound is text-only: {blocks:?}"),
     };
     assert!(
-        terminal_text.contains(&format!("Complete output: {output_path}")),
-        "the terminal message reuses the dispatch-time locator: {terminal_text}"
+        terminal_text.ends_with("Output:\nturn-marker-A\nturn-marker-B\n"),
+        "{terminal_text}"
     );
-    assert!(!terminal_text.contains("turn-marker-A"));
     assert_eq!(
         fixture.read_output(&output_path, 1, 3).await.text,
         "turn-marker-A\nturn-marker-B\n",

@@ -70,7 +70,11 @@ export function Tooltip({ label, shortcutKeys, side = 'right', delayMs = 0, disa
       setPressDismissed(false)
       setOpen(next)
     }}>
-      <TooltipTrigger render={children} delay={0} closeOnClick />
+      <TooltipTrigger render={children} delay={0} closeOnClick onPointerDownCapture={() => {
+        cancelOpenTimer()
+        setPressDismissed(true)
+        setOpen(false)
+      }} />
       {!pressDismissed && !suppressed && <TooltipPopup role="tooltip" side={side} sideOffset={side === 'right' ? 10 : 8} style={maxWidth === undefined ? undefined : { maxWidth }}>
         {resolvedLabel && <span>{resolvedLabel}</span>}
         {!!shortcutKeys?.length && <ShortcutKeys keys={shortcutKeys} variant="tooltip" />}

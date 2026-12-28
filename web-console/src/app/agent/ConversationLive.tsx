@@ -263,7 +263,7 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
     <PendingMessage client={client} sessionId={sessionId}/>
   </ChatViewport> : null;
   return present(<JournalSourceProvider presentationOwner={presentationOwner} historical={view.readingPreview || !!view.history?.window} content={view.content} messages={view.messages} transcript={view.transcript} history={view.history?.page} source={readingPending ? undefined : view.readingPreview&&view.history?.page.source_cut?{client,sessionId:view.id,nodeId:view.nodeId,historyCut:view.history.page.source_cut,cut:()=>undefined,owned:ownsHistory}:view.target ? {client,target:view.target,collections:view.collections,cut:()=>client.getSnapshot().views[view.id]?.checkpoint?.read_cut,owned:ownsContent} : undefined}><ToolInspectionContext value={inspect}><ChatViewport chromeVisible={!scope?.selected} ref={viewport} key={view.id} resetKey={readingScope} memoryKey={scrollMemoryKey} latestLabel={tx('agent:agent-transcript.return-to-latest')}
-      overlay={<>{!readingPending && <TurnNavigator key={`rail:${view.id}:${view.target?.attachment_id}`} previewCurrent={previewCurrent} client={client} sessionId={view.id} active={active} onNavigate={turn=>{
+      overlay={<>{!readingPending && <TurnNavigator key={`rail:${view.id}:${view.target?.attachment_id}`} previewCurrent={previewCurrent} client={client} sessionId={view.id} active={active} onLatest={() => viewport.current?.returnToLatestTurn()} onNavigate={turn=>{
         let clientIntent: number | undefined;
         const clientCurrent = () => {
           const current = client.getSnapshot().views[view.id];
@@ -331,12 +331,8 @@ export function ConversationTotals({ client, sessionId }: { client: AppServerCli
     const attaching = view?.attachment === 'attaching';
     const waitingForCheckpoint = current && !view.snapshot && (view.observationState === 'attached' || view.observationState === 'checkpointLoading');
     const preview = attaching || waitingForCheckpoint ? view.statisticsPreview : undefined;
-    const pendingConversation = view?.target?.conversation_id ?? view?.nodeConversationId;
-    const lastReading = (attaching || waitingForCheckpoint) ? view?.checkpoint?.snapshot : undefined;
-    const retained = lastReading && lastReading.conversation_id === pendingConversation ? lastReading : undefined;
     return { preview: attaching ? preview : undefined, nodeId: view?.nodeId, generation: state.generation,
       target: current && view.snapshot ? view.target : undefined, observation: current && view.snapshot ? view.attachmentObservation : undefined,
-      reserveDock: !!(retained?.transcript.statistics || retained?.context?.occupancy),
       statistics: preview?.statistics ?? view?.snapshot?.transcript.statistics,
       occupancy: preview?.occupancy ?? (current || attaching ? view?.snapshot?.context?.occupancy : undefined) };
   }, shallowEqual);
@@ -348,7 +344,7 @@ export function ConversationTotals({ client, sessionId }: { client: AppServerCli
     owned:()=>client.getSnapshot().generation===facts.generation && client.getSnapshot().views[sessionId]?.attachment==='attaching'
       && client.getSnapshot().views[sessionId]?.statisticsPreview===facts.preview
       && client.getSnapshot().views[sessionId]?.nodeId===facts.nodeId,
-  }:undefined}><ConversationStats statistics={facts.statistics} occupancy={facts.occupancy} reserveDock={facts.reserveDock}/></JournalSourceProvider>;
+  }:undefined}><ConversationStats statistics={facts.statistics} occupancy={facts.occupancy}/></JournalSourceProvider>;
 }
 
 function ConversationSkeleton({ label, phase }: { label: string; phase?: string }) {

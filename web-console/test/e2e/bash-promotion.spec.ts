@@ -86,6 +86,7 @@ test('default foreground Bash promotes the original process after 120 seconds an
     if (preview) await expect(cardPreview).toBeVisible();
     else await expect(cardPreview).toHaveCount(0);
     await expect(call.locator('[data-terminal] [data-state]')).toHaveCount(0);
+    await call.getByRole('button', { name: `Job ${receipt.job_id}` }).click();
     await expect(call).toContainText(`Job · ${receipt.job_id}`);
     await expect(call.locator('code')).toHaveText(receipt.full_output_path);
     await call.getByRole('button', { name: 'Load task details' }).click();
@@ -140,9 +141,11 @@ test('default foreground Bash promotes the original process after 120 seconds an
     expect(delivery.match(/settled: cancelled/g)).toHaveLength(1);
     const notice = page.locator('[data-inbound-source="job"]');
     await notice.getByRole('button', { expanded: false }).click();
-    await expect(notice.locator('[data-tool-details]')).toContainText(receipt.job_id);
-    await expect(notice).toContainText('cancelled');
-    await expect(notice).not.toContainText(`after pid=${pid}`);
+    await expect(notice).toHaveAttribute('data-inbound-delivery', 'inject');
+    await expect(notice.locator('[data-injection-body]')).toContainText(`Job ${receipt.job_id} (bash) settled: cancelled`);
+    expect(delivery).toContain(`after pid=${pid}`);
+    await expect(notice.locator('[data-injection-body]')).toContainText(`after pid=${pid}`);
+    if (preview) await expect(notice).not.toContainText(`before pid=${pid}`);
     expect(await launches()).toBe(`${pid}\n`);
     expect(witnessed).toHaveLength(1);
     await test.info().attach('promotion', { body: JSON.stringify({ pid, elapsedMs }), contentType: 'application/json' });

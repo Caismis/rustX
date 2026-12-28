@@ -1,6 +1,6 @@
 use crate::app_server::{RequestLane, host::AppServerHost, transport::MAX_MESSAGE_BYTES};
 use crate::local_runtime::{
-    configuration::settings::SourceMutation,
+    configuration::settings::{SourceMutation, SourceSettings},
     environment::workspaces::{WorkspaceKind, WorkspaceRegistration},
 };
 use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
@@ -263,7 +263,7 @@ async fn manage(
                 .read_registered_workspace_settings(workspace_id, approval_revision)
                 .await
                 .map_err(settings_error)?;
-            serde_json::to_value(settings)?
+            encode_settings(settings)?
         }
         Request::BeginSettings {
             workspace_id,
@@ -396,6 +396,15 @@ async fn manage_instance(
             Value::Null
         }
     })
+}
+
+fn encode_settings(settings: SourceSettings) -> Result<Value, Failure> {
+    let mut value = serde_json::to_value(settings)?;
+    crate::observation::structural_json::codec::<SourceSettings>()
+        .root()
+        .convert_wire(&mut value, true)
+        .map_err(io::Error::other)?;
+    Ok(value)
 }
 
 async fn commit_settings(

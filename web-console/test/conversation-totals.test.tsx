@@ -44,7 +44,8 @@ it('the composer reserves its totals row without displaying stale readings acros
     server.reply(await server.waitFor('session/checkpoint', 2));
     await attach;
   });
-  expect(dock()).toBeTruthy();
+  expect(dock()?.hasAttribute('aria-hidden')).toBe(false);
+  expect(dock()?.textContent).toContain('10%');
 });
 
 it('a different Conversation never lends its retained checkpoint totals', async () => {
@@ -65,12 +66,14 @@ it('a different Conversation never lends its retained checkpoint totals', async 
   expect(view.target?.conversation_id).toBe('conversation-right');
   expect(view.checkpoint?.snapshot.conversation_id).toBe('conversation-A');
   expect(view.snapshot).toBeUndefined();
-  expect(dock()).toBeNull();
+  expect(dock()?.getAttribute('aria-hidden')).toBe('true');
+  expect(dock()?.textContent).toBe('');
   await act(async () => {
     server.held.delete('session/checkpoint');
     server.held.delete('session/statistics');
     server.reply(await server.waitFor('session/checkpoint', 2));
     await attach;
   });
-  expect(dock()).toBeTruthy();
+  expect(dock()?.hasAttribute('aria-hidden')).toBe(false);
+  expect(dock()?.textContent).toContain('10%');
 });

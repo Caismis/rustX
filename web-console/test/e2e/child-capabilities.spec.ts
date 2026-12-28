@@ -105,6 +105,7 @@ test('native child live cuts, independent title, active and file-only resume upl
     await expect(tool.locator('img')).toBeVisible();
     await expect.poll(() => tool.locator('img').evaluate((node: HTMLImageElement) => node.complete && node.naturalWidth > 0)).toBe(true);
     expect(wire.requests.some(request => request.method === 'agent/artifactRead' && request.params.agent_id === id)).toBe(true);
+    await tool.getByRole('button', { name: 'Source code', exact: true, expanded: false }).click();
     await tool.getByRole('button', { name: 'Inspect', exact: true }).click();
     await expect(child).toHaveAttribute('data-view', 'trajectory');
     await expect.poll(() => wire.responses.filter(row => row.method === 'agent/traceLocateTool').length).toBe(1);
@@ -156,6 +157,7 @@ test('native child live cuts, independent title, active and file-only resume upl
     const parentStep = page.locator('[data-step-process]:visible').filter({ has: parentTool }).last().locator(':scope > button');
     if (await parentStep.isVisible() && await parentStep.getAttribute('aria-expanded') === 'false') await parentStep.click();
     await parentTool.getByRole('button', { expanded: false }).first().click();
+    await parentTool.getByRole('button', { name: 'Source code', exact: true, expanded: false }).click();
     await parentTool.getByRole('button', { name: 'Inspect', exact: true }).click();
     await expect(page.getByRole('tab', { name: 'Trajectory', exact: true })).toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => wire.responses.filter(row => row.method === 'session/traceLocateTool').length).toBe(1);

@@ -1699,6 +1699,7 @@
             "description": "Summarize a topic with one typed Agent result.",
             "display": null,
             "nodes": 3,
+            "exposure": "direct",
             "diagnostic": null,
             "shadows_global": false
           },
@@ -1712,6 +1713,7 @@
             "description": "Run two fixed keyed text checks and return both results.",
             "display": null,
             "nodes": 4,
+            "exposure": "direct",
             "diagnostic": null,
             "shadows_global": false
           },
@@ -1725,6 +1727,7 @@
             "description": "Ask a person to approve or reject a bounded plan, and return the action they chose.",
             "display": null,
             "nodes": 3,
+            "exposure": "direct",
             "diagnostic": null,
             "shadows_global": false
           },
@@ -1738,6 +1741,7 @@
             "description": "Two scoped proposal reviews, including a fixed second quality pass; no Git required.",
             "display": null,
             "nodes": 7,
+            "exposure": "direct",
             "diagnostic": null,
             "shadows_global": false
           },
@@ -1751,6 +1755,7 @@
             "description": "Plan greeting.py, gate implementation on human plan acceptance, then implement and run real checks in the shared Session workspace up to three times.",
             "display": null,
             "nodes": 11,
+            "exposure": "direct",
             "diagnostic": null,
             "shadows_global": false
           },
@@ -1764,6 +1769,7 @@
             "description": "Rewrite explicit input with one tool-free Auxiliary Call.",
             "display": null,
             "nodes": 3,
+            "exposure": "direct",
             "diagnostic": null,
             "shadows_global": false
           },
@@ -1777,6 +1783,7 @@
             "description": "Classify explicit input with one schema-validated Auxiliary Call.",
             "display": null,
             "nodes": 3,
+            "exposure": "direct",
             "diagnostic": null,
             "shadows_global": false
           }

@@ -61,7 +61,7 @@ export function parseMcpJson(text: string): Record<string, McpWrite> {
     if (definition.auth != null) {
       const auth = definition.auth;
       if (!http || !record(auth) || Object.keys(auth).length !== 2 ||
-        !(auth.kind === 'bearer' && typeof auth.token === 'string' || auth.kind === 'oauth' && typeof auth.grant === 'string') ||
+        !(auth.kind === 'bearer' && typeof auth.token === 'string' || (auth.kind === 'oauth' || auth.kind === 'stored_bearer') && typeof auth.grant === 'string') ||
         !validAuth({ definition: definition as McpWrite['definition'], retained_headers: input.retained_headers as string[] | undefined })) throw new Error('Invalid HTTP authentication');
     }
     result[name] = { definition: definition as McpWrite['definition'], ...(record(input.definition) ? {retained_env:input.retained_env as string[] | undefined,retained_headers:input.retained_headers as string[] | undefined} : {}) };

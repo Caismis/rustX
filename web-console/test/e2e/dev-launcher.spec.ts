@@ -95,7 +95,9 @@ compat = { chat_reasoning_replay = "omit" }
     await page.getByLabel('WebSocket endpoint').fill(ready.endpoint);
     await page.getByLabel('Access token').fill(launchToken);
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
-    await expect(page.locator('[data-toast][data-foreground]').filter({ hasText: 'WebSocket' })).toBeVisible();
+    await expect(page.locator('[data-toast][data-foreground]').filter({ hasText: 'Connection failed.' })).toBeVisible();
+    await page.getByText('Connection details', { exact: true }).click();
+    await expect(page.locator('details[open]').filter({ hasText: 'WebSocket' })).toBeVisible();
     await expect(page.getByLabel('Connection mode')).toHaveAttribute('data-value', 'remote');
     await page.getByLabel('Access token').fill(token);
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
@@ -111,7 +113,9 @@ compat = { chat_reasoning_replay = "omit" }
     await page.unroute('**/__rustx/bootstrap');
     await page.route('**/__rustx/bootstrap', route => route.fulfill({ json: { connectionMode: 'local', appServerEndpoint: ready.endpoint, appServerTransportToken: launchToken } }));
     await selectCossOption(page.getByLabel('Connection mode'), 'local');
-    await expect(page.locator('[data-toast][data-foreground]').filter({ hasText: 'WebSocket' })).toBeVisible();
+    await expect(page.locator('[data-toast][data-foreground]').filter({ hasText: 'No local managed connection' })).toBeVisible();
+    await page.getByText('Connection details', { exact: true }).click();
+    await expect(page.locator('details[open]').filter({ hasText: 'WebSocket' })).toBeVisible();
     await expect(page.getByLabel('Connection mode')).toHaveAttribute('data-value', 'local');
     await expect(page.getByText('Active mode: Local', { exact: true })).toHaveCount(0);
     await expect(page.locator('.connection-status')).toHaveText('Disconnected');
@@ -199,7 +203,7 @@ capabilities = { input_modalities = ["text"], output_modalities = ["text"] }
     expect(b.ready.endpoint).toBe(endpoint);
     expect((await page.request.get(`${origin}/__rustx/bootstrap`, { headers: { [BROWSER_SESSION_HEADER]: staleProof! } })).status()).toBe(401);
     await page.goto(origin);
-    await expect(page.getByText('Reopen the startup URL printed by the launcher.')).toBeVisible();
+    await expect(page.getByText('Reopen the startup URL printed by the rustX launcher.')).toBeVisible();
     await expect(page.getByText('SyntaxError')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Reconnect now' })).toBeVisible();
 

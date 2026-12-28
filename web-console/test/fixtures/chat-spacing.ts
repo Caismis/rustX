@@ -9,7 +9,7 @@ export function chatSpacingFixture(server: Server, current: RuntimeClientSnapsho
   if (kind === 'mailbox') {
     const schedule = { role: 'user' as const, id: 'scheduled', source: 'runtime' as const, kind: 'message' as const,
       content: [{ type: 'text' as const, text: 'Prepare the release notes' }] };
-    const job = { ...schedule, id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal',
+    const job = { ...schedule, timestamp: '2026-12-28T05:37:00Z', id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal',
       content: [{ type: 'text' as const, text: 'Job 1000 (bash) settled: failed' }] };
     const child = { ...schedule, id: 'agent-report', source: { agent: { agent_id: 'reviewer' } },
       content: [{ type: 'text' as const, text: 'Review complete' }] };
@@ -78,7 +78,9 @@ export function chatSpacingFixture(server: Server, current: RuntimeClientSnapsho
     chatFlowFixture(server, current);
     current.statuses = [
       { attempt_id: 'flow-attempt', turn: 1, status_message_id: 'spacing-inbound-status', opportunities: { fresh_inbound: { target_message_id: 'flow-user' } },
-        sections: [{ type: 'temporal', reasons: ['first_request'], current_time: '2026-11-03T06:43:00Z', timezone: 'Asia/Shanghai' }], rendered: 'Native time observation' },
+        sections: [{ type: 'temporal', reasons: ['first_request'], current_time: '2026-11-03T06:43:00Z', timezone: 'Asia/Shanghai' },
+          { type: 'background_executions', evidence: { jobs: [], delegates: [] }, executions: [{ job_id: 'job-1', tool_name: 'bash', state: 'running' }], omitted_count: 0 }],
+        rendered: 'Native time and background observation' },
       { attempt_id: 'flow-attempt', turn: 1, status_message_id: 'spacing-tool-status', opportunities: { post_tool_batch: { transcript_anchor: '2' } },
         sections: [{ type: 'temporal', reasons: ['first_request'], current_time: '2026-11-03T06:44:00Z', timezone: 'Asia/Shanghai' }], rendered: 'Native time observation after tools' },
     ];

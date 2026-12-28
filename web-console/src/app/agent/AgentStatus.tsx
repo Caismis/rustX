@@ -3,8 +3,8 @@ import { statusIdentity } from '../../../../protocol/app-server/projection';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted ContextInjectionRow chrome; native status semantics. See PROVENANCE.md. */
 import { useState } from 'react';
-import type { AgentStatusView } from '../../../../protocol/app-server/v106';
-import { agentStatusFacets, agentStatusSummary } from '../../bindings/agent-status';
+import type { AgentStatusView, RuntimeClientStatusSection } from '../../../../protocol/app-server/v106';
+import { agentStatusFacets, agentStatusModules } from '../../bindings/agent-status';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconContextInjectionOutline16 } from '../../presentation/primitives/icons';
 
@@ -29,31 +29,57 @@ function StatusInput({ status }: { status: AgentStatusView }) {
 
 export function AgentStatusAnnotation({ status }: { status: AgentStatusView }) {
   const tx = useTranslation();
-  const [expanded, setExpanded] = useState(false);
-  const facets = agentStatusFacets(tx, status);
-  const summary = agentStatusSummary(facets);
-  const scope = useSubagents();
-  return <div className="self-start max-w-full min-w-0 text-muted-foreground" role="note" aria-label={tx('agent:agent-status.agent-status')} data-agent-status={statusIdentity(status)}>
-    <DisclosureRow
-      icon={<IconContextInjectionOutline16 size={14} />} title={tx('agent:agent-status.agent-status')} open={expanded} expandable expandOnRowClick
-      keepContentWhenOpen onToggle={() => setExpanded(value => !value)}
-      collapsedContent={summary ? <><span className={blockCss.separator} aria-hidden/><span className={blockCss.summary}>{summary}</span></> : undefined}>
-      <dl className={`${blockCss.inset} ${blockCss.detail} flex flex-col gap-1 m-0`}>{facets.map(facet => <div key={facet.kind} className="flex gap-[8px] min-w-0" data-status-section={facet.kind}>
-        <dt className="flex-none min-w-[72px] text-muted-foreground">{facet.label}</dt>
-        <dd className="flex flex-col min-w-0 m-0 wrap-anywhere">{facet.values.map((value, index) => {
-          const task = facet.tasks?.[index];
-          const agent = task?.kind === 'child' && scope?.agents.find(child => child.agent_id === task.id);
-          return <div key={index}>{value}
-            {task?.kind === 'job' && task.id && <LinkedJob jobId={task.id}/>}
-            {agent && scope && <Button variant="ghost" size="sm" onClick={() => scope.open(agent.agent_id)}>{tx('common:subagents.open', { name: agent.title })}</Button>}
-          </div>;
-        })}</dd>
-      </div>)}
-        <div>
-          <dt>{tx('agent:agent-status.input')}</dt>
-          <dd className="m-0 max-h-80 overflow-auto text-foreground"><StatusInput status={status}/></dd>
-        </div>
-      </dl>
-    </DisclosureRow>
+  const modules = agentStatusModules(status);
+  return <div className="flex w-full min-w-0 flex-col gap-1 text-muted-foreground" role="note" aria-label={tx('agent:agent-status.agent-status')} data-agent-status={statusIdentity(status)}>
+    {modules.size ? [...modules].map(([name, sections]) =>
+      <StatusRow key={name} name={name} sections={sections} status={status} combined={modules.size > 1}/>
+    ) : <StatusRow status={status} sections={[]}/>}
   </div>;
+}
+
+function CombinedInput({ status }: { status: AgentStatusView }) {
+  const tx = useTranslation();
+  const [open, setOpen] = useState(false);
+  return <details className="mt-[6px]" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer">{tx('agent:agent-status.combined-input')}</summary>
+    {open && <div className="text-tool-foreground"><StatusInput status={status}/></div>}
+  </details>;
+}
+
+function StatusRow({ status, name, sections, combined }: {
+  status: AgentStatusView;
+  name?: string;
+  sections: RuntimeClientStatusSection[];
+  combined?: boolean;
+}) {
+  const tx = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const facets = expanded ? agentStatusFacets(tx, sections) : [];
+  const scope = useSubagents();
+  return <DisclosureRow className="data-[open]:pb-1"
+      icon={<IconContextInjectionOutline16 size={14} />} title={tx('agent:agent-status.context-injection')} open={expanded} expandable expandOnRowClick
+      keepContentWhenOpen onToggle={() => setExpanded(value => !value)}
+      collapsedContent={name && <><span className={`${blockCss.separator} opacity-60`} aria-hidden/><span className={blockCss.summary}>{name}</span></>}>
+      <div data-injection-body className={`${blockCss.code} ${blockCss.injection}`}>
+        {facets.map((facet, index) => <dl key={index} className="m-0 mb-[6px]" data-status-section={facet.kind}>
+          <dt className={facet.kind === 'temporal' ? 'sr-only' : undefined}>{facet.label}</dt>
+          <dd className="m-0">{facet.kind === 'temporal' ? facet.values.join(' · ') : facet.values.map((value, index) => {
+            const task = facet.tasks?.[index];
+            const agent = task?.kind === 'child' && scope?.agents.find(child => child.agent_id === task.id);
+            return <div key={index}>{value}
+              {task?.kind === 'job' && task.id && <LinkedJob jobId={task.id}/>}
+              {agent && scope && <Button variant="ghost" size="sm" onClick={() => scope.open(agent.agent_id)}>{tx('common:subagents.open', { name: agent.title })}</Button>}
+            </div>;
+          })}</dd>
+        </dl>)}
+        {combined ? <>
+          {sections.map((section, index) => section.type === 'code_mode' &&
+            <div key={index} className="whitespace-pre-wrap text-tool-foreground">{JSON.stringify(section.changes, null, 2)}</div>)}
+          <CombinedInput status={status}/>
+        </> : <>
+          <div className="mb-[2px]"><span className="sr-only">{tx('agent:agent-status.input')}</span>{name}</div>
+          <div className="text-tool-foreground"><StatusInput status={status}/></div>
+        </>}
+      </div>
+    </DisclosureRow>;
 }

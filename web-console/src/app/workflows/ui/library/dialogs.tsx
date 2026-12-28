@@ -204,6 +204,7 @@ function InfoForm({ confirmation, scopeLabel, library, busy, title: heading, sou
             {tx(`workflows:dialog.${mode}`)}
           </SegmentedControlItem>)}
         </SegmentedControl>
+        {!source && <small className={fieldHint}>{tx('workflows:dialog.enable-note')}</small>}
         <small id="workflow-exposure-hint" className={fieldHint}>{tx(`workflows:dialog.${exposure}-hint`)}</small>
       </div>
       <label className={fieldLabel}>

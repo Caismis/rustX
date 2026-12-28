@@ -166,7 +166,10 @@ impl SubagentSpawnPlan {
                 .find_map(|binding| {
                     matches!(
                         binding.credentials.auth,
-                        Some(crate::mcp_oauth::McpAuth::Oauth { .. })
+                        Some(
+                            crate::mcp_oauth::McpAuth::Oauth { .. }
+                                | crate::mcp_oauth::McpAuth::StoredBearer { .. }
+                        )
                     )
                     .then(|| binding.credentials.oauth_home.clone())
                     .flatten()

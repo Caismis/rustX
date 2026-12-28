@@ -14,7 +14,7 @@ use crate::local_runtime::{
 };
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     os::fd::AsFd,
     path::PathBuf,
     sync::Arc,
@@ -422,6 +422,7 @@ fn execution_advertise_ip(
 
 #[allow(clippy::too_many_lines)]
 async fn run(options: Request) -> Result<(), String> {
+    let owner = nix::unistd::getppid();
     if options.listen == "stdio" {
         if options.token.is_some()
             || options.token_sha256.is_some()
@@ -548,10 +549,14 @@ async fn run(options: Request) -> Result<(), String> {
                     Err(error) => { transport_failure = Some(error.to_string()); },
                 }
                 if !stdio_mode { break; }
-                // EOF is only detachment. An owned child must receive SIGTERM
-                // (or SIGINT) from its owner to request semantic drain.
-                eprintln!("rustx app-server: stdio detached; awaiting explicit owner shutdown");
+                // The owner may have closed its diagnostics pipe too.
+                let _ = writeln!(io::stderr(), "rustx app-server: stdio detached; awaiting owner shutdown");
             },
+            () = async {
+                while nix::unistd::getppid() == owner {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            }, if transport_finished => break,
             result = &mut scheduler => {
                 scheduler_early_result=Some(result);
                 transport_failure=Some("Scheduler driver stopped before process drain".into());
@@ -566,7 +571,10 @@ async fn run(options: Request) -> Result<(), String> {
     let deadline = tokio::time::Instant::from_std(shutdown_deadline);
     host.begin_drain_by(shutdown_deadline);
     reaper_stop.cancel();
-    eprintln!("rustx app-server: Draining; new semantic admission closed");
+    let _ = writeln!(
+        io::stderr(),
+        "rustx app-server: Draining; new semantic admission closed"
+    );
     let graceful = async {
         let client_exit = async {
             if let Some(accept) = remote_accept.take() {

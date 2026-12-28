@@ -302,7 +302,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "27418fa9f97e1f269758a1ea4c84399cdff771c68521aca167fcc34f6c5dcd1b",
+      "local_sha256": "a9e461f3a355efcd1a96970fb1b3a2689bd8142833ab70f910adb640b7539648",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-conversation/src/client/skeleton/InputBar.tsx",
@@ -349,7 +349,7 @@
         "react"
       ],
       "upstream_sha256": "bb87019d9291d93af6e69ed02ca4f47f040272244af0d023112ec565be9e3427",
-      "local_sha256": "73f194f43297834bf029f189ee7b72cc095c963a6d28480507b386a478fd6005"
+      "local_sha256": "550695c96443f43b6c2e5c7311fa115768e1f2be21d458de9caf6602cd3abaa8"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -368,7 +368,6 @@
         "../../locale/react",
         "../../locale/translation",
         "../../presentation/primitives/HoverCard",
-        "../../presentation/primitives/Marquee",
         "../../presentation/primitives/TerminalBlock",
         "../../presentation/primitives/Tooltip",
         "../../presentation/primitives/icons",
@@ -376,13 +375,14 @@
         "../components/useActivityRequest",
         "../useReadSnapshot",
         "./JobStateDot",
+        "./activity-time",
         "./backgroundJobsCss",
         "./job-state",
         "./useLiveJobOutput",
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "2cd9f6a2056c329ef5d8d5fce5646ffbe6625692b2df0bf6d0bfd4166c8182bc"
+      "local_sha256": "53008c063d5a68b3d7f8908bff3ef0705375bff4a0d1070a48491ca4a8daa844"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -401,15 +401,18 @@
         "../../locale/react",
         "../../presentation/primitives/HoverCard",
         "../../presentation/primitives/icons",
+        "../useReadSnapshot",
         "./BackgroundJobItem",
+        "./activity-time",
         "./backgroundJobsCss",
         "./job-state",
         "./jobs-store",
         "./session-panel-state",
+        "lucide-react",
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "b2b807fd2ab5e2ea9ab285dcbe49a84a7fea7cd85b0c35beb35b4eb5c99c31e0"
+      "local_sha256": "ab986e3b82adb2f6435e90f3f9e542d8b235bb8cd4c9c806426f0b10cbf95809"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/ContextInjectionRow.tsx",
@@ -429,7 +432,7 @@
         "Harness context injection history, request diffing and runtime authority"
       ],
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
-      "local_sha256": "9110805957cc10f9036ef99bec1f043895343221b62618bd927a2fbf7f19b613"
+      "local_sha256": "81c7863d627527c58a79fea7a6e600558afb28a88092073480621e7788025d97"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -462,10 +465,11 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
         "../../presentation/primitives/StateDot",
-        "./backgroundJobsCss"
+        "./backgroundJobsCss",
+        "lucide-react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "df11de1625ca70aeb7d1f887c56972aae6007daf54e328d8e95fe4347f09c532"
+      "local_sha256": "6210e091405743021fcb789f982edd225476b1371a031b3a36d1a3e620af8848"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageItem.tsx",
@@ -488,7 +492,7 @@
         "Harness retry event protocol and runtime authority"
       ],
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
-      "local_sha256": "18ec3b1bdb7d203857153c59f552dde7d9538dc78db0e6c2573c7925e76201b6",
+      "local_sha256": "6090aedb680ee5c759f04346922e313a32bb5ef29265c751819af3f5d66e867b",
       "classification": "A"
     },
     {
@@ -583,7 +587,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "94b2cd9407df3057111aa5af1a97e8571a6279162955dbd38c75303b2ff0347f"
+      "local_sha256": "43623c562b53dc2f99fae0f4469afc4d47d29d947fb8c93b1a7d6c37af01e48a"
     },
     {
       "commit": "ca33fd6843b205e279c7ccb6cb73a472c78f5760",
@@ -632,7 +636,7 @@
       ],
       "excluded_dependencies": [],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "local_sha256": "6b35371f961a176bed457734dfc3e781cbaed1bb81aa946e93282906fbdef663",
+      "local_sha256": "80aff5bf4cfab2f1b86d3dc5ceedfe7f761c241972714ea80c206c9aed433772",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-subagent/src/client/SubagentHeaderLineage.tsx",
@@ -691,7 +695,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "bb5e3765e4abd08d471cdeebaae68dc4971c44b6eb8e87d68ac2f773f7045e4a"
+      "local_sha256": "9f701c629fd6ef0b4759ce22203a1ee6bd8db7693e0e0772b0cc95147e3d1e2d"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -716,7 +720,7 @@
         "Harness scroll ownership",
         "Total-sized virtualizer measurement cache"
       ],
-      "local_sha256": "162134685e75bc9f2eb6b786765c7f754e87844f6fdc9d684b3bf45d2133f213"
+      "local_sha256": "fa4b8e270fb5bf8693455daa0bb8687750a05d5f8ac9c22c24cf18eb444cd7a2"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageIconActions.tsx",
@@ -789,7 +793,7 @@
         "./token-format"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "a452cffc513105d6ed3fd973342244c772ea849d8d826403cc2c25b0cf7394e8"
+      "local_sha256": "8cd3d1e99c0803e68f261073c0a83f0fb7c4d3ac5c6c90cb4d32da0e869eb7fb"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -929,7 +933,7 @@
         "Harness Session manager and Host RPC",
         "Cordis runtime and projection stores"
       ],
-      "local_sha256": "b967ce4743edec26d820632e72366382cf7027b960c1436f58437f98e9a768cf"
+      "local_sha256": "b5dcf2b8d9acbb16db40ccdd60e53eeb71e005fef87c9dce631b8775a2b83991"
     },
     {
       "upstream": "packages/client/ui-primitives/src/rank-by-name.ts",
@@ -1387,7 +1391,7 @@
         "./resources",
         "react"
       ],
-      "local_sha256": "b6c96ad94dad17d3c326e29542079e11500fcb5de5124a0425e7f322f43e8930"
+      "local_sha256": "03a9ef7a8d2580fa8b079ccbba5f16f2c0d6840f6e181cb338154aced4796ef1"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/html/basic-document.ts",
@@ -1908,7 +1912,7 @@
         "Harness locale runtime"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "36f23e43244d958ade8a3ac5ff24cf10947b06bc2ace93bd85fb9564d028cb55"
+      "local_sha256": "a681278f97c2cf28fbc77adc9276f0b22e5b256281a4070c7b3010baf1e2ccb8"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -2032,7 +2036,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "3685013ecc5043dd4d8d5547d643d583dc65daa218b31174f1f74a3cd7dbea18",
+      "local_sha256": "c1f3e2ecee76e6efe37d3d255276ed4ad75e59773f46033e40b9601755b86d58",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workspace/src/client/WorkspacePicker.tsx",
@@ -2227,7 +2231,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "8e6487bdeacd3570dcb9df4fe6359c55e9872c8bf4e1f96fb982411b04cb539b"
+      "local_sha256": "1fd60a9074113bb129a9f7905b4bdd470c06d83c6c987e6ebf5f58cd79f27fa1"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2258,7 +2262,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "5754e8bd006ee024c50fc62f3aaacb4a107f8a61a6ad3493856be65cd2204f7c"
+      "local_sha256": "e0b9acbf048a7628cecb3efb4ee0820fca10d8a42078bdd400c99fe9ed384f79"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -3170,7 +3174,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "c640282e613828424d93119fecd5dba55a957c6abc49c0a9fe3ac6bc2e82cee8"
+      "local_sha256": "013a6c19b0b48c62e49f210369198bced23f0fd99a7d17907ab747f7d00241a5"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3230,7 +3234,7 @@
           "treatment": "Task count, stop confirmation, duration and output disclosure wording follows the Harness job menu."
         }
       ],
-      "local_sha256": "5849c9608147857dfbf304dc3c1dbc4efc016495d3628161a32797d8c046f91c"
+      "local_sha256": "ee6aeae961c54d122a5fb22a7b49c4172251d5e3d2ac2232eb79c2bb65153fbc"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",
@@ -3301,7 +3305,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "15411173acadcf5c842de4848d3b9e49bd974791c4b3b188de8f501699662efb"
+      "local_sha256": "477d03057d810a29bb140203269268860c1b0d60e9407ed01378bf9aef863de7"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",
@@ -3354,7 +3358,7 @@
           "treatment": "Use the localized read-family image title."
         }
       ],
-      "local_sha256": "e8520dcb27653f12aea0fe2c4c9bc409fde3aeb34de79ab84fe6a13d28148ea0"
+      "local_sha256": "25566b48d7dd55f4d1197aa1263cc9943813fb4c6568c423209b79d9e76da762"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3543,7 +3547,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "b050044c8a448e7f4c18a2c9978c84cb44ab1d7ba54490f658e217c598c1e2f8",
+      "local_sha256": "047335a1a9bab88cec4510142134269cd1e465f5a128652f196aeda51ef0e4f3",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-model-selection/src/client/ModelSelect.tsx",
@@ -3577,7 +3581,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "fa897b44a86e2069ce7a9d132df947b3f754a2f2adbf41f88a9cc585ad02ab79",
+      "local_sha256": "2a26cd16e6778b1dd5428626ca176996c61d59335ab79e29ec5e0c1a6dc380dc",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-primitives/src/RiskConfirmation.tsx",
@@ -3742,7 +3746,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "5a9b63ca024d65b1243eaf3908fd8b3a5bb68f811c0c85c8677211f9b5a0a194"
+      "local_sha256": "41275937d0fad30108068c1d56a7f7052e43144e2e178fb12844ee9dc79b7c3e"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -3775,7 +3779,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "61807ef6d6e0f2ea05501e180c88094aba804c48565309cacc1a79884be6d06c",
+      "local_sha256": "b74099b8c3376383f400fa55362d5c0b427583519ae0871f7c400ccddc0a6ba4",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-tool/src/client/tool/components/ToolRow.tsx",
@@ -3818,7 +3822,7 @@
         "Harness tool execution models",
         "File navigation and recursive detail grouping"
       ],
-      "local_sha256": "76431b40123cbd7099166f64e3e3e75d713b0cc699054f8ecc11622d46a1ef4c"
+      "local_sha256": "00821a42b0e8a03093c1e3147a334220bb5a8802823118c3ff1b5427914717ab"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageItem.tsx",
@@ -3855,7 +3859,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "0b56ac58e1cfc5bdd22ddf4c47fecd29715a24b38bfaad0e0e2e233118423ea6",
+      "local_sha256": "f0a175e2136d9994c573b8758272011ee792472f97d920106b3a0cd139adae16",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/TurnProcessNodeView.tsx",
@@ -4517,7 +4521,7 @@
         "Harness attachment identity and storage"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "93ff8e63752ed3ac72b5ff7619ee99923a5784ee0f3cc020f3c87f465ffe00d8",
+      "local_sha256": "84557d0082282ab775c7278b7bec340a6236262193cff0a5eb2ce1cca0a9f53b",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/ChatView.tsx",
@@ -4605,7 +4609,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "3ae06be2ab99714a089399936fe1b847dc4c9257d156169b980ed97438a40b6f"
+      "local_sha256": "fd9aa42a521b945d5cdc367b8b3ab4ea1ab221ca44d4282a49de2f3016f6e441"
     },
     {
       "upstream": "packages/client/ui-primitives/src/CodeToolbar.tsx",
@@ -4618,11 +4622,13 @@
         "Harness runtime, slot/store authority and remote transport"
       ],
       "retained_dependencies": [
+        "../../locale/react",
         "../primitives/Tooltip",
         "../primitives/icons",
-        "./highlight"
+        "./highlight",
+        "react"
       ],
-      "local_sha256": "30895eab86ab443fbe20b9798f36beeebf8320584bcb59e59819b6e49625293e"
+      "local_sha256": "13d003b0bae023293e7c7b9673eb19ed4390634d6df18e1d7192f5577d747f9c"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/render.tsx",
@@ -4663,7 +4669,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "1d8745d2e4b2bdf3e504497a4866faf5c8053067d845775b702439f30ee115b3"
+      "local_sha256": "0b86be01154ed1b4a706fd4e27decbb6aba85450b0c82ef7e13bb00bb5eba332"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/cjkFriendlyStrong.ts",
@@ -5460,7 +5466,7 @@
         "@/components/ui/tooltip",
         "react"
       ],
-      "local_sha256": "c82091475337d4670753ebf102b69320a6069de6fd613c53da5bb2484de24c51",
+      "local_sha256": "1e4f67471e195727a645c12ad3ffdf74b233d22b957300c81f4eed45f877d1a3",
       "classification": "A",
       "additional_sources": [
         {
@@ -5603,7 +5609,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "1c3366cceb0a9d4107c1cf69de8da9b8fdff1f6a59bc37f71e8ee28663b2b63b",
+      "local_sha256": "86064fd78ee55b23821dc06c03bad70d8e693bea55878b7aa6a7d9de3c30e035",
       "classification": "A",
       "additional_sources": [
         {
@@ -5870,7 +5876,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "618692a39043bfcf4fe259a5fd7bd99b71e469b4651c4c0c910e798015220c8b",
+      "local_sha256": "c03feda457c8f8ab6ab7656029cd4f549cfd993f63351e09f24ba514f3f2e816",
       "additional_sources": [
         {
           "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -6319,6 +6325,7 @@
       "retained_dependencies": [
         "../src/presentation/markdown/incremental.ts",
         "../src/presentation/markdown/parse.ts",
+        "./markdown-markup",
         "./markdown-test-components.tsx",
         "@testing-library/react",
         "mdast",
@@ -6327,7 +6334,7 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "excluded_dependencies": [],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "ebfafed952005a8cb0022689ee9f1bfa8ced2620bc6041fbb449f04e10d5d390"
+      "local_sha256": "4abfd764b9d823318660cbedf1641fd0110d8bac56a76a7a9043d0b4c2625a84"
     },
     {
       "upstream": "packages/client/ui-primitives/tests/streaming-code-block.client.spec.tsx",
@@ -6338,13 +6345,14 @@
         "../src/presentation/markdown/CodeBlock.tsx",
         "../src/presentation/markdown/MarkdownText",
         "../src/presentation/markdown/highlight.ts",
+        "./markdown-markup",
         "@testing-library/react",
         "vitest"
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "excluded_dependencies": [],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "f3e36951d418aaa87c291fe4a8a9bf7c7c4ecb2a777e4b9244316550239c1944"
+      "local_sha256": "88293dd6f313e5947cc4e6e75a52e1c2bee23f77675ae39051341538b10f44a5"
     },
     {
       "upstream": "packages/client/ui-trajectory/tests/table.client.spec.tsx",

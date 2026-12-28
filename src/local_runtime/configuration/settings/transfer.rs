@@ -173,8 +173,11 @@ impl ResourceTransfer {
                     .mcp_servers
                     .remove(id)
                     .ok_or(SettingsError::Invalid)?;
-                if to == SourceScope::Workspace
-                    && (!definition.env.is_empty() || !definition.headers.is_empty())
+                if matches!(
+                    definition.auth,
+                    Some(crate::mcp_oauth::McpAuth::StoredBearer { .. })
+                ) || (to == SourceScope::Workspace
+                    && (!definition.env.is_empty() || !definition.headers.is_empty()))
                 {
                     return Err(SettingsError::TransferRejected(
                         TransferRejection::ProtectedMcpValues,

@@ -15,13 +15,18 @@ afterEach(() => { for (const s of servers.splice(0)) s.client.disconnect(); });
 const cfg3Reads = (s: ReturnType<typeof cfg3Client>) => s.request.mock.calls.filter(([op]) => op.method === 'session/configuration');
 const reconciles = (s: ReturnType<typeof cfg3Client>) => s.request.mock.calls.filter(([op]) => op.method === 'configuration/reconcile');
 const rendered = (s: ReturnType<typeof cfg3Client>) => <SessionConfiguration client={s.client} view={s.state.views[cfg3Session]}/>;
-const waiting = /apply automatically after the current work settles/;
+const restart = /after the App Server restarts/;
+const mixed = (): ConfigurationApplication => ({ ...cfg3Application(), units: {
+  capabilities: { status: 'ready' }, instructions: { status: 'ready' }, process_bindings: { status: 'process_restart' },
+} });
 const unavailableLine = () => screen.queryByText(/Configuration status unavailable/);
 
-it('C13 a prepared change only reports that it applies after current work: nothing confirms or schedules it', async () => {
-  const s = cfg3Client(); s.source.application = cfg3Application();
+it('C13 prepared capability and instruction changes wait silently without scheduling work', async () => {
+  const s = cfg3Client(); s.source.application = { ...cfg3Application(), units: { capabilities: { status: 'ready' }, instructions: { status: 'ready' } } };
   render(rendered(s));
-  await screen.findByText(waiting);
+  await waitFor(() => expect(cfg3Reads(s)).toHaveLength(1));
+  await act(async () => {});
+  expect(screen.queryByLabelText('Session configuration')).toBeNull();
   expect(screen.queryAllByRole('button')).toHaveLength(0);
   expect(s.request.mock.calls.filter(([op]) => op.method !== 'session/configuration')).toHaveLength(0);
 });
@@ -69,14 +74,15 @@ it('C14 a failure offers native Retry, which rescans each owner once and never r
 it('C13 a failed reconnect read retains the pending observation and never asserts up to date', async () => {
   let unavailable = false;
   const s = cfg3Client(async op => { if (unavailable && op.method === 'session/configuration') throw new Error('unavailable'); });
-  s.source.application = cfg3Application();
+  s.source.application = mixed();
   render(rendered(s));
-  await screen.findByText(waiting); unavailable = true;
+  await screen.findByText(restart); unavailable = true;
   act(() => s.publish({ connection: 'stale', generation: 2 }));
   act(() => s.publish({ connection: 'connected' }));
   await screen.findByText(/Configuration status unavailable/);
   expect(screen.getByRole('alert').textContent).toMatch(/unavailable/);
-  expect(screen.getByText(waiting)).toBeTruthy();
+  expect(screen.getByText(restart)).toBeTruthy();
+  expect(screen.queryByText(/Capabilities|Instructions/)).toBeNull();
   expect(screen.queryByText(/up to date/i)).toBeNull();
 });
 
@@ -85,10 +91,10 @@ it('C13 a reconnect read still in flight is quiet; the last observation stays an
   let release = () => {};
   const held = new Promise<void>(resolve => { release = resolve; });
   const s = cfg3Client(async op => { if (hold && op.method === 'session/configuration') await held; });
-  s.source.application = cfg3Application();
+  s.source.application = mixed();
   try {
     render(rendered(s));
-    await screen.findByText(waiting);
+    await screen.findByText(restart);
     hold = true;
     act(() => s.publish({ connection: 'stale', generation: 2 }));
     act(() => s.publish({ connection: 'connected' }));
@@ -96,7 +102,8 @@ it('C13 a reconnect read still in flight is quiet; the last observation stays an
     expect(unavailableLine()).toBeNull();
     expect(screen.queryByText(/Preparing configuration/)).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByText(waiting)).toBeTruthy();
+    expect(screen.getByText(restart)).toBeTruthy();
+    expect(screen.queryByText(/Capabilities|Instructions/)).toBeNull();
   } finally { release(); }
 });
 
@@ -130,13 +137,13 @@ function emit(s: Server, event: RuntimeClientEvent) {
 
 it('C18 hundreds of streamed deltas never read Session configuration and never flicker the banner', async () => {
   const s = await session({ ...cfg3Application(), scope: 'A' });
-  await screen.findByText(waiting);
+  expect(screen.queryByLabelText('Session configuration')).toBeNull();
   await act(async () => emit(s, { type: 'attempt_started', attempt_id: 'attempt' }));
   await act(async () => emit(s, { type: 'assistant_message_started', attempt_id: 'attempt', message_id: 'message', request_id: 'request' }));
   for (let delta = 0; delta < 300; delta++) {
     await act(async () => emit(s, contentAdvance({ attempt_id: 'attempt', message_id: 'message', block_index: 0, kind: 'text', delta: 'x' }, delta, delta + 1)));
     expect(unavailableLine()).toBeNull();
-    expect(screen.getByText(waiting)).toBeTruthy();
+    expect(screen.queryByLabelText('Session configuration')).toBeNull();
   }
   expect(reads(s)).toHaveLength(1);
 });
@@ -188,10 +195,10 @@ it('a permission-mode update does not emit preparing or unavailable UI', async (
 });
 
 it('C19 a native publication that applies the change is folded as the observation and removes the banner, never reread', async () => {
-  const s = await session({ ...cfg3Application(), scope: 'A' });
-  await screen.findByText(waiting);
+  const s = await session({ ...mixed(), scope: 'A' });
+  await screen.findByText(restart);
   await act(async () => {
-    s.socket.deliver({ jsonrpc: '2.0', method: 'configuration/changed', params: { application: applicationReceipt({ ...cfg3Application(), scope: 'A', version: '3', units: { execution_policy: { status: 'applied' }, instructions: { status: 'applied' } } }) } });
+    s.socket.deliver({ jsonrpc: '2.0', method: 'configuration/changed', params: { application: applicationReceipt({ ...cfg3Application(), scope: 'A', version: '3', units: { process_bindings: { status: 'applied' }, capabilities: { status: 'applied' }, instructions: { status: 'applied' } } }) } });
   });
   await waitFor(() => expect(screen.queryByLabelText('Session configuration')).toBeNull());
   expect(reads(s)).toHaveLength(1);

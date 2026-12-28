@@ -1164,6 +1164,7 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
                 files: examples
                     .iter()
                     .map(|(id, definition, revision, length)| WorkflowFileSummary {
+                        exposure: Some(crate::capabilities::selection::ToolExposure::Direct),
                         file_name: format!("{id}.yaml"),
                         id: Some(id.clone()),
                         relative_path: format!(".agents/workflows/{id}.yaml"),

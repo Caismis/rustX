@@ -192,7 +192,10 @@ test('native distant reading rail, detached/latest follow and measured width in 
     await expect.poll(() => page.evaluate(() => (window as any).readingTransport.other)).toBe(initialReads.length + 1);
     await expect(continuation).not.toHaveAttribute('data-chat-history-boundary', after!);
     await page.screenshot({ path: '/tmp/rustx-history-main-continuation.png' });
-    await page.getByRole('button', { name: 'Return to latest', exact: true }).click();
+    await railScroll(3000);
+    await newest.click();
+    await expect(newest).toHaveAttribute('aria-current', 'true');
+    await expect(page.getByRole('button', { name: 'Return to latest', exact: true })).toHaveCount(0);
     await expect.poll(()=>viewport.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop)).toBeLessThan(3);
     await viewport.evaluate(el=>{el.scrollTop=100;el.dispatchEvent(new Event('scroll'));});
     await expect(page.getByRole('button', { name: 'Return to latest', exact: true })).toBeVisible();

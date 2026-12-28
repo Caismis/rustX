@@ -475,6 +475,7 @@ async fn c12_mcp_source_commit_is_independent_of_session_revision() {
         let mutation = SourceMutation::Mcp {
             id: crate::runtime::identity::McpServerId::new("fixture"),
             authored: Some(McpWrite {
+                bearer_token: None,
                 definition: serde_json::from_value(
                     serde_json::json!({"command":"never-start-unselected-fixture"}),
                 )
@@ -617,6 +618,7 @@ async fn cfg332_workspace_mcp_definition_and_config_have_independent_authoring_o
                 mutation: SourceMutation::Mcp {
                     id: McpServerId::new("service"),
                     authored: Some(McpWrite {
+                        bearer_token: None,
                         definition: serde_json::from_value(
                             serde_json::json!({"command":"never-start-unselected-fixture"}),
                         )

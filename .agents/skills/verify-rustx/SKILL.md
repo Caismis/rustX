@@ -57,7 +57,9 @@ node .agents/skills/verify-rustx/scripts/drive-chat.ts \
   --evidence-dir artifacts/verify-rustx/chat-proof
 ```
 
-For full container-backed E2E specs in the repository, reuse the existing harness:
+The driver opens the Workspace A draft, then creates and names a session through the App Server before sending through the UI. This reserves all three scripted responses for the conversation.
+
+Run browser tests in the pinned container with the repository script.
 
 ```bash
 bash web-console/scripts/browser-tests.sh test/e2e/console.spec.ts

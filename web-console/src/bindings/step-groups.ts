@@ -1,5 +1,5 @@
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { AssistantContentBlock, InFlightBlock, MessageBlock, RuntimeClientTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v106';
+import type { CodeModeObservation, AssistantContentBlock, InFlightBlock, MessageBlock, RuntimeClientTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v106';
 import type { StepActivity, StepCounts } from '../presentation/agent/StepGroup';
 
 /** One member of a step group: an Assistant message's listed blocks, or a whole bodied entry. */
@@ -30,7 +30,9 @@ export const stepMemberKey = (member: StepMember) => 'head' in member ? messageS
 export type StepPiece = { readonly kind: 'reply'; readonly blocks: readonly number[] } | { readonly kind: 'group'; readonly group: StepGroup };
 
 /** Harness's tool-name classification, over rustX's native Tool names. */
-export function stepActivity(name: string): StepActivity {
+export function stepActivity(name: string, run?: CodeModeObservation | null): StepActivity {
+  if (run) return programActivity(run.children, run.total);
+  if (name === 'codemode') return 'code';
   if (name === 'read') return 'read';
   if (name === 'grep' || name === 'find' || name === 'ls') return 'search';
   if (name === 'write') return 'write';
@@ -42,6 +44,24 @@ export function stepActivity(name: string): StepActivity {
   if (['todo_write', 'create_goal', 'update_goal', 'get_goal'].includes(name)) return 'plan';
   if (name === 'ask_user_question') return 'questions';
   return 'tools';
+}
+
+function childActivity(child: CodeModeObservation['children'][number]) {
+  if (child.tool_id.startsWith('tool-agent__')) return 'subagents';
+  if (!child.tool_id.startsWith('tool-')) return 'tools';
+  return stepActivity(child.name);
+}
+
+export function programActivity(children: CodeModeObservation['children'], total: number) {
+  if (!total || children.length !== total) return 'tools';
+  const kinds = children.map(child => {
+    const kind = childActivity(child);
+    if (kind === 'write') return 'edit';
+    if (kind === 'webFetch') return 'webSearch';
+    if (kind === 'readImage' || kind === 'code') return 'tools';
+    return kind;
+  });
+  return kinds.every(kind => kind === kinds[0]) ? kinds[0] : 'tools';
 }
 
 const SETTLED: ReadonlySet<TurnProcessOutcome> = new Set(['completed', 'cancelled', 'failed', 'timed_out', 'limit_exceeded']);
@@ -62,7 +82,16 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
   const pieces = new Map<string, StepPiece[]>();
   let owner: string | undefined;
   let pending: { members: StepMember[]; calls: Map<string, StepActivity>; seat: StepPiece[] } | undefined;
+  const between: RuntimeClientTranscriptEntry[] = [];
+  const join = () => {
+    for (const entry of between) {
+      pieces.set(entry.cursor, []);
+      pending!.members.push({ entry });
+    }
+    between.length = 0;
+  };
   const flush = () => {
+    between.length = 0;
     if (pending) {
       const counts = new Map<StepActivity, number>();
       for (const kind of pending.calls.values()) counts.set(kind, (counts.get(kind) ?? 0) + 1);
@@ -94,6 +123,7 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
       if (head.message.role === 'assistant' && head.message.aborted) { flush(); continue; }
       const key = head.owner && head.message.role === 'assistant' ? attemptOwnerKey(head.owner) : undefined;
       if (head.independentBefore || !key || owner !== key) flush();
+      join();
       owner = key; ownerAttempt = head.owner?.attempt_id ?? undefined;
       if (!key || head.message.role !== 'assistant') continue;
       const seat: StepPiece[] = [];
@@ -126,19 +156,33 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
     const process = entry.turn_process;
     const item = entry.item;
     if (item.type === 'message' && item.message.role === 'assistant' && item.message.aborted) { flush(); continue; }
+    const injection = item.type === 'message' && item.message.role === 'user' && item.message.source !== 'human' && entry.inbound?.followup === false && bodied(entry);
+    if (injection && !process && pending) { between.push(entry); continue; }
     const audit = !process && (item.type === 'interaction_requested' || item.type === 'interaction_settled') && ownerAttempt != null && item.attempt_id === ownerAttempt;
     const key = audit ? owner : process && (SETTLED.has(process.outcome) || process.outcome === 'running') ? attemptOwnerKey(process) : undefined;
     if (key !== owner) { flush(); owner = key; ownerAttempt = key ? process?.attempt_id ?? undefined : undefined; }
     if (!key) continue;
+    join();
     if (item.type === 'attempt_terminal' || item.type === 'message' && item.message.role === 'tool') continue;
     const seat: StepPiece[] = [];
     pieces.set(entry.cursor, seat);
     if (item.type !== 'message') { if (bodied(entry)) add(entry, seat); continue; }
     const message = item.message;
+    if (injection) { add(entry, seat); continue; }
     if (message.role !== 'assistant') { flush(); pieces.delete(entry.cursor); continue; }
     message.content.forEach((block, index) => {
       if (block.type === 'reasoning') { if (block.text?.trim() || hasDeferredText(message.id, index, block.text ?? '')) add(entry, seat, index); return; }
-      if (block.type === 'tool_call') { add(entry, seat, index); pending!.calls.set(block.id, stepActivity(block.name)); return; }
+      if (block.type === 'tool_call') {
+        add(entry, seat, index);
+        const run = block.name === 'codemode' ? entry.tool_calls?.find(tool => tool.block_index === index && tool.call_id === block.id)?.code_mode : undefined;
+        if (block.name === 'codemode') {
+          pending!.calls.set(block.id, 'code');
+          for (const child of run?.children ?? []) {
+            pending!.calls.set(JSON.stringify([block.id, child.sequence]), childActivity(child));
+          }
+        } else pending!.calls.set(block.id, stepActivity(block.name));
+        return;
+      }
       if (block.type === 'text' && !block.text.trim() && !hasDeferredText(message.id, index, block.text)) return;
       flush();
       const reply = seat.at(-1);

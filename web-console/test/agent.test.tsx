@@ -62,6 +62,37 @@ function modelFixture() {
  });
  return catalog;
 }
+it('shows the destination model and effort together through cold session attachment', async () => {
+ const models = modelFixture();
+ await server.attached('A');
+ const original = server.client.getSnapshot().views.A;
+ const source = cfg3Source();
+ source.session_models = { kind: 'available', default_model: { model: 'other' }, catalog: { models } };
+ const next = { ...original, id: 'B', target: undefined, snapshot: undefined, settings: undefined,
+   attachment: 'attaching' as const, attachmentObservation: undefined, attachmentIntent: 'wanted' as const };
+ const ui = render(<AgentControls client={server.client} view={original}/>);
+ const trigger = screen.getByRole('button', { name: 'Model and thinking effort' });
+ await waitFor(() => expect(trigger.title).toBe('exact/model · deliberate'));
+ ui.rerender(<AgentControls client={server.client} view={next} coldSource={source}/>);
+ expect(trigger.textContent).toBe('');
+ expect(trigger.getAttribute('aria-busy')).toBe('true');
+ const settings = { cwd: '/workspace/B', model: { model: 'exact/model' } };
+ const opening = { ...next, settings };
+ ui.rerender(<AgentControls client={server.client} view={opening} readingWorkspace/>);
+ expect(trigger.textContent).toBe('');
+ ui.rerender(<AgentControls client={server.client} view={opening} coldSource={source}/>);
+ expect(trigger.title).toBe('exact/model · deliberate');
+ const loading = { ...opening, attachment: 'attached' as const, observationState: 'checkpointLoading' as const };
+ ui.rerender(<AgentControls client={server.client} view={loading} coldSource={source}/>);
+ expect(trigger.title).toBe('exact/model · deliberate');
+ const pinned = { ...settings, model: { ...settings.model, profile: 'brief' } };
+ ui.rerender(<AgentControls client={server.client} view={{ ...loading, settings: pinned }} coldSource={source}/>);
+ expect(trigger.title).toBe('exact/model · brief');
+ const observed = { ...snapshot('B'), model: original.snapshot!.model };
+ ui.rerender(<AgentControls client={server.client} view={{ ...loading, snapshot: observed, observationState: 'subscribePending' }}/>);
+ expect(trigger.title).toBe('exact/model · deliberate');
+ expect(trigger).toHaveProperty('disabled', true);
+});
 async function openModels() {
  if (screen.getByRole('button', { name: 'Model and thinking effort' }).getAttribute('aria-expanded') !== 'true') await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Model and thinking effort' })));
  if (server.client.getSnapshot().views.A?.modelMutation && screen.queryByRole('button', { name: 'Reread models' })) await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reread models' })));

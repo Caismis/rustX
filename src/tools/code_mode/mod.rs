@@ -273,12 +273,14 @@ async fn finish_script(
         };
         format!("Script failed. Store changes were discarded.\n{summary}")
     };
+    let elapsed = started.elapsed();
+    result.duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     result.content.insert(
         0,
         ToolResultContent::Text(crate::message::content::TextBlock {
             text: format!(
                 "{header}Wall time: {:.3} seconds\nOutput:",
-                started.elapsed().as_secs_f64()
+                elapsed.as_secs_f64()
             ),
         }),
     );

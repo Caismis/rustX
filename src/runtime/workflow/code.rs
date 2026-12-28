@@ -62,6 +62,24 @@ pub(super) fn validate(
     Ok(())
 }
 
+pub(super) async fn await_python_preparation(
+    context: &super::WorkflowExecutionContext,
+    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+) {
+    use rustx_execution_protocol::WorkspacePythonStatus;
+    let Some(scope) = context.native.runtime.workspace().execution_scope() else {
+        return;
+    };
+    while let Ok(WorkspacePythonStatus::Preparing) =
+        scope.workspace_python_status(cancellation).await
+    {
+        tokio::select! {
+            () = cancellation.cancelled() => return,
+            () = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+        }
+    }
+}
+
 /// The approved command is the fixed runner. The complete stdin object is
 /// part of the same review and audit subject, never part of the shell text.
 pub(super) fn arguments(language: WorkflowCodeLanguage, inputs: Value, code: &str) -> Value {

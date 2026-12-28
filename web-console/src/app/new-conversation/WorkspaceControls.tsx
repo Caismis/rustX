@@ -53,9 +53,11 @@ export function WorkspacePermission({ source, approval, disabled = false }: { so
   const blocked = disabled || !source?.prospective_approval_mode || !unit.admitted || unit.busy || unit.awaitingObservation || unit.reviewNeeded;
   const outcome = unit.outcome;
   const saving = unit.busy || outcome.kind === 'committed';
-  const value = saving && unit.draft ? unit.displayed : source?.prospective_approval_mode ?? undefined;
-  const requested = source?.workspace?.authored?.approval_mode;
-  return <div aria-busy={saving}><PermissionSelect value={value} disabled={blocked || unit.draft} choose={unit.apply}/>{!saving && <>
+  const previous = useSelector(actor, state => state.context.staleObservation);
+  const display = approval.loading ? previous : source;
+  const value = saving && unit.draft ? unit.displayed : display?.prospective_approval_mode ?? undefined;
+  const requested = display?.workspace?.authored?.approval_mode;
+  return <div aria-busy={saving || approval.reading}><PermissionSelect value={value} disabled={blocked || unit.draft} choose={unit.apply}/>{!saving && <>
     {!unit.draft && requested && value && requested !== value && <small role="status" className="block text-xs text-muted-foreground">
       {tx('workspace:workspace-controls.limited')}
     </small>}

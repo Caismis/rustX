@@ -118,19 +118,92 @@ describe('single-anchor Agent Status placement', () => {
     expect(annotations(ui.container)).toEqual([['s1', 'message:u1']]);
   });
 
-  it('summarizes typed sections and reveals the original model input and reasons', () => {
+  it('names the injection source and reveals the original model input and reasons', () => {
     const ui = render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [status('s1', fresh('u1'), [todoSection('Ship the dock'), { type: 'background_executions', evidence: { jobs: [], delegates: [] }, executions: [{ job_id: 'e1', tool_name: 'bash', state: 'running' }], omitted_count: 1 }])])} />);
     const note = screen.getByRole('note', { name: 'Agent Status' });
-    expect(note.textContent).toContain('todo 0/1 · background 2');
+    const toggles = within(note).getAllByRole('button', { expanded: false });
+    expect(toggles).toHaveLength(2);
+    const [todo, background] = toggles;
+    expect(within(todo).getByText('todo')).toBeTruthy();
+    expect(within(background).getByText('background')).toBeTruthy();
     expect(ui.container.textContent).not.toContain('rendered prose');
-    fireEvent.click(within(note).getByRole('button', { expanded: false }));
+    fireEvent.click(todo);
+    expect(note.textContent).toContain('Doing Ship the dock');
+    expect(note.textContent).not.toContain('bash');
+    fireEvent.click(background);
     const sections = [...note.querySelectorAll('[data-status-section]')].map(node => node.getAttribute('data-status-section'));
     expect(sections).toEqual(['todo', 'background_executions']);
     expect(note.textContent).toContain('Doing Ship the dock');
     expect(note.textContent).toContain('bash · running');
     expect(note.textContent).toContain('… and 1 more');
     expect(note.textContent).toContain('Todo progress is stale');
-    expect(note.textContent).toContain('<status id="s1">rendered prose s1</status>');
+    fireEvent.click(todo);
+    expect(note.textContent).not.toContain('Doing Ship the dock');
+    expect(background.getAttribute('aria-expanded')).toBe('true');
+    expect(note.textContent).toContain('bash · running');
+    expect(note.textContent).not.toContain('rendered prose');
+  });
+
+  it('separates skill, direct tool and namespace updates in one capability reminder', () => {
+    const annotation = status('capabilities', fresh('u1'), [{ type: 'code_mode', changes: [
+      { kind: 'withdrawn_direct', name: 'read' },
+      { kind: 'removed_skill', name: 'sample' },
+      { kind: 'removed_namespace', name: 'mcp__docs' },
+    ] }]);
+    render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [annotation])} />);
+    const note = screen.getByRole('note', { name: 'Agent Status' });
+    expect(within(note).getByText('tools')).toBeTruthy();
+    expect(within(note).getByText('code_mode')).toBeTruthy();
+    fireEvent.click(within(note).getByText('skills'));
+    expect(note.textContent).toContain('sample');
+    expect(note.textContent).not.toContain('mcp__docs');
+  });
+
+  it('names code mode even when the composition has no task or time details', () => {
+    render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [status('code', fresh('u1'), [{ type: 'code_mode', changes: [] }])])} />);
+    const note = screen.getByRole('note', { name: 'Agent Status' });
+    expect(within(note).getByText('code_mode')).toBeTruthy();
+  });
+
+  it.each(['2', '3'])('keeps code_mode after its tool at cursor %s through streaming and collapse', cursor => {
+    const annotation = status('code', batch(cursor), [{ type: 'code_mode', changes: [] }]);
+    const base = snapshot();
+    const turn = (completed: boolean): RuntimeClientSnapshot => {
+      const owner = { conversation_id: base.conversation_id, attempt_id: 'attempt-A', attempt_id_source: null,
+        outcome: completed ? 'completed' as const : 'running' as const, control_cursor: '2', message_count: 3, tool_call_count: 2,
+        final_message_id: completed ? 'answer' : null, final_message_locator: null, final_message_id_deferred: false, final_message_id_source: null };
+      const second = assistant('a2', '4');
+      if (second.item.type === 'message' && second.item.message.role === 'assistant') {
+        second.item.message.content[0] = { type: 'reasoning', text: 'Next reasoning' };
+      }
+      const entries = [user('u1', '1'), ...[assistant('a1', '2'), toolResult('t1', '3', 'a1'), second].map(entry => ({ ...entry, turn_process: owner }))];
+      const current = withTranscript(entries, [annotation], base);
+      if (completed) entries.push({ cursor: '5', turn_process: owner, item: { type: 'message', message: { role: 'assistant', id: 'answer', content: [{ type: 'text', text: 'Final answer' }] } } });
+      else current.attempt = { attempt_id: 'attempt-A', turn: 2, phase: { type: 'running' }, in_flight: { message_id: 'answer', blocks: [{ type: 'text', block_index: 0, text: 'Streaming answer' }] } };
+      return current;
+    };
+    const ui = render(<AgentTranscript snapshot={turn(false)}/>);
+    const note = () => ui.container.querySelector('[data-agent-status="code"]')!;
+    const checkOrder = () => {
+      const group = note().closest('[data-step-process-content]');
+      expect(group).toBeTruthy();
+      expect(note().previousElementSibling?.querySelector('[data-tool-call-id="call-a1"]')).toBeTruthy();
+      expect(note().nextElementSibling?.querySelector('[data-tool-call-id="call-a2"]')).toBeTruthy();
+      expect(ui.container.querySelectorAll('[data-agent-status="code"]')).toHaveLength(1);
+    };
+    checkOrder();
+    const liveNote = note();
+    ui.rerender(<AgentTranscript snapshot={turn(true)}/>);
+    expect(note()).toBe(liveNote);
+    checkOrder();
+    const toggle = ui.container.querySelector<HTMLButtonElement>('[data-turn-process]')!;
+    if (toggle.getAttribute('aria-expanded') === 'true') fireEvent.click(toggle);
+    expect(note().closest('[hidden]')).toBeTruthy();
+    expect(screen.getByText('Final answer').closest('[hidden]')).toBeNull();
+    fireEvent.click(toggle);
+    const step = note().closest('[data-step-process]')!;
+    if (note().closest('[hidden]')) fireEvent.click(step.querySelector('button')!);
+    expect(note().closest('[hidden]')).toBeNull();
   });
 
   it('is a subordinate annotation, not a conversation speaker or a response with actions', () => {
@@ -248,7 +321,7 @@ it('background Agent Status translates every lifecycle label while preserving ex
     const composition = status('status-native', fresh('u1'), [{ type: 'background_executions', evidence: { jobs: [], delegates: [] }, executions: [{ job_id: 'e-native', tool_name: tool, state }], omitted_count: 0 }]);
     const before = structuredClone(composition);
     for (const [index, locale] of (['en', 'zh'] as const).entries()) {
-      expect(agentStatusFacets(translator(locale), composition)[0].values).toEqual([`${tool} · ${labels[state][index]}`]);
+      expect(agentStatusFacets(translator(locale), composition.sections)[0].values).toEqual([`${tool} · ${labels[state][index]}`]);
     }
     expect(composition).toEqual(before);
   }
@@ -305,12 +378,12 @@ it('shows coalesced evidence at capture time and distinguishes a waiting child f
       ],
     },
   }]);
-  expect(agentStatusFacets(translator('en'), composition)[0].values).toEqual([
+  expect(agentStatusFacets(translator('en'), composition.sections)[0].values).toEqual([
     'Agent 2 · waiting for input · Build',
     '#101 · bash · running · 12 min elapsed · no output for 5 min · measured progress unchanged for 8 min',
     'Agent 1 · active · Research',
   ]);
-  expect(agentStatusFacets(translator('zh'), composition)[0].values).toEqual([
+  expect(agentStatusFacets(translator('zh'), composition.sections)[0].values).toEqual([
     '智能体 2 · 等待输入 · Build',
     '#101 · bash · 运行中 · 已运行 12 分钟 · 已有 5 分钟无输出 · 实测进度已有 8 分钟未变化',
     '智能体 1 · 活跃 · Research',

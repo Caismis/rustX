@@ -18,7 +18,7 @@ import { selectSessionModel } from '../model-preference';
 
 /** Catalog reads follow the attachment. While connecting, display client-owned
  * intent; after apply, native confirmation unlocks dependent sends. */
-export function AgentControls({ client, view, draft, coldSource, blocked: pending = false, children }: { children?: (toolbar: ReactNode, picker: ModelPickerState) => ReactNode; client: AppServerClient; view?: SessionView; coldSource?: SourceSettings; blocked?: boolean; draft?: { source?: SourceSettings; intent?: SessionModelConfig; choose: (selection: SessionModelConfig) => void; disabled: boolean } }) {
+export function AgentControls({ client, view, draft, coldSource, readingWorkspace, blocked: pending = false, children }: { children?: (toolbar: ReactNode, picker: ModelPickerState) => ReactNode; client: AppServerClient; view?: SessionView; coldSource?: SourceSettings; readingWorkspace?: boolean; blocked?: boolean; draft?: { source?: SourceSettings; intent?: SessionModelConfig; choose: (selection: SessionModelConfig) => void; disabled: boolean } }) {
   const tx = useTranslation();
  const [sourcePage,setSourcePage] = useState<SourceFieldPage>();
  const [sourceCatalog,setSourceCatalog] = useState<ModelCatalogView>();
@@ -36,7 +36,8 @@ export function AgentControls({ client, view, draft, coldSource, blocked: pendin
  const scope = useMemo(() => ({}), [view?.id, generation, target?.session_id, target?.conversation_id, target?.runtime_incarnation, target?.attachment_id]);
  const currentScope = useRef(scope); currentScope.current = scope;
  const connecting = view?.attachment === 'attaching' && view.attachmentIntent === 'wanted' && !view.deleting && client.getSnapshot().connection === 'connected';
- const coldCatalog = connecting && coldSource?.session_models?.kind === 'available' ? coldSource.session_models : undefined;
+ const workspaceModels = coldSource?.session_models?.kind === 'available' ? coldSource.session_models : undefined;
+ const coldCatalog = connecting ? workspaceModels : undefined;
  const coldError = connecting && coldSource?.session_models?.kind === 'unavailable' ? coldSource.session_models.diagnostic : undefined;
  const queued = view?.modelIntent;
  const admission = view?.attachmentObservation;
@@ -104,7 +105,7 @@ export function AgentControls({ client, view, draft, coldSource, blocked: pendin
  const lastModel = useRef<{scope:object;value:NonNullable<typeof confirmedModel>} | undefined>(undefined);
  if (confirmedModel) lastModel.current = { scope, value: confirmedModel };
  const model = confirmedModel ?? (modelStatus?.body_deferred && lastModel.current?.scope === scope ? lastModel.current.value : undefined);
- const configured = (queued?.phase !== 'failed' ? queued?.config : undefined) ?? (model?.configured ?? (!modelStatus?.body_deferred && view?.settings ? view.settings.model ?? (coldSource?.session_models?.kind === 'available' ? coldSource.session_models.default_model : undefined) : undefined));
+ const configured = (queued?.phase !== 'failed' ? queued?.config : undefined) ?? (model?.configured ?? (!modelStatus?.body_deferred && view?.settings ? view.settings.model ?? workspaceModels?.default_model : undefined));
  const source = draft?.source ?? coldSource;
  const sourceChoices = draft?.source?.session_models?.kind === 'available' ? draft.source.session_models.catalog : coldCatalog?.catalog;
  const choices = useMemo(() => sourceCatalog ?? (sourceChoices ? {models:(sourceChoices.models??[]).slice(0,32)} : catalog), [sourceCatalog, sourceChoices, catalog]);
@@ -135,7 +136,12 @@ export function AgentControls({ client, view, draft, coldSource, blocked: pendin
  const selected = draft ? draft.intent : configured;
  const currentModel = selected?.model;
  const currentProfile = selected?.profile ?? undefined;
- const effectiveProfile = !draft && attached && !queued && model?.unavailable == null && model?.effective?.model === currentModel ? model?.effective?.profile ?? undefined : undefined;
+ const effectiveProfile = !draft && !queued && model?.unavailable == null && model?.effective?.model === currentModel ? model?.effective?.profile ?? undefined : undefined;
+ const opening = connecting || view?.observationState === 'attached' || view?.observationState === 'checkpointLoading';
+ const resolving = !draft && !model && (opening && (!currentModel || !currentProfile && readingWorkspace)
+   || !!modelStatus?.body_deferred && blocked && !error);
+ const displayProfile = effectiveProfile ?? (!draft && !model && !currentProfile && opening
+   ? workspaceModels?.catalog.models?.find(row => row.model === currentModel)?.defaultProfile ?? undefined : undefined);
  const choose = async (intent: ModelSelectionIntent) => {
    if (!catalogAdmits(choices, intent.model, intentProfile(intent))) return false;
    if (!draft && attached && modelStatus?.body_deferred && !hasOriginalModel) return false;
@@ -166,7 +172,7 @@ export function AgentControls({ client, view, draft, coldSource, blocked: pendin
    disabled: draft ? draft.disabled || !choices : disabled || (connecting ? !coldCatalog : blocked), loading: draft ? !draft.source : connecting ? !coldSource : busy && !catalog,
    error: draft ? draftError : queued?.error ?? coldError ?? (view?.modelMutation?.status === 'uncertain' ? tx('agent:copy.outcome-uncertain-no-replay-reconnect-and-reread-authority-before-continuing') : error), choose };
  const toolbar = <div ref={root} className="agent-control"><ModelSelect binding={JSON.stringify([generation, view?.id, target, draft?.source?.target])} choices={picker.choices}
-   current={picker.current} profile={picker.profile} effectiveProfile={picker.effectiveProfile} disabled={draft ? draft.disabled || !choices : disabled} loading={draft ? !draft.source : connecting ? !coldSource : blocked} error={picker.error} load={load}
+   current={picker.current} profile={picker.profile} effectiveProfile={displayProfile} resolving={resolving} disabled={draft ? draft.disabled || !choices : disabled} loading={draft ? !draft.source : connecting ? !coldSource : blocked} error={picker.error} load={load}
    choose={choose} nextPage={picker.nextPage}/>
    {!draft && modelStatus?.available === false && <p role="status">{tx('common:activity.model-unavailable')}</p>}
  </div>;

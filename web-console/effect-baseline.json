@@ -137,10 +137,6 @@
     "src/app/agent/BackgroundJobs.tsx": [
       {
         "owner": "BackgroundJobsSection",
-        "hash": "e9bf676b021d"
-      },
-      {
-        "owner": "BackgroundJobsSection",
         "hash": "054243e33e03"
       },
       {

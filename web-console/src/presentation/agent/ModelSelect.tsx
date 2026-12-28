@@ -47,8 +47,8 @@ type Pane = 'root' | 'model' | 'effort';
 /** DSH's single-card Model / Thinking effort panes over rustX's native catalog.
  * Pending selections keep their pane, rows and confirmed trigger label until
  * native acknowledgement and the authoritative reread have both completed. */
-export function ModelSelect({ choices, current, profile, effectiveProfile, disabled, loading, error, load, choose, nextPage, initialOpen = false, binding = '' }: {
- choices: ModelChoice[]; current?: string; profile?: string; effectiveProfile?: string; disabled: boolean; loading: boolean; error?: string;
+export function ModelSelect({ choices, current, profile, effectiveProfile, resolving, disabled, loading, error, load, choose, nextPage, initialOpen = false, binding = '' }: {
+ choices: ModelChoice[]; current?: string; profile?: string; effectiveProfile?: string; resolving?: boolean; disabled: boolean; loading: boolean; error?: string;
  load: (refresh?: boolean) => void; choose: (intent: ModelSelectionIntent) => Promise<boolean>; nextPage?: () => Promise<void>; initialOpen?: boolean; binding?: string;
 }) {
  const tx = useTranslation(), id = useId(), portal = useDialogPortal();
@@ -153,13 +153,16 @@ export function ModelSelect({ choices, current, profile, effectiveProfile, disab
  return <Popover open={open} onOpenChange={(next, details) => { if (!next && !(details.reason === 'escape-key' && pane !== 'root')) close(details.reason === 'escape-key'); }}><div ref={root} className={modelSelectCss.root} onKeyDown={onKeyDown}
   onBlur={event => { if (!(event.relatedTarget instanceof Node && (root.current?.contains(event.relatedTarget) || menu.current?.contains(event.relatedTarget)))) close(); }}
   onMouseDown={event => { if (event.target instanceof Element && event.target.closest('button')) event.preventDefault(); }}>
-  <button ref={trigger} data-model-select="" type="button" className={modelSelectCss.trigger} aria-label={tx('agent:model-select.model-and-effort')} title={[current ?? tx('agent:model-select.choose-model'), effortLabel].filter(Boolean).join(' · ')}
-   aria-haspopup="menu" aria-expanded={open} aria-controls={open ? `${id}-menu` : undefined} aria-busy={busy} disabled={disabled && !busy} data-selection-focus={selectionFocus ? '' : undefined}
+  <button ref={trigger} data-model-select="" type="button" className={modelSelectCss.trigger} aria-label={tx('agent:model-select.model-and-effort')} title={resolving ? undefined : [current ?? tx('agent:model-select.choose-model'), effortLabel].filter(Boolean).join(' · ')}
+   aria-haspopup="menu" aria-expanded={open} aria-controls={open ? `${id}-menu` : undefined} aria-busy={busy || !!resolving} disabled={disabled && !busy} data-selection-focus={selectionFocus ? '' : undefined}
    onBlur={() => setSelectionFocus(false)} onClick={() => {
     if (open) close(true); else { setSelectionFocus(false); trigger.current?.focus(); setQuery(''); setHighlight(null); if (!selected) focusPane.current = 'drill'; setPane(selected ? 'root' : 'model'); setOpen(true); lastAction.current = 'load'; load(); }
    }}>
-   <IconDataOutline16 size={16} className={modelSelectCss.triggerIcon}/><span className={modelSelectCss.triggerLabelCls}>{current ?? tx('agent:model-select.choose-model')}</span>
-   {effortLabel && <span className={modelSelectCss.triggerEffort}>{effortLabel}</span>}
+   <IconDataOutline16 size={16} className={resolving ? undefined : modelSelectCss.triggerIcon}/>
+   {!resolving && <>
+    <span className={modelSelectCss.triggerLabelCls}>{current ?? tx('agent:model-select.choose-model')}</span>
+    {effortLabel && <span className={modelSelectCss.triggerEffort}>{effortLabel}</span>}
+   </>}
    <span className={modelSelectCss.triggerIndicator}>{busy ? <StateDot state="ongoing"/> : <IconChevronDownOutline14 className={clsx(modelSelectCss.chevron, open && modelSelectCss.chevronOpen)}/>}</span>
   </button>
   {open && <PopoverPopup ref={menu} id={`${id}-menu`} data-model-menu="" data-pane={pane} className={modelSelectCss.menu} role="menu" aria-label={tx('agent:model-select.model-and-effort')} aria-busy={loading || busy}

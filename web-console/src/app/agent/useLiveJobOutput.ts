@@ -34,7 +34,7 @@ export function useLiveJobOutput(client: AppServerClient | undefined, session: s
       try {
         const { result } = await readFreshCut(current, () => client.request({ method: 'job/output', params: { target: proof.target, job_id: job, wait: false } }, 'job_output', undefined, current, signal));
         if (result.job.id !== job) throw Error('Job identity changed.');
-        last = { text: result.output, truncated: result.truncated, error: result.full_output_error ?? undefined };
+        last = { text: result.full_output_error && !result.output ? last?.text ?? '' : result.output, truncated: result.truncated && !!result.output, error: result.full_output_error ?? undefined };
         const state = snapshotState(result.job.status);
         if (state && !jobActive({ ...row, state })) last.settled = { ...row, state };
       } catch (cause) {

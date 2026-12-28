@@ -53,7 +53,7 @@ Use `presentation/agent/blockCss.ts` for message roles and `presentation/theme/t
 | Tool results and records | Start a single result surface 4px in from the column with 4px vertical margins. Keep commands, paths, diffs and structured output in 13/20px mono. Contain wide or long output locally. Place copy in the header and inspection after the result so neither covers evidence. |
 | Progress and outcomes | Align live work with the process rows. Keep a stable timer area. Use a separate turn summary with a divider on settlement. Show stops, retries and errors in text, with a visible path to any details. |
 
-The glyph, slot and title inset move by the reading size delta. Keep interactive rows at least 24px tall. Secondary type follows the reading preference one step below through 14px, stays at 13px for 15px, then tracks two steps below, with a 12px floor. Code has a 13px floor.
+The glyph, slot and title inset move by the reading size delta. Keep interactive rows at least 24px tall. Secondary type follows the reading preference one step below through 14px, stays at 13px for 15px, then tracks two steps below, with a 12px floor. Conversation tool code uses 11/16px mono independently of prose size, with an 18px minimum terminal row. Other code retains a 13px floor.
 
 Use `DisclosureRow` for inline expansion. A plain row toggles with click, Enter or Space. Give links and accessory actions independent focus and keep them out of the toggle's button semantics. Preserve focus on collapse, expose expansion state and retain readable status with reduced motion. Step and turn groups own scroll restoration and reveal. Compaction owns its sticky checkpoint and retry history uses native details.
 

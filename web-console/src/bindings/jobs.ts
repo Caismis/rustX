@@ -43,7 +43,7 @@ export function launchResult(result: ToolExecutionResult | undefined, name: stri
   const block = result.content?.find(item => item.type === 'json');
   return block && backgroundLaunch(block.value, name);
 }
-export interface JobResultItem { jobId: string; tool: string; state: RuntimeClientJob['state']; exitCode?: number; output?: string; owner?: string; label?: string }
+export interface JobResultItem { jobId: string; tool: string; state: RuntimeClientJob['state']; exitCode?: number; output?: string; outputError?: string; owner?: string; label?: string }
 export function jobResultOutput(value: unknown): string | undefined {
   const result = object(value), status = object(result?.status);
   const diagnostic = status?.error ?? status?.detail ?? status?.reason;
@@ -55,6 +55,9 @@ export function jobResultOutput(value: unknown): string | undefined {
   }) : [];
   return [typeof diagnostic === 'string' ? diagnostic : undefined, ...lines].filter(Boolean).join('\n') || undefined;
 }
+export function outputErrorText(tx: Translate, error: string) {
+  return error.includes('execution connection is busy') ? tx('common:activity.job-busy') : error;
+}
 export function jobResultItems(value: unknown): JobResultItem[] | undefined {
   const data = object(value);
   const list = Array.isArray(data?.jobs);
@@ -63,16 +66,16 @@ export function jobResultItems(value: unknown): JobResultItem[] | undefined {
   for (const entry of entries) {
     const row = object(entry), state = snapshotState(row?.status);
     if (typeof row?.id !== 'string' || typeof row.kind !== 'string' || !state) return;
-    const output = [!list && string(data?.output), string(row.detail), string(data?.full_output_path) ?? string(row.full_output_path),
-      string(data?.full_output_error)].filter(Boolean).join('\n');
-    rows.push({ jobId: row.id, tool: row.kind, state, exitCode: typeof row.exit_code === 'number' ? row.exit_code : undefined, owner: string(row.owner_agent_id), label: string(row.label), output: output || undefined });
+    const output = [!list && string(data?.output), string(row.detail), string(data?.full_output_path) ?? string(row.full_output_path)].filter(Boolean).join('\n');
+    rows.push({ jobId: row.id, tool: row.kind, state, exitCode: typeof row.exit_code === 'number' ? row.exit_code : undefined, owner: string(row.owner_agent_id), label: string(row.label), outputError: string(data?.full_output_error), output: output || undefined });
   }
   return rows;
 }
 /** Harness job output/list layout, populated only by the recorded native snapshot. */
 export function jobDetails(items: readonly JobResultItem[], tx: Translate): ToolDetailsModel {
   return { items: items.map(item => ({ title: item.jobId, subtitle: item.label,
-    fields: [{ label: tx('tools:detail.type'), value: item.tool }, ...(item.owner ? [{ label: tx('tools:detail.owner'), value: item.owner }] : [])],
+    fields: [{ label: tx('tools:detail.type'), value: item.tool }, ...(item.owner ? [{ label: tx('tools:detail.owner'), value: item.owner }] : []),
+      ...(item.outputError ? [{ label: tx('common:activity.job-observation'), value: outputErrorText(tx, item.outputError) }] : [])],
     badge: {
       label: [jobStateLabel(tx, item.state), item.exitCode && tx('tools:copy.exit-value', { p0: item.exitCode })].filter(Boolean).join(' · '),
       tone: item.state === 'succeeded' ? item.exitCode ? 'warning' : 'success'

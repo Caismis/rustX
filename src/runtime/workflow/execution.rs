@@ -1189,6 +1189,9 @@ impl WorkflowRuntime {
                     retry,
                     on_error,
                 } => {
+                    if matches!(arguments, super::tool::WorkflowToolArguments::Code { language: super::WorkflowCodeLanguage::Python3, .. }) {
+                        super::code::await_python_preparation(context, cancellation).await;
+                    }
                     let arguments = arguments.evaluate(input, &values)?;
                     let command_timeout = super::fixed_bash::requested(selector, &arguments, &node_instance)?;
                     begin_effect()?;

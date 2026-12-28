@@ -7279,8 +7279,9 @@ contracts and provider protocols. These invariants are frozen by M2:
   else. Every diagnostic goes to stderr, and `println!` is never used for
   diagnostics. A startup failure writes a bounded stderr diagnostic, exits
   non-zero, and leaves zero bytes on stdout. Stdio EOF is a detach, never a
-  shutdown or an Agent Loop cancellation; the owning process ends the server
-  with an explicit signal, whose drain proves or refuses runtime settlement.
+  shutdown or an Agent Loop cancellation. The owner requests drain with an
+  explicit signal. A detached stdio server also drains if its original parent
+  exits. Both paths require the same proof of runtime settlement.
 
 - App Server host admission precedes request-scoped source-repair observation
   and its Session catalog lookup. A draining host refuses a new attachment

@@ -98,7 +98,7 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
   const reply = () => {
     const next = structuredClone(server.snapshots.get('A')!);
     if (!next.transcript.entries!.some(row => row.item.type === 'message' && row.item.message.id === 'flow-answer')) next.transcript.entries!.push({ cursor: '3', turn_process: owner,
-      item: { type: 'message', message: { role: 'assistant', id: 'flow-answer', content: [{ type: 'text', text: '## 对话流已整理\n\n思考与工具调用保持紧凑，最终回复独立呈现。\n\n- 清晰的过程与回复层级\n- 稳定的运行状态位置\n- 桌面、手机均可展开查看详情' }] } } });
+      item: { type: 'message', message: { role: 'assistant', id: 'flow-answer', content: [{ type: 'text', text: (params.has('longReply') ? '正文段落\n\n'.repeat(40) : '') + '## 对话流已整理\n\n思考与工具调用保持紧凑，最终回复独立呈现。\n\n- 清晰的过程与回复层级\n- 稳定的运行状态位置\n- 桌面、手机均可展开查看详情' }] } } });
     next.messages = next.transcript.entries!.flatMap(row => row.item.type === 'message' ? [row.item.message] : []);
     return next;
   };
@@ -112,6 +112,18 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
     fontSize: value => conversationPreferences().update({ fontSize: value }),
     outlineReads: () => server.requests.filter(row => row.request.method === 'session/turns').length,
     reply: () => server.update('A', reply()),
+    async streamReply(paragraphs) {
+      const next = structuredClone(server.snapshots.get('A')!);
+      next.attempt!.in_flight = { message_id: 'flow-answer', blocks: [
+        { type: 'text', block_index: 0, text: '正文段落\n\n'.repeat(paragraphs) },
+      ] };
+      await server.update('A', next);
+    },
+    async finishAttempt() {
+      const next = reply();
+      next.attempt = null;
+      await server.update('A', next);
+    },
     async settle() {
       const next = reply(), work = next.transcript.entries![1], entry = next.transcript.entries!.at(-1)!;
       for (const row of next.transcript.entries!.slice(1)) row.turn_process = { ...owner, outcome: 'completed', final_message_id: 'flow-answer',
@@ -128,4 +140,4 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
   };
 }
 
-declare global { interface Window { chatFlowFixture: { releaseArguments(): void; reply(): Promise<void>; settle(): Promise<void>; fontSize(value: number): void; outlineReads(): number } } }
+declare global { interface Window { chatFlowFixture: { releaseArguments(): void; reply(): Promise<void>; streamReply(paragraphs: number): Promise<void>; finishAttempt(): Promise<void>; settle(): Promise<void>; fontSize(value: number): void; outlineReads(): number } } }

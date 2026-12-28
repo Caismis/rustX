@@ -241,6 +241,7 @@ fn s1_mcp_literal_environment_and_headers_stay_redacted() {
                 authored: Some(crate::local_runtime::configuration::settings::McpWrite {
                     definition,
                     retained_env: Vec::new(),
+                    bearer_token: None,
                     retained_headers: Vec::new(),
                 }),
             },
@@ -269,6 +270,7 @@ fn s1_mcp_literal_environment_and_headers_stay_redacted() {
                     )
                     .unwrap(),
                     retained_env: vec!["TOKEN".into()],
+                    bearer_token: None,
                     retained_headers: vec![],
                 }),
             },
@@ -469,4 +471,64 @@ fn t13_source_receipt_preserves_its_commit_revision_after_a_later_writer() {
             .as_deref(),
         Some("second")
     );
+}
+
+#[test]
+fn mcp_stored_bearer_is_write_only_bound_to_destination_and_retired_on_replacement() {
+    use super::configuration::settings::{McpWrite, SourceTarget};
+    use crate::mcp_oauth::Grant;
+    use serde_json::json;
+    let (root, host, request) = fixture();
+    let (manager, _input) = request.session_input(&host).unwrap();
+    let target = SourceTarget::User;
+    let id = crate::runtime::identity::McpServerId::new("docs");
+    let url = "https://example.org/mcp";
+    let home = root.path().join("home");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let write = |edit: Option<McpWrite>| {
+        let view = manager.read_source_settings(&target).unwrap();
+        manager.write_source_settings(
+            &target,
+            &view.user_mcp.revision,
+            SourceMutation::Mcp {
+                id: id.clone(),
+                authored: edit,
+            },
+        )
+    };
+    let mut previous: Option<Grant> = None;
+    for secret in ["test-secret-one", "test-secret-two"] {
+        let grant = uuid::Uuid::new_v4().to_string();
+        let edit: McpWrite = serde_json::from_value(json!({
+            "definition":{"type":"http","url":url,"auth":{"kind":"stored_bearer","grant":grant}},
+            "bearer_token":secret
+        }))
+        .unwrap();
+        assert!(!format!("{edit:?}").contains(secret));
+        write(Some(edit)).unwrap();
+        let view = manager.read_source_settings(&target).unwrap();
+        assert!(!serde_json::to_string(&view).unwrap().contains(secret));
+        assert!(
+            !std::fs::read_to_string(view.user_mcp.path)
+                .unwrap()
+                .contains(secret)
+        );
+        let mut retained: McpWrite = serde_json::from_value(
+            serde_json::to_value(&view.user_mcp.authored.unwrap()[&id]).unwrap(),
+        )
+        .unwrap();
+        retained.definition.description = Some("Updated description".into());
+        write(Some(retained.clone())).unwrap();
+        retained.definition.url = Some("https://other.example.org/mcp".into());
+        assert!(write(Some(retained)).is_err());
+        let account = Grant::new(&home, id.as_str(), url, &grant, None)
+            .unwrap()
+            .stored_bearer();
+        assert_eq!(rt.block_on(account.token()).unwrap(), secret);
+        if let Some(old) = previous.replace(account) {
+            assert!(rt.block_on(old.token()).is_err());
+        }
+    }
+    write(None).unwrap();
+    assert!(rt.block_on(previous.unwrap().token()).is_err());
 }

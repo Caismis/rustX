@@ -7,7 +7,7 @@ import { StateDot } from '../../presentation/primitives/StateDot';
 import { Tooltip } from '../../presentation/primitives/Tooltip';
 import { IconChevronDownOutline14, IconChevronRightOutline14 } from '../../presentation/primitives/icons';
 import { useSubagents } from './subagent-context';
-import { agentDot, agentRunning, agentStatus, agentDuration } from './subagent-state';
+import { agentName, agentDot, agentRunning, agentStatus, agentDuration } from './subagent-state';
 import { formatDuration, formatTokens } from './token-format';
 import { workflowDot, workflowStatus } from './workflow-state';
 import { subagentCatalogCss } from './subagentCatalogCss';
@@ -76,14 +76,14 @@ export function SubagentMenu({ catalog, agents, workflowChildren = [], limited, 
     const duration = metrics && formatDuration(Math.floor(agentDuration(metrics, now) / 1000) * 1000, tx);
     const select = () => { openChild(agent.agent_id); close(); };
     return <div key={agent.agent_id} className={subagentCatalogCss.node}>
-      <div role="treeitem" tabIndex={0} aria-level={level} aria-current={current || undefined} aria-expanded={branch ? isExpanded : undefined} aria-label={`${agent.title} ${agentStatus(agent, tx)}`} className={subagentCatalogCss.row} data-agent-id={agent.agent_id} data-agent-state={agent.state} onClick={select}
+      <div role="treeitem" tabIndex={0} aria-level={level} aria-current={current || undefined} aria-expanded={branch ? isExpanded : undefined} aria-label={`${agentName(agent)} ${agentStatus(agent, tx)}`} className={subagentCatalogCss.row} data-agent-id={agent.agent_id} data-agent-state={agent.state} onClick={select}
         onKeyDown={event => { if (event.nativeEvent.isComposing) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); select(); } else if (branch && (event.key === 'ArrowRight' && !isExpanded || event.key === 'ArrowLeft' && isExpanded)) { event.preventDefault(); event.stopPropagation(); toggle(agent.agent_id); } }}>
-        {branch ? <button type="button" tabIndex={-1} className={`${subagentCatalogCss.disclosure} ${isExpanded ? subagentCatalogCss.disclosureOpen : ''}`} aria-label={tx(isExpanded ? 'common:subagents.collapse-branch' : 'common:subagents.expand-branch', { name: agent.title })} onClick={event => { event.stopPropagation(); toggle(agent.agent_id); }}><span aria-hidden="true"><IconChevronRightOutline14/></span></button> : entries.some(entry => inventory.some(child => child.parent_agent_id === entry.agent_id)) && <span className={subagentCatalogCss.disclosureSpace}/>}
+        {branch ? <button type="button" tabIndex={-1} className={`${subagentCatalogCss.disclosure} ${isExpanded ? subagentCatalogCss.disclosureOpen : ''}`} aria-label={tx(isExpanded ? 'common:subagents.collapse-branch' : 'common:subagents.expand-branch', { name: agentName(agent) })} onClick={event => { event.stopPropagation(); toggle(agent.agent_id); }}><span aria-hidden="true"><IconChevronRightOutline14/></span></button> : entries.some(entry => inventory.some(child => child.parent_agent_id === entry.agent_id)) && <span className={subagentCatalogCss.disclosureSpace}/>}
         <div className={subagentCatalogCss.clickarea}>
           <span className={subagentCatalogCss.rowActivitySlot}><StateDot state={agentDot(agent)} size={7}/></span>
-          <span className={subagentCatalogCss.content}><span className={`${subagentCatalogCss.labelCls} ${current ? subagentCatalogCss.currentLabel : ''}`}>{agent.title}</span><span className={subagentCatalogCss.summary}>{agent.agent} · {agentStatus(agent, tx)}</span></span>
+          <span className={subagentCatalogCss.content}><span className={`${subagentCatalogCss.labelCls} ${current ? subagentCatalogCss.currentLabel : ''}`}>{agentName(agent)}</span><span className={subagentCatalogCss.summary}>{agent.agent} · {agentStatus(agent, tx)}</span></span>
           {metrics && <span className={subagentCatalogCss.metrics}>{usage?.total_tokens != null && <span className={subagentCatalogCss.metricToken}>{tx('agent:usage.count', { count: formatTokens(usage.total_tokens, tx) })}</span>}<span className={subagentCatalogCss.metricDuration} title={duration}>{duration}</span></span>}
-          {!current && scope.openAside && <Tooltip label={tx('common:subagents.open-aside', { name: agent.title })} side="bottom" delayMs={500}><button type="button" className={subagentCatalogCss.sidebarButton} aria-label={tx('common:subagents.open-aside', { name: agent.title })} onKeyDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); scope.openAside?.(agent.agent_id); close(); }}><span aria-hidden="true"><IconChevronRightOutline14/></span></button></Tooltip>}
+          {!current && scope.openAside && <Tooltip label={tx('common:subagents.open-aside', { name: agentName(agent) })} side="bottom" delayMs={500}><button type="button" className={subagentCatalogCss.sidebarButton} aria-label={tx('common:subagents.open-aside', { name: agentName(agent) })} onKeyDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); scope.openAside?.(agent.agent_id); close(); }}><span aria-hidden="true"><IconChevronRightOutline14/></span></button></Tooltip>}
         </div>
       </div>
       {branch && isExpanded && <div role="group" className={subagentCatalogCss.children}>{rows(children, level + 1, new Set([...lineage, agent.agent_id]))}</div>}

@@ -793,6 +793,7 @@ pub(crate) struct ForegroundState {
     admitted_attempts: u64,
     latest_settlement: Option<NativeAttemptSettlement>,
     retained_inbox: Option<(u64, u64)>,
+    job_batch_until: Option<tokio::time::Instant>,
     one_shot_cancel: Option<CancellationReason>,
 }
 

@@ -40,7 +40,7 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await expect(page).toHaveTitle(/rustX/);
       await connectRemote(page, fixture.endpoint, fixture.token);
       await openExistingSession(page, session); await localize();
-      await send('Stop before output'); await fixture.gate('stop-empty'); await stop(1);
+      await message.fill('Stop before output'); await page.getByRole('button', { name: zh ? '发送' : 'Send', exact: true }).dblclick(); await fixture.gate('stop-empty'); await stop(1);
       await fixture.release('stop-empty');
       await expect(markers).toHaveCount(0);
       await expect(page.getByText('Abandoned empty response.', { exact: true })).toHaveCount(0);
@@ -85,6 +85,11 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await send('Stop running tool');
       await page.getByRole('button', { name: zh ? '允许一次' : 'Allow once', exact: true }).click();
       await expect(page.locator('[data-tool-call-id="stopped-bash"] > [data-state]')).toHaveAttribute('data-state', 'running');
+      await expect(page.locator('[data-turn-process][aria-expanded]')).toHaveCount(0);
+      const bash = page.locator('[data-tool-call-id="stopped-bash"] [data-disclosure-header] [aria-expanded]').first();
+      const expanded = await bash.getAttribute('aria-expanded');
+      await bash.click();
+      await expect(bash).toHaveAttribute('aria-expanded', expanded === 'true' ? 'false' : 'true');
       await stop(6);
       await expect(page.getByRole('button', { name: zh ? '允许一次' : 'Allow once', exact: true })).toHaveCount(0);
       await expect(page.locator('[data-tool-call-id="stopped-bash"] > [data-state]')).toHaveAttribute('data-state', 'stopped');
@@ -117,6 +122,9 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       if (await page.locator('[data-chat-latest]').isVisible()) await page.locator('[data-chat-latest]').click();
       await page.screenshot({ path: `/tmp/rustx-stop-history-${width}.png` });
+      await page.getByRole('button', { name: zh ? '在新会话中分支' : 'Branch into a new Session', exact: true }).last().click();
+      await expect.poll(() => wire.responses.some(row => row.method === 'thread/fork' && row.result?.session?.id)).toBe(true);
+      await expect(page.getByText('The conversation continued after all stops.', { exact: true })).toBeVisible();
       expect(errors).toEqual([]); passed = true;
     } catch (error) {
       await test.info().attach('native-stop-observations', { body: JSON.stringify({ errors, responses: wire.responses.slice(-12), notifications: wire.notifications.slice(-12) }), contentType: 'application/json' });

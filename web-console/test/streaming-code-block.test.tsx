@@ -7,8 +7,9 @@
 // apart from code-block.client.spec.tsx so its lazy-grammar timing cannot
 // race that file's first-touch assertions (files run isolated).
 
+import { markdownMarkup } from './markdown-markup';
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import { CodeBlock } from '../src/presentation/markdown/CodeBlock.tsx'
 import { StreamingHighlightSession } from '../src/presentation/markdown/highlight.ts'
 import { MarkdownText } from '../src/presentation/markdown/MarkdownText'
@@ -190,6 +191,17 @@ describe('StreamingHighlightSession', () => {
 })
 
 describe('CodeBlock streaming arm', () => {
+  it('keeps the wrap choice as code streams and settles', () => {
+    const view = render(<CodeBlock code="const a" lang="ts" streaming {...LABELS} />)
+    const wrap = () => view.getByRole('button', { name: 'Wrap lines' })
+    fireEvent.click(wrap())
+    for (const streaming of [true, false]) {
+      view.rerender(<CodeBlock code="const a = 1" lang="ts" streaming={streaming} {...LABELS} />)
+      expect(wrap().getAttribute('aria-pressed')).toBe('false')
+      expect(view.container.querySelector('pre')?.textContent).toBe('const a = 1')
+    }
+  })
+
   it('renders the same token tree as the settled shiki HTML swap', () => {
     const code = 'const s = `tpl\nline ${x}\n`\n'
     const streamed = render(<CodeBlock code={code} lang="ts" streaming {...LABELS} />)
@@ -260,11 +272,11 @@ describe('CodeBlock streaming arm', () => {
     expect(view.container.querySelector('pre.shiki')).not.toBeNull()
     view.rerender(<CodeBlock code={code} lang="ts" {...LABELS} />)
     const cold = render(<CodeBlock code={code} lang="ts" {...LABELS} />)
-    expect(view.container.innerHTML).toBe(cold.container.innerHTML)
+    expect(markdownMarkup(view.container)).toBe(markdownMarkup(cold.container))
     view.rerender(<CodeBlock code={code} lang="ts" streaming {...LABELS} />)
     const freshStream = render(<CodeBlock code={code} lang="ts" streaming {...LABELS} />)
-    expect(view.container.innerHTML).toBe(freshStream.container.innerHTML)
+    expect(markdownMarkup(view.container)).toBe(markdownMarkup(freshStream.container))
     view.rerender(<CodeBlock code={code} lang="ts" {...LABELS} />)
-    expect(view.container.innerHTML).toBe(cold.container.innerHTML)
+    expect(markdownMarkup(view.container)).toBe(markdownMarkup(cold.container))
   })
 })

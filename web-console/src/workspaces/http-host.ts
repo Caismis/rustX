@@ -1,3 +1,5 @@
+import { localeController } from '../locale/controller';
+import { translator } from '../locale/translation';
 import { carrierFetch } from '../carrier/http.ts';
 import { writeWorkspaceSettings } from '../../shared/workspaces/settings-upload.ts';
 import { randomUuid } from '../../../protocol/app-server/random';
@@ -204,7 +206,7 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
 }
 
 async function responseFailure(response: Response) {
-  if (response.status === 401) return new WorkspaceHostError('rustX browser authentication required. Reopen the startup URL printed by the launcher.', 'browser_authentication_required');
+  if (response.status === 401) return new WorkspaceHostError(translator(localeController.getSnapshot().active)('settings:connection.auth-required'), 'browser_authentication_required');
   return hostFailure(await response.json());
 }
 

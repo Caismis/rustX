@@ -129,10 +129,15 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await expect(todo.getByRole('button', { expanded: false })).toContainText(/1 in progress\s·\s1 pending/);
     const notes = page.getByRole('note', { name: 'Agent Status', includeHidden: true });
     await expect(notes).not.toHaveCount(0);
-    const statusProcess = notes.first().locator('xpath=ancestor::*[./*[@data-turn-process]][1]').locator(':scope > [data-turn-process]');
+    const revealStep = async (note: Locator) => {
+      const step = note.locator('xpath=ancestor::*[@data-step-process][1]').locator(':scope > [data-process-activity]');
+      if (await step.isVisible() && await step.getAttribute('aria-expanded') === 'false') await step.click();
+      await expect(note).toBeVisible();
+    };
+    const statusProcess = page.locator('[data-turn-process]').first();
     await expect(statusProcess).toHaveCount(1);
     if (await statusProcess.getAttribute('aria-expanded') === 'false') await statusProcess.click();
-    await expect(notes.first()).toBeVisible();
+    await revealStep(notes.first());
     const placement = async () => page.locator('[data-agent-status]').evaluateAll(nodes =>
       nodes.map(node => [node.getAttribute('data-agent-status'), node.closest('[data-chat-anchor-key]')?.getAttribute('data-chat-anchor-key') ?? null] as const));
     const placed = await placement();
@@ -286,7 +291,7 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
         await expect(disclosure).toBeEnabled();
         if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.click();
       }
-      for (const id of settledStatusIds) await expect(page.locator(`[data-agent-status=${JSON.stringify(id)}]`)).toBeVisible();
+      for (const id of settledStatusIds) await revealStep(page.locator(`[data-agent-status=${JSON.stringify(id)}]`));
     };
     await revealStatusPlacement();
     const beforeDisconnect = await placement();

@@ -95,7 +95,7 @@ export function ConversationComposer({ visible = true, client, host, authority, 
       // Passive reads never insert temporary copy into the centered layout.
       const preparing = !active && approval.loading;
       const quietControl = (control: ReactNode) => <div className={preparing ? 'invisible' : undefined} aria-hidden={preparing || undefined} inert={preparing || undefined}>{control}</div>;
-      return <><AgentControls client={client} view={activeView} coldSource={source} blocked={pending} draft={active ? undefined : { source, intent: selection, choose: chooseModel, disabled: !drafting }}>{(toolbar, picker) => composer(block, requestedModel,
+      return <><AgentControls client={client} view={activeView} coldSource={source} readingWorkspace={!!initialWorkspace && approval.loading} blocked={pending} draft={active ? undefined : { source, intent: selection, choose: chooseModel, disabled: !drafting }}>{(toolbar, picker) => composer(block, requestedModel,
         (active ? initialWorkspace : selected) && quietControl(<WorkspacePermission source={source} approval={approval} disabled={active ? pending || !live : !drafting}/>), quietControl(toolbar), picker, !active && !!selected && approval.reading && approval.block()?.key === 'workspace:approval.reading')}
       </AgentControls>{!active && selected && guidance && !passivePermissionUpdate(guidance) && <small role="status">{displayText(tx, guidance)}</small>}</>;
     }}</WorkspaceControls>}/>

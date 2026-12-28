@@ -3029,3 +3029,103 @@ async fn a_hidden_source_credential_switch_changes_the_tool_that_runs_it() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resource_toggle_preserves_request_prefix_until_compaction() {
+    bounded(async {
+        let mcp = McpFixture::start().await;
+        let fixture = Fixture::with_summary_gate().await;
+        configure(&fixture, &[("docs", &mcp)]);
+        let path = user_root(&fixture).join(".agents/mcp.toml");
+        let enabled = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            enabled.replace("resources = true", "resources = false"),
+        )
+        .unwrap();
+        let session = create(&fixture).await;
+        fixture.manager.load(&session.id, None).await.unwrap();
+        let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
+        let mut settlement = SettlementReceiptWait::capture(&runtime);
+        fixture.gates[0].release();
+        fixture.gates[1].release();
+        runtime
+            .submit_inbound(input(&"request-A history ".repeat(1024)))
+            .await
+            .unwrap();
+        settlement.wait().await;
+        std::fs::write(&path, enabled).unwrap();
+        fixture
+            .manager
+            .reconcile_configuration(
+                &crate::local_runtime::configuration::settings::SourceTarget::User,
+            )
+            .await
+            .unwrap();
+        session_applied(&fixture, &session.id).await;
+        runtime.submit_inbound(input("request-B")).await.unwrap();
+        settlement.wait().await;
+        runtime.submit_inbound(input("request-C")).await.unwrap();
+        settlement.wait().await;
+        let bodies = fixture.provider.request_bodies();
+        let requests: Vec<serde_json::Value> = bodies
+            .iter()
+            .map(|body| serde_json::from_str(body).unwrap())
+            .collect();
+        assert_eq!(requests.len(), 3);
+        let first = &requests[0];
+        assert!(!first["messages"][0].to_string().contains("mcp_resources"));
+        for pair in requests.windows(2) {
+            let [previous, next] = pair else {
+                unreachable!()
+            };
+            assert_eq!(previous["tools"], next["tools"]);
+            assert!(
+                next["messages"]
+                    .as_array()
+                    .unwrap()
+                    .starts_with(previous["messages"].as_array().unwrap())
+            );
+            assert_eq!(
+                next["messages"]
+                    .to_string()
+                    .matches("Added namespace mcp_resources")
+                    .count(),
+                1
+            );
+        }
+        let changes = configuration_changes(&runtime);
+        assert!(changes.iter().any(|change| {
+            change
+                .tools
+                .added
+                .names
+                .iter()
+                .any(|name| name == "read_mcp_resource")
+        }));
+        assert!(
+            changes.iter().all(|change| !change.domains.contains(
+                &crate::runtime::configuration_commit::ConfigurationDomain::Instructions
+            )),
+            "{changes:?}"
+        );
+        runtime.compact_context(None, None).await.unwrap();
+        runtime.submit_inbound(input("request-D")).await.unwrap();
+        settlement.wait().await;
+        let bodies = fixture.provider.request_bodies();
+        let refreshed: serde_json::Value = serde_json::from_str(bodies.last().unwrap()).unwrap();
+        assert!(
+            refreshed["messages"][0]
+                .to_string()
+                .contains("mcp_resources")
+        );
+        assert!(
+            !refreshed["messages"]
+                .to_string()
+                .contains("Added namespace mcp_resources")
+        );
+        fixture.close().await;
+        mcp.close().await;
+    })
+    .await;
+}

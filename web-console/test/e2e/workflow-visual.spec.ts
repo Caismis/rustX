@@ -126,7 +126,8 @@ test('adds parallel next nodes from the inspector and keeps every existing conne
     await page.getByRole('dialog', { name: 'Choose a variable' }).getByRole('button', { name: /^args \/ flag ·/ }).click();
     await chooseExistingNext(page, 'done', 'IF'); await chooseExistingNext(page, 'done', 'ELSE');
     await page.getByRole('button', { name: 'Checklist (2)', exact: true }).click();
-    await expect(page.getByText('The workflow will expire before this Review can take its timeout branch.', { exact: true })).toHaveCount(2);
+    const warnings = page.getByRole('button').filter({ hasText: 'The workflow will expire before this Review can take its timeout branch.' });
+    await expect(warnings.locator('code')).toHaveText(['review.timeout_seconds', 'review_2.timeout_seconds']);
     await page.keyboard.press('Escape');
     await saveFile(page);
     const saved = parse(readFileSync(file, 'utf8'));
@@ -443,6 +444,32 @@ test('appends siblings from connected canvas handles instead of inserting into t
     await expect(next.getByRole('button', { name: 'done', exact: true })).toBeVisible();
     await expect(next.getByRole('button', { name: 'Branch', exact: true })).toBeVisible();
     await expect(canvas(page).locator('.react-flow__edge')).toHaveCount(5);
+  } finally {
+    await stopDogfoodPage(page, fixture, false);
+  }
+});
+
+test('first tool replaces the empty start edge and accepts plain text before selecting output', async ({ page }) => {
+  const fixture = await startDogfood('web_console_dogfood');
+  try {
+    await openLibrary(page, fixture);
+    await page.getByRole('button', { name: 'New Workflow', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'New Workflow' });
+    await dialog.getByLabel('Workflow ID').fill('serial_check');
+    await dialog.getByRole('textbox', { name: /^Name/ }).fill('Serial check');
+    await dialog.getByLabel('Model description').fill('Write plain text');
+    await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+    await activate(page, 'Workflow Start');
+    await canvas(page).getByRole('button', { name: /^Add node after start /i }).click();
+    const picker = page.getByRole('dialog', { name: 'Add node', exact: true });
+    await picker.getByRole('tab', { name: 'Tools' }).click();
+    await picker.getByRole('option', { name: 'write', exact: true }).click();
+    await expect(canvas(page).locator('.react-flow__edge')).toHaveCount(2);
+    await panel(page).getByRole('textbox', { name: 'content', exact: true }).fill('WF_SERIAL_OK');
+    await activate(page, 'Output node done');
+    await panel(page).getByRole('button', { name: 'Add output variable' }).click();
+    await panel(page).getByRole('button', { name: 'Choose a variable', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'Choose a variable' })).toBeVisible();
   } finally {
     await stopDogfoodPage(page, fixture, false);
   }

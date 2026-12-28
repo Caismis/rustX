@@ -21,7 +21,11 @@ const Pdf = lazy(() => import('../documents/PdfPreview'));
 const limits = { maxBytes: FILE_PREVIEW_LIMITS.spreadsheetBytes, maxCells: FILE_PREVIEW_LIMITS.spreadsheetCells, timeoutMs: FILE_PREVIEW_LIMITS.parserTimeoutMs };
 export function DocumentBody({ streaming, pending, mode, text, bytes, path, view, signal, retry, call, onOpen, visible = true }: {streaming?: boolean;pending?: boolean;visible?: boolean;mode: Viewer;text: string;bytes: Uint8Array<ArrayBuffer>;path: string;view: FileTabView;signal: AbortSignal;retry: () => void; call:WorkbenchCall;onOpen:(path:string)=>void}) {
   const tx = useTranslation(), locale = useLocale();
-  const dependencies = useMemo(() => new DocumentDependencies(call, () => view.preview?.owner.refresh(), mode === 'html' ? bytes.byteLength : 0), [call, path, mode]);
+  const automaticRefresh = view.preview?.owner.automaticRefresh;
+  const dependencies = useMemo(() => new DocumentDependencies(
+    automaticRefresh ? call : (request, signal) => call(request, signal),
+    () => view.preview?.owner.refresh(), mode === 'html' ? bytes.byteLength : 0,
+  ), [call, path, mode, automaticRefresh]);
   useEffect(() => () => dependencies.dispose(), [dependencies]);
   const [state,setState] = useState(view.document ?? {});
   const change = (patch: typeof state) => { view.document = {...view.document,...patch}; setState(view.document); };

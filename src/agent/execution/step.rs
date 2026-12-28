@@ -316,7 +316,7 @@ impl<'a> AgentExecution<'a> {
         let mut overflow_retries = 0_u32;
         let permission_task = self.permission_task.clone();
         let started = loop {
-            let prepared = match self.prepare_model_turn(next_request_ordinal).await {
+            let prepared = match Box::pin(self.prepare_model_turn(next_request_ordinal)).await {
                 Ok(prepared) => prepared,
                 Err(terminal) => return Some(terminal),
             };

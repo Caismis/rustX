@@ -1,5 +1,7 @@
 import { Suspense, use, useMemo, useState } from 'react'
-import { Button } from '@/components/ui/button'
+import { Eye } from 'lucide-react'
+import { IconCodeOutline16 } from '../primitives/icons'
+import { CodeAction } from './CodeToolbar'
 import { useTranslation } from '../../locale/react'
 import { CodeBlock } from './CodeBlock'
 import type { MarkdownCodeLabels } from './render'
@@ -29,16 +31,21 @@ function MermaidView({ image, ...props }: MermaidProps & { image: Promise<string
   const src = use(image)
   const tx = useTranslation()
   const [view, setView] = useState<'diagram' | 'code' | 'failed'>('diagram')
-  if (!src || view === 'failed') return <CodeBlock {...props} lang="mermaid" />
+  if (!src || view === 'failed') return (
+    <CodeBlock {...props} lang="mermaid" viewToggle={
+      <span role="status" className="text-muted-foreground">{tx('common:markdown.diagram-error')}</span>
+    } />
+  )
 
   return (
     <CodeBlock
       {...props}
       lang="mermaid"
       viewToggle={
-        <Button type="button" size="xs" variant="ghost" onClick={() => setView(view === 'code' ? 'diagram' : 'code')}>
-          {view === 'code' ? tx('common:markdown.show-diagram') : tx('common:markdown.show-code')}
-        </Button>
+        <CodeAction label={view === 'code' ? tx('common:markdown.show-diagram') : tx('common:markdown.show-code')}
+          onClick={() => setView(view === 'code' ? 'diagram' : 'code')}>
+          {view === 'code' ? <Eye size={14} aria-hidden /> : <IconCodeOutline16 size={14} />}
+        </CodeAction>
       }
       preview={view === 'code' ? null : (
         <img className="mx-auto block max-w-full p-3 dark:invert dark:hue-rotate-180"

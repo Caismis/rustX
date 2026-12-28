@@ -12,6 +12,16 @@ const LIMIT: usize = 8192;
 
 #[derive(Debug, Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CodeModeDirectory {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct_only: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub withdrawn: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pending: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader: Option<SkillReadTool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<SkillCatalogEntry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub namespaces: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -23,6 +33,11 @@ pub struct CodeModeDirectory {
 }
 
 impl CodeModeDirectory {
+    pub fn skill_guidance(&self) -> Option<String> {
+        self.reader
+            .map(|reader| render_skill_catalog(&self.skills, reader))
+    }
+
     /// Reserve the discovery hint before selecting whole entries. Limit names
     /// separately so each entry can also fit in an Agent Status update.
     #[must_use]
@@ -74,4 +89,68 @@ impl CodeModeDirectory {
         }
         text
     }
+}
+
+/// One model-visible Skill catalog entry: standard metadata plus the host
+/// location of the primary instructions file.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct SkillCatalogEntry {
+    /// The validated standard Skill name.
+    pub name: String,
+    /// The validated standard Skill description.
+    pub description: String,
+    /// The canonical absolute host path of the Skill instruction file. The
+    /// model passes it to Read, and resolves the Skill's own relative
+    /// references against its parent directory.
+    pub location: String,
+}
+
+/// How to find a reader for Skill instructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillReadTool {
+    Read,
+    Bash,
+    Discovery,
+}
+
+/// Progressive disclosure: advertise metadata and the exact instruction path.
+#[must_use]
+pub fn render_skill_catalog(entries: &[SkillCatalogEntry], reader: SkillReadTool) -> String {
+    use std::fmt::Write as _;
+    if entries.is_empty() {
+        return String::new();
+    }
+    let tool = match reader {
+        SkillReadTool::Read => "the read tool",
+        SkillReadTool::Bash => "bash",
+        SkillReadTool::Discovery => {
+            "tool_search to find an available file reader. If one is available, use it"
+        }
+    };
+    let mut out = format!(
+        "## Skills\n\nThe following skills provide specialized instructions for specific tasks.\nUse {tool} to load a skill's file when the task matches its description.\nWhen a skill file references a relative path, resolve it against the skill file's parent directory and use that absolute path in tool commands.\n\n<available_skills>\n"
+    );
+    for entry in entries {
+        let name = escape_catalog_text(&entry.name);
+        let description = escape_catalog_text(&entry.description);
+        let location = escape_catalog_text(&entry.location);
+        let _ = writeln!(
+            out,
+            "  <skill>\n    <name>{name}</name>\n    <description>{description}</description>\n    <location>{location}</location>\n  </skill>"
+        );
+    }
+    out.push_str("</available_skills>");
+    out
+}
+
+fn escape_catalog_text(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }

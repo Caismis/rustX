@@ -2099,11 +2099,13 @@ async fn an_authorized_environment_change_is_execution_policy() {
         let change = |old: &crate::runtime::RuntimeResourceSnapshot,
                       new: &crate::runtime::RuntimeResourceSnapshot| {
             configuration_change_between(
+                runtime.store().as_ref(),
                 ConfigurationChangeReason::Source,
                 (1, 2),
                 (old, &model),
                 (new, &model),
             )
+            .unwrap()
         };
         assert!(
             change(&first, &first).is_none(),
@@ -2218,7 +2220,10 @@ async fn external_guidance_edits_commit_through_the_source_watch() {
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let stop = tokio_util::sync::CancellationToken::new();
+        let ready = workspace_watch_ready(&fixture);
         let edit = async {
+            ready.await.unwrap();
+            watch_settled(&fixture).await;
             let mut changed = fixture.manager.configuration_changes();
             std::fs::write(user.join("AGENTS.md"), "user guidance from an editor").unwrap();
             while !system_prompt(&runtime).contains("user guidance from an editor") {

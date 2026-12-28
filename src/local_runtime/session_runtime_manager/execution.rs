@@ -3339,7 +3339,6 @@ impl SessionExecutionScope {
         .await
     }
 
-    #[cfg(test)]
     pub(crate) async fn workspace_python_status(
         &self,
         cancellation: &ExecutionCancellation,

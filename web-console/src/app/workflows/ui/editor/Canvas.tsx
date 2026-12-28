@@ -190,6 +190,14 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
     const bounds = anchor.getBoundingClientRect(), path = node.data.path;
     if (!port) return openAt({ x: bounds.right, y: bounds.bottom }, { x: node.position.x + 360, y: node.position.y + 180 }, path);
     const client = { x: bounds.right + 8, y: bounds.top }, position = { x: node.position.x + (node.width ?? NODE_WIDTH) + GAP, y: node.position.y };
+    const block = blockAt(document, path);
+    const edges = block && edgesOf(block);
+    if (block && !path.length && node.data.local === 'start' && block.nodes.start?.type === 'start'
+        && block.nodes.done?.type === 'return' && !block.nodes.done.outputs.length
+        && Object.keys(block.nodes).length === 2 && edges?.length === 1 && edges[0].from === 'start' && edges[0].to === 'done') {
+      openAt(client, position, path, { edge: {index: 0, value: edges[0]}, insertion: true, room: room(path, position.x, 'done') });
+      return;
+    }
     openAt(client, vacant(path, position), path, { from: { node: node.data.local, port } });
   }, [byId, document, openAt, positionBelow, room, vacant]);
   const openBefore = useCallback((id: string, anchor: HTMLElement) => {

@@ -4,6 +4,7 @@ import { McpIcon } from '../resources/mcp/McpIcon';
 import { useContext, type ReactNode } from 'react';
 import { useTranslation } from '../../locale/react';
 import { jobStateLabel } from '../../bindings/status-labels';
+import { outputErrorText } from '../../bindings/jobs';
 import { GoalActivity, goalActivityLabel } from './GoalActivity';
 import { LinkedJob } from './LinkedJob';
 import { readImageName, toolCard, toolState, type CardTool } from '../../bindings/tools';
@@ -69,12 +70,16 @@ export function ToolPresentation({ tool, occurrence, childSequence, inspect, dis
     ? { path: view.path, line: view.filePathLine } : undefined;
   const openPath = file && (occurrence && openToolFile ? () => openToolFile(file, { occurrence, child_sequence: childSequence, agent_id: agent?.agent_id })
     : openFile && (() => openFile(file)));
-  const summary = readImage && view.path === view.summary ? imageName ?? view.summary : view.summary;
+  const summary = readImage && view.path === view.summary ? imageName ?? view.summary
+    : childSequence != null && view.variant === 'bash' && !view.summary ? view.input?.split('\n', 1)[0] ?? '' : view.summary;
   return <ToolCard disclosure={disclosure}
     onExpand={onExpand} onOpenPath={openPath}
     body={placeholder}
     inspect={inspect}
-    tool={{ ...view, title, icon, jobStatus: view.launch && tx('tools:job.at-launch', { p0: jobStateLabel(tx, view.launch.state) }), ...(tool.tool_id === 'tool-todo-write' ? { icon: <IconChecklistOutline14/> } : {}),
+    tool={{ ...view, title, icon,
+      launch: view.launch?.outputError ? { ...view.launch, outputError: outputErrorText(tx, view.launch.outputError), truncated: view.launch.truncated && !!view.launch.output } : view.launch,
+      jobStatus: view.launch && tx('tools:job.at-launch', { p0: jobStateLabel(tx, view.launch.state) }), ...(tool.tool_id === 'tool-todo-write' ? { icon: <IconChecklistOutline14/> } : {}),
       details, summary: details?.summary ?? details?.empty ?? summary,
-      artifacts: <>{view.jobId && <LinkedJob jobId={view.jobId}/>}{body && <ToolArtifacts result={body} imageName={view.imageResult ? imageName ?? title : undefined}/>}</> }}/>;
+      jobControls: view.jobId && <LinkedJob jobId={view.jobId}/>,
+      artifacts: body && <ToolArtifacts result={body} imageName={view.imageResult ? imageName ?? title : undefined}/> }}/>;
 }

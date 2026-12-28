@@ -21,7 +21,8 @@ export function browserAuth(config: WebBootstrapConfig) {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-    const deny = (status = 401) => { response.writeHead(status, { 'Content-Type': 'text/plain' }).end('rustX browser authentication required. Reopen the startup URL.'); };
+    const deny = (status = 401) => { response.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end(
+      /^zh\b/i.test(request.headers['accept-language'] ?? '') ? '浏览器未认证或授权已过期，请重新打开 rustX 启动器输出的本机启动链接。' : 'rustX browser authentication required. Reopen the startup URL.'); };
     const authority = requestAuthority(request.headers.host, request.headers.origin, request.socket.localAddress);
     if (!authority) return deny(403);
     let url: URL;

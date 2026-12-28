@@ -1,8 +1,9 @@
+import { messageStepKey, type StepMember, type StepPiece } from './step-groups';
 import { backgroundWork } from '../../../protocol/app-server/work-evidence';
 import { statusIdentity } from '../../../protocol/app-server/projection';
 import { jobStateLabel } from './status-labels';
 import type { Translate } from '../locale/translation';
-import type { AgentStatusView, RuntimeClientStatusSection, RuntimeClientProjectionHeadView, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v106';
+import type { AgentStatusModuleId, AgentStatusView, RuntimeClientStatusSection, RuntimeClientProjectionHeadView, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v106';
 
 /** Where one composed Agent Status belongs, per the runtime's own published facts.
  *
@@ -44,7 +45,7 @@ function restored(section: RuntimeClientStatusSection) {
 }
 
 export function isRoutineStatus(status: AgentStatusView) {
-  return status.sections.every(section => section.type === 'temporal'
+  return status.sections.every(section => section.type === 'temporal' || section.type === 'code_mode'
     || section.type === 'background_executions'
       && section.evidence.delegates.every(child => !child.waiting_for)
       && section.evidence.jobs.every(job => job.reasons.length === 0)
@@ -87,7 +88,7 @@ export function agentStatusPlacement(
   return placement;
 }
 
-function append(index: Map<string, AnchoredStatus[]>, key: string, anchored: AnchoredStatus) {
+function append<K, T>(index: Map<K, T[]>, key: K, anchored: T) {
   const bucket = index.get(key);
   if (bucket) bucket.push(anchored); else index.set(key, [anchored]);
 }
@@ -100,6 +101,56 @@ export function statusesAt(placement: AgentStatusPlacement, entry: { messageId?:
   const standalone = placement.byCursor.get(entry.cursor) ?? [];
   if (!attached.length && !standalone.length) return [];
   return [...attached, ...standalone].sort((a, b) => a.order - b.order).map(anchored => anchored.status);
+}
+
+export function stepInjections(entries: readonly RuntimeClientTranscriptEntry[], placement: AgentStatusPlacement, steps: ReadonlyMap<string, StepPiece[]>) {
+  const before = new Map<StepMember, AgentStatusView[]>();
+  const after = new Map<StepMember, AgentStatusView[]>();
+  const grouped = new Set<AgentStatusView>();
+  const pending = new Map<string, AgentStatusView[]>();
+  const lastMember = new Map<string, StepMember>();
+  const byBlock = new Map<string, StepMember>();
+  if (placement.byCursor.size) for (const pieces of steps.values()) {
+    for (const piece of pieces) {
+      if (piece.kind !== 'group') continue;
+      for (const member of piece.group.members) {
+        if (member.entry) lastMember.set(member.entry.cursor, member);
+        const message = 'head' in member ? member.head.message
+          : member.entry.item.type === 'message' ? member.entry.item.message : undefined;
+        if (message?.role !== 'assistant') continue;
+        for (const block of member.blocks ?? []) byBlock.set(messageStepKey(message.id, block), member);
+      }
+    }
+  }
+  for (const entry of entries) {
+    const owner = entry.turn_process;
+    const pieces = steps.get(entry.cursor);
+    if (owner?.attempt_id && pieces?.length) {
+      const first = pieces[0];
+      if (first.kind === 'group') {
+        for (const status of pending.get(owner.attempt_id) ?? []) {
+          append(before, first.group.members[0], status);
+          grouped.add(status);
+        }
+      }
+      pending.delete(owner.attempt_id);
+    }
+    const messageId = entry.item.type === 'message' ? entry.item.message.id : undefined;
+    for (const status of statusesAt(placement, { cursor: entry.cursor, messageId })) {
+      if (!isRoutineStatus(status)) continue;
+      if (status.opportunities.fresh_inbound) append(pending, status.attempt_id, status);
+      else {
+        const result = entry.item.type === 'message' && entry.item.message.role === 'tool' ? entry.item.message.occurrence : undefined;
+        const member = result ? byBlock.get(messageStepKey(result.assistant_message_id, result.block_index)) : lastMember.get(entry.cursor);
+        if (!member || pieces?.at(-1)?.kind === 'reply') continue;
+        const attempt = 'head' in member ? member.head.owner : member.entry.turn_process;
+        if (attempt?.attempt_id !== status.attempt_id || owner && owner.attempt_id !== status.attempt_id) continue;
+        append(after, member, status);
+        grouped.add(status);
+      }
+    }
+  }
+  return { before, after, grouped };
 }
 
 /** Native status Context messages, by typed kind — never by text.
@@ -127,12 +178,43 @@ export function isRuntimeStatusContext(message: { role: string; kind?: unknown }
     && typeof kind.context === 'object' && kind.context !== null && ('agent_status' in kind.context || 'goal_status' in kind.context);
 }
 
+const moduleBySection: Record<RuntimeClientStatusSection['type'], AgentStatusModuleId> = {
+  temporal: 'time',
+  background_executions: 'background',
+  todo: 'todo',
+  code_mode: 'code_mode',
+};
+
+export function agentStatusModules(status: AgentStatusView) {
+  type Name = AgentStatusModuleId | 'skills' | 'tools';
+  const modules = new Map<Name, RuntimeClientStatusSection[]>();
+  for (const section of status.sections) {
+    if (section.type !== 'code_mode' || !section.changes.length) {
+      append(modules, moduleBySection[section.type], section);
+      continue;
+    }
+    const groups = new Map<Name, typeof section.changes>();
+    for (const change of section.changes) {
+      switch (change.kind) {
+        case 'skill_reader': case 'available_skill': case 'removed_skill':
+          append(groups, 'skills', change);
+          break;
+        case 'withdrawn_direct': case 'restored_direct': case 'pending_direct': case 'cancelled_direct':
+          append(groups, 'tools', change);
+          break;
+        default:
+          append(groups, 'code_mode', change);
+      }
+    }
+    for (const [name, changes] of groups) append(modules, name, { ...section, changes });
+  }
+  return modules;
+}
+
 /** One typed section reduced to presentation values. `kind` mirrors the runtime's
  * section identity so a caller styles by section without re-deciding which it is. */
 export interface AgentStatusFacet {
   kind: RuntimeClientStatusSection['type'];
-  /** The one-line compact form: `10:42 CST`, `todo 1/3`, `background 2`. */
-  compact: string;
   label: string;
   /** Detail lines, already bounded. Never empty. */
   values: string[];
@@ -142,14 +224,14 @@ export interface AgentStatusFacet {
 const VALUE_LIMIT = 64;
 const DETAIL_LIMIT = 160;
 
-export function agentStatusFacets(tx: Translate, status: AgentStatusView): AgentStatusFacet[] {
-  return status.sections.flatMap(section => { const facet = facetOf(tx, section); return facet ? [facet] : []; });
+export function agentStatusFacets(tx: Translate, sections: readonly RuntimeClientStatusSection[]): AgentStatusFacet[] {
+  return sections.flatMap(section => { const facet = facetOf(tx, section); return facet ? [facet] : []; });
 }
 
 function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatusFacet | undefined {
   if (section.type === 'temporal') {
     const time = formatStatusTime(tx, section.current_time, section.timezone ?? undefined);
-    return { kind: 'temporal', compact: time, label: tx('agent:agent-status.time'), values: [time, ...section.reasons.map(reason => tx(`agent:agent-status.${reason}`))] };
+    return { kind: 'temporal', label: tx('agent:agent-status.time'), values: [time, ...section.reasons.map(reason => tx(`agent:agent-status.${reason}`))] };
   }
   if (section.type === 'background_executions') {
     const { total, visible, hidden } = backgroundWork(section, Infinity);
@@ -166,7 +248,7 @@ function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatu
       return parts.join(' · ');
     });
     if (hidden > 0) values.push(tx('agent:copy.and-value-more', { p0: hidden }));
-    return { kind: 'background_executions', compact: tx('agent:status.background', { n: total }), label: tx('agent:agent-status.background'), tasks: visible, values };
+    return { kind: 'background_executions', label: tx('agent:agent-status.background'), tasks: visible, values };
   }
   if (section.type !== 'todo') return undefined;
   const values = [tx(`agent:agent-status.todo-${section.reason}`)];
@@ -174,12 +256,7 @@ function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatu
   const counts = [tx('agent:copy.value-active', { p0: section.active_count })];
   if (section.completed_count > 0) counts.push(tx('agent:copy.value-completed', { p0: section.completed_count }));
   values.push(counts.join(' · '));
-  return { kind: 'todo', compact: tx('agent:status.todo', { done: section.completed_count, total: section.completed_count + section.active_count }), label: tx('agent:agent-status.todo'), values };
-}
-
-/** The compact one-line annotation body, without styling. */
-export function agentStatusSummary(facets: AgentStatusFacet[]): string {
-  return facets.map(facet => clip(facet.compact, VALUE_LIMIT)).join(' · ');
+  return { kind: 'todo', label: tx('agent:agent-status.todo'), values };
 }
 
 /** The sampled runtime clock, in the timezone the runtime configured. Both the

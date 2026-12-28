@@ -1,3 +1,4 @@
+import { agentMetrics } from '../agent-statistics-fixture';
 import { domainReceipt } from '../fixture';
 import { boundedSettings } from "../fixture";
 // Deterministic native protocol fixture, never part of the production entry.
@@ -207,6 +208,12 @@ if (mode === 'composer') {
     },
     uploads: () => server.requests.filter(row => row.request.method === 'session/uploadPrepare').length,
     running: async value => { const next = structuredClone(server.snapshots.get('A')!); next.attempt = value ? { attempt_id: 'attempt-A', phase: { type: 'running' }, turn: 1, execution_settings: { resource_revision: '1', approval_mode: 'plan' } } : null; await server.update('A', next); },
+    metrics: async value => {
+      const next = structuredClone(server.snapshots.get('A')!);
+      next.transcript.statistics = value === 'full' ? agentMetrics.statistics : null;
+      next.context = { compaction_count: 0, compaction_in_progress: false, occupancy: value === 'empty' ? null : agentMetrics.occupancy };
+      await server.update('A', next);
+    },
     docks: async value => {
       const next = structuredClone(server.snapshots.get('A')!);
       next.todos = value ? { todos: [{ content: 'Review the composer', status: 'in_progress' }], counts: { pending: 0, inProgress: 1, completed: 0 } } : null;
@@ -239,7 +246,7 @@ if (mode === 'composer') {
 declare global {
  interface Window { mermaidFixture: { startDraft(): Promise<void>; settle(): Promise<void> } }
  interface Window { compactionFixture: { reply(): Promise<void>; compact(): Promise<void> } }
-  interface Window { composerFixture: { holdUploads(): void; settleUploads(state: 'ready' | 'failed' | 'unresolved'): void; uploads(): number; running(value: boolean): Promise<void>; docks(value: boolean): Promise<void>; holdCancellation(): void; holdSubmission(): void; acknowledgeSubmission(): void; busyEnter(value: 'queue' | 'steer'): void; cancellations(): import('../../../protocol/app-server/v106').AttachmentTarget[]; acknowledgeCancellation(): Promise<void>; submissions(): string[] } }
+  interface Window { composerFixture: { holdUploads(): void; settleUploads(state: 'ready' | 'failed' | 'unresolved'): void; uploads(): number; running(value: boolean): Promise<void>; metrics(value: 'empty' | 'context' | 'full'): Promise<void>; docks(value: boolean): Promise<void>; holdCancellation(): void; holdSubmission(): void; acknowledgeSubmission(): void; busyEnter(value: 'queue' | 'steer'): void; cancellations(): import('../../../protocol/app-server/v106').AttachmentTarget[]; acknowledgeCancellation(): Promise<void>; submissions(): string[] } }
 }
 
 function RestoredComposerFixture() {

@@ -1345,3 +1345,44 @@ async fn idle_inject_survives_stop_and_reopen_before_first_request_commit() {
     }
     assert!(!runtime.tool_runtime().mailbox().has_pending().unwrap());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_job_burst_admits_one_request_with_or_without_human_steering() {
+    for human in [true, false] {
+        let fixture = headless_fixture().await;
+        let started = tokio::time::Instant::now();
+        for n in 0..5 {
+            let mut message = runtime_inbound_message(&format!("job-test-{n}"));
+            message.kind = crate::message::types::InboundKind::RequiredResult;
+            fixture
+                .runtime
+                .tool_runtime()
+                .mailbox()
+                .accept_draft(crate::durable::background_facts::inbound_draft(
+                    message,
+                    format!("background-terminal:exec_{n}"),
+                ))
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        if human {
+            fixture
+                .runtime
+                .submit_inbound(text_content("client"))
+                .await
+                .unwrap();
+        }
+        let ledger = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            await_settled_ledger(&fixture.runtime, 0),
+        )
+        .await
+        .unwrap();
+        if !human {
+            assert!(started.elapsed() >= std::time::Duration::from_millis(500));
+        }
+        assert_eq!(fixture.model.requests().len(), 1);
+        assert_eq!(ledger.iter().filter(|message|matches!(message,MessageBlock::User(user) if user.id.as_str().starts_with("job-test-"))).count(),5);
+        assert_eq!(ledger.iter().filter(|message|matches!(message,MessageBlock::User(user) if user.source==crate::message::types::UserSource::Human)).count(),usize::from(human));
+    }
+}

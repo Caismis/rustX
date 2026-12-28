@@ -11,7 +11,7 @@ import { DraftOwner } from './drafts';
 import { useCandidateAnalysis } from './analysis';
 import { editorCss } from '../editorCss';
 import { Input as TextInput } from '@/presentation/primitives/Input';
-import { Popover, PopoverPopup } from '@/components/ui/popover';
+import { Popover, PopoverPopup, PopoverTrigger } from '@/components/ui/popover';
 
 /** A bounded native consumer query. Titles decorate the catalog; they never
  * decide availability, compatibility or lexical reference paths. `token`
@@ -99,13 +99,17 @@ export function ReferencePicker({ address, path, edit, initiallyOpen = false, on
       if (choices[next]) { event.preventDefault(); choices[next].focus(); }
     }
   };
-  return <Popover open={token && open} onOpenChange={(next, details) => { if (!next) { returnFocus.current = details.reason === 'escape-key'; setOpen(false); } }}><div ref={root} className={editorCss.referencePicker}>
-    <button style={anchor?{display:'none'}:undefined} hidden={!!anchor} ref={trigger} data-workflow-field={field} type="button" disabled={disabled} title={path.length?`${currentTitle} / ${currentValue}`:undefined} className={addLabel ? editorCss.iconButton : token ? `${editorCss.referenceTrigger} ${editorCss.branchVariableTrigger}` : editorCss.referenceTrigger} aria-label={addLabel??tx('workflows:value.pick')} aria-haspopup="dialog" aria-expanded={open} aria-controls={id} onClick={() => { returnFocus.current = open; setOpen(value => !value); }}>
+  const button = <button style={anchor?{display:'none'}:undefined} hidden={!!anchor} ref={trigger} data-workflow-field={field} type="button" disabled={disabled} title={path.length?`${currentTitle} / ${currentValue}`:undefined} className={addLabel ? editorCss.iconButton : token ? `${editorCss.referenceTrigger} ${editorCss.branchVariableTrigger}` : editorCss.referenceTrigger} aria-label={addLabel??tx('workflows:value.pick')} aria-haspopup="dialog" aria-expanded={open} aria-controls={id} onClick={token ? undefined : () => { returnFocus.current = open; setOpen(value => !value); }}>
       {addLabel?<IconPlus size={14}/>:token && path.length ? <span className={editorCss.branchVariableToken}>
         {producer === 'args' ? <IconEntry size={13} /> : currentNode ? <KindIcon kind={currentNode.type} size={13} /> : null}
         <span className={editorCss.branchVariableSource}>{currentTitle}</span><span className={editorCss.branchVariableSlash}>/</span><b><span aria-hidden>{'{x}'}</span> {currentValue}</b>
       </span> : <span>{currentTitle || placeholder || tx('workflows:value.pick')}{path.length > 1 ? ` / ${path.slice(1).join(' / ')}` : ''}</span>}
-    </button>
+    </button>;
+  return <Popover open={token && open} onOpenChange={(next, details) => {
+    returnFocus.current = details.reason === 'escape-key';
+    setOpen(next);
+  }}><div ref={root} className={editorCss.referencePicker}>
+    {token && !anchor ? <PopoverTrigger render={button} /> : button}
     {open && (token
       ? <PopoverPopup ref={popup} id={id} className={`${editorCss.referencePopup} ${editorCss.branchVariablePopup}`} role="dialog" aria-label={tx('workflows:value.pick')}
         anchor={virtualAnchor ?? trigger} positionMethod="fixed" side="bottom" align="start" sideOffset={6} collisionPadding={12} initialFocus={searchInput} finalFocus={() => false}

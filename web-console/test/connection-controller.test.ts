@@ -166,3 +166,13 @@ it.each([1008, 1006, undefined])('waits for close classification after a queued 
     expect((await reads)[2]).toMatchObject({ status: 'rejected', reason: { reason: 'offline' } });
   } finally { await owner.disconnect(); vi.useRealTimers(); }
 });
+
+it('distinguishes expired browser authorization and clears the warning after reconnect', async () => {
+  const server = new Server(), fetcher = vi.fn(bootstrap), owner = new ConnectionController(server.client, fetcher);
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  await owner.start();
+  expect(owner.getSnapshot().error).toMatchObject({ key: 'settings:connection.auth-required' });
+  await owner.reconnect();
+  expect(owner.getSnapshot().error).toBeUndefined();
+  await owner.disconnect();
+});

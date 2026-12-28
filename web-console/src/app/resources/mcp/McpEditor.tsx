@@ -63,8 +63,11 @@ function Editor({ scope, focus, modeSlot, active = true, onCreated, close, docum
     return next;
   }), []);
   const value = pendingImport?.value ?? unit.displayed;
+  const retainedBearer = value.definition.auth?.kind === 'stored_bearer' && value.bearer_token == null ? value.definition.auth : undefined;
+  const needsToken = retainedBearer && (authored?.definition.url !== value.definition.url ||
+    authored?.definition.auth?.kind !== 'stored_bearer' || authored.definition.auth.grant !== retainedBearer.grant);
   const validFields = mcpTransport(value.definition) === 'http'
-    ? invalidFields.headers === undefined && validAuth(value, scope) : invalidFields.args === undefined && invalidFields.env === undefined;
+    ? !needsToken && invalidFields.headers === undefined && validAuth(value, scope) : invalidFields.args === undefined && invalidFields.env === undefined;
   const formatted = mode === 'json' ? formatMcpJson(name, jsonEdit?.startedClean ? authored ?? value : value) : '';
   const json = jsonEdit?.text ?? formatted;
   const reviewNeeded = unit.reviewNeeded
@@ -111,8 +114,10 @@ function Editor({ scope, focus, modeSlot, active = true, onCreated, close, docum
     const http = mcpTransport(next.definition) === 'http';
     // A raw-only transaction's seed may predate review. Retain credentials
     // from the currently observed definition unless the draft names them.
-    const retain = jsonEdit?.startedClean ? authored : value;
+    const retain: McpWrite | undefined = jsonEdit?.startedClean ? authored : value;
     setPendingImport({revision: jsonEdit?.revision ?? document.revision, value: {...next,
+      bearer_token: sameIdentity && next.definition.auth?.kind === 'stored_bearer' && retain?.definition.auth?.kind === 'stored_bearer'
+        && next.definition.auth.grant === retain.definition.auth.grant && next.definition.url === retain.definition.url ? retain.bearer_token : undefined,
       retained_env:next.retained_env ?? (sameIdentity && !http ? retain?.retained_env ?? [] : []),
       retained_headers:next.retained_headers ?? (sameIdentity && http ? retain?.retained_headers ?? [] : []),
     }});
@@ -182,6 +187,7 @@ function Editor({ scope, focus, modeSlot, active = true, onCreated, close, docum
           ...(authored.definition.permissions !== undefined ? { permissions: authored.definition.permissions } : {}),
           ...(authored.definition.tools !== undefined ? { tools: authored.definition.tools } : {}),
         },
+        bearer_token: draft.bearer_token,
         retained_env: sameTransport ? authored.retained_env ?? [] : [],
         retained_headers: sameTransport ? authored.retained_headers ?? [] : [],
       });
@@ -229,6 +235,7 @@ function Editor({ scope, focus, modeSlot, active = true, onCreated, close, docum
           <p className={mcpCss.hintCls}>{tx('settings:mcp.json-help')}</p>
           {Object.keys(imports).length > 1 && <div className={mcpCss.actions}>{Object.entries(imports).map(([id,data]) => <Button key={id} variant="outline" size="sm" disabled={reviewNeeded} onClick={() => importValue(id,data)}>{id}</Button>)}</div>}
         </> : <fieldset className={mcpCss.formBody}>
+          {needsToken && <p role="alert" className={mcpCss.error}>{tx('settings:mcp.replace-token')}</p>}
           <McpFormFields key={formReset} value={value} change={unit.edit} invalidFields={invalidFields} validity={validity} disabled={duplicate || !unit.writable}
             identity={<label className={mcpCss.fieldLabel}>{tx('settings:mcp.name')}<Input className="h-9 text-[13px] sm:text-[13px]" value={name} placeholder={tx('settings:mcp.name-placeholder')}
               disabled={!!focus.name || reviewNeeded} onChange={event => changeName(event.target.value.trim())}/></label>}/>

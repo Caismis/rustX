@@ -9,7 +9,7 @@ import { formatCacheHitPercent, formatDuration, formatExactTokens, formatTokens,
 
 const pillClass = 'inline-flex items-center gap-[6px] box-border max-w-full min-w-0 px-[8px] py-[1px] border-none rounded-full bg-transparent text-muted-foreground tabular-nums [line-height:inherit] whitespace-nowrap [&_svg]:w-[14px] [&_svg]:h-[14px] [&_svg]:flex-none [&:is(button)]:cursor-pointer [&:is(button)]:aria-expanded:bg-accent [&:is(button)]:aria-expanded:text-muted-foreground [&:is(button):hover]:bg-accent [&:is(button):hover]:text-muted-foreground focus-visible:[outline:2px_solid_var(--primary)] focus-visible:outline-offset-2';
 const labelClass = 'min-w-0 overflow-hidden text-ellipsis';
-const dockClass = 'flex items-center justify-center gap-[12px] min-w-0 max-w-full box-border px-[8px] py-[4px] text-[12px] leading-[20px] empty:hidden';
+const dockClass = 'flex items-center justify-center gap-[12px] min-w-0 max-w-full box-border px-[8px] py-[4px] text-[12px] leading-[20px] h-[30px] shrink-0';
 
 const count = (tx: Translate, value: TokenCount | null | undefined) => value == null ? tx('agent:usage.not-reported') : tx('agent:usage.count', { count: formatTokens(value, tx) });
 const exact = (tx: Translate, value: TokenCount | null | undefined) => value == null ? tx('agent:usage.not-reported') : tx('agent:usage.count', { count: formatExactTokens(value, tx) });
@@ -34,7 +34,7 @@ export function TurnUsage({ usage, models }: { usage: ModelUsage; models: readon
  const hit = cacheHit(usage, 1);
  const reasoning = usage.details?.reasoning_tokens;
  const consumed = tx('agent:usage.consumed', { total: count(tx, usage.total_tokens) });
- return <StatDialog triggerClassName="inline-flex items-center gap-[4px] min-w-0 h-[28px] px-[8px] py-[6px] border-none rounded-sm bg-transparent text-muted-foreground text-[12px] tabular-nums leading-[24px] whitespace-nowrap cursor-pointer [&_svg]:w-[15px]! [&_svg]:h-[15px]! [&_svg]:flex-none aria-expanded:bg-accent aria-expanded:text-muted-foreground hover:bg-accent hover:text-muted-foreground focus-visible:[outline:2px_solid_var(--primary)] focus-visible:outline-offset-2 max-[480px]:justify-center max-[480px]:w-[28px] max-[480px]:p-[6px]" label={consumed} title={tx('agent:usage.turn-title')}
+ return <StatDialog triggerClassName="inline-flex items-center gap-[4px] min-w-0 h-[calc(28px+var(--dsh-content-font-delta,0px))] px-[8px] py-[6px] border-none rounded-sm bg-transparent text-muted-foreground text-[length:inherit] tabular-nums leading-[inherit] whitespace-nowrap cursor-pointer [&_svg]:size-[calc(15px+var(--dsh-content-font-delta,0px))] [&_svg]:flex-none aria-expanded:bg-accent aria-expanded:text-muted-foreground hover:bg-accent hover:text-muted-foreground focus-visible:[outline:2px_solid_var(--primary)] focus-visible:outline-offset-2 max-[480px]:justify-center max-[480px]:w-[calc(28px+var(--dsh-content-font-delta,0px))] max-[480px]:p-[6px]" label={consumed} title={tx('agent:usage.turn-title')}
  trigger={<><IconDatabaseOutline16/><span className="min-w-0 overflow-hidden text-ellipsis max-[480px]:hidden">{consumed}</span></>}>
  <StatHeading icon={<IconDatabaseOutline16/>} title={tx('agent:usage.turn-title')} value={exact(tx, usage.total_tokens)}/>
  <dl className={statCss.details} data-turn-usage-details="">
@@ -116,7 +116,7 @@ function ContextMeter({ occupancy }: { occupancy: RuntimeClientContextOccupancy 
  const parts = BigInt(breakdown.system_tokens) + BigInt(breakdown.tool_tokens) + BigInt(breakdown.message_tokens);
  const segments = (parts === 0n ? [{ key: 'total', color: undefined, width: percent }]
  : ROWS.map(row => ({ key: row.key, color: row.color, width: Number(BigInt(percent) * BigInt(breakdown[row.key]) * 10_000n / parts) / 10_000 }))).filter(part => part.width > 0);
- return <StatDialog triggerClassName="inline-flex items-center gap-[6px] flex-none px-[8px] py-[1px] border-none rounded-sm bg-transparent text-muted-foreground text-[13px] tabular-nums leading-[20px] whitespace-nowrap cursor-pointer aria-expanded:bg-accent aria-expanded:text-muted-foreground hover:bg-accent hover:text-muted-foreground focus-visible:[outline:2px_solid_var(--primary)] focus-visible:outline-offset-2" label={tx('agent:usage.context-aria', { percent: reading })} title={tx('agent:usage.context-used')} panelClassName="box-border w-[min(264px,calc(100vw-24px))] p-[12px] border-0 rounded-lg bg-popover [backdrop-filter:blur(40px)_saturate(150%)] shadow-[var(--shadow-md)] text-[12px] leading-[20px] text-muted-foreground cursor-default outline-none"
+ return <StatDialog triggerClassName="inline-flex items-center gap-[6px] flex-none px-[8px] py-[1px] border-none rounded-sm bg-transparent text-muted-foreground text-[12px] tabular-nums leading-[20px] whitespace-nowrap cursor-pointer aria-expanded:bg-accent aria-expanded:text-muted-foreground hover:bg-accent hover:text-muted-foreground focus-visible:[outline:2px_solid_var(--primary)] focus-visible:outline-offset-2" label={tx('agent:usage.context-aria', { percent: reading })} title={tx('agent:usage.context-used')} panelClassName="box-border w-[min(264px,calc(100vw-24px))] p-[12px] rounded-lg bg-popover [backdrop-filter:blur(40px)_saturate(150%)] shadow-[var(--shadow-md)] text-[12px] leading-[20px] text-muted-foreground cursor-default outline-none"
  trigger={<><svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
  <circle className="fill-none [stroke:var(--input)] stroke-2" cx="7" cy="7" r={RADIUS}/>
  <circle className="fill-none [stroke:var(--muted-foreground)] stroke-2 [stroke-linecap:round]" cx="7" cy="7" r={RADIUS} strokeDasharray={`${CIRCUMFERENCE * percent / 100} ${CIRCUMFERENCE}`} transform="rotate(-90 7 7)"/>
@@ -139,12 +139,12 @@ function ContextMeter({ occupancy }: { occupancy: RuntimeClientContextOccupancy 
 }
 
 /** The composer dock: native whole-conversation totals and current context reading. */
-export function ConversationStats({ statistics, occupancy, reserveDock }: { statistics?: ConversationStatistics | null; occupancy?: RuntimeClientContextOccupancy | null; reserveDock?: boolean }) {
+export function ConversationStats({ statistics, occupancy }: { statistics?: ConversationStatistics | null; occupancy?: RuntimeClientContextOccupancy | null }) {
   const tx = useTranslation();
   const [{ performanceUsage }] = useConversationPreferences();
   const compact = performanceUsage === 'compact';
-  if (!statistics && !occupancy) return reserveDock ? <div className="h-[30px]" aria-hidden="true" data-composer-dock=""/> : null;
-  return <div className={dockClass} aria-label={tx('agent:usage.session-title')} data-composer-dock="">
+  const empty = !statistics && !occupancy;
+  return <div className={dockClass} aria-hidden={empty || undefined} aria-label={empty ? undefined : tx('agent:usage.session-title')} data-composer-dock="">
     {statistics && <ActivityPill statistics={statistics} compact={compact}/>}
     {statistics && <UsagePill statistics={statistics} compact={compact}/>}
     {occupancy && <ContextMeter occupancy={occupancy}/>}
