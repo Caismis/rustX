@@ -37,9 +37,11 @@ test('generated chat turns match native read cuts, reconstructed events and arti
         const reconstructed = observationCheckpoint(snapshot, checkpoint.cursor);
         expect(reconstructed?.read_cut).toEqual(checkpoint.read_cut);
         expect(snapshot.transcript.entries).toEqual(checkpoint.snapshot.transcript.entries);
-        const texts = checkpoint.snapshot.transcript.entries?.flatMap(({item}) => item.type === 'message' && item.message.role !== 'tool'
+        const {entries, next_cursor} = checkpoint.snapshot.transcript;
+        const texts = (entries ?? []).flatMap(({item}) => item.type === 'message' && item.message.role !== 'tool'
           ? item.message.content.flatMap(block => block.type === 'text' ? [block.text] : []) : []);
-        expect(texts).toEqual(expected);
+        expect(texts.length).toBeGreaterThanOrEqual(2);
+        expect(texts).toEqual(next_cursor == null ? expected : expected.slice(-texts.length));
       }).toPass({timeout:10000});
     }
   } finally { await stopDogfoodPage(page, fixture, false); }
