@@ -2,15 +2,15 @@
 # requires-python = "==3.12.*"
 # dependencies = ["tiktoken==0.12.0", "websockets==15.0.1"]
 # ///
-"""Issue #670 model-reference evidence: real rustX App Server, scripted Fake Provider.
+"""Measure model references with a real rustX App Server and scripted Fake Provider.
 
   uv run --script benchmarks/runtime/model-references/run.py \\
-      --bin-dir /tmp/670-baseline/bin --output /tmp/670-baseline/run
+      --bin-dir target/debug --output /tmp/model-references
 
 Each scenario starts a fresh App Server and an in-process repository Fake
 Provider (`AdaptiveScenario`). The scripted model never hard-codes a runtime
 reference. It copies agent, job and path values out of the previous tool
-result, as a model would, so the same script measures any revision.
+result. Use the harness from the same revision as the binary.
 """
 import argparse
 import asyncio
