@@ -76,5 +76,6 @@ export function ToolPresentation({ tool, occurrence, childSequence, inspect, dis
     inspect={inspect}
     tool={{ ...view, title, icon, jobStatus: view.launch && tx('tools:job.at-launch', { p0: jobStateLabel(tx, view.launch.state) }), ...(tool.tool_id === 'tool-todo-write' ? { icon: <IconChecklistOutline14/> } : {}),
       details, summary: details?.summary ?? details?.empty ?? summary,
-      artifacts: <>{view.jobId && <LinkedJob jobId={view.jobId}/>}{body && <ToolArtifacts result={body} imageName={view.imageResult ? imageName ?? title : undefined}/>}</> }}/>;
+      jobControls: view.jobId && <LinkedJob jobId={view.jobId}/>,
+      artifacts: body && <ToolArtifacts result={body} imageName={view.imageResult ? imageName ?? title : undefined}/> }}/>;
 }

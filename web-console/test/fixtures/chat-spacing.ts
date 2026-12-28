@@ -9,7 +9,7 @@ export function chatSpacingFixture(server: Server, current: RuntimeClientSnapsho
   if (kind === 'mailbox') {
     const schedule = { role: 'user' as const, id: 'scheduled', source: 'runtime' as const, kind: 'message' as const,
       content: [{ type: 'text' as const, text: 'Prepare the release notes' }] };
-    const job = { ...schedule, id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal',
+    const job = { ...schedule, timestamp: '2026-12-28T05:37:00Z', id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal',
       content: [{ type: 'text' as const, text: 'Job 1000 (bash) settled: failed' }] };
     const child = { ...schedule, id: 'agent-report', source: { agent: { agent_id: 'reviewer' } },
       content: [{ type: 'text' as const, text: 'Review complete' }] };

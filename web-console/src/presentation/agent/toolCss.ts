@@ -20,7 +20,7 @@ export const toolCss = {
   ioLabel: 'sticky top-0 self-start text-muted-foreground',
   ioDivider: 'flex-none h-px bg-border',
   ioText: 'text-tool-foreground min-w-0 whitespace-pre-wrap wrap-anywhere data-[error]:text-destructive-foreground',
-  terminalBody: `${blockCss.result} border [&[data-terminal]]:my-1 [&[data-terminal]]:[--dsl-terminal-font:var(--type-markdown-code-block-small)] [&[data-terminal]]:[--dsl-terminal-line-height:18px] [--dsl-terminal-output-max-height:224px] [--dsl-terminal-command-whitespace:pre-wrap]`,
+  terminalBody: `${blockCss.result} border [&[data-terminal]]:bg-context-surface [&[data-terminal]]:my-1 [&[data-terminal]]:[--dsl-terminal-font:var(--type-markdown-code-block-small)] [&[data-terminal]]:[--dsl-terminal-line-height:18px] [--dsl-terminal-output-max-height:224px] [--dsl-terminal-command-whitespace:pre-wrap]`,
   result: surface,
   searchRecovery: `${blockCss.result} ${blockCss.code} whitespace-pre-wrap wrap-anywhere text-muted-foreground`,
   imageMeta: `${blockCss.code} mt-1 whitespace-pre-wrap wrap-anywhere text-muted-foreground`,

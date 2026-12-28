@@ -86,6 +86,7 @@ test('default foreground Bash promotes the original process after 120 seconds an
     if (preview) await expect(cardPreview).toBeVisible();
     else await expect(cardPreview).toHaveCount(0);
     await expect(call.locator('[data-terminal] [data-state]')).toHaveCount(0);
+    await call.getByRole('button', { name: `Job ${receipt.job_id}` }).click();
     await expect(call).toContainText(`Job · ${receipt.job_id}`);
     await expect(call.locator('code')).toHaveText(receipt.full_output_path);
     await call.getByRole('button', { name: 'Load task details' }).click();

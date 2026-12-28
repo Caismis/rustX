@@ -225,7 +225,7 @@ for (const width of [390, 1280]) test(`mailbox receipts and exact status input s
     await expect(chat.locator('[data-turn-trigger]')).toHaveCount(2);
     await expect(chat.locator('[data-inbound-trigger=scheduled_prompt]')).toContainText('Turn started by Scheduled prompt');
     await expect(chat.locator('[data-inbound-source=agent]')).toContainText('Message from reviewer');
-    await expect(chat.locator('[data-inbound-source=job]')).toContainText('Turn started by Job 1000');
+    await expect(chat.locator('[data-inbound-source=job]')).toContainText('Background task status update');
     await expect(chat.locator('[data-chat-flow-kind=user]')).toHaveCount(0);
     await expect(page.getByRole('region', { name: 'Queue' })).toHaveCount(0);
     const status = chat.getByRole('note', { name: 'Agent Status' });
@@ -235,7 +235,10 @@ for (const width of [390, 1280]) test(`mailbox receipts and exact status input s
     await expect(status.getByText('Job 1001 · no output for 5 min', { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     const job = chat.locator('[data-inbound-source=job]');
+    await expect(job.locator('[data-turn-trigger] time')).toHaveAttribute('datetime', '2026-12-28T05:37:00Z');
     await job.getByRole('button', { expanded: false }).click();
+    await expect(job).toContainText('This notification triggered this reply.');
+    await expect(job).toContainText('Job 1000 (bash) settled: failed');
     await expect(job.getByText('Action required', { exact: true })).toBeVisible();
     if (replay) await test.info().attach('mailbox', { body: await page.screenshot(), contentType: 'image/png' });
   }

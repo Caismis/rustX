@@ -3775,7 +3775,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "61807ef6d6e0f2ea05501e180c88094aba804c48565309cacc1a79884be6d06c",
+      "local_sha256": "b74099b8c3376383f400fa55362d5c0b427583519ae0871f7c400ccddc0a6ba4",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-tool/src/client/tool/components/ToolRow.tsx",

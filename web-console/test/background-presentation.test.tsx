@@ -31,6 +31,8 @@ it('renders a successful background launch with its recorded Job identity, witho
   expect(ui.container.textContent).toContain('sleep 5');
   expect(ui.container.textContent).not.toContain(receipt.note);
   expect(ui.getByRole('button', { name: 'Copy' })).toBeTruthy();
+  expect(ui.container.textContent).not.toContain('Job · job-one');
+  fireEvent.click(ui.getByRole('button', { name: 'Job job-one', expanded: false }));
   expect(ui.container.textContent).toContain('Job · job-one');
 });
 
@@ -65,6 +67,7 @@ it('keeps ordered, progressively disclosed Bash Job controls after a script fail
     fireEvent.click(ui.getByRole('button', { name: 'Show 1 more' }));
     expect(order().at(-1)).toBe(21);
     fireEvent.click(ui.getByRole('button', { name: /^bash/, expanded: false }));
+    fireEvent.click(ui.getByRole('button', { name: 'Job job-one', expanded: false }));
     fireEvent.click(ui.getByRole('button', { name: 'Load task details' }));
     expect(await ui.findByText('still working')).toBeTruthy();
     expect((await server.waitFor('job/output', 1)).params).toMatchObject({ target: source.target, job_id: job.id, wait: false });
@@ -97,6 +100,7 @@ it('shows output at promotion without claiming that Bash exited', () => {
   expect(terminal?.textContent).toContain('first line');
   expect(terminal?.textContent).toContain('second line');
   expect(terminal?.querySelector('[data-state]')).toBeNull();
+  fireEvent.click(ui.getByRole('button', { name: 'Job job-one', expanded: false }));
   expect(ui.getByText('/workspace/output.txt', { exact: true })).toBeTruthy();
   expect(ui.getByText('Earlier output was truncated.')).toBeTruthy();
   expect(ui.queryByText(receipt.note)).toBeNull();

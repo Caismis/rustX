@@ -141,6 +141,7 @@ test('Chat distinguishes background acceptance, recorded failure and command cop
   await page.goto(`${fixtureOrigin}/test/fixtures/activity.html`);
   const launch = page.getByRole('region', { name: 'Background launch in chat' });
   await expect(launch).toContainText('Background task started');
+  await expect(launch.getByRole('button', { expanded: false })).not.toContainText('Background task started');
   await launch.getByRole('button', { expanded: false }).click();
   await expect(launch.locator('[data-terminal]')).toHaveAttribute('data-background', '');
   await expect(launch.locator('[data-terminal] [data-state]')).toHaveCount(0);

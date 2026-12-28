@@ -863,7 +863,7 @@ function DescriptorContent({ descriptor, stopped, editor, actions }: { descripto
       </SourceContent>}
       <BlockPages pages={native.pages}/>
     </>;
-    if (descriptor.peer) return <PeerMessage peer={descriptor.peer} messageId={descriptor.identity}>{content}</PeerMessage>;
+    if (descriptor.peer) return <PeerMessage inbound={descriptor.inbound} peer={descriptor.peer} messageId={descriptor.identity}>{content}</PeerMessage>;
     const disclosure = <InboundDisclosure source={descriptor.source_label} inbound={descriptor.inbound} label={label}>{content}</InboundDisclosure>;
     return parent ? <article aria-label={tx('common:subagents.parent-message')}>
       {disclosure}
