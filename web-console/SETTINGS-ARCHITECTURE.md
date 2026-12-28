@@ -1358,12 +1358,11 @@ After the authoritative read, the section shows inherited values read-only.
 [DESIGN.md](../DESIGN.md) defines the visual roles. [CONFORMANCE.md](CONFORMANCE.md)
 describes the screenshot checks.
 
-**Session configuration banner.** `SessionConfiguration` renders the same
-predicates as before as compact lines — unavailable, preparing, ready, blocked,
-failed — each with its state in text, a `StateDot`, the native reason or per-unit
-detail and only its own actions; a container query moves actions below the text
-on a narrow Session. Status lines are `role="status"`, read and adoption
-failures `role="alert"`.
+**Session configuration banner.** `SessionConfiguration` keeps preparing,
+ready and applied units out of the header. Read errors, failures, uncertain
+commits and required restarts remain visible. Status lines use `role="status"`
+and read errors use `role="alert"`. A container query moves actions below the
+text on a narrow Session.
 
 **Browser acceptance.** `test/e2e/settings-presentation.spec.ts` drives the
 deterministic fixture through every primary page and the states above, asserting

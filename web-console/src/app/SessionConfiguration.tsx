@@ -13,10 +13,8 @@ import { applicationOwners, observedResult, observedUnitLabel, observedUnits, op
  *
  * Native prepares a saved configuration and commits it automatically at the
  * Session's own safe boundary; nothing here confirms or schedules anything.
- * The line shows only facts that need attention — a
- * prepared change waiting for current work to settle, a failure that keeps the
- * previous configuration, an uncertain commit, or settings that wait for a
- * restart — and disappears once everything is applied. Success is silent.
+ * Preparation, waiting for a safe boundary and success stay silent. Only
+ * failures, uncertain commits, restart requirements and read errors need a line.
  *
  * This component issues no read. Native publications and reconnects are
  * transport facts the actor observes from its configuration system, so a
@@ -36,8 +34,8 @@ function ConfigurationObservation({ actor, client, connection, openOwningSetting
   const unavailable = connection === 'connected' && !!readError;
   const observations = observedUnits.map(unit => ({ unit, result: observedResult(unitApplication(application, unit)) })).filter(row => row.result.state !== 'unavailable');
   const of = (state: string) => observations.filter(row => row.result.state === state);
-  const waiting = of('ready'), failed = of('failed'), uncertain = of('uncertain'), restart = of('restart_pending');
-  if (!unavailable && !waiting.length && !failed.length && !uncertain.length && !restart.length && !readError) return null;
+  const failed = of('failed'), uncertain = of('uncertain'), restart = of('restart_pending');
+  if (!failed.length && !uncertain.length && !restart.length && !readError) return null;
   const owners = applicationOwners(application);
   const retry = async () => {
     setRetrying(true);
@@ -50,7 +48,6 @@ function ConfigurationObservation({ actor, client, connection, openOwningSetting
     : observedUnitLabel(tx, row.unit));
   return <section aria-label={tx('common:session-configuration.session-configuration')} className="flex flex-col gap-[6px] min-w-0 mt-[8px] mx-0 mb-0 text-foreground text-[13px] leading-[20px] [container:session-configuration/inline-size]">
     {unavailable && <Line state="unavailable" text={tx('common:copy.configuration-status-unavailable-retaining-the-last-observation')} />}
-    {waiting.length > 0 && <Line state="waiting" text={tx('common:copy.configuration-applies-after-current-work')} detail={detail(waiting)} />}
     {failed.length > 0 && <Line state="failed" text={tx('common:copy.configuration-failed-previous-kept')} detail={detail(failed)}
       // Native names the authored owners of this application; `scope` is the
       // Session identity and is never one of them.

@@ -1,4 +1,4 @@
-import { readSource } from './source-reading';
+import { readApplication, readSource } from './source-reading';
 import { openEmptySession, savePage } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { AppServerHost } from '../../../tui/src/app-server/host';
@@ -115,9 +115,9 @@ test('C13 C15 real native automatic commit waits for Session work and preserves 
    const source = await readSource(remote,{kind:'user'});
    await remote.client.call('configuration/sourceWrite', { target: { kind: 'user' }, expected_revision: source.global_guidance!.revision,
      mutation: { kind: 'global_guidance', document: 'New instructions apply at the next safe boundary.' } }, 'sources_written');
-   const waiting = page.getByText('Configuration changes will apply automatically after the current work settles.');
-   await expect(waiting).toBeVisible();
-   await page.screenshot({ path: '/tmp/rustx-configuration-waiting.png' });
+   const instructions = async () => (await readApplication(remote, id)).units.instructions?.status;
+   await expect.poll(instructions).toBe('ready');
+   await expect(page.getByLabel('Session configuration', { exact: true })).toHaveCount(0);
    await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();
    const requestBoundary = page.locator('[data-request-owner]').first();
    const recordId = await requestBoundary.getAttribute('data-request-owner');
@@ -132,7 +132,7 @@ test('C13 C15 real native automatic commit waits for Session work and preserves 
    const oldTrace = await readTrace();
    expect(oldTrace?.id).toBe(recordId);
    await f.release('finish-a');
-   await expect(waiting).toHaveCount(0);
+   await expect.poll(instructions).toBe('applied');
    await expect(page.getByLabel('Session configuration', { exact: true })).toHaveCount(0);
    expect(await remote.client.call('session/settings', { session_id: id }, 'settings')).toEqual(selection);
    expect(await readTrace()).toEqual(oldTrace);

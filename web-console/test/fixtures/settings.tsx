@@ -95,6 +95,7 @@ if (session) server.handlers.set('session/configuration', () => ({ type: 'sessio
 function sessionApplication(state: string): ConfigurationApplication {
   const application = cfg3Application();
   if (state === 'preparing') return { ...application, units: { capabilities: { status: 'preparing' }, provider: { status: 'preparing' } } };
+  if (state === 'ready') return { ...application, units: { capabilities: { status: 'ready' }, instructions: { status: 'ready' } } };
   // The failed unit is authored by User and by Workspace B, while the focused
   // Session lives in /workspace/A: owner navigation must open exactly B.
   if (state === 'failed') return { ...application, sources: [{ kind: 'user' }, { kind: 'workspace', directory: '/workspace/B' }], units: { capabilities: { status: 'failed', diagnostic: 'MCP server repository-index failed to start: /usr/local/bin/repository-index-mcp exited with status 127 (command not found) before completing the initialize handshake' }, execution_policy: { status: 'applied'} } };

@@ -407,8 +407,6 @@ asserted together with the interaction, geometry, overflow and axe checks in
 | `settings-mobile-dark` | Models with long identities | 390 × 844 | dark |
 | `settings-provider-detail-mobile-dark` | Provider detail, long identity | 390 × 844 | dark |
 | `settings-agent-narrow-dark` | Workspace named-Agent detail | 390 × 844 | dark |
-| `session-banner-preparing-light` | Session banner, preparing | 1440 × 1000 | light |
-| `session-banner-waiting-light` | Session banner, applies after current work | 1440 × 1000 | light |
 | `session-banner-failed-light` | Session banner, failed with owner actions | 1440 × 1000 | light |
 | `session-banner-failed-mobile-dark` | Session banner, failed | 390 × 844 | dark |
 
@@ -461,14 +459,12 @@ draft. See `SETTINGS-ARCHITECTURE.md` → Automatic repair.
 
 ## Session configuration banner
 
-Below the Session title, one compact line per native fact, shown only while it
-needs attention: **Preparing**, a prepared change that **applies after current
-work**, **failed** preparation that kept the previous configuration (the native
-diagnostic, one **Open … Settings** action per native owner and a native
-**Retry**), an **uncertain** commit, or settings waiting for a **restart**. Lines
-wrap on a narrow Session instead of truncating. Success is silent: the line
-disappears once everything is applied, and unavailable is never "up to date".
-Nothing here confirms, schedules or cancels work.
+Preparation and automatic application stay silent in Chat, including while
+the Session waits for current work to settle. Settings reports the pending
+state. The Session header shows a line only for failed preparation, uncertain
+commits, restart requirements and read errors. A failed preparation keeps the
+previous configuration and offers the native diagnostic, one **Open … Settings**
+action per owner and **Retry**. Lines wrap on narrow screens.
 
 Committed changes appear as facts, never as status. Following the Harness
 hidden-rows contract, Chat hides system-prompt and ordinary Context rows and
