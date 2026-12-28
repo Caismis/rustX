@@ -35442,6 +35442,23 @@
             },
             "kind": {
               "type": "string",
+              "const": "stored_bearer"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "grant"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "grant": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
               "const": "oauth"
             }
           },
@@ -50663,6 +50680,12 @@
     "McpWrite": {
       "type": "object",
       "properties": {
+        "bearer_token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "definition": {
           "$ref": "#/$defs/McpAuthoring"
         },

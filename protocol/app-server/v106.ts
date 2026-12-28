@@ -2979,6 +2979,10 @@ export type McpAuth =
     }
   | {
       grant: string;
+      kind: 'stored_bearer';
+    }
+  | {
+      grant: string;
       kind: 'oauth';
     };
 /**
@@ -12181,6 +12185,7 @@ export interface PluginRefresh {
  * via the `definition` "McpWrite".
  */
 export interface McpWrite {
+  bearer_token?: string | null;
   definition: McpAuthoring;
   retained_env?: string[];
   retained_headers?: string[];

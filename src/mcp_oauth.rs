@@ -12,6 +12,9 @@ pub enum McpAuth {
     Bearer {
         token: crate::credentials::EnvironmentReference,
     },
+    StoredBearer {
+        grant: String,
+    },
     Oauth {
         grant: String,
     },
@@ -98,6 +101,7 @@ pub(crate) struct Grant {
     url: String,
     key: String,
     home: PathBuf,
+    stored_bearer: bool,
     transport_revision: Option<std::sync::Arc<std::sync::OnceLock<String>>>,
 }
 
@@ -145,8 +149,14 @@ impl Grant {
             home: home.into(),
             url: url.into(),
             key: format!("{:x}", hash.finalize()),
+            stored_bearer: false,
             transport_revision: None,
         }
+    }
+
+    pub(crate) fn stored_bearer(mut self) -> Self {
+        self.stored_bearer = true;
+        self
     }
 
     pub(crate) fn for_transport(
@@ -185,6 +195,9 @@ impl Grant {
         token: &str,
         challenge: Option<&str>,
     ) -> Result<()> {
+        if self.stored_bearer {
+            return Err(Outcome::Denied);
+        }
         let scopes = challenge.map(required_scopes).transpose()?;
         let (account, saved) = self.account().await?.load().await?;
         self.check_account(account.revision.as_ref())?;
@@ -220,6 +233,9 @@ impl Grant {
     }
 
     pub(crate) async fn token(&self) -> Result<String> {
+        if self.stored_bearer {
+            return self.bearer_token().await;
+        }
         let (account, saved) = self.account().await?.load().await?;
         let mut saved = saved.ok_or(Outcome::Disconnected)?;
         self.check_account(account.revision.as_ref())?;
@@ -771,10 +787,12 @@ pub(crate) fn retire_changed(
         let mut doc: crate::local_runtime::mcp_resources::McpDocument =
             crate::toml_authoring::parse(data?).ok()?;
         let def = doc.mcp_servers.remove(id)?;
-        let McpAuth::Oauth { grant } = def.auth? else {
-            return None;
+        let (grant, bearer) = match def.auth? {
+            McpAuth::Oauth { grant } => (grant, false),
+            McpAuth::StoredBearer { grant } => (grant, true),
+            McpAuth::Bearer { .. } => return None,
         };
-        Some((def.url?, grant))
+        Some((def.url?, grant, bearer))
     };
     let Some(old) = lookup(before) else {
         return Ok(());
@@ -782,9 +800,13 @@ pub(crate) fn retire_changed(
     if lookup(after).as_ref() == Some(&old) {
         return Ok(());
     }
-    Grant::new(home, id.as_str(), &old.0, &old.1, endpoint)
-        .map_err(|_| Outcome::StorageUnavailable)?
-        .retire()
+    let grant = Grant::new(home, id.as_str(), &old.0, &old.1, endpoint)
+        .map_err(|_| Outcome::StorageUnavailable)?;
+    if old.2 {
+        grant.stored_bearer().retire()
+    } else {
+        grant.retire()
+    }
 }
 
 impl std::fmt::Debug for OauthAction {

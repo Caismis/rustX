@@ -11,20 +11,27 @@ import { sameValue, transportSelection, useClientSelector } from '../../../clien
 import { useTranslation } from '../../../locale/react';
 import { SourceContext } from '../../settings/source-context';
 import { useReadSnapshot } from '../../useReadSnapshot';
-import { authConflict, validAuth, validReference } from './form-values';
+import { authConflict, validAuth, validBearerToken, validReference } from './form-values';
 import { mcpCss } from './mcpCss';
 
 export const McpAuthClient = createContext<AppServerClient | undefined>(undefined);
 
-export function McpAuthentication({ value, patch }: {
+export function McpAuthentication({ value, change }: {
   value: McpWrite;
-  patch: (next: Partial<McpWrite['definition']>) => void;
+  change: (next: McpWrite) => void;
 }) {
   const tx = useTranslation();
   const target = useContext(SourceContext)?.target;
   const { auth, url } = value.definition;
-  const current = auth?.kind ?? 'none';
-  const [invalidToken, setInvalidToken] = useState(false);
+  const stored = auth?.kind === 'stored_bearer';
+  const current = stored ? 'bearer' : auth?.kind ?? 'none';
+  const token = auth?.kind === 'bearer' ? auth.token : value.bearer_token ?? '';
+  const saved = stored && value.bearer_token == null;
+  const tokenError = token.startsWith('$') && !validReference(token) ? 'settings:mcp.token-error'
+    : token && !validBearerToken(token) ? 'settings:mcp.invalid-token'
+    : stored && url && !validAuth(value, target?.kind) ? 'settings:mcp.secure' : undefined;
+  const setAuth = (next: McpWrite['definition']['auth'], bearer_token?: string) =>
+    change({...value, bearer_token, definition: {...value.definition, auth: next}});
   return <div className={mcpCss.fieldLabel}>
     {tx('settings:mcp.auth')}
     <SegmentedControl role="group" aria-label={tx('settings:mcp.auth')}>
@@ -32,21 +39,20 @@ export function McpAuthentication({ value, patch }: {
         <SegmentedControlItem type="button" className="min-w-18 sm:min-w-24" key={kind} aria-pressed={current === kind}
           onClick={() => {
             if (current === kind) return;
-            setInvalidToken(false);
-            patch({auth: kind === 'none' ? undefined : kind === 'bearer' ? {kind, token: ''} : {kind, grant: randomUuid()}});
+            setAuth(kind === 'none' ? undefined : kind === 'bearer' ? {kind, token: ''} : {kind, grant: randomUuid()});
           }}>{tx(`settings:mcp.${kind}`)}</SegmentedControlItem>)}
     </SegmentedControl>
     {authConflict(value) ? <span role="alert" className={mcpCss.error}>{tx('settings:mcp.conflict')}</span>
-      : auth?.kind === 'bearer' ? <label className={mcpCss.fieldLabel}>{tx('settings:mcp.token')}
-        <Input spellCheck={false} autoComplete="off" autoCapitalize="none" value={auth.token} placeholder={tx('settings:mcp.token-example')}
-          aria-invalid={invalidToken || (!!auth.token && !validReference(auth.token))}
+      : current === 'bearer' ? <label className={mcpCss.fieldLabel}>{tx('settings:mcp.token')}
+        <Input type={token.startsWith('$') ? 'text' : 'password'} spellCheck={false} autoComplete="new-password" autoCapitalize="none"
+          value={token} placeholder={saved ? '••••••••' : tx('settings:mcp.token-example')}
+          aria-invalid={!!tokenError}
           onChange={event => {
-            const name = event.target.value;
-            const invalid = !!name && name !== '$' && !validReference(name);
-            setInvalidToken(invalid);
-            patch({auth: {kind: 'bearer', token: invalid ? '' : name}});
+            const text = event.target.value.trim();
+            if (!text || text.startsWith('$')) setAuth({kind: 'bearer', token: text});
+            else setAuth({kind: 'stored_bearer', grant: stored && !saved ? auth.grant : randomUuid()}, text);
           }} />
-        {(invalidToken || (!!auth.token && !validReference(auth.token))) && <span className={mcpCss.hintCls}>{tx('settings:mcp.token-error')}</span>}
+        {tokenError && <span className={mcpCss.hintCls}>{tx(tokenError)}</span>}
       </label> : auth?.kind === 'oauth' && url && !validAuth(value, target?.kind) &&
         <span role="alert" className={mcpCss.error}>{tx('settings:mcp.secure')}</span>}
   </div>;

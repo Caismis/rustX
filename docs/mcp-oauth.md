@@ -4,9 +4,14 @@ In **MCP servers**, open **Connection settings** or create a server. Choose
 **URL** and select an authentication method.
 
 - **None** sends no automatic Authorization header.
-- **Bearer token** takes a variable reference such as `$MCP_TOKEN`. The Server
-  adds the Bearer prefix. Workspace variables still require explicit Client
-  grants. Never paste the token itself into the editor.
+- **Bearer token** accepts a token without the Bearer prefix or an environment
+  variable reference such as `$MCP_TOKEN`. The Server adds the prefix. Workspace
+  variables still require explicit Client grants. The password field masks
+  pasted tokens. After saving, the editor shows a placeholder and the JSON
+  view contains only a reference. Enter a new token to replace it or select
+  **None** and save to remove it. Changing the server URL requires a new token.
+  The Server stores tokens in its private credentials file described below.
+  Connections with stored tokens cannot be copied or moved across scopes.
 - **OAuth** lets you sign in after saving the server. New OAuth servers
   open directly in **Connection settings**. Under **Account**, choose
   **Connect and authorize**. If the browser blocks the popup, use **Open

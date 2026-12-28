@@ -26,3 +26,16 @@ it('binds OAuth to a fixed URL and keeps the loopback exception local', () => {
   expect(validAuth(entry('https://docs.example.org/mcp'), 'workspace')).toBe(true);
   expect(validAuth({...entry('https://docs.example.org/mcp'), retained_headers:['Authorization']})).toBe(false);
 });
+
+it('accepts direct tokens only for fixed secure endpoints and rejects header conflicts', () => {
+  const auth = {kind:'stored_bearer' as const, grant:'41cfeff8-6113-41d6-8fed-01dd066d9024'};
+  const definition = {url:'https://example.org/mcp', auth};
+  const value = {definition, bearer_token:'sample-token.123=='};
+  expect(validAuth(value, 'workspace')).toBe(true);
+  expect(validAuth({definition}, 'workspace')).toBe(true);
+  expect(validAuth({...value, retained_headers:['Authorization']})).toBe(false);
+  expect(validAuth({...value, definition:{...definition, url:'http://example.org/mcp'}})).toBe(false);
+  for (const bearer_token of ['', 'Bearer sample', 'a\nb', 'a'.repeat(16385)]) {
+    expect(validAuth({...value, bearer_token})).toBe(false);
+  }
+});

@@ -619,7 +619,9 @@ impl McpServerRuntime {
                 } else {
                     streamable_http::McpHttpClient::new()?
                 };
-                if let Some(crate::mcp_oauth::McpAuth::Oauth { grant }) = &binding.credentials.auth
+                use crate::mcp_oauth::McpAuth;
+                if let Some(auth @ (McpAuth::Oauth { grant } | McpAuth::StoredBearer { grant })) =
+                    &binding.credentials.auth
                 {
                     let unavailable =
                         || McpError::Configuration("MCP OAuth owner unavailable".into());
@@ -637,20 +639,25 @@ impl McpServerRuntime {
                     } else {
                         None
                     };
+                    let account = crate::mcp_oauth::Grant::new(
+                        binding
+                            .credentials
+                            .oauth_home
+                            .as_deref()
+                            .ok_or_else(unavailable)?,
+                        server_id.as_str(),
+                        &endpoint,
+                        grant,
+                        owner.as_deref(),
+                    )
+                    .map_err(|_| unavailable())?
+                    .for_transport(Arc::clone(&binding.credentials.oauth_revision));
                     client.oauth = Some((
-                        crate::mcp_oauth::Grant::new(
-                            binding
-                                .credentials
-                                .oauth_home
-                                .as_deref()
-                                .ok_or_else(unavailable)?,
-                            server_id.as_str(),
-                            &endpoint,
-                            grant,
-                            owner.as_deref(),
-                        )
-                        .map_err(|_| unavailable())?
-                        .for_transport(Arc::clone(&binding.credentials.oauth_revision)),
+                        if matches!(auth, McpAuth::StoredBearer { .. }) {
+                            account.stored_bearer()
+                        } else {
+                            account
+                        },
                         binding.credentials.oauth_redactions.clone(),
                     ));
                 }

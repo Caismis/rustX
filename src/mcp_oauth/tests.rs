@@ -839,3 +839,31 @@ async fn incremental_consent_keeps_the_client_and_requires_the_latest_scope_revi
     );
     assert_eq!(target.token().await.unwrap(), "access-next");
 }
+
+#[tokio::test]
+async fn stored_bearer_is_attached_and_redacted_without_oauth_refresh() {
+    use rmcp::transport::streamable_http_client::StreamableHttpClient;
+    let home = private_home();
+    let (url, counters) = provider().await;
+    let target = grant(home.path(), &url).stored_bearer();
+    target.save_bearer("access-next".into()).unwrap();
+    assert!(target.save_bearer("replacement".into()).is_err());
+    let (mut client, _) = crate::tools::mcp::streamable_http::McpHttpClient::new().unwrap();
+    let credentials = crate::credentials::SourceCredentials::default();
+    client.oauth = Some((target.clone(), credentials.oauth_redactions.clone()));
+    let send = || {
+        client.post_message(
+            Arc::from(url.as_str()),
+            serde_json::from_value(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+                .unwrap(),
+            None,
+            None,
+            HashMap::new(),
+        )
+    };
+    send().await.unwrap();
+    assert_eq!(credentials.redact("access-next"), "<redacted>");
+    assert_eq!(counters.refresh.load(Ordering::SeqCst), 0);
+    target.retire().unwrap();
+    assert!(send().await.is_err());
+}

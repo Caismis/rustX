@@ -21,6 +21,8 @@ const SAFE: OFlags = OFlags::NOFOLLOW
 #[serde(deny_unknown_fields)]
 struct Records {
     entries: BTreeMap<String, Saved>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bearers: BTreeMap<String, String>,
     // No secrets. A late callback must not undo a disconnect in another process.
     revisions: BTreeMap<String, String>,
 }
@@ -210,7 +212,32 @@ impl Grant {
         .map_err(|_| Outcome::Failed)?
     }
 
-    pub(super) fn retire(&self) -> Result<()> {
+    pub(crate) fn save_bearer(&self, token: String) -> Result<()> {
+        let dir = Directory::open(&self.home).map_err(|_| Outcome::StorageUnavailable)?;
+        let _lock = dir
+            .lock(".mcp-auth.lock")
+            .map_err(|_| Outcome::StorageUnavailable)?;
+        let mut records = dir.read()?;
+        if records.bearers.insert(self.key.clone(), token).is_some() {
+            return Err(Outcome::Expired);
+        }
+        dir.write(&records).map_err(|_| Outcome::StorageWriteFailed)
+    }
+
+    pub(super) async fn bearer_token(&self) -> Result<String> {
+        let grant = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let dir = Directory::open(&grant.home).map_err(|_| Outcome::StorageUnavailable)?;
+            dir.read()?
+                .bearers
+                .remove(&grant.key)
+                .ok_or(Outcome::Disconnected)
+        })
+        .await
+        .map_err(|_| Outcome::Failed)?
+    }
+
+    pub(crate) fn retire(&self) -> Result<()> {
         // Configuration publication can hold the application lock. Never take
         // a refresh stripe here: a provider may be blocked on network I/O.
         let dir = Directory::open(&self.home).map_err(|_| Outcome::StorageUnavailable)?;
@@ -218,6 +245,12 @@ impl Grant {
             .lock(".mcp-auth.lock")
             .map_err(|_| Outcome::StorageUnavailable)?;
         let mut records = dir.read()?;
+        if self.stored_bearer {
+            if records.bearers.remove(&self.key).is_none() {
+                return Ok(());
+            }
+            return dir.write(&records).map_err(|_| Outcome::StorageWriteFailed);
+        }
         let revision = records.revisions.remove(&self.key);
         if records.entries.remove(&self.key).is_none() && revision.is_none() {
             return Ok(());
