@@ -638,8 +638,8 @@ it('WorkspaceFollowGlobal shows inherited values read-only with their native sou
 });
 
 it('shows the reread value and offers review after uncertain workspace resets', async () => {
-  await fc.assert(fc.property(fc.constantFrom('ack', 'reject', 'unknown'), fc.constantFrom('direct', 'disabled', 'code_mode'),
-    async (outcome, bash) => {
+  await fc.assert(fc.property(fc.constantFrom('ack', 'reject', 'unknown'), fc.constantFrom('UTC', 'Asia/Tokyo', 'Europe/Paris'),
+    async (outcome, timezone) => {
       let writing = false;
       let reread = false;
       const subject = cfg3Client(async (op, source) => {
@@ -648,29 +648,28 @@ it('shows the reread value and offers review after uncertain workspace resets', 
         writing = true;
         const workspace = source.workspace!;
         workspace.revision = 'workspace-2';
-        if (outcome === 'reject') throw new Error('Tools locked');
-        delete workspace.authored!.agent!.tools!.native;
+        if (outcome === 'reject') throw new Error('Context locked');
+        delete workspace.authored!.agent!.context!.time;
         if (outcome === 'unknown') throw new OutcomeUncertain();
         return { type: 'sources_written', revision: workspace.revision, configuration_revision: '1' };
       });
-      subject.source.workspace!.authored = { agent: { tools: { native: { bash } } } };
+      subject.source.workspace!.authored = { agent: { context: { time: { timezone } } } };
       try {
-        await open(subject, 'Tools & Permissions');
+        await open(subject, 'Advanced');
         followGlobalSettings();
         fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
         await waitForSettingsRevision('workspace-2');
         expect(reread).toBe(true);
         expect(sourceWrites(subject)).toHaveLength(1);
-        expect(sourceWrites(subject)[0]).toMatchObject({params:{mutation:{mutation:{unit:'native_tools', authored:null}}}});
+        expect(sourceWrites(subject)[0]).toMatchObject({params:{mutation:{mutation:{unit:'time', authored:null}}}});
         if (outcome !== 'ack') {
           const review = await screen.findByRole('button', {name:outcome === 'reject' ? 'Keep customization' : 'Review workspace settings'});
           await waitFor(() => expect(review).toHaveProperty('disabled', false));
           fireEvent.click(review);
         }
-        const native = subject.source.workspace!.authored!.agent!.tools!.native;
         await waitFor(() => {
           expect(screen.getByRole('switch', {name:'Follow global settings'}).getAttribute('aria-checked')).toBe(String(outcome === 'ack'));
-          expect(screen.getByRole('combobox', {name:'Exposure for bash'}).getAttribute('data-value')).toBe(native?.bash ?? 'disabled');
+          expect(screen.getByLabelText('Time zone (IANA)')).toHaveProperty('value', outcome === 'reject' ? timezone : '');
         });
         expect(sourceWrites(subject)).toHaveLength(1);
       } finally { cleanup(); }

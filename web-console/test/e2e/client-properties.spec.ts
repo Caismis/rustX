@@ -47,35 +47,36 @@ test('generated chat turns match native read cuts, reconstructed events and arti
   } finally { await stopDogfoodPage(page, fixture, false); }
 });
 
-test('confirmed workspace reset restores inherited guidance on disk and after reload', async ({page}) => {
+test('confirmed workspace reset restores the inherited time preference on disk and after reload', async ({page}) => {
   const fixture = await startDogfood();
   try {
     await routeWorkspaceHost(page, fixture);
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
     await openWorkspaceSettings(page, 'Workspace A');
-    await openSettingsPage(page, 'Agent');
+    await openSettingsPage(page, 'Advanced');
     const settings = page.getByRole('region', {name:'Settings', exact:true});
     const follow = settings.getByRole('switch', {name:'Follow global settings'});
-    const guidance = settings.getByRole('switch', {name:'Automatically load project guidance'});
+    const time = settings.getByRole('switch', {name:'Time contributor'});
     const path = `${fixture.workspaceA}/rustx.toml`;
     await enableWorkspaceCustomization(page);
-    await guidance.uncheck();
+    await expect(time).not.toBeChecked();
+    await time.check();
     await savePage(settings);
-    expect(readFileSync(path, 'utf8')).toContain('inherit = false');
+    expect(readFileSync(path, 'utf8')).toContain('enabled = true');
     await follow.press('Space');
     await settings.getByRole('button', {name:'Clear workspace overrides'}).press('Enter');
     await expect(follow).toBeChecked();
     await expect(follow).toBeEnabled();
-    await expect(guidance).toBeChecked();
-    expect(existsSync(path) ? readFileSync(path, 'utf8') : '').not.toContain('inherit = false');
+    await expect(time).not.toBeChecked();
+    expect(existsSync(path) ? readFileSync(path, 'utf8') : '').not.toContain('enabled = true');
     await page.reload();
     await connectRemote(page, fixture.endpoint, fixture.token);
     await openWorkspaceSettings(page, 'Workspace A');
-    await openSettingsPage(page, 'Agent');
+    await openSettingsPage(page, 'Advanced');
     await expect(follow).toBeChecked();
-    await expect(guidance).toBeChecked();
-    await expect(guidance).toBeDisabled();
+    await expect(time).not.toBeChecked();
+    await expect(time).toBeDisabled();
   } finally { await stopDogfoodPage(page, fixture, false); }
 });
 
