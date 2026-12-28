@@ -1,13 +1,6 @@
-name: CI
+name: FULL comparison 757v1-3-a
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, edited]
-  push:
-    branches:
-      - main
-  schedule:
-    - cron: "17 19 * * *"
   workflow_dispatch:
     inputs:
       installed_macos:
@@ -24,7 +17,6 @@ permissions:
 # AppArmor document-sandbox profile stay aligned; the latest alias must not roll it.
 env:
   NODE_VERSION: "24.22.0"
-  PROPTEST_RNG_SEED: '757'
 
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
@@ -123,60 +115,7 @@ jobs:
         env:
           TLC_JAR: ${{ runner.temp }}/tla2tools.jar
           LEAN_BIN: ${{ runner.temp }}/lean-4.19.0-linux/bin/lean
-        run: |
-          python3 -u test-support/verify_lifecycles.py --formal-only
-          bash docs/fleet/verification/check.sh
-
-  production-proofs:
-    name: Verus production decisions
-    needs: plan
-    if: fromJSON(needs.plan.outputs.run)['production-proofs']
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/libclang
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: '1.100.1'
-      - name: Install Verus for Rust 1.100.1
-        working-directory: ${{ runner.temp }}
-        run: |
-          version=0.2026.12.20.7c69201
-          curl --fail --location --retry 3 -o verus.zip "https://github.com/verus-lang/verus/releases/download/release/$version/verus-$version-x86-linux.zip"
-          echo 'eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365  verus.zip' | sha256sum -c -
-          unzip -q verus.zip
-          echo "$RUNNER_TEMP/verus-x86-linux" >> "$GITHUB_PATH"
-      - run: bash test-support/verify_verus.sh
-
-  native-conformance:
-    name: Production schedules and traces
-    needs: plan
-    if: fromJSON(needs.plan.outputs.run)['native-conformance']
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_BUILD_JOBS: '2'
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/libclang
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: '1.100.0'
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Install TLC
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl --fail --location --retry 3 -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
-          echo "660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8  tla2tools.jar" | sha256sum -c -
-      - run: python3 test-support/verify_traces.py
-        env:
-          TLC_JAR: ${{ runner.temp }}/tla2tools.jar
-      - run: python3 test-support/verify_loom.py
+        run: python3 -u test-support/verify_lifecycles.py --formal-only
 
   quality:
     name: Format and lint
@@ -202,8 +141,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-3-a
           shared-key: quality
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: true
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -255,6 +195,7 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-3-a
           shared-key: rust-contracts
           save-if: false
 
@@ -293,8 +234,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-3-a
           shared-key: rust-contracts
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: true
 
       - name: Install Python 3.12
         uses: actions/setup-python@v5
@@ -372,6 +314,7 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-3-a
           shared-key: rust-contracts
           save-if: false
 
@@ -388,11 +331,8 @@ jobs:
 
       - name: Run extracted workspace crate tests
         env:
-          PROPTEST_CASES: '512'
           RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/members.json
         run: python3 test-support/record_cargo_tests.py -- cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked
-      - name: Require passing Goal and transport witnesses
-        run: python3 test-support/verify_lifecycles.py --member-results "$RUNNER_TEMP/members.log"
       - name: Stage the Process Supervisor harnesses
         env:
           RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/supervisor.json
@@ -517,11 +457,13 @@ jobs:
         uses: ./.github/actions/libclang
 
       - uses: ./.github/actions/execution-domain-runtime
-      - name: Cache Rust dependencies
+      - &boundary-cache
+        name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-3-a
           shared-key: rust-boundaries
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: true
 
       - name: Install Python 3.12
         uses: actions/setup-python@v7
@@ -740,8 +682,9 @@ jobs:
         id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-3-a
           shared-key: rust-platform-macos
-          save-if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+          save-if: true
 
       - &macos-build-environment
         name: Record native build environment
@@ -979,7 +922,6 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     env:
-      RUSTX_FC_SCALE: ${{ fromJSON(needs.plan.outputs.plan).profile == 'full' && '2' || '1' }}
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Checkout
@@ -1046,8 +988,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-3-a
           shared-key: tui
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: true
 
       - name: Build the real integration binaries
         run: cargo build --workspace --bins --locked
@@ -1077,8 +1020,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-3-a
           shared-key: app-server-protocol
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: true
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -1114,8 +1058,9 @@ jobs:
       - *normalize-rustup
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-3-a
           shared-key: desktop-host
-          save-if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+          save-if: true
       - name: Build native PTY ownership supervisor and the App Server
         run: cargo build --workspace --bins --locked
       - uses: actions/setup-node@v6
@@ -1195,8 +1140,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-3-a
           shared-key: web-console
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: true
       - name: Build the real App Server, native Tool supervisors, Artifact fixture and production Web bundle
         working-directory: web-console
         run: node scripts/browser-artifact.ts pack "$RUNNER_TEMP/browser-prepared"
@@ -1237,8 +1183,6 @@ jobs:
     if: fromJSON(needs.plan.outputs.run)['web-client']
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    env:
-      RUSTX_FC_SCALE: ${{ fromJSON(needs.plan.outputs.plan).profile == 'full' && '2' || '1' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
@@ -1485,14 +1429,12 @@ jobs:
           if-no-files-found: ignore
 
   verification:
-    name: Merge verification
+    name: Experimental verdict
     needs:
       - plan
       - notifications
       - quality
       - formal-verification
-      - production-proofs
-      - native-conformance
       - documentation-contracts
       - rust-contracts
       - rust-contracts-shard

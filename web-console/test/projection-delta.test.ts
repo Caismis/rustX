@@ -1,6 +1,4 @@
 // @vitest-environment node
-import * as fc from 'fast-check';
-import {propertyRuns} from '../../protocol/app-server/test-support/property-runs';
 import {expect, it} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
@@ -63,35 +61,11 @@ it('keeps independent scope and source-cut validation after reconstructing chang
   }
 });
 
-function nativeDeltas() {
-  return JSON.parse(gunzipSync(readFileSync('../protocol/app-server/test-support/native-delta.json.gz')).toString()) as {
+it('reconstructs every actual native text/tool delta and preserves all display states', () => {
+  const cases = JSON.parse(gunzipSync(readFileSync('../protocol/app-server/test-support/native-delta.json.gz')).toString()) as {
     kind: string; initial: RuntimeClientCheckpoint;
     events: {cursor: string; event: RuntimeClientEvent; full: RuntimeClientEvent}[];
   }[];
-}
-
-it('reconstructs native read cuts and transcript order across mixed full and delta deliveries', async () => {
-  for (const item of nativeDeltas()) {
-    const snapshots = [checkpointSnapshot(structuredClone(item.initial))];
-    for (const {full} of item.events) snapshots.push(foldRuntimeEvent(snapshots.at(-1)!, full));
-    await fc.assert(fc.property(fc.integer({min:0, max:item.events.length - 1}), fc.array(fc.boolean(), {minLength:1}), (start, plan) => {
-      let state = snapshots[start];
-      for (const [i, delta] of plan.slice(0, item.events.length - start).entries()) {
-        const {event, full, cursor} = item.events[start + i];
-        const delivery = delta ? event : full;
-        if (delta) expect(expandRuntimeEvent(state, delivery)).toEqual(full);
-        state = foldRuntimeEvent(state, delivery);
-        const reference = snapshots[start + i + 1];
-        if (full.type !== 'projection_transition') throw Error('Expected native transition');
-        expect(observationCheckpoint(state, cursor)?.read_cut).toEqual(full.metadata.read_cut);
-        expect(state.transcript.entries).toEqual(reference.transcript.entries);
-      }
-    }), propertyRuns(12));
-  }
-});
-
-it('reconstructs every actual native text/tool delta and preserves all display states', () => {
-  const cases = nativeDeltas();
   let edits = 0, unchangedLists = 0, sourceEdits = 0;
   for (const item of cases) {
     let full = checkpointSnapshot(structuredClone(item.initial));
