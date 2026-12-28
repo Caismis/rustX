@@ -1198,6 +1198,36 @@ impl CanonicalStore for SqliteConversationStore {
             next_cursor,
         })
     }
+    fn capture_history_scope(
+        &self,
+    ) -> Result<crate::history::ConversationHistoryScope, ConversationStoreError> {
+        super::history::capture_history_scope(self)
+    }
+    fn read_history_items(
+        &self,
+        scope: &crate::history::ConversationHistoryScope,
+        message_ids: &[MessageId],
+        around: usize,
+    ) -> Result<Vec<crate::history::CanonicalHistoryRecord>, ConversationStoreError> {
+        super::history::read_history_items(self, scope, message_ids, around)
+    }
+    fn read_history_range(
+        &self,
+        scope: &crate::history::ConversationHistoryScope,
+        from_ordinal: Option<u64>,
+        to_ordinal: Option<u64>,
+        after_ordinal: Option<u64>,
+        limit: usize,
+    ) -> Result<crate::history::CanonicalHistoryPage, ConversationStoreError> {
+        super::history::read_history_range(self, scope, from_ordinal, to_ordinal, after_ordinal, limit)
+    }
+    fn read_history_tail(
+        &self,
+        scope: &crate::history::ConversationHistoryScope,
+        count: usize,
+    ) -> Result<crate::history::CanonicalHistoryTailPage, ConversationStoreError> {
+        super::history::read_history_tail(self, scope, count)
+    }
     fn load_transcript_page(
         &self,
         before: Option<TranscriptCursor>,

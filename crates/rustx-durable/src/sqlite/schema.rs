@@ -140,7 +140,7 @@ pub fn configure_connection(
     Ok(())
 }
 
-fn conversation_row(
+pub(super) fn conversation_row(
     connection: &Connection,
     conversation_id: &ConversationId,
     include_retired: bool,
@@ -492,6 +492,54 @@ pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
 ];
 
 const SESSION_FORMAT: i32 = 4;
+
+pub(super) fn open_readonly_wal_connection(
+    path: &Path,
+) -> Result<Connection, ConversationStoreError> {
+    let connection =
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(
+            |error| {
+                crate::sqlite::sqlite_error(
+                    &error,
+                    format!("open read-only {}: {error}", path.display()),
+                )
+            },
+        )?;
+    #[cfg(any(test, feature = "test-hooks"))]
+    super::commit_counter::install(&connection, path);
+    connection
+        .set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .map_err(|error| storage(format!("protect rejected SQLite: {error}")))?;
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .map_err(|error| {
+            crate::sqlite::sqlite_error(&error, format!("read journal mode: {error}"))
+        })?;
+    if mode != "wal" {
+        return Err(storage("read-only access requires WAL storage"));
+    }
+    writer_busy_policy(&connection)
+        .map_err(|error| storage(format!("configure SQLite busy policy: {error}")))?;
+    check_session_format(&connection, false)?;
+    register_integrity_function(&connection)?;
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")
+        .map_err(|error| {
+            crate::sqlite::sqlite_error(&error, format!("configure read-only SQLite: {error}"))
+        })?;
+    Ok(connection)
+}
+
+pub(super) fn from_bound_connection(
+    conversation_id: ConversationId,
+    connection: Connection,
+    row: i64,
+) -> Result<SqliteConversationStore, ConversationStoreError> {
+    SqliteConversationStore::from_bound_connection(conversation_id, connection, row)
+}
 
 fn check_session_format(
     connection: &Connection,
