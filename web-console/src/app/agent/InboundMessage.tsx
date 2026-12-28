@@ -30,7 +30,7 @@ function TurnTrigger({ title, icon, time, children }: {
     <button type="button" className="flex w-full items-center gap-2.5 rounded-[20px] px-4 py-3 text-left cursor-pointer hover:text-tool-foreground focus-visible:-outline-offset-2"
       aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(value => !value)}>
       <span className="inline-flex flex-none" aria-hidden>{icon}</span>
-      <span className="[font:var(--type-s-14)] min-w-0 flex-1 wrap-anywhere">{title}</span>
+      <span className={`${blockCss.triggerTitle} min-w-0 flex-1 wrap-anywhere`}>{title}</span>
       {time && <time className="flex-none [font:var(--type-xxs-12)]" dateTime={time}>{new Date(time).toLocaleTimeString(tx.language, { hour: '2-digit', minute: '2-digit' })}</time>}
       <IconChevronDownOutline14 size={12} className={open ? 'flex-none rotate-180' : 'flex-none'}/>
     </button>

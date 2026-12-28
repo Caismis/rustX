@@ -42,6 +42,9 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       await page.evaluate(size => window.chatFlowFixture.fontSize(size), size);
       await expect(page.locator('article [data-message-body]').first()).toHaveCSS('font-size', `${size}px`);
       await expect.poll(async () => (await running.boundingBox())!.height).toBe(32 + size - 14);
+      const progress = running.locator(':scope > span:last-child');
+      await expect(progress).toHaveCSS('font-size', `${Math.max(12, size - 2)}px`);
+      await expect(progress).toHaveCSS('line-height', `${size + 8}px`);
       const left = (await reasoning.boundingBox())!.x;
       for (const block of [reasoning, read, bash]) {
         const row = block.locator('[data-disclosure-row]');
@@ -109,6 +112,8 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     await process.focus(); await process.press('Enter');
     await expect(process).toHaveAttribute('aria-expanded', 'true');
     const activity = page.locator('[data-process-activity]:visible');
+    await expect(process).toHaveCSS('font-size', '14px');
+    await expect(activity).toHaveCSS('font-size', '14px');
     expect(await gap(process, activity)).toBe(16);
     await activity.focus(); await activity.press('Enter');
     await expect(read).toBeVisible(); await expect(bash).toBeVisible();
@@ -167,7 +172,9 @@ test('MCP shows the registered server and keeps structured content navigable on 
   const result = panel.getByRole('tree', { name: 'Result' });
   await expect(result).toContainText('matches');
   await page.evaluate(() => window.chatFlowFixture.fontSize(22));
-  await expect(result).toHaveCSS('font-size', '20px');
+  await expect(toggle).toHaveCSS('font-size', '20px');
+  await expect(result).toHaveCSS('font-size', '11px');
+  await expect(result).toHaveCSS('line-height', '16px');
   expect(await panel.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
   await toggle.press('Space');
   await expect(panel).toBeHidden();

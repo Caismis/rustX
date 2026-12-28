@@ -69,7 +69,8 @@ export function ToolPresentation({ tool, occurrence, childSequence, inspect, dis
     ? { path: view.path, line: view.filePathLine } : undefined;
   const openPath = file && (occurrence && openToolFile ? () => openToolFile(file, { occurrence, child_sequence: childSequence, agent_id: agent?.agent_id })
     : openFile && (() => openFile(file)));
-  const summary = readImage && view.path === view.summary ? imageName ?? view.summary : view.summary;
+  const summary = readImage && view.path === view.summary ? imageName ?? view.summary
+    : childSequence != null && view.variant === 'bash' && !view.summary ? view.input?.split('\n', 1)[0] ?? '' : view.summary;
   return <ToolCard disclosure={disclosure}
     onExpand={onExpand} onOpenPath={openPath}
     body={placeholder}

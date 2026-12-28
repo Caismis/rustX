@@ -66,7 +66,7 @@ it('keeps ordered, progressively disclosed Bash Job controls after a script fail
     expect(order()).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
     fireEvent.click(ui.getByRole('button', { name: 'Show 1 more' }));
     expect(order().at(-1)).toBe(21);
-    fireEvent.click(ui.getByRole('button', { name: /^bash/, expanded: false }));
+    fireEvent.click(ui.getByRole('button', { name: /^Run command/, expanded: false }));
     fireEvent.click(ui.getByRole('button', { name: 'Job job-one', expanded: false }));
     fireEvent.click(ui.getByRole('button', { name: 'Load task details' }));
     expect(await ui.findByText('still working')).toBeTruthy();

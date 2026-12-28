@@ -32,12 +32,12 @@ test('Code Mode renders the native child tree and restores it from history', asy
     await expect(page.getByText('Program calls verified.', { exact: true })).toBeVisible({ timeout: 30_000 });
 
     const work = page.getByRole('button', { name: /^Took / });
-    const toolGroup = page.getByRole('button', { name: 'Called tools', exact: true });
+    const toolGroup = page.getByRole('button', { name: /Ran code|ran code/ });
     await work.click();
     await toolGroup.click();
     const parents = page.locator('[data-tool-name="codemode"]');
-    const success = parents.filter({ hasText: 'Child calls: 21' });
-    const failed = parents.filter({ hasText: 'Child calls: 1' }).filter({ hasNotText: 'Child calls: 21' });
+    const success = parents.filter({ hasText: '×21' });
+    const failed = parents.filter({ hasNotText: '×21' });
     const children = success.locator('[data-code-mode-child]');
     const sequences = (count: number) => Array.from({ length: count }, (_, i) => String(i + 1));
     const order = () => children.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-code-mode-child')));
@@ -52,6 +52,9 @@ test('Code Mode renders the native child tree and restores it from history', asy
     const childReads = wire.requests.filter(request => String(request.params?.domain).includes('code-mode') && Number(request.params?.offset) > 0);
     expect(childReads).toEqual(expect.arrayContaining([expect.objectContaining({ params: expect.objectContaining({ offset: 1, limit: 20 }) })]));
     expect(childReads.every(request => Number(request.params?.limit) <= 20)).toBe(true);
+    const source = success.getByRole('button', { name: 'Source code', exact: true });
+    await expect(source).toHaveAttribute('aria-expanded', 'false');
+    await source.click();
     await expect(success).toContainText('const target');
     const result = success.locator('pre').filter({ hasText: 'program-finished' });
     await expect(result).toBeVisible();
@@ -72,6 +75,7 @@ test('Code Mode renders the native child tree and restores it from history', asy
     await toggle.click();
     await expect(children).toHaveCount(20);
     expect(await order()).toEqual(sequences(20));
+    await source.click();
     await expect(result).toBeVisible();
     await success.getByRole('button', { name: 'Inspect', exact: true }).click();
     const inspector = page.getByRole('complementary', { name: 'Event details' });

@@ -55,6 +55,7 @@ it('pages Code Mode results beyond block 32 and retains the oversized block view
   const {source,tool} = fixture(true);
   render(<JournalSourceProvider source={source}><Tool tool={tool}/></JournalSourceProvider>);
   fireEvent.click(screen.getByRole('button',{expanded:false}));
+  fireEvent.click(screen.getByRole('button', { name: 'Source code' }));
   await waitFor(() => expect(screen.getAllByText('→')).toHaveLength(2));
   fireEvent.click(screen.getAllByText('→')[1]!);
   await waitFor(() => expect(document.body.textContent).toContain('result-32'));

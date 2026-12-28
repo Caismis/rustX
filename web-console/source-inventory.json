@@ -492,7 +492,7 @@
         "Harness retry event protocol and runtime authority"
       ],
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
-      "local_sha256": "18ec3b1bdb7d203857153c59f552dde7d9538dc78db0e6c2573c7925e76201b6",
+      "local_sha256": "6090aedb680ee5c759f04346922e313a32bb5ef29265c751819af3f5d66e867b",
       "classification": "A"
     },
     {
@@ -793,7 +793,7 @@
         "./token-format"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "460050c35c3b2409f124eb4fd3103628502129508de06ef15a6ba8c96c109392"
+      "local_sha256": "a1b487718660496d766dd655fbc73223e7fdb49ddc566d9d278e0cc3643bf9b8"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -3358,7 +3358,7 @@
           "treatment": "Use the localized read-family image title."
         }
       ],
-      "local_sha256": "e8520dcb27653f12aea0fe2c4c9bc409fde3aeb34de79ab84fe6a13d28148ea0"
+      "local_sha256": "25566b48d7dd55f4d1197aa1263cc9943813fb4c6568c423209b79d9e76da762"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3746,7 +3746,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "5a9b63ca024d65b1243eaf3908fd8b3a5bb68f811c0c85c8677211f9b5a0a194"
+      "local_sha256": "41275937d0fad30108068c1d56a7f7052e43144e2e178fb12844ee9dc79b7c3e"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -3859,7 +3859,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "f36c4620533cab3fe7b0adc39a84b376568b94629047ae99d472ad287e57a815",
+      "local_sha256": "f0a175e2136d9994c573b8758272011ee792472f97d920106b3a0cd139adae16",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/TurnProcessNodeView.tsx",
@@ -5874,7 +5874,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "a875c1044d7e622fb5dea685bb3fcb9cc49db66fe955e640a71871c68e6c0a86",
+      "local_sha256": "0e39a3c14c5d2a419c28be62bddf698dad987f6215a733b2a80461859e1e55b3",
       "additional_sources": [
         {
           "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",

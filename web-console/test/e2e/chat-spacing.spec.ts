@@ -187,8 +187,10 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       await expect(statuses.first()).toBeVisible();
       const time = statuses.first().getByRole('button', { name: 'Context injection time', exact: true });
       const background = statuses.first().getByRole('button', { name: 'Context injection background', exact: true });
-      await expect(time).toHaveCSS('height', '24px');
-      await expect(time.getByText('Context injection')).toHaveCSS('font-size', '13px');
+      await expect(process).toHaveCSS('font-size', '16px');
+      await expect(step).toHaveCSS('font-size', '16px');
+      await expect(time).toHaveCSS('height', '26px');
+      await expect(time.getByText('Context injection')).toHaveCSS('font-size', '14px');
       expect(await gap(time, background)).toBe(4);
       await time.press('Enter');
       await expect(background).toHaveAttribute('aria-expanded', 'false');
@@ -201,9 +203,9 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       await statuses.first().getByText('Full model input').click();
       await expect(statuses.first().getByText('Native time and background observation')).toBeVisible();
       await background.press('Space');
-      await expect(statuses.first().locator('svg').first()).toHaveCSS('width', '14px');
+      await expect(statuses.first().locator('svg').first()).toHaveCSS('width', '16px');
       expect(await gap(process, step)).toBe(16);
-      await expect(step).toHaveCSS('height', '24px');
+      await expect(step).toHaveCSS('height', '26px');
       expect(await gap(step, statuses.first())).toBe(8);
       expect(await gap(statuses.first(), group.locator('[data-variant=think]'))).toBe(4);
       expect(await gap(group.locator('[data-tool-call-id="flow-bash"]'), statuses.last())).toBe(4);

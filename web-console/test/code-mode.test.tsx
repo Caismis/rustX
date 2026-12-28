@@ -68,3 +68,26 @@ it('keeps peer delivery and query provenance visible without expanding raw JSON'
   expect(list.querySelector('time')?.dateTime).toBe('1970-01-01T00:00:01.000Z');
   expect(list.textContent).toContain('Earlier result');
 });
+
+it('groups matching commands under the program description and discloses source and children independently', () => {
+  const code = '// Read two values\nreturn 42';
+  const commands = ['echo A', 'echo B'].map((command, index) => ({
+    sequence: index + 1, name: 'bash', tool_id: 'tool-bash', arguments: JSON.stringify({ command }),
+    state: { type: 'running' as const },
+  }));
+  const ui = render(<Tool tool={{ ...script, state: { type: 'running', arguments: JSON.stringify({ code }) },
+    code_mode: { total: 2, children: commands } }}/>);
+  const group = ui.getByRole('button', { name: /Run command.*×2.*Read two values/, expanded: false });
+  fireEvent.click(group);
+  const source = ui.getByRole('button', { name: 'Source code', expanded: false });
+  const command = ui.getByRole('button', { name: /Run command.*echo B/, expanded: false });
+  fireEvent.click(command);
+  expect(source.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(source);
+  expect(command.getAttribute('aria-expanded')).toBe('true');
+  const wrap = ui.getByRole('button', { name: 'Wrap lines', pressed: true });
+  fireEvent.click(wrap);
+  expect(wrap.getAttribute('aria-pressed')).toBe('false');
+  fireEvent.click(source);
+  expect(command.getAttribute('aria-expanded')).toBe('true');
+});

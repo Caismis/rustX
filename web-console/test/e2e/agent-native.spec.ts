@@ -63,6 +63,7 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
     await expect(script).toBeAttached();
     await expandReceipt();
     await expect(card.getByRole('button', { name: /View report for reviewer_1 · a1/ })).toBeVisible();
+    await script.getByRole('button', { name: 'Source code', exact: true }).click();
     await expect(script).not.toContainText('native_receipts');
     await expect(script.locator('pre').last()).toContainText('42');
     await captureEvidence(script, 'code-mode-dispatch');
@@ -73,6 +74,9 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
     const agentId = await agent.getAttribute('data-agent-id');
     const first = await agent.getAttribute('data-activation-id');
     await page.getByRole('button', { name: 'Transcript', exact: true }).click();
+    const parentTrigger = agent.getByRole('button', { name: /^Turn started by Parent agent/ }).first();
+    await expect(parentTrigger).toHaveAttribute('aria-expanded', 'false');
+    await parentTrigger.click();
     await expect(agent.getByText('WEB_AGENT_CHILD: review the workspace', { exact: true })).toBeVisible();
     const delegatedTask = agent.getByRole('article', { name: 'Message from parent agent', exact: true }).filter({ hasText: 'WEB_AGENT_CHILD: review the workspace' });
     await expect(delegatedTask).toBeVisible();
@@ -102,8 +106,12 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
     await fixture.gate('agent-resumed');
     await resumeAcknowledged;
     await page.getByRole('button', { name: 'Transcript', exact: true }).click();
+    const resumedTrigger = agent.getByRole('button', { name: /^Turn started by Parent agent/ }).nth(1);
+    await expect(resumedTrigger).toHaveAttribute('aria-expanded', 'false');
+    await resumedTrigger.click();
     await expect(agent.getByText('WEB_AGENT_RESUME: continue the same review', { exact: true })).toBeVisible();
     await expect(agent).toHaveAttribute('data-agent-id', agentId!);
+    await expect(parentTrigger).toHaveAttribute('aria-expanded', 'true');
     await expect(delegatedTask).toHaveCount(1);
     await expect(trigger).toContainText('Parent agent');
     await expect(agent).toHaveAttribute('data-agent-state', 'active');

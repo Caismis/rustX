@@ -1,3 +1,4 @@
+import { Terminal } from 'lucide-react';
 import { PeerId } from './PeerSession';
 import { peerResult } from '../../../../protocol/app-server/peer';
 import { useState } from 'react';
@@ -124,7 +125,7 @@ export function CodeModeChildren({ run, parent, messageId }: {
   const { total, rows, error, errorKind } = run.value;
   return <>
     {error && <TraceErrorNotice error={error} errorKind={errorKind} onRetry={run.retry} />}
-    {rows.length > 0 && <ol aria-label={tx('tools:code-mode.children')} className={`${blockCss.inset} flex list-none flex-col gap-1`}>
+    {rows.length > 0 && <ol aria-label={tx('tools:code-mode.children')} className={`flex list-none flex-col gap-1 ${parent ? 'm-0 p-0' : blockCss.inset}`}>
       {rows.map(child => <li key={child.sequence} data-code-mode-child={child.sequence}><CodeModeChildCard parent={parent} child={child} panelId={JSON.stringify([message, parent?.block_index, child.sequence])}/></li>)}
     </ol>}
     {!error && rows.length < total && <Button size="xs" variant="ghost" className="self-start ml-(--message-inset)" onClick={run.more}>{tx('tools:code-mode.show-more', { count: Math.min(total - rows.length, CODE_MODE_PAGE_SIZE) })}</Button>}
@@ -153,10 +154,12 @@ function CodeModeChildCard({ child, parent, panelId }: { parent?: RuntimeClientT
       break;
     }
   }
-  const display = child.display;
-  const icon = display && <CatalogIcon icons={display?.tool_icons} size={14}
+  const display = parent && child.display?.source === 'builtin' ? undefined : child.display;
+  const command = parent && child.tool_id === 'tool-bash';
+  const icon = command ? <Terminal size={14} strokeWidth={1.6} aria-hidden/> : display && <CatalogIcon icons={display?.tool_icons} size={14}
     fallback={<CatalogIcon icons={display?.source_icons} size={14} fallback={<McpIcon size={14}/>}/>}/>;
-  const title = display?.source ? display.source + ' / ' + child.name : child.name;
+  const title = display?.source ? display.source + ' / ' + child.name
+    : command ? tx('tools:code-mode.commands') : child.name;
   let lifecycle: CardTool['state'] | undefined;
   if (child.arguments != null) {
     if (child.state.type === 'settled' && child.result) lifecycle = { type: 'settled', arguments: child.arguments, result: child.result };
@@ -170,7 +173,9 @@ function CodeModeChildCard({ child, parent, panelId }: { parent?: RuntimeClientT
           output: detail ?? tx('tools:code-mode.details-unavailable'), summary: '' }}/>}
       <PeerResult child={child}/>
     </div>
-    <CodeModeStatus state={state} label={status} duration={child.duration_ms ?? child.result?.duration_ms}/>
+    <span className={parent && (state === 'success' || state === 'running' || state === 'assembled') ? 'sr-only' : 'shrink-0'}>
+      <CodeModeStatus state={state} label={status} duration={child.duration_ms ?? child.result?.duration_ms}/>
+    </span>
   </div>;
 }
 
