@@ -470,7 +470,9 @@ Committed changes appear as facts, never as status. Following the Harness
 hidden-rows contract, Chat hides system-prompt and ordinary Context rows and
 shows only committed Tool additions and removals, in the Harness `DisclosureRow`
 style (`ConfigurationChangeRow`): one compact row for a single Tool, counts when
-collapsed and grouped names when expanded for several. Trace shows every
+collapsed and grouped names when expanded for several. Chat omits generated
+MCP resource helpers from those counts when their names are known. Agent Status
+shows the Code Mode namespace change in the execution process. Trace shows every
 committed change as a `Configuration` record with its domains and bounded names.
 
 ## Browser-owned language

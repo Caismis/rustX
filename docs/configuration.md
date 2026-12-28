@@ -524,7 +524,14 @@ They start with no work queued. Named and Workflow Agents can select Todo.
 Goal and [schedule management](scheduler.md) require Root.
 
 Agent Status supplies eligible Todo reminders, background updates and Code Mode
-changes automatically. Time defaults off. To include local time, set
+changes automatically. The first committed request fixes the Code Mode directory
+in the system prompt. Changes to that directory, including enabling MCP resource
+access, reach the model through Agent Status. Configuration records use the same
+initial directory. Compaction installs the current directory as the new baseline.
+An explicit instruction edit or a change to an exposed tool schema can still
+change the request prefix.
+
+Time defaults off. To include local time, set
 
 ```toml
 [agent.context.time]
@@ -1720,10 +1727,10 @@ selection, policies, Plugins, MCP definitions and complete named-Agent profiles.
 The User config pathname and fixed User resource root are shown separately.
 Save starts native application automatically. Settings presents independent
 application, failure/retry and actual-versus-desired process state. Below the
-focused Session title, a compact status line appears only while a change is
-preparing, waiting for current work, failed (previous configuration kept), uncertain
-or waiting for a restart; Chat shows committed Tool additions and removals as
-DisclosureRow facts, and Trace shows every committed change.
+focused Session title, a compact status line reports failures, uncertain results,
+read errors and required restarts. Chat shows committed Tool additions and
+removals. The generated MCP resource helpers stay in Trace with the full
+configuration record. Chat shows the Code Mode namespace update in Agent Status.
 CAS conflicts preserve drafts. Rescan is a diagnostics action.
 
 TUI `/settings` authors explicit User/Workspace sources; `/session settings` inspects

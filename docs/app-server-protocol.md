@@ -2204,8 +2204,9 @@ Invariants:
   only the allocation still resident under the application lock; otherwise
   it prepares the application again for the current one.
 - The fact never enters model context. Web Chat shows only Tool additions and
-  removals from it; instruction, context, Skill and same-name Tool changes stay
-  in Trace and inspection.
+  removals from it. Generated MCP resource helpers, instruction, context, Skill
+  and same-name Tool changes stay in Trace and inspection. The model receives
+  Code Mode directory changes through Agent Status.
 - `configuration_applied` is a notification; the row itself is read through the
   ordinary transcript read domain.
 

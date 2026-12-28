@@ -2099,11 +2099,13 @@ async fn an_authorized_environment_change_is_execution_policy() {
         let change = |old: &crate::runtime::RuntimeResourceSnapshot,
                       new: &crate::runtime::RuntimeResourceSnapshot| {
             configuration_change_between(
+                runtime.store().as_ref(),
                 ConfigurationChangeReason::Source,
                 (1, 2),
                 (old, &model),
                 (new, &model),
             )
+            .unwrap()
         };
         assert!(
             change(&first, &first).is_none(),
