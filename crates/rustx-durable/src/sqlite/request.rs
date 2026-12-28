@@ -74,6 +74,39 @@ fn activation_budget(
         })).transpose()
 }
 
+/// Read ownership alongside the step counter in the admission transaction.
+/// A retry keeps its original charge but still observes the activation deadline.
+fn admit_logical_step(
+    transaction: &Transaction<'_>,
+    snapshot: &RequestSnapshot,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let (step, owner) = transaction
+        .query_row_cached(
+            "SELECT record->>'$.step_seq', owner_conversation_id
+             FROM conversations WHERE rowid=rustx_conversation_row()",
+            [],
+            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Option<i64>>(1)?)),
+        )
+        .map_err(|error| super::sqlite_error(&error, format!("logical step: {error}")))?;
+    let fresh = snapshot.identity.retry_number == 0;
+    if owner.is_some()
+        && let Some(budget) = activation_budget(transaction)?
+    {
+        if Utc::now() >= budget.expires_at {
+            return Err(ConversationStoreError::ActivationExpired);
+        }
+        if fresh && budget.exhausted() {
+            return Err(ConversationStoreError::ActivationExhausted);
+        }
+    }
+    fresh
+        .then(|| {
+            step.checked_add(1)
+                .ok_or(ConversationStoreError::SequenceExhausted)
+        })
+        .transpose()
+}
+
 impl RequestStore for SqliteConversationStore {
     fn activation_budget(&self) -> Result<Option<ActivationBudget>, ConversationStoreError> {
         activation_budget(&*self.lock()?)
@@ -133,16 +166,7 @@ impl RequestStore for SqliteConversationStore {
                     admission: None,
                 }, None, None)));
             }
-            // Verify before any admission writes. The existing step_seq update in
-            // this transaction charges only fresh logical requests, never retries.
-            if let Some(budget) = activation_budget(transaction)? {
-                if Utc::now() >= budget.expires_at {
-                    return Err(ConversationStoreError::ActivationExpired);
-                }
-                if snapshot.identity.retry_number == 0 && budget.exhausted() {
-                    return Err(ConversationStoreError::ActivationExhausted);
-                }
-            }
+            let next_step = admit_logical_step(transaction, &snapshot)?;
             if has_request_journal_fact_tx(transaction, &snapshot.request_id)? {
                 if let Some(started) =
                     snapshot::find_request_start_event(transaction, &snapshot.request_id)?
@@ -212,6 +236,7 @@ impl RequestStore for SqliteConversationStore {
                 &snapshot,
                 timestamp,
                 admission_epoch,
+                next_step,
             )?;
             if context.iter().any(|message|matches!(message,MessageBlock::User(user) if user.kind==rustx_types::message::types::InboundKind::Context(rustx_types::message::types::ContextKind::HookContinuation))) {
                 let boundary=super::recovery_frontier::read(transaction)?.stop_boundary.ok_or_else(||storage("hook continuation has no durable owner"))?;
@@ -643,15 +668,9 @@ pub fn validate_request_context(
 impl SqliteConversationStore {
     fn advance_logical_step_tx(
         transaction: &Transaction<'_>,
-        snapshot: &RequestSnapshot,
+        next: u64,
         start_sequence: u64,
     ) -> Result<(), ConversationStoreError> {
-        if snapshot.identity.retry_number != 0 {
-            return Ok(());
-        }
-        let next = read_logical_step_progress_tx(transaction)?
-            .checked_add(1)
-            .ok_or(ConversationStoreError::SequenceExhausted)?;
         transaction
             .execute_cached(
                 "UPDATE conversations SET record=json_set(record,'$.step_seq',?1,'$.tools',json(?2))
@@ -674,6 +693,7 @@ impl SqliteConversationStore {
         snapshot: &RequestSnapshot,
         timestamp: DateTime<Utc>,
         admission_epoch: u64,
+        next_step: Option<u64>,
     ) -> Result<(crate::ModelTurnStartCommit, document::CommittedInput), ConversationStoreError>
     {
         #[cfg(any(test, feature = "test-hooks"))]
@@ -841,7 +861,9 @@ impl SqliteConversationStore {
                 "request start sequence changed during admission".into(),
             ));
         }
-        Self::advance_logical_step_tx(transaction, snapshot, start_sequence)?;
+        if let Some(next) = next_step {
+            Self::advance_logical_step_tx(transaction, next, start_sequence)?;
+        }
         #[cfg(any(test, feature = "test-hooks"))]
         if self.consume_request_start_fault(RequestStartFaultOperation::AfterCompletionInsert) {
             return Err(storage("fault injected: after request-start event insert"));
