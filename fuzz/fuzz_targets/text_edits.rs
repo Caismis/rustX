@@ -61,7 +61,6 @@ fuzz_target!(|data: &[u8]| {
         }
     );
 
-    // Insert one unique anchor at a scalar boundary, preserving the BOM.
     let mut source = text.replace('\0', "_");
     let pos = source.ceil_char_boundary(source.len() / 2);
     source.insert(pos, '\0');

@@ -637,7 +637,7 @@ it('WorkspaceFollowGlobal shows inherited values read-only with their native sou
   await expectNoWriteBeforeSave(subject);
 });
 
-it('projects the authoritative tools reread after generated workspace resets', async () => {
+it('shows the reread value and offers review after uncertain workspace resets', async () => {
   await fc.assert(fc.property(fc.constantFrom('ack', 'reject', 'unknown'), fc.constantFrom('direct', 'disabled', 'code_mode'),
     async (outcome, bash) => {
       let writing = false;
@@ -669,7 +669,6 @@ it('projects the authoritative tools reread after generated workspace resets', a
         }
         const native = subject.source.workspace!.authored!.agent!.tools!.native;
         await waitFor(() => {
-          // Review opens customization even when the lost write took effect.
           expect(screen.getByRole('switch', {name:'Follow global settings'}).getAttribute('aria-checked')).toBe(String(outcome === 'ack'));
           expect(screen.getByRole('combobox', {name:'Exposure for bash'}).getAttribute('data-value')).toBe(native?.bash ?? 'disabled');
         });

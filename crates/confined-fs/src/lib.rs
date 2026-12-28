@@ -957,25 +957,30 @@ mod tests {
 
     #[test]
     fn read_range_conflicts_when_the_path_is_replaced_between_opens() {
-        let (temporary, directory) = root();
-        let path = temporary.path().join("asset");
-        std::fs::write(&path, b"0123456789").unwrap();
-        let opens = std::cell::Cell::new(0_u32);
-        let open = |relative: &Path| {
-            let call = opens.get();
-            opens.set(call + 1);
-            if call == 1 {
-                std::fs::rename(&path, path.with_extension("retired")).unwrap();
-                std::fs::write(&path, b"swapped!").unwrap();
-            }
-            directory.file(relative)
-        };
-        assert_eq!(
-            read_range(Path::new("asset"), 0, 4, 8, None, open)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(opens.get(), 2);
+        for replacement in [b"swapped!".as_slice(), b"0123456789", b"abcdefghij"] {
+            let (temporary, directory) = root();
+            let asset = Path::new("asset");
+            let path = temporary.path().join(asset);
+            std::fs::write(&path, b"0123456789").unwrap();
+            let opens = std::cell::Cell::new(0_u32);
+            let result = read_range(asset, 0, 4, 8, None, |name| {
+                let call = opens.get();
+                opens.set(call + 1);
+                if call == 1 {
+                    std::fs::rename(&path, path.with_extension("retired"))?;
+                    std::fs::write(&path, replacement)?;
+                }
+                directory.file(name)
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(opens.get(), 2);
+            let current = read_range(asset, 0, 10, 10, None, |name| directory.file(name)).unwrap();
+            assert_eq!(
+                base64::engine::general_purpose::STANDARD
+                    .decode(current.data_base64)
+                    .unwrap(),
+                replacement
+            );
+        }
     }
 }

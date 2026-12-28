@@ -28,6 +28,33 @@ fn fuzz_replay_console_record() {
 }
 
 #[test]
+fn console_continuations_require_the_exact_utf8_byte_offset() {
+    let data = include_str!("../../../fuzz/corpus/code_mode_wire/console");
+    for (cut, _) in data.char_indices().skip(1) {
+        let first = json!({"offset": 0, "data": &data[..cut], "last": false});
+        for offset in [cut - 1, cut, cut + 1] {
+            let last = json!({"offset": offset, "data": &data[cut..], "last": true});
+            let mut stream = Vec::new();
+            for chunk in [&first, &last] {
+                rustx_execution_protocol::transport::write_record(&mut stream, chunk).unwrap();
+            }
+            let result = read_worker(&mut stream.as_slice());
+            if offset == cut {
+                assert_eq!(
+                    result.unwrap(),
+                    Some(WorkerMessage::Output {
+                        id: 7,
+                        output: Output::Console { line: "λ".into() },
+                    })
+                );
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            }
+        }
+    }
+}
+
+#[test]
 fn complete_replies_span_records_without_rounding_or_splitting_scalars() {
     let reply = HostMessage::Reply(rustx_code_mode_protocol::Delivery {
         sequence: 1,

@@ -498,6 +498,46 @@ async fn replacement_transport_revalidates_schema_and_coalesces_concurrent_fetch
 }
 
 #[tokio::test]
+async fn only_the_latest_reconnected_schema_can_authorize_dispatch() {
+    for intermediate in ["integer", "string"] {
+        for latest in ["integer", "string"] {
+            let fixture = Fixture::new().await;
+            let connection = fixture.connection();
+            let frozen = connection.discover_catalog().await.unwrap().remove(0);
+            for schema in [intermediate, latest] {
+                connection
+                    .acquire()
+                    .await
+                    .unwrap()
+                    .runtime()
+                    .close()
+                    .await
+                    .unwrap();
+                *fixture.peer.tool.lock().unwrap() = tool(schema);
+                assert_eq!(
+                    connection.discover_catalog().await.unwrap(),
+                    vec![CanonicalMcpTool::try_from(tool(schema)).unwrap()]
+                );
+            }
+            let result = fixture.execute(connection, frozen).await;
+            let compatible = latest == "string";
+            assert_eq!(
+                matches!(
+                    result.status,
+                    crate::tools::types::ToolExecutionStatus::Success
+                ),
+                compatible
+            );
+            assert_eq!(
+                fixture.peer.calls.load(Ordering::SeqCst),
+                usize::from(compatible)
+            );
+            assert_eq!(fixture.peer.handshakes.load(Ordering::SeqCst), 3);
+        }
+    }
+}
+
+#[tokio::test]
 async fn acquired_catalog_waiters_share_one_complete_live_discovery() {
     let fixture = Fixture::new().await;
     let connection = fixture.connection();

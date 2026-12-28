@@ -630,6 +630,26 @@ mod tests {
         assert_ne!(b.digest(), all.digest());
     }
 
+    proptest::proptest! {
+        #[test]
+        fn canonical_name_wire_identity_survives_only_valid_spellings(
+            name in "[a-z][a-z0-9_-]{0,63}",
+            invalid in "[^a-z0-9_-]",
+            position in 0usize..=64,
+        ) {
+            let decode = |raw: &str| serde_json::from_value::<SubagentName>(serde_json::json!(raw));
+            let parsed = decode(&name).unwrap();
+            assert_eq!(parsed.as_str(), name);
+            assert_eq!(serde_json::to_value(&parsed).unwrap(), name);
+            let mut corrupted = name.clone();
+            corrupted.insert_str(position.min(name.len()), &invalid);
+            assert!(decode(&corrupted).is_err());
+            let full = format!("{name:_<64}");
+            assert_eq!(decode(&full).unwrap().as_str(), full);
+            assert!(decode(&format!("{full}a")).is_err());
+        }
+    }
+
     #[test]
     fn canonical_names_reject_invalid_spellings_deterministically() {
         assert!(SubagentName::parse("explore").is_ok());

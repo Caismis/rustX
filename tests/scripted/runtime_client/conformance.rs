@@ -27,6 +27,22 @@
 
 use super::super::support::runtime_client_conformance as conformance;
 
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(8))]
+    #[test]
+    fn both_drivers_preserve_request_identity_across_attachments(
+        history in proptest::collection::vec(
+            (proptest::prop_oneof![1_u64..=3, proptest::num::u64::ANY], proptest::bool::ANY), 1..8,
+        ),
+    ) {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for factory in conformance::all_driver_factories() {
+                conformance::generated_attachments(factory.as_ref(), &history).await;
+            }
+        });
+    }
+}
+
 macro_rules! conformance_scenarios {
     ($($scenario:ident),* $(,)?) => {
         $(

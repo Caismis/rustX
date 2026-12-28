@@ -2172,7 +2172,6 @@ fn workflow_output_and_cancellation_have_one_linearized_winner() {
 fn loom_workflow_output_preserves_the_first_terminal_result() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    // These witnesses span schedules and never influence the race.
     let submitted = Arc::new(AtomicBool::new(false));
     let cancelled = Arc::new(AtomicBool::new(false));
     let output_won = submitted.clone();

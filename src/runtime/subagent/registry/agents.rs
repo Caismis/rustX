@@ -1991,10 +1991,8 @@ fn loom_resume_activity_stays_visible_until_the_last_guard_drops() {
         };
         assert_eq!(active(), Some(true));
 
-        // The registry mutex protects this witness. The second guard stays
-        // alive in the join handle until after the concurrent observation.
-        let reserved = loom::sync::Arc::new(Cell::new(false));
-        let witness = reserved.clone();
+        let second_acquired = loom::sync::Arc::new(Cell::new(false));
+        let witness = second_acquired.clone();
         let owner = registry.clone();
         let reserve = thread::spawn(move || {
             let _state = owner.state.lock().unwrap();
@@ -2011,7 +2009,7 @@ fn loom_resume_activity_stays_visible_until_the_last_guard_drops() {
         registry.with_activity(|active, _, _, _| {
             if !active {
                 assert!(releasing.load(Ordering::Relaxed));
-                assert!(!reserved.get());
+                assert!(!second_acquired.get());
             }
         });
         let second = reserve.join().unwrap();

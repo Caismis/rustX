@@ -51,12 +51,11 @@ it('delivers ordered changes and retirement across UTF-8 partitions through the 
     }), propertyRuns());
 });
 
-it('checks the decoded buffer limit when a complete change arrives with adjacent frames', async () => {
+it('loses a limit-sized change when the next frame shares the same read', async () => {
   const change = frame('changed', ids[0]).padStart(65536);
   const text = connected + change + frame('ended', ids[0]);
   const end = Buffer.byteLength(connected + change);
   expect(await observe(text, [connected.length, end])).toEqual({ready:true, changes:[ids[0]], status:['ended','unknown']});
-  // The current feed bounds the buffered chunk before splitting complete frames.
   expect(await observe(text, [connected.length, end + 1])).toEqual({ready:true, changes:[], status:['unknown','unknown']});
   expect(await observe(text, [])).toEqual({ready:false, changes:[], status:['unknown','unknown']});
 });
