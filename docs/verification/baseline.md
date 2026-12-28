@@ -14,7 +14,7 @@ The [replay tool](../../test-support/verification_faults.py) runs the selected o
 
 | Source | Case | Required observation | Severity |
 |---|---|---|---|
-| [#646](https://github.com/Caismis/rustX/pull/646) | header | A message near 16 KiB loses a renderable representation on reload | High |
+| [#646](https://github.com/Caismis/rustX/pull/646) | header | Skip the second capture near 16 KiB and check whether the body remains renderable | High |
 | [#652](https://github.com/Caismis/rustX/pull/652) | timeout | Default response start falls to 30 seconds | Normal |
 | [#653](https://github.com/Caismis/rustX/pull/653) | heartbeat | The parser loses a complete comment between data lines | Normal |
 | Targeted | eof | An incomplete scalar disappears at end of stream | Normal |
@@ -22,8 +22,9 @@ The [replay tool](../../test-support/verification_faults.py) runs the selected o
 | Targeted | cumulative | Many small chunks evade the total budget | High |
 | Targeted | budget | Editing a Goal budget to exactly the consumed count fails | Normal |
 | Targeted | stale | A stale revision authorizes mutation | High |
+| Follow-up to #646 | frontier | A dropped display claims that one block is already loaded | High |
 
-The first three cases restore a specific failure condition from the linked fixes. They do not revert unrelated parts of those changes. Severity here is a calibration classification. The sample estimates detection in the named owner tests only.
+The first three cases isolate conditions from the linked fixes. Severity here is a calibration classification. The sample estimates detection in the named owner tests only. The frontier case was added after the first header run and is reported separately.
 
 ```sh
 python3 test-support/verification_faults.py c23cfb615 /tmp/public-original
@@ -31,7 +32,7 @@ python3 test-support/verification_faults.py c23cfb615 /tmp/header-decoded --case
 python3 test-support/verification_faults.py HEAD /tmp/public-current
 ```
 
-The original header test tries to deserialize a wire integer directly as `u64`. It stops before checking the lost representation. The second command isolates that diagnostic by using the same domain decoder as the inbox and canonical tests. Keep its result separate from the unmodified baseline.
+With the header change, the original test tries to deserialize a wire integer directly as `u64`. The second command isolates that diagnostic by using the same domain decoder as the inbox and canonical tests. Both the clean and changed builds then pass. Dropping the second capture alone leaves a working blocks frontier in this sweep. The separate frontier mutation exercises loss of that protection.
 
 ## Independent sample and proposed study budget
 

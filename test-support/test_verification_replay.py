@@ -1,7 +1,12 @@
 import json
+import sys
 import unittest
+from pathlib import Path
 
-from verification_replay import BASE, HEAD, MERGE, costs, replay, verification
+from verification_replay import BASE, HEAD, MERGE, costs, replay
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.github/scripts'))
+import verification
 
 
 class VerificationReplayTest(unittest.TestCase):
@@ -29,7 +34,7 @@ class VerificationReplayTest(unittest.TestCase):
 
         def run():
             log = f'  PLAN: {json.dumps(plan)}\n  NEEDS: {json.dumps(needs, indent=2)}\nmore output'
-            return replay('pull_request', changes, log, HEAD, tested)
+            return replay(verification, 'pull_request', changes, log, HEAD, tested)
 
         report = run()
         self.assertEqual(report['selected'], ['notifications', *selected])
@@ -56,7 +61,7 @@ class VerificationReplayTest(unittest.TestCase):
         for job in failed:
             needs[job]['result'] = 'failure'
         log = f'  PLAN: {json.dumps(plan)}\n  NEEDS: {json.dumps(needs)}'
-        report = replay('schedule', [], log)
+        report = replay(verification, 'schedule', [], log)
         self.assertEqual(report['errors'], [f'{job}: selected for FULL but failure' for job in failed])
         self.assertEqual(set(report['excluded']), {'documentation-contracts', 'rust-platform-core',
                                                    'rust-platform-boundaries', 'desktop-macos'})

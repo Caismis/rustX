@@ -21,6 +21,8 @@ class Fault:
     refactored: tuple[str, str] | None = None
 
 
+BASELINE = "c23cfb6153eb39eb8e20c12f56977f9170661dad"
+HEADER_TESTS = "crates/rustx-durable/src/sqlite/observation_checkpoint_tests.rs"
 BUDGET = "crates/rustx-types/src/model/adapter/response_budget.rs"
 GOAL = "crates/rustx-types/src/goal_lifecycle.rs"
 FAULTS = (
@@ -87,11 +89,27 @@ def replay(root, fault, out):
         path.write_text(original)
 
 
+def install_baseline_tests(root):
+    for path in [HEADER_TESTS, GOAL, BUDGET, "crates/process-supervisor/src/output_text.rs"]:
+        original = subprocess.check_output(["git", "show", f"{BASELINE}:{path}"], text=True)
+        target = root / path
+        if path == HEADER_TESTS:
+            target.write_text(original)
+            continue
+        marker = "#[cfg(test)]\nmod tests {"
+        current = target.read_text()
+        if original.count(marker) != 1 or current.count(marker) != 1:
+            raise ValueError(f"Expected a single owner test module in {path}")
+        target.write_text(current.split(marker)[0] + marker + original.split(marker)[1])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("revision")
     parser.add_argument("out", type=Path)
     parser.add_argument("--case", choices=[fault.name for fault in FAULTS], action="append")
+    parser.add_argument("--baseline-tests", action="store_true",
+                        help="use the original owner assertions on the selected production revision")
     parser.add_argument("--domain-decoder", action="store_true",
                         help="also evaluate the old boundary assertion with its wire decoder repaired")
     args = parser.parse_args()
@@ -105,8 +123,10 @@ def main():
             subprocess.run(["tar", "-xm", "-C", root], stdin=archive.stdout, check=True)
             if archive.wait():
                 raise RuntimeError("Could not export revision")
+        if args.baseline_tests:
+            install_baseline_tests(root)
         if args.domain_decoder:
-            test = root / 'crates/rustx-durable/src/sqlite/observation_checkpoint_tests.rs'
+            test = root / HEADER_TESTS
             source = test.read_text()
             old = 'serde_json::from_value(value.clone()).unwrap()'
             if source.count(old) != 1:

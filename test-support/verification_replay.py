@@ -1,18 +1,26 @@
-"""Replay three pinned CI attempts against the checkout's verification policy."""
-
 import json
+import runpy
 import subprocess
-import sys
 from datetime import datetime
 from pathlib import Path
-
-sys.path.append(str(Path(__file__).resolve().parents[1] / '.github/scripts'))
-import verification
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 BASELINE = 'c23cfb6153eb39eb8e20c12f56977f9170661dad'
 HEAD = '358c2f6d193f5285b2547b2d348f966290ecdda1'
 BASE = '9d0dfce5caa8327a7761af1cc2987cf2cf9a4cc4'
 MERGE = '0a1a613baf86b7d0fbb985c85756954b9209d114'
+
+
+def baseline_policy():
+    source = subprocess.check_output(
+        ['git', 'show', f'{BASELINE}:.github/scripts/verification.py'],
+        cwd=Path(__file__).resolve().parents[1],
+    )
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / 'verification.py'
+        path.write_bytes(source)
+        return SimpleNamespace(**runpy.run_path(str(path)))
 
 
 def github(path):
@@ -29,7 +37,7 @@ def costs(run, jobs):
     return wall.total_seconds(), round(seconds / 60, 2)
 
 
-def replay(event, changes, log, head=None, tested=None):
+def replay(verification, event, changes, log, head=None, tested=None):
     historical = json.loads(log.split('  PLAN: ', 1)[1].splitlines()[0])
     needs, _ = json.JSONDecoder().raw_decode(log.split('  NEEDS: ', 1)[1])
     results = {job: need['result'] for job, need in needs.items()}
@@ -37,9 +45,11 @@ def replay(event, changes, log, head=None, tested=None):
     for key in ('profile', 'risk', 'surfaces', 'browser'):
         if planned[key] != historical[key]:
             raise ValueError(f'{key} differs from recorded plan')
-    # The older FAST run predates formal-verification and skipped the retired rust-fast lane.
-    if head == HEAD and results.get('rust-fast') == 'skipped':
-        del results['rust-fast']
+    retired = {HEAD: {'rust-fast'}}
+    for job in retired.get(head, set()):
+        if results.get(job) != 'skipped':
+            raise ValueError(f'unexpected historical result for {job}')
+        del results[job]
     selected = [job for job, enabled in planned['run'].items() if enabled]
     if set(selected) != {job for job, enabled in historical['run'].items() if enabled}:
         raise ValueError('job selection differs from recorded plan')
@@ -61,7 +71,7 @@ def replay(event, changes, log, head=None, tested=None):
     return report
 
 
-def sample(run_id, event):
+def sample(verification, run_id, event):
     path = f'actions/runs/{run_id}/attempts/1'
     run = json.loads(github(path))
     page = json.loads(github(path + '/jobs?per_page=100'))
@@ -81,7 +91,7 @@ def sample(run_id, event):
         changes = [{'path': f['filename'], 'status': f['status']} for f in files]
     if run['head_sha'] != (head or BASELINE):
         raise ValueError('unexpected run revision')
-    report = replay(event, changes, log, head, tested)
+    report = replay(verification, event, changes, log, head, tested)
     verdict = 'failure' if report['errors'] else 'success'
     if verdict != gate['conclusion']:
         raise ValueError(f"{run_id}: replay disagrees with Merge verification")
@@ -97,5 +107,6 @@ def sample(run_id, event):
 
 
 if __name__ == '__main__':
+    policy = baseline_policy()
     for run_id, event in [(47062219635, 'pull_request'), (51716324941, 'push'), (52183983960, 'schedule')]:
-        print(json.dumps(sample(run_id, event), indent=2))
+        print(json.dumps(sample(policy, run_id, event), indent=2))

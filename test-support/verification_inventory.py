@@ -1,5 +1,3 @@
-"""Summarize the Phase 1 FULL artifacts and tracked source at their revision."""
-
 import json
 import subprocess
 import sys

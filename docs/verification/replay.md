@@ -10,12 +10,10 @@ The [baseline planner and gate](../../.github/scripts/verification.py) at `c23cf
 
 ## Reproduce the results
 
-Run these commands at the repository root with the baseline `verification.py`, Python 3.12 and authenticated GitHub CLI access to Actions metadata and logs in `Caismis/rustX`. The recorded versions were Python 3.12.3 and gh 2.105.0.
+Run these commands at the repository root with the baseline Git object, Python 3.12 and authenticated GitHub CLI access to Actions metadata and logs in `Caismis/rustX`. The recorded versions were Python 3.12.3 and gh 2.105.0.
 
 ```sh
-policy=$(mktemp -d)
-git show c23cfb6153eb39eb8e20c12f56977f9170661dad:.github/scripts/verification.py > "$policy/verification.py"
-PYTHONPATH="$policy" python3 -B test-support/verification_replay.py
+python3 -B test-support/verification_replay.py
 python3 -B test-support/test_verification_replay.py
 python3 -B .github/scripts/test_verification.py
 ```
