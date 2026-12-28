@@ -368,7 +368,6 @@
         "../../locale/react",
         "../../locale/translation",
         "../../presentation/primitives/HoverCard",
-        "../../presentation/primitives/Marquee",
         "../../presentation/primitives/TerminalBlock",
         "../../presentation/primitives/Tooltip",
         "../../presentation/primitives/icons",
@@ -383,7 +382,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "6f6755e0e95d7c13116c8ad64e52537d456e14e9d2dbba70c9dbc0edc487c7c2"
+      "local_sha256": "dd563c6091b537b43d0a7e26d7b481af343dbb9ee294f56de746b01856d24d92"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",

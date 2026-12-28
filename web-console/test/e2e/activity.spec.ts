@@ -1,4 +1,5 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+import { textContrast } from './text-contrast';
 import { captureEvidence } from './screenshot';
 const fixtureOrigin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
 
@@ -101,8 +102,10 @@ test('header Jobs remain visible on native settlement, clear ended output and re
   await expect(page.locator('[data-jobs-running]')).toHaveCount(0);
   await expect(section.getByRole('region')).toHaveCount(3);
   await page.evaluate(() => window.activityFixture.settle('job-0'));
-  await expect(section.getByRole('region', { name: 'Job Task 1' })).toBeVisible();
-
+  await section.getByRole('region', { name: 'Job Task 1' }).locator('[data-job-row]').hover();
+  const done = page.locator('[data-session-panel-details] [data-state="done"]');
+  await expect(done).toBeVisible();
+  expect((await textContrast(done))[0]!.ratio).toBeGreaterThanOrEqual(3);
   await section.getByRole('region', { name: 'Job Task 1' }).getByRole('button', { expanded: false }).click();
   await expect(section.getByText('Final output job-0')).toBeVisible();
   await section.getByRole('region', { name: 'Job Task 1' }).getByRole('button', { expanded: true }).focus();
@@ -205,12 +208,27 @@ test('Trace shows the Job launch and delivered Context without a lifecycle row',
   expect(errors).toEqual([]);
 });
 
+async function checkJobPreview(page: Page) {
+  const row = page.locator('[data-session-panel] [data-job-row]').first();
+  await row.hover();
+  const details = page.locator('[data-session-panel-details]');
+  await expect(details).toBeVisible();
+  await expect(details).toContainText('Check the build <safely>');
+  await expect(details.locator('code')).toHaveText('printf authoritative-command');
+  const samples = await textContrast(details.locator(':scope > div, code'));
+  expect(samples).toHaveLength(3);
+  expect(Math.min(...samples.map(sample => sample.ratio))).toBeGreaterThanOrEqual(4.5);
+  await expect(row.locator('[data-job-label]')).not.toHaveAttribute('data-marquee');
+}
+
 test('dark task menu stays within a narrow viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${fixtureOrigin}/test/fixtures/activity.html?theme=dark`);
   await page.locator('[data-session-panel-toggle]').click();
   const panel = page.locator('[data-session-panel]');
   await expect(panel).toHaveAttribute('data-session-panel', 'overlay');
+  await checkJobPreview(page);
+  await page.mouse.move(0, 0);
   await panel.getByRole('button', { name: /Show live output of/ }).click();
   await expect(panel.getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
   await expect(panel.locator('[data-terminal] [data-state]')).toHaveCount(0);
@@ -273,11 +291,7 @@ test('header Jobs stream live output, fold past ten rows, and show hover details
   const panel = page.locator('[data-session-panel]');
   const section = panel.locator('[data-session-panel-section="background-jobs"]');
   await expect(section.getByRole('heading', { name: 'Background jobs', level: 2 })).toBeVisible();
-  await section.locator('[data-job-row]').first().hover();
-  const details = page.locator('[data-session-panel-details]');
-  await expect(details).toBeVisible();
-  await expect(details).toContainText('Check the build <safely>');
-  await expect(details).toContainText('printf authoritative-command');
+  await checkJobPreview(page);
   await section.getByRole('button', { name: 'Show live output of Check the build <safely>' }).click();
   await expect(section.getByText('live-stream-marker')).toBeVisible();
   await expect(section.getByText('… earlier output dropped …')).toBeVisible();

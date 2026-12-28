@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 DeepSeek. MIT. JobListAction task rows adapted to native Jobs; see PROVENANCE.md. */
 import { readJob, regressesJob } from '../../client/job-observation';
 import { useReadSnapshot } from '../useReadSnapshot';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import type { RuntimeClientJob, TraceTiming } from '../../../../protocol/app-server/v106';
 import type { AppServerClient } from '../../client/app-server';
 import { jobResultOutput } from '../../bindings/jobs';
@@ -12,7 +12,6 @@ import { useLiveJobOutput } from './useLiveJobOutput';
 import { relativeTime } from '../../presentation/primitives/relative-time';
 import { JobStateDot } from './JobStateDot';
 import { HoverCard } from '../../presentation/primitives/HoverCard';
-import { MarqueeText, useHoverMarquee } from '../../presentation/primitives/Marquee';
 import { TerminalBlock } from '../../presentation/primitives/TerminalBlock';
 import { Tooltip } from '../../presentation/primitives/Tooltip';
 import { IconChevronDownOutline14, IconClockOutline16, IconStopFill16 } from '../../presentation/primitives/icons';
@@ -45,8 +44,6 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
   const stop = useActivityRequest({ client, sessionId });
   const [retry, setRetry] = useState(0), [showFailure, setShowFailure] = useState(false);
   const [onStop, setOnStop] = useState(false);
-  const labelRef = useRef<HTMLSpanElement>(null);
-  const marquee = useHoverMarquee(labelRef);
   const summaryId = useId();
 
   useEffect(() => {
@@ -123,13 +120,13 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
 
   const body = <>
     <span className={backgroundJobsCss.glyph}><JobStateDot state={dot} cancelled={value.state === 'cancelled'}/></span>
-    <MarqueeText ref={labelRef} className={backgroundJobsCss.labelCls} data-job-label="">{label}</MarqueeText>
+    <span className={backgroundJobsCss.labelCls} data-job-label="">{label}</span>
     <span id={summaryId} className={backgroundJobsCss.visuallyHidden}>{`${value.tool_name} · ${stateText}`}</span>
     {durationCell}
   </>;
 
   const row = (
-    <div className={observable ? `${backgroundJobsCss.rowLine} ${backgroundJobsCss.rowInteractive}` : backgroundJobsCss.rowLine} data-job-row="" {...marquee}>
+    <div className={observable ? `${backgroundJobsCss.rowLine} ${backgroundJobsCss.rowInteractive}` : backgroundJobsCss.rowLine} data-job-row="">
       {observable
         ? <button type="button" className={backgroundJobsCss.row} aria-expanded={expanded} aria-label={tx(expanded ? 'common:activity.job-collapse' : 'common:activity.job-expand', { label })} aria-describedby={summaryId} onClick={onToggle}>{body}</button>
         : <span className={backgroundJobsCss.row} aria-describedby={summaryId}>{body}</span>}
@@ -164,19 +161,19 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
       content={
         <div className={backgroundJobsCss.hoverDetails} data-session-panel-details="">
           <div className={backgroundJobsCss.hoverLine}>{description || value.tool_name}</div>
-          {value.bash && <code className="line-clamp-4 whitespace-pre-wrap wrap-anywhere font-mono text-xs">{command.slice(0, 200)}{command.length > 200 && '…'}</code>}
+          {value.bash && <code className={backgroundJobsCss.hoverCommand}>{command.slice(0, 200)}{command.length > 200 && '…'}</code>}
           <div className={backgroundJobsCss.hoverStatus}>
-            <JobStateDot state={dot} cancelled={value.state === 'cancelled'}/>
-            <span>{stateText}</span>
-          </div>
-          {durationText !== undefined && (
-            <div className={backgroundJobsCss.hoverFacts}>
+            <span className={backgroundJobsCss.hoverFact}>
+              <JobStateDot state={dot} cancelled={value.state === 'cancelled'}/>
+              <span>{stateText}</span>
+            </span>
+            {durationText !== undefined && (
               <span className={backgroundJobsCss.hoverFact} data-fact="duration">
                 <span className={backgroundJobsCss.hoverFactIcon} aria-hidden="true"><IconClockOutline16 size={14}/></span>
                 {durationText}
               </span>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       }
     />

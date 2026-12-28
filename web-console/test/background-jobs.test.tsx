@@ -395,7 +395,7 @@ it('marks nonzero exit codes with warning dot and keeps outputless settled rows 
   expect(within(cleanRegion).queryByRole('button')).toBeNull();
 });
 
-it('streams live job output with gap/error notices and reveals hover card and marquee', async () => {
+it('streams live job output with gap/error notices and reveals the hover card without moving the task label', async () => {
   vi.useFakeTimers({ now: 1_700_000_010_000 });
   vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: query === '(any-hover: hover)' })));
   const server = new Server();
@@ -416,12 +416,12 @@ it('streams live job output with gap/error notices and reveals hover card and ma
     Object.defineProperty(label, 'scrollWidth', { value: 300, configurable: true });
     Object.defineProperty(label, 'clientWidth', { value: 180, configurable: true });
     fireEvent.pointerEnter(row, { pointerType: 'mouse' });
-    expect(label.hasAttribute('data-marquee')).toBe(true);
-    expect(label.style.getPropertyValue('--dsh-marquee-range')).toBe('120px');
+    expect(label.hasAttribute('data-marquee')).toBe(false);
     act(() => { vi.advanceTimersByTime(500); });
     const card = document.querySelector('[data-session-panel-details]') as HTMLElement;
     expect(card).toBeTruthy();
-    expect(card.textContent).toContain('stream');
+    expect(card.textContent).toContain('Run stream');
+    expect(card.querySelector('code')?.textContent).toBe('echo stream');
     expect(card.textContent).toContain('running');
     const stop = screen.getByRole('button', { name: 'Stop task Run stream' });
     fireEvent.pointerEnter(stop, { pointerType: 'mouse' });
