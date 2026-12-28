@@ -698,6 +698,8 @@ test('Session configuration banner: preparing, waiting and failed, compact and o
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(failed.getByRole('button', { name: 'Open Workspace Settings — /workspace/B' })).toBeVisible();
   await expectNoHorizontalOverflow(page);
+  await page.mouse.move(200, 500);
+  await expect(page.getByRole('tooltip')).toHaveCount(0);
   await expectStableScreenshot(page.locator('#session-view > header'), 'session-banner-failed-mobile-dark.png');
   await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
 });
