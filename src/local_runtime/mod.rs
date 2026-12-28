@@ -53,6 +53,7 @@ mod probes;
 pub mod process;
 mod resource_directory;
 pub mod schemas;
+pub mod search;
 pub mod session;
 pub(crate) mod session_activity;
 pub mod session_controller;

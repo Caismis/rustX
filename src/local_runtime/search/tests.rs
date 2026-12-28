@@ -1,0 +1,790 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustx_durable::history::{
+    CompactionRetirement, ConversationHistoryScope, LineageSegment, PhysicalMessageRecord,
+    RetiredPartition,
+};
+use rustx_types::message::content::{FileReference, ImageReference, TextBlock, UploadedFileRef};
+use rustx_types::message::types::{
+    AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, ContextKind, InboundKind,
+    MessageBlock, ReasoningBlock, RefusalBlock, ToolCallOccurrenceRef, ToolMessageBlock,
+    UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_types::runtime::identity::{
+    ArtifactId, CheckpointId, ConversationId, MessageId, SessionId, SessionNodeId, ToolCallId,
+    ToolId,
+};
+use rustx_types::tools::session_files::{SessionFileReference, SessionFileScope};
+use rustx_types::tools::types::{
+    CODE_MODE_TOOL_ID, ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
+};
+use serde_json::json;
+use tempfile::TempDir;
+
+use super::{
+    APPLICATION_ID, BatchApplyOutcome, ConversationSearchScope, CrossSessionSearchScope,
+    DocumentPartKind, ExtractedSearchDocument, GAP_TOKEN, LineageEdge, LineageVisibility,
+    MAX_QUERY_BYTES, MAX_QUERY_TERMS, QueryPolicy, RankingMode, RetirementFilter, RewindOutcome,
+    SearchError, SearchExcerpt, SearchIndexStore, SearchMessageRole, SearchQueryRequest,
+    SearchScope, TOKEN_BREAK, USER_VERSION, build_plain_excerpt, compile_query, extract_documents,
+    redact_secrets, split_cjk,
+};
+
+fn uuid_v7_from_tag(tag: &str) -> String {
+    let mut bytes = [0u8; 16];
+    for (idx, b) in tag.bytes().enumerate() {
+        bytes[idx % 16] ^= b.rotate_left(u32::try_from(idx % 8).expect("mod 8"));
+        bytes[(idx + 7) % 16] = bytes[(idx + 7) % 16].wrapping_add(b.wrapping_mul(31));
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x70;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    uuid::Uuid::from_bytes(bytes).to_string()
+}
+
+fn session(id: &str) -> SessionId {
+    SessionId::new(format!("ses_{}", uuid_v7_from_tag(id)))
+}
+
+fn conv(id: &str) -> ConversationId {
+    ConversationId::new(format!("conv_{}", uuid_v7_from_tag(id)))
+}
+
+fn node(id: &str) -> SessionNodeId {
+    SessionNodeId::new(format!("node_{}", uuid_v7_from_tag(id)))
+}
+
+fn msg(id: &str) -> MessageId {
+    MessageId::new(id)
+}
+
+fn make_doc(
+    session_id: &str,
+    conversation_id: &str,
+    entry_id: u64,
+    committed_at_ms: i64,
+    plain_text: &str,
+) -> ExtractedSearchDocument {
+    let message_id = msg(&format!("m-{session_id}-{conversation_id}-{entry_id}"));
+    ExtractedSearchDocument {
+        session_id: session(session_id),
+        source_conversation_id: conv(conversation_id),
+        entry_id,
+        message_ordinal: entry_id,
+        message_id: message_id.clone(),
+        anchor_message_id: message_id,
+        committed_at_ms,
+        role: SearchMessageRole::User,
+        part_kind: DocumentPartKind::Text,
+        part_index: 0,
+        tool_name: None,
+        tool_id: None,
+        tool_call_id: None,
+        tool_occurrence: None,
+        plain_text: plain_text.to_owned(),
+    }
+}
+
+fn apply_docs(
+    store: &SearchIndexStore,
+    session_id: &str,
+    conversation_id: &str,
+    after_entry_id: u64,
+    examined_through: u64,
+    documents: Vec<ExtractedSearchDocument>,
+) -> BatchApplyOutcome {
+    let rev = store.current_revision().expect("revision");
+    store
+        .apply_batch(
+            &super::IndexBatch {
+                session_id: session(session_id),
+                conversation_id: conv(conversation_id),
+                index_epoch: rev.index_epoch,
+                expected_generation: 0,
+                after_entry_id,
+                examined_through,
+                documents,
+            },
+            |_| true,
+        )
+        .expect("apply_batch")
+}
+
+fn uncompacted_scope(
+    session_id: &str,
+    conversation_id: &str,
+    readable_end_entry: u64,
+    readable_end_ordinal: u64,
+) -> ConversationSearchScope {
+    ConversationSearchScope {
+        session_id: session(session_id),
+        history: ConversationHistoryScope {
+            conversation_id: conv(conversation_id),
+            checkpoint_id: None,
+            readable_end_entry,
+            readable_end_ordinal,
+            segments: vec![LineageSegment {
+                conversation_id: conv(conversation_id),
+                entry_through: readable_end_entry,
+                is_local: true,
+            }],
+            retirement: CompactionRetirement::NoCompaction,
+        },
+        before_ordinal: None,
+        retirement_filter: RetirementFilter::AllVisible,
+        roles: None,
+        include_tools: true,
+        since_ms: None,
+        until_ms: None,
+        exclude_message_ids: Vec::new(),
+    }
+}
+
+fn search_req(query: &str, policy: QueryPolicy, scope: SearchScope) -> SearchQueryRequest {
+    SearchQueryRequest {
+        query: query.to_owned(),
+        policy,
+        ranking: RankingMode::StrictBm25,
+        scope,
+        offset: 0,
+        limit: 20,
+        include_month_buckets: false,
+        expected_revision: None,
+    }
+}
+
+fn assert_valid_highlights(excerpt: &SearchExcerpt) {
+    assert!(!excerpt.text.contains(TOKEN_BREAK));
+    assert!(!excerpt.text.contains(GAP_TOKEN));
+    assert!(!excerpt.text.contains('\u{E001}'));
+    assert!(!excerpt.text.contains('\u{E002}'));
+    let mut prev_end = 0;
+    for (idx, span) in excerpt.highlights.iter().enumerate() {
+        assert!(span.start < span.end, "empty span {span:?}");
+        assert!(span.end <= excerpt.text.len(), "span {span:?} out of bounds");
+        assert!(excerpt.text.is_char_boundary(span.start));
+        assert!(excerpt.text.is_char_boundary(span.end));
+        if idx > 0 {
+            assert!(span.start >= prev_end, "overlapping spans");
+        }
+        prev_end = span.end;
+    }
+}
+
+fn make_record(
+    conversation_id: &str,
+    entry_id: u64,
+    ordinal: u64,
+    committed_at_ms: i64,
+    message: MessageBlock,
+    programmatic_child_tool_ids: BTreeMap<ContentBlockIndex, Vec<ToolId>>,
+) -> PhysicalMessageRecord {
+    PhysicalMessageRecord {
+        source_conversation_id: conv(conversation_id),
+        entry_id,
+        message_ordinal: ordinal,
+        message_id: message.id().clone(),
+        committed_at_ms,
+        message,
+        programmatic_child_tool_ids,
+    }
+}
+
+fn empty_tool_result(status: ToolExecutionStatus) -> ToolExecutionResult {
+    ToolExecutionResult {
+        todo_effects: Vec::new(),
+        workflow: None,
+        status,
+        content: Vec::new(),
+        duration_ms: 10,
+        exit_code: None,
+        artifacts: Vec::new(),
+        deliveries: Vec::new(),
+        truncation: None,
+        managed_output: None,
+    }
+}
+
+fn seed_unicode_store(dir: &TempDir) -> (SearchIndexStore, SearchScope) {
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).expect("open");
+    let ts = 1_766_928_000_000_i64;
+    let docs = vec![
+        make_doc("s1", "c1", 1, ts, "Rust异步编程2026指南"),
+        make_doc("s1", "c1", 2, ts + 1, "数据压缩算法很好"),
+        make_doc("s1", "c1", 3, ts + 2, "解压，缩小体积"),
+        make_doc("s1", "c1", 4, ts + 3, "おいしいラーメンを食べた"),
+        make_doc("s1", "c1", 5, ts + 4, "ｵｲｼｲﾗｰﾒﾝを食べた"),
+        make_doc("s1", "c1", 6, ts + 5, "か\u{3099}っこうに行く"),
+        make_doc("s1", "c1", 7, ts + 6, "cafe\u{0301} latté menu"),
+        make_doc(
+            "s1",
+            "c1",
+            8,
+            ts + 7,
+            "literal <mark>tag</mark> \u{001F} \u{E000}gap\u{E000} \u{E001}fake\u{E002} \u{FDD0} end",
+        ),
+        make_doc("s1", "c1", 9, ts + 8, "foo_bar baz hello"),
+    ];
+    apply_docs(&store, "s1", "c1", 0, 9, docs);
+    (store, SearchScope::Conversation(uncompacted_scope("s1", "c1", 9, 9)))
+}
+
+#[test]
+fn cjk_unicode_gaps_and_combining_marks() {
+    let dir = TempDir::new().expect("tempdir");
+    let (store, scope) = seed_unicode_store(&dir);
+
+    let mixed = store
+        .search(&search_req("Rust异步编程2026", QueryPolicy::Strict, scope.clone()))
+        .expect("mixed search");
+    assert_eq!(mixed.total_unique_messages, 1);
+    assert_eq!(mixed.hits[0].entry_id, 1);
+    assert_valid_highlights(&mixed.hits[0].excerpt);
+    assert_ne!(mixed.hits[0].excerpt.highlights, []);
+
+    for policy in [QueryPolicy::Strict, QueryPolicy::Relaxed] {
+        let query = if matches!(policy, QueryPolicy::Strict) {
+            "压缩"
+        } else {
+            "压缩 missingword"
+        };
+        let page = store
+            .search(&search_req(query, policy, scope.clone()))
+            .expect("cjk gap search");
+        assert_eq!(page.hits.iter().map(|h| h.entry_id).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(page.relaxed_applied, matches!(policy, QueryPolicy::Relaxed));
+        let highlighted: String = page.hits[0]
+            .excerpt
+            .highlights
+            .iter()
+            .map(|sp| &page.hits[0].excerpt.text[sp.start..sp.end])
+            .collect();
+        assert_eq!(highlighted, "压缩");
+        assert_valid_highlights(&page.hits[0].excerpt);
+    }
+
+    for (query, expected_entry) in [
+        ("ラーメン", 4),
+        ("ﾗｰﾒﾝ", 5),
+        ("がっこう", 6),
+        ("café", 7),
+        ("cafe\u{0301}", 7),
+        ("foo_bar", 9),
+    ] {
+        let page = store
+            .search(&search_req(query, QueryPolicy::Strict, scope.clone()))
+            .expect("unicode search");
+        assert_eq!(page.hits.iter().map(|h| h.entry_id).collect::<Vec<_>>(), vec![expected_entry], "query={query}");
+        assert_valid_highlights(&page.hits[0].excerpt);
+    }
+
+    assert!(split_cjk("解压，缩小").contains(GAP_TOKEN));
+    assert!(split_cjk("\u{0301}a").contains('\u{0301}'));
+}
+
+#[test]
+fn query_injection_limits_and_marker_safety() {
+    let dir = TempDir::new().expect("tempdir");
+    let (store, scope) = seed_unicode_store(&dir);
+
+    let marker = store
+        .search(&search_req("fake", QueryPolicy::Strict, scope.clone()))
+        .expect("marker collision");
+    assert_eq!(marker.hits.iter().map(|h| h.entry_id).collect::<Vec<_>>(), vec![8]);
+    assert!(marker.hits[0].excerpt.text.contains("<mark>tag</mark>"));
+    assert!(marker.hits[0].excerpt.text.contains('\u{FDD0}'));
+    assert_valid_highlights(&marker.hits[0].excerpt);
+
+    for raw in [
+        "foo\0bar",
+        "\"unclosed phrase",
+        "NEAR",
+        "foo NEAR bar",
+        "hello NOT baz",
+        "indexed_text:hello",
+        "(hello)",
+        "OR hello OR",
+        "baz^",
+    ] {
+        let _ = store
+            .search(&search_req(raw, QueryPolicy::Strict, scope.clone()))
+            .unwrap_or_else(|err| panic!("query `{raw}` failed: {err}"));
+    }
+    assert_eq!(
+        store
+            .search(&search_req("indexed_text:hello", QueryPolicy::Strict, scope.clone()))
+            .expect("column injection")
+            .total_unique_messages,
+        0
+    );
+    assert_eq!(
+        store
+            .search(&search_req("hello NOT absent", QueryPolicy::Strict, scope.clone()))
+            .expect("NOT literal")
+            .total_unique_messages,
+        0
+    );
+    let prefix = store
+        .search(&search_req("压*", QueryPolicy::Strict, scope))
+        .expect("cjk prefix");
+    assert!(prefix.hits.iter().any(|h| h.entry_id == 2));
+
+    assert!(matches!(compile_query(&"a".repeat(MAX_QUERY_BYTES + 1)), Err(SearchError::QueryTooLarge { .. })));
+    assert!(matches!(compile_query(&vec!["term"; MAX_QUERY_TERMS + 1].join(" ")), Err(SearchError::QueryTooLarge { .. })));
+
+    let long_marked = format!("{}\u{E001}s\u{E002}压{TOKEN_BREAK}缩\u{E002}s\u{E001}{}", "前".repeat(80), "后".repeat(80));
+    let clipped = build_plain_excerpt(&long_marked, "\u{E001}s\u{E002}", "\u{E002}s\u{E001}", 40);
+    assert!(clipped.text.starts_with('…') && clipped.text.ends_with('…'));
+    let hit_text: String = clipped.highlights.iter().map(|sp| &clipped.text[sp.start..sp.end]).collect();
+    assert_eq!(hit_text, "压缩");
+    assert_valid_highlights(&clipped);
+}
+
+#[test]
+fn extraction_user_and_context_allowlist() {
+    let user_msg = MessageBlock::User(UserMessageBlock {
+        id: msg("u1"),
+        content: vec![
+            UserContentBlock::Text(TextBlock { text: "please check report".to_owned() }),
+            UserContentBlock::UploadedFile(UploadedFileRef { batch_id: "b1".to_owned(), name: "quarterly.pdf".to_owned() }),
+            UserContentBlock::File(FileReference {
+                artifact_id: ArtifactId::new("a1"),
+                name: Some("summary.csv".to_owned()),
+                mime_type: Some("text/csv".to_owned()),
+                description: None,
+            }),
+            UserContentBlock::RuntimeArchive(TextBlock { text: "SECRET_ARCHIVE_TEXT".to_owned() }),
+            UserContentBlock::Image(ImageReference { artifact_id: ArtifactId::new("img1"), alt: Some("IMG_ALT_IGNORED".to_owned()) }),
+        ],
+        source: UserSource::Human,
+        kind: InboundKind::Message,
+        timestamp: None,
+    });
+    let user_docs = extract_documents(&session("s1"), &make_record("c1", 1, 1, 100, user_msg, BTreeMap::new()));
+    assert_eq!(
+        user_docs.iter().map(|d| (d.part_kind, d.plain_text.as_str())).collect::<Vec<_>>(),
+        vec![
+            (DocumentPartKind::Text, "please check report"),
+            (DocumentPartKind::UploadName, "quarterly.pdf"),
+            (DocumentPartKind::UploadName, "summary.csv"),
+        ]
+    );
+
+    let context_msg = MessageBlock::User(UserMessageBlock {
+        id: msg("ctx1"),
+        content: vec![UserContentBlock::Text(TextBlock { text: "runtime context ignored".to_owned() })],
+        source: UserSource::Runtime,
+        kind: InboundKind::Context(ContextKind::NativeEnvironment),
+        timestamp: None,
+    });
+    assert_eq!(
+        extract_documents(&session("s1"), &make_record("c1", 2, 2, 101, context_msg, BTreeMap::new())),
+        []
+    );
+}
+
+#[test]
+fn extraction_assistant_redaction_recall_and_dedup() {
+    let assistant_msg = MessageBlock::Assistant(AssistantMessageBlock {
+        id: msg("a1"),
+        aborted: false,
+        content: vec![
+            AssistantContentBlock::Text(TextBlock { text: "running checks".to_owned() }),
+            AssistantContentBlock::Reasoning(ReasoningBlock {
+                origin: None,
+                text: Some("PRIVATE_REASONING".to_owned()),
+                provider_state: None,
+            }),
+            AssistantContentBlock::ToolCall(ToolCall {
+                id: ToolCallId::new("tc-bash"),
+                tool_id: ToolId::new("tool-bash"),
+                name: "bash".to_owned(),
+                arguments: json!({
+                    "command": "curl -H 'Authorization: Bearer supersecret' https://example.com",
+                    "description": "check API with Bearer tok123 and sk-live999999 and API_KEY=mysecret"
+                }),
+                arguments_error: None,
+            }),
+            AssistantContentBlock::ToolCall(ToolCall {
+                id: ToolCallId::new("tc-write"),
+                tool_id: ToolId::new("tool-write"),
+                name: "write".to_owned(),
+                arguments: json!({"path": "src/main.rs", "content": "PRIVATE_FILE_CONTENT"}),
+                arguments_error: None,
+            }),
+            AssistantContentBlock::ToolCall(ToolCall {
+                id: ToolCallId::new("tc-mcp"),
+                tool_id: ToolId::new("mcp.custom"),
+                name: "custom_lookup".to_owned(),
+                arguments: json!({"secret_arg": "DO_NOT_INDEX_MCP_ARG"}),
+                arguments_error: None,
+            }),
+            AssistantContentBlock::ToolCall(ToolCall {
+                id: ToolCallId::new("tc-recall-direct"),
+                tool_id: ToolId::new("native.conversation_search"),
+                name: "conversation_search".to_owned(),
+                arguments: json!({"query": "RECALL_DIRECT"}),
+                arguments_error: None,
+            }),
+            AssistantContentBlock::ToolCall(ToolCall {
+                id: ToolCallId::new("tc-cm-child"),
+                tool_id: ToolId::new(CODE_MODE_TOOL_ID),
+                name: "run_code".to_owned(),
+                arguments: json!({"description": "benign label", "code": "return 1;"}),
+                arguments_error: None,
+            }),
+            AssistantContentBlock::ToolCall(ToolCall {
+                id: ToolCallId::new("tc-cm-script"),
+                tool_id: ToolId::new(CODE_MODE_TOOL_ID),
+                name: "run_code".to_owned(),
+                arguments: json!({"description": "script recall", "code": "await tools.conversation_read({id: 'x'})"}),
+                arguments_error: None,
+            }),
+            AssistantContentBlock::Refusal(RefusalBlock { text: "cannot comply".to_owned() }),
+        ],
+    });
+    let mut children = BTreeMap::new();
+    children.insert(ContentBlockIndex::new(6), vec![ToolId::new("native.conversation_search")]);
+    let docs = extract_documents(&session("s1"), &make_record("c1", 3, 3, 102, assistant_msg, children));
+    let texts: Vec<&str> = docs.iter().map(|d| d.plain_text.as_str()).collect();
+    for forbidden in [
+        "PRIVATE_REASONING", "curl", "supersecret", "tok123", "sk-live999999", "mysecret",
+        "PRIVATE_FILE_CONTENT", "DO_NOT_INDEX_MCP_ARG", "RECALL_DIRECT", "benign label", "script recall",
+    ] {
+        assert!(!texts.iter().any(|t| t.contains(forbidden)), "leaked {forbidden}");
+    }
+    let bash_doc = docs.iter().find(|d| d.tool_call_id.as_ref().map(ToolCallId::as_str) == Some("tc-bash")).expect("bash");
+    assert_eq!(bash_doc.tool_occurrence.as_ref().unwrap().block_index, ContentBlockIndex::new(2));
+    assert!(bash_doc.plain_text.contains("[REDACTED]"));
+    let write_doc = docs.iter().find(|d| d.tool_call_id.as_ref().map(ToolCallId::as_str) == Some("tc-write")).expect("write");
+    assert_eq!(write_doc.plain_text, "write src/main.rs");
+    assert_eq!(write_doc.tool_occurrence.as_ref().unwrap().block_index, ContentBlockIndex::new(3));
+    let mcp_doc = docs.iter().find(|d| d.tool_call_id.as_ref().map(ToolCallId::as_str) == Some("tc-mcp")).expect("mcp");
+    assert_eq!(mcp_doc.plain_text, "custom_lookup");
+
+    let dir = TempDir::new().expect("tempdir");
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).expect("open");
+    apply_docs(&store, "s1", "c1", 0, 3, docs);
+    let page = store
+        .search(&search_req("check OR write", QueryPolicy::Strict, SearchScope::Conversation(uncompacted_scope("s1", "c1", 3, 3))))
+        .expect("dedup");
+    assert_eq!(page.total_unique_messages, 1);
+    assert_eq!(page.hits[0].message_id, msg("a1"));
+    assert_eq!(page.hits[0].anchor_message_id, msg("a1"));
+}
+
+#[test]
+fn extraction_tool_result_identity_and_secret_redaction() {
+    let mut result = empty_tool_result(ToolExecutionStatus::Failed {
+        error: "boom sk-secret9999".to_owned(),
+    });
+    result.content = vec![ToolResultContent::Text(TextBlock { text: "RAW_STDOUT_NEVER_INDEXED".to_owned() })];
+    result.artifacts.push(FileReference {
+        artifact_id: ArtifactId::new("art1"),
+        name: Some("trace.log".to_owned()),
+        mime_type: None,
+        description: None,
+    });
+    result.deliveries.push(SessionFileReference {
+        scope: SessionFileScope { conversation_id: conv("c1"), device: "1".to_owned(), inode: "2".to_owned() },
+        snapshot: None,
+        path: "out/report.md".to_owned(),
+        name: "report.md".to_owned(),
+        description: None,
+        mime_type: "text/markdown".to_owned(),
+    });
+    let tool_msg = MessageBlock::Tool(ToolMessageBlock {
+        id: msg("t1"),
+        occurrence: ToolCallOccurrenceRef::new(msg("a1"), ContentBlockIndex::new(2)),
+        tool_call_id: ToolCallId::new("tc-bash"),
+        tool_id: ToolId::new("tool-bash"),
+        result: Arc::new(result),
+    });
+    let tool_docs = extract_documents(&session("s1"), &make_record("c1", 4, 4, 103, tool_msg, BTreeMap::new()));
+    assert_eq!(tool_docs.len(), 1);
+    assert_eq!(tool_docs[0].message_id, msg("t1"));
+    assert_eq!(tool_docs[0].anchor_message_id, msg("a1"));
+    assert_eq!(tool_docs[0].part_kind, DocumentPartKind::ToolResult);
+    assert_eq!(tool_docs[0].tool_occurrence.as_ref().unwrap().block_index, ContentBlockIndex::new(2));
+    assert!(!tool_docs[0].plain_text.contains("RAW_STDOUT_NEVER_INDEXED"));
+    assert!(!tool_docs[0].plain_text.contains("sk-secret9999"));
+    assert!(tool_docs[0].plain_text.contains("trace.log") && tool_docs[0].plain_text.contains("report.md"));
+
+    let mut recall_result = empty_tool_result(ToolExecutionStatus::Failed { error: "failed".to_owned() });
+    recall_result.content = vec![ToolResultContent::Json { value: json!({"tool": "conversation_search", "hits": []}) }];
+    let recall_msg = MessageBlock::Tool(ToolMessageBlock {
+        id: msg("t2"),
+        occurrence: ToolCallOccurrenceRef::new(msg("a1"), ContentBlockIndex::new(6)),
+        tool_call_id: ToolCallId::new("tc-cm-child"),
+        tool_id: ToolId::new(CODE_MODE_TOOL_ID),
+        result: Arc::new(recall_result),
+    });
+    assert_eq!(extract_documents(&session("s1"), &make_record("c1", 5, 5, 104, recall_msg, BTreeMap::new())), []);
+
+    assert!(!redact_secrets("Bearer abcdef").contains("abcdef"));
+    assert!(!redact_secrets("https://alice:pw@example.com").contains("pw"));
+    assert!(!redact_secrets("DB_PASSWORD=hunter2").contains("hunter2"));
+    assert!(!redact_secrets("ghp_1234567890").contains("1234567890"));
+    assert!(!redact_secrets("AKIA12345678").contains("12345678"));
+}
+
+#[test]
+fn scope_before_limit_months_recency_and_frequencies() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).expect("open");
+    let jan_ts = 1_735_689_600_000_i64;
+    let mar_ts = 1_740_787_200_000_i64;
+    let now_ts = mar_ts + 86_400_000;
+
+    apply_docs(&store, "other-session", "c-other", 0, 1, vec![make_doc("other-session", "c-other", 1, mar_ts, "needle needle needle needle")]);
+    apply_docs(&store, "s1", "c-sibling", 0, 1, vec![make_doc("s1", "c-sibling", 1, mar_ts, "needle needle needle needle")]);
+    apply_docs(
+        &store,
+        "s1",
+        "c1",
+        0,
+        5,
+        vec![
+            make_doc("s1", "c1", 1, jan_ts, "needle rareterm alpha"),
+            make_doc("s1", "c1", 2, jan_ts + 1000, "needle common alpha"),
+            make_doc("s1", "c1", 3, mar_ts, "needle common beta"),
+            make_doc("s1", "c1", 4, mar_ts + 1000, "needle common beta extra"),
+            make_doc("s1", "c1", 5, mar_ts + 2000, "rareterm filler filler filler filler filler filler filler filler filler"),
+        ],
+    );
+
+    let active_through_base = BTreeSet::from([2]);
+    let mut scope = uncompacted_scope("s1", "c1", 4, 4);
+    scope.history.checkpoint_id = Some(CheckpointId::new("cp1"));
+    scope.history.retirement = CompactionRetirement::Compacted {
+        checkpoint_id: CheckpointId::new("cp1"),
+        base_frontier: 3,
+        checkpoint_original_ids: BTreeSet::new(),
+        checkpoint_original_ordinals: active_through_base.clone(),
+        retired_partition: RetiredPartition::NonContiguous {
+            base_frontier: 3,
+            active_through_base,
+        },
+    };
+    scope.retirement_filter = RetirementFilter::RetiredOnly;
+
+    let mut req = search_req("needle", QueryPolicy::Strict, SearchScope::Conversation(scope.clone()));
+    req.limit = 1;
+    req.include_month_buckets = true;
+    req.ranking = RankingMode::RecencyWeightedBm25 { now_ms: now_ts, half_life_days: 7.0 };
+    let page = store.search(&req).expect("retired search");
+    assert_eq!(page.total_unique_messages, 2);
+    assert!(page.has_more);
+    assert_eq!(page.hits[0].entry_id, 3);
+    assert_eq!(page.by_month, BTreeMap::from([("2025-01".to_owned(), 1), ("2025-03".to_owned(), 1)]));
+
+    let mut active_scope = scope.clone();
+    active_scope.retirement_filter = RetirementFilter::ActiveOnly;
+    let active_page = store.search(&search_req("needle", QueryPolicy::Strict, SearchScope::Conversation(active_scope))).expect("active");
+    assert_eq!(active_page.hits.iter().map(|h| h.entry_id).collect::<BTreeSet<_>>(), BTreeSet::from([2, 4]));
+
+    let freqs = store
+        .count_term_message_frequencies(&scope, &["needle".to_owned(), "rareterm".to_owned(), "missing".to_owned()])
+        .expect("freqs");
+    assert_eq!(freqs.counts, BTreeMap::from([("missing".to_owned(), 0), ("needle".to_owned(), 2), ("rareterm".to_owned(), 1)]));
+
+    let cross = store
+        .search(&SearchQueryRequest {
+            query: "needle".to_owned(),
+            policy: QueryPolicy::Strict,
+            ranking: RankingMode::StrictBm25,
+            scope: SearchScope::Sessions(CrossSessionSearchScope {
+                authorized_sessions: vec![session("s1")],
+                include_tools: true,
+                roles: None,
+                since_ms: None,
+                until_ms: None,
+            }),
+            offset: 0,
+            limit: 2,
+            include_month_buckets: false,
+            expected_revision: None,
+        })
+        .expect("cross");
+    assert_eq!(cross.total_unique_messages, 5);
+    assert!(cross.hits.iter().all(|h| h.session_id == session("s1")));
+
+    let mut relaxed_req = search_req("rareterm missingword", QueryPolicy::Relaxed, SearchScope::Conversation(uncompacted_scope("s1", "c1", 5, 5)));
+    relaxed_req.ranking = RankingMode::RecencyWeightedBm25 { now_ms: now_ts, half_life_days: 1.0 };
+    let relaxed = store.search(&relaxed_req).expect("relaxed");
+    assert!(relaxed.relaxed_applied);
+    assert_eq!(relaxed.hits[0].entry_id, 1);
+
+    let mut prefix_scope = uncompacted_scope("s1", "c1", 5, 5);
+    prefix_scope.history.retirement = CompactionRetirement::Compacted {
+        checkpoint_id: CheckpointId::new("cp2"),
+        base_frontier: 2,
+        checkpoint_original_ids: BTreeSet::new(),
+        checkpoint_original_ordinals: BTreeSet::new(),
+        retired_partition: RetiredPartition::ContinuousPrefix { retired_before_ordinal: 3 },
+    };
+    prefix_scope.retirement_filter = RetirementFilter::RetiredOnly;
+    prefix_scope.before_ordinal = Some(2);
+    let prefix_page = store.search(&search_req("needle", QueryPolicy::Strict, SearchScope::Conversation(prefix_scope))).expect("prefix");
+    assert_eq!(prefix_page.hits.iter().map(|h| h.entry_id).collect::<Vec<_>>(), vec![1]);
+
+    let mut stale = search_req("needle", QueryPolicy::Strict, SearchScope::Conversation(scope));
+    stale.expected_revision = Some(super::IndexRevision { index_epoch: "wrong".to_owned(), revision: 0 });
+    assert!(matches!(store.search(&stale), Err(SearchError::StaleRevision { .. })));
+}
+
+#[test]
+fn lifecycle_reopen_readonly_rebuild_and_transient_preserves_db() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("search/index.sqlite");
+    let store = SearchIndexStore::open_or_create(&db_path).expect("create");
+    let first_epoch = store.current_revision().expect("rev").index_epoch;
+    apply_docs(&store, "s1", "c1", 0, 1, vec![make_doc("s1", "c1", 1, 1000, "persistent token")]);
+    drop(store);
+
+    let reopened = SearchIndexStore::open_or_create(&db_path).expect("reopen");
+    assert_eq!(reopened.current_revision().expect("rev").index_epoch, first_epoch);
+    let ro = SearchIndexStore::open_readonly(&db_path).expect("open_readonly");
+    assert_eq!(
+        ro.search(&search_req("persistent", QueryPolicy::Strict, SearchScope::Conversation(uncompacted_scope("s1", "c1", 1, 1)))).expect("ro").total_unique_messages,
+        1
+    );
+    assert!(matches!(ro.purge_session(&session("s1")), Err(SearchError::Unavailable(_))));
+    drop(ro);
+    drop(reopened);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(fs::metadata(db_path.parent().expect("parent")).expect("dir").permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&db_path).expect("file").permissions().mode() & 0o777, 0o600);
+    }
+
+    {
+        let locker = rusqlite::Connection::open(&db_path).expect("locker");
+        locker.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; UPDATE index_meta SET value = value WHERE key = 'revision';").expect("lock");
+        let err = SearchIndexStore::open_or_rebuild_with_timeout(&db_path, Duration::from_millis(20));
+        assert!(matches!(err, Err(SearchError::TransientStorage(_))));
+        locker.execute_batch("ROLLBACK; PRAGMA locking_mode = NORMAL;").expect("unlock");
+    }
+    let intact = SearchIndexStore::open_or_create(&db_path).expect("intact");
+    assert_eq!(intact.current_revision().expect("rev").index_epoch, first_epoch);
+    drop(intact);
+
+    let raw = rusqlite::Connection::open(&db_path).expect("raw");
+    raw.execute_batch(&format!("PRAGMA user_version = {};", USER_VERSION + 1)).expect("bump");
+    drop(raw);
+    assert!(matches!(SearchIndexStore::open_or_create(&db_path), Err(SearchError::IncompatibleFormat(_))));
+    let epoch2 = SearchIndexStore::open_or_rebuild(&db_path).expect("rebuild ver").current_revision().expect("rev").index_epoch;
+    assert_ne!(epoch2, first_epoch);
+
+    let raw = rusqlite::Connection::open(&db_path).expect("raw");
+    raw.execute_batch(&format!("PRAGMA application_id = {};", APPLICATION_ID + 1)).expect("bad app");
+    drop(raw);
+    assert!(matches!(SearchIndexStore::open_or_create(&db_path), Err(SearchError::IncompatibleFormat(_))));
+    let epoch3 = SearchIndexStore::open_or_rebuild(&db_path).expect("rebuild app").current_revision().expect("rev").index_epoch;
+    assert_ne!(epoch3, epoch2);
+
+    fs::write(&db_path, b"not a sqlite database").expect("corrupt");
+    assert!(matches!(SearchIndexStore::open_or_create(&db_path), Err(SearchError::IndexCorrupt(_))));
+    let epoch4 = SearchIndexStore::open_or_rebuild(&db_path).expect("rebuild corrupt").current_revision().expect("rev").index_epoch;
+    assert_ne!(epoch4, epoch3);
+}
+
+#[test]
+fn batch_state_machine_rewind_and_purge() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).expect("open");
+    let epoch = store.current_revision().expect("rev").index_epoch;
+
+    assert!(matches!(
+        apply_docs(&store, "s1", "c1", 0, 5, vec![make_doc("s1", "c1", 2, 100, "entry two"), make_doc("s1", "c1", 5, 200, "entry five")]),
+        BatchApplyOutcome::Applied { examined_through: 5, inserted_documents: 2, .. }
+    ));
+    assert_eq!(apply_docs(&store, "s1", "c1", 0, 5, Vec::new()), BatchApplyOutcome::AlreadyCovered { current_through: 5 });
+    assert_eq!(apply_docs(&store, "s1", "c1", 7, 10, Vec::new()), BatchApplyOutcome::GapRejected { current_through: 5 });
+    assert!(matches!(
+        apply_docs(&store, "s1", "c1", 2, 8, vec![make_doc("s1", "c1", 5, 200, "entry five"), make_doc("s1", "c1", 7, 300, "entry seven")]),
+        BatchApplyOutcome::Applied { examined_through: 8, inserted_documents: 1, .. }
+    ));
+    assert!(matches!(apply_docs(&store, "s1", "c1", 8, 12, Vec::new()), BatchApplyOutcome::Applied { examined_through: 12, inserted_documents: 0, .. }));
+
+    assert_eq!(
+        store.apply_batch(&super::IndexBatch { session_id: session("s1"), conversation_id: conv("c1"), index_epoch: "old".to_owned(), expected_generation: 0, after_entry_id: 12, examined_through: 13, documents: Vec::new() }, |_| true).expect("stale epoch"),
+        BatchApplyOutcome::StaleEpoch
+    );
+    assert_eq!(
+        store.apply_batch(&super::IndexBatch { session_id: session("s1"), conversation_id: conv("c1"), index_epoch: epoch.clone(), expected_generation: 99, after_entry_id: 12, examined_through: 13, documents: Vec::new() }, |_| true).expect("stale gen"),
+        BatchApplyOutcome::StaleGeneration { current_generation: 0 }
+    );
+    assert_eq!(
+        store.apply_batch(&super::IndexBatch { session_id: session("s2"), conversation_id: conv("c2"), index_epoch: epoch.clone(), expected_generation: 0, after_entry_id: 0, examined_through: 1, documents: Vec::new() }, |_| false).expect("live false"),
+        BatchApplyOutcome::SessionDeleted
+    );
+
+    assert!(matches!(store.rewind_conversation(&session("s1"), &conv("c1"), &epoch, 0, 5).expect("rewind"), RewindOutcome::Rewound { examined_through: 5, generation: 1, removed_documents: 1, .. }));
+    assert_eq!(store.rewind_conversation(&session("s1"), &conv("c1"), "old", 1, 2).expect("stale epoch"), RewindOutcome::StaleEpoch);
+    assert_eq!(store.rewind_conversation(&session("s1"), &conv("c1"), &epoch, 0, 2).expect("stale gen"), RewindOutcome::StaleGeneration { current_generation: 1 });
+    assert_eq!(store.rewind_conversation(&session("s1"), &conv("c1"), &epoch, 1, 5).expect("not ahead"), RewindOutcome::NotAhead { current_through: 5 });
+    assert_eq!(store.cursor_state(&session("s1"), &conv("c1")).expect("cursor").unwrap().generation, 1);
+    assert_eq!(store.search(&search_req("seven", QueryPolicy::Strict, SearchScope::Conversation(uncompacted_scope("s1", "c1", 12, 5)))).expect("rewound").total_unique_messages, 0);
+
+    let _ = store.purge_session(&session("s1")).expect("purge");
+    assert_eq!(store.rewind_conversation(&session("s1"), &conv("c1"), &epoch, 1, 2).expect("deleted rewind"), RewindOutcome::SessionDeleted);
+    assert_eq!(
+        store.apply_batch(&super::IndexBatch { session_id: session("s1"), conversation_id: conv("c1"), index_epoch: epoch, expected_generation: 1, after_entry_id: 5, examined_through: 6, documents: Vec::new() }, |_| true).expect("deleted batch"),
+        BatchApplyOutcome::SessionDeleted
+    );
+    assert_eq!(store.search(&search_req("entry", QueryPolicy::Strict, SearchScope::Conversation(uncompacted_scope("s1", "c1", 10, 5)))).expect("purged").total_unique_messages, 0);
+}
+
+#[test]
+fn recursive_lineage_visibility_cutoff() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).expect("open");
+    store
+        .upsert_conversation_lineages(
+            &session("s1"),
+            &[
+                LineageEdge { conversation_id: conv("root"), parent_conversation_id: None, parent_through_entry: None, retired: false },
+                LineageEdge { conversation_id: conv("mid"), parent_conversation_id: Some(conv("root")), parent_through_entry: Some(80), retired: false },
+                LineageEdge { conversation_id: conv("leaf"), parent_conversation_id: Some(conv("mid")), parent_through_entry: Some(30), retired: false },
+                LineageEdge { conversation_id: conv("sibling"), parent_conversation_id: Some(conv("root")), parent_through_entry: Some(50), retired: false },
+            ],
+        )
+        .expect("lineage");
+
+    let (root_conv, mid_conv, leaf_conv, sibling_conv) = (conv("root"), conv("mid"), conv("leaf"), conv("sibling"));
+    let mapper = |cid: &ConversationId| {
+        if *cid == root_conv {
+            Some(node("n-root"))
+        } else if *cid == mid_conv {
+            Some(node("n-mid"))
+        } else if *cid == leaf_conv {
+            Some(node("n-leaf"))
+        } else if *cid == sibling_conv {
+            Some(node("n-sibling"))
+        } else {
+            None
+        }
+    };
+
+    assert_eq!(
+        store.resolve_source_lineage(&session("s1"), &node("n-leaf"), &conv("leaf"), &conv("leaf"), 10, mapper).expect("local"),
+        LineageVisibility::ActiveLocal { node_id: node("n-leaf"), conversation_id: conv("leaf") }
+    );
+    assert_eq!(
+        store.resolve_source_lineage(&session("s1"), &node("n-leaf"), &conv("leaf"), &conv("root"), 30, mapper).expect("inherited"),
+        LineageVisibility::ActiveInherited { active_node_id: node("n-leaf"), active_conversation_id: conv("leaf"), source_conversation_id: conv("root"), cutoff_entry: 30 }
+    );
+    assert_eq!(
+        store.resolve_source_lineage(&session("s1"), &node("n-leaf"), &conv("leaf"), &conv("root"), 31, mapper).expect("past cutoff"),
+        LineageVisibility::InactiveBranch { source_node_id: Some(node("n-root")), source_conversation_id: conv("root") }
+    );
+    assert_eq!(
+        store.resolve_source_lineage(&session("s1"), &node("n-leaf"), &conv("leaf"), &conv("sibling"), 10, mapper).expect("sibling"),
+        LineageVisibility::InactiveBranch { source_node_id: Some(node("n-sibling")), source_conversation_id: conv("sibling") }
+    );
+}

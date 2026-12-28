@@ -1,0 +1,28 @@
+//! Shared, fork-aware, rebuildable conversation search index.
+//!
+//! All SQLite handles and query internals stay private inside [`store`]. Public
+//! callers interact strictly through rustX domain types.
+
+pub mod extract;
+pub mod query;
+mod store;
+pub mod text;
+pub mod types;
+
+pub use extract::{extract_documents, is_recall_tool, redact_secrets};
+pub use query::{CompiledQuery, MAX_QUERY_BYTES, MAX_QUERY_TERMS, compile_query, compile_single_term};
+pub use store::{APPLICATION_ID, FORMAT_ID, SearchIndexStore, TOKENIZER_ID, USER_VERSION};
+pub use text::{
+    DEFAULT_EXCERPT_MAX_CHARS, GAP_TOKEN, TOKEN_BREAK, build_plain_excerpt, is_cjk_char,
+    is_combining_mark, sanitize_input_text, split_cjk,
+};
+pub use types::{
+    BatchApplyOutcome, ConversationSearchScope, CrossSessionSearchScope, CursorState,
+    DocumentPartKind, ExtractedSearchDocument, HighlightSpan, IndexBatch, IndexRevision,
+    LineageEdge, LineageVisibility, QueryPolicy, RankingMode, RetirementFilter, RewindOutcome,
+    SearchError, SearchExcerpt, SearchHit, SearchMessageRole, SearchPage, SearchQueryRequest,
+    SearchScope, TermFrequencyReport, ToolOccurrenceAnchor,
+};
+
+#[cfg(test)]
+mod tests;
