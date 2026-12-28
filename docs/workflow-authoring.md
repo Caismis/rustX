@@ -16,11 +16,13 @@ Unused malformed resources produce bounded diagnostics without preventing unrela
 Session mutations, probe flags, runtime-state paths and Tool/Skill launch
 overrides are rejected by this command grammar.
 
-The version-2 report contains `workflow.id`, `source`, typed `admission`, and an
+The version-2 report contains `workflow.id`, `source`, `timeout_seconds`,
+`requestable`, typed `admission`, and an
 optional compiled `program` explanation. Argument and authoring errors exit 2.
 Well-formed inspection exits 3 because provider execution readiness remains
-unresolved. Disabled dependencies produce incomplete validity. Enabled static
-admission never grants invocation approval or certifies provider connectivity.
+unresolved. Both `unprepared` and `disabled` yield incomplete validity. Only
+the former allows a request to prepare the missing connections. An enabled
+program still requires approval under the caller’s policy.
 
 ## One authority
 
@@ -46,7 +48,7 @@ retains its own frozen admitted program after later resource publication.
 
 ## Diagnostics and explanation
 
-Disabled admission carries deterministic node paths such as
+Unprepared and disabled admission carry deterministic node paths such as
 `block.nodes.inspect.selector` and native `WorkflowDependencyFailure` facts.
 Tool reasons distinguish an undefined source, undefined/unprepared
 source, preparation failure and exact Tool absent from a ready source. Agent
@@ -247,15 +249,9 @@ prove that this transaction committed. The author can close the confirmation,
 inspect the current file and explicitly start a new operation; the old operation
 is never replayed.
 
-Each card carries a switch that enables the file for Sessions. The listing
-reports `enabled` per file (named by the scope's own `agent.workflows`) and the
-scope's `rustx.toml` revision (`configuration_revision`); the switch sends one
-`workflow_enabled` configuration mutation against that revision, directly for
-Global and through the Product Host for a Workspace, then lists again. A Global
-file is enabled in every Workspace, a Workspace file in its own. A file that
-fails its check shows off and cannot be switched; the runtime never admits it,
-so a file that fails after it was enabled is off until it is fixed. While the
-scope's `rustx.toml` does not parse there is no revision and no switch works.
+The library lists discovered files. Open a diagnostic to repair the referenced
+role, method or definition. Saving the repair refreshes availability. A workflow
+starts only through a permitted invocation or a scheduled occurrence.
 
 IDs follow the native `WorkflowId` rule. Paths are resolved by native code
 relative to the scope's admitted directory handle: traversal, absolute paths,
@@ -482,12 +478,9 @@ Agent can also call it from code. With `code_mode`, only scripts can call it.
 An Agent with Code Mode off cannot call a `code_mode` Workflow. An Agent in
 code-only mode calls either kind from code.
 
-New files record the chosen mode explicitly. Servers before App Server v98
-reject either value as an unknown field. Restore older files before rollback
-and disable script-only workflows until their restrictions can be enforced.
-
-The library switch controls membership separately. Neither choice grants
-permission, enables a disabled Workflow, or changes scheduled execution.
+New files record the chosen mode explicitly. Discovery adds the effective
+file to the library. Exposure controls how a caller can request it. Native
+admission and scheduled execution still enforce their own checks.
 
 ### Writing, revisions and conflicts
 
@@ -750,7 +743,7 @@ connection, Session, WorkflowRun, interaction waiter/request, runtime-state writ
 | Missing/non-admitted roles, invalid binding/type/budget, zero effects, no authority | `cfg237_check_explain_zero_effects_precise_errors_and_authority`, `src/local_runtime/launch_tests.rs` |
 | Exact root/nested graph paths through final Diagnostic, zero effects for check/explain | `cfg237_graph_paths_reach_diagnostics_with_zero_side_effects`, same file |
 | Edge endpoints/ports, later duplicates, deterministic cycle residual, description and structural node paths | `authored_paths` tests, `src/runtime/workflow/tests/authored_paths.rs` |
-| Online schema unresolved versus disabled source | `cfg237_online_schema_unresolved_and_disabled_source_are_distinct`, same file |
+| Cold source remains requestable during offline inspection | `cfg237_cold_workflow_is_requestable_but_offline_inspection_is_incomplete`, `src/local_runtime/launch_tests.rs` |
 | Nested branch schema/scope failures, parser coordinates, compiler agreement | `cfg237_nested_paths_parser_locations_and_compiler_agreement`, same file |
 | Output bound and honest omission | `cfg237_workflow_projection_omission_preserves_validity_and_size_bound`, same file |
 | Loop body scope, loop count bounds, break condition and broken control | `cfg237_loop_and_control_failures_keep_authored_paths`, `src/runtime/workflow/tests/templates.rs` |

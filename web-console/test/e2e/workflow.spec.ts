@@ -163,3 +163,43 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
   } catch (error) { console.error(fixture.diagnostics()); throw error; }
   finally { await stopDogfoodPage(page, fixture, passed); }
 });
+
+test('a template discovers its copied workflow in two workspaces and runs only after a conversation request', async ({ page }) => {
+  const fixture = await startDogfood('web_workflow_conformance');
+  let passed = false;
+  try {
+    const host = fixture.workspaceHost.host;
+    const catalog = await host.listWorkspaces();
+    const source = catalog.workspaces.find(row => row.displayName === 'Workspace A')!;
+    const preview = await host.inspectTemplate(catalog, source.id);
+    expect(preview.files).toEqual(expect.arrayContaining(['.agents/agents/reviewer.md', '.agents/workflows/review_pr.yaml']));
+    expect(preview.missingSetup).toEqual([]);
+    await host.setTemplateEligibility(catalog, source.id, true, preview.revision);
+    for (const displayName of ['First copy', 'Second copy']) {
+      const id = await host.createManagedWorkspace(await host.listWorkspaces(), {
+        displayName, sourceId: source.id, revision: preview.revision, operationId: crypto.randomUUID(),
+      });
+      const copy = (await host.listWorkspaces()).workspaces.find(row => row.id === id)!;
+      const file = '.agents/workflows/review_pr.yaml';
+      expect(readFileSync(join(copy.displayPath, file), 'utf8')).toBe(readFileSync(join(fixture.workspaceA, file), 'utf8'));
+      expect((await host.inspectTemplate(await host.listWorkspaces(), id)).missingSetup).toEqual([]);
+    }
+    const session = await createBoundSession(fixture, 'Second copy');
+    await routeWorkspaceHost(page, fixture);
+    await page.goto('/');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    await openExistingSession(page, session);
+    expect((await fixture.control('requests')).requests).toHaveLength(0);
+    await page.getByLabel('Message', { exact: true }).fill('workflow conformance request');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await fixture.gate('workflow-child-admitted');
+    const run = page.locator('[data-workflow-run-id]');
+    await expect(run).toHaveCount(1);
+    await expect(run).toContainText('review_pr');
+    await expect(run).toContainText(/elapsed .* left .* (Workflow|Caller) limit/);
+    await fixture.release('workflow-child-admitted');
+    await expect(page.getByText('workflow conformance complete', { exact: true })).toBeVisible();
+    expect((await fixture.control('requests')).requests).toHaveLength(3);
+    passed = true;
+  } finally { await stopDogfoodPage(page, fixture, passed); }
+});

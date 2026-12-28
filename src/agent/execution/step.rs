@@ -659,6 +659,30 @@ impl<'a> AgentExecution<'a> {
                 }
             }
             if !has_tool_calls {
+                if self.cancellation.is_cancelled() {
+                    let reason = self.cancellation.reason();
+                    let _ = workflow_output.cancel(reason);
+                    return Some(Terminal::Cancelled { reason });
+                }
+                if let Err(terminal) = self.check_activation_budget() {
+                    return Some(terminal);
+                }
+                match self.store.consume_workflow_correction() {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return Some(Terminal::Failed {
+                            failure: AttemptFailure::Runtime {
+                                error: RuntimeError::MissingWorkflowOutput,
+                            },
+                        });
+                    }
+                    Err(error) => {
+                        return Some(self.durable_failure_terminal(
+                            "consume workflow output correction",
+                            &error,
+                        ));
+                    }
+                }
                 self.malformed_tool_batches = 0;
                 self.reject_workflow_output_turn(
                     "Workflow Agent execution must terminate with workflow_output(value), not ordinary Assistant text",

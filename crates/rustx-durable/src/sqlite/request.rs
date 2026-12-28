@@ -112,6 +112,17 @@ impl RequestStore for SqliteConversationStore {
         activation_budget(&*self.lock()?)
     }
 
+    fn consume_workflow_correction(&self) -> Result<bool, ConversationStoreError> {
+        self.lock()?
+            .execute_cached(
+                "UPDATE conversations SET record=json_set(record,'$.workflow_correction',1)
+             WHERE rowid=rustx_conversation_row() AND record->>'$.workflow_correction' IS NULL",
+                [],
+            )
+            .map(|changed| changed == 1)
+            .map_err(|error| super::sqlite_error(&error, format!("workflow correction: {error}")))
+    }
+
     fn direct_declarations(
         &self,
     ) -> Result<Option<crate::DirectDeclarations>, ConversationStoreError> {

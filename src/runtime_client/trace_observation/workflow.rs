@@ -255,6 +255,7 @@ mod tests {
             crate::runtime::identity::ConversationId::generate();
         variants[1].instance.block.run.invocation += 1;
         variants[2].instance.block.run.origin = crate::runtime::workflow::WorkflowRunOrigin::Tool {
+            occurrence: None,
             attempt_id: crate::runtime::identity::AttemptId::new("other-attempt"),
         };
         variants[3]

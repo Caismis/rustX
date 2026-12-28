@@ -5,7 +5,6 @@ import type { WorkflowEdit, WorkflowSource } from '../../../../protocol/app-serv
 import { analysisMatches } from '../../../../protocol/app-server/workflow-analysis';
 import type { AppServerClient } from '../../client/app-server';
 import type { CatalogScope } from '../../client/tool-catalog';
-import { writeMembership } from '../membership-write';
 import { bindToolCatalog } from '../tool-catalog';
 import { isOutcomeUncertain, RequestNotDispatched, RpcFailure } from '../../client/errors';
 import type { WorkspaceAuthorityObservation } from '../../workspaces/authority';
@@ -105,9 +104,6 @@ export interface WorkflowScopePort {
   analyze(id: string, document: WorkflowFileDocument, generation: string, query?: WorkflowAnalysisQuery, owns?: () => boolean): Promise<WorkflowAnalysisReport>;
   /** One whole-file write. Its acknowledgement and its reread are separate. */
   write(id: string, expectedRevision: string, edit: WorkflowEdit): Promise<WorkflowCommit>;
-  /** Enable or disable one file for this scope's Sessions, against the
-   * revision of the scope's `rustx.toml` its listing was read at. */
-  enable(id: string, expectedRevision: string, enabled: boolean, target: WorkflowLibrary['target']): Promise<string>;
 }
 
 const replaced = (write: boolean) => new WorkflowOperationError(write ? { kind: 'uncertain', message: 'server_replaced' } : { kind: 'unavailable', message: 'server_replaced' });
@@ -170,16 +166,6 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
     return withWorkflowOperation(client, dispatch, owns);
   };
   const toolCatalog: ToolCatalogPage = (...query) => read(() => toolPage(...query));
-  const enable = async (target: WorkflowLibrary['target'], expected: string, list: WorkflowScopePort['list'],
-    dispatch: (revision: string) => Promise<{ revision: string }>) => {
-    const receipt = await writeMembership(client, target, 'workflow', expected, async () => {
-      const observed = await list();
-      if (!observed.configuration_revision || (target.kind === 'workspace' &&
-        (observed.target.kind !== 'workspace' || observed.target.directory !== target.directory))) throw replaced(false);
-      return observed.configuration_revision;
-    }, revision => attempt(true, () => dispatch(revision)));
-    return receipt.revision;
-  };
   if (scope.kind === 'workspace') {
     const { workspaceId } = scope;
     const list = () => read(async () => (await viaHost(workspaceId, { kind: 'list' })).library);
@@ -195,10 +181,6 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
       }),
       check: (id, document) => read(async () => (await viaHost(workspaceId, { kind: 'check', id, document })).report),
       write: (id, expected_revision, edit) => write(async () => (await viaHost(workspaceId, { kind: 'write', id, expected_revision, edit })).commit),
-      enable: async (id, expected, enabled, target) => {
-        if (target.kind !== 'workspace') throw replaced(false);
-        return enable(target, expected, list, expected_revision => viaHost(workspaceId, { kind: 'enable', id, expected_revision, enabled, expected_directory: target.directory }));
-      },
     };
   }
   const target = { kind: 'user' as const };
@@ -228,9 +210,5 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
       catch (error) { reread = { status: 'failed', error: error instanceof Error ? error.message : String(error) }; }
       return { acknowledgement: { revision: acknowledgement.revision, configuration_revision: acknowledgement.configuration_revision ?? null }, reread };
     }),
-    enable: (id, expected, enabled) => enable(target, expected, list, expected_revision =>
-      client.request({ method: 'configuration/sourceWrite', params: { target, expected_revision, mutation: enabling(id, enabled) } }, 'sources_written', undefined, current)),
   };
 }
-
-const enabling = (id: string, enabled: boolean) => ({ kind: 'config' as const, mutation: { unit: 'workflow_enabled' as const, id, enabled } });

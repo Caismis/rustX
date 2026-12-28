@@ -126,7 +126,8 @@ impl Serialize for RunHeader<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         let run = self.0;
-        let mut value = serializer.serialize_struct("WorkflowRunView", 12)?;
+        let mut value = serializer.serialize_struct("WorkflowRunView", 13)?;
+        value.serialize_field("deadline", &run.deadline)?;
         value.serialize_field("id", &run.id)?;
         value.serialize_field("workflow_id", &run.workflow_id)?;
         value.serialize_field("program_digest", &run.program_digest)?;
@@ -185,6 +186,7 @@ mod tests {
             revision: WorkflowRevision(7),
             omitted_runs: 3,
             runs: vec![WorkflowRunView {
+                deadline: None,
                 id: node.block.run,
                 workflow_id: node.block.definition.workflow_id,
                 program_digest: "d".repeat(64),

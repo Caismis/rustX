@@ -376,12 +376,7 @@ pub(crate) fn with_binding_permissions(
     }
     let remote_name = definition.source_local_name().to_owned();
     let mut registration = crate::tools::executor::ToolRegistration::plain(definition, executor);
-    if let Some(set) = binding
-        .tool_permissions
-        .get(&remote_name)
-        .copied()
-        .or(binding.permissions)
-    {
+    if let Some(set) = binding.method_permissions(&remote_name) {
         registration = registration.with_resource_permissions(set);
     }
     registration

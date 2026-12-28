@@ -143,15 +143,13 @@ fn committed_runtime_config_selects_a_catalog_model_and_configures_runtime_polic
             "reviewer.md"
         ]
     );
-    assert_eq!(
-        config
-            .agent
-            .workflows
-            .iter()
-            .map(rustx::runtime::workflow::WorkflowId::as_str)
-            .collect::<Vec<_>>(),
-        vec!["parallel_review", "implement_and_review"]
-    );
+    for id in ["parallel_review", "implement_and_review"] {
+        assert!(
+            examples_root()
+                .join(format!(".agents/workflows/{id}.yaml"))
+                .is_file()
+        );
+    }
 
     let policies = rustx::tools::NativeToolPolicies::default();
     assert_eq!(policies.read.execution, ToolExecutionPolicy::ForegroundOnly);

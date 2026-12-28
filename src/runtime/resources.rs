@@ -290,17 +290,13 @@ impl RuntimeResourceSnapshot {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_test_root_workflows(
-        mut self,
-        workflows: BTreeSet<crate::runtime::workflow::WorkflowId>,
-    ) -> Self {
+    pub(crate) fn with_test_root_workflows(mut self) -> Self {
         use crate::runtime::agent_profile::{
             AgentProfileAuthority, AgentScope, resolve_agent_profile,
         };
-        let mut profile = crate::local_runtime::config::builtin_root_profile()
+        let profile = crate::local_runtime::config::builtin_root_profile()
             .lower()
             .unwrap();
-        profile.workflows = workflows;
         let resolved = resolve_agent_profile(
             &profile,
             &AgentProfileAuthority {

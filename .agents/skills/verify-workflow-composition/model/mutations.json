@@ -1,4 +1,6 @@
 [
+  ["AllDependenciesBeforeEffects", "checked = 2 /\\ ~missing\n    /\\ ~deadline", "checked >= 1 /\\ ~missing\n    /\\ ~deadline"],
+  ["lean:whole_graph", "decide (checked = total)", "decide (checked ≤ total)"],
   ["SharedBudget", "charges < 1", "charges <= 1"],
   ["OnlyLeaves", "n # \"composite\"", "n # \"background\""],
   ["UnknownDominates", "IF unknown THEN", "IF unknown /\\ ~deadline THEN"],

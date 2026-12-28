@@ -200,7 +200,6 @@ fn validate_root_selection(
         .diagnostics
         .iter()
         .find(|diagnostic| match diagnostic {
-            AgentProfileDiagnostic::WorkflowUnavailable { .. } => false,
             AgentProfileDiagnostic::Tool(ToolSelectionError::SourceUnavailable {
                 source,
                 reason: SourceResolutionFailure::Unavailable { .. },
@@ -597,7 +596,6 @@ mod tests {
         workflow.id = crate::tools::native::workflow_tool_id(&id);
         let available = [ToolRegistration::plain(workflow, Arc::new(NoopTool))];
         let mut intent = profile(&[]);
-        intent.profile.workflows = vec![id.clone()];
         for (mode, exposure, direct, script) in [
             (
                 CodeMode::Direct,
@@ -649,7 +647,6 @@ mod tests {
             [host, workflow].map(|tool| ToolRegistration::plain(tool, Arc::new(NoopTool)));
         let mut intent = profile(&[]);
         intent.profile.tools.mode = CodeMode::CodeOnly;
-        intent.profile.workflows = vec![id.clone()];
         let (pending, _) = select_tools(&available, &[], &intent).unwrap();
         assert_eq!(names(&pending.script_registry), ["lookup"]);
         intent
@@ -919,12 +916,11 @@ mod tests {
         let mut intent = profile(&[]);
         intent.profile.tools.mode = CodeMode::Direct;
         intent.admitted_agents.insert(agent.clone());
+        assert!(select_tools(&available, &[], &intent).unwrap().1.is_empty());
         intent.admitted_workflows.insert(
-            workflow.clone(),
+            workflow,
             crate::capabilities::selection::ToolExposure::Direct,
         );
-        assert!(select_tools(&available, &[], &intent).unwrap().1.is_empty());
-        intent.profile.workflows = vec![workflow];
         let (catalog, active) = select_tools(&available, &[], &intent).unwrap();
         assert_eq!(names(&active), ["review"]);
         assert!(

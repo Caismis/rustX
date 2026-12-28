@@ -1136,6 +1136,8 @@ pub enum RuntimeError {
         /// Human-readable diagnostic message.
         message: String,
     },
+    /// The child ended twice without its required `workflow_output` submission.
+    MissingWorkflowOutput,
     /// The model kept issuing tool calls that could not run. This many
     /// consecutive tool batches were cut off at the output limit or had
     /// only unusable arguments or undeclared tools, and each already

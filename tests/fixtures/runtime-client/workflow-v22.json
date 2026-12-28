@@ -9,7 +9,11 @@
           "conversation_id": "conv_5d71cacf-35af-790f-8022-fe16cd1b9fe0",
           "origin": {
             "type": "tool",
-            "attempt_id": "attempt"
+            "attempt_id": "attempt",
+            "occurrence": {
+              "assistant_message_id": "assistant",
+              "block_index": 1
+            }
           },
           "invocation": 1
         },
@@ -28,7 +32,11 @@
                 "conversation_id": "conv_5d71cacf-35af-790f-8022-fe16cd1b9fe0",
                 "origin": {
                   "type": "tool",
-                  "attempt_id": "attempt"
+                  "attempt_id": "attempt",
+                  "occurrence": {
+                    "assistant_message_id": "assistant",
+                    "block_index": 1
+                  }
                 },
                 "invocation": 1
               },
@@ -67,7 +75,12 @@
         "steps_consumed": 7,
         "steps_max": 20,
         "agents_consumed": 1,
-        "model_calls_consumed": 0
+        "model_calls_consumed": 0,
+        "deadline": {
+          "started_at_millis": 1700000000000,
+          "effective_millis": 3600000,
+          "source": "workflow"
+        }
       }
     ]
   }

@@ -1,7 +1,3 @@
-# One Agent Profile selects from admitted resources. It does not create them.
-[agent]
-workflows = ["read_file"]
-
 [agent.model]
 model = "example/demo-model"
 

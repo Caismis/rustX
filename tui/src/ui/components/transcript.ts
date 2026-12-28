@@ -319,6 +319,7 @@ function describeOutcome(
 }
 
 function runtimeErrorDetail(error: RuntimeError): string {
+  if (error.type === "missing_workflow_output") return "The agent finished without submitting workflow_output after one correction.";
   if ("message" in error) return error.message;
   if ("reason" in error) return error.reason;
   return `${error.batches} consecutive tool batches could not run`;
@@ -573,7 +574,7 @@ function renderCommitted(
           case "tool_call":
             const occurrence={locator:{type:'by_message_id' as const,message_id:message.id},block_index:index};
             const native=entry.toolCalls?.find(tool=>tool.block_index===index && (sameToolOccurrence(tool,{occurrence}) || tool.message_id===message.id));
-            blocks.push(toolBlock(key, block.id, context, anchorPart(context, block.id),native));
+            blocks.push(toolBlock(key, block.id, context, anchorPart(context, block.id),native, message.id, index));
             break;
           case "image":
             blocks.push({ kind: "text", key, text: role.meta("(image)") });
@@ -638,7 +639,7 @@ function renderStreaming(
         break;
       case "tool_call":
         blocks.push(
-          block.callId==null || block.toolId==null ? {kind:"text",key,text:"Tool call metadata deferred · /content loads bounded source bytes"} : toolBlock(key, block.callId, context, anchorPart(context, block.callId),context.foreground?.find(slot=>slot.block_index===block.blockIndex && slot.message_id===entry.messageId)),
+          block.callId==null || block.toolId==null ? {kind:"text",key,text:"Tool call metadata deferred · /content loads bounded source bytes"} : toolBlock(key, block.callId, context, anchorPart(context, block.callId),context.foreground?.find(slot=>slot.block_index===block.blockIndex && slot.message_id===entry.messageId), entry.messageId, block.blockIndex),
         );
         break;
       default:
@@ -696,6 +697,8 @@ function toolBlock(
   context: TranscriptContext,
   part: ToolCardPart = "full",
   native?: ForegroundToolExecution,
+  messageId = native?.message_id,
+  blockIndex = native?.block_index,
 ): TranscriptBlock {
   const tool = native ? nativeToolPresentation(native) : context.correlation.byCallId.get(callId);
   if (tool === undefined) {
@@ -706,7 +709,13 @@ function toolBlock(
     kind: "text",
     key,
     text: renderToolCard(
-      loaded ? { ...tool, codeMode: loaded } : tool,
+      {
+        ...tool,
+        codeMode: loaded ?? tool.codeMode,
+        scriptWorkflows: messageId != null && blockIndex != null
+          ? context.correlation.scriptRuns(messageId, blockIndex)
+          : undefined,
+      },
       {
         // One expansion state for the whole entity: expanding a split call
         // expands both of its parts, because they are one card.

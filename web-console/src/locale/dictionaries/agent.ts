@@ -123,6 +123,7 @@ export const en = {
 
   "failure.turn-error": "This turn failed",
   "failure.auth": "API key is invalid",
+  "failure.missing-workflow-output": "The Agent finished without submitting the required workflow_output.",
   "failure.malformed-tool-call-limit": "The model sent {batches} tool batches in a row that could not run.",
   "failure.unavailable": "Failure details are unavailable.",
   "upload.paused": "Attachments retained. Continue when ready to submit.",
@@ -586,6 +587,7 @@ export const zh = {
 
   "failure.turn-error": "本轮运行失败",
   "failure.auth": "API 密钥无效",
+  "failure.missing-workflow-output": "Agent 结束时未提交必需的 workflow_output。",
   "failure.malformed-tool-call-limit": "模型连续 {batches} 批工具调用均无法执行。",
   "failure.unavailable": "暂无失败详情。",
   "upload.paused": "附件已保留。准备好后可继续提交。",

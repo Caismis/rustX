@@ -155,6 +155,7 @@ mod tests {
             let workflow_id = node.block.definition.workflow_id.clone();
             let snapshot = test_run_snapshot(workflow_id.clone());
             let event = RuntimeEvent::WorkflowStarted {
+                deadline: None,
                 tool_call_id: None,
                 workflow_id,
                 run_id: node.block.run.clone(),

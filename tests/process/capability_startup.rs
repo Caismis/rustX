@@ -301,10 +301,7 @@ fn base_only_capability_setup_is_structurally_independent_of_python_storage() {
         .prepare_base_only_candidate()
         .expect("base-only preparation must not depend on Python storage");
     let snapshot = coordinator.commit(candidate).expect("base-only commit");
-    assert_eq!(
-        snapshot.tool_registry().names(),
-        ["tool_search", "codemode"]
-    );
+    assert_eq!(snapshot.tool_registry().names(), Vec::<&str>::new());
     assert_eq!(snapshot.available_tools().tools(), []);
     let repeated = coordinator.prepare_base_only_candidate().unwrap();
     assert_eq!(
@@ -546,6 +543,16 @@ mod mcp {
         .expect("fixture discovery completes");
     }
 
+    fn require_startup_catalog(root: &std::path::Path, server: &str) {
+        let user = root.join(".test-host/rustx");
+        crate::launch_fixture::require_mcp_hook(&user, server, "echo");
+        std::fs::rename(
+            root.join("workspace/.agents/mcp.toml"),
+            user.join(".agents/mcp.toml"),
+        )
+        .unwrap();
+    }
+
     fn session_with_two_servers(
         root: &std::path::Path,
         program: &str,
@@ -569,12 +576,7 @@ mod mcp {
                 },
             }),
         );
-        crate::launch_fixture::require_mcp_leaf(
-            &root.join("workspace"),
-            "inspect_good",
-            "good",
-            "echo",
-        );
+        require_startup_catalog(root, "good");
         super::SESSION_TOML.to_owned()
     }
 
@@ -698,7 +700,7 @@ mod mcp {
             }),
         );
         let (_, paths) = startup(&root, super::SESSION_TOML);
-        crate::launch_fixture::require_mcp_leaf(&paths.workspace, "inspect_alien", "alien", "echo");
+        require_startup_catalog(root.path(), "alien");
         let mut composing = tokio::spawn(async move {
             HeadlessConversationRuntime::compose(&paths.resolve(), &dependencies()).await
         });
@@ -768,7 +770,7 @@ mod mcp {
             }),
         );
         let (_, paths) = startup(&root, super::SESSION_TOML);
-        crate::launch_fixture::require_mcp_leaf(&paths.workspace, "inspect_loud", "loud", "echo");
+        require_startup_catalog(root.path(), "loud");
         let mut composing = tokio::spawn(async move {
             HeadlessConversationRuntime::compose(&paths.resolve(), &dependencies()).await
         });

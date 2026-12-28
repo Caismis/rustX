@@ -279,22 +279,13 @@ impl SessionRuntimeManager {
             SchedulePreparation::Resolve { id, arguments } => {
                 let runtime = self.load(session, Some(node)).await?;
                 let lease = runtime.client().admit_operation()?;
-                let source = binding.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    lease.schedule_operation(
-                        &source,
-                        &ScheduleOperation::PrepareWorkflow { id, arguments },
-                    )
-                })
-                .await
-                .map_err(error)?;
-                match result {
-                    Ok(ScheduleOperationResult::Prepared(pin)) => Some(pin),
-                    Err(RuntimeManagerError::ScheduleStore(
-                        crate::durable::ConversationStoreError::InvalidReference(reason),
-                    )) => return Ok(ScheduleCommandResult::Invalid { reason }),
-                    Err(failure) => return Err(failure),
-                    _ => unreachable!("typed Workflow preparation"),
+                match lease
+                    .schedule_runtime()?
+                    .prepare_scheduled_workflow(&binding, &id, &arguments)
+                    .await
+                {
+                    Ok(pin) => Some(pin),
+                    Err(reason) => return Ok(ScheduleCommandResult::Invalid { reason }),
                 }
             }
             SchedulePreparation::Revalidate { pinned, arguments } => {

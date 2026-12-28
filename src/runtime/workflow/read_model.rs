@@ -43,6 +43,7 @@ pub struct WorkflowSnapshot {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct WorkflowRunView {
+    pub deadline: Option<rustx_types::runtime::workflow::WorkflowDeadline>,
     pub id: WorkflowRunId,
     pub workflow_id: WorkflowId,
     pub program_digest: String,
@@ -468,6 +469,7 @@ mod tests {
         let mut id = super::super::test_instance("projection", "node").block.run;
         id.invocation = invocation;
         WorkflowRunView {
+            deadline: None,
             id,
             workflow_id: WorkflowId::parse("projection").unwrap(),
             program_digest: "a".repeat(64),

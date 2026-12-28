@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page, type Locator } from '@playwright/test';
-import { mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
@@ -242,6 +242,68 @@ test('incomplete candidate variable picking and file-owned keyboard positions pr
     if (rpcErrors.length) await info.attach('workflow-rpc-errors', { body: JSON.stringify(rpcErrors, null, 2), contentType: 'application/json' });
     await stopDogfoodPage(page, fixture, false);
   }
+});
+
+test('role repair preserves the draft, viewport and precise authored timeout', async ({ page }, info) => {
+  const fixture = await startDogfood('web_console_dogfood');
+  try {
+    await seed(fixture);
+    const file = join(fixture.workspaceA, '.agents/workflows/release_check.yaml');
+    const original = 'timeout_seconds: 7200.001\n' + example('../../tests/process/app_server/code_mode_permissions/release_check.yaml');
+    writeFileSync(file, original);
+    await routeWorkspaceHost(page, fixture);
+    await page.goto('/'); await connectRemote(page, fixture.endpoint, fixture.token);
+    await openEmptySession(page, fixture, 'Workspace A');
+    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Workflows', exact: true }).click();
+    const workflow = card(page, 'release_check');
+    await expect(workflow.getByRole('switch')).toHaveCount(0);
+    await workflow.getByRole('button', { name: 'release_check', exact: true }).click();
+    const agent = editor(page).getByLabel('Agent node review', { exact: true });
+    await agent.focus(); await agent.press('Enter');
+    const inspector = page.getByRole('complementary', { name: 'Inspector' });
+    const role = inspector.getByRole('button', { name: 'Agent profile' });
+    const title = inspector.getByRole('textbox', { name: 'Node title', exact: true });
+    await title.fill('Review draft'); await title.press('Enter');
+    await expect(agent).toContainText('Review draft');
+    const viewport = editor(page).locator('.react-flow__viewport');
+    const transform = await viewport.evaluate(el => el.getAttribute('style'));
+    const path = join(fixture.directory, 'home/rustx/.agents/agents/reviewer.md');
+    const menu = async (name: string) => {
+      await page.getByRole('button', { name: 'More file actions' }).click();
+      await page.getByRole('menuitem', { name, exact: true }).click();
+    };
+    renameSync(path, path + '.disabled');
+    await menu('Recheck dependencies');
+    await expect(role).toHaveAttribute('aria-invalid', 'true');
+    await expect(role).toHaveText('reviewer');
+    await captureEvidence(page, 'missing-reviewer', info);
+    const checklist = page.getByRole('button', { name: /^Checklist/ });
+    await checklist.click();
+    await expect(page.getByText(/review\.profile/)).toBeVisible();
+    await expect(page.getByText(/changes\.selector/)).toBeVisible();
+    await expect(page.getByText(/git.*get_pull_request/).first()).toBeVisible();
+    await captureEvidence(page, 'missing-reviewer-and-git', info);
+    await page.keyboard.press('Escape');
+    renameSync(path + '.disabled', path);
+    await menu('Recheck dependencies');
+    await expect(role).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(title).toHaveValue('Review draft');
+    await checklist.click();
+    await expect(page.getByText(/review\.profile/)).toHaveCount(0);
+    await expect(page.getByText(/changes\.selector/)).toBeVisible();
+    await page.keyboard.press('Escape');
+    expect((await fixture.control('requests')).requests).toHaveLength(0);
+    expect(await viewport.evaluate(el => el.getAttribute('style'))).toBe(transform);
+    expect(readFileSync(file, 'utf8')).toBe(original);
+    await menu('Workflow settings');
+    await expect(inspector.getByRole('textbox', { name: 'Total timeout (seconds)' })).toHaveValue('7200.001');
+    await inspector.getByLabel('Total timeout', { exact: true }).click();
+    await captureEvidence(page, 'timeout-presets', info);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Save File' }).click();
+    await expect.poll(() => parse(readFileSync(file, 'utf8')).editor?.nodes).toEqual(expect.arrayContaining([expect.objectContaining({ title: 'Review draft' })]));
+    expect(parse(readFileSync(file, 'utf8')).timeout_seconds).toBe(7200.001);
+  } finally { await stopDogfoodPage(page, fixture, false); }
 });
 
 test('conflicts keep edits, invalid files stay preserved, and leaving asks first', async ({ page }, info) => {

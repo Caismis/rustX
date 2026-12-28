@@ -28,7 +28,7 @@ import { SourceRepairStatus } from "../src/ui/components/source-repair-status.ts
 import { ProviderEmulator } from "./support/provider-emulator.ts";
 import { TempFixture } from "./support/temp-fixture.ts";
 import { until } from "./support/app-server-peer.ts";
-import { mcpStartupGate, requireMcpStartupSupervisor, requireStartupLeaf, rootToolNames, startupWait } from './support/mcp-startup-gate.ts';
+import { mcpStartupGate, requireMcpStartupSupervisor, requireStartupHook, rootToolNames, startupWait } from './support/mcp-startup-gate.ts';
 import { compactionCatalog, compactionModelFields, compactionPrompt, compactionSummary } from '../../test-support/compaction-client-fixture.mts';
 import { renderTranscript } from '../src/ui/components/transcript.ts';
 import { backgroundCompactionStatus } from '../src/ui/components/status.ts';
@@ -313,8 +313,9 @@ it('early TUI startup waits for live MCP discovery before its first provider req
   try {
     fixture = ServerFixture.create('rustx-tui-mcp-startup-', provider.url());
     const cwd = fixture.workspace('selected-source');
-    gate = await mcpStartupGate(cwd, t.signal);
-    requireStartupLeaf(cwd);
+    const userRoot = join(fixture.home, 'rustx');
+    gate = await mcpStartupGate(userRoot, t.signal);
+    requireStartupHook(userRoot);
     const launchCwd = t.mock.method(process, 'cwd', () => cwd);
     const parsed = parseArguments(['--binary', BINARY, '--runtime-root', fixture.runtimeRoot, '--name', 'MCP startup']);
     launchCwd.mock.restore();

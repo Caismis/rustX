@@ -123,7 +123,6 @@ it('S1-14 whole-unit semantic units use their exact whole-unit native paths', ()
   const paths: readonly [SourceMutation, string | undefined][] = [
     [{ kind: 'config', mutation: { unit: 'root_model', authored: null } }, 'agent.model'],
     [{ kind: 'config', mutation: { unit: 'time', authored: null } }, 'agent.context.time'],
-    [{ kind: 'config', mutation: { unit: 'workflow_enabled', id: 'nightly', enabled: true } }, 'agent.workflows'],
     [{ kind: 'config', mutation: { unit: 'agent_identity', authored: null } }, 'agent_id'],
     [{ kind: 'config', mutation: { unit: 'description', authored: null } }, 'agent.description'],
     [{ kind: 'config', mutation: { unit: 'approval', authored: null } }, 'approval_mode'],

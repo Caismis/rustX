@@ -8,6 +8,8 @@ use std::path::PathBuf;
 pub struct WorkflowProjection {
     pub id: WorkflowId,
     pub source: PathBuf,
+    pub timeout_seconds: rustx_types::Seconds,
+    pub requestable: bool,
     pub admission: crate::runtime::capability_inspection::WorkflowInspection,
     pub program: Option<crate::runtime::workflow::inspection::WorkflowInspection>,
     pub presentation: Vec<super::diagnostics::Diagnostic>,
@@ -57,15 +59,24 @@ pub(super) fn inspect(
             "create its canonical .agents/workflows/<name>.yaml resource before inspection",
         );
     };
-    if matches!(
+    let entry = &launch.workflows.entries()[id];
+    let requestable = entry.request().is_some();
+    if !matches!(
         admission,
-        crate::runtime::capability_inspection::WorkflowInspection::Disabled(_)
+        crate::runtime::capability_inspection::WorkflowInspection::Enabled
     ) {
         report.validity = Validity::Incomplete;
     }
     report.workflow = Some(WorkflowProjection {
         id: id.clone(),
         source,
+        timeout_seconds: entry
+            .source
+            .run_snapshot()
+            .document
+            .definition
+            .timeout_seconds,
+        requestable,
         admission: admission.clone(),
         presentation: launch
             .workflows
@@ -80,13 +91,7 @@ pub(super) fn inspect(
                 diagnostic
             })
             .collect(),
-        program: explain.then(|| {
-            launch
-                .workflows
-                .get(id)
-                .expect("admission belongs to discovered source")
-                .inspect()
-        }),
+        program: explain.then(|| entry.source.inspect()),
     });
     report
 }

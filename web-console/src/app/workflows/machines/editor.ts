@@ -429,7 +429,10 @@ export const workflowEditorMachine = setup({
           invoke: {
             src: 'check',
             input: ({ context }) => ({ port: context.port, id: context.target.id, document: context.checking!.document }),
-            onDone: { target: 'idle', actions: assign(({ context, event }) => ({ check: { generation: context.checking!.generation, report: event.output } })) },
+            onDone: { target: 'idle', actions: assign(({ context, event }) => ({
+              check: { generation: context.checking!.generation, report: event.output },
+              notice: context.notice?.kind === 'failure' && context.notice.operation === 'check' ? undefined : context.notice,
+            })) },
             onError: { target: 'idle', actions: assign(({ event }) => ({ notice: { kind: 'failure', operation: 'check', failure: failure(event, false) } as EditorNotice })) },
           },
           on: {

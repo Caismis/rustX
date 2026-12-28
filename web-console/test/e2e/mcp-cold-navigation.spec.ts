@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { test, expect } from '@playwright/test';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 import { rootToolNames, startupWait } from '../../../tui/test/support/mcp-startup-gate';
@@ -16,7 +17,7 @@ for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] a
   let native: AppServerHost | undefined;
   let passed = false;
   try {
-    gate = await mcpHttpStartupGate(fixture.workspaceA, cancellation.signal);
+    gate = await mcpHttpStartupGate(join(fixture.fixtureHome, 'rustx'), cancellation.signal, fixture.workspaceB);
     native = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     const source = (await native.createSession({ cwd: fixture.workspaceB })).session;
     const target = (await native.createSession({ cwd: fixture.workspaceA })).session;
@@ -121,7 +122,7 @@ for (const sendDuringRecovery of [false, true]) test(sendDuringRecovery
   let native: AppServerHost | undefined;
   let passed = false;
   try {
-    gate = await mcpHttpStartupGate(fixture.workspaceA, cancellation.signal);
+    gate = await mcpHttpStartupGate(join(fixture.fixtureHome, 'rustx'), cancellation.signal, fixture.workspaceB);
     native = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     const source = (await native.createSession({ cwd: fixture.workspaceB })).session;
     const target = (await native.createSession({ cwd: fixture.workspaceA })).session;

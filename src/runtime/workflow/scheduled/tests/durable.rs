@@ -263,6 +263,12 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
             CancellationSignal::new(),
             crate::runtime::types::CancellationReason::UserRequested,
         );
+        let cancellation = context.start_timer(
+            &cancellation,
+            std::time::Duration::from_millis(
+                prepared.contract().limits.timeout_seconds.as_millis(),
+            ),
+        );
         let returned = runtime
             .run_scheduled(store.clone(), claim, prepared, context, cancellation)
             .await
@@ -338,11 +344,15 @@ async fn a_matching_pin_cannot_authorize_another_target_node() {
         .unwrap()
         .unwrap();
     let monotonic = Arc::new(crate::runtime::ManualMonotonicClock::new());
-    let context = super::uncertain::native_context(&current, &start, monotonic.clone());
+    let mut context = super::uncertain::native_context(&current, &start, monotonic.clone());
     let runtime = super::uncertain::native_runtime(&current, &store, monotonic);
     let cancellation = ExecutionCancellation::detached(
         CancellationSignal::new(),
         crate::runtime::types::CancellationReason::UserRequested,
+    );
+    let cancellation = context.start_timer(
+        &cancellation,
+        std::time::Duration::from_millis(prepared.contract().limits.timeout_seconds.as_millis()),
     );
     assert!(matches!(
         runtime

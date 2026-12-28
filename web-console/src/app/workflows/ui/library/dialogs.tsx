@@ -86,7 +86,6 @@ export function LibraryDialog({ confirmation, scopeLabel, library }: {
       {facts(file.relative_path)}
       <dl className={factsGrid}><dt className={factsTerm}>{tx('workflows:dialog.revision')}</dt><dd className={factsValue}><code className="font-mono text-[11.5px]">{file.revision.slice(0, 19)}</code></dd></dl>
       {file.shadows_global && <p className="m-0 text-xs text-warning-foreground">{tx('workflows:dialog.delete-override')}</p>}
-      <p className={catalogCss.muted}>{tx('workflows:dialog.delete-selection')}</p>
       {error}
     </div>
   </Modal>;

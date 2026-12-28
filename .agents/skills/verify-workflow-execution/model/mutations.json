@@ -5,5 +5,9 @@
   ["SingleTerminal", "reports = 0 /\\ reports'", "reports <= 1 /\\ reports'"],
   ["EventuallyTerminal", "WF_vars(Next)", "WF_vars(Complete)"],
   ["lean:first_wins", "then proposal else current", "then proposal else proposal"],
-  ["lean:publish_once", "live = 0 ∧ reports", "live ≤ 1 ∧ reports"]
+  ["lean:publish_once", "live = 0 ∧ reports", "live ≤ 1 ∧ reports"],
+  ["SingleCorrection", "corrections = 0 /\\ corrections'", "corrections <= 1 /\\ corrections'"],
+  ["lean:one_correction", "used = 0 then used", "used ≤ 1 then used"],
+  ["ExpiryStopsWork", "winner = \"open\" /\\ 1", "winner \\in {\"open\", \"expired\"} /\\ 1"],
+  ["lean:expiry_stops_correction", "if remaining = 0 then used", "if remaining = 0 then used + 1"]
 ]

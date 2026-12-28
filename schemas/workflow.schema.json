@@ -2195,7 +2195,7 @@
       "description": "Source-default three-mode permission object for this workflow Tool."
     },
     "timeout_seconds": {
-      "default": 600,
+      "default": 3600,
       "description": "Trusted finite total foreground lifetime, including descendant waits.",
       "format": "seconds",
       "minimum": 0,

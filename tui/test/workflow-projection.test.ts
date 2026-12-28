@@ -9,7 +9,8 @@ import type {
 } from "../src/protocol/app-server.ts";
 import { reduce, replaceFromSnapshot } from "../src/presentation/projection.ts";
 import { workflowDetails, workflowStatus } from "../src/ui/components/workflow-details.ts";
-import { snapshot, runtimeCursor, assistantBlocks, toolCallBlock, toolMessage } from "./support/fixtures.ts";
+import { stateOf, transcriptString } from "./support/render.ts";
+import { foreground, snapshot, runtimeCursor, assistantBlocks, toolCallBlock, toolMessage } from "./support/fixtures.ts";
 import { correlateTools } from "../src/presentation/tools.ts";
 import { renderToolCard } from "../src/ui/components/tool-card.ts";
 import { plainText } from "../src/ui/theme.ts";
@@ -143,4 +144,55 @@ it("keeps native Workflow Tool instances out of model-call argument projection",
   const shown = plainText(renderToolCard(correlation.byCallId.get("outer")!, { expanded: true, budget: { maxLines: 30, maxChars: 4000 } }));
   assert.match(shown, /script.*Tool tool-bash/);
   assert.doesNotMatch(shown, /Bash \$/);
+});
+
+it("reconnect keeps both scripted Runs under their exact call and freezes settled time", () => {
+  const messages = [assistantBlocks("outer", [
+    toolCallBlock("first", "tool-codemode", "code_mode", {}),
+    toolCallBlock("second", "tool-codemode", "code_mode", {}),
+  ])];
+  const runs = [2, 1].map((child_sequence): WorkflowRunView => ({
+    ...run(),
+    id: {
+      ...id,
+      invocation: String(child_sequence) as WorkflowRunView["id"]["invocation"],
+      origin: {
+        type: "programmatic", attempt_id: "attempt",
+        parent: { assistant_message_id: "outer", block_index: 1 },
+        child_sequence,
+      },
+    },
+    state: { type: "settled", outcome: "completed" },
+    deadline: { started_at_millis: 1000, effective_millis: 90001, settled_at_millis: 4000, source: "ancestor" },
+    tool_call_id: null,
+    instances: [],
+  }));
+  const state = replaceFromSnapshot(snapshot({
+    messages, workflows: { revision: "9", runs, omitted_runs: 0 },
+  }), runtimeCursor(0));
+  const tools = correlateTools(state).byCallId;
+  assert.equal(tools.get("first")?.scriptWorkflows, undefined);
+  assert.deepEqual(tools.get("second")?.scriptWorkflows, runs);
+  const slot = foreground("second", "tool-codemode", "code_mode", { type: "running", arguments: "{}" });
+  const locator = { type: "by_ledger_position", position: 1 } as const;
+  slot.occurrence = { locator, block_index: 1 };
+  slot.message_id = "outer";
+  slot.block_index = 1;
+  const workflows = { revision: "9", runs, omitted_runs: 0 };
+  const reused = assistantBlocks("later", [toolCallBlock("second", "tool-codemode", "code_mode", {})]);
+  for (const view of [
+    stateOf({ workflows, messages: [...messages, reused] }),
+    stateOf({ workflows, message_descriptors: [{
+      identity: "outer", locator, role: "assistant", kind: "assistant", block_count: "2", tool_call_count: "1",
+      tool_calls: [slot], content: [], collections: [],
+    }] }),
+  ]) {
+    const transcript = transcriptString(view);
+    assert.equal(transcript.match(/review · child 1/g)?.length, 1);
+    assert.equal(transcript.match(/review · child 2/g)?.length, 1);
+  }
+  const text = plainText(renderToolCard(tools.get("second")!, { expanded: true, budget: { maxLines: 40, maxChars: 4000 } }));
+  assert.match(text, /review · child 1/);
+  assert.match(text, /review · child 2/);
+  assert.match(text, /3s elapsed · 87.001s remaining · ancestor deadline/);
 });

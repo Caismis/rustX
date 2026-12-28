@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
 use crate::runtime::workflow::{
-    WorkflowCatalog, WorkflowExecutionContext, WorkflowProgram, WorkflowRuntime,
+    WorkflowCatalog, WorkflowExecutionContext, WorkflowProgram, WorkflowRunOrigin, WorkflowRuntime,
 };
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::native::registration::NativeToolRegistration;
 use crate::tools::native::support::{failed_result, success_json};
 use crate::tools::types::{
-    ToolDefinition, ToolExecutionPolicy, ToolInvocation, ToolOrigin, ToolReplayPolicy,
+    ToolDefinition, ToolExecutionPolicy, ToolInvocation, ToolInvocationId, ToolOrigin,
+    ToolReplayPolicy,
 };
 
 pub(super) fn registrations(
@@ -18,11 +19,10 @@ pub(super) fn registrations(
     catalog
         .entries()
         .values()
-        .filter_map(|entry| match &entry.admission {
-            crate::runtime::workflow::WorkflowAdmission::Enabled(program) => {
-                Some(registration(runtime, program))
-            }
-            crate::runtime::workflow::WorkflowAdmission::Disabled(_) => None,
+        .filter_map(|entry| {
+            entry
+                .request()
+                .map(|program| registration(runtime, program))
         })
         .collect()
 }
@@ -114,6 +114,17 @@ impl ToolExecutor for WorkflowToolExecutor {
                 context.cancellation.clone(),
             );
         };
+        if subagent_context
+            .resources()
+            .workflows()
+            .get(self.program.id())
+            .is_none_or(|current| current.tool_identity() != self.program.tool_identity())
+        {
+            return ToolExecutionHandle::settled_by_operation(
+                Box::pin(async { failed_result("Workflow changed since registration") }),
+                context.cancellation.clone(),
+            );
+        }
         let mut workflow_context =
             WorkflowExecutionContext::new(subagent_context.clone(), services.clone());
         let admitted_run = Arc::new(std::sync::OnceLock::new());
@@ -121,12 +132,32 @@ impl ToolExecutor for WorkflowToolExecutor {
         let runtime = self.runtime.clone();
         let program = Arc::clone(&self.program);
         let identity = program.tool_identity();
-        let tool_call_id = match &invocation.id {
-            crate::tools::types::ToolInvocationId::Programmatic { .. } => {
-                context.canonical_call_id.clone()
+        workflow_context.invocation_origin = match &invocation.id {
+            ToolInvocationId::Programmatic {
+                attempt_id,
+                parent,
+                child_sequence,
+            } => Some(WorkflowRunOrigin::Programmatic {
+                attempt_id: attempt_id.clone(),
+                parent: parent.clone(),
+                child_sequence: *child_sequence,
+            }),
+            ToolInvocationId::Agent { .. } => {
+                subagent_context
+                    .attempt_id()
+                    .map(|attempt_id| WorkflowRunOrigin::Tool {
+                        attempt_id: attempt_id.clone(),
+                        occurrence: context.canonical_occurrence.cloned(),
+                    })
             }
-            id => id.canonical_call_id().cloned(),
+            ToolInvocationId::Workflow { .. } => {
+                return ToolExecutionHandle::settled_by_operation(
+                    Box::pin(async { failed_result("nested workflows are unavailable") }),
+                    context.cancellation.clone(),
+                );
+            }
         };
+        let tool_call_id = invocation.id.canonical_call_id().cloned();
         let operation_cancellation = context.cancellation.clone();
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {

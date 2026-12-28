@@ -827,8 +827,8 @@ where
     deserializer.deserialize_map(UniqueMapVisitor(std::marker::PhantomData))
 }
 
-/// The default total foreground lifetime of one workflow run (10 minutes).
+/// The default total foreground lifetime of one workflow run (one hour).
 #[must_use]
 pub const fn default_workflow_timeout_seconds() -> rustx_types::Seconds {
-    rustx_types::Seconds::from_secs(600)
+    rustx_types::Seconds::from_secs(3600)
 }

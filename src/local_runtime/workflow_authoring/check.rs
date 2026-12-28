@@ -57,6 +57,8 @@ pub struct WorkflowCheckReport {
     /// own normalized commit on reread. Absent when the file cannot hold it.
     pub revision: Option<String>,
     pub structure: WorkflowStructure,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<Vec<crate::runtime::subagent::SubagentName>>,
     pub agent_nodes: Vec<super::WorkflowAgentInspection>,
     pub dependencies: WorkflowDependencies,
     /// The redacted static explanation, when requested of a valid candidate.
@@ -122,6 +124,7 @@ impl UserConfigManager {
         let invalid = |revision, diagnostic| WorkflowCheckReport {
             revision,
             structure: WorkflowStructure::Invalid { diagnostic },
+            profiles: None,
             agent_nodes: Vec::new(),
             dependencies: WorkflowDependencies::NotChecked,
             explanation: None,
@@ -150,15 +153,17 @@ impl UserConfigManager {
                 ));
             }
         };
+        let mut profiles = None;
         let mut agent_nodes = Vec::new();
         let structure = WorkflowStructure::Valid {
             outputs: program.node_outputs(),
         };
         let explanation = explain.then(|| Box::new(program.inspect()));
         let dependencies = if let Some(context) = context {
-            self.candidate_dependencies(context, program, endpoint, &mut agent_nodes)
+            self.candidate_dependencies(context, program, endpoint, &mut agent_nodes, &mut profiles)
         } else {
             if let Some(metadata) = self.user_profile_metadata() {
+                profiles = Some(metadata.agents().names().into_iter().cloned().collect());
                 agent_nodes = metadata.workflow_agents(&program);
             }
             WorkflowDependencies::NotChecked
@@ -167,6 +172,7 @@ impl UserConfigManager {
             revision: Some(revision),
             presentation,
             structure,
+            profiles,
             agent_nodes,
             explanation,
             dependencies,
@@ -181,6 +187,7 @@ impl UserConfigManager {
             &std::sync::Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
         >,
         agent_nodes: &mut Vec<super::WorkflowAgentInspection>,
+        profiles: &mut Option<Vec<crate::runtime::subagent::SubagentName>>,
     ) -> WorkflowDependencies {
         let unavailable = |workspace: PathBuf, reason: &str| WorkflowDependencies::Unavailable {
             context: workspace,
@@ -237,6 +244,7 @@ impl UserConfigManager {
         };
         let metadata =
             crate::local_runtime::diagnostics::ProfileMetadata::from_capture(prospective);
+        *profiles = Some(metadata.agents().names().into_iter().cloned().collect());
         *agent_nodes = metadata.workflow_agents(&catalog.entries()[&id].source);
         let inputs = &metadata.inputs;
         catalog.admit_metadata(
@@ -246,7 +254,9 @@ impl UserConfigManager {
             metadata.agents(),
             &inputs.native_leaves,
         );
-        if let WorkflowAdmission::Disabled(diagnostics) = &catalog.entries()[&id].admission {
+        if let WorkflowAdmission::Disabled(diagnostics)
+        | WorkflowAdmission::Unprepared(diagnostics) = &catalog.entries()[&id].admission
+        {
             model_diagnostics.extend(
                 diagnostics
                     .iter()

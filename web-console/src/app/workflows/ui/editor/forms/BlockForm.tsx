@@ -46,7 +46,7 @@ export function BlockForm({ document, block, edit, onSelect, tools, start = fals
     {block.length === 0 && <Section title={tx('workflows:inspector.workflow-title')}>
       <TextField label={tx('workflows:inspector.workflow-model-description')} hint={tx('workflows:dialog.description-hint')} value={document.description} multiline field={workflowField('description')}
         onChange={(description, session) => edit(current => setWorkflow(current, { description, timeout_seconds: current.timeout_seconds }), session)} />
-      <WorkflowSecondsField label={tx('workflows:inspector.workflow-timeout')} hint={tx('workflows:inspector.workflow-timeout-hint')}
+      <WorkflowSecondsField total label={tx('workflows:inspector.workflow-timeout')}
         value={document.timeout_seconds} address={{ block: [], domain: { kind: 'workflow' }, path: ['timeout_seconds'], role: 'optional' }} />
     </Section>}
     <Section title={tx('workflows:inspector.block-title')}>

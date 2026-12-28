@@ -569,7 +569,7 @@ async fn run_outer(
 ) {
     let context = context.with_test_workflow(&program);
     let executor = crate::tools::native::test_workflow_executor(runtime, program);
-    drive_executor(executor, context, cancellation, None).await
+    drive_executor(executor, context, cancellation, None, None).await
 }
 
 async fn drive_executor(
@@ -580,6 +580,7 @@ async fn drive_executor(
     context: crate::runtime::workflow::WorkflowExecutionContext,
     cancellation: ExecutionCancellation,
     completion_won: Option<Arc<dyn Fn() + Send + Sync>>,
+    child_sequence: Option<u32>,
 ) -> (
     ToolExecutionResult,
     Vec<crate::tools::invocation::InvocationFact>,
@@ -603,6 +604,22 @@ async fn drive_executor(
     );
     let mut native_context = native_context.with_subagent_context(context.agent.clone());
     native_context.native = Some(services.clone());
+    let parent = crate::message::types::ToolCallOccurrenceRef::new(
+        crate::runtime::identity::MessageId::new("assistant"),
+        crate::message::types::ContentBlockIndex::new(3),
+    );
+    native_context.canonical_occurrence = Some(&parent);
+    native_context.canonical_call_id = Some(ToolCallId::new("outer"));
+    let id = match child_sequence {
+        Some(child_sequence) => ToolInvocationId::Programmatic {
+            attempt_id: context.agent.attempt_id().unwrap().clone(),
+            parent: parent.clone(),
+            child_sequence,
+        },
+        None => ToolInvocationId::Agent {
+            call_id: ToolCallId::new("outer"),
+        },
+    };
     let outcome = crate::tools::invocation::ForegroundInvocation {
         clock: &*services.clock,
         policy: services.leaf_policy,
@@ -616,9 +633,7 @@ async fn drive_executor(
     .execute(
         &*executor,
         ToolInvocation {
-            id: ToolInvocationId::Agent {
-                call_id: ToolCallId::new("outer"),
-            },
+            id,
             tool_id: crate::runtime::identity::ToolId::new("tool-workflow-review"),
             tool_name: "review".into(),
             mode: ToolInvocationMode::Foreground,
@@ -629,6 +644,100 @@ async fn drive_executor(
     )
     .await;
     (outcome.result, outcome.facts)
+}
+
+#[tokio::test]
+async fn shorter_script_deadline_limits_workflow_and_its_children() {
+    let plane = workflow_test_plane(1);
+    let runtime = workflow_runtime(&plane);
+    let views = runtime.read_model.clone();
+    let mut probe = Probe::new(ToolExecutionStatus::Success);
+    Arc::get_mut(&mut probe).unwrap().release = Some(Arc::new(tokio::sync::Notify::new()));
+    let mut started = probe.started.subscribe();
+    let mut definition = program_definition();
+    definition.timeout_seconds = rustx_types::Seconds::from_secs(7200);
+    let program = Arc::new(compile_test(definition).unwrap());
+    let mut context = context(&plane, probe, full_access_lifecycle()).with_test_workflow(&program);
+    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    Arc::make_mut(&mut context.native).clock = clock.clone();
+    let executor = crate::tools::native::test_workflow_executor(runtime, program);
+    let (_, cancellation) = workflow_cancellation();
+    let cancellation = cancellation
+        .with_hard_deadline(tokio::time::Instant::now() + std::time::Duration::from_secs(60));
+    let task = tokio::spawn(drive_executor(
+        executor,
+        context,
+        cancellation,
+        None,
+        Some(1),
+    ));
+    started.wait_for(|count| *count == 1).await.unwrap();
+    let deadline = views.snapshot().runs[0].deadline.unwrap();
+    assert_eq!(
+        deadline.source,
+        rustx_types::runtime::workflow::WorkflowDeadlineSource::Ancestor
+    );
+    assert!(deadline.effective_millis <= 60_000);
+    clock.advance(60_000);
+    let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.status, ToolExecutionStatus::TimedOut);
+}
+
+#[tokio::test]
+async fn workflow_executor_binds_receipts_and_events_to_each_script_child() {
+    let plane = workflow_test_plane(1);
+    let runtime = workflow_runtime(&plane);
+    let probe = Probe::new(ToolExecutionStatus::Success);
+    let context = context(&plane, probe, crate::agent::AttemptLifecycle::default())
+        .with_test_workflow(&program());
+    let mut receipts = Vec::new();
+    for sequence in [None, Some(1), Some(2)] {
+        let executor = crate::tools::native::test_workflow_executor(runtime.clone(), program());
+        let (_, cancellation) = workflow_cancellation();
+        let (result, _) =
+            drive_executor(executor, context.clone(), cancellation, None, sequence).await;
+        assert_eq!(result.status, ToolExecutionStatus::Success);
+        receipts.push(result.workflow.unwrap().run_id.unwrap());
+    }
+    let events = plane.store.read_events(None, 256).unwrap().events;
+    let starts = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            RuntimeEvent::WorkflowStarted {
+                run_id,
+                tool_call_id,
+                deadline,
+                ..
+            } => {
+                assert!(deadline.is_some());
+                Some((run_id, tool_call_id))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(starts.len(), 3);
+    let WorkflowRunOrigin::Tool {
+        occurrence: Some(outer),
+        attempt_id,
+    } = &receipts[0].origin
+    else {
+        panic!("missing direct occurrence")
+    };
+    assert_eq!(starts[0], (&receipts[0], &Some(ToolCallId::new("outer"))));
+    for (index, child_sequence) in [(1, 1), (2, 2)] {
+        assert_eq!(starts[index], (&receipts[index], &None));
+        assert_eq!(
+            receipts[index].origin,
+            WorkflowRunOrigin::Programmatic {
+                attempt_id: attempt_id.clone(),
+                parent: outer.clone(),
+                child_sequence
+            }
+        );
+    }
 }
 
 struct NativeProgressForTest;

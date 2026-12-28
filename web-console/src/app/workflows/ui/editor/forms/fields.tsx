@@ -130,12 +130,16 @@ export function NumberField({ label, value, address, min = 0, max = Number.MAX_S
     onChange={event => field.change(event.target.value)} onBlur={field.apply} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) field.apply(); }} /><ConflictActions field={field} /></>}</Field>;
 }
 
+const durations = ['600', '1800', '3600', '7200', '14400'] as const;
+
 type WorkflowSecondsProps = { label: string; hint?: string; address: FieldAddress } & (
-  | { retry: true; value: number }
-  | { retry?: false; value?: string | null }
+  | { retry: true; total?: never; value: number }
+  | { retry?: false; total?: boolean; value?: string | null }
 );
 
-export function WorkflowSecondsField({ label, hint, value, address, retry }: WorkflowSecondsProps) {
+export function WorkflowSecondsField({ label, hint, value, address, retry, total }: WorkflowSecondsProps) {
+  const tx = useTranslation();
+  const [custom, setCustom] = useState(false);
   const describe = useFieldError();
   const min = retry ? 0.1 : 0.001;
   const max = retry ? 60 : 86400;
@@ -148,15 +152,28 @@ export function WorkflowSecondsField({ label, hint, value, address, retry }: Wor
     if (next === value) return { status: 'unchanged' };
     return { status: 'applied', document: setField(document, address, next) };
   } });
-  return <Field label={label} hint={hint} error={describe(field.error)}>{(id, describedBy) => <>
-    {retry && <input type="range" min={min} max={max} step="0.001" value={value} aria-label={label}
-      onChange={event => { field.change(event.target.value); field.apply(); }} />}
-    <TextInput unstyled id={id} data-workflow-field={encodeField(address)} className={editorCss.input}
-      inputMode="decimal" value={field.text} aria-describedby={describedBy} aria-invalid={!!field.error || undefined}
-      onChange={event => field.change(event.target.value)} onBlur={field.apply}
-      onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) field.apply(); }} />
-    <ConflictActions field={field} />
-  </>}</Field>;
+  const preset = durations.find(seconds => Number(seconds) === Number(value ?? 3600));
+  const exact = custom || !preset || field.pending;
+  return <>
+    {total && <SelectField label={tx('workflows:inspector.total')} value={exact ? 'custom' : preset}
+      options={[...durations, 'custom' as const].map(seconds => ({ value: seconds, label: tx(`workflows:inspector.${seconds}`) }))}
+      onChange={seconds => {
+        setCustom(seconds === 'custom');
+        if (seconds !== 'custom') {
+          field.change(seconds === '3600' ? '' : seconds);
+          field.apply();
+        }
+      }} />}
+    {(!total || exact) && <Field label={label} hint={hint} error={describe(field.error)}>{(id, describedBy) => <>
+      {retry && <input type="range" min={min} max={max} step="0.001" value={value} aria-label={label}
+        onChange={event => { field.change(event.target.value); field.apply(); }} />}
+      <TextInput unstyled id={id} data-workflow-field={encodeField(address)} className={editorCss.input}
+        inputMode="decimal" value={field.text} aria-describedby={describedBy} aria-invalid={!!field.error || undefined}
+        onChange={event => field.change(event.target.value)} onBlur={field.apply}
+        onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) field.apply(); }} />
+      <ConflictActions field={field} />
+    </>}</Field>}
+  </>;
 }
 
 export function SelectField<T extends string>({ label, value, options, onChange, hint, disabled, field }: { field?: string; label: string; value: T; options: readonly { value: T; label: string }[]; onChange: (value: T) => void; hint?: ReactNode; disabled?: boolean }) {

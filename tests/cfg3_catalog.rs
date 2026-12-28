@@ -100,11 +100,7 @@ fn workflow_shadowing_preserves_the_complete_winning_identity_and_native_origin(
         assert_eq!(definition.valid, valid);
         assert_eq!(facts.resource_diagnostics.is_empty(), valid);
     }
-    std::fs::write(
-        host.launch_directory.join("rustx.toml"),
-        "[agent]\nworkflows = ['helper']\n",
-    )
-    .unwrap();
+    std::fs::write(host.launch_directory.join("rustx.toml"), "").unwrap();
     let captured = analyze(&request, &host).unwrap();
     assert!(
         !captured
@@ -114,7 +110,7 @@ fn workflow_shadowing_preserves_the_complete_winning_identity_and_native_origin(
             .unwrap()
             .workflows
             .contains(&rustx::runtime::workflow::WorkflowId::parse("helper").unwrap()),
-        "a selected malformed Workspace Workflow cannot expose the valid User program"
+        "a malformed Workspace Workflow cannot expose the valid User program"
     );
     std::fs::remove_file(&user).unwrap();
     std::fs::write(&workspace, WORKFLOW).unwrap();
@@ -1164,11 +1160,9 @@ fn rustx_target(
 }
 
 #[test]
-fn each_scope_enables_only_the_workflow_files_it_owns() {
+fn effective_workflow_is_discovered_across_scopes() {
     let root = tempfile::tempdir().unwrap();
-    let user_config = format!(
-        "{PROVIDER}{MODEL}[agent]\nworkflows = ['helper']\n[agent.model]\nmodel = \"arbitrary-name\"\n"
-    );
+    let user_config = format!("{PROVIDER}{MODEL}[agent.model]\nmodel = \"arbitrary-name\"\n");
     let (host, request) = sources(root.path(), &user_config, "");
     let user = host
         .home_directory
@@ -1188,15 +1182,11 @@ fn each_scope_enables_only_the_workflow_files_it_owns() {
             .workflows
             .contains(&rustx::runtime::workflow::WorkflowId::parse("helper").unwrap())
     };
-    assert!(!enabled());
+    assert!(enabled());
     std::fs::remove_file(&workspace).unwrap();
     assert!(enabled(), "the Global file is enabled in every Workspace");
     std::fs::write(&workspace, WORKFLOW).unwrap();
-    std::fs::write(
-        host.launch_directory.join("rustx.toml"),
-        "[agent]\nworkflows = ['helper']\n",
-    )
-    .unwrap();
+    std::fs::write(host.launch_directory.join("rustx.toml"), "").unwrap();
     assert!(enabled(), "the Workspace enables its own file");
 }
 

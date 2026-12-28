@@ -217,7 +217,7 @@ fn scratch_bytes(
     };
     match node {
         WorkflowNodeProgram::Tool {
-            arguments: super::tool::WorkflowToolArguments::Value(value),
+            arguments: super::tool::WorkflowToolArguments::Value { value, .. },
             ..
         } => size(value),
         WorkflowNodeProgram::Tool { .. } => Ok(MAX_VALUE_BYTES),
@@ -1205,6 +1205,7 @@ impl WorkflowRuntime {
                             .await?;
                         let projected = async {
                             let value = result.project(&native, &node_instance, stdout.as_ref(), context, cancellation).await?;
+                            super::tool::validate_provider_output(&run.tools[selector], &native)?;
                             context.authorize_content(&result.schema(), &value, cancellation).await?;
                             Ok::<_, WorkflowRunError>(value)
                         }.await;

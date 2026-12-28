@@ -807,6 +807,7 @@
         "../../presentation/primitives/DisclosureRow",
         "../../presentation/primitives/StateDot",
         "../../presentation/primitives/icons",
+        "../workflows/RunTime",
         "../workflows/run-canvas/context",
         "../workflows/ui/icons",
         "./subagent-context",
@@ -819,7 +820,7 @@
         "DSH child Session navigation and controller",
         "DSH Remote interaction settlement"
       ],
-      "local_sha256": "8b0a132f7c18b8965839fa00fe685b327644f7652d169d0b4330b63398f32375",
+      "local_sha256": "57effb06b594264d8cf37317b2d1d43b23a4d0094b87042010479439f9f78133",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workflow-run/src/client/WorkflowRunPanel.tsx",
@@ -2911,6 +2912,7 @@
         "../../../../protocol/app-server/trace-identity",
         "../../../../protocol/app-server/v105",
         "../../bindings/status-labels",
+        "../../bindings/workflow-children",
         "../../locale/translation",
         "./workflow"
       ],
@@ -2924,7 +2926,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "6746663257d53994de7910e0498dfd543c35d2c37ec2a51f799297ae5c4307e9",
+      "local_sha256": "e6acbb9648b891fef63c6b109c5016c7fd0100885de82eb2a5a6fc939881cb8c",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-trajectory/src/client/layout.ts",
@@ -3168,7 +3170,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "39d3c965a0ba74c0fab15de553bb7bf345a2dfe3226659cfd4c8a4735f7119fe"
+      "local_sha256": "c640282e613828424d93119fecd5dba55a957c6abc49c0a9fe3ac6bc2e82cee8"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3299,7 +3301,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "f89917425a819a1a10c6f408d0fd3efcb763ad8f60c5affa1ea2cf085fa7e545"
+      "local_sha256": "15411173acadcf5c842de4848d3b9e49bd974791c4b3b188de8f501699662efb"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",
@@ -3405,7 +3407,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "retained_dependencies": [],
-      "local_sha256": "b89cbbfe51ce850382c0777e2072a2ba5972962bb29129e9ffb9b77aa40edf95",
+      "local_sha256": "d484e324255165feaf1966d6cfa40d03b4e55971afa10de904f84a9ed9d4538f",
       "classification": "B",
       "additional_sources": [
         {
@@ -3701,7 +3703,7 @@
       "excluded_dependencies": [
         "Harness Session store and slot contracts"
       ],
-      "local_sha256": "f55ae2bca6fb5dbfbe3fc061f05190a5e587a6d16d0262a087291cab18659fa6"
+      "local_sha256": "e1751448cc29828668cf26bb35b7ee152be09435992321cd81127b83aad405fd"
     },
     {
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",

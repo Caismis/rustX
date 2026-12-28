@@ -83,6 +83,112 @@ fn cfg274_reasons(catalog: &WorkflowCatalog) -> &[WorkflowAdmissionDiagnostic] {
 }
 
 #[test]
+fn release_check_reports_both_blockers_before_dispatch() {
+    let id = WorkflowId::parse("release_check").unwrap();
+    let source = WorkflowProgram::compile(
+        id.clone(),
+        serde_yaml_ng::from_str(include_str!(
+            "../../../../tests/process/app_server/code_mode_permissions/release_check.yaml"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let admit = |agents: &crate::runtime::subagent::AgentCatalog| {
+        let catalog = cfg274_admit_child(
+            source.clone(),
+            agents,
+            &crate::capabilities::AvailableToolCatalog::default(),
+            &crate::capabilities::CapabilityAvailability::default(),
+            &SkillSnapshot::new(Vec::new()),
+        );
+        assert!(catalog.executable(&id).is_err());
+        assert!(catalog.entries()[&id].request().is_none());
+        cfg274_reasons(&catalog)
+            .iter()
+            .map(|item| item.path.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        admit(&crate::runtime::subagent::AgentCatalog::empty()),
+        ["block.nodes.changes.selector", "block.nodes.review.profile"]
+    );
+    let agents = cfg274_agents("---\ndescription: Review\ncapabilities: [read]\n---\nReview");
+    assert_eq!(admit(&agents), ["block.nodes.changes.selector"]);
+}
+
+#[test]
+fn release_check_rejects_incompatible_fixed_contracts_before_any_call() {
+    use crate::capabilities::{AvailableToolCatalog, CapabilitySourceState, ToolSourceId};
+    let git = crate::runtime::identity::McpServerId::new("git");
+    let mut method = definition();
+    method.name = "get_pull_request".into();
+    method.origin = ToolOrigin::Mcp {
+        server_id: git.clone(),
+        source: None,
+        annotations: None,
+        plugin: None,
+    };
+    method.input_schema = schema(json!({"pr":{"type":"string"}}), &["pr"]).into();
+    let output = schema(json!({"patch":{"type":"string"}}), &["patch"]);
+    method.output_schema =
+        Some(json!({"type":"object","properties":{"structuredContent":output}}).into());
+    let mut response = terminal(ToolExecutionStatus::Success);
+    response.content = vec![ToolResultContent::Json {
+        value: json!({"patch":false}),
+    }];
+    assert!(tool::validate_provider_output(&method, &response).is_err());
+    response.content = vec![ToolResultContent::Json {
+        value: json!({"patch":"diff"}),
+    }];
+    tool::validate_provider_output(&method, &response).unwrap();
+    let probe = Probe::new(ToolExecutionStatus::Success);
+    let available = AvailableToolCatalog::new(
+        ToolRegistry::from_registrations([ToolRegistration::plain(method, probe.clone())])
+            .unwrap()
+            .validated_registrations(),
+    );
+    let mut document: serde_json::Value = serde_yaml_ng::from_str(include_str!(
+        "../../../../tests/process/app_server/code_mode_permissions/release_check.yaml"
+    ))
+    .unwrap();
+    let block = &mut document["block"];
+    block["nodes"]["repeat"] = block["nodes"]["changes"].clone();
+    block["nodes"]["repeat"]["arguments"] = json!({"type":"reference","path":["changes"]});
+    block["nodes"]["repeat"]["result"] =
+        json!({"type":"json","schema":schema(json!({"text":{"type":"string"}}), &["text"])});
+    block["edges"][1]["to"] = json!("repeat");
+    block["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"from":"repeat","to":"plan"}));
+    let source = WorkflowProgram::compile(
+        WorkflowId::parse("release_check").unwrap(),
+        serde_json::from_value(document).unwrap(),
+    )
+    .unwrap();
+    let agents = cfg274_agents("---\ndescription: Review\ncapabilities: [read]\n---\nReview");
+    let catalog = cfg274_admit_child(
+        source,
+        &agents,
+        &available,
+        &[(ToolSourceId::Mcp(git), CapabilitySourceState::Ready)].into(),
+        &SkillSnapshot::new(Vec::new()),
+    );
+    let paths = cfg274_reasons(&catalog)
+        .iter()
+        .map(|diagnostic| diagnostic.path.as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        paths,
+        BTreeSet::from([
+            "block.nodes.repeat.arguments",
+            "block.nodes.repeat.result.schema"
+        ])
+    );
+    assert_eq!(probe.starts.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn missing_roles_block_admission_but_offline_optional_extensions_do_not() {
     let skills = SkillSnapshot::new(Vec::new());
     let available = crate::capabilities::AvailableToolCatalog::default();
@@ -204,6 +310,83 @@ fn cfg274_all_freezes_exact_source_set_and_recovery_readmits_only_new_catalog() 
         &skills,
     );
     assert_eq!(frozen(&recovered).tools[0].name(), "recovered");
+}
+
+#[tokio::test]
+async fn invalid_fixed_arguments_in_an_inactive_branch_block_the_first_call() {
+    let plane = workflow_test_plane(1);
+    let runtime = workflow_runtime(&plane);
+    let probe = Probe::new(ToolExecutionStatus::Success);
+    let mut source = program_definition();
+    let block = &mut source.block;
+    let mut late = block.nodes["check"].clone();
+    let WorkflowNodeDefinition::Tool { arguments, .. } = &mut late else {
+        unreachable!()
+    };
+    *arguments = WorkflowValue::Literal {
+        value: json!({"passed":false}),
+    };
+    block.nodes.insert("late".into(), late);
+    block
+        .edges
+        .iter_mut()
+        .find(|edge| edge.to == "no")
+        .unwrap()
+        .to = "late".into();
+    block.edges.push(WorkflowEdgeDefinition {
+        from: "late".into(),
+        to: "no".into(),
+        port: None,
+    });
+    let source = Arc::new(compile_test(source).unwrap());
+    let context =
+        context(&plane, probe.clone(), full_access_lifecycle()).with_test_workflow(&source);
+    let (_, cancellation) = workflow_cancellation();
+    let Err(WorkflowRunError::Disabled { diagnostics, .. }) = runtime
+        .run_foreground(
+            source.id().clone(),
+            ToolCallId::new("no-effects"),
+            context.clone(),
+            json!({"passed":true}),
+            cancellation,
+        )
+        .await
+    else {
+        panic!("invalid inactive branch must prevent admission")
+    };
+    assert_eq!(diagnostics[0].path, "block.nodes.late.arguments");
+    assert_eq!(probe.starts.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.read_model.snapshot().runs, Vec::new());
+
+    // Negative control: dispatch with the first binding before visiting the late branch.
+    let mut premature = (*source).clone();
+    let WorkflowNodeProgram::Tool { selector, .. } = &premature.block.nodes["check"] else {
+        unreachable!()
+    };
+    premature
+        .frozen_tools
+        .insert(selector.clone(), definition());
+    let id = WorkflowRunId {
+        conversation_id: runtime.event_store.conversation_id().clone(),
+        origin: context.agent.attempt_id().unwrap().clone().into(),
+        invocation: 1,
+    };
+    let (_, cancellation) = workflow_cancellation();
+    let mut context = context;
+    let cancellation = context.start_timer(&cancellation, premature.timeout());
+    runtime
+        .run_native(
+            Arc::new(premature),
+            id,
+            Some(ToolCallId::new("early")),
+            context,
+            json!({"passed":true}),
+            cancellation,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(probe.starts.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -458,7 +641,7 @@ async fn cfg274_enabled_run_freezes_generation_across_dependency_loss() {
 }
 
 #[test]
-fn cfg274_model_exposure_requires_agent_selection_and_enabled_admission() {
+fn workflow_exposure_requires_native_admission() {
     let plane = workflow_test_plane(1);
     let source = program();
     let context = context(
@@ -490,10 +673,6 @@ fn cfg274_model_exposure_requires_agent_selection_and_enabled_admission() {
     let ordinary = definition();
     let definitions = vec![&workflow, &ordinary];
     let mut activation = crate::capabilities::AgentActivation {
-        profile: crate::local_runtime::config::AgentProfileDocument {
-            workflows: vec![source.id().clone()],
-            ..Default::default()
-        },
         admitted_workflows: catalog.enabled_exposures(),
         ..Default::default()
     };
@@ -524,12 +703,6 @@ fn cfg274_model_exposure_requires_agent_selection_and_enabled_admission() {
         [&workflow],
         "direct Tool restrictions cannot remove independently admitted Workflow dispatch"
     );
-    activation.profile.workflows.clear();
-    assert!(
-        select(&activation).is_empty(),
-        "enabled is not synonymous with model exposure"
-    );
-    activation.profile.workflows.push(source.id().clone());
     activation.admitted_workflows.clear();
     assert!(
         select(&activation).is_empty(),
@@ -591,7 +764,7 @@ fn tool_node_admission_is_capability_plane_selection_without_agents() {
             "description":"Source verification", "block": {
                 "input":schema(json!({}), &[]), "nodes": {"workflow_start":{"type":"start"},
                     "check":{"type":"tool","selector":{"origin":"source","source_id":"github","name":name},
-                        "arguments":{"type":"literal","value":{}},
+                        "arguments":{"type":"literal","value":{"passed":true,"label":"check"}},
                         "result":{"type":"json","schema":{"type":"object"}}},
                     "done":{"type":"return","outputs":[]}
                 },"edges": [{"from":"workflow_start","to":"check"},{"from":"check","to":"done"}],}

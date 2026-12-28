@@ -43,8 +43,14 @@ export function workflowDetails(run: WorkflowRunView): string[] {
   const lines = [
     `${run.workflow_id} · ${workflowStatus(run.state)}`,
     `admitted program ${run.program_digest} · resources ${run.resource_revision}`,
-    `run ${run.id.origin.type === 'tool' ? run.id.origin.attempt_id : run.id.origin.start_id}/${run.id.invocation} · steps ${run.steps_consumed}/${run.steps_max} · agents ${run.agents_consumed} · models ${run.model_calls_consumed}`,
+    `run ${run.id.origin.type === 'scheduled' ? run.id.origin.start_id : run.id.origin.attempt_id}/${run.id.invocation} · steps ${run.steps_consumed}/${run.steps_max} · agents ${run.agents_consumed} · models ${run.model_calls_consumed}`,
   ];
+  if (run.deadline) {
+    const { started_at_millis, effective_millis, settled_at_millis, source } = run.deadline;
+    const elapsed = Math.max(0, (settled_at_millis ?? Date.now()) - started_at_millis);
+    const remaining = Math.max(0, effective_millis - elapsed);
+    lines.push(`${elapsed / 1000}s elapsed · ${remaining / 1000}s remaining · ${source} deadline`);
+  }
   for (const [row, depth] of treeRows(run.instances)) {
     const path = row.block.definition.blocks;
     const prefix = "  ".repeat(depth + 1);

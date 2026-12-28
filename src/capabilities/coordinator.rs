@@ -113,9 +113,29 @@ struct CoordinatorState {
     availability: CapabilityAvailability,
     mcp_runtimes: Vec<McpRuntimeGeneration>,
     mcp_epochs: BTreeMap<McpServerId, u64>,
+    admitted_connections: Vec<(
+        McpServerId,
+        std::sync::Weak<crate::tools::mcp::McpConnection>,
+    )>,
+    revoked_bindings: std::collections::BTreeSet<McpServerId>,
     active_attempts: u64,
     conversation_lifecycle: Option<ConversationLifecycle>,
     claim_installed_preparation_lifecycle: bool,
+}
+
+impl CoordinatorState {
+    fn revoke_admitted(&mut self, changed: impl Fn(&McpServerId) -> bool) {
+        self.admitted_connections.retain(|(id, weak)| {
+            let Some(connection) = weak.upgrade() else {
+                return false;
+            };
+            if changed(id) {
+                connection.retire_activation();
+                return false;
+            }
+            true
+        });
+    }
 }
 
 struct CoordinatorInner {
@@ -500,7 +520,7 @@ impl PreparedCapabilityCandidate {
             agents,
             &self.effective_mcp_servers,
         );
-        let enabled = workflows.enabled_exposures();
+        let enabled = workflows.requestable_exposures();
         self.resource_inputs
             .agent_activation
             .admitted_workflows
@@ -723,6 +743,8 @@ impl CapabilityCoordinator {
                     availability: initial_availability,
                     mcp_runtimes: Vec::new(),
                     mcp_epochs: BTreeMap::new(),
+                    admitted_connections: Vec::new(),
+                    revoked_bindings: std::collections::BTreeSet::new(),
                     active_attempts: 0,
                     conversation_lifecycle: None,
                     claim_installed_preparation_lifecycle: false,
@@ -979,6 +1001,34 @@ impl CapabilityCoordinator {
             Some(cancellation),
         )
         .await
+    }
+
+    pub(crate) fn bind_workflow_sources(
+        &self,
+        candidate: &PreparedCapabilityCandidate,
+        invoking: &CapabilitySnapshot,
+    ) -> Option<Arc<CapabilitySnapshot>> {
+        let mut state = self.inner.state.lock().expect("capability state");
+        let invalidation = self.inner.mcp_invalidation.lock();
+        if state.revision != candidate.base_revision
+            || candidate.mcp_epochs.iter().any(|(id, epoch)| {
+                state.revoked_bindings.contains(id) || invalidation.epoch(id) != *epoch
+            })
+        {
+            return None;
+        }
+        state
+            .admitted_connections
+            .retain(|(_, connection)| connection.strong_count() > 0);
+        state
+            .admitted_connections
+            .extend(candidate.mcp_runtimes.iter().map(|generation| {
+                (
+                    generation.server_id().clone(),
+                    Arc::downgrade(generation.connection()),
+                )
+            }));
+        Some(candidate.admitted_snapshot(invoking))
     }
 
     async fn prepare_candidate_from_inputs(
@@ -1994,7 +2044,7 @@ impl CapabilityCoordinator {
     /// A configuration change can be observed during a pinned attempt. Fence
     /// further sends immediately, leaving settlement and closure to the leases.
     pub(crate) fn revoke_changed_mcp_bindings(&self, observed: &McpServerBindings) {
-        let state = self
+        let mut state = self
             .inner
             .state
             .lock()
@@ -2005,11 +2055,18 @@ impl CapabilityCoordinator {
             .resource_inputs
             .lock()
             .expect("capability inputs");
+        let changed = |id: &McpServerId| {
+            inputs
+                .mcp_servers
+                .get(id)
+                .is_some_and(|active| observed.get(id) != Some(active))
+        };
+        state
+            .revoked_bindings
+            .extend(inputs.mcp_servers.keys().filter(|id| changed(id)).cloned());
+        state.revoke_admitted(changed);
         for generation in &state.mcp_runtimes {
-            let id = generation.server_id();
-            if let Some(active) = inputs.mcp_servers.get(id)
-                && observed.get(id) != Some(active)
-            {
+            if changed(generation.server_id()) {
                 generation.connection().retire_activation();
             }
         }
@@ -2268,6 +2325,11 @@ impl CapabilityCoordinator {
                     });
                 }
             }
+            let previous = state.snapshot.clone();
+            state.revoke_admitted(|id| {
+                previous.mcp_servers().get(id) != candidate.effective_mcp_servers.get(id)
+            });
+            state.revoked_bindings.clear();
             if candidate_is_noop(&candidate, &state.snapshot)
                 && !state
                     .mcp_runtimes

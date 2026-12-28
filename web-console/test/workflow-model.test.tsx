@@ -34,11 +34,11 @@ beforeEach(() => {
   vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1; constructor() {} });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
-async function open(analyze: WorkflowScopePort['analyze'] = () => new Promise(() => {}), node = modelNode, initial = source(node)) {
+async function open(analyze: WorkflowScopePort['analyze'] = () => new Promise(() => {}), node = modelNode, initial = source(node), check: WorkflowScopePort['check'] = () => new Promise(() => {})) {
   const port: WorkflowScopePort = {
-    endpoint: 'ws://127.0.0.1:1/', scope: { kind: 'user' }, enable: () => new Promise(() => {}), list: () => new Promise(() => {}),
+    endpoint: 'ws://127.0.0.1:1/', scope: { kind: 'user' }, list: () => new Promise(() => {}),
     analyze, toolCatalog: async () => ({ sources: [] }), modelChoices: async query => query.type === 'models' ? { type: 'models', revision: 'catalog-1', models: ['fixture/model'], next_offset: null } : { type: 'profiles', revision: 'catalog-1', model: query.model, profiles: ['low'], next_offset: null },
-    read: async id => ({ ...initial, id, revision: 'sha256:base' }), check: () => new Promise(() => {}),
+    read: async id => ({ ...initial, id, revision: 'sha256:base' }), check,
     write: (_id, _revision, edit) => { writes.push(edit); return new Promise<WorkflowCommit>(() => {}); },
   };
   const surface = createActor(workflowSurfaceMachine, { input: { ports: () => port } }).start();
@@ -244,6 +244,35 @@ describe('Model native editing document', () => {
     expect(JSON.parse(readJson(code)).properties.status).toEqual({ type: 'string', enum: ['low, review', 'high'], description: 'Classify the result.' });
   });
 
+  it('rechecks a missing role while retaining the selected node and unsaved changes', async () => {
+    const agent: NodeDefinition = { type: 'agent', profile: 'reviewer', task: [{ type: 'literal', value: 'Review' }], output: { type: 'text' } };
+    let profiles: string[] = [];
+    const actor = await open(undefined, agent, source(agent), async () => ({
+      profiles, agent_nodes: [], structure: { status: 'valid', outputs: {} }, dependencies: { status: 'not_checked' },
+    }));
+    const trigger = inspector().getByRole('button', { name: 'Agent profile' });
+    expect(trigger.textContent).toBe('reviewer');
+    expect(trigger.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.click(inspector().getByRole('switch', { name: 'Structured output' }));
+    const draft = actor.getSnapshot().context.document;
+    for (profiles of [['renamed'], ['reviewer']]) {
+      fireEvent.click(screen.getByRole('button', { name: 'More file actions' }));
+      await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Recheck dependencies' })));
+      expect(inspector().getByRole('button', { name: 'Agent profile' })).toBe(trigger);
+      expect(trigger.hasAttribute('aria-invalid')).toBe(!profiles.includes('reviewer'));
+      expect(actor.getSnapshot().context.document).toBe(draft);
+    }
+    expect(writes).toHaveLength(0);
+  });
+
+  it('warns when Review cannot reach the timeout branch before workflow expiry', async () => {
+    await open(undefined, { type: 'review', content: [{ type: 'literal', value: 'Approve?' }], actions: [{ id: 'approve', title: 'Approve' }], timeout_seconds: '3600' });
+    expect(inspector().getByText(/workflow will expire/)).toBeTruthy();
+    const timeout = inspector().getByRole('textbox', { name: 'Review timeout (seconds)' });
+    fireEvent.change(timeout, { target: { value: '3599.999' } }); fireEvent.blur(timeout);
+    expect(inspector().queryByText(/workflow will expire/)).toBeNull();
+  });
+
   it('writes an Agent task in the prompt editor, its variables as tokens, and lists the scope\'s profiles', async () => {
     const agent: NodeDefinition = { type: 'agent', task: [{ type: 'literal', value: 'Review ' }, { type: 'reference', path: ['args'] }], output: { type: 'text' } };
     const actor = await open(undefined, agent);
@@ -257,6 +286,9 @@ describe('Model native editing document', () => {
     expect((await screen.findByRole('menuitemradio', { name: 'Default · general-purpose' })).getAttribute('aria-checked')).toBe('true');
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     const outputs = within(inspector().getByRole('region', { name: 'Output variables' }));
+    const toggle = outputs.getByRole('button', { name: 'Output variables' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
     expect(outputs.getByText('text')).toBeTruthy();
     expect(outputs.queryByRole('button', { name: 'Configure' })).toBeNull();
     await act(async () => fireEvent.click(outputs.getByRole('switch', { name: 'Structured output' })));
@@ -285,6 +317,8 @@ describe('Model native editing document', () => {
     fireEvent.change(id, { target: { value: 'approve' } });
     await act(async () => fireEvent.blur(id));
     expect(triage()).toMatchObject({ routes: [{ id: 'approve' }, { id: 'route_2' }] });
+    fireEvent.click(inspector().getByRole('button', { name: 'Output variables' }));
+    fireEvent.click(inspector().getByRole('button', { name: 'Error handling' }));
     expect(within(inspector().getByRole('region', { name: 'Output variables' })).getByText('switch')).toBeTruthy();
     await act(async () => fireEvent.click(inspector().getByRole('button', { name: 'Error handling strategy' })));
     await act(async () => fireEvent.click(await screen.findByRole('menuitem', { name: /^Fail branch/ })));

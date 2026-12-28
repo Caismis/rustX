@@ -863,6 +863,8 @@ pub enum RuntimeEvent {
 
     /// A native `WorkflowRun` began executing one immutable `WorkflowProgram`.
     WorkflowStarted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deadline: Option<crate::runtime::workflow::WorkflowDeadline>,
         /// Outer model correlation; never internal execution authority.
         tool_call_id: Option<ToolCallId>,
         /// The configured Workflow identity.

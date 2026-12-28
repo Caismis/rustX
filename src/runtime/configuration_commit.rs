@@ -406,18 +406,17 @@ fn skill_entry(snapshot: &RuntimeResourceSnapshot, name: &str) -> Option<SkillEn
     })
 }
 
-fn enabled_programs(
+fn requestable_programs(
     snapshot: &RuntimeResourceSnapshot,
 ) -> BTreeMap<crate::runtime::identity::ToolId, &crate::runtime::workflow::WorkflowProgram> {
     snapshot
         .workflows()
         .entries()
         .iter()
-        .filter_map(|(id, entry)| match &entry.admission {
-            crate::runtime::workflow::WorkflowAdmission::Enabled(program) => {
-                Some((crate::tools::native::workflow_tool_id(id), program.as_ref()))
-            }
-            crate::runtime::workflow::WorkflowAdmission::Disabled(_) => None,
+        .filter_map(|(id, entry)| {
+            entry
+                .request()
+                .map(|program| (crate::tools::native::workflow_tool_id(id), program.as_ref()))
         })
         .collect()
 }
@@ -425,7 +424,7 @@ fn enabled_programs(
 fn tool_entries(snapshot: &RuntimeResourceSnapshot) -> BTreeMap<String, ToolEntry> {
     let capability = snapshot.capability();
     let registry = capability.tool_registry();
-    let programs = enabled_programs(snapshot);
+    let programs = requestable_programs(snapshot);
     let scripts = capability
         .script_definitions()
         .map(|tool| (tool.clone(), tool.input_schema.clone()));
@@ -449,16 +448,20 @@ fn tool_entries(snapshot: &RuntimeResourceSnapshot) -> BTreeMap<String, ToolEntr
             let program = programs.get(&definition.id).copied();
             let (runs, agents) = match program {
                 Some(program) => (
-                    Dependencies::new(snapshot, program.frozen_tools(), []),
+                    Dependencies::new(
+                        snapshot,
+                        program.frozen_tools(),
+                        program.required_sources().cloned(),
+                    ),
                     program
                         .agent_nodes()
                         .into_iter()
                         .filter_map(|agent| {
-                            let frozen = agent.resolved.as_ref()?;
-                            Some((
-                                agent.profile.to_string(),
-                                AgentEntry::frozen(snapshot, frozen),
-                            ))
+                            let role = match &agent.resolved {
+                                Some(frozen) => AgentEntry::frozen(snapshot, frozen),
+                                None => AgentEntry::delegated(snapshot, &agent.profile)?,
+                            };
+                            Some((agent.profile.to_string(), role))
                         })
                         .collect(),
                 ),
@@ -512,7 +515,7 @@ fn same_invocations(
                 && analyze_session_model_config(right, after).is_err())
     };
     let workflow_models = |snapshot: &RuntimeResourceSnapshot| {
-        enabled_programs(snapshot)
+        requestable_programs(snapshot)
             .into_iter()
             .flat_map(|(tool, program)| {
                 program

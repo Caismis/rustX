@@ -65,7 +65,6 @@ const endpoint = 'ws://127.0.0.1:8080/';
 const document = exampleSource('parallel_review').document as unknown as WorkflowFileDocument;
 const operations: WorkflowHostOperation[] = [
   { kind: 'list' },
-  { kind: 'enable', expected_directory: '/old', id: 'flow', expected_revision: 'missing', enabled: true },
   { kind: 'tool_catalog', source: 'fast' },
   { kind: 'tool_catalog', source: 'fast', cursor: { offset: 16, version: '1', domain: 'a'.repeat(64) } },
   { kind: 'read', id: 'flow' },
@@ -124,7 +123,6 @@ describe('Workflow operations and Product Host authority (R1)', () => {
 
     host = h2;
     await expect(port.write('flow', 'missing', { operation: 'create', description: 'x' })).rejects.toMatchObject({ failure: { kind: 'unavailable' } });
-    await expect(port.enable('flow', 'missing', true, { kind: 'workspace', directory: '/old' })).rejects.toMatchObject({ failure: { kind: 'unavailable' } });
     await authority.observe();
     await expect(port.list()).rejects.toMatchObject({ failure: { kind: 'unavailable', message: 'product_host_replaced' } });
     expect(native.state.requests).toHaveLength(0);
@@ -167,7 +165,6 @@ describe('Workflow operations and native App Server authority', () => {
   });
   const portOperations: [string, (port: ReturnType<typeof createWorkflowPort>, directory: string) => Promise<unknown>][] = [
     ['list', port => port.list()],
-    ['enable', (port, directory) => port.enable('flow', 'missing', true, { kind: 'workspace', directory })],
     ['tool catalog', port => port.toolCatalog('fast')],
     ['read', port => port.read('flow')],
     ['model choices', port => port.modelChoices({ type: 'models', offset: 0 })],
@@ -187,14 +184,6 @@ describe('Workflow operations and native App Server authority', () => {
     expect(dispatched()).toEqual([]);
   });
 
-  it('checks the observed directory and returns the native source revision for a Workspace switch', async () => {
-    const { h, registration, authority, directory } = await host();
-    const port = createWorkflowPort({ client: browser().client, host: () => h, hostAuthority: authority.capture(), scope: { kind: 'workspace', workspaceId: registration } });
-    await expect(port.enable('flow', 'missing', true, { kind: 'workspace', directory: '/different' })).rejects.toMatchObject({ failure: { kind: 'unavailable' } });
-    expect(dispatched()).toEqual([]);
-    await expect(port.enable('flow', 'missing', true, { kind: 'workspace', directory })).resolves.toBe('sha256:created');
-    expect(dispatched().map(request => request.method)).toEqual(['configuration/sourceWrite']);
-  });
 
   it('refuses a write whose native authority is replaced while the Host is initializing its connection', async () => {
     const { h, registration, authority } = await host();

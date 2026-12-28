@@ -561,6 +561,10 @@ pub struct TraceRecord {
     pub agent_id: Option<rustx_types::runtime::identity::AgentId>,
     pub activation_id: Option<rustx_types::runtime::identity::SubagentId>,
     /// Frozen admission source; client controls never invent a model Tool call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_deadline: Option<rustx_types::runtime::workflow::WorkflowDeadline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_run_id: Option<rustx_types::runtime::workflow::WorkflowRunId>,
     pub activation_origin: Option<rustx_types::runtime::subagent::AgentActivationOrigin>,
     /// The exact outer `ToolCall` this Tool-owned domain record belongs to,
     /// copied from the native start fact. It is presentation and navigation

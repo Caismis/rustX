@@ -330,6 +330,7 @@ mod tests {
         let workflow_id = node.block.definition.workflow_id.clone();
         let attempt = node.block.run.origin.attempt_id().cloned();
         let start = RuntimeEvent::WorkflowStarted {
+            deadline: None,
             workflow_id: workflow_id.clone(),
             run_id: node.block.run.clone(),
             tool_call_id: None,

@@ -512,7 +512,6 @@ mod tests {
                 inherit_project_instructions: true,
                 permissions,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from(format!("/w/{name}.md")),
         )

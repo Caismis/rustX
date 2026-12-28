@@ -2185,6 +2185,7 @@ async fn child_durable_trace_reads_survive_live_to_exit_with_live_cut() {
                 conversation_id: live_agent.child_conversation_id.clone(),
                 invocation: 1,
                 origin: rustx::runtime::workflow::WorkflowRunOrigin::Tool {
+                    occurrence: None,
                     attempt_id: rustx::runtime::identity::AttemptId::new("absent-workflow"),
                 },
             },

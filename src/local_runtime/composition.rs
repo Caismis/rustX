@@ -894,12 +894,8 @@ impl LocalConversationCore {
             let skill_discovery = SkillDiscoveryConfig {
                 automatic: paths.skill_sources.clone(),
             };
-            let source_demand = admitted_source_demand(
-                &runtime_config,
-                &paths.subagents,
-                &workflows,
-                paths.managed_python.clone(),
-            );
+            let source_demand =
+                admitted_source_demand(&runtime_config, paths.managed_python.clone());
             if !source_demand.sources.is_empty() {
                 startup.recognize_recovery_intent(tool_runtime.sqlite_store().as_ref())?;
             }

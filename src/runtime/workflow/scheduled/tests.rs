@@ -50,6 +50,7 @@ enum NodeKind {
 
 struct Inputs<'a> {
     revision: u64,
+    timeout: Option<rustx_types::Seconds>,
     description: &'a str,
     instructions: &'a str,
     endpoint: &'a str,
@@ -66,6 +67,7 @@ impl Default for Inputs<'_> {
     fn default() -> Self {
         Self {
             revision: 1,
+            timeout: None,
             description: "Pinned program",
             instructions: "Review the task",
             endpoint: "http://127.0.0.1:9/v1",
@@ -126,6 +128,9 @@ fn program(input: &Inputs<'_>) -> WorkflowProgram {
             "input":{"type":"object","properties":{"task":{"type":"string"}},"required":["task"],"additionalProperties":false},
             "nodes": {"workflow_start":{"type":"start"},"work":work,"done":{"type":"return","outputs":[]}},"edges": [{"from":"workflow_start","to":"work"},{"from":"work","to":"done"}],}
     })).unwrap();
+    if let Some(timeout) = input.timeout {
+        definition.timeout_seconds = timeout;
+    }
     if matches!(input.kind, NodeKind::LargeModelGraph) {
         let mut nodes = json!({"workflow_start":{"type":"start"},
             "gate":{"type":"branch","cases":[{"id":"skip","condition":{"type":"boolean","value":{"type":"literal","value":true}}}]},
@@ -182,15 +187,11 @@ fn fixture_with_executor(
     input: &Inputs<'_>,
     executor: Arc<dyn ToolExecutor>,
 ) -> ScheduledWorkflowPreparation {
-    let configuration_source =
-        "[agent]\nworkflows=['scheduled']\n[agent.model]\nmodel='local/model'\n";
-    let mut config = crate::local_runtime::config::CurrentRuntimeConfig::from_toml_slice(
+    let configuration_source = "[agent.model]\nmodel='local/model'\n";
+    let config = crate::local_runtime::config::CurrentRuntimeConfig::from_toml_slice(
         configuration_source.as_bytes(),
     )
     .unwrap();
-    if !input.permitted {
-        config.agent.workflows.clear();
-    }
     let model_source = format!(
         r#"
 [providers.local]
@@ -245,7 +246,6 @@ chat_reasoning_replay = "omit"
             inherit_project_instructions: false,
             permissions: None,
             extensions: crate::extensions::NativeAgentExtensions::none(),
-            workflows: BTreeSet::new(),
         },
         root.join("reviewer.md"),
     )
@@ -297,7 +297,11 @@ chat_reasoning_replay = "omit"
             tools: &available,
             availability: &availability,
             skills: &skills,
-            workflows: &catalog.enabled_exposures(),
+            workflows: &if input.permitted {
+                catalog.enabled_exposures()
+            } else {
+                std::collections::BTreeMap::default()
+            },
             scope: AgentScope::Root,
         },
     )
@@ -476,6 +480,57 @@ fn argument_edits_use_the_persisted_schema_without_resolving_a_new_definition() 
 }
 
 #[test]
+fn scheduled_workflow_revalidates_effective_timeout_and_role() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = fixture(directory.path(), &Inputs::default());
+    let saved = first.prepare(&id(), &args()).unwrap();
+    assert_eq!(
+        saved.contract().limits.timeout_seconds.as_millis(),
+        3_600_000
+    );
+    for timeout in [0, 86_400_001] {
+        let mut invalid = saved.contract().clone();
+        invalid.limits.timeout_seconds = rustx_types::Seconds::from_millis(timeout);
+        assert_eq!(
+            first.reconstruct(&invalid, &args()).unwrap_err(),
+            Error::InvalidPolicy
+        );
+    }
+    for timeout in [600_000, 7_200_001] {
+        let current = fixture(
+            directory.path(),
+            &Inputs {
+                timeout: Some(rustx_types::Seconds::from_millis(timeout)),
+                ..Inputs::default()
+            },
+        );
+        let changed = current.prepare(&id(), &args()).unwrap();
+        assert_eq!(
+            changed.contract().limits.timeout_seconds.as_millis(),
+            timeout
+        );
+        assert_eq!(
+            first.reconstruct(changed.contract(), &args()).unwrap_err(),
+            Error::ContractChanged
+        );
+        let role_change = fixture(
+            directory.path(),
+            &Inputs {
+                timeout: Some(rustx_types::Seconds::from_millis(timeout)),
+                instructions: "A replacement role",
+                ..Inputs::default()
+            },
+        );
+        assert_eq!(
+            role_change
+                .reconstruct(changed.contract(), &args())
+                .unwrap_err(),
+            Error::ContractChanged
+        );
+    }
+}
+
+#[test]
 fn scheduled_workflow_dependency_changes_refuse_reconstruction_without_effects() {
     let directory = tempfile::tempdir().unwrap();
     let first = fixture(directory.path(), &Inputs::default());
@@ -624,6 +679,10 @@ fn scheduled_workflow_public_endpoint_identities_refuse_embedded_authentication(
 
 #[test]
 fn scheduled_workflow_source_identity_excludes_native_credential_values() {
+    use crate::plugins::{
+        PluginBindingKey, PluginProvenance, PluginRef, PluginRelease, PluginSourceId,
+        PluginSourceScope,
+    };
     let source = ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new("source"));
     let mut first = crate::tools::mcp::McpServerBinding {
         credentials: serde_json::from_value(json!({"environment":{"TOKEN":"$SOURCE_TOKEN"}}))
@@ -659,6 +718,30 @@ fn scheduled_workflow_source_identity_excludes_native_credential_values() {
         source_identity(&source, &first).unwrap(),
         source_identity(&source, &rotated).unwrap()
     );
+    let binding = PluginBindingKey::try_from("release".to_owned()).unwrap();
+    let mut package = first.clone();
+    package.plugin = Some(crate::tools::mcp::PluginServerOrigin {
+        provenance: PluginProvenance {
+            binding: binding.clone(),
+            reference: PluginRef {
+                source: PluginSourceId {
+                    scope: PluginSourceScope::User,
+                    authority: "test".into(),
+                    binding,
+                },
+                name: "release".into(),
+                release: PluginRelease::Version("1.0.0".into()),
+                refresh: None,
+            },
+        },
+        cache_key: "original".into(),
+        raw_server: "git".into(),
+        reference: None,
+        retained: None,
+    });
+    let pinned = source_identity(&source, &package).unwrap();
+    package.plugin.as_mut().unwrap().cache_key = "replacement".into();
+    assert_ne!(pinned, source_identity(&source, &package).unwrap());
     if let crate::tools::mcp::McpTransportConfig::Stdio { program, .. } = &mut rotated.transport {
         *program = "replacement-server".into();
     }

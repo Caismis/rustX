@@ -788,8 +788,9 @@ chat_reasoning_replay = "omit"
         let args = fixture::fixture_spawn_args(
             "mcp_runtime::unix_tests::a_named_map_entry_composes_into_exactly_one_runtime_server",
         );
+        let user = root.path().join(".test-host/rustx");
         crate::launch_fixture::write_mcp(
-            &workspace,
+            &user,
             &serde_json::json!({
                 "exa-local": {
                     "command": program,
@@ -799,7 +800,7 @@ chat_reasoning_replay = "omit"
             }),
         );
         let session = serde_json::json!({"agent_id": "agent-46", "agent": {"model": {"model": "local/composed-model"}}});
-        crate::launch_fixture::require_mcp_leaf(&workspace, "inspect_local", "exa-local", "echo");
+        crate::launch_fixture::require_mcp_hook(&user, "exa-local", "echo");
         let config_path = root.path().join("rustx.toml");
         crate::launch_fixture::write_document(
             &config_path,

@@ -604,7 +604,7 @@ fn compile_block(
                 );
                 WorkflowNodeProgram::Tool {
                     selector,
-                    arguments: tool::WorkflowToolArguments::Value(arguments.clone()),
+                    arguments: tool::WorkflowToolArguments::Value { value: arguments.clone(), schema: input.into() },
                     result: tool::WorkflowToolProjection::Native(result),
                     retry: *retry,
                     on_error: on_error.clone(),

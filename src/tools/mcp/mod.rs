@@ -157,6 +157,7 @@ mod resources_executor;
 pub(crate) use resources_executor::test_resource_contracts;
 mod result;
 mod result_schema;
+pub(crate) use result_schema::structured_output;
 mod runtime;
 mod stdio;
 pub(crate) use stdio::launch_spec as stdio_launch_spec;
@@ -469,6 +470,16 @@ impl std::fmt::Debug for PluginServerOrigin {
 }
 
 impl McpServerBinding {
+    pub(crate) fn method_permissions(
+        &self,
+        name: &str,
+    ) -> Option<crate::runtime::permission::ResourcePermissionSet> {
+        self.tool_permissions
+            .get(name)
+            .copied()
+            .or(self.permissions)
+    }
+
     #[must_use]
     pub(crate) fn from_plugin(
         origin: PluginServerOrigin,

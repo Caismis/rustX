@@ -9,9 +9,17 @@ and subscriptions. TUI owns formatting, expansion, focus and navigation only.
 
 ## Identity and state
 
-A run has configured Workflow identity, SHA-256 of its admitted definition,
-the admitted resource revision, conversation/attempt/invocation identity, and
-outer ToolCallId. Replacing a definition does not relabel an admitted program.
+Each Run records the workflow ID, the digest of the admitted program and
+the resource revision. Its Run ID combines the conversation, typed origin
+and native invocation ordinal. Direct calls carry the attempt and tool
+occurrence. A script child carries the attempt, parent occurrence and child
+sequence. Scheduled work carries its durable start ID.
+
+Web and TUI match each script child to its parent message and block. Two
+calls keep separate panels even if the script returns an unrelated value
+or throws after completion. Review, cancellation and deliveries use the
+selected Run ID. Replacing a definition affects future runs.
+
 Instances contain concrete block paths and invocation vectors; Loop iterations
 append a fresh one-based component. Concurrent siblings have distinct native
 node identities. There is no authoritative current-node slot. All eight node kinds and
@@ -163,8 +171,12 @@ requests; inspecting or reopening adds none.
 
 ### Execution cancellation
 
-The existing foreground invocation/attempt cancellation signal is the sole
-authority. A read-only observer publishes draining when cancellation is seen,
+The Run clock starts after outer approval for a foreground invocation
+and at the native claim for scheduled work. The earlier of the workflow
+and ancestor deadlines limits the Run. Parallel branches share that clock.
+A Review can take its local timeout route only while the Run is live.
+Expiry and foreground cancellation signal the existing execution owners.
+A read-only observer publishes draining when cancellation is seen,
 then awaits the same execution future. Node and iteration frontiers still use
 the original cancellation/budget admission checks. Local native owners drain;
 terminal cancellation is published only after actual Workflow settlement.

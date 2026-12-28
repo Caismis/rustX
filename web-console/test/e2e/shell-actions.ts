@@ -163,23 +163,22 @@ async function createEmptySession(fixture: { endpoint: string; token: string; au
   try {
     const id = (await remote.createSession(await fixture.workspaceHost.host.resolveWorkspace(workspace.id, fixture.endpoint))).session.id;
     if (!fixture.automaticTitles) await remote.renameSession(id, 'New session');
-    return id;
+    return { id, workspace };
   }
   finally { await remote.shutdown(); }
 }
 
 export async function openEmptySession(page: Page, fixture: Parameters<typeof createEmptySession>[0], label: string) {
-  const id = await createEmptySession(fixture, label);
+  const { id } = await createEmptySession(fixture, label);
   await openExistingSession(page, id);
   return id;
 }
 
 export async function createBoundSession(fixture: Parameters<typeof createEmptySession>[0] & {
-  workspaceA: string;
   bindExecution(sessionId: string, workspace: string): Promise<void>;
-}) {
-  const id = await createEmptySession(fixture, 'Workspace A');
-  await fixture.bindExecution(id, fixture.workspaceA);
+}, label = 'Workspace A') {
+  const { id, workspace } = await createEmptySession(fixture, label);
+  await fixture.bindExecution(id, workspace.displayPath);
   return id;
 }
 

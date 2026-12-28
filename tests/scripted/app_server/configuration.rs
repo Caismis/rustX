@@ -395,11 +395,6 @@ fn issue459_write_reviewer(fixture: &Fixture, instructions: &str) {
     .unwrap();
 }
 
-fn issue459_admit_reviewer(document: &mut toml::Value) {
-    let agent = document["agent"].as_table_mut().unwrap();
-    agent.insert("workflows".into(), vec![toml::Value::from("review")].into());
-}
-
 fn issue459_tool_names(body: &serde_json::Value) -> Vec<String> {
     body["tools"]
         .as_array()

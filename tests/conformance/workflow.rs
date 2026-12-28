@@ -235,18 +235,21 @@ async fn bounded_loop_exhaustion_keeps_one_outer_result_and_no_internal_provider
         Driver::start_with_workflow(&emulator, &serde_yaml_ng::to_string(&definition).unwrap())
             .await;
     let handoff = driver.submit();
-    let (events, outcome) = driver.settle(handoff).await;
+    let (_, outcome) = driver.settle(handoff).await;
     assert!(
         matches!(outcome, RuntimeClientOutcome::Completed { .. }),
         "{outcome:?}: {}",
         emulator.diagnostics()
     );
+    let runs = driver.workflow_runs().await;
+    assert_eq!(runs.len(), 1);
     assert_eq!(
-        events
+        runs[0]
+            .instances
             .iter()
-            .filter(|e| matches!(e, RuntimeClientEvent::ToolExecutionSettled { .. }))
+            .filter(|row| row.node.as_deref() == Some("inspect"))
             .count(),
-        1
+        3
     );
     assert_eq!(emulator.requests().await.len(), 2);
     let canonical = driver.canonical_history();
@@ -295,7 +298,7 @@ model = "emulator/workflow-model"
 
 "#;
 
-const ENABLE: &str = "approval_mode = \"full_access\"\n[agent]\nworkflows = [\"review_pr\"]\n";
+const ENABLE: &str = "approval_mode = \"full_access\"\n";
 
 const WORKFLOW: &str = r"description: Review the request with a native child agent.
 block:
@@ -1556,7 +1559,7 @@ async fn workflow_selection_rejects_an_identity_outside_the_canonical_root() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn discovered_workflow_can_remain_out_of_main_model_admission() {
+async fn discovered_workflow_is_admitted_without_root_selection() {
     let root = tempfile::tempdir().expect("temp root");
     let workspace = root.path().join("workspace");
     std::fs::create_dir_all(workspace.join(".agents/agents")).expect("subagent directory");
@@ -1587,7 +1590,7 @@ async fn discovered_workflow_can_remain_out_of_main_model_admission() {
     let resources =
         LocalConversationCore::compose(&(paths).resolve(), &LocalRuntimeDependencies::default())
             .await
-            .expect("discovered but non-main Workflow composes")
+            .expect("discovered Workflow composes")
             .runtime()
             .runtime_resources();
     assert!(
@@ -1596,13 +1599,12 @@ async fn discovered_workflow_can_remain_out_of_main_model_admission() {
             .entries()
             .contains_key(&WorkflowId::parse("review_pr").expect("workflow id"))
     );
-    assert!(resources.root_profile().unwrap().workflows.is_empty());
     assert!(
-        !resources
-            .capability()
-            .tool_registry()
-            .names()
-            .contains(&"review_pr")
+        resources
+            .root_profile()
+            .unwrap()
+            .workflows
+            .contains(&WorkflowId::parse("review_pr").unwrap())
     );
 }
 
@@ -1743,7 +1745,6 @@ async fn fixed_question_and_review_use_root_client_while_parent_model_remains_in
 
 fn copy_reference(source: &std::path::Path, target: &std::path::Path) {
     for path in [
-        "rustx.toml",
         "AGENTS.md",
         "greeting.py",
         ".agents/agents/implementer.md",
@@ -1768,8 +1769,7 @@ impl Driver {
         let workspace = root.path().join("workspace");
         copy_reference(&source, &workspace);
         let mut config: toml::Value =
-            toml::from_str(&std::fs::read_to_string(workspace.join("rustx.toml")).unwrap())
-                .unwrap();
+            toml::from_str(&std::fs::read_to_string(source.join("rustx.toml")).unwrap()).unwrap();
         let catalog: toml::Value =
             toml::from_str(&models_json(emulator).replace("1024", "4096")).unwrap();
         config
@@ -1783,23 +1783,9 @@ impl Driver {
             .as_table_mut()
             .unwrap()
             .remove("profile");
-        let enabled = config["agent"]
-            .as_table_mut()
-            .unwrap()
-            .remove("workflows")
-            .unwrap();
         std::fs::write(
             root.path().join("rustx.toml"),
             toml::to_string_pretty(&config).unwrap(),
-        )
-        .unwrap();
-        std::fs::write(
-            workspace.join("rustx.toml"),
-            toml::to_string(&toml::toml! {
-                [agent]
-                workflows = enabled
-            })
-            .unwrap(),
         )
         .unwrap();
         let venv = std::process::Command::new("uv")

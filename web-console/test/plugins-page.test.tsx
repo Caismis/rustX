@@ -3,8 +3,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PluginInventoryEntry, PluginInventoryPage, PluginRef } from '../../protocol/app-server/v105';
 import { OutcomeUncertain } from '../src/client/errors';
-import { createWorkflowPort } from '../src/app/workflows/port';
-import { writeMembership } from '../src/app/membership-write';
 import { extensionEntries, standaloneEntries } from '../src/app/resources/shared/inventory';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
 import { WorkspaceAssociations } from '../src/workspaces/associations';
@@ -120,47 +118,6 @@ const action = async (name: string) => {
   fireEvent.click(button('More actions'));
   fireEvent.click(await screen.findByRole('menuitem', { name }));
 };
-
-it('holds a Global Workflow switch behind a plugin edit and reuses its acknowledged document revision', async () => {
-  let release!: () => void;
-  const { client, request } = await open(true, undefined, new Promise<void>(resolve => { release = resolve; }));
-  await detail();
-  const scope = { kind: 'user' } as const;
-  const port = createWorkflowPort({ client, scope, host: () => undefined, hostAuthority: undefined });
-  fireEvent.click(button('Disable globally'));
-  const switching = port.enable('review', 'doc-1', true, scope);
-  const writes = () => request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []);
-  expect(writes()).toHaveLength(1);
-  await act(async () => { release(); await switching; });
-  expect(writes()).toMatchObject([
-    { expected_revision: 'doc-1', mutation: { mutation: { unit: 'plugin_package' } } },
-    { expected_revision: 'doc-2', mutation: { mutation: { unit: 'workflow_enabled' } } },
-  ]);
-  expect(request.mock.calls.some(([op]) => op.method === 'workflow/list')).toBe(false);
-});
-
-it.each([true, false])('reads the Workspace plugin stamp after an overlapping Workflow write (accepted %s)', async accepted => {
-  const { client, workspace } = await open();
-  fireEvent.click(screen.getByRole('tab', { name: 'Workspace' }));
-  fireEvent.click(button('Choose Workspace'));
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'B' }));
-  await screen.findByText('Inherited', { exact: true });
-  await detail();
-  const target = { kind: 'workspace', directory: '/workspace/B' } as const;
-  let settle!: () => void;
-  const held = writeMembership(client, target, 'workflow', 'raw-1', async () => 'unused',
-    () => new Promise<{ revision: string }>((resolve, reject) => {
-      settle = () => accepted ? resolve({ revision: 'raw-2' }) : reject(new OutcomeUncertain());
-    }));
-  fireEvent.click(button('Disable in this workspace'));
-  const writes = () => workspace.mock.calls.filter(([, , op]) => op.kind === 'plugin_write');
-  expect(writes()).toHaveLength(0);
-  const reads = workspace.mock.calls.length;
-  await act(async () => { settle(); await held.catch(() => undefined); });
-  await waitFor(() => expect(writes()).toHaveLength(1));
-  expect(workspace.mock.calls[reads][2]).toMatchObject({ kind: 'plugin_list' });
-  expect(writes()[0][2]).toMatchObject({ expected_revision: 'doc-1' });
-});
 
 it.each([false, true])('projects the last plugin click while the first receipt is held (third click %s)', async third => {
   let release!: () => void;

@@ -71,7 +71,6 @@ function selectedOf(resources: CapabilityInspection, family: ResourceFamily, nam
   if (!main) return undefined;
   if (family === 'skill') return main.skills.some(skill => skill.name === name);
   if (family === 'agent') return main.agents.includes(name);
-  if (family === 'workflow') return main.workflows.includes(name);
   const id = toolSourceId(family, name);
   const sources = main.tool_selection.sources;
   return !!sources && Object.hasOwn(sources, id) && sources[id].exposure !== 'disabled';

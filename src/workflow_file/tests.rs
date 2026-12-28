@@ -93,10 +93,21 @@ fn workflow_timeout_round_trips_through_yaml_and_exact_rpc_text() {
         ("0.001", 1),
         ("0.5", 500),
         ("1.001", 1001),
+        ("600", 600_000),
+        ("7200.001", 7_200_001),
         ("86400", 86_400_000),
     ] {
         let mut document = file();
         document.definition.timeout_seconds = rustx_types::Seconds::from_millis(millis);
+        let program = WorkflowProgram::compile(
+            WorkflowId::parse("timed").unwrap(),
+            document.definition.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            program.inspect().configured_timeout_seconds.as_millis(),
+            millis
+        );
         let bytes = document.canonical_bytes().unwrap();
         assert_eq!(
             serde_yaml_ng::from_slice::<WorkflowFileDocument>(&bytes).unwrap(),
@@ -116,6 +127,28 @@ fn workflow_timeout_round_trips_through_yaml_and_exact_rpc_text() {
 }
 
 #[test]
+fn workflow_timeout_rejects_invalid_precision_and_bounds() {
+    let text = String::from_utf8(file().canonical_bytes().unwrap()).unwrap();
+    for seconds in ["0", "86400.001", "0.0001", "7200.00100000000001"] {
+        let yaml = text.replace(
+            "timeout_seconds: 3600",
+            &format!("timeout_seconds: {seconds}"),
+        );
+        if let Ok(doc) = serde_yaml_ng::from_str::<WorkflowFileDocument>(&yaml)
+            && doc
+                .check_seconds(serde_yaml_ng::Deserializer::from_str(&yaml))
+                .is_ok()
+        {
+            assert!(
+                WorkflowProgram::compile(WorkflowId::parse("timed").unwrap(), doc.definition)
+                    .is_err(),
+                "{seconds}"
+            );
+        }
+    }
+}
+
+#[test]
 fn missing_metadata_is_optional_and_unknown_or_duplicate_fields_are_rejected() {
     let document = file();
     assert!(document.editor.is_none());
@@ -125,7 +158,7 @@ fn missing_metadata_is_optional_and_unknown_or_duplicate_fields_are_rejected() {
     let mut text = String::from_utf8(document.canonical_bytes().unwrap()).unwrap();
     text.push_str("editor: {}\neditor: {}\n");
     assert!(serde_yaml_ng::from_str::<WorkflowFileDocument>(&text).is_err());
-    assert_eq!(document.timeout_seconds.as_millis(), 600_000);
+    assert_eq!(document.timeout_seconds.as_millis(), 3_600_000);
 }
 
 #[test]

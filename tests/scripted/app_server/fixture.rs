@@ -83,14 +83,6 @@ impl Fixture {
             serde_json::to_vec_pretty(&definition).unwrap(),
         )
         .unwrap();
-        let path = self.workspaces[0].join("rustx.toml");
-        let mut config: toml::Value =
-            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        config.as_table_mut().unwrap().insert(
-            "agent".into(),
-            toml::Value::try_from(serde_json::json!({"workflows":["scheduled"]})).unwrap(),
-        );
-        std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
     }
 
     pub(super) async fn new() -> Self {

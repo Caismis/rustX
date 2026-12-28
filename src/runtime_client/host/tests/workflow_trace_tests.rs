@@ -68,6 +68,7 @@ async fn assert_workflow_delivery(scheduled: bool) {
     let start = append(
         &inner,
         RuntimeEvent::WorkflowStarted {
+            deadline: None,
             tool_call_id: None,
             workflow_id: node.block.definition.workflow_id.clone(),
             run_id: node.block.run.clone(),
@@ -196,6 +197,7 @@ async fn assert_live_overlay(prior_instances: usize, node_name: &str) {
     let start = append(
         &inner,
         RuntimeEvent::WorkflowStarted {
+            deadline: None,
             tool_call_id: None,
             workflow_id: crate::runtime::workflow::WorkflowId::parse("host_trace").unwrap(),
             run_id: instance.block.run.clone(),

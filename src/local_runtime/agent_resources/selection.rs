@@ -142,7 +142,6 @@ impl NamedAgentProfileDocument {
             extensions: crate::extensions::NativeAgentExtensions::resolve(&tools, &root.extensions),
             tools,
             skills: AgentSkillSelection::default(),
-            workflows: BTreeSet::new(),
             hooks: BTreeMap::new(),
             inherit_project_instructions: true,
             permissions: None,

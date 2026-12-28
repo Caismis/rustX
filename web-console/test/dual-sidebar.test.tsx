@@ -223,7 +223,7 @@ async function dirtyWorkflow() {
     endpoint: 'ws://127.0.0.1:8080/', scope: { kind: 'user' }, read: async () => source,
     list: async () => { throw Error('Not requested'); }, write: async () => { throw Error('Not requested'); },
     check: async () => { throw Error('Not requested'); }, analyze: async () => { throw Error('Not requested'); },
-    modelChoices: async () => { throw Error('Not requested'); }, toolCatalog: async () => ({ sources: [] }), enable: async () => { throw Error('Not requested'); },
+    modelChoices: async () => { throw Error('Not requested'); }, toolCatalog: async () => ({ sources: [] }),
   };
   f.actor.send({ type: 'WORKFLOWS' });
   f.workflows.send({ type: 'OPEN', id: source.id, port });

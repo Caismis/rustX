@@ -35,7 +35,7 @@
           "description": "Trusted finite total foreground lifetime, including descendant waits.",
           "type": "string",
           "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])",
-          "default": "600"
+          "default": "3600"
         },
         "permissions": {
           "description": "Source-default three-mode permission object for this workflow Tool.",
@@ -5657,8 +5657,28 @@
             }
           ]
         },
-        "activation_origin": {
+        "workflow_deadline": {
           "description": "Frozen admission source; client controls never invent a model Tool call.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowDeadline"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workflow_run_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowRunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "activation_origin": {
           "anyOf": [
             {
               "$ref": "#/$defs/AgentActivationOrigin"
@@ -6755,6 +6775,172 @@
         "fields"
       ]
     },
+    "WorkflowDeadline": {
+      "description": "Frozen wall-clock projection. Execution uses the native monotonic deadline.",
+      "type": "object",
+      "properties": {
+        "started_at_millis": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "effective_millis": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "source": {
+          "$ref": "#/$defs/WorkflowDeadlineSource"
+        },
+        "settled_at_millis": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "started_at_millis",
+        "effective_millis",
+        "source"
+      ]
+    },
+    "WorkflowDeadlineSource": {
+      "type": "string",
+      "enum": [
+        "workflow",
+        "ancestor"
+      ]
+    },
+    "WorkflowRunId": {
+      "description": "Runtime-owned identity, independent of model `ToolCall` text.",
+      "type": "object",
+      "properties": {
+        "conversation_id": {
+          "description": "Owning conversation.",
+          "$ref": "#/$defs/ConversationId"
+        },
+        "origin": {
+          "description": "Real Tool or durable Scheduled origin, unique across recovery.",
+          "$ref": "#/$defs/WorkflowRunOrigin"
+        },
+        "invocation": {
+          "description": "WorkflowRuntime-owned invocation ordinal, allocated at run admission.",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        }
+      },
+      "required": [
+        "conversation_id",
+        "origin",
+        "invocation"
+      ]
+    },
+    "WorkflowRunOrigin": {
+      "description": "A real native execution origin. Scheduled work has no Human Attempt.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "attempt_id": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "occurrence": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ToolCallOccurrenceRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "tool"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "attempt_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "attempt_id": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "parent": {
+              "$ref": "#/$defs/ToolCallOccurrenceRef"
+            },
+            "child_sequence": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "type": {
+              "type": "string",
+              "const": "programmatic"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "attempt_id",
+            "parent",
+            "child_sequence"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "start_id": {
+              "$ref": "#/$defs/ScheduledWorkflowStartId"
+            },
+            "type": {
+              "type": "string",
+              "const": "scheduled"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "start_id"
+          ]
+        }
+      ]
+    },
+    "ToolCallOccurrenceRef": {
+      "description": "Exact rustX canonical ownership of a Tool call, independent of provider IDs.\nMessage identity is remapped by lineage; the canonical content position stays fixed.",
+      "type": "object",
+      "properties": {
+        "assistant_message_id": {
+          "description": "The canonical Assistant that issued the call.",
+          "$ref": "#/$defs/MessageId"
+        },
+        "block_index": {
+          "description": "The `ToolCall` block within that Assistant's content.",
+          "$ref": "#/$defs/ContentBlockIndex"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "assistant_message_id",
+        "block_index"
+      ]
+    },
+    "ScheduledWorkflowStartId": {
+      "type": "string"
+    },
     "AgentActivationOrigin": {
       "description": "Truthful admission source. Client controls have no model `ToolCall` identity.",
       "oneOf": [
@@ -6970,72 +7156,6 @@
         "invocations"
       ]
     },
-    "WorkflowRunId": {
-      "description": "Runtime-owned identity, independent of model `ToolCall` text.",
-      "type": "object",
-      "properties": {
-        "conversation_id": {
-          "description": "Owning conversation.",
-          "$ref": "#/$defs/ConversationId"
-        },
-        "origin": {
-          "description": "Real Tool or durable Scheduled origin, unique across recovery.",
-          "$ref": "#/$defs/WorkflowRunOrigin"
-        },
-        "invocation": {
-          "description": "WorkflowRuntime-owned invocation ordinal, allocated at run admission.",
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        }
-      },
-      "required": [
-        "conversation_id",
-        "origin",
-        "invocation"
-      ]
-    },
-    "WorkflowRunOrigin": {
-      "description": "A real native execution origin. Scheduled work has no Human Attempt.",
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "attempt_id": {
-              "$ref": "#/$defs/AttemptId"
-            },
-            "type": {
-              "type": "string",
-              "const": "tool"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "attempt_id"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "start_id": {
-              "$ref": "#/$defs/ScheduledWorkflowStartId"
-            },
-            "type": {
-              "type": "string",
-              "const": "scheduled"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "start_id"
-          ]
-        }
-      ]
-    },
-    "ScheduledWorkflowStartId": {
-      "type": "string"
-    },
     "WorkflowDefinitionPath": {
       "description": "Static source location; never a concrete execution authority.",
       "type": "object",
@@ -7059,25 +7179,6 @@
     "WorkflowId": {
       "description": "The configured workflow identity.\n\nThis is both the catalog key and the eventual model-facing Tool name. It\nis deliberately not repeated inside YAML.",
       "type": "string"
-    },
-    "ToolCallOccurrenceRef": {
-      "description": "Exact rustX canonical ownership of a Tool call, independent of provider IDs.\nMessage identity is remapped by lineage; the canonical content position stays fixed.",
-      "type": "object",
-      "properties": {
-        "assistant_message_id": {
-          "description": "The canonical Assistant that issued the call.",
-          "$ref": "#/$defs/MessageId"
-        },
-        "block_index": {
-          "description": "The `ToolCall` block within that Assistant's content.",
-          "$ref": "#/$defs/ContentBlockIndex"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "assistant_message_id",
-        "block_index"
-      ]
     },
     "AgentDelivery": {
       "type": "object",
@@ -18171,6 +18272,19 @@
           ]
         },
         {
+          "description": "The child ended twice without its required `workflow_output` submission.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "missing_workflow_output"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "description": "The model kept issuing tool calls that could not run. This many\nconsecutive tool batches were cut off at the output limit or had\nonly unusable arguments or undeclared tools, and each already\nsettled as failed results.",
           "type": "object",
           "properties": {
@@ -21744,6 +21858,16 @@
     "WorkflowRunView": {
       "type": "object",
       "properties": {
+        "deadline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowDeadline"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "$ref": "#/$defs/WorkflowRunId"
         },
@@ -25245,30 +25369,6 @@
           "properties": {
             "kind": {
               "type": "string",
-              "const": "workflow_unavailable"
-            },
-            "detail": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "$ref": "#/$defs/WorkflowId"
-                }
-              },
-              "required": [
-                "id"
-              ]
-            }
-          },
-          "required": [
-            "kind",
-            "detail"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
               "const": "scope_unsupported"
             },
             "detail": {
@@ -25411,22 +25511,6 @@
           "properties": {
             "kind": {
               "type": "string",
-              "const": "workflow"
-            },
-            "identity": {
-              "$ref": "#/$defs/WorkflowId"
-            }
-          },
-          "required": [
-            "kind",
-            "identity"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
               "const": "goal"
             }
           },
@@ -25476,6 +25560,25 @@
           },
           "required": [
             "status"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "unprepared"
+            },
+            "diagnostics": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/WorkflowAdmissionDiagnostic"
+              }
+            }
+          },
+          "required": [
+            "status",
+            "diagnostics"
           ]
         },
         {
@@ -33969,15 +34072,6 @@
               "type": "null"
             }
           ]
-        },
-        "workflows": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "$ref": "#/$defs/WorkflowId"
-          }
         }
       },
       "additionalProperties": false
@@ -34339,13 +34433,6 @@
       "description": "Root Agent profile. Only the root can delegate to named Agents.",
       "type": "object",
       "properties": {
-        "workflows": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/WorkflowId"
-          },
-          "default": []
-        },
         "context": {
           "$ref": "#/$defs/AgentContextDocument",
           "default": {
@@ -36755,13 +36842,6 @@
               "type": "null"
             }
           ]
-        },
-        "configuration_revision": {
-          "description": "The revision of the scope's `rustx.toml`, the CAS token of enabling\nor disabling a file; absent while that document does not parse.",
-          "type": [
-            "string",
-            "null"
-          ]
         }
       },
       "additionalProperties": false,
@@ -36855,10 +36935,6 @@
         "shadows_global": {
           "description": "Informational: a Workspace file whose id also names a User (Global)\nfile, which it shadows in this Workspace. Edits never redirect.",
           "type": "boolean"
-        },
-        "enabled": {
-          "description": "Enabled for this scope's Sessions: named by the scope's own\n`agent.workflows`. A file that fails its check is never admitted.",
-          "type": "boolean"
         }
       },
       "additionalProperties": false,
@@ -36867,8 +36943,7 @@
         "relative_path",
         "revision",
         "byte_length",
-        "shadows_global",
-        "enabled"
+        "shadows_global"
       ]
     },
     "WorkflowDiagnostic": {
@@ -50306,28 +50381,6 @@
           ]
         },
         {
-          "description": "Enable or disable one Workflow for this scope's Sessions: its\nmembership in `agent.workflows`, every other identity untouched.",
-          "type": "object",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/WorkflowId"
-            },
-            "enabled": {
-              "type": "boolean"
-            },
-            "unit": {
-              "type": "string",
-              "const": "workflow_enabled"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "unit",
-            "id",
-            "enabled"
-          ]
-        },
-        {
           "type": "object",
           "properties": {
             "authored": {
@@ -51534,6 +51587,15 @@
         },
         "structure": {
           "$ref": "#/$defs/WorkflowStructure"
+        },
+        "profiles": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/SubagentName"
+          }
         },
         "agent_nodes": {
           "type": "array",

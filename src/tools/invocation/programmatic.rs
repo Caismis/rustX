@@ -93,6 +93,13 @@ impl<'a> ProgrammaticInvocationScope<'a> {
             .collect()
     }
 
+    pub(crate) fn with_script_deadline(mut self, deadline: Option<tokio::time::Instant>) -> Self {
+        if let Some(deadline) = deadline {
+            self.cancellation = self.cancellation.with_hard_deadline(deadline);
+        }
+        self
+    }
+
     pub(crate) fn cancellation(&self) -> &ExecutionCancellation {
         &self.cancellation
     }

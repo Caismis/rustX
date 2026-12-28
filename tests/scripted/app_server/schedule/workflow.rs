@@ -682,11 +682,8 @@ async fn scheduler85_review_invalid_workflow_does_not_fence_valid_commands_or_ad
             let mut f = Fixture::with_session_count(None, 1).await;
             f.install_scheduled_workflow("Validation refusal");
             if denied {
-                let path = f.workspaces[0].join("rustx.toml");
-                let mut config: toml::Value =
-                    toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-                config["agent"]["workflows"] = toml::Value::Array(Vec::new());
-                std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+                std::fs::remove_file(f.workspaces[0].join(".agents/workflows/scheduled.yaml"))
+                    .unwrap();
             }
             let clock = Clock::new();
             f.manager.schedule_clock = clock.clone();

@@ -480,7 +480,7 @@ async fn workflow_only_agent_change(capability_change: bool) {
             "description":"Review", "block": {"input":schema,"nodes": {"workflow_start":{"type":"start"},"agent":{"type":"agent","profile":"reviewer","task":[{"type":"literal","value":"Review"}],"output":{"type":"json_schema","schema":schema}},
                      "done":{"type":"return","outputs":[]}},"edges": [{"from":"workflow_start","to":"agent"},{"from":"agent","to":"done"}],}
         })).unwrap()).unwrap();
-        std::fs::write(workspace.join("rustx.toml"), "[agent]\nworkflows=['review']\n").unwrap();
+        std::fs::write(workspace.join("rustx.toml"), "").unwrap();
         let loaded = fixture.manager.load(id, None).await.unwrap();
         let live = loaded.inspect_runtime().unwrap();
         let before = live.runtime_resources();

@@ -330,7 +330,6 @@ fn workflow_test_context_for_generation(
             hooks: std::collections::BTreeMap::new(),
             inherit_project_instructions: false,
             extensions: crate::extensions::NativeAgentExtensions::none(),
-            workflows: std::collections::BTreeSet::default(),
             permissions: reviewer_permissions,
         },
         plane.dir.path().join("reviewer.md"),
@@ -456,14 +455,19 @@ impl ScriptedWorkflowChild {
     }
 
     async fn cancel_after_delegate(&mut self) {
+        self.cancel_with_reason(CancellationReason::UserRequested)
+            .await;
+    }
+
+    async fn cancel_with_reason(&mut self, expected: CancellationReason) {
         let frame = crate::runtime::subagent::ipc::read_parent_frame(&mut self.peer)
             .await
             .expect("workflow cancel frame");
         assert!(matches!(
             frame,
             Some(crate::runtime::subagent::ipc::ParentFrame::Cancel {
-                reason: Some(CancellationReason::UserRequested)
-            })
+                reason: Some(reason)
+            }) if reason == expected
         ));
         crate::runtime::subagent::ipc::write_child_frame(
             &mut self.peer,
@@ -955,6 +959,73 @@ async fn parallel_runtime_capacity_one_waits_and_releases_for_every_branch() {
     assert_eq!(plane.registry.unsettled_snapshot(), Vec::new());
     assert!(!alpha.root.exists());
     assert!(!zulu.root.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workflow_deadline_interrupts_idle_parallel_children_and_drains() {
+    let plane = workflow_test_plane(2);
+    let mut alpha = stage_workflow_child(&plane);
+    let mut zulu = stage_workflow_child(&plane);
+    let runtime = workflow_runtime(&plane);
+    let mut context = workflow_test_context(&plane);
+    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    Arc::get_mut(&mut context.native).unwrap().clock = clock.clone();
+    let program = parallel_test_program(&["alpha", "zulu"]);
+    let (_, cancellation) = workflow_cancellation();
+    let task = tokio::spawn(async move {
+        runtime
+            .run_test_foreground(
+                program,
+                ToolCallId::new("parallel-expiry"),
+                context,
+                json!({"task":"parallel"}),
+                cancellation,
+            )
+            .await
+    });
+    alpha.expect_delegate().await;
+    zulu.expect_delegate().await;
+    clock.advance(600_000);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(
+            alpha.cancel_with_reason(CancellationReason::ParentCancelled),
+            zulu.cancel_with_reason(CancellationReason::ParentCancelled)
+        );
+        let error = task.await.unwrap().unwrap_err();
+        assert!(matches!(
+            error.execution_status(),
+            crate::tools::types::ToolExecutionStatus::TimedOut
+        ));
+    })
+    .await
+    .unwrap();
+    assert_eq!(plane.registry.unsettled_snapshot(), Vec::new());
+    assert!(!alpha.root.exists() && !zulu.root.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workflow_branches_share_one_elapsed_budget() {
+    let plane = workflow_test_plane(2);
+    for (total, elapsed) in [(600, 510), (3600, 3510)] {
+        let mut context = workflow_test_context(&plane);
+        let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+        Arc::get_mut(&mut context.native).unwrap().clock = clock.clone();
+        let (_, cancellation) = workflow_cancellation();
+        let execution = context.start_timer(&cancellation, std::time::Duration::from_secs(total));
+        clock.advance(elapsed * 1000);
+        let sibling = context.clone();
+        for remaining in [90, 60] {
+            for branch in [&context, &sibling] {
+                assert_eq!(
+                    branch.ancestor_remaining(&execution),
+                    Some(std::time::Duration::from_secs(remaining))
+                );
+            }
+            clock.advance(30_000);
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -2101,6 +2172,7 @@ fn workflow_event_ids_are_stable_and_distinct_per_fact() {
     let workflow_id = WorkflowId::parse("review").expect("workflow id");
     let run_id = test_instance("review", "done").block.run;
     let started = RuntimeEvent::WorkflowStarted {
+        deadline: None,
         tool_call_id: Some(ToolCallId::new("run-1")),
         workflow_id: workflow_id.clone(),
         run_id: run_id.clone(),
@@ -2204,6 +2276,7 @@ async fn workflow_snapshot_start_failure_never_alters_execution_outcome() {
     let missing_run = WorkflowRunId {
         conversation_id: plane.conversation_id.clone(),
         origin: WorkflowRunOrigin::Tool {
+            occurrence: None,
             attempt_id: crate::runtime::identity::AttemptId::new("obs-fault-attempt"),
         },
         invocation: 0,

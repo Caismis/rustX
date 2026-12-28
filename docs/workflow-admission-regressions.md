@@ -9,20 +9,15 @@ gates and notifications. No sleep establishes a correctness assertion.
 | Enabled programs execute exact internal Tools | `cfg274_enabled_run_freezes_generation_across_dependency_loss`; existing fixed Tool and real provider-emulator Workflow conformance |
 | One missing exact Tool disables the complete graph before its entry child | `cfg274_disabled_direct_start_runs_zero_nodes_tools_and_children` |
 | Disabled direct and native starts have identical retained reasons and zero nodes, Tools or children | `cfg274_disabled_direct_start_runs_zero_nodes_tools_and_children`, including empty executable registrations, read-model runs and start/settlement events |
-| Missing named Agent disables the program | `cfg274_missing_role_and_required_child_exact_tool_disable_instead_of_suppression` |
-| Exact child Tool and unavailable ToolSource diagnostics disable Workflows, and selected Agent requirements fail admission | `cfg274_missing_role_and_required_child_exact_tool_disable_instead_of_suppression` |
+| Missing roles block admission while optional services can stay offline | `missing_roles_block_admission_but_offline_optional_extensions_do_not` |
+| A broken fixed method and role appear together | `release_check_reports_both_blockers_before_dispatch` |
+| A malformed inactive branch prevents earlier effects | `invalid_fixed_arguments_in_an_inactive_branch_block_the_first_call` |
+| Discovery, preparation and business calls are distinct | `workflow_discovery_is_cold_and_admission_prepares_only_selected_sources`, `release_review_prepares_only_git_and_passes_evidence_to_the_child` |
 | Child source `All` freezes exact definitions and source bindings | `cfg274_all_freezes_exact_source_set_and_recovery_readmits_only_new_catalog` |
-| Main can invoke a selected enabled Workflow without its internal ordinary Tool | `cfg274_model_exposure_requires_agent_selection_and_enabled_admission`; existing `tool_only_inactive_capability_has_no_provider_or_canonical_history_and_business_false_survives` |
-| Main gains no direct internal Tool authority | `cfg274_model_exposure_requires_agent_selection_and_enabled_admission` and the existing ordinary registry preflight coverage |
-| Disabled sources remain inspectable but absent from executable/model exposure | `cfg274_disabled_direct_start_runs_zero_nodes_tools_and_children`; `cfg274_skill_recovery_and_loss_publish_workflow_and_root_exposure_atomically` |
-| Dependency recovery publishes Enabled only for later generations | `cfg274_skill_recovery_and_loss_publish_workflow_and_root_exposure_atomically` uses the real loader's before-publication gate |
+| Root can request a workflow without obtaining its internal methods | `workflow_exposure_requires_native_admission`, `tool_only_inactive_capability_has_no_provider_or_canonical_history_and_business_false_survives` |
 | Dependency loss cannot mutate an admitted/running R1 program | `cfg274_enabled_run_freezes_generation_across_dependency_loss` gates an in-flight Tool; the real reload test retains old resource snapshots |
-| No failing node or child selection is silently removed | Disabled source retains its entire graph; `cfg274_disabled_direct_start_runs_zero_nodes_tools_and_children` puts a valid child before a failing Tool; required child selection tests require Disabled instead of a narrowed executable |
-| User/Workspace Skill identities shadow as complete resources; absent or invalid required Skills disable | `cfg274_child_skills_use_merged_catalog_explicitly_and_remain_lazy`; real Skill loss/recovery publication test |
-| Root automatic Skill visibility never enters children | `cfg274_child_skills_use_merged_catalog_explicitly_and_remain_lazy` |
-| Known root-only Goal composition disables a static child | `cfg274_replacements_remove_entire_defaults_and_known_goal_disables_child`; external `goal84_workflow_program_cannot_enable_goal_for_an_agent_node` |
-| Present dimensions replace whole defaults | `cfg274_replacements_remove_entire_defaults_and_known_goal_disables_child`, including empty tools/skills/plugins and omitted Goal dimension |
-| Enabled identities alone do not grant model exposure | `cfg274_model_exposure_requires_agent_selection_and_enabled_admission`; real root exposure publication test |
+| Root automatic Skill visibility stays outside children | `named_children_do_not_inherit_automatic_skill_visibility` |
+| Old Agent node overrides are rejected | `agent_profiles_preserve_omission_and_reject_old_overrides` |
 | Obsolete manifest and registration fields are rejected | `cfg274_obsolete_registration_and_manifest_fields_are_authoring_errors`; strict schema Tool-selector tests |
 
 Existing Workflow compiler, cancellation, journal, candidate/workspace, parallel,

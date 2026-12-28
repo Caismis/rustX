@@ -3003,11 +3003,6 @@ export type ConfigMutation =
       unit: 'time';
     }
   | {
-      id: WorkflowId;
-      enabled: boolean;
-      unit: 'workflow_enabled';
-    }
-  | {
       authored?: AgentId | null;
       unit: 'agent_identity';
     }
@@ -4940,6 +4935,11 @@ export type TraceIndependentInputReason =
  */
 export type TraceToolCatalogState = 'initial' | 'changed' | 'unchanged' | 'previous_unavailable';
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowDeadlineSource".
+ */
+export type WorkflowDeadlineSource = 'workflow' | 'ancestor';
+/**
  * Truthful admission source. Client controls have no model `ToolCall` identity.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5113,6 +5113,9 @@ export type RuntimeClientAttemptFailure =
              */
             message: string;
             type: 'unsupported';
+          }
+        | {
+            type: 'missing_workflow_output';
           }
         | {
             /**
@@ -6370,12 +6373,6 @@ export type AgentProfileDiagnostic =
       };
     }
   | {
-      kind: 'workflow_unavailable';
-      detail: {
-        id: WorkflowId;
-      };
-    }
-  | {
       kind: 'scope_unsupported';
       detail: {
         capability: ScopeCapability;
@@ -6435,10 +6432,6 @@ export type SourceResolutionFailure =
  */
 export type ScopeCapability =
   | {
-      kind: 'workflow';
-      identity: WorkflowId;
-    }
-  | {
       kind: 'goal';
     }
   | {
@@ -6455,6 +6448,10 @@ export type ScopeCapability =
 export type WorkflowInspection =
   | {
       status: 'enabled';
+    }
+  | {
+      status: 'unprepared';
+      diagnostics: WorkflowAdmissionDiagnostic[];
     }
   | {
       status: 'disabled';
@@ -6779,6 +6776,9 @@ export type RuntimeClientEvent =
                          */
                         message: string;
                         type: 'unsupported';
+                      }
+                    | {
+                        type: 'missing_workflow_output';
                       }
                     | {
                         /**
@@ -9617,7 +9617,14 @@ export type TraceContextSource =
 export type WorkflowRunOrigin =
   | {
       attempt_id: AttemptId;
+      occurrence?: ToolCallOccurrenceRef | null;
       type: 'tool';
+    }
+  | {
+      attempt_id: AttemptId;
+      parent: ToolCallOccurrenceRef;
+      child_sequence: number;
+      type: 'programmatic';
     }
   | {
       start_id: ScheduledWorkflowStartId;
@@ -10022,6 +10029,9 @@ export type RuntimeError =
       type: 'unsupported';
     }
   | {
+      type: 'missing_workflow_output';
+    }
+  | {
       /**
        * The consecutive malformed tool batches that ended the attempt.
        */
@@ -10373,6 +10383,9 @@ export type RuntimeClientAttemptPhase =
                         type: 'unsupported';
                       }
                     | {
+                        type: 'missing_workflow_output';
+                      }
+                    | {
                         /**
                          * The consecutive malformed tool batches that ended the attempt.
                          */
@@ -10590,6 +10603,9 @@ export type RuntimeClientOutcome =
                    */
                   message: string;
                   type: 'unsupported';
+                }
+              | {
+                  type: 'missing_workflow_output';
                 }
               | {
                   /**
@@ -11360,7 +11376,14 @@ export interface WorkflowRunId {
   origin:
     | {
         attempt_id: AttemptId;
+        occurrence?: ToolCallOccurrenceRef | null;
         type: 'tool';
+      }
+    | {
+        attempt_id: AttemptId;
+        parent: ToolCallOccurrenceRef;
+        child_sequence: number;
+        type: 'programmatic';
       }
     | {
         start_id: ScheduledWorkflowStartId;
@@ -11370,6 +11393,29 @@ export interface WorkflowRunId {
    * WorkflowRuntime-owned invocation ordinal, allocated at run admission.
    */
   invocation: string;
+}
+/**
+ * Exact rustX canonical ownership of a Tool call, independent of provider IDs.
+ * Message identity is remapped by lineage; the canonical content position stays fixed.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolCallOccurrenceRef".
+ */
+export interface ToolCallOccurrenceRef {
+  /**
+   * Identifies a committed canonical message block.
+   */
+  assistant_message_id: string;
+  /**
+   * A stable index identifying one content block within the ordered content
+   * list of the canonical message being assembled.
+   *
+   * Streaming facts (text deltas, reasoning deltas, provider continuation
+   * state, tool-call content) reference the block they belong to by this
+   * index, so interleaved and multiple blocks remain unambiguous without
+   * exposing any provider-specific block id type.
+   */
+  block_index: number;
 }
 /**
  * Native occurrence identity owns navigation; optional inline IDs are checks.
@@ -13213,29 +13259,6 @@ export interface ScheduledWorkflowEffect {
   diagnostic?: string | null;
 }
 /**
- * Exact rustX canonical ownership of a Tool call, independent of provider IDs.
- * Message identity is remapped by lineage; the canonical content position stays fixed.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolCallOccurrenceRef".
- */
-export interface ToolCallOccurrenceRef {
-  /**
-   * Identifies a committed canonical message block.
-   */
-  assistant_message_id: string;
-  /**
-   * A stable index identifying one content block within the ordered content
-   * list of the canonical message being assembled.
-   *
-   * Streaming facts (text deltas, reasoning deltas, provider continuation
-   * state, tool-call content) reference the block they belong to by this
-   * index, so interleaved and multiple blocks remain unambiguous without
-   * exposing any provider-specific block id type.
-   */
-  block_index: number;
-}
-/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ScheduleCatalogPage".
  */
@@ -13992,6 +14015,8 @@ export interface TraceRecord {
   /**
    * Frozen admission source; client controls never invent a model Tool call.
    */
+  workflow_deadline?: WorkflowDeadline | null;
+  workflow_run_id?: WorkflowRunId | null;
   activation_origin?: AgentActivationOrigin | null;
   /**
    * The exact outer `ToolCall` this Tool-owned domain record belongs to,
@@ -14214,6 +14239,18 @@ export interface TraceToolCall {
   name?: string | null;
   occurrence: RuntimeClientToolOccurrence;
   fields: TraceFieldSource[];
+}
+/**
+ * Frozen wall-clock projection. Execution uses the native monotonic deadline.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowDeadline".
+ */
+export interface WorkflowDeadline {
+  started_at_millis: number;
+  effective_millis: number;
+  source: WorkflowDeadlineSource;
+  settled_at_millis?: number | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -16944,6 +16981,7 @@ export interface WorkflowSnapshot {
  * via the `definition` "WorkflowRunView".
  */
 export interface WorkflowRunView {
+  deadline?: WorkflowDeadline | null;
   id: WorkflowRunId;
   workflow_id: WorkflowId;
   program_digest: string;
@@ -17274,6 +17312,9 @@ export interface RuntimeClientAttempt {
                            */
                           message: string;
                           type: 'unsupported';
+                        }
+                      | {
+                          type: 'missing_workflow_output';
                         }
                       | {
                           /**
@@ -19476,6 +19517,9 @@ export interface RuntimeClientProtocolEvent {
                            */
                           message: string;
                           type: 'unsupported';
+                        }
+                      | {
+                          type: 'missing_workflow_output';
                         }
                       | {
                           /**
@@ -22625,7 +22669,6 @@ export interface AgentProfileLayer {
   description?: string | null;
   model?: ModelLayer | null;
   context?: ContextLayer | null;
-  workflows?: WorkflowId[] | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -22648,7 +22691,6 @@ export interface McpStartupPolicyLayer {
  * via the `definition` "AgentProfileDocument".
  */
 export interface AgentProfileDocument {
-  workflows?: WorkflowId[];
   context?: AgentContextDocument;
   /**
    * The bounded model-facing routing description. Empty defaults stay omitted
@@ -23423,11 +23465,6 @@ export interface WorkflowLibrary {
    * A directory-level failure; `files` is then empty, never partial.
    */
   diagnostic?: WorkflowDiagnostic | null;
-  /**
-   * The revision of the scope's `rustx.toml`, the CAS token of enabling
-   * or disabling a file; absent while that document does not parse.
-   */
-  configuration_revision?: string | null;
 }
 /**
  * One file physically owned by the listed scope.
@@ -23479,11 +23516,6 @@ export interface WorkflowFileSummary {
    * file, which it shadows in this Workspace. Edits never redirect.
    */
   shadows_global: boolean;
-  /**
-   * Enabled for this scope's Sessions: named by the scope's own
-   * `agent.workflows`. A file that fails its check is never admitted.
-   */
-  enabled: boolean;
 }
 /**
  * One bounded native diagnostic of a Workflow file or candidate.
@@ -25492,6 +25524,7 @@ export interface WorkflowCheckReport {
    */
   revision?: string | null;
   structure: WorkflowStructure;
+  profiles?: SubagentName[] | null;
   agent_nodes: WorkflowAgentInspection[];
   dependencies: WorkflowDependencies;
   /**

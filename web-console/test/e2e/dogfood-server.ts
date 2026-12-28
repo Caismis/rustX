@@ -166,7 +166,7 @@ timezone = "UTC"
       writeFileSync(join(workspaceA, '.agents/agents/reviewer.md'), '---\ndescription: Workflow-only reviewer\ncapabilities: [read]\n---\n\nReview requests carefully.\n');
       writeFileSync(join(workspaceA, '.agents/workflows/review_pr.yaml'), readFileSync(resolve(root, scenario === 'web_workflow_review' ? 'web-console/test/e2e/workflow_review.yaml' : 'web-console/test/e2e/review_pr.yaml')));
       writeFileSync(join(workspaceA, '.agents/skills/acceptance/SKILL.md'), '---\nname: acceptance\ndescription: Inspect the native acceptance fixture.\n---\nUse native authority.\n');
-      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nworkflows = ["review_pr"]\n');
+      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n');
     }
     const token = randomBytes(32).toString('base64url');
     const tokenFile = join(directory, 'socket-token'); writeFileSync(tokenFile, token, { mode: 0o600 });

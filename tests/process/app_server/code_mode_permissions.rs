@@ -97,6 +97,7 @@ fn tool_result(request: &Value, id: &str) -> String {
 }
 
 mod contracts;
+mod release;
 
 enum Scenario {
     Hosted,
@@ -106,6 +107,7 @@ enum Scenario {
     Goal,
     Agent,
     Workflow,
+    Release(release::Git),
     Background,
     ReviewTimeout,
 }
@@ -187,11 +189,10 @@ impl Run {
                     toml::Value::try_from(json!({"response_start_timeout_seconds":0.5})).unwrap(),
                 );
             }
+            Scenario::Release(ref git) => {
+                resource = Some(git.clone().install(&home, &workspace).await);
+            }
             Scenario::Workflow => {
-                config["agent"].as_table_mut().unwrap().insert(
-                    "workflows".into(),
-                    vec![toml::Value::from("write_once")].into(),
-                );
                 let workflows = home.join(".agents/workflows");
                 fs::create_dir_all(&workflows).unwrap();
                 fs::write(
@@ -998,6 +999,41 @@ async fn workflow_nodes_do_not_inherit_the_calling_scripts_review() {
         let result = tool_result(&requests[3], "workflow");
         assert!(result.contains("Script failed"), "{result}");
         assert!(!run.workspace.join("workflow-effect").exists());
+        run.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn two_workflow_children_keep_distinct_runs_when_the_script_returns_42() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Workflow).await;
+        let result = run
+            .plain(
+                "workflow-twice",
+                "for (let i = 0; i < 2; i++) await tools.workflow__write_once({}); return 42;",
+            )
+            .await;
+        assert!(
+            result.contains("Script completed") && result.contains("42"),
+            "{result}"
+        );
+        let receipts = result
+            .lines()
+            .find_map(|line| {
+                serde_json::from_str::<Value>(line)
+                    .ok()?
+                    .get("native_receipts")
+                    .cloned()
+            })
+            .unwrap_or_else(|| panic!("missing receipts in {result}"));
+        let first = &receipts["1"]["result"]["run_id"]["origin"];
+        let second = &receipts["2"]["result"]["run_id"]["origin"];
+        assert_eq!(first["type"], "programmatic", "{receipts}");
+        assert_eq!(first["parent"], second["parent"]);
+        assert_eq!(first["child_sequence"], 1);
+        assert_eq!(second["child_sequence"], 2);
         run.shutdown().await;
     })
     .await;

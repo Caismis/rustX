@@ -8,7 +8,7 @@ import { blockAt, blockKey, childSteps, edgesOf, isContainer, nodeAt, startOf, t
 export interface ChecklistMessage {
   /** A required field, by its Dify label key, a native reason as written,
    * or a typed dependency failure the editor words. */
-  readonly text: { kind: 'required'; field: ChecklistField } | { kind: 'unconnected' } | { kind: 'native'; reason: string } | { kind: 'dependency'; failure: WorkflowDependencyFailure };
+  readonly text: { kind: 'review_timeout' } | { kind: 'required'; field: ChecklistField } | { kind: 'unconnected' } | { kind: 'native'; reason: string } | { kind: 'dependency'; path: string; failure: WorkflowDependencyFailure };
   readonly field?: string;
 }
 export type ChecklistField = 'model' | 'prompt' | 'agent' | 'task' | 'tool' | 'source' | 'offset' | 'input' | 'output' | 'assigned' | 'variable' | 'value' | 'if' | 'elif';
@@ -21,6 +21,9 @@ export interface ChecklistItem {
   readonly title?: string;
   readonly messages: readonly ChecklistMessage[];
 }
+
+export const reviewReachesDeadline = (document: WorkflowDocument, node: Extract<NodeDefinition, { type: 'review' }>) =>
+  Number(node.timeout_seconds) >= Number(document.timeout_seconds ?? 3600);
 
 const empty = (value: Value | null | undefined) => !value || value.type === 'reference' && value.path.length === 0;
 const required = (field: ChecklistField, path: string): ChecklistMessage => ({ text: { kind: 'required', field }, field: path });
@@ -90,6 +93,9 @@ export function checklist(document: WorkflowDocument, report?: WorkflowCheckRepo
     const live = reachable(block);
     for (const [id, node] of Object.entries(block.nodes)) {
       const own = nodeProblems(node);
+      if (node.type === 'review' && reviewReachesDeadline(document, node)) {
+        own.push({ text: { kind: 'review_timeout' }, field: 'timeout_seconds' });
+      }
       if (!live.has(id)) own.push({ text: { kind: 'unconnected' } });
       if (own.length) itemFor(path, id).messages.push(...own);
       for (const step of childSteps(id, node)) if (isContainer(node)) walk(node.body, [...path, step]);
@@ -99,11 +105,12 @@ export function checklist(document: WorkflowDocument, report?: WorkflowCheckRepo
   const native = (path: string, text: ChecklistMessage['text']) => {
     const location = locate(path), key = keyOf(location.block, location.node);
     if (location.node && !lookup(document, location.block, location.node)) return;
-    if (items.get(key)?.messages.length) return;
+    if (text.kind !== 'dependency' && items.get(key)?.messages.some(message => message.text.kind !== 'review_timeout')) return;
     itemFor(location.block, location.node).messages.push({ text, field: location.field });
   };
   if (report?.structure.status === 'invalid') native(report.structure.diagnostic.path, { kind: 'native', reason: report.structure.diagnostic.reason });
-  if (report?.dependencies.status === 'blocked') for (const item of report.dependencies.diagnostics) native(item.path, { kind: 'dependency', failure: item.reason });
+  if (report?.dependencies.status === 'unavailable') native('$', { kind: 'native', reason: report.dependencies.reason });
+  if (report?.dependencies.status === 'blocked') for (const item of report.dependencies.diagnostics) native(item.path, { kind: 'dependency', path: item.path, failure: item.reason });
   return [...items.values()].filter(item => item.messages.length);
 }
 

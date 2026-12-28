@@ -368,10 +368,6 @@ pub enum ScheduleOperation {
         retirement: crate::workflow::scheduled::lifecycle::ScheduledWorkflowOwnerRetirement,
     },
 
-    PrepareWorkflow {
-        id: WorkflowId,
-        arguments: Value,
-    },
     Inspect {
         claim: Box<ScheduleClaim>,
     },
@@ -383,7 +379,6 @@ pub enum ScheduleOperation {
 #[derive(Debug, Clone)]
 pub enum ScheduleOperationResult {
     WorkflowRecovery(Option<crate::workflow::scheduled::lifecycle::ScheduledWorkflowRecovery>),
-    Prepared(Box<PinnedScheduledWorkflow>),
     Summary(ScheduleSummary),
     Delivery(Option<(AdmissionReceipt, DeliveryState)>),
     Admission(ScheduleAdmission),
@@ -470,11 +465,6 @@ impl ScheduleOperation {
                 )
             }
 
-            Self::PrepareWorkflow { .. } => {
-                return Err(crate::ConversationStoreError::InvalidReference(
-                    "Workflow preparation requires an active runtime".into(),
-                ));
-            }
             Self::Inspect { claim } => {
                 ScheduleOperationResult::Delivery(store.scheduled_delivery(binding, claim)?)
             }

@@ -39,7 +39,7 @@ async function open(id: string, document: WorkflowDocument = dataNodesDocument()
   const port: WorkflowScopePort = {
     endpoint: 'ws://127.0.0.1:1/',
     scope: { kind: 'user' },
-    enable: () => new Promise(() => {}),
+
     toolCatalog: async () => ({ sources: [] }),
     modelChoices: () => new Promise(() => {}),
     analyze: async (id, _document, generation, query) => ({

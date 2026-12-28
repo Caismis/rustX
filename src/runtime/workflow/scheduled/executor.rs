@@ -24,6 +24,14 @@ use crate::runtime::{
 };
 use crate::tools::runtime::ConversationToolRuntime;
 
+fn remaining_millis(
+    timeout: u64,
+    claimed_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> u64 {
+    timeout.saturating_sub(u64::try_from((now - claimed_at).num_milliseconds()).unwrap_or(0))
+}
+
 fn scheduled_failure_outcome(error: &WorkflowRunError) -> ScheduledWorkflowOutcome {
     match error.execution_status() {
         crate::tools::types::ToolExecutionStatus::Cancelled { .. } => {
@@ -107,7 +115,7 @@ impl ScheduledExecutor {
         self.runtime.get().and_then(Weak::upgrade)
     }
 
-    pub(crate) fn prepare_workflow_command(
+    pub(crate) async fn prepare_workflow_command(
         &self,
         binding: &crate::scheduler::ScheduleBinding,
         workflow_id: &crate::runtime::workflow::WorkflowId,
@@ -117,12 +125,15 @@ impl ScheduledExecutor {
             .runtime()
             .map(|runtime| runtime.scheduled_snapshot())
             .ok_or(PreparationError::UnpreparedResources)?;
-        ScheduledWorkflowPreparation::new(binding.clone(), snapshot.resources, snapshot.model)
-            .and_then(|preparation| {
-                preparation
-                    .with_approval_mode(snapshot.approval)
-                    .prepare(workflow_id, arguments)
-            })
+        ScheduledWorkflowPreparation::new(binding.clone(), snapshot.resources, snapshot.model)?
+            .with_approval_mode(snapshot.approval)
+            .admit(
+                &self.capability,
+                workflow_id,
+                &crate::runtime::CancellationSignal::default(),
+            )
+            .await?
+            .prepare(workflow_id, arguments)
     }
 
     pub(crate) fn reconcile(
@@ -335,17 +346,24 @@ impl ScheduledExecutor {
             .arguments
             .clone()
             .ok_or("Accepted Workflow has no arguments")?;
-        let prepare_resources = resources.clone();
-        let prepare_model = model.clone();
-        let prepared = tokio::task::spawn_blocking(move || {
+        let prepared = async {
             let preparation =
-                ScheduledWorkflowPreparation::new(binding, prepare_resources, prepare_model)?
-                    .with_approval_mode(approval);
-            let prepared = preparation.reconstruct(&saved, &arguments)?;
-            Ok::<_, PreparationError>((preparation, prepared))
-        })
-        .await
-        .map_err(|e| e.to_string())?;
+                ScheduledWorkflowPreparation::new(binding, resources.clone(), model.clone())?
+                    .with_approval_mode(approval)
+                    .admit(
+                        &self.capability,
+                        &saved.definition.workflow_id,
+                        cancellation.execution().signal(),
+                    )
+                    .await?;
+            tokio::task::spawn_blocking(move || {
+                let prepared = preparation.reconstruct(&saved, &arguments)?;
+                Ok::<_, PreparationError>((preparation, prepared))
+            })
+            .await
+            .map_err(|_| PreparationError::UnpreparedResources)?
+        }
+        .await;
         let (preparation, prepared) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -407,27 +425,22 @@ impl ScheduledExecutor {
         else {
             return Ok(());
         };
-        let policy = claim
+        let contract = claim
             .start
             .contract
             .as_ref()
-            .expect("native claim contract")
-            .execution_policy;
-        let timeout = claim
-            .start
-            .contract
-            .as_ref()
-            .expect("native claim contract")
-            .limits
-            .timeout_seconds
-            .as_millis();
-        let ingress = tokio::time::Instant::now();
-        let deadline = self.monotonic_clock.now_millis().saturating_add(timeout);
+            .expect("native claim contract");
+        let policy = contract.execution_policy;
+        let timeout = contract.limits.timeout_seconds.as_millis();
+        let ScheduledWorkflowState::Claimed { claimed_at, .. } = claim.start.head.state else {
+            unreachable!("claim capability requires a claimed start")
+        };
+        let remaining = remaining_millis(timeout, claimed_at, self.clock.now());
+        let due = self.monotonic_clock.now_millis().saturating_add(remaining);
         let (trigger, execution_cancel) = cancellation.execution().child_execution();
-        let execution_cancel = execution_cancel
-            .with_hard_deadline(ingress + std::time::Duration::from_millis(timeout));
-        let deadline_view = execution_cancel.clone();
-        let trigger = Arc::new(trigger);
+        let execution_cancel = execution_cancel.with_hard_deadline(
+            tokio::time::Instant::now() + std::time::Duration::from_millis(remaining),
+        );
         let agent = preparation
             .execution_context(self.capability.clone(), id.clone())
             .with_workflow_models(self.auxiliary_executor.clone());
@@ -458,8 +471,13 @@ impl ScheduledExecutor {
             },
             descendants: crate::tools::invocation::NativeChildScope::default(),
         });
-        let context = crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
-            .with_workflow_deadline(self.monotonic_clock.clone(), deadline, trigger.clone());
+        let mut context = crate::runtime::workflow::WorkflowExecutionContext::new(agent, services);
+        context.scheduled_timer(
+            trigger,
+            due,
+            claimed_at.timestamp_millis().unsigned_abs(),
+            timeout,
+        );
         let workflow = WorkflowRuntime::new(
             registry,
             self.store.clone(),
@@ -473,14 +491,7 @@ impl ScheduledExecutor {
             execution_cancel,
         ))
         .catch_unwind();
-        tokio::pin!(execute);
-        let result = tokio::select! {biased;
-            result=&mut execute=>result,
-            ()=self.monotonic_clock.wait_until_millis(deadline)=>{
-                if !deadline_view.is_cancelled() {trigger.cancel(crate::tools::deadline::ToolCancellationCause::Deadline(crate::tools::deadline::ToolDeadlineKind::Hard));}
-                execute.await
-            }
-        };
+        let result = execute.await;
         let result = result.unwrap_or_else(|_| {
             Err(WorkflowRunError::InvocationAuthority(
                 "native Workflow executor panicked; effect ownership requires reconciliation"
@@ -614,6 +625,17 @@ mod outcome_tests {
     use super::*;
     use crate::runtime::CancellationReason;
     use crate::tools::types::{ToolCancellationPhase, ToolExecutionStatus};
+    #[test]
+    fn scheduled_claim_retains_original_expiry() {
+        let start = chrono::Utc::now();
+        let later = start + chrono::Duration::seconds(510);
+        assert_eq!(remaining_millis(600_000, start, later), 90_000);
+        assert_eq!(
+            remaining_millis(600_000, start, later + chrono::Duration::seconds(91)),
+            0
+        );
+    }
+
     #[test]
     fn scheduler85_review_wrapped_native_status_keeps_cancel_timeout_and_uncertainty() {
         for status in [

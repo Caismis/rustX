@@ -208,6 +208,10 @@ pub trait RequestStore: Send + Sync + 'static {
     /// A root conversation has no activation budget.
     fn activation_budget(&self) -> Result<Option<ActivationBudget>, ConversationStoreError>;
 
+    /// A Workflow Agent owns a private conversation for its entire visit.
+    /// Only the first premature final answer can claim a corrective turn.
+    fn consume_workflow_correction(&self) -> Result<bool, ConversationStoreError>;
+
     /// Current context only. A fork owns its own request starts and directory.
     fn code_mode_state(&self) -> Result<Option<crate::CodeModeState>, ConversationStoreError>;
 

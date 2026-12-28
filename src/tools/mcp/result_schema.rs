@@ -34,6 +34,17 @@ pub(super) fn envelope(output: Option<&Value>) -> Value {
     result
 }
 
+pub(crate) fn structured_output(
+    definition: &crate::tools::types::ToolDefinition,
+) -> Option<&Value> {
+    definition.origin.source()?;
+    let schema = definition
+        .output_schema
+        .as_deref()?
+        .pointer("/properties/structuredContent")?;
+    (!schema.as_object().is_some_and(serde_json::Map::is_empty)).then_some(schema)
+}
+
 pub(super) fn resource_contents() -> Value {
     let variant = |field: &str| {
         json!({"type":"object","properties":{

@@ -161,13 +161,11 @@ struct LayerCapture {
     identity: String,
     merged: RuntimeLayer,
     provenance: BTreeMap<String, Origin>,
-    scoped_workflows: [Vec<crate::runtime::workflow::WorkflowId>; 2],
     scoped_plugins: [super::plugin_resources::PluginPackageLayers; 2],
     plugin_catalogs: super::plugin_resources::PluginCatalogs,
 }
 
 pub(crate) struct SourceCapture {
-    user_workflow_revision: super::resource_directory::WorkflowRevision,
     definitions: Vec<crate::runtime::capability_inspection::ResourceDefinition>,
     diagnostics: Vec<crate::runtime::capability_inspection::ResourceDiagnostic>,
     revisions: BTreeMap<PathBuf, String>,
@@ -177,7 +175,6 @@ pub(crate) struct SourceCapture {
     pub(crate) config: CurrentRuntimeConfig,
     pub(crate) models: ModelCatalog,
     pub(crate) provenance: BTreeMap<String, Origin>,
-    scoped_workflows: [Vec<crate::runtime::workflow::WorkflowId>; 2],
     plugin_catalogs: super::plugin_resources::PluginCatalogs,
     plugin_bindings: super::plugin_resources::PluginBindingSet,
     plugin_mcp_servers: crate::tools::mcp::McpServerBindings,
@@ -200,7 +197,6 @@ pub(crate) enum WorkspaceResourceAuthority {
 #[derive(Clone)]
 pub struct ProspectiveSessionConfig {
     workflow_client: Option<uuid::Uuid>,
-    user_workflow_revision: super::resource_directory::WorkflowRevision,
     pub(crate) component_revisions: BTreeMap<application::ApplyUnit, String>,
     pub(crate) source_revisions: BTreeMap<PathBuf, String>,
     pub(crate) effective: RuntimeLayer,

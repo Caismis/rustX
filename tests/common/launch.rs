@@ -11,7 +11,25 @@ pub fn write_mcp(workspace: &Path, definitions: &serde_json::Value) {
     .unwrap();
 }
 
-/// Require an exact independent leaf so startup and refresh exercise a live service.
+/// A required Hook needs a live catalog at startup. Bind it to a tool outside
+/// the test turn so preparing the schema does not invoke the business method.
+pub fn require_mcp_hook(user_root: &Path, source: &str, tool: &str) {
+    let hooks = user_root.join(".agents/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(
+        hooks.join(format!("startup_{source}.toml")),
+        format!(
+            r#"phase = "pre_tool_use"
+tool_id = "fixture_unused"
+deadline_seconds = 1
+handler = {{ type="mcp_tool", server={source:?}, tool={tool:?}, arguments={{}} }}
+"#
+        ),
+    )
+    .unwrap();
+}
+
+/// Declare an exact independent leaf for workflow admission.
 pub fn require_mcp_leaf(workspace: &Path, workflow: &str, source: &str, tool: &str) {
     let workflows = workspace.join(".agents/workflows");
     std::fs::create_dir_all(&workflows).unwrap();
@@ -32,25 +50,6 @@ pub fn require_mcp_leaf(workspace: &Path, workflow: &str, source: &str, tool: &s
         definition.to_string(),
     )
     .unwrap();
-    let path = workspace.join("rustx.toml");
-    let mut config: toml::Table = std::fs::read_to_string(&path)
-        .unwrap_or_default()
-        .parse()
-        .unwrap();
-    let agent = config
-        .entry("agent")
-        .or_insert_with(|| toml::Table::new().into())
-        .as_table_mut()
-        .unwrap();
-    let selected = agent
-        .entry("workflows")
-        .or_insert_with(|| toml::Value::Array(Vec::new()))
-        .as_array_mut()
-        .unwrap();
-    if !selected.iter().any(|id| id.as_str() == Some(workflow)) {
-        selected.push(workflow.into());
-    }
-    std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
 }
 
 pub fn write_document(config: &Path, source: &str) {

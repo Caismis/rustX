@@ -49,6 +49,15 @@ export function renderToolCard(
   if (tool.toolId === CODE_MODE_TOOL_ID && part !== "continuation") {
     const code = codeModeSource(tool.argumentsText);
     const lines = codeModeLines(tool, code === undefined ? undefined : sanitizeField(code, true), context, part);
+    for (const run of tool.scriptWorkflows ?? []) {
+      if (run.id.origin.type !== "programmatic") continue;
+      lines.push(`  ${role.meta("◇")} ${sanitizeLine(run.workflow_id)} · child ${run.id.origin.child_sequence} · ${workflowStatus(run.state)}`);
+      if (context.expanded) {
+        for (const detail of preview(workflowDetails(run).slice(1), context, "Workflow detail line")) {
+          lines.push(`    ${detail}`);
+        }
+      }
+    }
     if (part === "full") pushResult(lines, renderer, tool, args, context);
     return drawable(lines);
   }
@@ -164,6 +173,7 @@ function drawableTool(tool: CorrelatedTool): CorrelatedTool {
     occurrence: tool.occurrence,
     committedResult:tool.committedResult == null ? undefined : sanitizeData(tool.committedResult) as CorrelatedTool["committedResult"],
     workflow: sanitizeData(tool.workflow) as CorrelatedTool["workflow"],
+    scriptWorkflows: sanitizeData(tool.scriptWorkflows) as CorrelatedTool["scriptWorkflows"],
   };
 }
 

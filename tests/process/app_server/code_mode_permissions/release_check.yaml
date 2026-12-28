@@ -1,0 +1,43 @@
+description: Review a pull request for regressions and missing tests.
+block:
+  input:
+    type: object
+    properties:
+      pr: {type: string}
+    required: [pr]
+    additionalProperties: false
+  nodes:
+    start: {type: start}
+    changes:
+      type: tool
+      selector: {origin: source, source_id: git, name: get_pull_request}
+      arguments: {type: reference, path: [args]}
+      result: {type: text}
+    plan:
+      type: model
+      messages:
+        - role: system
+          content:
+            - {type: literal, value: "List checks for success, failure, and rollback."}
+        - role: user
+          content:
+            - {type: reference, path: [changes, text]}
+      output: {type: text}
+    review:
+      type: agent
+      profile: reviewer
+      task:
+        - {type: literal, value: "Check the original change against the plan."}
+        - {type: reference, path: [changes, text]}
+        - {type: literal, value: "Review this plan."}
+        - {type: reference, path: [plan, text]}
+      output: {type: text}
+    done:
+      type: return
+      outputs:
+        - {variable: summary, value_selector: [review, text]}
+  edges:
+    - {from: start, to: changes}
+    - {from: changes, to: plan}
+    - {from: plan, to: review}
+    - {from: review, to: done}

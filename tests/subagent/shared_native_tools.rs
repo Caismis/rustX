@@ -362,11 +362,7 @@ with socket.socket(socket.AF_UNIX) as peer:
         SHARED_MOUNT_WORKFLOW,
     )
     .unwrap();
-    std::fs::write(
-        physical.join("rustx.toml"),
-        "[agent]\nworkflows = [\"inspect_shared_mount\"]\n",
-    )
-    .unwrap();
+    std::fs::write(physical.join("rustx.toml"), "").unwrap();
     std::fs::write(physical.join("root.txt"), b"client-root-read\n").unwrap();
     std::fs::write(physical.join("workflow.txt"), b"client-workflow-read\n").unwrap();
     if private.is_some() {

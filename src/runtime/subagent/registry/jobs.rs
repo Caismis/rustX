@@ -177,20 +177,53 @@ impl SubagentRegistry {
             .clone())
     }
 
+    pub(super) fn validate_workflow_job_result(
+        &self,
+        conversation: &ConversationId,
+        content: &str,
+    ) -> Result<(), String> {
+        let Some(owner) = self.job_owner(conversation) else {
+            return Ok(());
+        };
+        let value = match serde_json::from_str(content) {
+            Ok(serde_json::Value::Number(_)) | Err(_) => {
+                serde_json::Value::String(content.trim().to_owned())
+            }
+            Ok(value) => value,
+        };
+        owner.validate_workflow_job_value(&value)
+    }
+
+    pub(super) fn cancel_workflow_jobs(
+        &self,
+        conversation: &ConversationId,
+        reason: CancellationReason,
+    ) -> Option<ConversationBackgroundRegistry> {
+        let owner = self.job_owner(conversation)?;
+        for job in owner.unsettled_snapshot() {
+            owner.cancel_with_reason(&job.execution_id, reason);
+        }
+        Some(owner)
+    }
+
     /// The workflow child has finished and cannot submit more work. Unlike
     /// a resumable Agent, its private conversation has no later activation.
     pub(crate) async fn drain_workflow_jobs(&self, conversation: &ConversationId) -> bool {
-        let Some(owner) = self.job_owner(conversation) else {
+        let Some(owner) =
+            self.cancel_workflow_jobs(conversation, CancellationReason::ParentCancelled)
+        else {
             return true;
         };
-        for job in owner.unsettled_snapshot() {
-            owner.cancel_with_reason(&job.execution_id, CancellationReason::ParentCancelled);
-        }
         let mut settled = true;
         for job in owner.active_snapshot() {
             settled &= owner.wait_job(&job.execution_id).await.is_ok();
         }
         settled
+            && owner.job_list().is_ok_and(|jobs| {
+                jobs.jobs
+                    .iter()
+                    .all(|job| job.status != crate::tools::background::JobStatus::OutcomeUnknown)
+            })
     }
 
     pub(crate) fn cancel_child_jobs(&self) {

@@ -20,7 +20,6 @@ use crate::model::session::SessionModelConfig;
 use crate::runtime::ApprovalMode;
 use crate::runtime::identity::{AgentId, McpServerId};
 use crate::runtime::subagent::SubagentName;
-use crate::runtime::workflow::WorkflowId;
 use crate::tools::environment::{ToolEnvironment, ToolEnvironmentError};
 use crate::tools::mcp::{McpServerBinding, McpServerBindings, McpTransportConfig};
 use crate::tools::types::ToolInvocationPolicy;
@@ -118,8 +117,6 @@ pub struct AgentProfileDocument {
     pub admitted_skills: Option<crate::runtime::agent_profile::AgentSkillSelection>,
     #[serde(skip)]
     pub agents: Vec<SubagentName>,
-    #[serde(default)]
-    pub workflows: Vec<WorkflowId>,
     #[serde(default, rename = "context")]
     pub extensions: AgentContextDocument,
     #[serde(skip, default = "root_tools")]
@@ -149,7 +146,7 @@ impl AgentProfileDocument {
         use crate::runtime::subagent::catalog::{
             MAX_SUBAGENT_DESCRIPTION_BYTES, MAX_SUBAGENT_INSTRUCTIONS_BYTES,
         };
-        let (tools, context, workflows) = self.resolve_settings()?;
+        let (tools, context) = self.resolve_settings()?;
         let (skills, inherit_project_instructions) = self.resource_settings();
         if self.description.len() > MAX_SUBAGENT_DESCRIPTION_BYTES
             || self.instructions.len() > MAX_SUBAGENT_INSTRUCTIONS_BYTES
@@ -163,7 +160,6 @@ impl AgentProfileDocument {
             extensions: NativeAgentExtensions::resolve(&tools, &context),
             tools,
             skills,
-            workflows: workflows.iter().cloned().collect(),
             hooks: std::collections::BTreeMap::new(),
             inherit_project_instructions,
             permissions: self.permissions,
@@ -183,11 +179,9 @@ impl AgentProfileDocument {
         )
     }
 
-    fn resolve_settings(
-        &self,
-    ) -> Result<(ToolSelectionDocument, AgentContextDocument, &[WorkflowId]), String> {
+    fn resolve_settings(&self) -> Result<(ToolSelectionDocument, AgentContextDocument), String> {
         self.tools.validate_spelling()?;
-        Ok((self.tools.clone(), self.extensions.clone(), &self.workflows))
+        Ok((self.tools.clone(), self.extensions.clone()))
     }
 }
 
@@ -494,8 +488,6 @@ impl CurrentRuntimeConfig {
                 self.subagents.max_concurrent
             ))));
         }
-        validate_unique_workflow_ids("agent.workflows", &self.agent.workflows)
-            .map_err(at("agent.workflows", "duplicate Workflow identity"))?;
         Ok(())
     }
 
@@ -674,21 +666,6 @@ pub(super) fn resolve_mcp_entry(
         .map_err(|detail| CurrentRuntimeConfigError::Invalid {
             detail: format!("mcp_servers.{server_id}: {detail}"),
         })
-}
-
-pub(super) fn validate_unique_workflow_ids(
-    label: &str,
-    ids: &[WorkflowId],
-) -> Result<(), CurrentRuntimeConfigError> {
-    let mut seen = std::collections::BTreeSet::new();
-    for id in ids {
-        if !seen.insert(id) {
-            return Err(CurrentRuntimeConfigError::Invalid {
-                detail: format!("{label} contains duplicate workflow id {id:?}"),
-            });
-        }
-    }
-    Ok(())
 }
 
 /// One `mcpServers` entry, in the shape mainstream MCP clients use.

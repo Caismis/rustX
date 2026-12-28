@@ -48,7 +48,6 @@ export function authoredUnit(document: RuntimeLayer | null | undefined, mutation
     case 'model': return document.models?.[unit.id];
     case 'root_model': return document.agent?.model;
     case 'time': return document.agent?.context?.time;
-    case 'workflow_enabled': return document.agent?.workflows?.includes(unit.id);
     case 'agent_identity': return document.agent_id;
     case 'description': return document.agent?.description;
     case 'approval': return document.approval_mode;
@@ -84,7 +83,6 @@ export function unitProvenancePath(mutation: SourceMutation): string | undefined
     case 'model': return `models.${unit.id}`;
     case 'root_model': return 'agent.model';
     case 'time': return 'agent.context.time';
-    case 'workflow_enabled': return 'agent.workflows';
     case 'agent_identity': return 'agent_id';
     case 'description': return 'agent.description';
     case 'approval': return 'approval_mode';

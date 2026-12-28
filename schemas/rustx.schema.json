@@ -25,14 +25,6 @@
               "$ref": "#/$defs/ModelLayer"
             }
           ]
-        },
-        "workflows": {
-          "items": {
-            "$ref": "#/$defs/WorkflowId"
-          },
-          "type": [
-            "array"
-          ]
         }
       },
       "type": "object"
@@ -977,10 +969,6 @@
         }
       },
       "type": "object"
-    },
-    "WorkflowId": {
-      "description": "The configured workflow identity.\n\nThis is both the catalog key and the eventual model-facing Tool name. It\nis deliberately not repeated inside YAML.",
-      "type": "string"
     },
     "WorkspaceHookGrant": {
       "additionalProperties": false,

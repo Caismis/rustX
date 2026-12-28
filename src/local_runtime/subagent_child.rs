@@ -1026,6 +1026,10 @@ impl AttemptTerminal {
             NativeAttemptOutcome::ModelFailed => Self::Failed(
                 "the child model request failed; native diagnostics are deferred".into(),
             ),
+            NativeAttemptOutcome::MissingWorkflowOutput => Self::Failed(
+                "The Workflow Agent ended twice without submitting the required workflow_output."
+                    .into(),
+            ),
             NativeAttemptOutcome::RuntimeFailed => Self::Failed(
                 "the child runtime attempt failed; native diagnostics are deferred".into(),
             ),
