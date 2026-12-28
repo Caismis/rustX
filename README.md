@@ -35,12 +35,15 @@ All examples use synthetic workspaces and model responses.
 
 ## Requests observed with the scripted provider
 
-The same review and follow-up produced two child answers. Both captures include one title request. The baseline used the previous separate methods through the repository's Code Mode benchmark harness. It did not bypass that harness or call a live model.
+The same review and follow-up produced two child answers in each run. All totals include one title request. Each binary ran its own harness. The direct-tool version is the parent of the Root tool change. The immediate base already used Code Mode.
 
 | Run | Parent | Child | Total | Unexpected requests |
 | --- | ---: | ---: | ---: | ---: |
+| Direct tools · ce90785c4 · launch, list, wait, send, wait | 6 | 2 | 9 | 0 |
 | Base · launch, list, wait, send, wait | 6 | 2 | 9 | 0 |
 | This change · spawn with wait, list, send with wait | 4 | 2 | 7 | 0 |
+
+The direct-tool Root initially had 11 tools. This version had 8, including Code Mode. The script knows which calls to use. There is no measured time to learn a method. Excluding title generation, the original direct-tool run sent 94,088 bytes of compact JSON including 71,268 bytes of tool schemas. This run sent 62,751 bytes including 40,070 bytes of schemas. Different revisions also change prompts and tools unrelated to agents.
 
 The separate compaction scenario made 15 requests with zero failures. These counts describe the scripted conversations, not latency or model quality.
 
@@ -48,7 +51,7 @@ The separate compaction scenario made 15 requests with zero failures. These coun
 
 All three TLA+ and Lean model pairs, negative controls and 26 Rust witnesses passed. The native subagent suite passed 23 tests and conformance passed 60 with 4 ignored. The focused process suite passed all five scenarios. One concurrent run reported “Fleet database unavailable” during the long report case. The failure did not recur in three isolated runs or the final five-case run. Its cause is unconfirmed.
 
-Clippy passed for default and all features. Generated schema checks, Web lint and type checks passed. The full Web run passed 5,972 tests with six skipped before the last UI fixes. Focused reruns covered those fixes. The TUI run passed 1,459 with one skipped. Browser checks covered the role editor, workflows and native activation receipts. No live provider, live-model quality comparison or historical direct-tool binary was used in these local runs.
+Clippy passed for default and all features. Generated schema checks, Web lint and type checks passed. The full Web run passed 5,972 tests with six skipped before the last UI fixes. Focused reruns covered those fixes. The TUI run passed 1,459 with one skipped. Browser checks covered the role editor, workflows and native activation receipts. All four current benchmark scenarios passed the capture checks. Altering the follow-up activation or adding an unrelated UUID caused the expected failures. Live provider behavior and model quality were not tested.
 
 ## Reproduction
 
@@ -61,7 +64,8 @@ cargo test --locked --all-features -p rustx --test subagent
 cargo test --locked --all-features -p rustx --test process -- --ignored parked_agent_wait steering_a_parked_script restart_replays_the_accepted one_shot_report_reopens delegated_mcp_deny
 cargo test --locked --all-features -p rustx --test conformance
 cargo test --locked -p rustx-durable activation_budget_survives_reopen
-uv run --script benchmarks/runtime/model-references/run.py --bin-dir "$RUSTX_INSTALLED_PRODUCTS/rustx/bin" --output /tmp/agent-reference --scenarios agents compaction
+uv run --script benchmarks/runtime/model-references/run.py --bin-dir "$RUSTX_INSTALLED_PRODUCTS/rustx/bin" --output /tmp/agent-reference
+uv run --script benchmarks/runtime/model-references/measure.py --candidate /tmp/agent-reference
 pnpm --dir protocol/app-server check
 pnpm --dir protocol/app-server typecheck
 pnpm --dir web-console exec vitest run test/subagents.test.tsx test/subagent-tool-details.test.tsx test/workflow-agent-routes.test.ts
@@ -72,3 +76,18 @@ pnpm --dir tui test
 ```
 
 The native browser checks use the repository's Chromium harness with `agent-native.spec.ts`, `agent-tool-selection.spec.ts`, `workflow.spec.ts`, `workflow-node-forms.spec.ts` and the narrow layout and accessibility cases. For the delivery race, the test-only negative control releases the launch gate before registering a waiter and detects the missing inline result. The production path commits ownership and waiter admission before releasing that gate.
+
+
+For the direct-tool run, start in a clean checkout of `ce90785c4`. Use these commands from that revision. For the immediate base, use `7e6e7fdc6` and change the output directory.
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --workspace --bins
+uv run --script benchmarks/runtime/model-references/run.py --bin-dir target/debug --output /tmp/direct-reference --scenarios agents
+uv run --with tiktoken==0.12.0 python - <<'PYTHON'
+import json, pathlib, runpy
+check = runpy.run_path('benchmarks/runtime/model-references/measure.py')['check']
+print(check(json.loads(pathlib.Path('/tmp/direct-reference/agents/capture.json').read_text()), True))
+PYTHON
+```
+
+The final measurement command above checks the direct-tool capture. For the immediate base, inspect the agent request labels and failures in its capture instead.
