@@ -9,6 +9,8 @@ pub(crate) fn group(definition: &ToolDefinition) -> &'static str {
         "agent"
     } else if native::GOAL_TOOL_NAMES.contains(&name) {
         "goal"
+    } else if native::session::NAMES.contains(&name) {
+        "session"
     } else if native::fleet::NAMES.contains(&name) {
         "fleet"
     } else if native::SCHEDULE_TOOL_NAMES.contains(&name) {
@@ -28,6 +30,7 @@ pub(crate) fn group_description(group: &str) -> Option<&'static str> {
         "agent" => "Delegate work. Reports arrive automatically unless waiting. Do not poll.",
         "workflow" => "Await the matching workflow once. Do not repeat its internal steps.",
         "goal" => "Manage the active conversation goal.",
+        "session" => "Find local sessions, send messages or read recent final answers.",
         "fleet" => "Collaborate with peers in this active Run.",
         "scheduler" => "Manage scheduled tasks.",
         "todo" => "Track the current task list.",

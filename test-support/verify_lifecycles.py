@@ -175,6 +175,12 @@ CASES = {
         "runtime_shutdown_waits_for_foreground_process_terminality",
     ]),
     "RecoveryComposition": ("recovery-composition", [
+        "peer_reply_grants_and_lost_ack_survive_process_exit",
+        "peer_directory_filters_before_paging_and_rechecks_inbox",
+        "peer_answer_withholds_observation_after_transient_revocation",
+        "peer_reply_only_hides_answers_and_spends_oldest_first",
+        "peer_membership_and_archive_invalidate_addresses",
+        "session_methods_allow_one_explicit_return_without_read_or_steering",
         "detached_delivery_survives_reopen_once",
         "resumed_admission_deletion_requires_exact_generation_settlement_proof",
         "cold_shared_agent_deletion_retains_unproven_terminal_evidence",

@@ -450,3 +450,49 @@ pub(super) fn validate_page_limit(limit: usize, maximum: usize) -> Result<(), Se
     }
     Ok(())
 }
+
+use crate::local_runtime::peer::{self, Peer, Policies};
+impl SessionCatalog {
+    pub(in crate::local_runtime) fn peer(
+        &self,
+        id: &SessionId,
+        policies: &Policies,
+    ) -> Option<Peer> {
+        let session = self.document.sessions.get(id)?;
+        let node = session.nodes.get(&session.active_node)?;
+        if node.archived
+            || self.document.private_sessions.contains(id)
+            || self.document.deletions.contains_key(id)
+        {
+            return None;
+        }
+        let policy = policies.get(id)?;
+        let conversation = &node.conversation_id;
+        let address = format!(
+            "ses_{}",
+            peer::digest((id, conversation, session.ownership_generation, policy.epoch))
+        );
+        Some(Peer {
+            id: id.clone(),
+            conversation: conversation.clone(),
+            address,
+            policy,
+            activity: activity_at(session).timestamp_millis(),
+            workspace: session.workspace_id,
+            title: session
+                .name
+                .clone()
+                .or_else(|| session.generated_title.as_ref().map(|t| t.text.clone())),
+        })
+    }
+
+    pub(in crate::local_runtime) fn peers<'a>(
+        &'a self,
+        policies: &'a Policies,
+    ) -> impl Iterator<Item = Peer> + 'a {
+        self.document
+            .sessions
+            .keys()
+            .filter_map(move |id| self.peer(id, policies))
+    }
+}

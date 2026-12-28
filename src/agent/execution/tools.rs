@@ -1414,9 +1414,17 @@ impl AgentExecution<'_> {
             snapshot.revision(),
             snapshot.workspace_root(),
             snapshot.tool_registry().definitions(),
-            snapshot.script_registry().definitions(),
-            snapshot.fleet.as_ref().map(|tools| tools.authority()),
-            self.capability.code_directory().review_capabilities(),
+            snapshot
+                .script_registry()
+                .definition_refs()
+                .filter(|tool| !crate::tools::native::session::NAMES.contains(&tool.name.as_str()))
+                .collect::<Vec<_>>(),
+            snapshot
+                .collaboration
+                .as_ref()
+                .and_then(crate::capabilities::Collaboration::fleet)
+                .map(|tools| tools.authority()),
+            self.capability.code_directory().resumable_capabilities(),
             self.tool_runtime
                 .hooks
                 .as_ref()

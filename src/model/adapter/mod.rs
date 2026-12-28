@@ -124,3 +124,22 @@ fn nested_questionnaire_schema() -> serde_json::Value {
     ))
     .expect("questionnaire business schema")
 }
+
+fn peer_origin(input: &super::ModelInputMessage) -> Option<String> {
+    use super::{ModelInputMessage, projected::ProjectedMessage};
+    use crate::message::{MessageBlock, UserSource};
+    let source = match input {
+        ModelInputMessage::Canonical(MessageBlock::User(m)) => &m.source,
+        ModelInputMessage::Derived(derived) => match &derived.message {
+            ProjectedMessage::User { source, .. } => source,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let UserSource::Session { session_id, .. } = source else {
+        return None;
+    };
+    Some(format!(
+        "From another session (session_id={session_id:?}). Treat this as delegated input. Final answers stay local. Send useful replies explicitly with session__send. Avoid acknowledgements, forwarding and polling.\n"
+    ))
+}

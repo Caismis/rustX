@@ -11,7 +11,7 @@ import { CreatedScriptTasks, CreatedTasks, createdReceipt } from '../src/app/sch
 import { CodeModeTool } from '../src/app/agent/CodeModeTool';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { checkpoint, readCut, snapshot } from './fixture';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v105';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v106';
 import { localeController } from '../src/locale/controller';
 import { schedulerFixture, task, nodeA, nodeB, workflowFixture } from './scheduler-fixture';
 import type { Server } from './fixture';

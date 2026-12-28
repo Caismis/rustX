@@ -160,6 +160,8 @@ pub struct MessageHeader {
     pub role: String,
     pub source_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<transcript::RuntimeClientPeer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<rustx_types::runtime::identity::AgentId>,
     /// Native eligible opening input; derived at canonical commit, never from preview text.
     pub opening_prompt: bool,

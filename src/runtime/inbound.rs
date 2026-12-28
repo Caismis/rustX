@@ -783,7 +783,7 @@ pub(crate) struct PendingPublication<'a> {
     _guard: std::sync::MutexGuard<'a, ()>,
 }
 impl PendingPublication<'_> {
-    fn publish_mutation(&self, outcome: &crate::durable::PendingMutationOutcome) {
+    pub(crate) fn publish_mutation(&self, outcome: &crate::durable::PendingMutationOutcome) {
         let crate::durable::PendingMutationOutcome::Applied {
             read_cut,
             pending_observation,

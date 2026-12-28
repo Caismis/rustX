@@ -1,4 +1,4 @@
-import type { AgentContextDocument } from '../../../../../protocol/app-server/v105';
+import type { AgentContextDocument } from '../../../../../protocol/app-server/v106';
 import { useTranslation } from '../../../locale/react';
 import { Toggle } from '../primitives/aria';
 import { TextField } from '../forms/controls';

@@ -150,7 +150,13 @@ impl InboundBatch {
     /// Native producers retain their pending row until the consuming request commits.
     #[must_use]
     pub fn requires_request_commit(&self) -> bool {
-        self.items.iter().any(|item| item.delivery.is_some())
+        self.items.iter().any(|item| {
+            item.delivery.is_some()
+                || matches!(
+                    item.message.source,
+                    rustx_types::message::types::UserSource::Session { .. }
+                )
+        })
     }
 
     /// The conversation the batch belongs to.

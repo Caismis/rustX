@@ -28,6 +28,8 @@ mod drain;
 mod execution;
 pub(crate) use bindings::FleetManager;
 mod fleet_delivery;
+mod peer;
+pub(crate) use peer::{PeerAuthority, PeerSendError};
 mod fleet_spawn;
 pub mod resources;
 pub(crate) use execution::standing_plugin_authority;

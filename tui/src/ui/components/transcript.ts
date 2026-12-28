@@ -1,5 +1,5 @@
 import { codeModeDomain } from '../../../../protocol/app-server/code-mode.ts';
-import type { CodeModeObservation } from '../../../../protocol/app-server/v105.ts';
+import type { CodeModeObservation, UserSource } from '../../../../protocol/app-server/v106.ts';
 import { boundarySeats, type InputBoundary } from '../../presentation/input-boundaries.ts';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities, messageDescriptors } from '../../presentation/message-descriptors.ts';
@@ -222,7 +222,7 @@ export function renderTranscript(
         if(process.outcome==='completed'&&process.final_message_id_deferred&&process.final_message_id_source)blocks.push({kind:'text',key:`canonical-final:${owner}`,text:'Final message identity deferred; /content loads original canonical metadata'});
       }
     }
-    blocks.push({kind:"text",key:`canonical:${JSON.stringify(descriptor.locator)}`,text:`${descriptor.kind === "message" ? descriptor.role : descriptor.kind.replaceAll("_", " ")} · ${descriptor.block_count} blocks · content deferred; /content loads bounded source bytes`});
+    blocks.push({kind:"text",key:`canonical:${JSON.stringify(descriptor.locator)}`,text:`${descriptor.peer ? sourceLabel({session: descriptor.peer}) : descriptor.kind === "message" ? descriptor.role : descriptor.kind.replaceAll("_", " ")} · ${descriptor.block_count} blocks · content deferred; /content loads bounded source bytes`});
     if(descriptor.completed_response)blocks.push({kind:'text',key:`canonical-response:${attemptOwnerKey(descriptor.completed_response.origin)}`,text:`Response completed · ${descriptor.completed_response.completed_at}`});
     for(const execution of descriptor.tool_calls){
       if(execution.call_id!=null && execution.tool_id!=null)blocks.push(toolBlock(`canonical-tool:${JSON.stringify(execution.occurrence)}`,execution.call_id,context,'full',execution));
@@ -733,9 +733,12 @@ function bar(body: string, colour: (text: string) => string): string[] {
   return lines.map((line) => `${colour("▌")} ${line}`);
 }
 
-function sourceLabel(source: unknown): string {
+function sourceLabel(source: UserSource): string {
+  if (typeof source === "object" && "session" in source) {
+    return `Session · ${sanitizeField(source.session.name)} · ${sanitizeField(source.session.session_id)} · accepted`;
+  }
   if (typeof source === "object" && source !== null && "agent" in source) {
-    return `agent ${(source as { agent: { agent_id: string } }).agent.agent_id}`;
+    return `agent ${source.agent.agent_id}`;
   }
   return String(source);
 }

@@ -815,6 +815,31 @@ export type Request1 =
       };
     }
   | {
+      method: 'peer/status';
+      params: {
+        session_id: SessionId;
+        addresses: string[];
+      };
+    }
+  | {
+      method: 'peer/setInbox';
+      params: {
+        session_id: SessionId;
+        address: string;
+        replies_only: boolean;
+      };
+    }
+  | {
+      method: 'peer/reply';
+      params: {
+        session_id: SessionId;
+        address: string;
+        target_address: string;
+        message: string;
+        request_id: string;
+      };
+    }
+  | {
       method: 'fleet/receipt';
       params: {
         command: FleetCommand;
@@ -3419,6 +3444,18 @@ export type Response = Success | Failure;
  */
 export type MethodResult =
   | {
+      status?: PeerStatus | null;
+      type: 'peer_status';
+    }
+  | {
+      status: PeerStatus;
+      type: 'peer_inbox';
+    }
+  | {
+      receipt: PeerReceipt;
+      type: 'peer_reply';
+    }
+  | {
       outcome?: FleetOutcome | null;
       type: 'fleet_receipt';
     }
@@ -4061,6 +4098,21 @@ export type MethodResult =
       revision: number;
       type: 'session_inputs_written';
     };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Access".
+ */
+export type Access = 'start' | 'reply';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Kind".
+ */
+export type Kind = 'message' | 'reply';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Delivery".
+ */
+export type Delivery = 'accepted' | 'queued' | 'steered';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "InterruptStatus".
@@ -8404,6 +8456,9 @@ export type ErrorData =
       kind: 'resync_required';
     }
   | {
+      kind: 'peer_uncertain';
+    }
+  | {
       kind: 'fleet_task_rejected';
     }
   | {
@@ -8492,7 +8547,7 @@ export type Notification1 =
     }
   | {
       method: 'fs/changed';
-      params: Changed45;
+      params: Changed46;
     }
   | {
       method: 'thread/status/changed';
@@ -9564,6 +9619,12 @@ export type UserSource =
          * its child Conversation and remains unchanged across resume.
          */
         agent_id: string;
+      };
+    }
+  | {
+      session: {
+        session_id: string;
+        name: string;
       };
     }
   | 'fleet'
@@ -12771,6 +12832,35 @@ export interface Success {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PeerStatus".
+ */
+export interface PeerStatus {
+  conversation_id: ConversationId;
+  address: string;
+  replies_only: boolean;
+  peers: PeerContact[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PeerContact".
+ */
+export interface PeerContact {
+  session_id: string;
+  may: Access;
+  source_session_id?: SessionId | null;
+  source_conversation_id?: ConversationId | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PeerReceipt".
+ */
+export interface PeerReceipt {
+  as: Kind;
+  message_id: string;
+  delivery: Delivery;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "FleetOutcome".
  */
 export interface FleetOutcome {
@@ -15447,6 +15537,12 @@ export interface UserMessageBlock {
           agent_id: string;
         };
       }
+    | {
+        session: {
+          session_id: string;
+          name: string;
+        };
+      }
     | 'fleet'
     | 'external_system'
     | 'runtime'
@@ -17078,6 +17174,7 @@ export interface RuntimeDurabilityFailure {
  * via the `definition` "RuntimeClientMessageDescriptor".
  */
 export interface RuntimeClientMessageDescriptor {
+  peer?: RuntimeClientPeer | null;
   source_label?: string | null;
   agent_id?: AgentId | null;
   input_id?: string | null;
@@ -17097,6 +17194,14 @@ export interface RuntimeClientMessageDescriptor {
   completed_response?: CompletedResponseView | null;
   content: ContentBinding[];
   collections: CollectionFrontier[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RuntimeClientPeer".
+ */
+export interface RuntimeClientPeer {
+  session_id: string;
+  name: string;
 }
 /**
  * One bounded newest-or-older page of derived transcript history.
@@ -17746,6 +17851,12 @@ export interface UserMessageBlock1 {
            * its child Conversation and remains unchanged across resume.
            */
           agent_id: string;
+        };
+      }
+    | {
+        session: {
+          session_id: string;
+          name: string;
         };
       }
     | 'fleet'
@@ -20580,13 +20691,14 @@ export interface ListItemDelta6 {
  * via the `definition` "DescriptorDelta".
  */
 export interface DescriptorDelta {
+  peer?: Changed26 | null;
   source_label?: Changed9 | null;
-  agent_id?: Changed26 | null;
+  agent_id?: Changed27 | null;
   input_id?: Changed9 | null;
   inbound?: Changed10 | null;
-  deliveries?: Changed27 | null;
+  deliveries?: Changed28 | null;
   identity?: Changed16 | null;
-  locator?: Changed28 | null;
+  locator?: Changed29 | null;
   role?: Changed24 | null;
   kind?: Changed24 | null;
   block_count?: Changed2 | null;
@@ -20602,20 +20714,27 @@ export interface DescriptorDelta {
  * via the `definition` "Changed26".
  */
 export interface Changed26 {
-  value?: AgentId | null;
+  value?: RuntimeClientPeer | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed27".
  */
 export interface Changed27 {
-  value?: RuntimeClientDeliveryHead | null;
+  value?: AgentId | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed28".
  */
 export interface Changed28 {
+  value?: RuntimeClientDeliveryHead | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed29".
+ */
+export interface Changed29 {
   value: CanonicalContentLocator;
 }
 /**
@@ -20634,23 +20753,23 @@ export interface CheckpointDelta {
  * via the `definition` "SnapshotDelta".
  */
 export interface SnapshotDelta {
-  settings_evidence?: Changed29 | null;
-  effective_plugins?: Changed30 | null;
-  workflows?: Changed31 | null;
-  conversation_id?: Changed32 | null;
+  settings_evidence?: Changed30 | null;
+  effective_plugins?: Changed31 | null;
+  workflows?: Changed32 | null;
+  conversation_id?: Changed33 | null;
   shutting_down?: Changed7 | null;
-  effective_approval_mode?: Changed33 | null;
-  durability_failure?: Changed34 | null;
-  trace?: Changed35 | null;
-  attempt?: Changed36 | null;
-  inbound?: Changed37 | null;
-  context?: Changed38 | null;
-  capabilities?: Changed39 | null;
-  resources?: Changed40 | null;
-  model?: Changed41 | null;
-  model_status?: Changed42 | null;
-  todos?: Changed43 | null;
-  goal?: Changed44 | null;
+  effective_approval_mode?: Changed34 | null;
+  durability_failure?: Changed35 | null;
+  trace?: Changed36 | null;
+  attempt?: Changed37 | null;
+  inbound?: Changed38 | null;
+  context?: Changed39 | null;
+  capabilities?: Changed40 | null;
+  resources?: Changed41 | null;
+  model?: Changed42 | null;
+  model_status?: Changed43 | null;
+  todos?: Changed44 | null;
+  goal?: Changed45 | null;
   messages?: ListDelta7 | null;
   message_descriptors?: ListDelta6 | null;
   trace_updates?: ListDelta8 | null;
@@ -20662,23 +20781,23 @@ export interface SnapshotDelta {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed29".
- */
-export interface Changed29 {
-  value: SettingsEvidence;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed30".
  */
 export interface Changed30 {
-  value?: EffectivePlugins | null;
+  value: SettingsEvidence;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed31".
  */
 export interface Changed31 {
+  value?: EffectivePlugins | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed32".
+ */
+export interface Changed32 {
   value: WorkflowSnapshot1;
 }
 /**
@@ -20692,44 +20811,44 @@ export interface WorkflowSnapshot1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed32".
- */
-export interface Changed32 {
-  value: ConversationId;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed33".
  */
 export interface Changed33 {
-  value: ExecutionPermissionMode;
+  value: ConversationId;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed34".
  */
 export interface Changed34 {
-  value?: RuntimeDurabilityFailure | null;
+  value: ExecutionPermissionMode;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed35".
  */
 export interface Changed35 {
-  value: TracePage;
+  value?: RuntimeDurabilityFailure | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed36".
  */
 export interface Changed36 {
-  value?: RuntimeClientAttempt | null;
+  value: TracePage;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed37".
  */
 export interface Changed37 {
+  value?: RuntimeClientAttempt | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed38".
+ */
+export interface Changed38 {
   value: InboundDiagnostics1;
 }
 /**
@@ -20763,9 +20882,9 @@ export interface InboundDiagnostics1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed38".
+ * via the `definition` "Changed39".
  */
-export interface Changed38 {
+export interface Changed39 {
   value: RuntimeClientContextView1;
 }
 /**
@@ -20818,9 +20937,9 @@ export interface RuntimeClientContextView1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed39".
+ * via the `definition` "Changed40".
  */
-export interface Changed39 {
+export interface Changed40 {
   value: CapabilityView1;
 }
 /**
@@ -20871,9 +20990,9 @@ export interface CapabilityView1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed40".
+ * via the `definition` "Changed41".
  */
-export interface Changed40 {
+export interface Changed41 {
   value: RuntimeClientResourcesView1;
 }
 /**
@@ -20916,30 +21035,30 @@ export interface RuntimeClientResourcesView1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed41".
- */
-export interface Changed41 {
-  value?: SessionModelView | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed42".
  */
 export interface Changed42 {
-  value?: RuntimeClientModelStatus | null;
+  value?: SessionModelView | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed43".
  */
 export interface Changed43 {
-  value?: TodoSnapshot | null;
+  value?: RuntimeClientModelStatus | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed44".
  */
 export interface Changed44 {
+  value?: TodoSnapshot | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed45".
+ */
+export interface Changed45 {
   value?: RuntimeClientGoalView | null;
 }
 /**
@@ -21711,6 +21830,12 @@ export interface UserMessageBlock2 {
            * its child Conversation and remains unchanged across resume.
            */
           agent_id: string;
+        };
+      }
+    | {
+        session: {
+          session_id: string;
+          name: string;
         };
       }
     | 'fleet'
@@ -23822,9 +23947,9 @@ export interface OutputDelta {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed45".
+ * via the `definition` "Changed46".
  */
-export interface Changed45 {
+export interface Changed46 {
   watchId: string;
   changedPaths: string[];
   resyncRequired: boolean;

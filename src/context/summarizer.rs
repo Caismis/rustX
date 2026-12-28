@@ -147,6 +147,9 @@ fn fragment_source_label(source: &super::chunks::SummarySource) -> String {
             let author = match source {
                 UserSource::Runtime => "Runtime".to_owned(),
                 UserSource::Agent { .. } => "Agent".to_owned(),
+                UserSource::Session { session_id, .. } => {
+                    format!("Delegated session {session_id:?}")
+                }
                 UserSource::Fleet => "Fleet".to_owned(),
                 UserSource::ExternalSystem => "External system".to_owned(),
                 UserSource::Extension { contributor } => format!("Extension {contributor}"),

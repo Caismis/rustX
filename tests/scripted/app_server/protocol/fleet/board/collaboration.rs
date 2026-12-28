@@ -29,7 +29,7 @@ pub(super) fn offers(request: &Value, name: &str) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
     use crate::runtime::conversation_runtime::ConversationRole;
-    use crate::tools::native::fleet::{FleetTools, NAMES};
+    use crate::tools::native::{fleet::NAMES, session};
     bounded(async {
         let f = Fixture::new().await;
         let client = AppServerConnection::new(f.host.clone());
@@ -37,7 +37,10 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
         let runtime = f.load(0).await.unwrap().unwrap().inspect_runtime().unwrap();
         let base = runtime.capability().current_snapshot();
         let attempt = crate::runtime::identity::AttemptId::new("test-attempt");
-        let capture = |role| FleetTools::capture(&role, runtime.tool_runtime(), &attempt).unwrap();
+        let capture = |role| {
+            base.with_collaboration(&role, runtime.tool_runtime(), &attempt)
+                .unwrap()
+        };
         let check_routes = |independent: bool| {
             for role in [
                 ConversationRole::SubagentChild,
@@ -45,16 +48,22 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
             ] {
                 assert!(capture(role).is_none());
             }
-            let tools = capture(ConversationRole::Root);
-            assert_eq!(tools.is_none(), independent);
-            let snapshot = tools.map(|tools| base.with_fleet(tools).unwrap());
+            let snapshot = capture(ConversationRole::Root).unwrap();
             let directory = crate::tools::code_mode::Directory::from_snapshot(
-                snapshot.as_ref().unwrap_or(&base),
+                &snapshot,
                 Arc::new(tokio::sync::Semaphore::new(1)),
             );
             let visible = directory.review_capabilities();
-            for name in NAMES.into_iter().chain(["fleet_create"]) {
-                let eligible = !independent && name != "fleet_create";
+            for name in NAMES
+                .into_iter()
+                .chain(session::NAMES)
+                .chain(["fleet_create"])
+            {
+                let eligible = if independent {
+                    session::NAMES.contains(&name)
+                } else {
+                    NAMES.contains(&name)
+                };
                 assert_eq!(
                     visible["tools"].as_array().unwrap().contains(&json!(name)),
                     eligible
@@ -64,15 +73,17 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
                     registry.definition_refs().any(|tool| tool.name == name)
                 };
                 assert!(!has(base.tool_registry()) && !has(base.script_registry()));
-                if let Some(snapshot) = &snapshot {
-                    assert!(!has(snapshot.tool_registry()));
-                    assert_eq!(has(snapshot.script_registry()), name != "fleet_create");
-                }
+                assert!(!has(snapshot.tool_registry()));
+                assert_eq!(has(snapshot.script_registry()), eligible);
             }
             directory
         };
-        check_routes(true);
+        let ordinary = check_routes(true);
         let fleet = running(&f, &client).await;
+        for name in session::NAMES {
+            assert!(ordinary.correction(name).is_none());
+            assert!(ordinary.resolve_plan(&[name.into()]).unwrap().is_none());
+        }
         let pinned = check_routes(false);
         command(
             &client,

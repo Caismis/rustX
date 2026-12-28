@@ -1571,6 +1571,7 @@ mod tool_owner_work_tests {
             ledger_position: Some(1),
             role: "assistant".into(),
             source_label: None,
+            peer: None,
             agent_id: None,
             opening_prompt: false,
             human_activity_at: None,

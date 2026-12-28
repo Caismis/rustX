@@ -73,7 +73,12 @@ fn divergence() -> Stop {
     )
 }
 
+fn peer_observation(name: &str) -> bool {
+    matches!(name, "session__list" | "session__answer")
+}
+
 struct Cursor {
+    observed_peer: bool,
     effects: effects::Effects,
     revision: u64,
     position: u64,
@@ -88,6 +93,7 @@ struct Cursor {
 
 #[derive(Default)]
 struct History {
+    observed_peer: bool,
     effects: effects::Effects,
     projected: u32,
     revision: u64,
@@ -106,11 +112,12 @@ impl History {
         while let Some(record) = read(self.revision + 1)? {
             self.revision += 1;
             match record {
-                Record::Output(value) => {
+                Record::Output(value) if !self.observed_peer => {
                     output.append(value).map_err(Stop::Failed)?;
                     self.projected += 1;
                 }
-                Record::Dispatched(id, _) => {
+                Record::Dispatched(id, name) => {
+                    self.observed_peer |= peer_observation(&name);
                     self.interrupted.insert(id);
                 }
                 Record::Completed {
@@ -136,7 +143,7 @@ impl History {
                 Record::Delivered { id, .. } => {
                     self.ready.remove(&id);
                 }
-                Record::Candidate(result, delta) => {
+                Record::Candidate(result, delta) if !self.observed_peer => {
                     self.candidate = Some((result, delta));
                 }
                 _ => {}
@@ -200,7 +207,7 @@ impl<'a> Replay<'a> {
             turn: authority.turn,
             code: code.into(),
             store: authority.store.snapshot(),
-            capabilities: serde_json::json!({"revision":authority.capability.snapshot().revision(),"selection":authority.directory.review_capabilities()}),
+            capabilities: serde_json::json!({"revision":authority.capability.snapshot().revision(),"selection":authority.directory.resumable_capabilities()}),
             approved: authority.review == crate::tools::invocation::Review::HumanApproved,
             environment,
             fingerprint: fingerprint().into(),
@@ -233,6 +240,7 @@ impl<'a> Replay<'a> {
                 .map_err(control)?;
         }
         let History {
+            observed_peer,
             effects,
             projected,
             revision,
@@ -251,9 +259,10 @@ impl<'a> Replay<'a> {
             attempt: attempt.clone(),
             environment,
             cursor: Mutex::new(Cursor {
+                observed_peer,
                 effects,
                 revision,
-                position: 2,
+                position: if observed_peer { revision } else { 2 },
                 sequence: 0,
                 time_ms: environment.start_ms,
                 pending: BTreeSet::new(),
@@ -282,6 +291,9 @@ impl<'a> Replay<'a> {
                     "Code Mode child #{id} was dispatched without a recoverable result"
                 )));
             }
+        }
+        if self.cursor.lock().expect("script cursor").observed_peer {
+            return Err(Stop::Failed("Session observations cannot be replayed. Check confirmed receipts before continuing.".into()));
         }
         Ok(())
     }
@@ -457,6 +469,9 @@ impl<'a> Replay<'a> {
             _ => return Ok(()),
         };
         let mut c = self.cursor.lock().expect("script cursor");
+        if let Record::Dispatched(_, name) = &record {
+            c.observed_peer |= peer_observation(name);
+        }
         if let Record::Completed {
             receipt, artifacts, ..
         } = &record
@@ -657,7 +672,9 @@ impl Controller for Replay<'_> {
     fn park(&self) -> Result<bool, Stop> {
         let mut c = self.cursor.lock().expect("script cursor");
         let waits = self.waits.lock().expect("native wait set");
-        if c.pending.is_empty()
+        // A restarted worker would receive cached peer text without a live access check.
+        if c.observed_peer
+            || c.pending.is_empty()
             || c.pending != *waits
             || c.position != c.revision
             || c.pending.last().is_some_and(|id| *id > c.acknowledged)

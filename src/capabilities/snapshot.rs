@@ -8,6 +8,29 @@ use crate::skills::SkillSnapshot;
 use crate::tools::environment::ToolEnvironment;
 use crate::tools::executor::ToolRegistry;
 use crate::tools::mcp::{McpRuntimeLeaseAuthority, McpRuntimeLeaseSet, McpServerBindings};
+use crate::tools::native::{fleet::FleetTools, session::SessionTools};
+
+#[derive(Clone)]
+pub(crate) enum Collaboration {
+    Fleet(Arc<FleetTools>),
+    Session(Arc<SessionTools>),
+}
+
+impl Collaboration {
+    pub(crate) fn expired_namespace(&self) -> Option<&'static str> {
+        match self {
+            Self::Fleet(tools) => (!tools.current()).then_some("fleet"),
+            Self::Session(tools) => (!tools.current()).then_some("session"),
+        }
+    }
+
+    pub(crate) fn fleet(&self) -> Option<&Arc<FleetTools>> {
+        match self {
+            Self::Fleet(tools) => Some(tools),
+            Self::Session(_) => None,
+        }
+    }
+}
 
 /// The immutable capability snapshot observed by one attempt.
 ///
@@ -31,7 +54,7 @@ pub struct CapabilitySnapshot {
     revision: CapabilityRevision,
     tool_registry: Arc<ToolRegistry>,
     pub(crate) permission_mode: crate::runtime::ApprovalMode,
-    pub(crate) fleet: Option<Arc<crate::tools::native::fleet::FleetTools>>,
+    pub(crate) collaboration: Option<Collaboration>,
     available_tools: Arc<AvailableToolCatalog>,
     skills: Arc<SkillSnapshot>,
     resolved_profile: Option<Arc<crate::runtime::agent_profile::ResolvedAgentProfile>>,
@@ -90,17 +113,39 @@ impl core::fmt::Debug for CapabilitySnapshot {
 }
 
 impl CapabilitySnapshot {
-    pub(crate) fn with_fleet(
+    pub(crate) fn with_collaboration(
         &self,
-        tools: crate::tools::native::fleet::FleetTools,
-    ) -> Result<Self, String> {
-        let tools = Arc::new(tools);
+        role: &crate::runtime::conversation_runtime::ConversationRole,
+        runtime: &crate::tools::runtime::ConversationToolRuntime,
+        attempt: &crate::runtime::identity::AttemptId,
+    ) -> Result<Option<Self>, String> {
+        if !role.is_root() {
+            return Ok(None);
+        }
+        let Some(binding) = runtime.fleet.get() else {
+            return Ok(None);
+        };
+        let route = if let Some(tools) =
+            FleetTools::capture(binding, runtime.conversation_id(), attempt)?
+        {
+            Collaboration::Fleet(Arc::new(tools))
+        } else if let Some(tools) =
+            SessionTools::capture(binding, runtime.conversation_id(), attempt)?
+        {
+            Collaboration::Session(Arc::new(tools))
+        } else {
+            return Ok(None);
+        };
+        let registry = match &route {
+            Collaboration::Fleet(tools) => tools.registry(self.script_registry())?,
+            Collaboration::Session(tools) => tools.registry(self.script_registry())?,
+        };
         let mut snapshot = self.clone();
-        Arc::make_mut(&mut snapshot.available_tools).script_registry =
-            Arc::new(tools.registry(self.script_registry())?);
-        snapshot.fleet = Some(tools);
-        Ok(snapshot)
+        Arc::make_mut(&mut snapshot.available_tools).script_registry = Arc::new(registry);
+        snapshot.collaboration = Some(route);
+        Ok(Some(snapshot))
     }
+
     pub(crate) fn with_skills(mut self, skills: Arc<SkillSnapshot>) -> Self {
         if self.skills == skills {
             return self;
@@ -152,7 +197,7 @@ impl CapabilitySnapshot {
             revision,
             tool_registry,
             permission_mode: crate::runtime::ApprovalMode::default(),
-            fleet: None,
+            collaboration: None,
             available_tools,
             selected_skill_entries: skills.catalog_entries().into(),
             skills,

@@ -1,5 +1,5 @@
 import { ChevronDownIcon } from 'lucide-react';
-import type { NamedAgentProfileDocument } from '../../../../../protocol/app-server/v105';
+import type { NamedAgentProfileDocument } from '../../../../../protocol/app-server/v106';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@/components/ui/collapsible';

@@ -1,6 +1,6 @@
 /** Pure Runtime Client read-model fold. Routing/cursor continuity belongs to
  * the attachment owner. No I/O, providers, React, or execution authority. */
-import type { RuntimeClientSnapshot as Snapshot, RuntimeClientEvent as Event, InFlightBlock, ForegroundToolExecution, ContentRef, ContentBinding, CanonicalContentLocator, RuntimeClientCheckpoint, ProjectionMetadata, RuntimeClientCursor, SnapshotDelta, TranscriptDelta, BindingDelta, FrontierDelta, ToolDelta, DescriptorDelta, EntryDelta, RefDelta, ReadEvidenceDelta, ObservationCutDelta } from './v105.ts';
+import type { RuntimeClientSnapshot as Snapshot, RuntimeClientEvent as Event, InFlightBlock, ForegroundToolExecution, ContentRef, ContentBinding, CanonicalContentLocator, RuntimeClientCheckpoint, ProjectionMetadata, RuntimeClientCursor, SnapshotDelta, TranscriptDelta, BindingDelta, FrontierDelta, ToolDelta, DescriptorDelta, EntryDelta, RefDelta, ReadEvidenceDelta, ObservationCutDelta } from './v106.ts';
 import { canonicalLocatorKey, contentSourceKey, sameContentRef } from './content-identity.ts';
 
 const cuts = new WeakMap<Snapshot, ProjectionMetadata>();
@@ -150,11 +150,11 @@ const toolFields = {
 } satisfies Record<keyof ToolDelta, FieldCodec>;
 const applyTool: ItemCodec = (base, edit) => applyObjectDelta(base, edit, toolFields, ['result_source', 'result_metadata_ref', 'committed_result', 'code_mode']);
 const descriptorFields = {
-  source_label: 'scalar', agent_id: 'scalar', input_id: 'scalar', inbound: 'scalar',
+  source_label: 'scalar', agent_id: 'scalar', peer: 'scalar', input_id: 'scalar', inbound: 'scalar',
   deliveries: 'scalar', identity: 'scalar', locator: 'scalar', role: 'scalar', kind: 'scalar', block_count: 'scalar',
   tool_call_count: 'scalar', turn_process: 'scalar', completed_response: 'scalar', tool_calls: applyTool, content: applyBinding, collections: applyFrontier,
 } satisfies Record<keyof DescriptorDelta, FieldCodec>;
-const applyDescriptor: ItemCodec = (base, edit) => applyObjectDelta(base, edit, descriptorFields, ['source_label', 'agent_id', 'input_id', 'inbound']);
+const applyDescriptor: ItemCodec = (base, edit) => applyObjectDelta(base, edit, descriptorFields, ['source_label', 'agent_id', 'peer', 'input_id', 'inbound']);
 const entryFields = {
   input_id: 'scalar', inbound: 'scalar',
   turn_process: 'scalar', response_pending: 'scalar', completed_response: 'scalar', cursor: 'scalar', item: 'scalar', tool_calls: applyTool,

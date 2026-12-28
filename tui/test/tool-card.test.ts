@@ -1037,3 +1037,20 @@ it("renders flat business fields without unwrapping a nested arguments property"
   assert.match(generic, /"query": "preserved"/);
   assert.match(generic, /business reason/);
 });
+
+it('separates peer delivery, empty windows and input attribution', () => {
+  const children = [
+    ['send', { as: 'reply', message_id: 'msg_B', session_id: 'ses_B', delivery: 'queued' }],
+    ['answer', { state: 'working', answers: [] }],
+    ['answer', { state: 'idle', answers: [{ at: 1000, author: { kind: 'session', session_id: 'ses_C' }, text: 'Earlier result', truncated: true }] }],
+  ] as const;
+  const detail = card({ toolId: CODE_MODE_TOOL_ID, name: 'codemode', argumentsText: '{"code":"run()"}',
+    codeMode: { total: children.length, children: children.map(([method, value], index) => ({
+      sequence: index + 1, tool_id: 'native.session__' + method, name: 'session__' + method,
+      state: { type: 'settled', status: { type: 'success' } }, result: toolResult({ content: [{ type: 'json', value }] }),
+    })) },
+  }, expanded);
+  assert.match(detail, /reply · queued · ses_B · msg_B/);
+  assert.match(detail, /working · No final answers in this window/);
+  assert.match(detail, /1970-01-01T00:00:01.000Z · Preceding input · ses_C · truncated[\s\S]*Earlier result/);
+});

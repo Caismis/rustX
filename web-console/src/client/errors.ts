@@ -1,4 +1,4 @@
-import type { Response } from '../../../protocol/app-server/v105';
+import type { Response } from '../../../protocol/app-server/v106';
 
 /** The request owner proves that transport dispatch never began. */
 export type RequestNotDispatchedReason = 'offline' | 'stale_scope' | 'capacity';
@@ -34,7 +34,7 @@ export class OutcomeUncertain extends Error {
   constructor() { super('Response lost after transmission. Outcome uncertain; the request was not replayed. Reconnect and inspect authoritative state.'); }
 }
 export function isOutcomeUncertain(error: unknown): boolean {
-  return error instanceof OutcomeUncertain || (error instanceof RpcFailure && ["committed_durability_uncertain", "outcome_unknown"].includes(error.error.data?.kind ?? ""));
+  return error instanceof OutcomeUncertain || (error instanceof RpcFailure && ["committed_durability_uncertain", "outcome_unknown", "peer_uncertain"].includes(error.error.data?.kind ?? ""));
 }
 export class RpcFailure extends Error {
   constructor(readonly error: Extract<Response, { error: unknown }>['error']) {

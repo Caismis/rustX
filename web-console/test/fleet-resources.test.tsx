@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { Request } from '../../protocol/app-server/v105';
+import type { Request } from '../../protocol/app-server/v106';
 import { FleetPage } from '../src/app/FleetPage';
 import type { ResourceRow } from '../src/app/fleet-resources';
 import { WorkspaceAssociations } from '../src/workspaces/associations';

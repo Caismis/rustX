@@ -1,10 +1,11 @@
 import { blockCss } from '../../presentation/agent/blockCss';
 import {isPlainMessageKind} from '../../../../protocol/app-server/message-kind';
 import { useState, type ReactNode } from 'react';
-import type { RuntimeClientInboundReceipt, MessageBlock } from '../../../../protocol/app-server/v105';
+import type { RuntimeClientInboundReceipt, MessageBlock, RuntimeClientPeer } from '../../../../protocol/app-server/v106';
 import { useTranslation } from '../../locale/react';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconAgentPresetOutline16, IconApiOutline14 } from '../../presentation/primitives/icons';
+import { PeerActions, PeerId } from './PeerSession';
 import { Content } from './Message';
 import { useSubagents } from './subagent-context';
 import { toolCss } from '../../presentation/agent/toolCss';
@@ -38,6 +39,20 @@ export function InboundDisclosure({ source, label, inbound, preview, children }:
   </div>;
 }
 
+export function PeerMessage({ peer, messageId, preview, children }: {
+  peer: RuntimeClientPeer; messageId?: string | null; preview?: string; children: ReactNode;
+}) {
+  const tx = useTranslation();
+  const label = tx('inbound:accepted') + ' · ' + peer.name;
+  return <InboundDisclosure source="session" label={label} preview={preview}>
+    <div className={blockCss.panel}>
+      {children}
+      <div className={blockCss.detail}><PeerId value={peer.session_id}/></div>
+      <PeerActions messageId={messageId} peer={peer}/>
+    </div>
+  </InboundDisclosure>;
+}
+
 export function InboundMessage({ message, inbound, label: sourceName }: { label?: string; message: Extract<MessageBlock, { role: 'user' }>; inbound?: Receipt }) {
   const tx = useTranslation(), scope = useSubagents();
   const notice = backgroundNotice(message);
@@ -50,6 +65,11 @@ export function InboundMessage({ message, inbound, label: sourceName }: { label?
   const agent = scope?.agents.find(agent => agent.agent_id === agentId);
   const title = sourceName ?? (agentId ? tx('common:subagents.message', { name: agent?.title ?? agentId }) : label);
   const text = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n');
+  if (typeof message.source === 'object' && 'session' in message.source) {
+    return <PeerMessage peer={message.source.session} messageId={message.id} preview={text}>
+      <Content messageId={message.id} blocks={message.content} markdown/>
+    </PeerMessage>;
+  }
   return <InboundDisclosure source={agentId ? 'agent' : 'context'} label={title} inbound={inbound} preview={text}>
     <div className={blockCss.panel}><Content messageId={message.id} blocks={message.content} markdown/></div>
   </InboundDisclosure>;

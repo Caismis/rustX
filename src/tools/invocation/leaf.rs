@@ -189,7 +189,8 @@ async fn authorize_proposal(
     let lifecycle = &services.lifecycle;
     let Some(fleet) = parent
         .and_then(|p| p.code_mode)
-        .and_then(|code| code.capability.snapshot().fleet.as_ref())
+        .and_then(|code| code.capability.snapshot().collaboration.as_ref())
+        .and_then(crate::capabilities::Collaboration::fleet)
         .filter(|tools| tools.current())
     else {
         return Ok(Authorization::Stopped(failed_result(

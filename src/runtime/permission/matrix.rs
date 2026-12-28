@@ -38,6 +38,8 @@ pub enum BuiltinToolKind {
     GoalStatusUpdate,
     /// Root collaboration within an authorized running Fleet.
     FleetCollaboration,
+    /// Local delivery between eligible ordinary Roots.
+    SessionCommunication,
     /// `schedule_view`, `schedule_list`.
     ScheduleRead,
     /// `schedule_create`, `schedule_edit`.
@@ -65,7 +67,7 @@ pub const fn builtin_action_for(
         AgentObserve, BashOther, BashReadonly, ExternalOrDelegated, FleetCollaboration,
         GoalMutation, GoalRead, GoalStatusUpdate, Interaction, JobControl, JobObserve, NativeRead,
         OtherFileMutation, PlanFileMutation, ProgrammaticOrchestration, ScheduleMutation,
-        ScheduleRead, Todo,
+        ScheduleRead, SessionCommunication, Todo,
     };
     use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
 
@@ -75,7 +77,8 @@ pub const fn builtin_action_for(
             Plan | FullAccess => Allow,
         },
         NativeRead | PlanFileMutation | BashReadonly | Interaction | Todo | GoalRead
-        | GoalStatusUpdate | FleetCollaboration | ScheduleRead | JobObserve | AgentObserve => Allow,
+        | GoalStatusUpdate | FleetCollaboration | SessionCommunication | ScheduleRead
+        | JobObserve | AgentObserve => Allow,
         OtherFileMutation | BashOther | GoalMutation | ScheduleMutation | JobControl
         | ExternalOrDelegated => match mode {
             Plan => Elevate,

@@ -31,7 +31,7 @@ pub(crate) struct Directory {
     prepared: Vec<Tool>,
     sources: Vec<Source>,
     slots: Arc<Semaphore>,
-    fleet: Option<Arc<crate::tools::native::fleet::FleetTools>>,
+    collaboration: Option<crate::capabilities::Collaboration>,
     agent_store: Option<Arc<SqliteConversationStore>>,
 }
 
@@ -219,7 +219,7 @@ impl Directory {
             }),
             slots,
         )
-        .with_fleet(snapshot)
+        .with_collaboration(snapshot)
     }
 
     fn new(
@@ -249,13 +249,13 @@ impl Directory {
             prepared,
             sources,
             slots,
-            fleet: None,
+            collaboration: None,
             agent_store: None,
         }
     }
 
-    fn with_fleet(mut self, snapshot: &crate::capabilities::CapabilitySnapshot) -> Self {
-        self.fleet.clone_from(&snapshot.fleet);
+    fn with_collaboration(mut self, snapshot: &crate::capabilities::CapabilitySnapshot) -> Self {
+        self.collaboration.clone_from(&snapshot.collaboration);
         self
     }
 
@@ -264,10 +264,13 @@ impl Directory {
     }
 
     fn visible_tools(&self) -> impl Iterator<Item = &Tool> {
-        let expired = self.fleet.as_ref().is_some_and(|grant| !grant.current());
+        let expired = self
+            .collaboration
+            .as_ref()
+            .and_then(crate::capabilities::Collaboration::expired_namespace);
         self.prepared
             .iter()
-            .filter(move |tool| !expired || tool.namespace != "fleet")
+            .filter(move |tool| expired != Some(tool.namespace.as_str()))
     }
 
     fn catalog(&self) -> Catalog<'_> {
@@ -312,6 +315,16 @@ impl Directory {
     }
 
     pub(crate) fn review_capabilities(&self) -> serde_json::Value {
+        self.capabilities(|_| true)
+    }
+
+    // Peer methods exist only for a live Root. Their absence at recovery
+    // must not invalidate unrelated resumable scripts or direct waits.
+    pub(crate) fn resumable_capabilities(&self) -> serde_json::Value {
+        self.capabilities(|tool| tool.namespace != "session")
+    }
+
+    fn capabilities(&self, include: impl Fn(&Tool) -> bool) -> serde_json::Value {
         let catalog = self.catalog();
         let pending: BTreeMap<_, _> = catalog
             .namespaces
@@ -323,7 +336,7 @@ impl Directory {
             })
             .collect();
         serde_json::json!({
-            "tools": catalog.tools.into_iter().map(|tool| &tool.id).collect::<Vec<_>>(),
+            "tools": catalog.tools.into_iter().filter(|tool| include(tool)).map(|tool| &tool.id).collect::<Vec<_>>(),
             "pending_mcp": pending,
         })
     }

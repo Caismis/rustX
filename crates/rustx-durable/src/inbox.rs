@@ -173,6 +173,23 @@ pub struct InboundAcceptance {
     pub inbound_sequence: InboundSequence,
 }
 
+/// A committed peer submission. Steering may become a follow-up on closure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerReceipt {
+    pub message_id: MessageId,
+    pub inbound_sequence: InboundSequence,
+    pub steering: bool,
+}
+
+/// Terminal text. The caller must minimize author metadata before disclosure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerAnswer {
+    pub text: String,
+    pub at: i64,
+    pub author: Option<UserSource>,
+    pub truncated: bool,
+}
+
 /// One accepted-but-not-yet-adopted durable pending item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingInboundItem {
@@ -1177,6 +1194,24 @@ pub type AttemptStart = (AdoptedBatch, [RuntimeEventEnvelope; 2]);
 pub trait InboxStore: Send + Sync + 'static {
     /// Recover pending obligations before a new runtime starts accepting work.
     fn reconcile_inbound(&self) -> Result<(), ConversationStoreError>;
+
+    fn accept_peer(
+        &self,
+        draft: InboundDraft,
+        expected: Option<AttemptId>,
+    ) -> Result<AcceptedInbound, ConversationStoreError>;
+    fn lookup_peer(&self, key: &str) -> Result<Option<PeerReceipt>, ConversationStoreError>;
+    /// Durable work outstanding even if there is no resident coordinator.
+    fn peer_working(&self) -> Result<bool, ConversationStoreError>;
+    fn peer_answers(
+        &self,
+        entries: usize,
+        byte_limit: usize,
+    ) -> Result<Vec<PeerAnswer>, ConversationStoreError>;
+    fn revoke_peer(
+        &self,
+        expected: &PendingInboundRef,
+    ) -> Result<PendingMutationOutcome, ConversationStoreError>;
 
     /// Trusted Board admission. A retry never starts an attempt, even if still queued.
     fn accept_fleet(

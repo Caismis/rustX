@@ -6,6 +6,39 @@ use super::{
 use crate::durable::ObservationStore;
 
 impl SessionController {
+    pub(in crate::local_runtime) async fn cold_peer_answers(
+        &self,
+        target: &super::super::peer::Peer,
+        entries: usize,
+        bytes: usize,
+    ) -> Result<Option<(bool, Vec<rustx_durable::PeerAnswer>)>, String> {
+        use super::super::peer::UNAVAILABLE;
+        use crate::durable::{InboxStore, SqliteConversationStore};
+        let access = self
+            .acquire_read(&target.id, None)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        if access.conversation_id != target.conversation {
+            return Err(UNAVAILABLE.into());
+        }
+        tokio::task::spawn_blocking(move || {
+            let store = SqliteConversationStore::open_existing(
+                access.conversation_id,
+                &access.database_path,
+            )?
+            .with_lifecycle(access.allocation);
+            let cut = store.conversation_read_cut()?;
+            let working = store.peer_working()?;
+            let answers = store.peer_answers(entries, bytes)?;
+            Ok::<_, crate::durable::ConversationStoreError>(
+                (cut == store.conversation_read_cut()?).then_some((working, answers)),
+            )
+        })
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .map_err(|_| UNAVAILABLE.into())
+    }
+
     pub(crate) async fn thread(
         &self,
         id: &crate::runtime::identity::ConversationId,

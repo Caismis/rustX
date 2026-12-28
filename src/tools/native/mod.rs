@@ -46,6 +46,7 @@ pub(crate) mod fleet;
 mod goal;
 mod ls;
 mod schedule;
+pub(crate) mod session;
 pub(crate) use schedule::NAMES as SCHEDULE_TOOL_NAMES;
 #[cfg(target_os = "linux")]
 #[cfg(test)]

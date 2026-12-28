@@ -389,6 +389,7 @@ impl SessionRuntimeManager {
                 .driver
                 .set(Box::new(move || weak.upgrade()));
         }
+        self.recover_peer_sends().await;
         let mut lanes = Lanes::new();
         let mut closing = HashMap::<String, tokio::task::JoinHandle<()>>::new();
         while !stop.is_cancelled() {

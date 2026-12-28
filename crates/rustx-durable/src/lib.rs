@@ -111,9 +111,9 @@ pub use auxiliary::{
 };
 pub use inbox::{
     AcceptedInbound, AdoptedBatch, ConversationInboundCapability, ConversationInteractionAudit,
-    ConversationStoreBinding, GoalObservationReceipt, InboundDraft, InboxStore, PendingBatch,
-    PendingInboundItem, PendingInboundRef, PendingMutationOutcome, PendingObservationReceipt,
-    PendingSteerScope, canonical_block, interaction_audit_capability,
+    ConversationStoreBinding, GoalObservationReceipt, InboundDraft, InboxStore, PeerAnswer,
+    PeerReceipt, PendingBatch, PendingInboundItem, PendingInboundRef, PendingMutationOutcome,
+    PendingObservationReceipt, PendingSteerScope, canonical_block, interaction_audit_capability,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 pub use sqlite::conversation_store_opens_on_this_thread;

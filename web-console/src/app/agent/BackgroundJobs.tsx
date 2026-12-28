@@ -2,7 +2,7 @@
 import { readFreshCut } from '../../client/trace-content';
 import { retainJobProgress } from '../../client/job-observation';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import type { RuntimeClientJob, RuntimeClientJobPage, TraceRecord } from '../../../../protocol/app-server/v105';
+import type { RuntimeClientJob, RuntimeClientJobPage, TraceRecord } from '../../../../protocol/app-server/v106';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
 import { useTranslation } from '../../locale/react';

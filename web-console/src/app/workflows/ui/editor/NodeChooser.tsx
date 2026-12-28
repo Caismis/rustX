@@ -1,7 +1,7 @@
 import { selectedInputs } from '../../document/tool-inputs';
 import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import clsx from 'clsx';
-import type { WorkflowToolChoice, WorkflowToolSource } from '../../../../../../protocol/app-server/v105';
+import type { WorkflowToolChoice, WorkflowToolSource } from '../../../../../../protocol/app-server/v106';
 import { CatalogIcon } from '../../../../presentation/catalog/CatalogIcon';
 import { useTranslation } from '../../../../locale/react';
 import type { Translate } from '../../../../locale/translation';

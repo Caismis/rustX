@@ -146,7 +146,7 @@ fn interrupt_spawn(phase: &str) {
 }
 
 impl FleetManager {
-    fn driver(&self) -> Result<Arc<SessionRuntimeManager>, String> {
+    pub(super) fn driver(&self) -> Result<Arc<SessionRuntimeManager>, String> {
         self.fleet_delivery
             .driver
             .get()

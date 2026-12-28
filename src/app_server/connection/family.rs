@@ -141,6 +141,9 @@ impl Family<'_> {
             | Method::FleetBoard { .. }
             | Method::FleetTask { .. }
             | Method::FleetCard { .. }
+            | Method::PeerStatus { .. }
+            | Method::PeerSetInbox { .. }
+            | Method::PeerReply { .. }
             | Method::FleetCommand { .. }
             | Method::SessionList { .. }
             | Method::SessionCreate { .. }

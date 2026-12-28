@@ -76,6 +76,8 @@ pub fn classify_tool_kind(
         name if crate::tools::native::fleet::NAMES.contains(&name) => {
             (BuiltinToolKind::FleetCollaboration, None)
         }
+        "session__list" | "session__answer" => (BuiltinToolKind::NativeRead, None),
+        "session__send" => (BuiltinToolKind::SessionCommunication, None),
         "schedule_view" | "schedule_list" => (BuiltinToolKind::ScheduleRead, None),
         "schedule_create" | "schedule_edit" => (BuiltinToolKind::ScheduleMutation, None),
         "job_list" | "job_output" => (BuiltinToolKind::JobObserve, None),
@@ -160,6 +162,10 @@ mod tests {
             ("update_goal", true),
             ("ask_user_question", false),
             ("present", false),
+            ("session__list", false),
+            ("session__answer", false),
+            ("session__send", false),
+            ("agent__send", true),
             ("job_list", false),
             ("job_output", false),
             ("job_kill", true),

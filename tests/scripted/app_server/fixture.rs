@@ -160,6 +160,9 @@ impl Fixture {
             if tool == Some("fleet") && let Some(reply) = fleet_reply(&request, automatic_fleet) {
                 return reply.with_header_gate(server_gates[0].clone());
             }
+            if tool == Some("session") && let Some(reply) = session_reply(&request) {
+                return reply;
+            }
             if let Some(title) = &anthropic_title {
                 let thinking = request["thinking"]["budget_tokens"].as_u64().unwrap();
                 let max_tokens = request["max_tokens"].as_u64().unwrap();
@@ -211,7 +214,7 @@ impl Fixture {
                     .with_header_gate(server_gates[index].clone());
             }
             if let Some(name) = tool
-                && !matches!(name, "review" | "delivery-child" | "title" | "startup_echo" | "fleet")
+                && !matches!(name, "review" | "delivery-child" | "title" | "startup_echo" | "fleet" | "session")
                 && !request["messages"].as_array().unwrap().iter().any(|m| m["role"] == "tool") {
                 let arguments = if name == "ask_user_question" {
                     serde_json::json!({"questions":[{"id":"continue","question":"Continue?", "header":"Decision", "options":[
@@ -251,7 +254,7 @@ impl Fixture {
             std::fs::create_dir(workspace).unwrap();
             let mode = if automatic_fleet {
                 "approval_mode = 'automatic'\n"
-            } else if tool == Some("fleet") && marker == "A" {
+            } else if matches!(tool, Some("fleet" | "session")) && marker == "A" {
                 "approval_mode = 'plan'\n"
             } else {
                 ""
@@ -555,6 +558,86 @@ impl Fixture {
         }
         self.manager.shutdown_workspace_machine().await.unwrap();
     }
+}
+
+fn session_reply(request: &serde_json::Value) -> Option<FixtureReply> {
+    let messages = request["messages"].as_array()?;
+    let tools = messages.iter().filter(|m| m["role"] == "tool").count();
+    let text = messages
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .flat_map(|m| {
+            let content = &m["content"];
+            content.as_str().into_iter().chain(
+                content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|part| part["text"].as_str()),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let script = |id: &str, code: &str| {
+        tool_call_reply(
+            id,
+            "codemode",
+            &serde_json::json!({"code":code}).to_string(),
+        )
+    };
+    if text.contains("Consult the other conversation") {
+        return match tools {
+            0 => Some(tool_call_reply(
+                "methods",
+                "tool_search",
+                r#"{"namespace":"session"}"#,
+            )),
+            1 => Some(script(
+                "consult",
+                r"
+                const {sessions: [peer]} = await tools.session__list({});
+                const session_id = peer.session_id;
+                const before = await tools.session__answer({session_id});
+                if (before.state !== 'idle' || before.answers.length) throw Error('unexpected history');
+                const sent = await tools.session__send({session_id, message: 'request-B'});
+                if (Object.keys(sent).sort().join() !== 'as,message_id') throw Error('unexpected receipt');
+                throw Error('after durable acceptance');
+            ",
+            )),
+            _ => None,
+        };
+    }
+    if tools != 0 {
+        return None;
+    }
+    if text.contains("Ask for an explicit reply") {
+        return Some(script(
+            "initiate",
+            r"
+            const {sessions: [{session_id}]} = await tools.session__list({});
+            return await tools.session__send({session_id, message: 'Check and send the result back'});
+        ",
+        ));
+    }
+    if text.contains("Check and send the result back") {
+        let (_, origin) = text.split_once("From another session (session_id=")?;
+        let (address, _) = origin.split_once(").")?;
+        let code = r"
+            const session_id = ADDRESS;
+            const denied = async call => {
+                try { await call; } catch { return; }
+                throw Error('unexpected access');
+            };
+            await denied(tools.session__answer({session_id}));
+            await denied(tools.session__send({session_id, message: 'steer', steer: true}));
+            const receipt = await tools.session__send({session_id, message: 'Verified the manifest'});
+            if (receipt.as !== 'reply') throw Error('expected a reply');
+            await denied(tools.session__send({session_id, message: 'duplicate'}));
+            return 'one permitted reply';
+        ".replace("ADDRESS",address);
+        return Some(script("reverse", &code));
+    }
+    None
 }
 
 fn fleet_reply(request: &serde_json::Value, automatic: bool) -> Option<FixtureReply> {
