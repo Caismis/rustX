@@ -523,22 +523,23 @@ Root always has Todo, Goal, Job and schedule controls through Code Mode.
 They start with no work queued. Named and Workflow Agents can select Todo.
 Goal and [schedule management](scheduler.md) require Root.
 
-Agent Status supplies eligible Todo reminders, background updates and capability
-changes automatically. The first committed request fixes the Code Mode directory,
+Agent Status reports Todo reminders, background activity and capability
+changes. The first committed request fixes the Code Mode directory,
 Skill metadata and direct tool slots for the current context. Configuration
 records use that same baseline. Later requests append changes to Agent Status.
 
-- Adding or removing MCP servers and changing script tools updates the available
-  namespaces and methods. Use current discovery results for calls.
+- When MCP servers or script tools change, use the latest discovery results
+  to choose a namespace and method.
 - A withdrawn direct tool keeps its declaration for prefix reuse. The live
   registry rejects calls immediately. Restoring it reuses its slot. New tools
   in Direct mode wait for compaction. Hybrid can expose new tools through Code
   Mode before a direct slot is available.
-- Skill changes announce availability, location, description and reader changes.
-  The Skill body stays out of the catalog. Removing a Skill from discovery
+- Agent Status reports which Skills are available and how to read them.
+  If a description would exceed the 4,096-byte reminder limit, the entry
+  points to the Skill file when its path fits. The catalog omits Skill bodies. Removing a Skill from discovery
   does not revoke independent filesystem access.
 
-Only committed reminders advance what the model has been told. Compaction
+Only committed reminders update the record of what the model has seen. Compaction
 installs the current tools and Skill catalog as the new baseline. An explicit
 instruction edit, a tool mode switch or replacement of an exposed tool schema
 can still change the request prefix.

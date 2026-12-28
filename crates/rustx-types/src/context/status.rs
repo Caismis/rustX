@@ -102,20 +102,32 @@ impl core::fmt::Display for CodeModeChange {
                 None => "- No skills are available. Ignore the previous skill catalog.",
             }),
             Self::AvailableSkill { entry } => {
-                let metadata = serde_json::to_string(entry)
-                    .map_err(|_| core::fmt::Error)?
-                    .replace('<', r"\u003c")
-                    .replace('>', r"\u003e");
-                if metadata.len() > 3500 {
+                let encode = |skill: &SkillCatalogEntry| {
+                    serde_json::to_string(skill)
+                        .map(|text| text.replace('<', r"\u003c").replace('>', r"\u003e"))
+                        .map_err(|_| core::fmt::Error)
+                };
+                let prefix = "- Available skill (metadata only, supersedes earlier entries): ";
+                let budget = GLOBAL_AGENT_STATUS_BYTE_CAP
+                    - render_sections(&[]).len()
+                    - CAPABILITY_HEADING.len()
+                    - 1
+                    - prefix.len();
+                let mut metadata = encode(entry)?;
+                if metadata.len() > budget {
+                    metadata = encode(&SkillCatalogEntry {
+                        name: entry.name.clone(),
+                        location: entry.location.clone(),
+                        description: "See SKILL.md for the description.".into(),
+                    })?;
+                }
+                if metadata.len() <= budget {
+                    write!(f, "{prefix}{metadata}")
+                } else {
                     write!(
                         f,
                         "- Skill {} is available. Metadata exceeds the status limit.",
                         entry.name
-                    )
-                } else {
-                    write!(
-                        f,
-                        "- Available skill (metadata only, supersedes earlier entries): {metadata}"
                     )
                 }
             }
@@ -746,6 +758,32 @@ pub const fn effective_status_timezone(timezone: Option<Tz>) -> Tz {
 mod tests {
     use super::*;
     use crate::message::content::TextBlock;
+
+    #[test]
+    fn skill_reminders_keep_the_location_and_use_the_full_byte_budget() {
+        for repeats in [105, 125] {
+            let entry = SkillCatalogEntry {
+                name: "html".into(),
+                description: "<i>示例</i>".repeat(repeats),
+                location: "/workspace/.agents/skills/html/SKILL.md".into(),
+            };
+            let text = render_sections(&[AgentStatusSection {
+                id: AgentStatusSectionId::new("code_mode"),
+                data: AgentStatusSectionData::CodeMode {
+                    changes: vec![CodeModeChange::AvailableSkill {
+                        entry: entry.clone(),
+                    }],
+                },
+            }]);
+            assert!(text.len() <= GLOBAL_AGENT_STATUS_BYTE_CAP);
+            assert!(text.contains(&entry.location));
+            assert_eq!(
+                text.matches("示例").count(),
+                if repeats == 105 { repeats } else { 0 }
+            );
+            assert!(!text.contains("<i>"));
+        }
+    }
 
     #[test]
     fn replacement_history_preserves_typed_reminder_evidence() {
