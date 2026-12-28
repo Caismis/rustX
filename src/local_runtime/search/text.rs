@@ -39,11 +39,21 @@ struct Cluster {
 /// Replaces NUL bytes and internal sentinel characters so user input cannot spoof index structure.
 #[must_use]
 pub fn sanitize_input_text(text: &str) -> String {
+    replace_internal_sentinels(text, ' ')
+}
+
+pub(crate) fn replace_internal_sentinels(text: &str, replacement: char) -> String {
     if !text.chars().any(is_internal_sentinel) {
         return text.to_owned();
     }
     text.chars()
-        .map(|ch| if is_internal_sentinel(ch) { ' ' } else { ch })
+        .map(|ch| {
+            if is_internal_sentinel(ch) {
+                replacement
+            } else {
+                ch
+            }
+        })
         .collect()
 }
 
@@ -96,6 +106,8 @@ pub fn is_cjk_char(ch: char) -> bool {
         0x1100..=0x11FF // Hangul Jamo
             | 0x2E80..=0x2EFF // CJK Radicals Supplement
             | 0x2F00..=0x2FDF // Kangxi Radicals
+            | 0x3005..=0x3007 // CJK iteration/closing marks and ideographic zero (々, 〆, 〇)
+            | 0x303B // Vertical ideographic iteration mark (〻)
             | 0x3040..=0x309F // Hiragana
             | 0x30A0..=0x30FF // Katakana (includes U+30FC 'ー')
             | 0x3130..=0x318F // Hangul Compatibility Jamo

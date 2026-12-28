@@ -826,6 +826,13 @@ pub(super) fn read_history_tail(
     })
 }
 
+struct PhysicalBatchResult {
+    examined_through: u64,
+    records: Vec<PhysicalMessageRecord>,
+    bytes_scanned: usize,
+    truncated_by_bytes: bool,
+}
+
 fn scan_physical_batch(
     tx: &Connection,
     conversation_id: &ConversationId,
@@ -833,7 +840,7 @@ fn scan_physical_batch(
     frontier: u64,
     max_entries: usize,
     max_bytes: usize,
-) -> Result<(u64, Vec<PhysicalMessageRecord>), ConversationStoreError> {
+) -> Result<PhysicalBatchResult, ConversationStoreError> {
     let limit = i64::try_from(max_entries)
         .map_err(|_| storage("physical scan entry limit is not representable"))?;
     let sql = format!(
@@ -856,6 +863,7 @@ fn scan_physical_batch(
         .map_err(|error| sqlite_error(&error, format!("query physical scan: {error}")))?;
     let mut examined_through = after_entry_id;
     let mut accumulated_bytes = 0_usize;
+    let mut truncated_by_bytes = false;
     let mut records = Vec::new();
     while let Some(row) = rows
         .next()
@@ -889,6 +897,7 @@ fn scan_physical_batch(
             ))
         })?;
         if !records.is_empty() && accumulated_bytes.saturating_add(json.len()) > max_bytes {
+            truncated_by_bytes = true;
             break;
         }
         let message: MessageBlock = decode(&json, "physical canonical message")?;
@@ -911,7 +920,12 @@ fn scan_physical_batch(
             programmatic_child_tool_ids,
         });
     }
-    Ok((examined_through, records))
+    Ok(PhysicalBatchResult {
+        examined_through,
+        records,
+        bytes_scanned: accumulated_bytes,
+        truncated_by_bytes,
+    })
 }
 
 impl SqliteConversationStore {
@@ -1002,6 +1016,19 @@ impl SqliteConversationStore {
         max_entries: usize,
         max_bytes: usize,
     ) -> Result<PhysicalMessageScanPage, ConversationStoreError> {
+        self.scan_physical_messages_through(after_entry_id, None, max_entries, max_bytes)
+    }
+
+    /// Scans physically owned canonical message rows up to `min(physical_frontier, through_entry_id)`.
+    ///
+    /// Still reports `rewound = true` whenever `after_entry_id > physical_frontier`.
+    pub fn scan_physical_messages_through(
+        &self,
+        after_entry_id: u64,
+        through_entry_id: Option<u64>,
+        max_entries: usize,
+        max_bytes: usize,
+    ) -> Result<PhysicalMessageScanPage, ConversationStoreError> {
         self.read_transaction(|tx| {
             let frontier = physical_frontier(tx)?;
             if after_entry_id > frontier {
@@ -1012,10 +1039,13 @@ impl SqliteConversationStore {
                     physical_frontier: frontier,
                     rewound: true,
                     records: Vec::new(),
+                    bytes_scanned: 0,
+                    truncated_by_bytes: false,
                     has_more: false,
                 });
             }
-            if max_entries == 0 || after_entry_id == frontier {
+            let effective_frontier = through_entry_id.map_or(frontier, |tf| tf.min(frontier));
+            if max_entries == 0 || after_entry_id >= effective_frontier {
                 return Ok(PhysicalMessageScanPage {
                     conversation_id: self.conversation_id.clone(),
                     after_entry_id,
@@ -1023,25 +1053,29 @@ impl SqliteConversationStore {
                     physical_frontier: frontier,
                     rewound: false,
                     records: Vec::new(),
-                    has_more: after_entry_id < frontier,
+                    bytes_scanned: 0,
+                    truncated_by_bytes: false,
+                    has_more: after_entry_id < effective_frontier,
                 });
             }
-            let (examined_through, records) = scan_physical_batch(
+            let batch = scan_physical_batch(
                 tx,
                 &self.conversation_id,
                 after_entry_id,
-                frontier,
+                effective_frontier,
                 max_entries,
                 max_bytes,
             )?;
             Ok(PhysicalMessageScanPage {
                 conversation_id: self.conversation_id.clone(),
                 after_entry_id,
-                examined_through,
+                examined_through: batch.examined_through,
                 physical_frontier: frontier,
                 rewound: false,
-                records,
-                has_more: examined_through < frontier,
+                records: batch.records,
+                bytes_scanned: batch.bytes_scanned,
+                truncated_by_bytes: batch.truncated_by_bytes,
+                has_more: batch.examined_through < effective_frontier,
             })
         })
     }

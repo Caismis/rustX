@@ -1,6 +1,6 @@
 //! Safe FTS5 query compiler that neutralizes operator injection and preserves CJK phrases.
 
-use super::text::{is_combining_mark, sanitize_input_text, split_cjk};
+use super::text::{is_combining_mark, replace_internal_sentinels, split_cjk};
 use super::types::SearchError;
 
 /// Maximum UTF-8 byte length accepted for a raw search query.
@@ -45,7 +45,9 @@ pub fn compile_query(raw: &str) -> Result<Option<CompiledQuery>, SearchError> {
         });
     }
 
-    let sanitized = sanitize_input_text(raw);
+    // Replace sentinels with a non-whitespace separator so e.g. `压\0缩` stays one term
+    // and gets a CJK gap token instead of splitting into `压 AND 缩`.
+    let sanitized = replace_internal_sentinels(raw, '\u{FFFD}');
     let parsed_terms = parse_raw_terms(&sanitized);
     if parsed_terms.len() > MAX_QUERY_TERMS {
         return Err(SearchError::QueryTooLarge {
@@ -126,7 +128,7 @@ pub fn compile_single_term(term: &str) -> Result<Option<String>, SearchError> {
             terms: 1,
         });
     }
-    let sanitized = sanitize_input_text(term);
+    let sanitized = replace_internal_sentinels(term, '\u{FFFD}');
     Ok(format_term_phrase(&sanitized, false))
 }
 
@@ -219,5 +221,5 @@ fn extract_safe_tokens(segmented: &str) -> Vec<&str> {
 }
 
 fn is_safe_token_char(ch: char) -> bool {
-    ch.is_alphanumeric() || is_combining_mark(ch) || ch == '_' || ch == '\u{E000}'
+    ch.is_alphanumeric() || is_combining_mark(ch) || ch == '\u{E000}'
 }

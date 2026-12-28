@@ -1119,3 +1119,65 @@ fn tampered_indirect_tool_result_fails_verification() {
     );
     assert!(store.scan_physical_messages(0, 10, 1024 * 1024).is_err());
 }
+
+#[test]
+fn scan_physical_messages_through_clamps_frontier_and_reports_bytes_and_truncation() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let conv_id = ConversationId::generate();
+    let store = SqliteConversationStore::open(conv_id, &path).unwrap();
+    store
+        .initialize(&[
+            user_message("m1", "first payload"),
+            user_message("m2", "second payload"),
+        ])
+        .unwrap();
+    append_cancelled_gap(&store, "gap-mid", "gap-mid-attempt");
+    store
+        .append_canonical(&user_message("m3", "third payload"))
+        .unwrap();
+    store
+        .append_canonical(&user_message("m4", "fourth payload"))
+        .unwrap();
+
+    let clamped = store
+        .scan_physical_messages_through(0, Some(2), 10, 1024 * 1024)
+        .unwrap();
+    assert!(!clamped.rewound);
+    assert!(!clamped.has_more);
+    assert!(!clamped.truncated_by_bytes);
+    assert_eq!(clamped.examined_through, 2);
+    assert!(clamped.physical_frontier >= 5);
+    assert!(clamped.bytes_scanned > 0);
+    assert_eq!(
+        clamped
+            .records
+            .iter()
+            .map(|r| r.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m1", "m2"]
+    );
+
+    let already_at_cutoff = store
+        .scan_physical_messages_through(2, Some(2), 10, 1024 * 1024)
+        .unwrap();
+    assert!(!already_at_cutoff.rewound);
+    assert!(!already_at_cutoff.has_more);
+    assert_eq!(already_at_cutoff.records, []);
+    assert_eq!(already_at_cutoff.bytes_scanned, 0);
+
+    let rewound = store
+        .scan_physical_messages_through(clamped.physical_frontier + 1, Some(2), 10, 1024 * 1024)
+        .unwrap();
+    assert!(rewound.rewound);
+    assert!(!rewound.has_more);
+    assert_eq!(rewound.bytes_scanned, 0);
+
+    let byte_capped = store
+        .scan_physical_messages_through(0, None, 10, 1)
+        .unwrap();
+    assert_eq!(byte_capped.records.len(), 1);
+    assert!(byte_capped.truncated_by_bytes);
+    assert!(byte_capped.bytes_scanned > 1);
+    assert!(byte_capped.has_more);
+}

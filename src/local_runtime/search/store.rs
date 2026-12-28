@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
@@ -167,30 +167,23 @@ impl SearchIndexStore {
         ensure_private_file(path)?;
 
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
-        let connection = Connection::open_with_flags(path, flags)
+        let mut connection = Connection::open_with_flags(path, flags)
             .map_err(|error| map_sqlite_error(&error, "open search index"))?;
         configure_busy_and_pragmas(&connection, busy_timeout, false)?;
 
-        let is_fresh = probe_is_fresh(&connection)?;
+        let is_fresh = retry_sqlite_busy(busy_timeout, "probe search index header", || {
+            probe_is_fresh_raw(&connection)
+        })?;
         if is_fresh {
-            connection
-                .execute_batch("PRAGMA journal_mode = WAL;")
-                .map_err(|error| map_sqlite_error(&error, "enable WAL on search index"))?;
-            let tx = connection
-                .unchecked_transaction()
-                .map_err(|error| map_sqlite_error(&error, "begin index init"))?;
-            if probe_is_fresh(&tx)? {
-                initialize_schema(&tx)?;
-            } else {
-                validate_schema(&tx)?;
-            }
-            tx.commit()
-                .map_err(|error| map_sqlite_error(&error, "commit index init"))?;
+            retry_sqlite_busy(busy_timeout, "enable WAL on search index", || {
+                connection.execute_batch("PRAGMA journal_mode = WAL;")
+            })?;
+            init_or_validate_immediate(&mut connection, busy_timeout)?;
         } else {
             validate_schema(&connection)?;
-            connection
-                .execute_batch("PRAGMA journal_mode = WAL;")
-                .map_err(|error| map_sqlite_error(&error, "ensure WAL on search index"))?;
+            retry_sqlite_busy(busy_timeout, "ensure WAL on search index", || {
+                connection.execute_batch("PRAGMA journal_mode = WAL;")
+            })?;
         }
 
         register_functions(&connection)?;
@@ -383,6 +376,11 @@ impl SearchIndexStore {
             inserted_documents = inserted_documents.saturating_add(changes);
         }
         drop(insert_stmt);
+
+        // Delete retroactively excluded recall-mediating tool occurrences after insert so
+        // both prior-scan and same-batch tool calls are purged atomically (with documents_ad
+        // updating documents_fts). Deliberately omit source_conversation_id for fork cases.
+        delete_excluded_tool_occurrences(&tx, &batch.session_id, &batch.excluded_tool_occurrences)?;
 
         tx.execute(
             "INSERT INTO cursors (session_id, conversation_id, index_epoch, examined_through, generation)
@@ -736,6 +734,8 @@ impl SearchIndexStore {
     /// Returns [`SearchError::QueryTooLarge`], [`SearchError::InvalidQuery`],
     /// [`SearchError::StaleRevision`], or storage errors.
     pub fn search(&self, req: &SearchQueryRequest) -> Result<SearchPage, SearchError> {
+        let limit_i64 = query_bound_to_i64(req.limit, "limit")?;
+        let offset_i64 = query_bound_to_i64(req.offset, "offset")?;
         let half_life_ms = match req.ranking {
             RankingMode::StrictBm25 => None,
             RankingMode::RecencyWeightedBm25 { half_life_days, .. } => {
@@ -821,8 +821,8 @@ impl SearchIndexStore {
                 &scope_sql,
                 ranking,
                 effective_half_life,
-                req.offset,
-                req.limit,
+                offset_i64,
+                limit_i64,
             )?
         } else {
             Vec::new()
@@ -1326,8 +1326,8 @@ fn fetch_page_hits(
     scope_sql: &ScopeSql,
     ranking: RankingMode,
     half_life_ms: Option<f64>,
-    offset: usize,
-    limit: usize,
+    offset_i64: i64,
+    limit_i64: i64,
 ) -> Result<Vec<SearchHit>, SearchError> {
     let nonce = Uuid::new_v4().simple();
     let start_marker = format!("{HIGHLIGHT_START_SENTINEL}{nonce}{HIGHLIGHT_END_SENTINEL}");
@@ -1349,11 +1349,8 @@ fn fetch_page_hits(
         _ => "bm25(documents_fts)".to_owned(),
     };
 
-    let limit_p = push_param(&mut params, Value::Integer(to_i64(limit as u64, "limit")?));
-    let offset_p = push_param(
-        &mut params,
-        Value::Integer(to_i64(offset as u64, "offset")?),
-    );
+    let limit_p = push_param(&mut params, Value::Integer(limit_i64));
+    let offset_p = push_param(&mut params, Value::Integer(offset_i64));
 
     let cte_header = if scope_sql.cte_prefix.is_empty() {
         "WITH ".to_owned()
@@ -1414,7 +1411,7 @@ fn fetch_page_hits(
         .prepare(&sql)
         .map_err(|error| map_sqlite_error(&error, "prepare search page query"))?;
     let rows = stmt
-        .query_map(params_from_iter(params), |row| read_raw_hit_row(row))
+        .query_map(params_from_iter(params), read_raw_hit_row)
         .map_err(|error| map_sqlite_error(&error, "execute search page query"))?;
 
     let mut hits = Vec::new();
@@ -1528,6 +1525,34 @@ fn decode_search_hit(
     })
 }
 
+fn delete_excluded_tool_occurrences(
+    tx: &Connection,
+    session_id: &SessionId,
+    occurrences: &[ToolOccurrenceAnchor],
+) -> Result<(), SearchError> {
+    if occurrences.is_empty() {
+        return Ok(());
+    }
+    let mut delete_stmt = tx
+        .prepare_cached(
+            "DELETE FROM documents
+             WHERE session_id = ?1
+               AND tool_occurrence_assistant_message_id = ?2
+               AND tool_occurrence_block_index = ?3",
+        )
+        .map_err(|error| map_sqlite_error(&error, "prepare excluded tool delete"))?;
+    for occ in occurrences {
+        delete_stmt
+            .execute(params![
+                session_id.as_str(),
+                occ.assistant_message_id.as_str(),
+                i64::from(occ.block_index.get()),
+            ])
+            .map_err(|error| map_sqlite_error(&error, "delete excluded recall tool"))?;
+    }
+    Ok(())
+}
+
 fn push_param(params: &mut Vec<Value>, value: Value) -> String {
     params.push(value);
     format!("?{}", params.len())
@@ -1573,9 +1598,79 @@ fn configure_busy_and_pragmas(
     } else {
         "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;"
     };
-    connection
-        .execute_batch(sql)
-        .map_err(|error| map_sqlite_error(&error, "configure search index pragmas"))
+    retry_sqlite_busy(busy_timeout, "configure search index pragmas", || {
+        connection.execute_batch(sql)
+    })
+}
+
+fn is_sqlite_busy_or_locked(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    )
+}
+
+fn sleep_retry(backoff: &mut Duration, deadline: Instant) {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    std::thread::sleep((*backoff).min(remaining));
+    *backoff = (*backoff * 2).min(Duration::from_millis(50));
+}
+
+fn retry_sqlite_busy<T>(
+    busy_timeout: Duration,
+    context: &str,
+    mut op: impl FnMut() -> rusqlite::Result<T>,
+) -> Result<T, SearchError> {
+    let deadline = Instant::now() + busy_timeout;
+    let mut backoff = Duration::from_millis(2);
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(error) if is_sqlite_busy_or_locked(&error) && Instant::now() < deadline => {
+                sleep_retry(&mut backoff, deadline);
+            }
+            Err(error) => return Err(map_sqlite_error(&error, context)),
+        }
+    }
+}
+
+fn init_or_validate_immediate(
+    connection: &mut Connection,
+    busy_timeout: Duration,
+) -> Result<(), SearchError> {
+    let deadline = Instant::now() + busy_timeout;
+    let mut backoff = Duration::from_millis(2);
+    loop {
+        match connection.transaction_with_behavior(TransactionBehavior::Immediate) {
+            Ok(tx) => {
+                let fresh = match probe_is_fresh_raw(&tx) {
+                    Ok(fresh) => fresh,
+                    Err(error) if is_sqlite_busy_or_locked(&error) && Instant::now() < deadline => {
+                        drop(tx);
+                        sleep_retry(&mut backoff, deadline);
+                        continue;
+                    }
+                    Err(error) => return Err(map_sqlite_error(&error, "probe search index")),
+                };
+                if fresh {
+                    initialize_schema(&tx)?;
+                } else {
+                    validate_schema(&tx)?;
+                }
+                match tx.commit() {
+                    Ok(()) => return Ok(()),
+                    Err(error) if is_sqlite_busy_or_locked(&error) && Instant::now() < deadline => {
+                        sleep_retry(&mut backoff, deadline);
+                    }
+                    Err(error) => return Err(map_sqlite_error(&error, "commit index init")),
+                }
+            }
+            Err(error) if is_sqlite_busy_or_locked(&error) && Instant::now() < deadline => {
+                sleep_retry(&mut backoff, deadline);
+            }
+            Err(error) => return Err(map_sqlite_error(&error, "begin index init")),
+        }
+    }
 }
 
 fn register_functions(connection: &Connection) -> Result<(), SearchError> {
@@ -1596,17 +1691,15 @@ fn register_functions(connection: &Connection) -> Result<(), SearchError> {
         .map_err(|error| map_sqlite_error(&error, "register recency decay function"))
 }
 
-fn probe_is_fresh(connection: &Connection) -> Result<bool, SearchError> {
-    let (app_id, version, obj_count): (i32, i32, i64) = connection
-        .query_row(
-            "SELECT
-                (SELECT application_id FROM pragma_application_id),
-                (SELECT user_version FROM pragma_user_version),
-                (SELECT COUNT(*) FROM sqlite_schema)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .map_err(|error| map_sqlite_error(&error, "probe search index header"))?;
+fn probe_is_fresh_raw(connection: &Connection) -> rusqlite::Result<bool> {
+    let (app_id, version, obj_count): (i32, i32, i64) = connection.query_row(
+        "SELECT
+            (SELECT application_id FROM pragma_application_id),
+            (SELECT user_version FROM pragma_user_version),
+            (SELECT COUNT(*) FROM sqlite_schema)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
     Ok(app_id == 0 && version == 0 && obj_count == 0)
 }
 
@@ -1826,23 +1919,44 @@ pub(crate) fn rebuild_atomically(path: &Path) -> Result<(), SearchError> {
                 SearchError::TransientStorage(format!("fsync rebuild temp: {error}"))
             })?;
 
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let sidecar = sidecar_path(path, suffix);
-            match fs::remove_file(&sidecar) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(SearchError::TransientStorage(format!(
-                        "remove stale sidecar {}: {error}",
-                        sidecar.display()
-                    )));
-                }
-            }
-        }
+        // Remove -shm first (SQLite recreates it from -wal if we abort), then -journal.
+        remove_sidecar_if_exists(&sidecar_path(path, "-shm"), "remove stale shm sidecar")?;
+        remove_sidecar_if_exists(
+            &sidecar_path(path, "-journal"),
+            "remove stale journal sidecar",
+        )?;
 
-        fs::rename(&temp_path, path).map_err(|error| {
-            SearchError::TransientStorage(format!("rename rebuilt index into place: {error}"))
-        })?;
+        let wal_path = sidecar_path(path, "-wal");
+        let wal_backup_path = parent.join(format!(
+            ".{file_name}-wal.stale.{}",
+            Uuid::new_v4().simple()
+        ));
+        let wal_moved = match fs::rename(&wal_path, &wal_backup_path) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => {
+                return Err(SearchError::TransientStorage(format!(
+                    "backup stale wal sidecar {}: {error}",
+                    wal_path.display()
+                )));
+            }
+        };
+
+        if let Err(error) = fs::rename(&temp_path, path) {
+            if wal_moved {
+                let _ = fs::rename(&wal_backup_path, &wal_path);
+            }
+            return Err(SearchError::TransientStorage(format!(
+                "rename rebuilt index into place: {error}"
+            )));
+        }
+        if wal_moved && let Err(error) = fs::remove_file(&wal_backup_path) {
+            tracing::warn!(
+                path = %wal_backup_path.display(),
+                %error,
+                "Failed to remove stale WAL backup after index rebuild"
+            );
+        }
         #[cfg(unix)]
         if let Ok(dir) = fs::File::open(parent) {
             let _ = dir.sync_all();
@@ -1854,6 +1968,17 @@ pub(crate) fn rebuild_atomically(path: &Path) -> Result<(), SearchError> {
         let _ = fs::remove_file(&temp_path);
     }
     build_result
+}
+
+fn remove_sidecar_if_exists(sidecar: &Path, context: &str) -> Result<(), SearchError> {
+    match fs::remove_file(sidecar) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(SearchError::TransientStorage(format!(
+            "{context} {}: {error}",
+            sidecar.display()
+        ))),
+    }
 }
 
 fn sidecar_path(base: &Path, suffix: &str) -> std::path::PathBuf {
@@ -1965,6 +2090,11 @@ fn map_sqlite_error(error: &rusqlite::Error, context: &str) -> SearchError {
 fn to_i64(value: u64, label: &str) -> Result<i64, SearchError> {
     i64::try_from(value)
         .map_err(|_| SearchError::InvalidBatch(format!("{label} exceeds i64::MAX: {value}")))
+}
+
+fn query_bound_to_i64(value: usize, label: &str) -> Result<i64, SearchError> {
+    i64::try_from(value)
+        .map_err(|_| SearchError::InvalidQuery(format!("{label} exceeds i64::MAX: {value}")))
 }
 
 fn to_u64(value: i64, label: &str) -> Result<u64, SearchError> {

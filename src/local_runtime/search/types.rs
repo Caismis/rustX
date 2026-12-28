@@ -247,6 +247,9 @@ pub struct IndexBatch {
     pub after_entry_id: u64,
     pub examined_through: u64,
     pub documents: Vec<ExtractedSearchDocument>,
+    /// Tool occurrences whose previously indexed `ToolCall` documents must be removed
+    /// atomically because their later `Tool` result revealed recall mediation.
+    pub excluded_tool_occurrences: Vec<ToolOccurrenceAnchor>,
 }
 
 /// Outcome of an atomic [`IndexBatch`] application.

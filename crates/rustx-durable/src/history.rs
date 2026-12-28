@@ -262,6 +262,10 @@ pub struct PhysicalMessageScanPage {
     /// True when `after_entry_id > physical_frontier` (e.g., store rewound / lost tail).
     pub rewound: bool,
     pub records: Vec<PhysicalMessageRecord>,
+    /// Total JSON payload bytes decoded across `records`.
+    pub bytes_scanned: usize,
+    /// True when scanning stopped early because adding the next message would exceed `max_bytes`.
+    pub truncated_by_bytes: bool,
     pub has_more: bool,
 }
 

@@ -10,14 +10,21 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use rusqlite::{Connection, OpenFlags};
 use rustx_durable::{
-    CanonicalStore, SqliteConversationStore, conversation_store_opens_on_this_thread,
+    CanonicalStore, JournalStore, SqliteConversationStore, conversation_store_opens_on_this_thread,
 };
+use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::content::TextBlock;
 use rustx_types::message::types::{
-    AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock, UserContentBlock,
-    UserMessageBlock, UserSource,
+    AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, InboundKind, MessageBlock,
+    ToolCallOccurrenceRef, ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use rustx_types::runtime::identity::{ConversationId, MessageId, SessionId};
+use rustx_types::runtime::identity::{
+    AttemptId, ConversationId, EventId, MessageId, SessionId, ToolCallId, ToolId,
+};
+use rustx_types::tools::invocation::NativeInvocationFact;
+use rustx_types::tools::types::{
+    CODE_MODE_TOOL_ID, ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolInvocationId,
+};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
@@ -408,6 +415,7 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
                 after_entry_id: 0,
                 examined_through: 5,
                 documents: vec![manual_doc(&s1.id, &synth_conv, 2, "synthetic two")],
+                excluded_tool_occurrences: Vec::new(),
             })
             .expect("apply initial"),
         BatchApplyOutcome::Applied {
@@ -427,6 +435,7 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
                 after_entry_id: 0,
                 examined_through: 5,
                 documents: vec![manual_doc(&s1.id, &synth_conv, 2, "synthetic two")],
+                excluded_tool_occurrences: Vec::new(),
             })
             .expect("duplicate"),
         BatchApplyOutcome::AlreadyCovered { current_through: 5 }
@@ -442,6 +451,7 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
                 after_entry_id: 7,
                 examined_through: 10,
                 documents: Vec::new(),
+                excluded_tool_occurrences: Vec::new(),
             })
             .expect("gap"),
         BatchApplyOutcome::GapRejected { current_through: 5 }
@@ -457,6 +467,7 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
                 after_entry_id: 3,
                 examined_through: 8,
                 documents: vec![manual_doc(&s1.id, &synth_conv, 7, "synthetic seven")],
+                excluded_tool_occurrences: Vec::new(),
             })
             .expect("overlap"),
         BatchApplyOutcome::Applied {
@@ -475,6 +486,7 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
                 after_entry_id: 8,
                 examined_through: 12,
                 documents: Vec::new(),
+                excluded_tool_occurrences: Vec::new(),
             })
             .expect("empty"),
         BatchApplyOutcome::Applied {
@@ -530,6 +542,7 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
                     max_entry_id.cast_unsigned(),
                     "stale tail",
                 )],
+                excluded_tool_occurrences: Vec::new(),
             })
             .expect("stale gen apply"),
         BatchApplyOutcome::StaleGeneration {
@@ -700,6 +713,7 @@ async fn deletion_fences_immediately_rejects_delayed_batch_even_after_rebuild_an
                     1,
                     "resurrected phoenix",
                 )],
+                excluded_tool_occurrences: Vec::new(),
             })
             .expect("post-rebuild delayed batch"),
         BatchApplyOutcome::SessionDeleted
@@ -1091,5 +1105,523 @@ async fn benchmark_cold_backfill_hot_query_footprint_and_contention() {
         "search_bench: msgs=200 backfill_ms={:.2} throughput_msgs_per_s={:.1} query_p50_us={p50_us} query_p95_us={p95_us} source_bytes={source_bytes} index_bytes={index_bytes} ratio={footprint_ratio:.3} concurrent_reads={concurrent_reads}",
         backfill_elapsed.as_secs_f64() * 1000.0,
         msgs_per_sec,
+    );
+}
+
+fn test_envelope(
+    conversation_id: &ConversationId,
+    event_id: &str,
+    attempt_id: Option<AttemptId>,
+    event: RuntimeEvent,
+) -> RuntimeEventEnvelope {
+    RuntimeEventEnvelope {
+        tool_occurrence: None,
+        observation: None,
+        event_id: EventId::new(event_id),
+        sequence: 0,
+        conversation_id: conversation_id.clone(),
+        attempt_id,
+        turn_id: None,
+        timestamp: Utc::now(),
+        event,
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn live_two_scan_code_mode_recall_retroactively_removes_tool_call() {
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+    let session = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create")
+        .session;
+    let db_path = controller.catalog.lock().await.database_path(&session.id);
+    let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &db_path)
+        .expect("open store");
+
+    let conv_id = &session.active_conversation_id;
+    let attempt = AttemptId::new("resp-cm-recall");
+    store
+        .append_event(test_envelope(
+            conv_id,
+            "evt-start",
+            Some(attempt.clone()),
+            RuntimeEvent::AttemptStarted {
+                attempt_id: attempt.clone(),
+            },
+        ))
+        .expect("attempt start");
+    let assistant_id = MessageId::new("a-cm-recall");
+    let call_id = ToolCallId::new("tc-cm-recall");
+    let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        id: assistant_id.clone(),
+        aborted: false,
+        content: vec![AssistantContentBlock::ToolCall(ToolCall {
+            id: call_id.clone(),
+            tool_id: ToolId::new(CODE_MODE_TOOL_ID),
+            name: "run_code".to_owned(),
+            arguments: serde_json::json!({
+                "description": "unique_codemode_alpha",
+                "code": "return 1;"
+            }),
+            arguments_error: None,
+        })],
+    });
+    store
+        .append_canonical_with_event(
+            &assistant,
+            test_envelope(
+                conv_id,
+                "evt-assistant",
+                Some(attempt.clone()),
+                RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
+                    message_id: assistant_id.clone(),
+                },
+            ),
+        )
+        .expect("append assistant");
+
+    // Scan #1 happens BEFORE the programmatic child and Tool message commit.
+    let index = controller.search_index();
+    let scan1 = index
+        .catch_up_conversation(
+            &session.id,
+            &session.active_conversation_id,
+            CatchUpBudget::default(),
+        )
+        .expect("scan 1");
+    assert!(scan1.complete);
+    assert_eq!(
+        index
+            .search(sessions_query(
+                vec![session.id.clone()],
+                "unique_codemode_alpha"
+            ))
+            .expect("search after scan 1")
+            .total_unique_messages,
+        1
+    );
+
+    // Commit programmatic recall child invocation and Tool result message.
+    store
+        .append_event(test_envelope(
+            conv_id,
+            "evt-tool-start",
+            Some(attempt.clone()),
+            RuntimeEvent::ToolExecutionStarted {
+                tool_call_id: call_id.clone(),
+                tool_id: ToolId::new(CODE_MODE_TOOL_ID),
+            },
+        ))
+        .expect("tool start");
+    store
+        .append_event(test_envelope(
+            conv_id,
+            "evt-child-recall",
+            Some(attempt.clone()),
+            RuntimeEvent::NativeToolInvocation {
+                invocation_id: ToolInvocationId::Programmatic {
+                    attempt_id: attempt.clone(),
+                    parent: ToolCallOccurrenceRef::new(
+                        assistant_id.clone(),
+                        ContentBlockIndex::new(0),
+                    ),
+                    child_sequence: 1,
+                },
+                tool_id: ToolId::new("native.conversation_search"),
+                fact: NativeInvocationFact::Prepared {
+                    tool_name: "conversation_search".to_owned(),
+                    arguments_digest: "digest".to_owned(),
+                    arguments: Some("{}".to_owned()),
+                    display: None,
+                },
+            },
+        ))
+        .expect("child recall");
+    let result = ToolExecutionResult {
+        todo_effects: Vec::new(),
+        workflow: None,
+        status: ToolExecutionStatus::Success,
+        content: Vec::new(),
+        duration_ms: 5,
+        exit_code: None,
+        artifacts: Vec::new(),
+        deliveries: Vec::new(),
+        truncation: None,
+        managed_output: None,
+    };
+    store
+        .append_event(test_envelope(
+            conv_id,
+            "evt-tool-done",
+            Some(attempt.clone()),
+            RuntimeEvent::ToolExecutionCompleted {
+                tool_call_id: call_id.clone(),
+                tool_id: ToolId::new(CODE_MODE_TOOL_ID),
+                result: Arc::new(result.clone()),
+            },
+        ))
+        .expect("tool done");
+    let tool_msg_id = MessageId::new("t-cm-recall");
+    store
+        .append_canonical_with_event(
+            &MessageBlock::Tool(ToolMessageBlock {
+                id: tool_msg_id.clone(),
+                occurrence: ToolCallOccurrenceRef::new(assistant_id, ContentBlockIndex::new(0)),
+                tool_call_id: call_id.clone(),
+                tool_id: ToolId::new(CODE_MODE_TOOL_ID),
+                result: Arc::new(result),
+            }),
+            test_envelope(
+                conv_id,
+                "evt-tool-msg",
+                Some(attempt),
+                RuntimeEvent::ToolMessageCommitted {
+                    message_id: tool_msg_id,
+                    tool_call_id: call_id,
+                },
+            ),
+        )
+        .expect("tool msg");
+
+    // Scan #2 sees the excluded recall-mediating Tool message and removes the earlier ToolCall doc.
+    let scan2 = index
+        .catch_up_conversation(
+            &session.id,
+            &session.active_conversation_id,
+            CatchUpBudget::default(),
+        )
+        .expect("scan 2");
+    assert!(scan2.complete);
+    assert_eq!(
+        index
+            .search(sessions_query(
+                vec![session.id.clone()],
+                "unique_codemode_alpha"
+            ))
+            .expect("search after scan 2")
+            .total_unique_messages,
+        0
+    );
+}
+
+#[tokio::test]
+async fn stale_epoch_retry_resyncs_conversation_lineage() {
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+    let original = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create")
+        .session;
+    append_to(
+        &controller,
+        &original,
+        user_msg("p1", "ancestor willow prompt"),
+    )
+    .await;
+    append_to(
+        &controller,
+        &original,
+        user_msg("p2", "root branch elm suffix"),
+    )
+    .await;
+    let forked = branch_before_position(&controller, &original, 2).await;
+    append_to(
+        &controller,
+        &forked,
+        user_msg("f1", "fork branch spruce token"),
+    )
+    .await;
+
+    let index = controller.search_index();
+    let parent_done = index
+        .catch_up_conversation(
+            &original.id,
+            &original.active_conversation_id,
+            CatchUpBudget::default(),
+        )
+        .expect("catch up parent");
+    assert!(parent_done.complete);
+
+    let gate = Arc::new(Gate::default());
+    gate.arm();
+    index.install_before_apply_gate(Some(Arc::clone(&gate)));
+
+    let writer_index = Arc::clone(&index);
+    let sid = forked.id.clone();
+    let cid = forked.active_conversation_id.clone();
+    let writer = thread::spawn(move || {
+        writer_index.catch_up_conversation(&sid, &cid, CatchUpBudget::default())
+    });
+
+    gate.wait_entered_async().await;
+    let rebuilt_rev = index.rebuild().expect("rebuild wipes lineage");
+    gate.release();
+
+    let outcome = writer.join().expect("join").expect("catch up ok");
+    index.install_before_apply_gate(None);
+    assert!(outcome.complete);
+    assert_eq!(
+        outcome.revision.expect("revision").index_epoch,
+        rebuilt_rev.index_epoch
+    );
+
+    let resolved = index
+        .resolve_source_hit(&forked.id, &original.active_conversation_id, 1)
+        .expect("resolve")
+        .expect("visible");
+    assert!(
+        matches!(
+            resolved.visibility,
+            LineageVisibility::ActiveInherited { .. }
+        ),
+        "expected ActiveInherited after StaleEpoch retry, got {:?}",
+        resolved.visibility
+    );
+}
+
+#[tokio::test]
+async fn catch_up_enforces_cumulative_byte_budget_and_allows_first_oversize_record() {
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+    let session = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create")
+        .session;
+    let payload = "x".repeat(200);
+    for i in 0..4 {
+        append_to(
+            &controller,
+            &session,
+            user_msg(&format!("b-{i}"), &format!("{payload} item{i}")),
+        )
+        .await;
+    }
+
+    let index = controller.search_index();
+    // Single message exceeds max_bytes (16): first record still proceeds, then stops.
+    let first = index
+        .catch_up_conversation(
+            &session.id,
+            &session.active_conversation_id,
+            CatchUpBudget {
+                max_entries: 100,
+                max_bytes: 16,
+                max_duration: Duration::from_secs(5),
+            },
+        )
+        .expect("oversize first");
+    assert!(!first.complete);
+    assert_eq!(first.entries_scanned, 1);
+
+    // Budget fits 1 message (~350B JSON) but not 2 (~700B): stops after 1 record.
+    let second = index
+        .catch_up_conversation(
+            &session.id,
+            &session.active_conversation_id,
+            CatchUpBudget {
+                max_entries: 100,
+                max_bytes: 500,
+                max_duration: Duration::from_secs(5),
+            },
+        )
+        .expect("cumulative byte cap");
+    assert!(!second.complete);
+    assert_eq!(second.entries_scanned, 1);
+
+    // Forked lineage: parent 1 msg + fork 1 msg under tiny max_bytes scans parent then stops before leaf.
+    let root2 = TempDir::new().expect("tempdir2");
+    let ctrl2 = SessionController::open(root2.path()).expect("open ctrl2");
+    let orig = ctrl2
+        .create_session(settings(root2.path()))
+        .await
+        .expect("create orig")
+        .session;
+    append_to(&ctrl2, &orig, user_msg("lp1", &payload)).await;
+    append_to(&ctrl2, &orig, user_msg("lp2", "branch cut marker")).await;
+    let fork = branch_before_position(&ctrl2, &orig, 2).await;
+    append_to(&ctrl2, &fork, user_msg("lf1", &payload)).await;
+    let db_path = ctrl2.catalog.lock().await.database_path(&fork.id);
+    let scope = SqliteConversationStore::open(fork.active_conversation_id.clone(), &db_path)
+        .expect("open fork")
+        .capture_history_scope()
+        .expect("scope");
+
+    let idx2 = ctrl2.search_index();
+    let lineage_partial = idx2
+        .catch_up_lineage(
+            &fork.id,
+            &scope,
+            CatchUpBudget {
+                max_entries: 100,
+                max_bytes: 100,
+                max_duration: Duration::from_secs(5),
+            },
+        )
+        .expect("lineage byte cap");
+    assert!(!lineage_partial.complete);
+    assert_eq!(lineage_partial.entries_scanned, 1);
+
+    let lineage_rest = idx2
+        .catch_up_lineage(&fork.id, &scope, CatchUpBudget::default())
+        .expect("lineage complete");
+    assert!(lineage_rest.complete);
+}
+
+#[tokio::test]
+async fn catch_up_lineage_clamps_ancestor_scan_to_fork_cutoff() {
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+    let original = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create")
+        .session;
+    for i in 1..=5 {
+        append_to(
+            &controller,
+            &original,
+            user_msg(&format!("p-{i}"), &format!("parent_msg_{i}")),
+        )
+        .await;
+    }
+    let forked = branch_before_position(&controller, &original, 3).await;
+    append_to(&controller, &forked, user_msg("f-1", "fork_leaf_token")).await;
+
+    let db_path = controller.catalog.lock().await.database_path(&forked.id);
+    let scope = SqliteConversationStore::open(forked.active_conversation_id.clone(), &db_path)
+        .expect("open fork")
+        .capture_history_scope()
+        .expect("scope");
+
+    let index = controller.search_index();
+    // parent_through == 2 plus 1 fork leaf message == 3 entries total.
+    let outcome = index
+        .catch_up_lineage(
+            &forked.id,
+            &scope,
+            CatchUpBudget {
+                max_entries: 3,
+                max_bytes: 1024 * 1024,
+                max_duration: Duration::from_secs(5),
+            },
+        )
+        .expect("clamped catch up lineage");
+    assert!(outcome.complete);
+    assert_eq!(outcome.entries_scanned, 3);
+    assert_eq!(
+        index
+            .search(sessions_query(vec![forked.id.clone()], "fork_leaf_token"))
+            .expect("leaf indexed")
+            .total_unique_messages,
+        1
+    );
+    assert_eq!(
+        index
+            .search(sessions_query(vec![forked.id], "parent_msg_3"))
+            .expect("past cutoff not scanned")
+            .total_unique_messages,
+        0
+    );
+}
+
+#[tokio::test]
+async fn backfill_isolates_corrupt_session_store_and_indexes_healthy_sessions() {
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+    let corrupt = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create corrupt")
+        .session;
+    let healthy = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create healthy")
+        .session;
+    append_to(&controller, &healthy, user_msg("h1", "healthy_beacon")).await;
+
+    let corrupt_db = controller.catalog.lock().await.database_path(&corrupt.id);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut os = corrupt_db.as_os_str().to_os_string();
+        os.push(suffix);
+        let _ = fs::remove_file(Path::new(&os));
+    }
+    fs::write(&corrupt_db, b"not a valid sqlite store").expect("corrupt store");
+
+    let index = controller.search_index();
+    index.notify_committed(corrupt.id.clone(), corrupt.active_conversation_id.clone());
+    index.notify_committed(healthy.id.clone(), healthy.active_conversation_id.clone());
+
+    let report = index
+        .run_backfill_pass(&CancellationToken::new(), BackfillBatchConfig::default())
+        .expect("backfill isolates corrupt session");
+    assert!(!report.complete);
+    assert!(!report.cancelled);
+    assert!(report.documents_inserted >= 1);
+    assert_eq!(
+        index
+            .search(sessions_query(vec![healthy.id.clone()], "healthy_beacon"))
+            .expect("search healthy")
+            .total_unique_messages,
+        1
+    );
+}
+
+#[tokio::test]
+async fn unfence_session_clears_cancelled_token_and_guards_new_waiter_epoch() {
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+    let session = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create")
+        .session;
+    append_to(&controller, &session, user_msg("u1", "unfence_phoenix")).await;
+
+    let index = controller.search_index();
+    let (old_token, old_waiter) = index.acquire_session_cancel_for_test(&session.id);
+    assert!(!old_token.is_cancelled());
+
+    index.fence_deleting_session(&session.id);
+    assert!(old_token.is_cancelled());
+
+    index.unfence_session(&session.id);
+    let (new_token, new_waiter) = index.acquire_session_cancel_for_test(&session.id);
+    assert!(
+        !new_token.is_cancelled(),
+        "new waiter after unfence must receive a fresh uncancelled token"
+    );
+
+    // Dropping the old waiter must not remove the newer waiter's entry.
+    drop(old_waiter);
+    index.fence_deleting_session(&session.id);
+    assert!(
+        new_token.is_cancelled(),
+        "new waiter entry must still be tracked after old waiter dropped"
+    );
+    drop(new_waiter);
+    index.unfence_session(&session.id);
+
+    let outcome = index
+        .catch_up_conversation(
+            &session.id,
+            &session.active_conversation_id,
+            CatchUpBudget::default(),
+        )
+        .expect("catch up after unfence");
+    assert!(outcome.complete);
+    assert!(!outcome.session_deleted);
+    assert_eq!(
+        index
+            .search(sessions_query(vec![session.id], "unfence_phoenix"))
+            .expect("search after unfence")
+            .total_unique_messages,
+        1
     );
 }

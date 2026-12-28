@@ -29,8 +29,9 @@ use super::{
     DocumentPartKind, ExtractedSearchDocument, GAP_TOKEN, LineageEdge, LineageVisibility,
     MAX_QUERY_BYTES, MAX_QUERY_TERMS, QueryPolicy, RankingMode, RetirementFilter, RewindOutcome,
     SearchError, SearchExcerpt, SearchIndexStore, SearchMessageRole, SearchQueryRequest,
-    SearchScope, TOKEN_BREAK, USER_VERSION, build_plain_excerpt, compile_query, extract_documents,
-    redact_secrets, split_cjk,
+    SearchScope, TOKEN_BREAK, ToolOccurrenceAnchor, USER_VERSION, build_plain_excerpt,
+    compile_query, excluded_recall_tool_occurrence, extract_documents, is_cjk_char, redact_secrets,
+    split_cjk,
 };
 
 fn uuid_v7_from_tag(tag: &str) -> String {
@@ -106,6 +107,7 @@ fn apply_docs(
                 after_entry_id,
                 examined_through,
                 documents,
+                excluded_tool_occurrences: Vec::new(),
             },
             |_| true,
         )
@@ -448,6 +450,7 @@ fn extraction_user_and_context_allowlist() {
     );
 }
 
+#[allow(clippy::too_many_lines)]
 #[test]
 fn extraction_assistant_redaction_recall_and_dedup() {
     let assistant_msg = MessageBlock::Assistant(AssistantMessageBlock {
@@ -659,6 +662,7 @@ fn extraction_tool_result_identity_and_secret_redaction() {
     assert!(!redact_secrets("AKIA12345678").contains("12345678"));
 }
 
+#[allow(clippy::too_many_lines)]
 #[test]
 fn scope_before_limit_months_recency_and_frequencies() {
     let dir = TempDir::new().expect("tempdir");
@@ -865,6 +869,7 @@ fn scope_before_limit_months_recency_and_frequencies() {
     ));
 }
 
+#[allow(clippy::too_many_lines)]
 #[test]
 fn lifecycle_reopen_readonly_rebuild_and_transient_preserves_db() {
     let dir = TempDir::new().expect("tempdir");
@@ -981,6 +986,7 @@ fn lifecycle_reopen_readonly_rebuild_and_transient_preserves_db() {
     assert_ne!(epoch4, epoch3);
 }
 
+#[allow(clippy::too_many_lines)]
 #[test]
 fn batch_state_machine_rewind_and_purge() {
     let dir = TempDir::new().expect("tempdir");
@@ -1050,7 +1056,8 @@ fn batch_state_machine_rewind_and_purge() {
                     expected_generation: 0,
                     after_entry_id: 12,
                     examined_through: 13,
-                    documents: Vec::new()
+                    documents: Vec::new(),
+                    excluded_tool_occurrences: Vec::new(),
                 },
                 |_| true
             )
@@ -1067,7 +1074,8 @@ fn batch_state_machine_rewind_and_purge() {
                     expected_generation: 99,
                     after_entry_id: 12,
                     examined_through: 13,
-                    documents: Vec::new()
+                    documents: Vec::new(),
+                    excluded_tool_occurrences: Vec::new(),
                 },
                 |_| true
             )
@@ -1086,7 +1094,8 @@ fn batch_state_machine_rewind_and_purge() {
                     expected_generation: 0,
                     after_entry_id: 0,
                     examined_through: 1,
-                    documents: Vec::new()
+                    documents: Vec::new(),
+                    excluded_tool_occurrences: Vec::new(),
                 },
                 |_| false
             )
@@ -1162,7 +1171,8 @@ fn batch_state_machine_rewind_and_purge() {
                     expected_generation: 1,
                     after_entry_id: 5,
                     examined_through: 6,
-                    documents: Vec::new()
+                    documents: Vec::new(),
+                    excluded_tool_occurrences: Vec::new(),
                 },
                 |_| true
             )
@@ -1182,6 +1192,7 @@ fn batch_state_machine_rewind_and_purge() {
     );
 }
 
+#[allow(clippy::too_many_lines)]
 #[test]
 fn recursive_lineage_visibility_cutoff() {
     let dir = TempDir::new().expect("tempdir");
@@ -1300,4 +1311,402 @@ fn recursive_lineage_visibility_cutoff() {
             source_conversation_id: conv("sibling")
         }
     );
+}
+
+fn make_code_mode_call_doc(
+    session_id: &str,
+    conversation_id: &str,
+    entry_id: u64,
+    committed_at_ms: i64,
+    message_id: &str,
+    block_index: u32,
+    text: &str,
+) -> ExtractedSearchDocument {
+    let mut doc = make_doc(session_id, conversation_id, entry_id, committed_at_ms, text);
+    doc.role = SearchMessageRole::Assistant;
+    doc.part_kind = DocumentPartKind::ToolCall;
+    doc.message_id = msg(message_id);
+    doc.anchor_message_id = msg(message_id);
+    doc.tool_id = Some(ToolId::new(CODE_MODE_TOOL_ID));
+    doc.tool_occurrence = Some(ToolOccurrenceAnchor {
+        assistant_message_id: msg(message_id),
+        block_index: ContentBlockIndex::new(block_index),
+    });
+    doc
+}
+
+#[test]
+fn retroactive_exclusion_deletes_prior_and_same_batch_code_mode_tool_calls() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).expect("open");
+    let rev = store.current_revision().expect("rev");
+
+    let call_doc = make_code_mode_call_doc(
+        "s1",
+        "c_parent",
+        1,
+        100,
+        "a1",
+        0,
+        "run_code benign_codemode_alpha",
+    );
+    assert!(matches!(
+        apply_docs(&store, "s1", "c_parent", 0, 1, vec![call_doc]),
+        BatchApplyOutcome::Applied {
+            inserted_documents: 1,
+            ..
+        }
+    ));
+    let scope = SearchScope::Sessions(CrossSessionSearchScope {
+        authorized_sessions: vec![session("s1")],
+        include_tools: true,
+        roles: None,
+        since_ms: None,
+        until_ms: None,
+    });
+    assert_eq!(
+        store
+            .search(&search_req(
+                "benign_codemode_alpha",
+                QueryPolicy::Strict,
+                scope.clone()
+            ))
+            .expect("before exclusion")
+            .total_unique_messages,
+        1
+    );
+
+    // Exclude from a forked conversation referencing the ancestor assistant occurrence.
+    let occ = ToolOccurrenceAnchor {
+        assistant_message_id: msg("a1"),
+        block_index: ContentBlockIndex::new(0),
+    };
+    assert!(matches!(
+        store
+            .apply_batch(
+                &super::IndexBatch {
+                    session_id: session("s1"),
+                    conversation_id: conv("c_fork"),
+                    index_epoch: rev.index_epoch.clone(),
+                    expected_generation: 0,
+                    after_entry_id: 0,
+                    examined_through: 1,
+                    documents: Vec::new(),
+                    excluded_tool_occurrences: vec![occ],
+                },
+                |_| true
+            )
+            .expect("apply exclusion"),
+        BatchApplyOutcome::Applied {
+            examined_through: 1,
+            ..
+        }
+    ));
+    assert_eq!(
+        store
+            .search(&search_req(
+                "benign_codemode_alpha",
+                QueryPolicy::Strict,
+                scope.clone()
+            ))
+            .expect("after cross-conv exclusion")
+            .total_unique_messages,
+        0
+    );
+
+    // Same-batch insertion + exclusion also leaves zero indexed documents.
+    let same_batch_doc =
+        make_code_mode_call_doc("s1", "c_same", 1, 200, "a2", 1, "run_code samebatch_beta");
+    let _ = store
+        .apply_batch(
+            &super::IndexBatch {
+                session_id: session("s1"),
+                conversation_id: conv("c_same"),
+                index_epoch: rev.index_epoch,
+                expected_generation: 0,
+                after_entry_id: 0,
+                examined_through: 2,
+                documents: vec![same_batch_doc],
+                excluded_tool_occurrences: vec![ToolOccurrenceAnchor {
+                    assistant_message_id: msg("a2"),
+                    block_index: ContentBlockIndex::new(1),
+                }],
+            },
+            |_| true,
+        )
+        .expect("same batch exclusion");
+    assert_eq!(
+        store
+            .search(&search_req("samebatch_beta", QueryPolicy::Strict, scope))
+            .expect("after same-batch exclusion")
+            .total_unique_messages,
+        0
+    );
+}
+
+#[test]
+fn rebuild_atomically_preserves_live_db_and_wal_on_partial_failure() {
+    let dir = TempDir::new().expect("tempdir");
+
+    // Subcase A: failure while removing -journal preserves live DB and -wal untouched.
+    let db_a = dir.path().join("a/index.sqlite");
+    fs::create_dir_all(db_a.parent().expect("parent")).expect("mkdir");
+    fs::write(&db_a, b"live-db-bytes").expect("write db");
+    let wal_a = dir.path().join("a/index.sqlite-wal");
+    fs::write(&wal_a, b"live-wal-bytes").expect("write wal");
+    let journal_blocker = dir.path().join("a/index.sqlite-journal");
+    fs::create_dir_all(journal_blocker.join("child")).expect("blocker dir");
+    assert!(matches!(
+        super::store::rebuild_atomically(&db_a),
+        Err(SearchError::TransientStorage(_))
+    ));
+    assert_eq!(fs::read(&db_a).expect("read db"), b"live-db-bytes");
+    assert_eq!(fs::read(&wal_a).expect("read wal"), b"live-wal-bytes");
+    let leftover_a: Vec<_> = fs::read_dir(db_a.parent().expect("parent"))
+        .expect("readdir")
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().contains(".rebuild."))
+        .collect();
+    assert!(leftover_a.is_empty(), "temp rebuild file leaked");
+
+    // Subcase B: failure during final rename restores -wal backup and removes temp file.
+    let db_b = dir.path().join("b/index.sqlite");
+    fs::create_dir_all(db_b.join("nonempty")).expect("dir target");
+    let wal_b = dir.path().join("b/index.sqlite-wal");
+    fs::write(&wal_b, b"original-wal-bytes").expect("write wal_b");
+    assert!(matches!(
+        super::store::rebuild_atomically(&db_b),
+        Err(SearchError::TransientStorage(_))
+    ));
+    assert_eq!(
+        fs::read(&wal_b).expect("restored wal"),
+        b"original-wal-bytes"
+    );
+    let leftover_b: Vec<_> = fs::read_dir(dir.path().join("b"))
+        .expect("readdir b")
+        .filter_map(Result::ok)
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.contains(".rebuild.") || name.contains(".wal.stale.")
+        })
+        .collect();
+    assert!(leftover_b.is_empty(), "temp or stale backup file leaked");
+}
+
+#[test]
+fn concurrent_open_or_create_succeeds_across_eight_threads() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = Arc::new(dir.path().join("concurrent/index.sqlite"));
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let path = Arc::clone(&db_path);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                let store = SearchIndexStore::open_or_create(&path).expect("concurrent open");
+                store.current_revision().expect("rev").index_epoch
+            })
+        })
+        .collect();
+
+    let epochs: BTreeSet<String> = handles
+        .into_iter()
+        .map(|h| h.join().expect("join thread"))
+        .collect();
+    assert_eq!(epochs.len(), 1, "all threads must observe one epoch");
+}
+
+#[test]
+fn cjk_iteration_marks_respect_gaps() {
+    for ch in ['々', '〆', '〇', '〻'] {
+        assert!(is_cjk_char(ch), "expected {ch:?} to be CJK");
+    }
+    let dir = TempDir::new().expect("tempdir");
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).expect("open");
+    apply_docs(
+        &store,
+        "s1",
+        "c1",
+        0,
+        2,
+        vec![
+            make_doc("s1", "c1", 1, 100, "人々が集まる"),
+            make_doc("s1", "c1", 2, 101, "人，々"),
+        ],
+    );
+    let page = store
+        .search(&search_req(
+            "人々",
+            QueryPolicy::Strict,
+            SearchScope::Conversation(uncompacted_scope("s1", "c1", 2, 2)),
+        ))
+        .expect("iteration mark search");
+    assert_eq!(
+        page.hits.iter().map(|h| h.entry_id).collect::<Vec<_>>(),
+        vec![1]
+    );
+}
+
+#[test]
+fn sentinels_keep_single_cjk_term_and_underscore_matches_unicode61() {
+    let dir = TempDir::new().expect("tempdir");
+    let (store, scope) = seed_unicode_store(&dir);
+
+    for raw in [
+        "压\0缩",
+        "压\u{001F}缩",
+        "压\u{E000}缩",
+        "压\u{E001}缩",
+        "压\u{E002}缩",
+    ] {
+        let compiled = compile_query(raw).expect("compile").expect("some query");
+        assert_eq!(compiled.term_count, 1, "raw={raw:?} compiled={compiled:?}");
+        assert!(
+            compiled.strict_match.contains(GAP_TOKEN),
+            "expected gap token for {raw:?}, got {}",
+            compiled.strict_match
+        );
+        assert!(
+            !compiled.strict_match.contains(" AND "),
+            "sentinel split term into AND for {raw:?}: {}",
+            compiled.strict_match
+        );
+        let page = store
+            .search(&search_req(raw, QueryPolicy::Strict, scope.clone()))
+            .expect("sentinel search");
+        assert_eq!(
+            page.hits.iter().map(|h| h.entry_id).collect::<Vec<_>>(),
+            vec![3],
+            "sentinel must act as a CJK gap matching entry 3 (`解压，缩小体积`), not entry 2 (`数据压缩算法很好`)"
+        );
+    }
+
+    assert_eq!(
+        compile_query("foo_bar")
+            .expect("compile")
+            .unwrap()
+            .strict_match,
+        "\"foo bar\""
+    );
+    assert_eq!(
+        compile_query("foo_*")
+            .expect("compile")
+            .unwrap()
+            .strict_match,
+        "\"foo\"*"
+    );
+    assert_eq!(compile_query("___").expect("compile"), None);
+}
+
+#[test]
+fn strengthened_redaction_covers_headers_kv_tokens_jwt_pem_and_url_userinfo() {
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+    let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
+    let samples = [
+        ("Authorization: Token tok_secret_1", "tok_secret_1"),
+        ("Authorization: Digest resp_secret_2", "resp_secret_2"),
+        ("Authorization: Bearer=eq_secret_3", "eq_secret_3"),
+        (
+            "Cookie: sid=cookie_secret_4; csrf=csrf_5",
+            "cookie_secret_4",
+        ),
+        ("Cookie: sid=cookie_secret_4; csrf=csrf_5", "csrf_5"),
+        ("Set-Cookie: sess=setcookie_6; HttpOnly", "setcookie_6"),
+        (r#"{"apiKey":"escaped\"val_7"}"#, "val_7"),
+        ("accessToken=at_secret_8", "at_secret_8"),
+        ("refreshToken: rt_secret_9", "rt_secret_9"),
+        ("clientSecret: cs_secret_10", "cs_secret_10"),
+        ("dbPassword=dp_secret_11", "dp_secret_11"),
+        (r#"password="pw\"secret_12""#, "secret_12"),
+        ("passwd=passwd_secret_13", "passwd_secret_13"),
+        ("secret=plain_secret_14", "plain_secret_14"),
+        ("token=plain_token_15", "plain_token_15"),
+        ("api_key=snake_key_16", "snake_key_16"),
+        ("auth_token=snake_tok_17", "snake_tok_17"),
+        ("sk_live_abc12345", "abc12345"),
+        ("sk_test_def12345", "def12345"),
+        ("rk_live_ghi12345", "ghi12345"),
+        ("rk_test_jkl12345", "jkl12345"),
+        ("glpat-mno12345", "mno12345"),
+        ("github_pat_pqr12345", "pqr12345"),
+        (jwt, "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"),
+        (pem, "MIIEpAIBAAKCAQEA"),
+        ("https://single_tok_99@api.example.com/v1", "single_tok_99"),
+        ("postgres://alice:pa:ss@db.example.com:5432/app", "pa:ss"),
+    ];
+    for (input, secret) in samples {
+        let redacted = redact_secrets(input);
+        assert!(
+            !redacted.contains(secret),
+            "leaked `{secret}` from `{input}` -> `{redacted}`"
+        );
+        assert!(
+            redacted.contains("[REDACTED]"),
+            "missing [REDACTED] for `{input}` -> `{redacted}`"
+        );
+    }
+    assert_eq!(
+        redact_secrets("contact alice@example.com hotkey=F1"),
+        "contact alice@example.com hotkey=F1"
+    );
+}
+
+#[test]
+fn code_mode_status_exclusion_and_query_bound_errors() {
+    for status in [
+        ToolExecutionStatus::Failed {
+            error: "conversation_search timed out".to_owned(),
+        },
+        ToolExecutionStatus::Denied {
+            reason: "blocked conversation_read call".to_owned(),
+        },
+        ToolExecutionStatus::OutcomeUnknown {
+            detail: "interrupted during conversation-search".to_owned(),
+        },
+    ] {
+        let record = make_record(
+            "c1",
+            10,
+            10,
+            500,
+            MessageBlock::Tool(ToolMessageBlock {
+                id: msg("t-cm-status"),
+                occurrence: ToolCallOccurrenceRef::new(msg("a1"), ContentBlockIndex::new(3)),
+                tool_call_id: ToolCallId::new("tc-cm"),
+                tool_id: ToolId::new(CODE_MODE_TOOL_ID),
+                result: Arc::new(empty_tool_result(status.clone())),
+            }),
+            BTreeMap::new(),
+        );
+        assert_eq!(
+            extract_documents(&session("s1"), &record),
+            [],
+            "status {status:?} should be excluded"
+        );
+        assert_eq!(
+            excluded_recall_tool_occurrence(&record),
+            Some(ToolOccurrenceAnchor {
+                assistant_message_id: msg("a1"),
+                block_index: ContentBlockIndex::new(3),
+            })
+        );
+    }
+
+    // limit/offset overflow maps to SearchError::InvalidQuery (not InvalidBatch).
+    let dir = TempDir::new().expect("tempdir");
+    let (store, scope) = seed_unicode_store(&dir);
+    let mut over_limit = search_req("Rust", QueryPolicy::Strict, scope.clone());
+    over_limit.limit = usize::MAX;
+    assert!(matches!(
+        store.search(&over_limit),
+        Err(SearchError::InvalidQuery(_))
+    ));
+    let mut over_offset = search_req("Rust", QueryPolicy::Strict, scope);
+    over_offset.offset = usize::MAX;
+    assert!(matches!(
+        store.search(&over_offset),
+        Err(SearchError::InvalidQuery(_))
+    ));
 }

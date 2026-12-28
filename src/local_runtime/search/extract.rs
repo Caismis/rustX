@@ -233,12 +233,37 @@ fn should_exclude_tool_result(record: &PhysicalMessageRecord, tool: &ToolMessage
     false
 }
 
-fn tool_result_mentions_recall(result: &ToolExecutionResult) -> bool {
-    result.content.iter().any(|block| match block {
-        ToolResultContent::Text(text) => str_mentions_recall(&text.text),
-        ToolResultContent::Json { value } => json_mentions_recall(value),
-        ToolResultContent::File(_) | ToolResultContent::Image(_) => false,
+/// Returns the owning tool occurrence anchor when a tool result record is excluded
+/// as a recall tool or recall-mediating Code Mode call.
+#[must_use]
+pub fn excluded_recall_tool_occurrence(
+    record: &PhysicalMessageRecord,
+) -> Option<ToolOccurrenceAnchor> {
+    let MessageBlock::Tool(tool) = &record.message else {
+        return None;
+    };
+    should_exclude_tool_result(record, tool).then(|| ToolOccurrenceAnchor {
+        assistant_message_id: tool.occurrence.assistant_message_id.clone(),
+        block_index: tool.occurrence.block_index,
     })
+}
+
+fn tool_result_mentions_recall(result: &ToolExecutionResult) -> bool {
+    let status_mentions = match &result.status {
+        ToolExecutionStatus::Success | ToolExecutionStatus::TimedOut => false,
+        ToolExecutionStatus::Failed { error } => str_mentions_recall(error),
+        ToolExecutionStatus::Denied { reason } => str_mentions_recall(reason),
+        ToolExecutionStatus::Cancelled { reason, .. } => {
+            str_mentions_recall(&format!("{reason:?}"))
+        }
+        ToolExecutionStatus::OutcomeUnknown { detail } => str_mentions_recall(detail),
+    };
+    status_mentions
+        || result.content.iter().any(|block| match block {
+            ToolResultContent::Text(text) => str_mentions_recall(&text.text),
+            ToolResultContent::Json { value } => json_mentions_recall(value),
+            ToolResultContent::File(_) | ToolResultContent::Image(_) => false,
+        })
 }
 
 fn json_mentions_recall(value: &Value) -> bool {
@@ -465,13 +490,59 @@ fn sanitize_and_cap(raw: &str, max_chars: usize) -> Option<String> {
     (!capped.is_empty()).then(|| capped.to_owned())
 }
 
-/// Redacts common credential headers, key-value secrets, token prefixes, and URL userinfo.
+/// Redacts common credential headers, key-value secrets, token prefixes, JWTs, PEM blocks, and URL userinfo.
 #[must_use]
 pub fn redact_secrets(input: &str) -> String {
-    let step1 = redact_auth_schemes(input);
+    let step0 = redact_pem_blocks(input);
+    let step1 = redact_auth_schemes(&step0);
     let step2 = redact_kv_secrets(&step1);
     let step3 = redact_url_credentials(&step2);
     redact_token_prefixes(&step3)
+}
+
+fn redact_pem_blocks(input: &str) -> String {
+    const BEGIN_PREFIX: &str = "-----BEGIN ";
+    const END_PREFIX: &str = "-----END ";
+    const DASHES: &str = "-----";
+
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+
+    while let Some(rel_start) = rest.find(BEGIN_PREFIX) {
+        out.push_str(&rest[..rel_start]);
+        let after_begin = &rest[rel_start..];
+        let header_content = &after_begin[BEGIN_PREFIX.len()..];
+        let Some(header_end_rel) = header_content.find(DASHES) else {
+            out.push_str(BEGIN_PREFIX);
+            rest = header_content;
+            continue;
+        };
+        let label = &header_content[..header_end_rel];
+        if !label.to_ascii_uppercase().contains("PRIVATE KEY") {
+            let advance = BEGIN_PREFIX.len() + header_end_rel + DASHES.len();
+            out.push_str(&after_begin[..advance]);
+            rest = &after_begin[advance..];
+            continue;
+        }
+        out.push_str("[REDACTED]");
+        let body = &header_content[header_end_rel + DASHES.len()..];
+        let end_marker = format!("{END_PREFIX}{label}{DASHES}");
+        if let Some(end_rel) = body.find(&end_marker) {
+            rest = &body[end_rel + end_marker.len()..];
+        } else if let Some(generic_end) = body.find(END_PREFIX) {
+            let tail = &body[generic_end + END_PREFIX.len()..];
+            if let Some(close_rel) = tail.find(DASHES) {
+                rest = &tail[close_rel + DASHES.len()..];
+            } else {
+                return out;
+            }
+        } else {
+            return out;
+        }
+    }
+
+    out.push_str(rest);
+    out
 }
 
 fn redact_auth_schemes(input: &str) -> String {
@@ -481,11 +552,27 @@ fn redact_auth_schemes(input: &str) -> String {
 
     while idx < bytes.len() {
         let rest = &input[idx..];
-        let matched_scheme = ["bearer ", "basic "].into_iter().find(|scheme| {
-            rest.len() >= scheme.len()
-                && rest[..scheme.len()].eq_ignore_ascii_case(scheme)
-                && is_token_start(input, idx)
-        });
+        if is_key_start(input, idx)
+            && let Some(next_idx) =
+                try_redact_header(input, idx, "authorization", is_auth_header_end, &mut out)
+                    .or_else(|| {
+                        try_redact_header(input, idx, "set-cookie", is_cookie_header_end, &mut out)
+                    })
+                    .or_else(|| {
+                        try_redact_header(input, idx, "cookie", is_cookie_header_end, &mut out)
+                    })
+        {
+            idx = next_idx;
+            continue;
+        }
+        let matched_scheme =
+            ["bearer ", "bearer=", "basic ", "basic="]
+                .into_iter()
+                .find(|scheme| {
+                    rest.len() >= scheme.len()
+                        && rest[..scheme.len()].eq_ignore_ascii_case(scheme)
+                        && is_token_start(input, idx)
+                });
         if let Some(scheme) = matched_scheme {
             let scheme_len = scheme.len();
             out.push_str(&input[idx..idx + scheme_len]);
@@ -511,9 +598,60 @@ fn redact_auth_schemes(input: &str) -> String {
     out
 }
 
+fn try_redact_header(
+    input: &str,
+    idx: usize,
+    header_name: &str,
+    is_end: fn(u8) -> bool,
+    out: &mut String,
+) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let rest = &input[idx..];
+    if rest.len() < header_name.len()
+        || !rest[..header_name.len()].eq_ignore_ascii_case(header_name)
+    {
+        return None;
+    }
+    let mut sep = idx + header_name.len();
+    while sep < bytes.len() && bytes[sep] == b' ' {
+        sep += 1;
+    }
+    if sep >= bytes.len() || bytes[sep] != b':' {
+        return None;
+    }
+    out.push_str(&input[idx..=sep]);
+    let mut val_start = sep + 1;
+    while val_start < bytes.len() && matches!(bytes[val_start], b' ' | b'\t') {
+        out.push(bytes[val_start] as char);
+        val_start += 1;
+    }
+    if val_start >= bytes.len() || is_end(bytes[val_start]) {
+        return Some(val_start);
+    }
+    out.push_str("[REDACTED]");
+    let mut val_end = val_start;
+    while val_end < bytes.len() && !is_end(bytes[val_end]) {
+        val_end += 1;
+    }
+    Some(val_end)
+}
+
 fn redact_kv_secrets(input: &str) -> String {
-    const SECRET_SUFFIXES: &[&str] = &["_KEY", "_TOKEN", "_SECRET", "_PASSWORD"];
-    const SECRET_EXACT: &[&str] = &["KEY", "TOKEN", "SECRET", "PASSWORD", "AUTHORIZATION"];
+    const SECRET_SUFFIXES: &[&str] = &["_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD"];
+    const SECRET_EXACT: &[&str] = &[
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "APIKEY",
+        "ACCESSTOKEN",
+        "REFRESHTOKEN",
+        "CLIENTSECRET",
+        "DBPASSWORD",
+        "AUTHORIZATION",
+    ];
+    const CAMEL_SUFFIXES: &[&str] = &["Key", "Token", "Secret", "Password", "Passwd"];
 
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -530,16 +668,23 @@ fn redact_kv_secrets(input: &str) -> String {
             let key = &input[idx..key_end];
             let upper = key.to_ascii_uppercase();
             let is_secret_key = SECRET_EXACT.contains(&upper.as_str())
-                || SECRET_SUFFIXES.iter().any(|suffix| upper.ends_with(suffix));
+                || SECRET_SUFFIXES.iter().any(|suffix| upper.ends_with(suffix))
+                || CAMEL_SUFFIXES.iter().any(|suffix| key.ends_with(suffix));
 
             if is_secret_key {
                 let mut sep = key_end;
+                if sep < bytes.len()
+                    && (bytes[sep] == b'"' || bytes[sep] == b'\'')
+                    && idx > 0
+                    && bytes[idx - 1] == bytes[sep]
+                {
+                    sep += 1;
+                }
                 while sep < bytes.len() && bytes[sep] == b' ' {
                     sep += 1;
                 }
                 if sep < bytes.len() && (bytes[sep] == b'=' || bytes[sep] == b':') {
-                    out.push_str(key);
-                    out.push(bytes[sep] as char);
+                    out.push_str(&input[idx..=sep]);
                     let mut val_start = sep + 1;
                     while val_start < bytes.len() && bytes[val_start] == b' ' {
                         out.push(' ');
@@ -552,11 +697,16 @@ fn redact_kv_secrets(input: &str) -> String {
                         out.push(quote as char);
                         out.push_str("[REDACTED]");
                         let mut val_end = val_start + 1;
-                        while val_end < bytes.len() && bytes[val_end] != quote {
-                            val_end += 1;
-                        }
-                        if val_end < bytes.len() {
-                            out.push(quote as char);
+                        while val_end < bytes.len() {
+                            if bytes[val_end] == b'\\' && val_end + 1 < bytes.len() {
+                                val_end += 2;
+                                continue;
+                            }
+                            if bytes[val_end] == quote {
+                                out.push(quote as char);
+                                val_end += 1;
+                                break;
+                            }
                             val_end += 1;
                         }
                         idx = val_end;
@@ -589,8 +739,9 @@ fn redact_url_credentials(input: &str) -> String {
 
     while idx < bytes.len() {
         let rest = &input[idx..];
-        if is_token_start(input, idx)
-            && let Some(at_rel) = find_userinfo_at(rest)
+        let after_scheme = input[..idx].ends_with("://");
+        if (after_scheme || is_token_start(input, idx))
+            && let Some(at_rel) = find_userinfo_at(rest, after_scheme)
         {
             out.push_str("[REDACTED]");
             idx += at_rel;
@@ -604,17 +755,20 @@ fn redact_url_credentials(input: &str) -> String {
     out
 }
 
-fn find_userinfo_at(rest: &str) -> Option<usize> {
+fn find_userinfo_at(rest: &str, after_scheme: bool) -> Option<usize> {
     let bytes = rest.as_bytes();
     let mut colon_seen = false;
     let mut idx = 0;
     while idx < bytes.len() {
         let b = bytes[idx];
         if b == b'@' {
-            return (colon_seen && idx > 2 && idx + 1 < bytes.len()).then_some(idx);
+            let valid_user_pass = colon_seen && idx > 2;
+            let valid_single_token = after_scheme && idx > 0;
+            return ((valid_user_pass || valid_single_token) && idx + 1 < bytes.len())
+                .then_some(idx);
         }
         if b == b':' {
-            if idx == 0 || colon_seen {
+            if idx == 0 {
                 return None;
             }
             colon_seen = true;
@@ -631,6 +785,12 @@ fn find_userinfo_at(rest: &str) -> Option<usize> {
 
 fn redact_token_prefixes(input: &str) -> String {
     const PREFIXES: &[(&str, usize)] = &[
+        ("sk_live_", 4),
+        ("sk_test_", 4),
+        ("rk_live_", 4),
+        ("rk_test_", 4),
+        ("github_pat_", 4),
+        ("glpat-", 4),
         ("sk-", 4),
         ("ghp_", 4),
         ("gho_", 4),
@@ -645,18 +805,24 @@ fn redact_token_prefixes(input: &str) -> String {
 
     while idx < bytes.len() {
         let rest = &input[idx..];
-        if is_token_start(input, idx)
-            && let Some((prefix, min_tail)) =
-                PREFIXES.iter().find(|(prefix, _)| rest.starts_with(prefix))
-        {
-            let mut end = idx + prefix.len();
-            while end < bytes.len() && is_secret_token_char(bytes[end]) {
-                end += 1;
-            }
-            if end - (idx + prefix.len()) >= *min_tail {
+        if is_token_start(input, idx) {
+            if let Some(jwt_len) = jwt_token_len(rest) {
                 out.push_str("[REDACTED]");
-                idx = end;
+                idx += jwt_len;
                 continue;
+            }
+            if let Some((prefix, min_tail)) =
+                PREFIXES.iter().find(|(prefix, _)| rest.starts_with(prefix))
+            {
+                let mut end = idx + prefix.len();
+                while end < bytes.len() && is_secret_token_char(bytes[end]) {
+                    end += 1;
+                }
+                if end - (idx + prefix.len()) >= *min_tail {
+                    out.push_str("[REDACTED]");
+                    idx = end;
+                    continue;
+                }
             }
         }
         let ch = rest.chars().next().expect("idx < bytes.len()");
@@ -665,6 +831,53 @@ fn redact_token_prefixes(input: &str) -> String {
     }
 
     out
+}
+
+fn jwt_token_len(rest: &str) -> Option<usize> {
+    if !rest.starts_with("eyJ") {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let mut idx = 3;
+    while idx < bytes.len() && is_base64url_char(bytes[idx]) {
+        idx += 1;
+    }
+    if idx < 4
+        || idx + 4 >= bytes.len()
+        || bytes[idx] != b'.'
+        || !rest[idx + 1..].starts_with("eyJ")
+    {
+        return None;
+    }
+    idx += 4;
+    let payload_start = idx;
+    while idx < bytes.len() && is_base64url_char(bytes[idx]) {
+        idx += 1;
+    }
+    if idx == payload_start || idx + 1 >= bytes.len() || bytes[idx] != b'.' {
+        return None;
+    }
+    idx += 1;
+    let sig_start = idx;
+    while idx < bytes.len() && is_base64url_char(bytes[idx]) {
+        idx += 1;
+    }
+    (idx > sig_start).then_some(idx)
+}
+
+const fn is_base64url_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+}
+
+const fn is_auth_header_end(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'\r' | b'\n' | b',' | b';' | b'"' | b'\'' | b')' | b']' | b'}'
+    )
+}
+
+const fn is_cookie_header_end(byte: u8) -> bool {
+    matches!(byte, b'\r' | b'\n' | b'"' | b'\'' | b')' | b']' | b'}')
 }
 
 fn is_token_start(input: &str, byte_idx: usize) -> bool {

@@ -10,7 +10,9 @@ pub mod sync;
 pub mod text;
 pub mod types;
 
-pub use extract::{extract_documents, is_recall_tool, redact_secrets};
+pub use extract::{
+    excluded_recall_tool_occurrence, extract_documents, is_recall_tool, redact_secrets,
+};
 pub use query::{
     CompiledQuery, MAX_QUERY_BYTES, MAX_QUERY_TERMS, compile_query, compile_single_term,
 };

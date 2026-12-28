@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::local_runtime::session::CatalogLiveIndex;
 use crate::runtime::conversation_runtime::ConversationRuntime;
 
-use super::extract::extract_documents;
+use super::extract::{excluded_recall_tool_occurrence, extract_documents};
 use super::store::{SearchIndexStore, rebuild_atomically};
 use super::types::{
     BackfillBatchConfig, BackfillPassReport, BatchApplyOutcome, CatchUpBudget, CatchUpOutcome,
@@ -70,12 +70,14 @@ struct CachedReader {
 }
 
 struct SessionCancelEntry {
+    epoch: u64,
     token: CancellationToken,
     waiters: usize,
 }
 
 #[derive(Default)]
 struct DeleteFenceState {
+    next_cancel_epoch: u64,
     fenced_sessions: HashSet<SessionId>,
     session_cancels: HashMap<SessionId, SessionCancelEntry>,
 }
@@ -156,6 +158,7 @@ impl Drop for BackgroundSearchWorkerHandle {
 struct SessionCancelGuard<'a> {
     fences: &'a RwLock<DeleteFenceState>,
     session_id: SessionId,
+    epoch: u64,
     token: CancellationToken,
 }
 
@@ -169,8 +172,12 @@ impl Drop for SessionCancelGuard<'_> {
     fn drop(&mut self) {
         let mut state = self.fences.write().unwrap_or_else(PoisonError::into_inner);
         let remove = if let Some(entry) = state.session_cancels.get_mut(&self.session_id) {
-            entry.waiters = entry.waiters.saturating_sub(1);
-            entry.waiters == 0 && !state.fenced_sessions.contains(&self.session_id)
+            if entry.epoch == self.epoch {
+                entry.waiters = entry.waiters.saturating_sub(1);
+                entry.waiters == 0 && !state.fenced_sessions.contains(&self.session_id)
+            } else {
+                false
+            }
         } else {
             false
         };
@@ -207,14 +214,30 @@ struct ConversationSyncParams<'a> {
     session_id: &'a SessionId,
     conversation_id: &'a ConversationId,
     db_path: &'a Path,
+    lineages: &'a [PhysicalConversationLineage],
     target_frontier: Option<u64>,
     max_entries: Option<usize>,
+    max_bytes: Option<usize>,
+    allow_oversize_first: bool,
     batch_max_entries: usize,
     batch_max_bytes: usize,
     deadline: Option<Instant>,
     yield_between_batches: bool,
     outer_cancel: Option<&'a CancellationToken>,
     session_cancel: &'a CancellationToken,
+}
+
+enum SyncError {
+    Source(SearchError),
+    Index(SearchError),
+}
+
+impl SyncError {
+    fn into_search_error(self) -> SearchError {
+        match self {
+            Self::Source(err) | Self::Index(err) => err,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -232,6 +255,7 @@ struct ConversationSyncResult {
     stop: SyncStop,
     rewound: bool,
     entries_scanned: usize,
+    bytes_scanned: usize,
     documents_inserted: usize,
     revision: Option<IndexRevision>,
 }
@@ -249,7 +273,8 @@ struct BackfillContext<'a> {
     batch_max_bytes: usize,
     visited_sessions: HashSet<SessionId>,
     visited_convs: HashSet<(SessionId, ConversationId)>,
-    synced_lineages: HashSet<SessionId>,
+    synced_lineages: HashMap<SessionId, Vec<PhysicalConversationLineage>>,
+    failed_sessions: HashSet<SessionId>,
 }
 
 struct BatchCommitResult {
@@ -310,11 +335,18 @@ impl ConversationSearchIndex {
             if let Some(entry) = state.session_cancels.get(session_id) {
                 entry.token.cancel();
             } else {
+                let epoch = state.next_cancel_epoch;
+                state.next_cancel_epoch = state.next_cancel_epoch.wrapping_add(1);
                 let token = CancellationToken::new();
                 token.cancel();
-                state
-                    .session_cancels
-                    .insert(session_id.clone(), SessionCancelEntry { token, waiters: 0 });
+                state.session_cancels.insert(
+                    session_id.clone(),
+                    SessionCancelEntry {
+                        epoch,
+                        token,
+                        waiters: 0,
+                    },
+                );
             }
         }
         let mut dirty = self.dirty.lock().unwrap_or_else(PoisonError::into_inner);
@@ -325,13 +357,7 @@ impl ConversationSearchIndex {
     pub fn unfence_session(&self, session_id: &SessionId) {
         let mut state = self.fences.write().unwrap_or_else(PoisonError::into_inner);
         state.fenced_sessions.remove(session_id);
-        let remove = state
-            .session_cancels
-            .get(session_id)
-            .is_some_and(|entry| entry.waiters == 0);
-        if remove {
-            state.session_cancels.remove(session_id);
-        }
+        state.session_cancels.remove(session_id);
     }
 
     /// Returns true while `session_id` is fenced for deletion.
@@ -543,19 +569,24 @@ impl ConversationSearchIndex {
             return Ok(deleted_catch_up_outcome());
         }
         let deadline = Instant::now().checked_add(budget.max_duration);
-        let res = self.sync_conversation_batches(&ConversationSyncParams {
-            session_id,
-            conversation_id,
-            db_path: &db_path,
-            target_frontier: None,
-            max_entries: Some(budget.max_entries),
-            batch_max_entries: budget.max_entries,
-            batch_max_bytes: budget.max_bytes,
-            deadline,
-            yield_between_batches: false,
-            outer_cancel: None,
-            session_cancel: cancel_guard.token(),
-        })?;
+        let res = self
+            .sync_conversation_batches(&ConversationSyncParams {
+                session_id,
+                conversation_id,
+                db_path: &db_path,
+                lineages: &lineages,
+                target_frontier: None,
+                max_entries: Some(budget.max_entries),
+                max_bytes: Some(budget.max_bytes),
+                allow_oversize_first: true,
+                batch_max_entries: budget.max_entries,
+                batch_max_bytes: budget.max_bytes,
+                deadline,
+                yield_between_batches: false,
+                outer_cancel: None,
+                session_cancel: cancel_guard.token(),
+            })
+            .map_err(SyncError::into_search_error)?;
         Ok(CatchUpOutcome {
             complete: res.stop == SyncStop::Complete,
             timed_out: res.stop == SyncStop::TimedOut,
@@ -595,6 +626,7 @@ impl ConversationSearchIndex {
 
         let deadline = Instant::now().checked_add(budget.max_duration);
         let mut remaining_entries = budget.max_entries;
+        let mut remaining_bytes = budget.max_bytes;
         let mut complete = true;
         let mut timed_out = false;
         let mut rewound = false;
@@ -618,19 +650,24 @@ impl ConversationSearchIndex {
                     revision,
                 });
             }
-            let res = self.sync_conversation_batches(&ConversationSyncParams {
-                session_id,
-                conversation_id: &segment.conversation_id,
-                db_path: &db_path,
-                target_frontier: Some(segment.entry_through),
-                max_entries: Some(remaining_entries),
-                batch_max_entries: remaining_entries,
-                batch_max_bytes: budget.max_bytes,
-                deadline,
-                yield_between_batches: false,
-                outer_cancel: None,
-                session_cancel: cancel_guard.token(),
-            })?;
+            let res = self
+                .sync_conversation_batches(&ConversationSyncParams {
+                    session_id,
+                    conversation_id: &segment.conversation_id,
+                    db_path: &db_path,
+                    lineages: &lineages,
+                    target_frontier: Some(segment.entry_through),
+                    max_entries: Some(remaining_entries),
+                    max_bytes: Some(remaining_bytes),
+                    allow_oversize_first: entries_scanned == 0,
+                    batch_max_entries: remaining_entries,
+                    batch_max_bytes: remaining_bytes,
+                    deadline,
+                    yield_between_batches: false,
+                    outer_cancel: None,
+                    session_cancel: cancel_guard.token(),
+                })
+                .map_err(SyncError::into_search_error)?;
             entries_scanned = entries_scanned.saturating_add(res.entries_scanned);
             documents_inserted = documents_inserted.saturating_add(res.documents_inserted);
             rewound |= res.rewound;
@@ -638,6 +675,7 @@ impl ConversationSearchIndex {
                 revision = res.revision;
             }
             remaining_entries = remaining_entries.saturating_sub(res.entries_scanned);
+            remaining_bytes = remaining_bytes.saturating_sub(res.bytes_scanned);
             if res.stop == SyncStop::SessionDeleted {
                 return Ok(CatchUpOutcome {
                     complete: false,
@@ -653,7 +691,11 @@ impl ConversationSearchIndex {
             if res.stop != SyncStop::Complete {
                 complete = false;
                 timed_out |= res.stop == SyncStop::TimedOut;
-                if res.stop == SyncStop::TimedOut || remaining_entries == 0 {
+                if res.stop == SyncStop::TimedOut
+                    || res.stop == SyncStop::BudgetExhausted
+                    || remaining_entries == 0
+                    || (entries_scanned > 0 && remaining_bytes == 0)
+                {
                     break;
                 }
             }
@@ -698,7 +740,8 @@ impl ConversationSearchIndex {
             batch_max_bytes: config.max_bytes,
             visited_sessions: HashSet::new(),
             visited_convs: HashSet::new(),
-            synced_lineages: HashSet::new(),
+            synced_lineages: HashMap::new(),
+            failed_sessions: HashSet::new(),
         };
         if self.backfill_dirty_items(&mut ctx, &mut report)? {
             report.sessions_visited = ctx.visited_sessions.len();
@@ -724,6 +767,9 @@ impl ConversationSearchIndex {
                 report.complete = false;
                 return Ok(true);
             }
+            if ctx.failed_sessions.contains(&session_id) {
+                continue;
+            }
             let Some(db_path) = self.live_session_db_path(&session_id) else {
                 continue;
             };
@@ -731,31 +777,63 @@ impl ConversationSearchIndex {
             if cancel_guard.token().is_cancelled() {
                 continue;
             }
-            if ctx.synced_lineages.insert(session_id.clone()) {
-                let Some(lineages) = self.read_lineages_for_live_session(&session_id, &db_path)?
-                else {
-                    continue;
+            if !ctx.synced_lineages.contains_key(&session_id) {
+                let lineages = match self.read_lineages_for_live_session(&session_id, &db_path) {
+                    Ok(Some(lineages)) => lineages,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        tracing::warn!(
+                            %session_id,
+                            %error,
+                            "Skipping unreadable session store during search backfill"
+                        );
+                        report.complete = false;
+                        ctx.failed_sessions.insert(session_id);
+                        continue;
+                    }
                 };
                 if !self.sync_lineages_if_live(&session_id, &lineages)? {
                     continue;
                 }
+                ctx.synced_lineages.insert(session_id.clone(), lineages);
             }
             ctx.visited_sessions.insert(session_id.clone());
             ctx.visited_convs
                 .insert((session_id.clone(), conversation_id.clone()));
-            let res = self.sync_conversation_batches(&ConversationSyncParams {
+            let lineages = ctx
+                .synced_lineages
+                .get(&session_id)
+                .map_or(&[][..], Vec::as_slice);
+            let res = match self.sync_conversation_batches(&ConversationSyncParams {
                 session_id: &session_id,
                 conversation_id: &conversation_id,
                 db_path: &db_path,
+                lineages,
                 target_frontier: None,
                 max_entries: None,
+                max_bytes: None,
+                allow_oversize_first: true,
                 batch_max_entries: ctx.batch_max_entries,
                 batch_max_bytes: ctx.batch_max_bytes,
                 deadline: None,
                 yield_between_batches: true,
                 outer_cancel: Some(ctx.cancel),
                 session_cancel: cancel_guard.token(),
-            })?;
+            }) {
+                Ok(res) => res,
+                Err(SyncError::Source(error)) => {
+                    tracing::warn!(
+                        %session_id,
+                        %conversation_id,
+                        %error,
+                        "Skipping unreadable conversation during search backfill"
+                    );
+                    report.complete = false;
+                    ctx.failed_sessions.insert(session_id);
+                    continue;
+                }
+                Err(SyncError::Index(error)) => return Err(error),
+            };
             record_backfill_result(report, &res);
             if res.stop == SyncStop::Cancelled {
                 self.requeue_dirty(
@@ -784,6 +862,9 @@ impl ConversationSearchIndex {
                 report.complete = false;
                 return Ok(());
             }
+            if ctx.failed_sessions.contains(&session_id) {
+                continue;
+            }
             let Some(db_path) = self.live_session_db_path(&session_id) else {
                 continue;
             };
@@ -791,16 +872,29 @@ impl ConversationSearchIndex {
             if cancel_guard.token().is_cancelled() {
                 continue;
             }
-            let Some(lineages) = self.read_lineages_for_live_session(&session_id, &db_path)? else {
-                continue;
+            let lineages = match self.read_lineages_for_live_session(&session_id, &db_path) {
+                Ok(Some(lineages)) => lineages,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(
+                        %session_id,
+                        %error,
+                        "Skipping unreadable session store during search backfill"
+                    );
+                    report.complete = false;
+                    ctx.failed_sessions.insert(session_id);
+                    continue;
+                }
             };
-            if ctx.synced_lineages.insert(session_id.clone())
-                && !self.sync_lineages_if_live(&session_id, &lineages)?
-            {
-                continue;
+            if !ctx.synced_lineages.contains_key(&session_id) {
+                if !self.sync_lineages_if_live(&session_id, &lineages)? {
+                    continue;
+                }
+                ctx.synced_lineages
+                    .insert(session_id.clone(), lineages.clone());
             }
             ctx.visited_sessions.insert(session_id.clone());
-            for lineage in lineages {
+            for lineage in &lineages {
                 if ctx.cancel.is_cancelled() {
                     report.cancelled = true;
                     report.complete = false;
@@ -813,19 +907,36 @@ impl ConversationSearchIndex {
                 if !ctx.visited_convs.insert(conv_key) {
                     continue;
                 }
-                let res = self.sync_conversation_batches(&ConversationSyncParams {
+                let res = match self.sync_conversation_batches(&ConversationSyncParams {
                     session_id: &session_id,
                     conversation_id: &lineage.conversation_id,
                     db_path: &db_path,
+                    lineages: &lineages,
                     target_frontier: None,
                     max_entries: None,
+                    max_bytes: None,
+                    allow_oversize_first: true,
                     batch_max_entries: ctx.batch_max_entries,
                     batch_max_bytes: ctx.batch_max_bytes,
                     deadline: None,
                     yield_between_batches: true,
                     outer_cancel: Some(ctx.cancel),
                     session_cancel: cancel_guard.token(),
-                })?;
+                }) {
+                    Ok(res) => res,
+                    Err(SyncError::Source(error)) => {
+                        tracing::warn!(
+                            %session_id,
+                            conversation_id = %lineage.conversation_id,
+                            %error,
+                            "Skipping unreadable conversation during search backfill"
+                        );
+                        report.complete = false;
+                        ctx.failed_sessions.insert(session_id.clone());
+                        break;
+                    }
+                    Err(SyncError::Index(error)) => return Err(error),
+                };
                 record_backfill_result(report, &res);
                 if res.stop == SyncStop::Cancelled {
                     report.cancelled = true;
@@ -1001,6 +1112,16 @@ impl ConversationSearchIndex {
         store.apply_batch(batch, |sid| self.is_session_live(sid))
     }
 
+    #[cfg(test)]
+    pub(super) fn acquire_session_cancel_for_test(
+        &self,
+        session_id: &SessionId,
+    ) -> (CancellationToken, impl Drop + '_) {
+        let guard = self.acquire_session_cancel(session_id);
+        let token = guard.token().clone();
+        (token, guard)
+    }
+
     fn with_readonly_store<T>(
         &self,
         f: impl FnOnce(&SearchIndexStore) -> Result<T, SearchError>,
@@ -1074,24 +1195,34 @@ impl ConversationSearchIndex {
     fn acquire_session_cancel(&self, session_id: &SessionId) -> SessionCancelGuard<'_> {
         let mut state = self.fences.write().unwrap_or_else(PoisonError::into_inner);
         let fenced = state.fenced_sessions.contains(session_id);
-        let entry = state
-            .session_cancels
-            .entry(session_id.clone())
-            .or_insert_with(|| {
-                let token = CancellationToken::new();
-                if fenced {
-                    token.cancel();
-                }
-                SessionCancelEntry { token, waiters: 0 }
-            });
-        if fenced {
-            entry.token.cancel();
-        }
-        entry.waiters = entry.waiters.saturating_add(1);
+        let (epoch, token) = if let Some(entry) = state.session_cancels.get_mut(session_id) {
+            if fenced {
+                entry.token.cancel();
+            }
+            entry.waiters = entry.waiters.saturating_add(1);
+            (entry.epoch, entry.token.clone())
+        } else {
+            let epoch = state.next_cancel_epoch;
+            state.next_cancel_epoch = state.next_cancel_epoch.wrapping_add(1);
+            let token = CancellationToken::new();
+            if fenced {
+                token.cancel();
+            }
+            state.session_cancels.insert(
+                session_id.clone(),
+                SessionCancelEntry {
+                    epoch,
+                    token: token.clone(),
+                    waiters: 1,
+                },
+            );
+            (epoch, token)
+        };
         SessionCancelGuard {
             fences: &self.fences,
             session_id: session_id.clone(),
-            token: entry.token.clone(),
+            epoch,
+            token,
         }
     }
 
@@ -1300,22 +1431,16 @@ impl ConversationSearchIndex {
     fn sync_conversation_batches(
         &self,
         params: &ConversationSyncParams<'_>,
-    ) -> Result<ConversationSyncResult, SearchError> {
+    ) -> Result<ConversationSyncResult, SyncError> {
         let mut result = ConversationSyncResult::default();
-        if !self.is_session_live(params.session_id) || params.session_cancel.is_cancelled() {
-            result.stop = SyncStop::SessionDeleted;
-            return Ok(result);
-        }
-        if params
-            .outer_cancel
-            .is_some_and(CancellationToken::is_cancelled)
-        {
-            result.stop = SyncStop::Cancelled;
+        if let Some(stop) = self.check_cancel_or_deleted(params) {
+            result.stop = stop;
             return Ok(result);
         }
 
-        let (index_epoch, through, generation) =
-            self.read_cursor_snapshot(params.session_id, params.conversation_id)?;
+        let (index_epoch, through, generation) = self
+            .read_cursor_snapshot(params.session_id, params.conversation_id)
+            .map_err(SyncError::Index)?;
         let mut cursor = SyncCursor {
             index_epoch,
             through,
@@ -1324,7 +1449,18 @@ impl ConversationSearchIndex {
         };
 
         loop {
-            if let Some(stop) = self.check_sync_stop(params, result.entries_scanned) {
+            if let Some(stop) = self.check_cancel_or_deleted(params) {
+                result.stop = stop;
+                return Ok(result);
+            }
+            if params
+                .target_frontier
+                .is_some_and(|tf| cursor.through >= tf)
+            {
+                result.stop = SyncStop::Complete;
+                return Ok(result);
+            }
+            if let Some(stop) = check_sync_budget(params, &result) {
                 result.stop = stop;
                 return Ok(result);
             }
@@ -1336,8 +1472,16 @@ impl ConversationSearchIndex {
                     rem.min(params.batch_max_entries)
                 })
                 .max(1);
+            let batch_max_bytes = params.max_bytes.map_or(params.batch_max_bytes, |limit| {
+                limit
+                    .saturating_sub(result.bytes_scanned)
+                    .min(params.batch_max_bytes)
+            });
 
-            let Some(page) = self.scan_one_page(params, cursor.through, batch_limit)? else {
+            let Some(page) = self
+                .scan_one_page(params, cursor.through, batch_limit, batch_max_bytes)
+                .map_err(SyncError::Source)?
+            else {
                 result.stop = SyncStop::SessionDeleted;
                 return Ok(result);
             };
@@ -1382,11 +1526,7 @@ impl ConversationSearchIndex {
         }
     }
 
-    fn check_sync_stop(
-        &self,
-        params: &ConversationSyncParams<'_>,
-        entries_scanned: usize,
-    ) -> Option<SyncStop> {
+    fn check_cancel_or_deleted(&self, params: &ConversationSyncParams<'_>) -> Option<SyncStop> {
         if params
             .outer_cancel
             .is_some_and(CancellationToken::is_cancelled)
@@ -1396,15 +1536,6 @@ impl ConversationSearchIndex {
         if params.session_cancel.is_cancelled() || !self.is_session_live(params.session_id) {
             return Some(SyncStop::SessionDeleted);
         }
-        if params.deadline.is_some_and(|d| Instant::now() >= d) {
-            return Some(SyncStop::TimedOut);
-        }
-        if params
-            .max_entries
-            .is_some_and(|limit| entries_scanned >= limit)
-        {
-            return Some(SyncStop::BudgetExhausted);
-        }
         None
     }
 
@@ -1413,6 +1544,7 @@ impl ConversationSearchIndex {
         params: &ConversationSyncParams<'_>,
         after_entry_id: u64,
         batch_limit: usize,
+        batch_max_bytes: usize,
     ) -> Result<Option<rustx_durable::history::PhysicalMessageScanPage>, SearchError> {
         let reader = match SqliteConversationStore::open_physical_reader(
             params.conversation_id.clone(),
@@ -1428,7 +1560,12 @@ impl ConversationSearchIndex {
             }
         };
         reader
-            .scan_physical_messages(after_entry_id, batch_limit, params.batch_max_bytes)
+            .scan_physical_messages_through(
+                after_entry_id,
+                params.target_frontier,
+                batch_limit,
+                batch_max_bytes,
+            )
             .map(Some)
             .map_err(|error| map_store_error(&error, "scan physical conversation messages"))
     }
@@ -1440,14 +1577,17 @@ impl ConversationSearchIndex {
         physical_frontier: u64,
         effective_target: u64,
         result: &mut ConversationSyncResult,
-    ) -> Result<Option<SyncStop>, SearchError> {
-        match self.commit_rewind(
-            params.session_id,
-            params.conversation_id,
-            &cursor.index_epoch,
-            cursor.generation,
-            physical_frontier,
-        )? {
+    ) -> Result<Option<SyncStop>, SyncError> {
+        match self
+            .commit_rewind(
+                params.session_id,
+                params.conversation_id,
+                &cursor.index_epoch,
+                cursor.generation,
+                physical_frontier,
+            )
+            .map_err(SyncError::Index)?
+        {
             RewindOutcome::Rewound {
                 examined_through,
                 generation,
@@ -1462,22 +1602,45 @@ impl ConversationSearchIndex {
                 Ok((effective_target <= cursor.through).then_some(SyncStop::Complete))
             }
             RewindOutcome::NotAhead { .. } => {
-                let (epoch, through, generation) =
-                    self.read_cursor_snapshot(params.session_id, params.conversation_id)?;
+                let (epoch, through, generation) = self
+                    .read_cursor_snapshot(params.session_id, params.conversation_id)
+                    .map_err(SyncError::Index)?;
                 cursor.index_epoch = epoch;
                 cursor.through = through;
                 cursor.generation = generation;
                 Ok(None)
             }
-            RewindOutcome::StaleEpoch | RewindOutcome::StaleGeneration { .. } => {
+            RewindOutcome::StaleEpoch => {
                 cursor.stale_retries += 1;
                 if cursor.stale_retries > MAX_CONCURRENT_RETRY_ATTEMPTS {
-                    return Err(SearchError::Unavailable(
+                    return Err(SyncError::Index(SearchError::Unavailable(
                         "exceeded retry budget during concurrent rewind/rebuild".to_owned(),
-                    ));
+                    )));
                 }
-                let (epoch, through, generation) =
-                    self.read_cursor_snapshot(params.session_id, params.conversation_id)?;
+                if !self
+                    .sync_lineages_if_live(params.session_id, params.lineages)
+                    .map_err(SyncError::Index)?
+                {
+                    return Ok(Some(SyncStop::SessionDeleted));
+                }
+                let (epoch, through, generation) = self
+                    .read_cursor_snapshot(params.session_id, params.conversation_id)
+                    .map_err(SyncError::Index)?;
+                cursor.index_epoch = epoch;
+                cursor.through = through;
+                cursor.generation = generation;
+                Ok(None)
+            }
+            RewindOutcome::StaleGeneration { .. } => {
+                cursor.stale_retries += 1;
+                if cursor.stale_retries > MAX_CONCURRENT_RETRY_ATTEMPTS {
+                    return Err(SyncError::Index(SearchError::Unavailable(
+                        "exceeded retry budget during concurrent rewind/rebuild".to_owned(),
+                    )));
+                }
+                let (epoch, through, generation) = self
+                    .read_cursor_snapshot(params.session_id, params.conversation_id)
+                    .map_err(SyncError::Index)?;
                 cursor.index_epoch = epoch;
                 cursor.through = through;
                 cursor.generation = generation;
@@ -1495,10 +1658,15 @@ impl ConversationSearchIndex {
         batch_limit: usize,
         effective_target: u64,
         result: &mut ConversationSyncResult,
-    ) -> Result<Option<SyncStop>, SearchError> {
+    ) -> Result<Option<SyncStop>, SyncError> {
         let mut documents = Vec::new();
+        let mut excluded_tool_occurrences = Vec::new();
         for record in &page.records {
-            documents.extend(extract_documents(params.session_id, record));
+            if let Some(occ) = excluded_recall_tool_occurrence(record) {
+                excluded_tool_occurrences.push(occ);
+            } else {
+                documents.extend(extract_documents(params.session_id, record));
+            }
         }
         let batch = IndexBatch {
             session_id: params.session_id.clone(),
@@ -1508,13 +1676,16 @@ impl ConversationSearchIndex {
             after_entry_id: cursor.through,
             examined_through: page.examined_through,
             documents,
+            excluded_tool_occurrences,
         };
-        let outcome = self.commit_batch(
-            &batch,
-            cursor.through,
-            cursor.generation,
-            &cursor.index_epoch,
-        )?;
+        let outcome = self
+            .commit_batch(
+                &batch,
+                cursor.through,
+                cursor.generation,
+                &cursor.index_epoch,
+            )
+            .map_err(SyncError::Index)?;
         if outcome.session_deleted {
             return Ok(Some(SyncStop::SessionDeleted));
         }
@@ -1532,18 +1703,32 @@ impl ConversationSearchIndex {
                 page.records.len()
             };
             result.entries_scanned = result.entries_scanned.saturating_add(scanned);
+            result.bytes_scanned = result.bytes_scanned.saturating_add(page.bytes_scanned);
             result.documents_inserted = result
                 .documents_inserted
                 .saturating_add(outcome.inserted_documents);
             if outcome.revision.is_some() {
                 result.revision = outcome.revision;
             }
+            if cursor.through >= effective_target {
+                return Ok(Some(SyncStop::Complete));
+            }
+            if params.max_bytes.is_some() && page.truncated_by_bytes {
+                return Ok(Some(SyncStop::BudgetExhausted));
+            }
+            return Ok(None);
         } else if epoch_changed {
             cursor.stale_retries += 1;
             if cursor.stale_retries > MAX_CONCURRENT_RETRY_ATTEMPTS {
-                return Err(SearchError::Unavailable(
+                return Err(SyncError::Index(SearchError::Unavailable(
                     "exceeded retry budget during concurrent index rebuild".to_owned(),
-                ));
+                )));
+            }
+            if !self
+                .sync_lineages_if_live(params.session_id, params.lineages)
+                .map_err(SyncError::Index)?
+            {
+                return Ok(Some(SyncStop::SessionDeleted));
             }
             return Ok(None);
         }
@@ -1608,6 +1793,30 @@ pub fn purge_session_if_present(runtime_root: &Path, session_id: &SessionId) -> 
         .purge_session(session_id)
         .map_err(|error| io::Error::other(error.to_string()))?;
     Ok(())
+}
+
+fn check_sync_budget(
+    params: &ConversationSyncParams<'_>,
+    result: &ConversationSyncResult,
+) -> Option<SyncStop> {
+    if params.deadline.is_some_and(|d| Instant::now() >= d) {
+        return Some(SyncStop::TimedOut);
+    }
+    if params
+        .max_entries
+        .is_some_and(|limit| result.entries_scanned >= limit)
+    {
+        return Some(SyncStop::BudgetExhausted);
+    }
+    let any_scanned = result.entries_scanned > 0 || !params.allow_oversize_first;
+    if any_scanned
+        && params
+            .max_bytes
+            .is_some_and(|limit| result.bytes_scanned >= limit)
+    {
+        return Some(SyncStop::BudgetExhausted);
+    }
+    None
 }
 
 fn record_backfill_result(report: &mut BackfillPassReport, res: &ConversationSyncResult) {
