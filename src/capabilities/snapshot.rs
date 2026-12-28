@@ -8,6 +8,29 @@ use crate::skills::SkillSnapshot;
 use crate::tools::environment::ToolEnvironment;
 use crate::tools::executor::ToolRegistry;
 use crate::tools::mcp::{McpRuntimeLeaseAuthority, McpRuntimeLeaseSet, McpServerBindings};
+use crate::tools::native::{fleet::FleetTools, session::SessionTools};
+
+#[derive(Clone)]
+pub(crate) enum Collaboration {
+    Fleet(Arc<FleetTools>),
+    Session(Arc<SessionTools>),
+}
+
+impl Collaboration {
+    pub(crate) fn expired_namespace(&self) -> Option<&'static str> {
+        match self {
+            Self::Fleet(tools) => (!tools.current()).then_some("fleet"),
+            Self::Session(tools) => (!tools.current()).then_some("session"),
+        }
+    }
+
+    pub(crate) fn fleet(&self) -> Option<&Arc<FleetTools>> {
+        match self {
+            Self::Fleet(tools) => Some(tools),
+            Self::Session(_) => None,
+        }
+    }
+}
 
 /// The immutable capability snapshot observed by one attempt.
 ///
@@ -30,7 +53,8 @@ pub struct CapabilitySnapshot {
     workspace_root: PathBuf,
     revision: CapabilityRevision,
     tool_registry: Arc<ToolRegistry>,
-    pub(crate) fleet: Option<Arc<crate::tools::native::fleet::FleetTools>>,
+    pub(crate) permission_mode: crate::runtime::ApprovalMode,
+    pub(crate) collaboration: Option<Collaboration>,
     available_tools: Arc<AvailableToolCatalog>,
     skills: Arc<SkillSnapshot>,
     resolved_profile: Option<Arc<crate::runtime::agent_profile::ResolvedAgentProfile>>,
@@ -89,26 +113,39 @@ impl core::fmt::Debug for CapabilitySnapshot {
 }
 
 impl CapabilitySnapshot {
-    pub(crate) fn with_fleet(
+    pub(crate) fn with_collaboration(
         &self,
-        tools: crate::tools::native::fleet::FleetTools,
-    ) -> Result<Self, String> {
-        use super::selection::CodeMode;
-        let mode = self
-            .resolved_profile()
-            .map_or(CodeMode::Direct, |profile| profile.tool_selection.mode);
-        let tools = Arc::new(tools);
+        role: &crate::runtime::conversation_runtime::ConversationRole,
+        runtime: &crate::tools::runtime::ConversationToolRuntime,
+        attempt: &crate::runtime::identity::AttemptId,
+    ) -> Result<Option<Self>, String> {
+        if !role.is_root() {
+            return Ok(None);
+        }
+        let Some(binding) = runtime.fleet.get() else {
+            return Ok(None);
+        };
+        let route = if let Some(tools) =
+            FleetTools::capture(binding, runtime.conversation_id(), attempt)?
+        {
+            Collaboration::Fleet(Arc::new(tools))
+        } else if let Some(tools) =
+            SessionTools::capture(binding, runtime.conversation_id(), attempt)?
+        {
+            Collaboration::Session(Arc::new(tools))
+        } else {
+            return Ok(None);
+        };
+        let registry = match &route {
+            Collaboration::Fleet(tools) => tools.registry(self.script_registry())?,
+            Collaboration::Session(tools) => tools.registry(self.script_registry())?,
+        };
         let mut snapshot = self.clone();
-        if mode != CodeMode::CodeOnly {
-            snapshot.tool_registry = Arc::new(tools.registry(&self.tool_registry, false)?);
-        }
-        if mode != CodeMode::Direct {
-            Arc::make_mut(&mut snapshot.available_tools).script_registry =
-                Arc::new(tools.registry(self.script_registry(), true)?);
-        }
-        snapshot.fleet = Some(tools);
-        Ok(snapshot)
+        Arc::make_mut(&mut snapshot.available_tools).script_registry = Arc::new(registry);
+        snapshot.collaboration = Some(route);
+        Ok(Some(snapshot))
     }
+
     pub(crate) fn with_skills(mut self, skills: Arc<SkillSnapshot>) -> Self {
         if self.skills == skills {
             return self;
@@ -159,7 +196,8 @@ impl CapabilitySnapshot {
             workspace_root,
             revision,
             tool_registry,
-            fleet: None,
+            permission_mode: crate::runtime::ApprovalMode::default(),
+            collaboration: None,
             available_tools,
             selected_skill_entries: skills.catalog_entries().into(),
             skills,
@@ -248,6 +286,12 @@ impl CapabilitySnapshot {
                 let Some(profile) = profile else {
                     return false;
                 };
+                if entry.resource_permissions.is_some_and(|set| {
+                    set.for_mode(self.permission_mode)
+                        == crate::runtime::permission::ResourcePermissionValue::Deny
+                }) {
+                    return false;
+                }
                 let definition = &entry.definition;
                 let Some(source) = definition.origin.source() else {
                     return false;
@@ -349,6 +393,24 @@ impl CapabilitySnapshot {
             CodeMode
         } else {
             Disabled
+        }
+    }
+
+    pub(crate) fn restrict_code_mode(&mut self) {
+        use crate::tools::code_mode::{Directory, SEARCH_ID, is_wrapper};
+        if self.code_mode_enabled() && !Directory::has_methods(self) {
+            self.tool_registry = Arc::new(
+                ToolRegistry::from_registrations(
+                    self.tool_registry
+                        .registrations()
+                        .into_iter()
+                        .filter(|entry| {
+                            !is_wrapper(&entry.definition)
+                                && entry.definition.id.as_str() != SEARCH_ID
+                        }),
+                )
+                .expect("a subset of registered tools remains valid"),
+            );
         }
     }
 

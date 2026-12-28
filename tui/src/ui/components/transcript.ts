@@ -1,5 +1,5 @@
 import { codeModeDomain } from '../../../../protocol/app-server/code-mode.ts';
-import type { CodeModeObservation } from '../../../../protocol/app-server/v104.ts';
+import type { CodeModeObservation, UserSource } from '../../../../protocol/app-server/v106.ts';
 import { boundarySeats, type InputBoundary } from '../../presentation/input-boundaries.ts';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities, messageDescriptors } from '../../presentation/message-descriptors.ts';
@@ -222,7 +222,7 @@ export function renderTranscript(
         if(process.outcome==='completed'&&process.final_message_id_deferred&&process.final_message_id_source)blocks.push({kind:'text',key:`canonical-final:${owner}`,text:'Final message identity deferred; /content loads original canonical metadata'});
       }
     }
-    blocks.push({kind:"text",key:`canonical:${JSON.stringify(descriptor.locator)}`,text:`${descriptor.kind === "message" ? descriptor.role : descriptor.kind.replaceAll("_", " ")} · ${descriptor.block_count} blocks · content deferred; /content loads bounded source bytes`});
+    blocks.push({kind:"text",key:`canonical:${JSON.stringify(descriptor.locator)}`,text:`${descriptor.peer ? sourceLabel({session: descriptor.peer}) : descriptor.kind === "message" ? descriptor.role : descriptor.kind.replaceAll("_", " ")} · ${descriptor.block_count} blocks · content deferred; /content loads bounded source bytes`});
     if(descriptor.completed_response)blocks.push({kind:'text',key:`canonical-response:${attemptOwnerKey(descriptor.completed_response.origin)}`,text:`Response completed · ${descriptor.completed_response.completed_at}`});
     for(const execution of descriptor.tool_calls){
       if(execution.call_id!=null && execution.tool_id!=null)blocks.push(toolBlock(`canonical-tool:${JSON.stringify(execution.occurrence)}`,execution.call_id,context,'full',execution));
@@ -319,6 +319,7 @@ function describeOutcome(
 }
 
 function runtimeErrorDetail(error: RuntimeError): string {
+  if (error.type === "missing_workflow_output") return "The agent finished without submitting workflow_output after one correction.";
   if ("message" in error) return error.message;
   if ("reason" in error) return error.reason;
   return `${error.batches} consecutive tool batches could not run`;
@@ -573,7 +574,7 @@ function renderCommitted(
           case "tool_call":
             const occurrence={locator:{type:'by_message_id' as const,message_id:message.id},block_index:index};
             const native=entry.toolCalls?.find(tool=>tool.block_index===index && (sameToolOccurrence(tool,{occurrence}) || tool.message_id===message.id));
-            blocks.push(toolBlock(key, block.id, context, anchorPart(context, block.id),native));
+            blocks.push(toolBlock(key, block.id, context, anchorPart(context, block.id),native, message.id, index));
             break;
           case "image":
             blocks.push({ kind: "text", key, text: role.meta("(image)") });
@@ -638,7 +639,7 @@ function renderStreaming(
         break;
       case "tool_call":
         blocks.push(
-          block.callId==null || block.toolId==null ? {kind:"text",key,text:"Tool call metadata deferred · /content loads bounded source bytes"} : toolBlock(key, block.callId, context, anchorPart(context, block.callId),context.foreground?.find(slot=>slot.block_index===block.blockIndex && slot.message_id===entry.messageId)),
+          block.callId==null || block.toolId==null ? {kind:"text",key,text:"Tool call metadata deferred · /content loads bounded source bytes"} : toolBlock(key, block.callId, context, anchorPart(context, block.callId),context.foreground?.find(slot=>slot.block_index===block.blockIndex && slot.message_id===entry.messageId), entry.messageId, block.blockIndex),
         );
         break;
       default:
@@ -696,6 +697,8 @@ function toolBlock(
   context: TranscriptContext,
   part: ToolCardPart = "full",
   native?: ForegroundToolExecution,
+  messageId = native?.message_id,
+  blockIndex = native?.block_index,
 ): TranscriptBlock {
   const tool = native ? nativeToolPresentation(native) : context.correlation.byCallId.get(callId);
   if (tool === undefined) {
@@ -706,7 +709,13 @@ function toolBlock(
     kind: "text",
     key,
     text: renderToolCard(
-      loaded ? { ...tool, codeMode: loaded } : tool,
+      {
+        ...tool,
+        codeMode: loaded ?? tool.codeMode,
+        scriptWorkflows: messageId != null && blockIndex != null
+          ? context.correlation.scriptRuns(messageId, blockIndex)
+          : undefined,
+      },
       {
         // One expansion state for the whole entity: expanding a split call
         // expands both of its parts, because they are one card.
@@ -724,9 +733,12 @@ function bar(body: string, colour: (text: string) => string): string[] {
   return lines.map((line) => `${colour("▌")} ${line}`);
 }
 
-function sourceLabel(source: unknown): string {
+function sourceLabel(source: UserSource): string {
+  if (typeof source === "object" && "session" in source) {
+    return `Session · ${sanitizeField(source.session.name)} · ${sanitizeField(source.session.session_id)} · accepted`;
+  }
   if (typeof source === "object" && source !== null && "agent" in source) {
-    return `agent ${(source as { agent: { agent_id: string } }).agent.agent_id}`;
+    return `agent ${source.agent.agent_id}`;
   }
   return String(source);
 }

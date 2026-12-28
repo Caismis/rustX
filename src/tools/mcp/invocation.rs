@@ -171,12 +171,17 @@ impl McpServerRuntime {
             McpCallOutcome::Returned(reply) => {
                 let app = if let Some(uri) = identity.app_uri
                     && context.mcp_app_resources
-                    && context.programmatic_output.is_none()
                     && self.capabilities.resources
                     && reply.is_error != Some(true)
                 {
-                    self.app_artifact(uri, arguments, &reply, context, generation)
-                        .await
+                    self.app_artifact(
+                        uri,
+                        arguments,
+                        &reply,
+                        context,
+                        (generation, identity.catalog_epoch),
+                    )
+                    .await
                 } else {
                     None
                 };

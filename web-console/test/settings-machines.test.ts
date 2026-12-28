@@ -3,7 +3,7 @@ import { displayText, translator } from '../src/locale/translation';
 import { workspaceApprovalBlock, approvalIdentity, approvalMutation } from '../src/app/new-conversation/approval';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { assign, createActor, setup, type ActorRefFrom, type InspectionEvent } from 'xstate';
-import type { ConfigurationApplication, SourceMutation, SourceSettings, WorkflowToolSource } from '../../protocol/app-server/v104';
+import type { ConfigurationApplication, SourceMutation, SourceSettings, WorkflowToolSource } from '../../protocol/app-server/v106';
 import { admitsSourceMutation, mutationOutcome, settingsTargetMachine } from '../src/app/settings/machines/settings-target';
 import { awaitingCommitObservation, discardable, requiresReview, unitTransactionMachine } from '../src/app/settings/machines/unit-transaction';
 import { applicationCurrent, applicationKnown, observationUnavailable, sessionConfigurationMachine } from '../src/app/settings/machines/session-configuration';
@@ -37,8 +37,8 @@ function projection(revision: string, application?: ConfigurationApplication | n
   return source;
 }
 const userApplication = (version: string) => ({ ...cfg3SourceApplication({ kind: 'user' }), version });
-const toolsMutation: SourceMutation = { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'direct' } } };
-const toolsIdentity = JSON.stringify({ kind: 'config', mutation: { unit: 'native_tools', authored: null } });
+const timeMutation: SourceMutation = { kind: 'config', mutation: { unit: 'time', authored: { enabled: true } } };
+const timeIdentity = JSON.stringify({ kind: 'config', mutation: { unit: 'time', authored: null } });
 
 interface Scripted {
   port: ConfigurationPort;
@@ -74,12 +74,12 @@ function settingsActor(
   actor.send({ type: 'ATTACH' });
   return actor;
 }
-const unitOf = (actor: ReturnType<typeof settingsActor>, identity = toolsIdentity) => actor.getSnapshot().context.units[identity];
-const expectRetired = (actor: ReturnType<typeof settingsActor>, identity = toolsIdentity) => expect(unitOf(actor, identity)).toBeUndefined();
+const unitOf = (actor: ReturnType<typeof settingsActor>, identity = timeIdentity) => actor.getSnapshot().context.units[identity];
+const expectRetired = (actor: ReturnType<typeof settingsActor>, identity = timeIdentity) => expect(unitOf(actor, identity)).toBeUndefined();
 const edit = (actor: ReturnType<typeof settingsActor>, value: unknown, revision: string) =>
-  actor.send({ type: 'UNIT.EDIT', identity: toolsIdentity, selector: revisionSelector(toolsMutation), revision, value });
-const submit = (actor: ReturnType<typeof settingsActor>, revision: string, mutation: SourceMutation = toolsMutation) =>
-  actor.send({ type: 'UNIT.SUBMIT', identity: toolsIdentity, selector: revisionSelector(mutation), revision, mutation });
+  actor.send({ type: 'UNIT.EDIT', identity: timeIdentity, selector: revisionSelector(timeMutation), revision, value });
+const submit = (actor: ReturnType<typeof settingsActor>, revision: string, mutation: SourceMutation = timeMutation) =>
+  actor.send({ type: 'UNIT.SUBMIT', identity: timeIdentity, selector: revisionSelector(mutation), revision, mutation });
 
 it('requires a fresh authoritative read after an explicit rescan', async () => {
   const scripted = scriptedPort();
@@ -467,7 +467,7 @@ it('R22 reopening with an unobserved commit coalesces validation and post-commit
   actor.send({ type: 'DETACH' });
   scripted.writes[0].resolve({ acknowledgement: sourceReceipt(projection('r2')) });
   await flush();
-  expect(actor.getSnapshot().context.unobservedSettlement).toEqual({ identity: toolsIdentity, selector: revisionSelector(toolsMutation), committed: true, expected: 'r1', revision: 'r2' });
+  expect(actor.getSnapshot().context.unobservedSettlement).toEqual({ identity: timeIdentity, selector: revisionSelector(timeMutation), committed: true, expected: 'r1', revision: 'r2' });
   actor.send({ type: 'ATTACH' });
   await flush();
   expect(scripted.reads).toHaveLength(2);
@@ -624,7 +624,7 @@ const obsoleteReread = (outcome: 'observed' | 'failed'): WriteOutcome['reread'] 
   ? { status: 'observed', projection: projection('obsolete-reread') }
   : { status: 'failed', error: new Error('obsolete reread failed') };
 const canSubmit = (actor: ReturnType<typeof settingsActor>, revision: string) =>
-  actor.getSnapshot().can({ type: 'UNIT.SUBMIT', identity: toolsIdentity, selector: revisionSelector(toolsMutation), revision, mutation: toolsMutation });
+  actor.getSnapshot().can({ type: 'UNIT.SUBMIT', identity: timeIdentity, selector: revisionSelector(timeMutation), revision, mutation: timeMutation });
 
 it.each([
   ['observed', 'established'],
@@ -836,7 +836,7 @@ it('R06 a clean Remove that conflicts keeps its pinned CAS base across an editor
   await flush();
   scripted.reads[0].resolve(projection('r1'));
   await flush();
-  submit(actor, 'r1', { kind: 'config', mutation: { unit: 'native_tools', authored: null } });
+  submit(actor, 'r1', { kind: 'config', mutation: { unit: 'time', authored: null } });
   await flush();
   scripted.writes[0].reject(new RpcFailure({ code: -32000, message: 'Conflict', data: { kind: 'source_conflict', scope: 'user', expected: 'r1', actual: 'r-external' } }));
   await flush();
@@ -847,7 +847,7 @@ it('R06 a clean Remove that conflicts keeps its pinned CAS base across an editor
   expect(unit.context.base).toBe('r1');
   expect(unit.context.observed).toBe('r-external');
   expect(unit.matches({ base: 'pinned' })).toBe(true);
-  submit(actor, 'r1', { kind: 'config', mutation: { unit: 'native_tools', authored: null } });
+  submit(actor, 'r1', { kind: 'config', mutation: { unit: 'time', authored: null } });
   await flush();
   expect(scripted.writes.at(-1)!.expected).toBe('r1');
 });
@@ -859,12 +859,12 @@ it('R07 an explicitly reviewed revision conflicts again on the next external edi
   scripted.reads[0].resolve(projection('R1'));
   await flush();
   edit(actor, ['read'], 'R1');
-  actor.send({ type: 'UNIT.REVIEW', identity: toolsIdentity });
+  actor.send({ type: 'UNIT.REVIEW', identity: timeIdentity });
   actor.send({ type: 'REFRESH' });
   await flush();
   scripted.reads.at(-1)!.resolve(projection('R2'));
   await flush();
-  actor.send({ type: 'UNIT.REVIEW', identity: toolsIdentity });
+  actor.send({ type: 'UNIT.REVIEW', identity: timeIdentity });
   expect(unitOf(actor).getSnapshot().context.base).toBe('R2');
   actor.send({ type: 'REFRESH' });
   await flush();
@@ -1114,7 +1114,7 @@ it('R29 a post-commit read that observes the exact pre-save revision is an exter
   scripted.reads.at(-1)!.resolve(projection('r1'));
   await flush();
   expect(requiresReview(unitOf(actor).getSnapshot())).toBe(true);
-  actor.send({ type: 'UNIT.REVIEW', identity: toolsIdentity });
+  actor.send({ type: 'UNIT.REVIEW', identity: timeIdentity });
   expect(requiresReview(unitOf(actor).getSnapshot())).toBe(false);
   submit(actor, 'r1');
   await flush();
@@ -1188,7 +1188,7 @@ it('R32 discarding during the post-commit observation keeps the commit, and the 
   expect(unit.context.base).toBe('r2');
   expect(unit.context.observed).toBe('r1');
   expect(discardable(unit)).toBe(false);
-  actor.send({ type: 'UNIT.DISCARD', identity: toolsIdentity });
+  actor.send({ type: 'UNIT.DISCARD', identity: timeIdentity });
   await flush();
   unit = unitOf(actor).getSnapshot();
   expect(unit.matches({ mutation: { acknowledged: 'awaitingObservation' } })).toBe(true);
@@ -1212,7 +1212,7 @@ it('R32 discarding after a post-commit divergence keeps the commit and the revie
   scripted.reads[1].resolve(projection('r1'));
   await flush();
   expect(unitOf(actor).getSnapshot().matches({ mutation: { acknowledged: 'diverged' } })).toBe(true);
-  actor.send({ type: 'UNIT.DISCARD', identity: toolsIdentity });
+  actor.send({ type: 'UNIT.DISCARD', identity: timeIdentity });
   await flush();
   let unit = unitOf(actor).getSnapshot();
   expect(unit.matches({ mutation: { acknowledged: 'diverged' } })).toBe(true);
@@ -1222,7 +1222,7 @@ it('R32 discarding after a post-commit divergence keeps the commit and the revie
   expect(requiresReview(unit)).toBe(true);
   edit(actor, ['read', 'write'], 'r1');
   expect(discardable(unitOf(actor).getSnapshot())).toBe(true);
-  actor.send({ type: 'UNIT.DISCARD', identity: toolsIdentity });
+  actor.send({ type: 'UNIT.DISCARD', identity: timeIdentity });
   await flush();
   unit = unitOf(actor).getSnapshot();
   expect(unit.context.draft).toBeUndefined();
@@ -1246,7 +1246,7 @@ it('R32 an ordinary dirty draft is discarded cleanly and the transaction retires
   const unit = unitOf(actor).getSnapshot();
   expect(unit.matches({ intent: 'dirty', base: 'pinned' })).toBe(true);
   expect(discardable(unit)).toBe(true);
-  actor.send({ type: 'UNIT.DISCARD', identity: toolsIdentity });
+  actor.send({ type: 'UNIT.DISCARD', identity: timeIdentity });
   await flush();
   expect(unitOf(actor)).toBeUndefined();
   expect(mutationOutcome(actor.getSnapshot())).toEqual({ kind: 'none' });
@@ -1261,7 +1261,7 @@ it('R32 discarding a conflicted clean Remove abandons its pinned base without au
   await flush();
   scripted.reads[0].resolve(projection('r1'));
   await flush();
-  const remove: SourceMutation = { kind: 'config', mutation: { unit: 'native_tools', authored: null } };
+  const remove: SourceMutation = { kind: 'config', mutation: { unit: 'time', authored: null } };
   submit(actor, 'r1', remove);
   await flush();
   scripted.writes[0].reject(conflict());
@@ -1274,7 +1274,7 @@ it('R32 discarding a conflicted clean Remove abandons its pinned base without au
   expect(discardable(unit)).toBe(true);
   const inspected: unknown[] = [];
   unitOf(actor).subscribe(snapshot => inspected.push(snapshot.context.draft));
-  actor.send({ type: 'UNIT.DISCARD', identity: toolsIdentity });
+  actor.send({ type: 'UNIT.DISCARD', identity: timeIdentity });
   await flush();
   expect(inspected.every(draft => draft === undefined)).toBe(true);
   expect(unitOf(actor)).toBeUndefined();
@@ -1309,7 +1309,7 @@ it.each(['conflict', 'rejected', 'uncertain'] as const)('R32 discarding the inte
   await flush();
   expect(mutationOutcome(actor.getSnapshot())).toEqual(failures[failure].outcome);
   expect(unitOf(actor).getSnapshot().context.draft).toEqual({ value: ['read'] });
-  actor.send({ type: 'UNIT.DISCARD', identity: toolsIdentity });
+  actor.send({ type: 'UNIT.DISCARD', identity: timeIdentity });
   await flush();
   expect(unitOf(actor)).toBeUndefined();
   if (failure === 'uncertain') {
@@ -1337,7 +1337,7 @@ it('R32 a mutation in flight owns its intent, so a discard is not accepted until
   submit(actor, 'r1');
   await flush();
   expect(discardable(unitOf(actor).getSnapshot())).toBe(false);
-  actor.send({ type: 'UNIT.DISCARD', identity: toolsIdentity });
+  actor.send({ type: 'UNIT.DISCARD', identity: timeIdentity });
   await flush();
   const unit = unitOf(actor).getSnapshot();
   expect(unit.matches({ mutation: 'submitting', intent: 'dirty', base: 'pinned' })).toBe(true);
@@ -1437,8 +1437,8 @@ it('R36 one terminal settlement retires the transaction exactly once, however ma
   await flush();
   scripted.reads[2].resolve(projection('r2'));
   await flush();
-  actor.send({ type: 'UNIT.DISCARD', identity: toolsIdentity });
-  actor.send({ type: 'UNIT.REVIEW', identity: toolsIdentity });
+  actor.send({ type: 'UNIT.DISCARD', identity: timeIdentity });
+  actor.send({ type: 'UNIT.REVIEW', identity: timeIdentity });
   await flush();
   expectRetired(actor);
   expect(retirements.count()).toBe(1);
@@ -1451,7 +1451,7 @@ it('R36 the retirement announcement is a terminal state of the transaction itsel
   }).createMachine({
     context: { retired: 0 },
     entry: assign({
-      unit: ({ spawn }) => spawn('unitTransaction', { input: { identity: toolsIdentity, selector: revisionSelector(toolsMutation), revision: 'r1' } }),
+      unit: ({ spawn }) => spawn('unitTransaction', { input: { identity: timeIdentity, selector: revisionSelector(timeMutation), revision: 'r1' } }),
     }),
     on: { 'UNIT.RETIRED': { actions: assign({ retired: ({ context }) => context.retired + 1 }) } },
   });
@@ -1459,7 +1459,7 @@ it('R36 the retirement announcement is a terminal state of the transaction itsel
   parent.start();
   const unit = parent.getSnapshot().context.unit!;
   unit.send({ type: 'EDIT', value: ['read'] });
-  unit.send({ type: 'SUBMIT', token: 1, selector: revisionSelector(toolsMutation) });
+  unit.send({ type: 'SUBMIT', token: 1, selector: revisionSelector(timeMutation) });
   unit.send({ type: 'COMMITTED', token: 1, revision: 'r2' });
   unit.send({ type: 'OBSERVED', revision: 'r1', postCommit: true });
   expect(unit.getSnapshot().matches({ lifetime: 'live' })).toBe(true);
@@ -2113,8 +2113,8 @@ it('R34 a Workspace nothing has named attributes no publication, and the next su
   expect(scripted.reads()).toHaveLength(3);
 });
 
-const statusMutation: SourceMutation = { kind: 'config', mutation: { unit: 'time', authored: { enabled: true } } };
-const statusIdentity = JSON.stringify({ kind: 'config', mutation: { unit: 'time', authored: null } });
+const statusMutation: SourceMutation = { kind: 'config', mutation: { unit: 'model_timeout', authored: {} } };
+const statusIdentity = JSON.stringify({ kind: 'config', mutation: { unit: 'model_timeout', authored: null } });
 const editStatus = (actor: ReturnType<typeof settingsActor>, revision: string) =>
   actor.send({ type: 'UNIT.EDIT', identity: statusIdentity, selector: revisionSelector(statusMutation), revision, value: { enabled: true } });
 const submitStatus = (actor: ReturnType<typeof settingsActor>, revision: string) =>
@@ -2146,7 +2146,7 @@ it('R35 a mutation natively submitting refuses every other unit, which keeps its
   submitStatus(actor, 'r1');
   await flush();
   expect(scripted.writes).toHaveLength(1);
-  expect(actor.getSnapshot().context.submission?.identity).toBe(toolsIdentity);
+  expect(actor.getSnapshot().context.submission?.identity).toBe(timeIdentity);
   expectStatusDraftIntact(actor);
   actor.send({ type: 'UNIT.EDIT', identity: statusIdentity, selector: revisionSelector(statusMutation), revision: 'r1', value: { enabled: true } });
   expectStatusDraftIntact(actor);
@@ -2177,7 +2177,7 @@ it.each(['r2', 'r-external'])('R35 only observing the exact sibling commit advan
   await flush();
   expect(unitOf(actor).getSnapshot().matches({ mutation: 'acknowledged' })).toBe(true);
   expect(actor.getSnapshot().context.observation?.user.revision).toBe('r1');
-  expect(actor.getSnapshot().context.unobservedSettlement).toMatchObject({ identity: toolsIdentity, committed: true, revision: 'r2' });
+  expect(actor.getSnapshot().context.unobservedSettlement).toMatchObject({ identity: timeIdentity, committed: true, revision: 'r2' });
   expect(admitted(actor)).toBe(false);
   submitStatus(actor, 'r1');
   await flush();
@@ -2350,7 +2350,7 @@ it('R37 a unit whose definitive commit awaits its observation refuses a new edit
   await flush();
   expect(scripted.writes).toHaveLength(2);
   expect(scripted.writes[1].expected).toBe('r1');
-  expect(scripted.writes[1].mutation).toEqual(toolsMutation);
+  expect(scripted.writes[1].mutation).toEqual(timeMutation);
 });
 
 it('R37 a newer intent authored before the acknowledgement survives it, is frozen until the observation, then editable again', async () => {
@@ -2402,7 +2402,7 @@ it.each(['resolved', 'failed'] as const)('R14 a stale owner lookup that %s after
   gate.resolve(outcome === 'resolved' ? { kind: 'resolved', id: 'wA', displayName: 'Workspace A' } : { kind: 'failed', message: 'stale owner lookup failed' });
   await flush();
   expect(actor.getSnapshot().context.target).toEqual(userSettingsTarget);
-  expect(actor.getSnapshot().context.page).toBe('general');
+  expect(actor.getSnapshot().context.page).toBe('agent');
   expect(actor.getSnapshot().context.error).toBe('');
   expect(lookup).toHaveBeenCalledTimes(1);
 });
@@ -2415,7 +2415,7 @@ it('R15 a lookup completing under a replaced authority mutates nothing', async (
   actor.send({ type: 'RETIRE' });
   gate.resolve({ kind: 'retired' });
   await flush();
-  expect(actor.getSnapshot().context.page).toBe('general');
+  expect(actor.getSnapshot().context.page).toBe('agent');
   expect(actor.getSnapshot().context.error).toBe('');
   expect(actor.getSnapshot().context.target).toEqual(userSettingsTarget);
 });
@@ -2425,7 +2425,7 @@ it('R15 a current lookup still commits the exact registered owning Workspace', a
   actor.send({ type: 'OPEN.OWNER', directory: '/workspace/A' });
   await flush();
   expect(actor.getSnapshot().context.target).toEqual(workspaceSettingsTarget('wA', 'Workspace A'));
-  expect(actor.getSnapshot().context.page).toBe('models');
+  expect(actor.getSnapshot().context.page).toBe('agent');
   expect(actor.getSnapshot().context.focus).toEqual({});
 });
 
@@ -2434,16 +2434,16 @@ it('R15 an unregistered owning Workspace reports explicitly and opens nothing', 
   actor.send({ type: 'OPEN.OWNER', directory: '/workspace/revoked' });
   await flush();
   expect(displayText(translator('en'), actor.getSnapshot().context.error)).toContain('/workspace/revoked is not registered');
-  expect(actor.getSnapshot().context.page).toBe('general');
+  expect(actor.getSnapshot().context.page).toBe('agent');
   expect(actor.getSnapshot().context.target).toEqual(userSettingsTarget);
 });
 
-it('S2-01 User Settings lands on General and a Workspace lands on its first constrained page', () => {
+it('S2-01 User and Workspace Settings land on Agent', () => {
   const actor = navigationActor(async () => ({ kind: 'retired' }));
   actor.send({ type: 'OPEN', target: userSettingsTarget });
-  expect(actor.getSnapshot().context.page).toBe('general');
+  expect(actor.getSnapshot().context.page).toBe('agent');
   actor.send({ type: 'OPEN', target: workspaceSettingsTarget('wA', 'Workspace A') });
-  expect(actor.getSnapshot().context.page).toBe('models');
+  expect(actor.getSnapshot().context.page).toBe('agent');
 });
 
 it('S2-09 each page keeps its own detail focus across page changes, and a new target starts with none', () => {
@@ -2452,14 +2452,13 @@ it('S2-09 each page keeps its own detail focus across page changes, and a new ta
   actor.send({ type: 'SELECT', page: 'models' });
   actor.send({ type: 'FOCUS', focus: { kind: 'provider', id: 'deepseek' } });
   actor.send({ type: 'SELECT', page: 'tools' });
-  actor.send({ type: 'FOCUS', focus: { kind: 'tool', name: 'search' } });
+  actor.send({ type: 'FOCUS', focus: { kind: 'connection' } });
   actor.send({ type: 'SELECT', page: 'models' });
   expect(actor.getSnapshot().context.focus).toEqual({
     models: { kind: 'provider', id: 'deepseek' },
-    tools: { kind: 'tool', name: 'search' },
   });
   actor.send({ type: 'FOCUS' });
-  expect(actor.getSnapshot().context.focus).toEqual({ tools: { kind: 'tool', name: 'search' } });
+  expect(actor.getSnapshot().context.focus).toEqual({  });
   actor.send({ type: 'OPEN', target: workspaceSettingsTarget('wA', 'Workspace A') });
   expect(actor.getSnapshot().context.focus).toEqual({});
 });
@@ -2489,14 +2488,14 @@ it('S2-01 Settings internal sections remain navigable independently of Shell vis
 });
 
 const workspaceA = workspaceSettingsTarget('wA', 'Workspace A');
-const everyPage: readonly SettingsPage[] = ['general', 'models', 'agent', 'tools', 'extensions', 'advanced'];
+const everyPage: readonly SettingsPage[] = ['general', 'models', 'agent', 'tools', 'advanced'];
 const everyFocus: readonly SettingsFocus[] = [
   { kind: 'provider', id: 'deepseek' }, { kind: 'model', id: 'main', provider: 'deepseek' },
-  { kind: 'tool', name: 'search' }, { kind: 'connection' },
+  { kind: 'connection' },
 ];
 const legal = {
-  user: { general: [], models: ['provider', 'model'], agent: [], tools: ['tool'], extensions: [], advanced: ['connection'] },
-  workspace: { models: ['provider', 'model'], agent: [], tools: ['tool'], extensions: [], advanced: [] },
+  user: { agent: [], general: [], models: ['provider', 'model'], tools: [], advanced: ['connection'] },
+  workspace: { agent: [], models: ['provider', 'model'], tools: [], advanced: [] },
 } as const satisfies Record<'user' | 'workspace', Partial<Record<SettingsPage, readonly SettingsFocus['kind'][]>>>;
 function opened(target = userSettingsTarget as typeof userSettingsTarget | typeof workspaceA) {
   const actor = navigationActor(async () => ({ kind: 'retired' }));
@@ -2546,12 +2545,12 @@ it('N03 a Workspace target can never enter Connection focus', () => {
   expectLegal(actor);
 });
 
-it('N04 Models refuses a Tool focus and Extensions refuses a Provider or Model focus', () => {
+it('N04 Models refuses a Connection focus and Tools refuses a Provider or Model focus', () => {
   const actor = opened();
   actor.send({ type: 'SELECT', page: 'models' });
-  actor.send({ type: 'FOCUS', focus: { kind: 'tool', name: 'search' } });
+  actor.send({ type: 'FOCUS', focus: { kind: 'connection' } });
   expect(actor.getSnapshot().context.focus).toEqual({});
-  actor.send({ type: 'SELECT', page: 'extensions' });
+  actor.send({ type: 'SELECT', page: 'tools' });
   actor.send({ type: 'FOCUS', focus: { kind: 'provider', id: 'deepseek' } });
   actor.send({ type: 'FOCUS', focus: { kind: 'model', id: 'main' } });
   actor.send({ type: 'FOCUS', focus: { kind: 'connection' } });
@@ -2559,7 +2558,7 @@ it('N04 Models refuses a Tool focus and Extensions refuses a Provider or Model f
   expectLegal(actor);
 });
 
-it.each(['general', 'agent', 'extensions'] as const)('N05 %s admits no secondary focus of any kind', page => {
+it.each(['general', 'agent'] as const)('N05 %s admits no secondary focus of any kind', page => {
   const actor = opened();
   actor.send({ type: 'SELECT', page });
   for (const focus of everyFocus) actor.send({ type: 'FOCUS', focus });
@@ -2584,7 +2583,7 @@ it('N07 switching User → Workspace drops User-only focus and lands on a Worksp
   actor.send({ type: 'SELECT', page: 'general' });
   actor.send({ type: 'OPEN', target: workspaceA });
   expect(actor.getSnapshot().context.target).toEqual(workspaceA);
-  expect(actor.getSnapshot().context.page).toBe('models');
+  expect(actor.getSnapshot().context.page).toBe('agent');
   expect(actor.getSnapshot().context.focus).toEqual({});
   expectLegal(actor);
   const owner = navigationActor(async () => ({ kind: 'resolved', id: 'wA', displayName: 'Workspace A' }));
@@ -2592,7 +2591,7 @@ it('N07 switching User → Workspace drops User-only focus and lands on a Worksp
   owner.send({ type: 'OPEN.OWNER', directory: '/workspace/A' });
   return flush().then(() => {
     expect(owner.getSnapshot().context.target).toEqual(workspaceA);
-    expect(owner.getSnapshot().context.page).toBe('models');
+    expect(owner.getSnapshot().context.page).toBe('agent');
     expect(owner.getSnapshot().context.focus).toEqual({});
     expectLegal(owner);
   });
@@ -2601,7 +2600,7 @@ it('N07 switching User → Workspace drops User-only focus and lands on a Worksp
 it('N08 OPEN.CONNECTION explicitly retargets to User, Advanced and Connection focus', () => {
   const actor = opened(workspaceA);
   actor.send({ type: 'SELECT', page: 'tools' });
-  actor.send({ type: 'FOCUS', focus: { kind: 'tool', name: 'reviewer' } });
+  actor.send({ type: 'FOCUS', focus: { kind: 'connection' } });
   actor.send({ type: 'OPEN.CONNECTION' });
   expect(actor.getSnapshot().context).toMatchObject({ target: userSettingsTarget, page: 'advanced', focus: { advanced: { kind: 'connection' } } });
   expect(actor.getSnapshot().context.focus.tools).toBeUndefined();
@@ -2616,7 +2615,7 @@ it('N09 legal per-page focus is restored after leaving a page, and illegal attem
   actor.send({ type: 'SELECT', page: 'models' });
   actor.send({ type: 'FOCUS', focus: { kind: 'model', id: 'main', provider: 'deepseek' } });
   actor.send({ type: 'SELECT', page: 'tools' });
-  actor.send({ type: 'FOCUS', focus: { kind: 'tool', name: 'search' } });
+  actor.send({ type: 'FOCUS', focus: { kind: 'connection' } });
   actor.send({ type: 'SELECT', page: 'agent' });
   actor.send({ type: 'FOCUS', focus: { kind: 'provider', id: 'elsewhere' } });
   actor.send({ type: 'SELECT', page: 'advanced' });
@@ -2624,7 +2623,7 @@ it('N09 legal per-page focus is restored after leaving a page, and illegal attem
   actor.send({ type: 'SELECT', page: 'models' });
   expect(actor.getSnapshot().context.focus.models).toEqual({ kind: 'model', id: 'main', provider: 'deepseek' });
   actor.send({ type: 'SELECT', page: 'tools' });
-  expect(actor.getSnapshot().context.focus.tools).toEqual({ kind: 'tool', name: 'search' });
+  expect(actor.getSnapshot().context.focus.tools).toBeUndefined();
   actor.send({ type: 'SELECT', page: 'advanced' });
   expect(actor.getSnapshot().context.focus.advanced).toEqual({ kind: 'connection' });
   expect(actor.getSnapshot().context.focus).not.toHaveProperty('agent');

@@ -1,5 +1,5 @@
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v104';
+import type { CodeModeChild, ForegroundToolExecution, ToolResultContent } from '../../../../protocol/app-server/v106';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
 import { readContentText } from '../../client/content-text';
@@ -36,8 +36,6 @@ function CreatedTask({ tool, source, read }: {
   source: NonNullable<ReturnType<typeof useContentSource>['source']>;
   read: ReturnType<typeof useContentSource>['read'];
 }) {
-  const navigation = useTaskNavigation();
-  const t = useTaskCopy();
   const identity = JSON.stringify([observationSourceIdentity(source), tool.occurrence, tool.result_metadata_ref, tool.committed_result_deferred, tool.state.arguments]);
   const receipt = useReadSnapshot<ReturnType<typeof createdReceipt>>((signal, publish) => {
     if (!source.owned()) return;
@@ -54,11 +52,41 @@ function CreatedTask({ tool, source, read }: {
     })().catch(() => {  });
     signal.addEventListener('abort', () => cache.clear(), { once: true });
   }, [identity, read, source.client]);
+  return <CreationCard receipt={receipt} source={source}/>;
+}
+
+export function CreatedScriptTasks({ rows, header }: { rows: readonly CodeModeChild[]; header?: ToolResultContent }) {
+  const { source } = useContentSource(), navigation = useTaskNavigation();
+  if (!source || !navigation || !source.owned() || 'target' in source && source.agentId) return null;
+  const cards = new Map<string, ReturnType<typeof createdReceipt>>();
+  const receipts = header?.type === 'json' ? header.value.native_receipts : undefined;
+  if (receipts && typeof receipts === 'object') {
+    for (const item of Object.values(receipts)) {
+      if (item?.tool_id !== 'native.schedule_create') continue;
+      const id = item.result?.id;
+      if (typeof id === 'string' && id) cards.set(id, { id, title: '', rrule: '' });
+    }
+  }
+  for (const child of rows) {
+    if (child.tool_id !== 'native.schedule_create' || child.state.type !== 'settled'
+      || child.state.status.type !== 'success' || child.result?.status.type !== 'success') continue;
+    const block = child.result.content?.find(value => value.type === 'json');
+    const receipt = block && createdReceipt(JSON.stringify(block.value));
+    if (receipt) cards.set(receipt.id, receipt);
+  }
+  return <>{[...cards].map(([id, receipt]) => <CreationCard key={id} source={source} receipt={receipt}/>)}</>;
+}
+
+function CreationCard({ source, receipt }: {
+  source: NonNullable<ReturnType<typeof useContentSource>['source']>;
+  receipt: ReturnType<typeof createdReceipt>;
+}) {
+  const navigation = useTaskNavigation(), t = useTaskCopy();
   const { records } = useTaskCatalog(source.client, !!receipt);
   if (!receipt) return null;
   const record = records.find(row => row.id === receipt.id);
   return <article className={schedCss.created} aria-label={t('task.created')}><IconClockOutline16/>
-    <div><strong>{record?.title || receipt.title || t('task.created')}</strong><small>{record?.rrule ?? receipt.rrule}</small></div>
+    <div><strong>{record?.title || receipt.title || t('task.created')}</strong><small>{record?.rrule ?? receipt.rrule}{record && <> · {t(record.status === 'paused' ? 'status.paused' : record.status === 'active' ? 'status.active' : 'status.completed')}</>}</small></div>
     <Button variant="ghost" size="sm" disabled={!record} onClick={() => record && navigation?.openTask(taskRef(record), record.title)}>{t('task.open')}</Button>
   </article>;
 }

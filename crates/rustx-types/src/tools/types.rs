@@ -17,6 +17,18 @@ use crate::capabilities::selection::SourceExposure;
 use crate::runtime::types::CancellationReason;
 use rustx_identity::{McpServerId, ToolCallId, ToolId};
 
+/// Native shell authority for one resolved Agent, independent of invocation mode.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalPolicy {
+    #[default]
+    Off,
+    Foreground,
+    Background,
+}
+
 /// The canonical runtime/tool contract of one registered tool.
 ///
 /// The definition is owned by the tool plane's registry, which pairs it with
@@ -194,6 +206,9 @@ pub enum ToolOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PluginToolOrigin {
+    /// Managed package transport verified by the plugin owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed_python: bool,
     /// The winning whole-package binding that generated this registration.
     pub provenance: crate::plugins::PluginProvenance,
     /// The original server name as the package's `mcp.json` declares it.
@@ -346,6 +361,17 @@ pub struct ToolInvocation {
     pub arguments: serde_json::Value,
 }
 
+/// Identity of the executed program and the run admitted for this invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowToolReceipt {
+    pub workflow_id: crate::runtime::workflow::WorkflowId,
+    pub program_digest: String,
+    /// Absent when the operation failed before admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<crate::runtime::workflow::WorkflowRunId>,
+}
+
 /// The normalized outcome of one tool execution.
 ///
 /// `ToolMessageBlock` composes this type instead of duplicating its fields,
@@ -360,7 +386,7 @@ pub struct ToolExecutionResult {
     /// Historical identity only: no execution state or continuation authority.
     /// Its retention is exactly that of this result, never a separate registry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow: Option<Box<crate::runtime::workflow::WorkflowToolIdentity>>,
+    pub workflow: Option<Box<WorkflowToolReceipt>>,
     /// Typed execution status, including unknown external outcomes.
     pub status: ToolExecutionStatus,
     /// Tool-owned result content.

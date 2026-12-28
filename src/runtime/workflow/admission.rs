@@ -42,104 +42,9 @@ pub(super) fn agent_entry_authorize_arguments(
     task: &str,
 ) -> serde_json::Value {
     serde_json::json!({
-        "agent": profile.to_string(),
+        "profile": profile.to_string(),
         "task": task,
     })
-}
-
-/// Check both routes, including future names selected by an All policy.
-pub(crate) fn validate_agent_limits(
-    base: &crate::runtime::agent_profile::AgentProfile,
-    requested: &crate::runtime::agent_profile::AgentProfile,
-    skills: Option<&crate::skills::SkillSnapshot>,
-) -> Result<(), String> {
-    use crate::capabilities::selection::{CodeMode, SourceExposure, SourceToolSelection};
-    let parent = &base.tools;
-    let child = &requested.tools;
-    let permits = |before: SourceExposure, after: SourceExposure| {
-        let routes = |mode, exposure| {
-            (
-                mode != CodeMode::CodeOnly && exposure == SourceExposure::Direct,
-                mode != CodeMode::Direct && exposure != SourceExposure::Disabled,
-            )
-        };
-        let (direct, script) = routes(parent.mode, before);
-        let (want_direct, want_script) = routes(child.mode, after);
-        (!want_direct || direct)
-            && (!want_script || script)
-            && (after == SourceExposure::Disabled || before != SourceExposure::Disabled)
-    };
-    if parent.mode == CodeMode::Direct && child.mode != CodeMode::Direct {
-        return Err("Workflow cannot enable Code Mode for this agent".into());
-    }
-    // Jobs and resource helpers use the automatic route, which is script-only in Hybrid.
-    let exposes_helpers = child.mode == CodeMode::Direct && parent.mode != CodeMode::Direct;
-    if exposes_helpers && child.native.get("bash") == Some(&SourceExposure::Direct) {
-        return Err("Workflow exceeds agent access to job controls".into());
-    }
-    for (name, exposure) in &child.native {
-        if !permits(
-            parent
-                .native
-                .get(name)
-                .copied()
-                .unwrap_or(SourceExposure::Disabled),
-            *exposure,
-        ) {
-            return Err(format!("Workflow exceeds agent access to {name}"));
-        }
-    }
-    for (id, policy) in child
-        .sources
-        .iter()
-        .filter(|(_, policy)| policy.is_enabled())
-    {
-        let denied = || format!("Workflow exceeds agent access to {id}");
-        let limit = parent
-            .sources
-            .get(id)
-            .filter(|p| p.is_enabled())
-            .ok_or_else(denied)?;
-        if policy.allows_resources()
-            && (!limit.allows_resources()
-                || !permits(limit.exposure, policy.exposure)
-                || exposes_helpers && policy.exposure == SourceExposure::Direct)
-        {
-            return Err(denied());
-        }
-        let within = |name: &String| permits(limit.exposure_for(name), policy.exposure_for(name));
-        let valid = match &policy.selection {
-            SourceToolSelection::Exact(names) => names.as_slice().iter().all(within),
-            SourceToolSelection::All => {
-                limit.selection == SourceToolSelection::All
-                    && permits(limit.exposure, policy.exposure)
-                    && limit
-                        .tool_exposure
-                        .keys()
-                        .chain(policy.tool_exposure.keys())
-                        .all(within)
-            }
-        };
-        if !valid {
-            return Err(denied());
-        }
-    }
-    for name in requested.skills.names() {
-        use crate::runtime::agent_profile::AgentSkillSelection;
-        let allowed = match &base.skills {
-            AgentSkillSelection::Exact(names) => names.contains(name),
-            AgentSkillSelection::All => skills.is_none_or(|catalog| {
-                catalog
-                    .packages()
-                    .iter()
-                    .any(|package| package.name() == name && base.skills.selects_package(package))
-            }),
-        };
-        if !allowed {
-            return Err(format!("Workflow exceeds agent access to skill {name}"));
-        }
-    }
-    Ok(())
 }
 
 impl WorkflowCatalog {
@@ -209,7 +114,7 @@ impl WorkflowCatalog {
             }) && !self.session_grants.contains(id)
             {
                 entry.admission = WorkflowAdmission::Disabled(vec![WorkflowAdmissionDiagnostic {
-                    path: "agent.workflows".into(),
+                    path: "session.workflows".into(),
                     reason: WorkflowDependencyFailure::SessionGrantRequired,
                 }]);
                 continue;
@@ -229,10 +134,81 @@ impl WorkflowCatalog {
             entry.admission = if diagnostics.is_empty() {
                 WorkflowAdmission::Enabled(Arc::new(program))
             } else {
+                let cold = diagnostics
+                    .iter()
+                    .all(WorkflowAdmissionDiagnostic::is_unprepared);
                 diagnostics.truncate(program.policy().compile.nodes);
-                WorkflowAdmission::Disabled(diagnostics)
+                if cold {
+                    WorkflowAdmission::Unprepared(diagnostics)
+                } else {
+                    WorkflowAdmission::Disabled(diagnostics)
+                }
             };
         }
+    }
+}
+
+fn incompatible_contract(actual: &serde_json::Value, expected: &serde_json::Value) -> bool {
+    fn supported(schema: &serde_json::Value) -> bool {
+        let mut schema = schema.clone();
+        if let Some(properties) = schema.as_object_mut() {
+            properties.remove("$id");
+            properties.remove("$schema");
+        }
+        super::compiler::validate_workflow_schema(&schema, "Tool contract").is_ok()
+    }
+    supported(actual)
+        && supported(expected)
+        && !super::compiler::schemas_compatible(actual, expected)
+}
+
+fn validate_contract(
+    arguments: &tool::WorkflowToolArguments,
+    result: &tool::WorkflowToolProjection,
+    available: &crate::capabilities::AvailableToolCatalog,
+    definition: &crate::tools::types::ToolDefinition,
+    path: &str,
+    diagnostics: &mut Vec<WorkflowAdmissionDiagnostic>,
+) {
+    let tool::WorkflowToolArguments::Value { value, schema } = arguments else {
+        return;
+    };
+    if let tool::WorkflowToolProjection::Native(super::WorkflowToolResult::Json { schema }) = result
+        && let Some(output) = crate::tools::mcp::structured_output(definition)
+        && incompatible_contract(output, schema)
+    {
+        diagnostics.push(WorkflowAdmissionDiagnostic {
+            path: format!("{path}.result.schema"),
+            reason: WorkflowDependencyFailure::Materialization {
+                detail: format!(
+                    "Result does not match the output schema of {}",
+                    definition.source_local_name()
+                ),
+            },
+        });
+    }
+    let problem = match value {
+        super::WorkflowValue::Literal { value } => available
+            .registration(definition)
+            .ok()
+            .and_then(|registration| registration.validated_arguments(value, None).err()),
+        _ if definition.origin.source().is_some()
+            && incompatible_contract(schema, &definition.input_schema) =>
+        {
+            Some(format!(
+                "Arguments do not match the input schema of {}",
+                definition.source_local_name()
+            ))
+        }
+        _ => None,
+    };
+    if let Some(detail) = problem {
+        diagnostics.push(WorkflowAdmissionDiagnostic {
+            path: format!("{path}.arguments"),
+            reason: WorkflowDependencyFailure::Materialization {
+                detail: bound_workflow_diagnostic(detail),
+            },
+        });
     }
 }
 
@@ -253,7 +229,12 @@ fn admit_block(
     for (id, node) in &mut block.nodes {
         let path = format!("{path}.nodes.{id}");
         match node {
-            WorkflowNodeProgram::Tool { selector, .. } => {
+            WorkflowNodeProgram::Tool {
+                selector,
+                arguments,
+                result: projection,
+                ..
+            } => {
                 let result = crate::capabilities::selection::resolve_selector(
                     selector,
                     authority.tools,
@@ -269,6 +250,14 @@ fn admit_block(
                 });
                 match result {
                     Ok(definition) => {
+                        validate_contract(
+                            arguments,
+                            projection,
+                            authority.tools,
+                            &definition,
+                            &path,
+                            diagnostics,
+                        );
                         tools.insert(selector.clone(), definition);
                     }
                     Err(reason) => diagnostics.push(WorkflowAdmissionDiagnostic {
@@ -279,28 +268,23 @@ fn admit_block(
             }
             WorkflowNodeProgram::Agent(agent) => {
                 if let Some(definition) = agents.get(&agent.profile) {
-                    let profile = agent.selection.effective_profile(definition);
-                    if let Err(detail) = validate_agent_limits(
-                        definition.profile(),
-                        &profile,
-                        Some(authority.skills),
-                    ) {
-                        diagnostics.push(WorkflowAdmissionDiagnostic {
-                            path,
-                            reason: WorkflowDependencyFailure::Materialization {
-                                detail: bound_workflow_diagnostic(detail),
-                            },
-                        });
-                        continue;
-                    }
-                    let resolved = resolve_agent_profile(&profile, authority);
-                    diagnostics.extend(resolved.diagnostics.iter().cloned().map(|reason| {
-                        WorkflowAdmissionDiagnostic {
-                            path: path.clone(),
-                            reason: WorkflowDependencyFailure::Agent(reason),
-                        }
-                    }));
-                    if resolved.diagnostics.is_empty() {
+                    let resolved = resolve_agent_profile(definition.profile(), authority);
+                    diagnostics.extend(
+                        resolved
+                            .diagnostics
+                            .iter()
+                            .filter(|reason| reason.blocks_delegation())
+                            .cloned()
+                            .map(|reason| WorkflowAdmissionDiagnostic {
+                                path: path.clone(),
+                                reason: WorkflowDependencyFailure::Agent(reason),
+                            }),
+                    );
+                    if !resolved
+                        .diagnostics
+                        .iter()
+                        .any(AgentProfileDiagnostic::blocks_delegation)
+                    {
                         match crate::runtime::subagent::resolver::FrozenAgentComposition::freeze(
                             definition,
                             &resolved,
@@ -340,6 +324,153 @@ fn admit_block(
             ),
             _ => {}
         }
+    }
+}
+
+pub(crate) struct InvocationResources {
+    pub(crate) snapshot: Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
+    _generation: Option<crate::capabilities::PreparedCapabilityCandidate>,
+}
+
+impl InvocationResources {
+    pub(crate) async fn prepare(
+        coordinator: &crate::capabilities::CapabilityCoordinator,
+        resources: &Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
+        id: &super::WorkflowId,
+        mode: crate::runtime::ApprovalMode,
+        cancellation: &crate::runtime::CancellationSignal,
+    ) -> Result<Self, super::WorkflowRunError> {
+        use super::WorkflowRunError;
+        use crate::runtime::permission::ResourcePermissionValue::Deny;
+        let catalog = resources.workflows();
+        let Some(entry) = catalog.entries().get(id) else {
+            return Err(WorkflowRunError::InvalidProgram(format!(
+                "Workflow {id} is not discovered"
+            )));
+        };
+        let mut admitted = Self {
+            snapshot: resources.clone(),
+            _generation: None,
+        };
+        if matches!(entry.admission, WorkflowAdmission::Unprepared(_)) {
+            for selector in &entry.source.tools {
+                use crate::capabilities::selection::ExactToolSelector;
+                if let ExactToolSelector::Source { source_id, name } = selector
+                    && let Some(binding) = resources
+                        .capability()
+                        .mcp_servers()
+                        .get(&crate::tools::mcp::source_server_id(source_id))
+                    && (binding.paused
+                        || binding
+                            .method_permissions(name)
+                            .is_some_and(|permissions| permissions.for_mode(mode) == Deny))
+                {
+                    return Err(WorkflowRunError::CapabilityNotAdmitted(format!(
+                        "Tool {source_id}:{name} denied"
+                    )));
+                }
+            }
+            let sources = entry.source.required_sources().cloned().collect();
+            let candidate = coordinator
+                .prepare_admitted_sources(resources, sources, cancellation)
+                .await
+                .map_err(|_| {
+                    WorkflowRunError::CapabilityNotAdmitted(
+                        "Workflow source preparation failed".into(),
+                    )
+                })?;
+            let capability = coordinator
+                .bind_workflow_sources(&candidate, resources.capability())
+                .filter(|_| !cancellation.is_cancelled())
+                .ok_or_else(|| {
+                    WorkflowRunError::InvocationAuthority(
+                        "Workflow source generation expired".into(),
+                    )
+                })?;
+            let mut selected = catalog.clone();
+            selected.entries.retain(|key, _| key == id);
+            selected.admit(
+                capability.available_tools(),
+                candidate.availability(),
+                capability.skills(),
+                resources.subagents(),
+                capability.mcp_servers(),
+            );
+            let program = selected.executable(id)?;
+            for selector in &entry.source.tools {
+                if let Ok(previous) = crate::capabilities::selection::resolve_selector(
+                    selector,
+                    resources.capability().available_tools(),
+                    resources.capability_availability(),
+                ) && program.frozen_tools.get(selector) != Some(previous)
+                {
+                    return Err(WorkflowRunError::IdentityChanged(
+                        "Workflow source changed".into(),
+                    ));
+                }
+            }
+            let snapshot = resources
+                .as_ref()
+                .clone()
+                .with_admitted_capability(capability, candidate.availability().clone())
+                .with_workflow_catalog(selected);
+            admitted = Self {
+                snapshot: Arc::new(snapshot),
+                _generation: Some(candidate),
+            };
+        }
+        admitted.check_permissions(id, mode)?;
+        Ok(admitted)
+    }
+
+    fn check_permissions(
+        &self,
+        id: &super::WorkflowId,
+        mode: crate::runtime::ApprovalMode,
+    ) -> Result<(), super::WorkflowRunError> {
+        use super::WorkflowRunError;
+        use crate::runtime::permission::ResourcePermissionValue::Deny;
+        let program = self.snapshot.workflows().executable(id)?;
+        for (node, agent) in program.agent_entries() {
+            let frozen = agent
+                .resolved
+                .as_ref()
+                .expect("admission froze every Agent");
+            let permission = agent_entry_permission(
+                agent.resource_permissions,
+                frozen.definition().profile().permissions,
+                mode,
+            )
+            .map_err(|reason| WorkflowRunError::ChildStart {
+                node: node.into(),
+                detail: reason.into(),
+            })?;
+            if permission == Deny {
+                return Err(WorkflowRunError::ChildStart {
+                    node: node.into(),
+                    detail: format!(
+                        "Agent {} denied by an effective resource permission",
+                        agent.profile
+                    ),
+                });
+            }
+        }
+        let tools = self.snapshot.capability().available_tools();
+        for definition in program.frozen_tools() {
+            let registration = tools
+                .registration(definition)
+                .map_err(WorkflowRunError::CapabilityNotAdmitted)?;
+            if registration
+                .resource_permissions
+                .is_some_and(|set| set.for_mode(mode) == Deny)
+            {
+                return Err(WorkflowRunError::CapabilityNotAdmitted(format!(
+                    "Tool {} denied",
+                    definition.source_local_name()
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -430,9 +561,9 @@ mod tests {
             first, second,
             "two different rendered tasks must yield different authorize payloads"
         );
-        assert_eq!(first["agent"], "reviewer");
+        assert_eq!(first["profile"], "reviewer");
         assert_eq!(first["task"], "Review change A.");
-        assert_eq!(second["agent"], "reviewer");
+        assert_eq!(second["profile"], "reviewer");
         assert_eq!(second["task"], "Review change B.");
     }
 }

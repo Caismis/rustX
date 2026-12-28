@@ -1,68 +1,36 @@
 use super::tests::MINIMAL;
 use super::*;
 #[test]
-fn root_and_named_share_profile_fields_but_only_root_delegates() {
-    let common = "description = 'review'\nskills = []\n[tools]\nnative = { read = 'direct' }\n[model]\nmodel = 'provider/model'\n";
-    let root = format!(
-        "[agent]\nagents = ['helper']\n{}",
-        common
-            .replace("[tools]", "[agent.tools]")
-            .replace("[model]", "[agent.model]")
-    );
-    let root = CurrentRuntimeConfig::from_toml_slice(root.as_bytes()).unwrap();
-    let named = crate::local_runtime::agent_resources::parse(common).unwrap();
-    assert_eq!(root.agent.lower().unwrap(), named.lower().unwrap());
-    assert_eq!(root.agent.agents[0].as_str(), "helper");
-}
-#[test]
-fn cfg332_root_and_named_skill_visibility_share_all_exact_none_semantics() {
-    use crate::runtime::agent_profile::AgentSkillSelection;
-    for (authored, expected) in [
-        ("skills = 'all'", AgentSkillSelection::All),
-        (
-            "skills = ['guide']",
-            AgentSkillSelection::Exact(vec!["guide".into()]),
-        ),
-        ("skills = []", AgentSkillSelection::Exact(vec![])),
-    ] {
-        let root = CurrentRuntimeConfig::from_toml_slice(
-            MINIMAL
-                .replace("[agent]", &format!("[agent]\n{authored}"))
-                .as_bytes(),
-        )
-        .unwrap();
-        let named = crate::local_runtime::agent_resources::parse(&format!(
-            "description = 'r'\ninstructions = 'i'\n{authored}"
+fn child_capabilities_follow_the_parent_ceiling() {
+    use crate::local_runtime::agent_resources::{parse, selection::ResourceContext};
+    let mut config = CurrentRuntimeConfig::defaults(None);
+    config.agent.tools.native.clear();
+    let skills = crate::skills::SkillSnapshot::new(Vec::new());
+    let plugin_servers = crate::tools::mcp::McpServerBindings::new();
+    let context = ResourceContext {
+        config: &config,
+        skills: &skills,
+        plugin_servers: &plugin_servers,
+    };
+    for grant in ["[read]", "[edit]", "[terminal, background]", "[extensions]"] {
+        let role = parse(&format!(
+            "---\ndescription: Review\ncapabilities: {grant}\n---\nReview."
         ))
         .unwrap();
-        assert_eq!(root.agent.skills, Some(expected.clone()));
-        assert_eq!(named.skills, Some(expected));
+        assert!(context.resolve(&role, true).unwrap().tools.is_empty());
     }
-    let named = crate::local_runtime::agent_resources::parse(
-        "description = 'r'\nskills = ['UPPERCASE and spaces']",
-    )
-    .unwrap();
-    assert_eq!(named.skills.unwrap().names(), &["UPPERCASE and spaces"]);
-    let omitted = CurrentRuntimeConfig::from_toml_slice(MINIMAL.as_bytes()).unwrap();
-    assert_eq!(omitted.agent.skills, None);
-    let named = crate::local_runtime::agent_resources::parse("description = 'r'").unwrap();
-    assert_eq!(named.skills, None);
-    for authored in ["disabled_skills = []", "skills = 'none'"] {
-        assert!(
-            CurrentRuntimeConfig::from_toml_slice(
-                MINIMAL
-                    .replace("[agent]", &format!("[agent]\n{authored}"))
-                    .as_bytes(),
-            )
-            .is_err(),
-            "{authored}"
-        );
+}
+
+#[test]
+fn only_resource_discovery_selects_skills() {
+    for field in ["skills", "disabled_skills"] {
+        let root = MINIMAL.replace("[agent]", &format!("[agent]\n{field} = []"));
+        assert!(CurrentRuntimeConfig::from_toml_slice(root.as_bytes()).is_err());
         assert!(
             crate::local_runtime::agent_resources::parse(&format!(
-                "description = 'r'\n{authored}"
-            ),)
-            .is_err(),
-            "{authored}"
+                "---\ndescription: Review\n{field}: []\n---\nReview."
+            ))
+            .is_err()
         );
     }
 }

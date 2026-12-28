@@ -131,10 +131,6 @@
       },
       {
         "owner": "BackgroundJobItem",
-        "hash": "0ae7aa510901"
-      },
-      {
-        "owner": "BackgroundJobItem",
         "hash": "e9d0aa9fb9b3"
       }
     ],
@@ -717,7 +713,7 @@
     "src/app/resources/skills/SkillDetail.tsx": [
       {
         "owner": "useSkillContent",
-        "hash": "f635acf9fc27"
+        "hash": "e1d3597dd4b5"
       },
       {
         "owner": "SkillDetail",
@@ -725,19 +721,13 @@
       },
       {
         "owner": "SkillDetail",
-        "hash": "cadce6917d53"
+        "hash": "211eba93dcd0"
       }
     ],
     "src/app/resources/skills/useSkillCatalog.ts": [
       {
         "owner": "useSkillCatalog",
-        "hash": "9e93f3ed1e0f"
-      }
-    ],
-    "src/app/resources/subagents/AgentEditor.tsx": [
-      {
-        "owner": "AgentEditor",
-        "hash": "ce623a8ce3bc"
+        "hash": "7c00732c8b69"
       }
     ],
     "src/app/scheduler/SessionTasks.tsx": [
@@ -1142,7 +1132,7 @@
     ],
     "src/presentation/agent/RunningStatus.tsx": [
       {
-        "owner": "<module>",
+        "owner": "useElapsedClock",
         "hash": "019b21d2bc05"
       }
     ],

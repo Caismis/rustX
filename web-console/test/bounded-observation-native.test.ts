@@ -2,7 +2,6 @@
 import { expect, it, onTestFailed } from 'vitest';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +13,7 @@ import type { AppServerSession } from '../../tui/src/app-server/session.ts';
 import { AppServerClient } from '../src/client/app-server';
 import type { Socket } from '../src/client/contracts';
 import { RpcFailure } from '../src/client/errors';
-import type { AttachmentTarget, ContentRef, RuntimeClientCheckpoint } from '../../protocol/app-server/v104';
+import type { AttachmentTarget, ContentRef, RuntimeClientCheckpoint } from '../../protocol/app-server/v106';
 
 it('T10 T11 disconnect preserves native execution and WebUI/TUI recover exact bounded content over real connections', async () => {
   const binary = process.env.RUSTX_BINARY ?? fileURLToPath(new URL('../../target/debug/rustx', import.meta.url));
@@ -57,7 +56,7 @@ it('T10 T11 disconnect preserves native execution and WebUI/TUI recover exact bo
     stage = 'native init';
     const initialized=spawnSync(binary,['init','--template','openai-chat','--provider','fixture','--model-id','integration-model','--endpoint',provider.url(),'--credential-env','RUSTX_467_FIXTURE_KEY','--context-window','128000','--max-output','4096','--compat','chat_reasoning_replay = "omit"'],{env,encoding:'utf8'});
     expect(initialized.status,initialized.stderr).toBe(0);
-    writeFileSync(join(cwd,'rustx.toml'),'[agent.tools]\nnative = { read = "direct" }\n');writeFileSync(fixture.path('token'),token+'\n');
+    writeFileSync(fixture.path('token'),token+'\n');
     processOwner=spawn(binary,['app-server','--runtime-root',fixture.path('runtime'),'--listen','ws://127.0.0.1:0','--token-file',fixture.path('token'),'--local-session-root',cwd],{env,cwd,stdio:['pipe','pipe','pipe']});
     processOwner.stderr.on('data', (chunk: Buffer) => { nativeStderr = (nativeStderr + chunk.toString('utf8')).slice(-4096); });
     const lines=createInterface({input:processOwner.stderr});
@@ -86,7 +85,7 @@ it('T10 T11 disconnect preserves native execution and WebUI/TUI recover exact bo
     stage = 'provider execution gate'; await provider.awaitGate('observation-execution');
     const attempt=session.state.attempt!.attemptId,incarnation=session.target.runtime_incarnation;
     const conversation=session.state.conversationId;
-    async function reconstruct(ref:ContentRef,read:(offset:number)=>Promise<import('../../protocol/app-server/v104').ContentChunk>){const parts:Buffer[]=[];let offset=0;do{const chunk=await read(offset);const part=Buffer.from(chunk.data_base64,'base64');expect(part.length).toBeLessThanOrEqual(65536);expect(chunk.content_ref).toEqual(ref);expect(chunk.offset).toBe(offset);expect(chunk.end_offset).toBe(offset+part.length);parts.push(part);offset=chunk.end_offset;expect(chunk.next_offset??null).toBe(offset<ref.readable_end?offset:null);}while(offset<ref.readable_end);return Buffer.concat(parts);}
+    async function reconstruct(ref:ContentRef,read:(offset:number)=>Promise<import('../../protocol/app-server/v106').ContentChunk>){const parts:Buffer[]=[];let offset=0;do{const chunk=await read(offset);const part=Buffer.from(chunk.data_base64,'base64');expect(part.length).toBeLessThanOrEqual(65536);expect(chunk.content_ref).toEqual(ref);expect(chunk.offset).toBe(offset);expect(chunk.end_offset).toBe(offset+part.length);parts.push(part);offset=chunk.end_offset;expect(chunk.next_offset??null).toBe(offset<ref.readable_end?offset:null);}while(offset<ref.readable_end);return Buffer.concat(parts);}
     stage = 'first terminal disconnect'; terminal.client.close();await terminal.shutdown();terminal=undefined;
     expect(session.state.attempt?.phase.type).toBe('running');
     web.setSessionAdmission(async(_id,current)=>({current,validate:async()=>current()}));

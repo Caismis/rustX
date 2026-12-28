@@ -750,6 +750,8 @@ pub enum RuntimeEvent {
         /// creation. Must match `child_agent_id`; no configuration or secrets
         /// are serializable through this public Event Journal fact.
         admitted_authority: Option<AgentId>,
+        /// Absolute lifetime fixed by native acceptance and all enclosing deadlines.
+        expires_at: DateTime<Utc>,
         /// The allocated subagent identity.
         subagent_id: SubagentId,
         /// The child agent identity (the provenance of the child's later
@@ -861,6 +863,8 @@ pub enum RuntimeEvent {
 
     /// A native `WorkflowRun` began executing one immutable `WorkflowProgram`.
     WorkflowStarted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deadline: Option<crate::runtime::workflow::WorkflowDeadline>,
         /// Outer model correlation; never internal execution authority.
         tool_call_id: Option<ToolCallId>,
         /// The configured Workflow identity.

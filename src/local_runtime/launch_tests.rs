@@ -156,10 +156,10 @@ fn cfg237_check_explain_zero_effects_precise_errors_and_authority() {
     f.role(
         false,
         "reviewer",
-        json!({"description":"Review","tools":{"native": {}}}),
+        json!({"description":"Review","capabilities":[]}),
         "SECRET_ROLE_PROMPT",
     );
-    let config = json!({"subagents": {}, "agent": {"workflows": []}});
+    let config = json!({"subagents": {}});
     let original = template_source("typed_agent");
     let mut invalid_reference: serde_json::Value = serde_yaml_ng::from_str(&original).unwrap();
     invalid_reference["block"]["nodes"]["summarize"]["task"][2]["path"] =
@@ -251,7 +251,7 @@ fn cfg237_graph_paths_reach_diagnostics_with_zero_side_effects() {
     f.role(
         false,
         "reviewer",
-        json!({"description":"Review","tools":{"native": {}}}),
+        json!({"description":"Review","capabilities":[]}),
         "Review.",
     );
     f.project(json!({"subagents": {}}));
@@ -300,7 +300,7 @@ fn cfg237_graph_paths_reach_diagnostics_with_zero_side_effects() {
 }
 
 #[test]
-fn cfg237_online_schema_unresolved_and_disabled_source_are_distinct() {
+fn cfg237_cold_workflow_is_requestable_but_offline_inspection_is_incomplete() {
     use crate::capabilities::selection::{SourceResolutionFailure, ToolSelectionError};
     use crate::runtime::workflow::WorkflowDependencyFailure;
     let f = Fixture::new();
@@ -334,10 +334,11 @@ block:
         });
         assert_eq!(effects, [0; 11]);
         assert_eq!(report.validity, super::diagnostics::Validity::Incomplete);
-        let crate::runtime::capability_inspection::WorkflowInspection::Disabled(facts) =
+        assert!(report.workflow.as_ref().unwrap().requestable);
+        let crate::runtime::capability_inspection::WorkflowInspection::Unprepared(facts) =
             &report.workflow.as_ref().unwrap().admission
         else {
-            panic!("dependency disables Workflow")
+            panic!("expected an unprepared workflow")
         };
         assert_eq!(facts[0].path, "block.nodes.inspect.selector");
         let WorkflowDependencyFailure::Tool(ToolSelectionError::SourceUnavailable {
@@ -358,7 +359,7 @@ fn cfg237_nested_paths_parser_locations_and_compiler_agreement() {
     f.role(
         false,
         "reviewer",
-        json!({"description":"Review","tools":{"native": {}}}),
+        json!({"description":"Review","capabilities":[]}),
         "Review.",
     );
     f.project(json!({"subagents": {}}));
@@ -455,16 +456,16 @@ fn cfg3_offline_agent_shadowing_has_zero_external_effects() {
     let user = f.role(
         true,
         "reviewer",
-        json!({"description":"User","tools":{"native": {"write":"direct"}}}),
+        json!({"description":"User","capabilities":["edit"]}),
         "User body",
     );
     let project = f.role(
         false,
         "reviewer",
-        json!({"description":"Project","tools":{"native": {"read":"direct"}}}),
+        json!({"description":"Project","capabilities":["read"]}),
         "Project body",
     );
-    f.project(json!({"subagents": {}, "agent": {"agents": []}}));
+    f.project(json!({"subagents": {}}));
     for operation in ["config_check", "config_show"] {
         let ((report, launch), effects) = super::static_effects::measure(|| {
             super::diagnostics::inspect(operation, &f.request, &f.host)
@@ -497,8 +498,20 @@ fn cfg3_offline_agent_shadowing_has_zero_external_effects() {
             .any(|diagnostic| diagnostic.file.as_ref() == Some(&project))
     );
     assert!(!report.render(true).contains("SENTINEL"));
-    f.project(json!({"agent":{"agents":["reviewer"]}}));
-    assert!(analyze(&f.request, &f.host).is_err());
+    f.project(json!({}));
+    let ((report, launch), effects) = super::static_effects::measure(|| {
+        super::diagnostics::inspect("config_show", &f.request, &f.host)
+    });
+    assert_eq!(effects, [0; 11]);
+    assert!(launch.is_some());
+    assert!(
+        report
+            .capabilities
+            .unwrap()
+            .resource_diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.file.as_ref() == Some(&project))
+    );
 }
 
 #[cfg(unix)]
@@ -539,12 +552,15 @@ fn cfg236_user_role_authority_resolves_alias_once_for_launch_and_diagnostics() {
         super::agent_resources::load_authorized(Some(&launch.workspace), &launch.agent_root)
             .unwrap();
     assert_eq!(
-        catalog.definitions().next().unwrap().instructions(),
+        catalog
+            .get(&crate::runtime::subagent::SubagentName::parse("reviewer").unwrap())
+            .unwrap()
+            .instructions(),
         "User body"
     );
     std::fs::rename(&launch.agent_root, f.root.path().join("retired-roles")).unwrap();
     std::fs::write(
-        replacement.join("reviewer.toml"),
+        replacement.join("reviewer.md"),
         "---\ndescription: outside\n---\nOutside",
     )
     .unwrap();
@@ -552,7 +568,7 @@ fn cfg236_user_role_authority_resolves_alias_once_for_launch_and_diagnostics() {
     let (catalog, _) =
         super::agent_resources::load_authorized(Some(&launch.workspace), &launch.agent_root)
             .unwrap();
-    assert!(catalog.definitions().next().is_none());
+    assert!(catalog.names().iter().all(|name| name.is_builtin()));
     assert!(
         catalog
             .discovery_diagnostics
@@ -723,7 +739,7 @@ fn cfg235_prospective_values_and_origins_equal_runtime_resolution() {
     assert_eq!(prospective.workspace, runtime.workspace);
     assert_eq!(prospective.runtime_root, runtime.runtime_root);
     assert!(
-        !prospective
+        prospective
             .inspection
             .main
             .as_ref()
@@ -757,7 +773,7 @@ fn cfg235_oversized_invalid_projection_preserves_authoritative_diagnostics() {
         0,
         super::diagnostics::Report::failure(
             "config_show",
-            Some(f.host.launch_directory.join(".agents/agents/bad.toml")),
+            Some(f.host.launch_directory.join(".agents/agents/bad.md")),
             "agents.bad",
             "invalid canonical Agent",
             "repair Agent TOML",
@@ -1042,12 +1058,9 @@ async fn cfg235_probe_verifies_mcp_without_business_calls_and_respects_inert_sou
         false,
         json!({
             "enabled":{"url":fixture.endpoint},
-            "disabled":{"command":"must-never-execute"},
-            "unconfigured":{"command":"must-never-execute"}
+            "disabled":{"command":"must-never-execute","paused":true},
+            "unconfigured":{"command":"must-never-execute","selection":[]}
         }),
-    );
-    f.project(
-        json!({"agent":{"tools":{"sources":{"enabled":{"exposure":"direct","selection":"all"}}}}}),
     );
     std::fs::create_dir_all(f.host.launch_directory.join(".agents/tools/optional")).unwrap();
     let (report, launch) = super::diagnostics::inspect("doctor", &f.request, &f.host);
@@ -1086,7 +1099,6 @@ async fn doctor_refuses_replaced_workspace_before_preparation() {
     fixture.mcp(false, json!({
         "local": {"command": "/bin/sh", "args": ["-c", format!("touch -- {}", marker.display())]}
     }));
-    fixture.project(json!({"agent": {"tools": {"sources": {"local": {"exposure":"direct","selection":"all"}}}}}));
     let launch = analyze(&fixture.request, &fixture.host).unwrap();
     let prepared = plan(&launch, false);
     assert!(
@@ -1172,9 +1184,7 @@ with socket.socket(socket.AF_UNIX) as witness:
                 "args": ["-c", script, witness.to_str().unwrap()],
             }}),
         );
-        f.user(
-            json!({ "agent": {"model": {"model":"host/one"}, "tools":{"sources":{"owned":{"exposure":"direct","selection":"all"}}}}}),
-        );
+        f.user(json!({ "agent": {"model": {"model":"host/one"}}}));
         let launch = analyze(&f.request, &f.host).unwrap();
         let mut plan = plan(&launch, false);
         let expire = Arc::new(tokio::sync::Notify::new());
@@ -1247,9 +1257,6 @@ async fn cfg235_probe_close_is_awaited_and_failed_close_is_not_verified() {
     let fixture = HttpFixture::start_workspace(HttpFixtureControl::new()).await;
     let f = Fixture::new();
     f.mcp(false, json!({"owned":{"url":fixture.endpoint}}));
-    f.project(
-        json!({"agent":{"tools":{"sources":{"owned":{"exposure":"direct","selection":"all"}}}}}),
-    );
     let launch = analyze(&f.request, &f.host).unwrap();
     let mut plan = plan(&launch, false);
     let close = Arc::new(crate::tools::mcp::test_sync::CloseProbe::parking());
@@ -1314,7 +1321,6 @@ fn cfg235_incomplete_missing_explicit_workflow_and_credential_reference_states()
         .join(".agents/workflows/broken.yaml");
     std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
     std::fs::write(&workflow, "RUSTX_SECRET_SENTINEL_DO_NOT_LEAK: [").unwrap();
-    f.project(json!({"agent": {"workflows": ["broken"]}}));
     let ((report, _), counts) = super::static_effects::measure(|| {
         super::diagnostics::inspect("config_check", &f.request, &f.host)
     });
@@ -1340,7 +1346,6 @@ fn cfg235_incomplete_missing_explicit_workflow_and_credential_reference_states()
         valid.replace("to: read", "to: missing_node"),
     )
     .unwrap();
-    f.project(json!({"agent": {"workflows": ["broken"]}}));
     let ((report, _), counts) = super::static_effects::measure(|| {
         super::diagnostics::inspect("config_check", &f.request, &f.host)
     });
@@ -1361,7 +1366,7 @@ fn cfg235_incomplete_missing_explicit_workflow_and_credential_reference_states()
 }
 
 #[tokio::test]
-async fn cfg271_probe_cannot_turn_discovery_into_python_preparation() {
+async fn cfg271_probe_requires_explicit_authorization_for_python_preparation() {
     let f = Fixture::new();
     let package = f.host.launch_directory.join(".agents/tools/optional");
     std::fs::create_dir_all(&package).unwrap();
@@ -1369,14 +1374,20 @@ async fn cfg271_probe_cannot_turn_discovery_into_python_preparation() {
     std::fs::write(package.join("requirements.txt"), "").unwrap();
     f.project(json!({}));
     let launch = analyze(&f.request, &f.host).unwrap();
-    for authorized in [false, true, true] {
+    for authorized in [true, false] {
         let plan = super::probes::plan(&launch, authorized);
         let target = plan
             .targets
             .iter()
             .find(|target| target.target == "python:optional")
             .unwrap();
-        assert!(!target.admitted && !target.spawn_process && !target.prepare_environment);
+        assert_eq!(target.admitted, authorized);
+        assert_eq!(target.spawn_process, authorized);
+        assert_eq!(target.prepare_environment, authorized);
+        assert!(!launch.runtime_root.exists());
+        if authorized {
+            continue;
+        }
         let results =
             super::probes::execute(&launch, &plan, crate::runtime::CancellationSignal::new()).await;
         let result = results
@@ -1395,9 +1406,7 @@ async fn cfg235_probe_credential_use_and_failures_never_leak_values() {
     let fixture = HttpFixture::start(HttpFixtureControl::new()).await;
     let f = Fixture::new();
     f.mcp(true, json!({"secret":{"url":fixture.endpoint,"sensitive_headers":{"Authorization":"$CFG235_TOKEN"}}}));
-    f.user(
-        json!({ "agent": {"model": {"model":"host/one"}, "tools":{"sources":{"secret":{"exposure":"direct","selection":"all"}}}}}),
-    );
+    f.user(json!({ "agent": {"model": {"model":"host/one"}}}));
     let launch = analyze(&f.request, &f.host).unwrap();
     for present in [false, true] {
         let mut plan = super::probes::plan(&launch, false);
@@ -1492,10 +1501,15 @@ impl Fixture {
             self.host.launch_directory.join(".agents/agents")
         };
         std::fs::create_dir_all(&root).unwrap();
-        let path = root.join(format!("{name}.toml"));
-        let mut metadata = metadata;
-        metadata["instructions"] = body.into();
-        std::fs::write(&path, toml::to_string_pretty(&metadata).unwrap()).unwrap();
+        let path = root.join(format!("{name}.md"));
+        std::fs::write(
+            &path,
+            format!(
+                "---\n{}---\n\n{body}\n",
+                serde_yaml_ng::to_string(&metadata).unwrap()
+            ),
+        )
+        .unwrap();
         path
     }
     fn mcp(&self, user: bool, definitions: serde_json::Value) {
@@ -1583,7 +1597,7 @@ async fn global_instruction_capture_uses_fixed_home_and_freezes_sources() {
 }
 
 #[tokio::test]
-async fn bom_instructions_are_valid_for_root_and_named_agents_with_inheritance_disabled() {
+async fn bom_instructions_are_valid_for_root_and_inherited_by_named_agents() {
     let f = Fixture::new();
     let global_root = f.host.home_directory.join("rustx/.agents");
     std::fs::create_dir_all(&global_root).unwrap();
@@ -1593,11 +1607,10 @@ async fn bom_instructions_are_valid_for_root_and_named_agents_with_inheritance_d
         "\u{feff}Workspace guidance",
     )
     .unwrap();
-    f.project(json!({"agent":{"agents_md":{"inherit":false}}}));
     f.role(
         false,
         "reader",
-        json!({"description":"Reader", "agents_md":{"inherit":false}}),
+        json!({"description":"Reader", "capabilities":["read"]}),
         "Read carefully",
     );
     let launch = f.resolve();
@@ -1608,12 +1621,16 @@ async fn bom_instructions_are_valid_for_root_and_named_agents_with_inheritance_d
     );
     let product = compose_admitted(&launch).await.unwrap();
     let resources = product.runtime().runtime_resources();
-    assert_eq!(resources.project_instructions(), None);
+    let instructions = resources.project_instructions().unwrap();
+    assert!(
+        instructions.find("Global guidance").unwrap()
+            < instructions.find("Workspace guidance").unwrap()
+    );
     let reader = resources
         .subagents()
         .get(&crate::runtime::subagent::SubagentName::parse("reader").unwrap())
         .unwrap();
-    assert!(!reader.inherits_project_instructions());
+    assert!(reader.inherits_project_instructions());
     product.shutdown().await.unwrap();
 }
 
@@ -1701,36 +1718,20 @@ async fn cfg233_provider_binding_uses_launch_snapshot_and_ignores_unused_missing
 }
 
 #[tokio::test]
-async fn cfg3_direct_root_failures_reject_admission_without_evaluating_unused_sources() {
-    for (source, selection) in [
-        ("credential", json!("all")),
-        ("connection", json!(["echo"])),
-    ] {
-        let f = Fixture::new();
-        f.mcp(true, json!({
-            "credential":{"command":"/does/not/exist","sensitive_env":{"TOKEN":"$REQUIRED_KEY"}},
-            "connection":{"command":"/does/not/exist"},
-            "unused":{"command":"must-never-spawn","sensitive_env":{"TOKEN":"$IGNORED_KEY"}}
-        }));
-        f.project(
-            json!({"agent":{"tools":{"sources":{source:{"exposure":"direct","selection":selection}}}}}),
-        );
-        let error = compose_admitted(&f.resolve()).await.unwrap_err();
-        let LocalRuntimeError::Capability { detail } = error else {
-            panic!("failed Direct selection must reject the candidate: {error:?}");
-        };
-        assert!(detail.contains("SourceUnavailable"), "{detail}");
-        assert!(detail.contains(source), "{detail}");
-        if source == "credential" {
-            assert!(detail.contains("REQUIRED_KEY"), "{detail}");
-        }
-        assert!(!detail.contains("IGNORED_KEY"), "{detail}");
-    }
+async fn ordinary_root_does_not_require_a_live_mcp_catalog() {
+    let f = Fixture::new();
+    f.mcp(true, json!({
+        "credential":{"command":"/does/not/exist","sensitive_env":{"TOKEN":"$REQUIRED_KEY"}},
+        "connection":{"command":"/does/not/exist","selection":["echo"]},
+        "unused":{"command":"must-never-spawn","selection":[],"sensitive_env":{"TOKEN":"$IGNORED_KEY"}}
+    }));
+    let runtime = compose_admitted(&f.resolve()).await.unwrap();
+    runtime.shutdown().await.unwrap();
 }
 
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test]
-async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_it() {
+async fn workflow_discovery_is_cold_and_admission_prepares_only_selected_sources() {
     use crate::capabilities::selection::{SourceResolutionFailure, ToolSelectionError};
     use crate::runtime::workflow::{WorkflowDependencyFailure, WorkflowId, WorkflowRunError};
     use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
@@ -1775,12 +1776,6 @@ async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_i
         workflow.replace(offline, &healthy),
     )
     .unwrap();
-    f.project(json!({"agent": {
-        "tools": {"native": {"read":"direct"}, "sources": {
-            "offline": {"exposure": "code_mode", "selection": "all"},
-            "healthy": {"exposure": "code_mode", "selection": "all"}
-        }}, "workflows": ["example", "sibling"]
-    }}));
 
     let launch = f.resolve();
     let controller = super::session_controller::SessionController::open(&launch.runtime_root)
@@ -1791,10 +1786,49 @@ async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_i
     let resources = product.runtime().runtime_resources();
     let broken = WorkflowId::parse("example").unwrap();
     let sibling = WorkflowId::parse("sibling").unwrap();
+    assert_eq!(fixture.control.catalog_reads(), 0);
+    assert_eq!(fixture.control.accepted_calls(), 0);
+    assert!(resources.workflows().executable(&sibling).is_err());
+    let snapshot = product.capability().current_snapshot();
+    let directory = product.capability().build_code_directory(&snapshot);
+    let catalog = directory.review_capabilities();
+    for name in ["workflow__example", "workflow__sibling"] {
+        assert!(
+            catalog["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool == name),
+            "{catalog}"
+        );
+    }
+    let signal = crate::runtime::CancellationSignal::default();
+    let admitted = crate::runtime::workflow::InvocationResources::prepare(
+        product.capability(),
+        &resources,
+        &sibling,
+        crate::runtime::ApprovalMode::FullAccess,
+        &signal,
+    )
+    .await
+    .unwrap();
+    assert!(admitted.snapshot.workflows().executable(&sibling).is_ok());
+    assert!(admitted.snapshot.workflows().get(&broken).is_none());
+    assert_eq!(fixture.control.catalog_reads(), 1);
+    assert_eq!(fixture.control.accepted_calls(), 0);
+    assert!(resources.workflows().executable(&sibling).is_err());
+    drop(admitted);
     let Err(WorkflowRunError::Disabled { diagnostics, .. }) =
-        resources.workflows().executable(&broken)
+        crate::runtime::workflow::InvocationResources::prepare(
+            product.capability(),
+            &resources,
+            &broken,
+            crate::runtime::ApprovalMode::FullAccess,
+            &signal,
+        )
+        .await
     else {
-        panic!("no part of a Workflow with an unavailable dependency may execute");
+        panic!("a missing dependency must block every node");
     };
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].path, "block.nodes.required.selector");
@@ -1805,37 +1839,23 @@ async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_i
             ..
         })
     ));
-    assert!(resources.workflows().executable(&sibling).is_ok());
-    let snapshot = product.capability().current_snapshot();
-    let tools = snapshot.tool_registry().definitions();
-    for name in ["read", "sibling", crate::tools::code_mode::NAME] {
-        assert!(tools.iter().any(|tool| tool.name == name), "missing {name}");
-    }
-    assert!(!tools.iter().any(|tool| tool.name == "example"));
-    let directory = product.capability().build_code_directory(&snapshot);
-    let catalog = directory.review_capabilities();
-    let pending = catalog["pending_mcp"].as_object().unwrap();
-    assert!(pending.is_empty());
-    let echo = format!("mcp__healthy__{}", fixture.control.echo().replace('-', "_"));
-    assert!(
-        catalog["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool == &echo)
-    );
-    assert_eq!(fixture.control.catalog_reads(), 1);
     assert_eq!(fixture.control.accepted_calls(), 0);
     product.shutdown().await.unwrap();
 
     configure(false);
-    let error = compose_admitted_with_controller(&f.resolve(), &controller)
+    let product = compose_admitted_with_controller(&f.resolve(), &controller)
         .await
-        .unwrap_err();
+        .unwrap();
+    let resources = product.runtime().runtime_resources();
+    assert!(resources.workflows().executable(&broken).is_err());
     assert!(
-        error.to_string().contains("Code Mode source offline"),
-        "{error}"
+        resources.workflows().entries()[&sibling]
+            .request()
+            .is_some()
     );
+    assert!(resources.workflows().entries()[&broken].request().is_none());
+    assert_eq!(fixture.control.accepted_calls(), 0);
+    product.shutdown().await.unwrap();
     fixture.shutdown().await;
 }
 
@@ -1853,19 +1873,19 @@ async fn unavailable_code_mode_source_keeps_its_required_hook_fail_closed() {
         true,
         json!({
             "offline": {"command":"/does/not/exist"},
-            "healthy": {"url":fixture.endpoint}
+            "healthy": {"url":fixture.endpoint, "selection":[fixture.control.echo()]}
         }),
     );
-    f.user(json!({
-        "agent": {"model": {"model":"host/one"}, "tools": {
-            "native": {"read":"direct"}, "sources": {
-                "offline": {"exposure": "code_mode", "selection": "all"},
-                "healthy": {"exposure": "direct", "selection": [fixture.control.echo()]}
-            }
-        }},
-        "hooks": [{"id":"required", "phase":"user_prompt_submit", "deadline_seconds":1,
-            "handler":{"type":"mcp_tool", "server":"offline", "tool":"decide", "arguments":{}}}]
-    }));
+    let hooks = f.host.home_directory.join("rustx/.agents/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(
+        hooks.join("required.toml"),
+        r#"phase = "user_prompt_submit"
+deadline_seconds = 1
+handler = { type="mcp_tool", server="offline", tool="decide", arguments={} }
+"#,
+    )
+    .unwrap();
     let launch = f.resolve();
     let config = launch.config();
     assert!(crate::runtime::hooks::mcp_authority(config, &config.hooks[0]).is_some());
@@ -1879,18 +1899,11 @@ async fn unavailable_code_mode_source_keeps_its_required_hook_fail_closed() {
     ));
     assert_eq!(
         availability[&ToolSourceId::Mcp(healthy.clone())],
-        CapabilitySourceState::Ready
+        CapabilitySourceState::Unprepared
     );
     let snapshot = product.capability().current_snapshot();
     assert!(snapshot.hook_mcp_binding(&offline).is_none());
-    let sibling = crate::tools::mcp::mcp_tool_id(&healthy, &fixture.control.echo());
-    assert!(
-        snapshot
-            .tool_registry()
-            .definitions()
-            .iter()
-            .any(|tool| tool.id.as_str() == sibling)
-    );
+    assert!(snapshot.mcp_servers().contains_key(&healthy));
     let result = product
         .runtime()
         .submit_inbound(vec![UserContentBlock::Text(TextBlock {
@@ -1900,7 +1913,7 @@ async fn unavailable_code_mode_source_keeps_its_required_hook_fail_closed() {
     assert!(
         matches!(result, Err(InboundAdmissionError::HookGate { reason }) if reason.contains("authorized current tool contract"))
     );
-    assert_eq!(fixture.control.catalog_reads(), 1);
+    assert_eq!(fixture.control.catalog_reads(), 0);
     assert_eq!(fixture.control.accepted_calls(), 0);
     product.shutdown().await.unwrap();
     fixture.shutdown().await;
@@ -1991,17 +2004,14 @@ async fn cfg233_http_credential_failure_redacts_peer_echo_and_configuration() {
         socket.write_all(format!("HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
     });
     f.mcp(true, json!({"authenticated":{"url":format!("http://{endpoint}/mcp"),"sensitive_headers":{"Authorization":"$AUTH"}}}));
-    f.user(json!({ "agent": {"model": {"model":"host/one"}, "tools": {"sources":{"authenticated":{"exposure":"direct","selection":"all"}}}}}));
+    f.user(json!({ "agent": {"model": {"model":"host/one"}}}));
     let launch = f.resolve();
-    let error = compose_admitted(&launch).await.unwrap_err();
+    let mut plan = super::probes::plan(&launch, false);
+    plan.hooks.credentials = Some(f.credentials.clone());
+    let error =
+        super::probes::execute(&launch, &plan, crate::runtime::CancellationSignal::new()).await;
     peer.await.unwrap();
-    let LocalRuntimeError::Capability { detail } = &error else {
-        panic!("failed authentication must reject Direct admission: {error:?}");
-    };
-    assert!(
-        detail.contains("SourceUnavailable") && detail.contains("authenticated"),
-        "{detail}"
-    );
+    assert_eq!(error[1].state, super::probes::ProbeState::Failed);
     assert!(!format!("{error:?} {launch:?}").contains(SENTINEL));
     assert!(
         !serde_json::to_string(launch.config())
@@ -2016,7 +2026,7 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
     f.role(
         true,
         "role",
-        json!({"description":"old","skills":["old"]}),
+        json!({"description":"old","capabilities":["terminal"]}),
         "User body",
     );
     f.role(false, "role", json!({"description":"new"}), "Project body");
@@ -2024,10 +2034,10 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
     assert_eq!(builtin.config.agent_id.as_str(), "rustx");
     assert_eq!(builtin.provenance["agent_id"], Origin::Builtin);
     f.mcp(true, json!({"service":{"command":"old-command","args":["old"]},"retained":{"command":"retained"}}));
-    f.user(json!({"agent_id": "user", "environment": {"USER_ENTRY":"one","REPLACED":"old"},  "subagents": {}, "agent": {"model": {"model":"host/one", "profile":"custom"}, "tools": {"native": {"read":"direct","bash":"direct"}}}}));
+    f.user(json!({"agent_id": "user", "environment": {"USER_ENTRY":"one","REPLACED":"old"},  "subagents": {}, "agent": {"model": {"model":"host/one", "profile":"custom"}}}));
     f.mcp(false, json!({"service":{"command":"new-command"}}));
     f.project(
-        json!({"environment": {"REPLACED":"new"},  "subagents": {}, "agent": {"model": {"model":"host/two"}, "tools": {"native": {}}}}),
+        json!({"environment": {"REPLACED":"new"},  "subagents": {}, "agent": {"model": {"model":"host/two"}}}),
     );
     let resolved = f.resolve();
     assert!(matches!(
@@ -2035,27 +2045,21 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
         Origin::Workspace { .. }
     ));
     assert_eq!(resolved.config.agent_id.as_str(), "user");
-    assert_eq!(
-        resolved
-            .config
-            .agent
-            .tools
-            .native
+    assert!(
+        !resolved
+            .provenance
             .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        ["bash", "read"]
+            .any(|key| key.starts_with("agent.tools"))
     );
-    assert!(matches!(
-        resolved.provenance["agent.tools.native.read"],
-        Origin::User { .. }
-    ));
     assert_eq!(resolved.config.environment.len(), 2);
     assert_eq!(resolved.config.environment["REPLACED"], "new");
     let service =
         &resolved.config.mcp_servers[&crate::runtime::identity::McpServerId::new("service")];
     assert!(service.args.is_empty(), "whole service replacement");
-    let role = resolved.subagents.definitions().next().unwrap();
+    let role = resolved
+        .subagents
+        .get(&crate::runtime::subagent::SubagentName::parse("role").unwrap())
+        .unwrap();
     assert!(role.skills().is_empty(), "whole role replacement");
     assert_eq!(role.instructions(), "Project body");
     let source =
@@ -2063,7 +2067,7 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
     assert_eq!(source.layer, "workspace");
     assert_eq!(
         source.overridden.as_ref().unwrap(),
-        &f.host.config_directory.join(".agents/agents/role.toml")
+        &f.host.config_directory.join(".agents/agents/role.md")
     );
     f.request.model = Some("host/one".into());
     let cli = f.resolve();
@@ -2078,13 +2082,10 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
     assert_eq!(empty.config.environment.len(), 2);
     assert_eq!(empty.config.environment["REPLACED"], "old");
     assert_eq!(empty.config.mcp_servers.len(), 2);
+    assert_eq!(empty.config.agent.agents, resolved.config.agent.agents);
     assert_eq!(
-        empty.config.agent.agents,
-        [] as [crate::runtime::subagent::catalog::SubagentName; 0]
-    );
-    assert_eq!(
-        empty.config.agent.tools.native.keys().collect::<Vec<_>>(),
-        ["bash", "read"]
+        empty.config.agent.tools.native,
+        resolved.config.agent.tools.native
     );
 }
 
@@ -2104,9 +2105,7 @@ fn optional_explicit_malformed_and_typed_rejections_are_distinct() {
         std::fs::write(f.host.launch_directory.join("rustx.toml"), text).unwrap();
         assert!(resolve(&f.request, &f.host).is_err(), "{text}");
     }
-    f.project(
-        json!({"agent":{"skills":[]}, "context":{"summary_output_cap":{"mode":"model_limit"}}}),
-    );
+    f.project(json!({"context":{"summary_output_cap":{"mode":"model_limit"}}}));
     assert!(
         resolve(&f.request, &f.host)
             .unwrap_err()
@@ -2137,7 +2136,7 @@ fn explicit_user_config_rebinds_only_the_source_document() {
     let after = f.resolve();
     assert_eq!(before.runtime_root, after.runtime_root);
     assert_eq!(before.agent_root, after.agent_root);
-    assert_eq!(after.subagents.definitions().count(), 2);
+    assert_eq!(after.subagents.len(), 4);
     assert_eq!(
         after.role_sources[&crate::runtime::subagent::SubagentName::parse("user").unwrap()]
             .selected,
@@ -2239,13 +2238,20 @@ async fn minimal_native_composition_and_frozen_launch_ignore_later_config_edits(
     f.project(json!({"agent": {"model": {"model":"missing/model"}}}));
     let product = compose_admitted(&launch).await.unwrap();
     assert_eq!(
-        product.runtime().runtime_resources().subagents().names(),
-        [] as [&crate::runtime::subagent::catalog::SubagentName; 0]
+        product
+            .runtime()
+            .runtime_resources()
+            .subagents()
+            .names()
+            .iter()
+            .map(|name| name.as_str())
+            .collect::<Vec<_>>(),
+        ["explore", "general-purpose"]
     );
     assert_eq!(launch.config.initial_model().model.to_string(), "host/one");
     assert_eq!(launch.config.agent_id.as_str(), "rustx");
     assert!(launch.config.mcp_servers.is_empty());
-    assert_eq!(launch.config.agent.skills, None);
+
     product.shutdown().await.unwrap();
     assert!(
         resolve(&f.request, &f.host).is_err(),
@@ -2271,7 +2277,7 @@ async fn resolution_and_composition_failures_preserve_published_session_selectio
     f.project(json!({"agent": {"skills": ["missing-skill"]}}));
     assert!(
         analyze(&f.request, &f.host).is_err(),
-        "selected invalid resources reject prospective admission"
+        "removed skill restrictions require manual repair"
     );
     assert_eq!(before, std::fs::read(&catalog).unwrap());
 }
@@ -2389,7 +2395,7 @@ fn non_utf8_workspace_identity_is_not_lossy() {
 }
 
 #[test]
-fn duplicate_role_definitions_and_invalid_lower_layer_cannot_be_hidden() {
+fn obsolete_role_allowlists_and_invalid_lower_layer_cannot_be_hidden() {
     let f = Fixture::new();
     std::fs::write(
         f.host.launch_directory.join("rustx.toml"),
@@ -2405,7 +2411,7 @@ agents = ["role", "role"]
     assert!(
         resolve(&f.request, &f.host)
             .unwrap_err()
-            .contains("duplicate")
+            .contains("agent.agents")
     );
     f.user(json!({"context": {"unknown":true}, "agent": {"model": {"model":"host/one"}}}));
     f.project(json!({"environment":{"PROJECT_ENTRY":"value"}}));
@@ -2419,7 +2425,7 @@ agents = ["role", "role"]
     assert!(
         resolve(&f.request, &f.host)
             .unwrap_err()
-            .contains("duplicate")
+            .contains("agent.agents")
     );
     f.user(json!({"agent": {"model": {"model":"host/one"}}}));
     f.project(
@@ -2438,7 +2444,10 @@ fn workspace_authors_approval_mode_without_granting_root_tools() {
         resolved.config.approval_mode,
         crate::runtime::ApprovalMode::Plan
     );
-    assert!(resolved.config.agent.tools.native.is_empty());
+    assert_eq!(
+        resolved.config.agent.tools.native,
+        super::config::builtin_root_profile().tools.native
+    );
     assert!(matches!(
         resolved.provenance["approval_mode"],
         Origin::Workspace { .. }
@@ -2467,7 +2476,7 @@ async fn root_rejects_supplemental_guidance_and_retains_named_agent_discovery() 
     f.role(
         true,
         "reader",
-        json!({"description":"User reader", "tools":{"native": {"read":"direct"}}}),
+        json!({"description":"User reader", "capabilities":["read"]}),
         "User instructions",
     );
     let launch = f.resolve();
@@ -2478,8 +2487,7 @@ async fn root_rejects_supplemental_guidance_and_retains_named_agent_discovery() 
             .runtime()
             .runtime_resources()
             .subagents()
-            .definitions()
-            .next()
+            .get(&crate::runtime::subagent::SubagentName::parse("reader").unwrap())
             .unwrap()
             .instructions(),
         "User instructions"
@@ -2505,7 +2513,7 @@ async fn launch_freezes_discovered_skills_with_workspace_precedence() {
         )
         .unwrap();
     }
-    f.project(json!({"agent":{"tools":{"native": {"read":"direct"}}}}));
+    f.project(json!({}));
     let launch = f.resolve();
     let shared = launch
         .inspection
@@ -2737,12 +2745,14 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
     let f = Fixture::new();
     f.mcp(
         false,
-        json!({"optional": {"command": "must-never-spawn", "env": {"TOKEN": "SECRET_SOURCE_ENV"}}}),
+        json!({"optional": {"command": "must-never-spawn","selection":["inspect"], "env": {"TOKEN": "SECRET_SOURCE_ENV"}}}),
     );
-    f.project(json!({
-        "agent": {"tools": {"native": {"read":"direct"}, "sources": {"optional": {"exposure":"direct","selection":["inspect"]}}}, "skills": "all", "workflows": ["example"]}
-    }));
-    f.role(false, "reviewer", json!({"description":"Review", "tools":{"native": {"read":"direct"},"sources":{"absent":{"exposure":"direct","selection":["inspect"]}}}, "skills":["review"]}), "SECRET_AGENT_BODY");
+    f.role(
+        false,
+        "reviewer",
+        json!({"description":"Review", "capabilities":["read","extensions"]}),
+        "SECRET_AGENT_BODY",
+    );
     for root in [
         &f.host.home_directory.join("rustx"),
         &f.host.launch_directory,
@@ -2778,7 +2788,14 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
             .iter()
             .map(|tool| tool.name.as_str())
             .collect::<Vec<_>>(),
-        ["read"]
+        [
+            "ask_user_question",
+            "bash",
+            "edit",
+            "present",
+            "read",
+            "write"
+        ]
     );
 
     assert!(matches!(
@@ -2801,12 +2818,15 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
     );
     assert!(matches!(
         facts.workflows.values().next().unwrap(),
-        WorkflowInspection::Disabled(_)
+        WorkflowInspection::Unprepared(reasons) if reasons.len() == 1 && reasons[0].path == "block.nodes.inspect.selector"
     ));
-    let named = facts.agents.values().next().unwrap();
-    assert_eq!(named.tools[0].name, "read");
+    let named = &facts.agents[&crate::runtime::subagent::SubagentName::parse("reviewer").unwrap()];
+    assert!(named.tools.iter().any(|tool| tool.name == "read"));
     assert_eq!(named.skills[0].source, SkillSource::Workspace);
-    assert_eq!(named.diagnostics.len(), 1);
+    assert_eq!(
+        named.diagnostics,
+        [] as [crate::runtime::agent_profile::AgentProfileDiagnostic; 0]
+    );
     let expected = serde_json::to_value(facts).unwrap();
     for _ in 0..3 {
         let ((again, candidate), effects) = super::static_effects::measure(|| {
@@ -2849,7 +2869,7 @@ fn cfg275_committed_end_to_end_example_uses_final_authoring_and_offline_admissio
     let main = launch.inspection.main.as_ref().unwrap();
     assert!(main.tools.iter().any(|tool| tool.name == "read"));
     assert_eq!(launch.inspection.workflows.len(), 2);
-    assert_eq!(launch.inspection.agents.len(), 4);
+    assert_eq!(launch.inspection.agents.len(), 6);
 }
 
 mod plugin_resolution;

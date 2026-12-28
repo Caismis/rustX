@@ -42,15 +42,42 @@ async fn global_guidance_uses_its_own_revision_and_cannot_be_written_by_a_worksp
     let workspace = SourceTarget::Workspace {
         directory: fixture.workspaces[0].clone(),
     };
-    assert!(
+    let sources = fixture.manager.source_settings(&workspace).await.unwrap();
+    assert_eq!(
+        sources.global_guidance.unwrap().authored.as_deref(),
+        Some("Edited outside the WebUI")
+    );
+    let project = sources.workspace_guidance.unwrap();
+    assert_eq!(project.path, fixture.workspaces[0].join("AGENTS.md"));
+    let update = SourceMutation::WorkspaceGuidance {
+        document: Some("Workspace only".into()),
+    };
+    let saved = fixture
+        .manager
+        .write_source_settings(&workspace, project.revision.clone(), update.clone())
+        .await
+        .unwrap();
+    assert!(matches!(
         fixture
             .manager
-            .source_settings(&workspace)
-            .await
-            .unwrap()
-            .global_guidance
-            .is_none()
+            .write_source_settings(&workspace, project.revision, update)
+            .await,
+        Err(SourceSettingsError::Source(SettingsError::Conflict { .. }))
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&project.path).unwrap(),
+        "Workspace only"
     );
+    fixture
+        .manager
+        .write_source_settings(
+            &workspace,
+            saved.revision,
+            SourceMutation::WorkspaceGuidance { document: None },
+        )
+        .await
+        .unwrap();
+    assert!(!project.path.exists());
     assert!(matches!(
         fixture
             .manager
@@ -157,8 +184,8 @@ async fn c01_c02_c03_zero_session_source_authority_is_inert_and_isolated() {
                     &target,
                     revision,
                     SourceMutation::Config {
-                        mutation: ConfigMutation::NativeTools {
-                            authored: Some(std::collections::BTreeMap::new()),
+                        mutation: ConfigMutation::Description {
+                            authored: Some("updated".into()),
                         },
                     },
                 )
@@ -360,17 +387,7 @@ async fn c04_workspace_override_empty_and_removal_keep_distinct_source_intent() 
             directory: f.workspaces[0].clone(),
         };
         let original = f.manager.source_settings(&target).await.unwrap();
-        for authored in [
-            Some(
-                [(
-                    "read".into(),
-                    crate::capabilities::selection::SourceExposure::Disabled,
-                )]
-                .into(),
-            ),
-            Some(std::collections::BTreeMap::new()),
-            None,
-        ] {
+        for authored in [Some("review".to_owned()), Some(String::new()), None] {
             let before = f.manager.source_settings(&target).await.unwrap();
             let after = f
                 .manager
@@ -378,7 +395,7 @@ async fn c04_workspace_override_empty_and_removal_keep_distinct_source_intent() 
                     &target,
                     before.workspace.unwrap().revision,
                     SourceMutation::Config {
-                        mutation: ConfigMutation::NativeTools {
+                        mutation: ConfigMutation::Description {
                             authored: authored.clone(),
                         },
                     },
@@ -399,12 +416,11 @@ async fn c04_workspace_override_empty_and_removal_keep_distinct_source_intent() 
                     .authored
                     .unwrap()
                     .agent
-                    .and_then(|a| a.tools)
-                    .and_then(|t| t.native),
+                    .and_then(|a| a.description),
                 authored
             );
-            let resolved = after.resolved.unwrap().agent.unwrap().tools.unwrap().native;
-            let mut expected = original
+            let resolved = after.resolved.unwrap().agent.unwrap().description;
+            let inherited = original
                 .user
                 .authored
                 .as_ref()
@@ -412,14 +428,9 @@ async fn c04_workspace_override_empty_and_removal_keep_distinct_source_intent() 
                 .agent
                 .as_ref()
                 .unwrap()
-                .tools
-                .as_ref()
-                .unwrap()
-                .native
-                .clone()
-                .unwrap();
-            expected.extend(authored.unwrap_or_default());
-            assert_eq!(resolved, Some(expected));
+                .description
+                .clone();
+            assert_eq!(resolved, authored.or(inherited));
         }
         assert!(f.manager.registry.0.lock().unwrap().entries.is_empty());
     })
@@ -468,19 +479,12 @@ async fn c11_c12_model_selection_and_source_authoring_have_disjoint_durable_owne
         let after = f.manager.source_settings(&target).await.unwrap();
         assert_eq!(after.user, sources.user);
         assert_eq!(after.workspace, sources.workspace);
-        std::fs::write(f.workspaces[0].join("AGENTS.md"), "new source guidance").unwrap();
         f.manager
             .write_source_settings(
                 &target,
-                after.workspace.unwrap().revision,
-                SourceMutation::Config {
-                    mutation: ConfigMutation::ProjectGuidance {
-                        authored: Some(
-                            crate::local_runtime::config::AgentProjectInstructionsDocument {
-                                inherit: true,
-                            },
-                        ),
-                    },
+                after.workspace_guidance.unwrap().revision,
+                SourceMutation::WorkspaceGuidance {
+                    document: Some("new source guidance".into()),
                 },
             )
             .await

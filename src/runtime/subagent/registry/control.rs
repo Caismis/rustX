@@ -177,6 +177,7 @@ impl SubagentRegistry {
         if let Some(hook) = cancellation_boundary_hook {
             hook.wait();
         }
+        let mut workflow_child = None;
         let (snapshot, deadline_task) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(&index) = state.index.get(subagent_id) else {
@@ -199,6 +200,9 @@ impl SubagentRegistry {
             ) {
                 record.lifecycle = SubagentLifecycle::Cancelling;
                 record.cancel_reason = Some(reason);
+                if record.ownership == crate::events::types::SubagentOwnershipKind::Workflow {
+                    workflow_child = Some(record.child_conversation_id.clone());
+                }
                 record.steer_tickets.clear();
                 if let Some(control) = &record.control {
                     let _ = control.send(super::super::process::DriverCommand::Cancel { reason });
@@ -208,6 +212,9 @@ impl SubagentRegistry {
             (project(&state.records[index]), deadline_task)
         };
         abort_deadline_task(deadline_task);
+        if let Some(conversation) = workflow_child {
+            let _ = self.cancel_workflow_jobs(&conversation, reason);
+        }
         Ok(Some(snapshot))
     }
 

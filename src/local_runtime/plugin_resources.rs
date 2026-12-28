@@ -15,22 +15,6 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PluginRootPolicy {
-    pub enabled: bool,
-    pub code_mode: bool,
-}
-
-impl Default for PluginRootPolicy {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            code_mode: false,
-        }
-    }
-}
-
 pub type PluginPackageLayers = BTreeMap<PluginBindingKey, PluginPackageLayer>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -39,8 +23,6 @@ pub struct PluginPackageLayer {
     /// Omitted for Workspace exclusions on an inherited User binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub root: Option<PluginRootPolicy>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub disabled_resources: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,6 +45,13 @@ pub struct PluginSourceSelector {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PluginMcpPolicy {
+    /// Raw ordinary method names. An empty set reserves the service for independent uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<std::collections::BTreeSet<String>>,
+    /// Allow MCP resource operations and application reads.
+    #[serde(default)]
+    pub resources: bool,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<ResourcePermissionSet>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -112,7 +101,6 @@ impl PluginCandidate {
 
 #[derive(Debug, Clone)]
 pub struct EffectivePlugin {
-    pub root: PluginRootPolicy,
     pub provenance: PluginProvenance,
     pub disabled_resources: std::collections::BTreeSet<String>,
     pub cache_key: PluginCacheKey,
@@ -211,12 +199,11 @@ impl PluginBindingSet {
                 let exclusions = workspace
                     .get(&binding)
                     .filter(|layer| layer.enabled.is_none());
-                // Only pause the winning inherited binding. A Session pin must
-                // still match the untouched User policy in the lower layers.
-                if exclusions.is_some_and(|layer| layer.disabled_resources.contains("package"))
-                    && let PluginCandidate::Authored { policy, .. } = &mut candidate
-                {
-                    policy.enabled = Some(false);
+                if exclusions.is_some_and(|layer| layer.disabled_resources.contains("package")) {
+                    match &mut candidate {
+                        PluginCandidate::Authored { policy, .. } => policy.enabled = Some(false),
+                        PluginCandidate::Session(value) => *value = SessionPluginOverride::Disabled,
+                    }
                 }
                 let (state, diagnostics) = resolve_candidate(
                     catalogs,
@@ -358,7 +345,6 @@ impl PluginBindingSet {
     pub fn same_capabilities(&self, other: &Self) -> bool {
         type Identity<'a> = (
             &'a PluginBindingKey,
-            PluginRootPolicy,
             &'a PluginCacheKey,
             &'a BTreeMap<String, PluginMcpPolicy>,
             &'a std::collections::BTreeSet<String>,
@@ -367,7 +353,6 @@ impl PluginBindingSet {
         fn identity(plugin: &EffectivePlugin) -> Identity<'_> {
             (
                 &plugin.provenance.binding,
-                plugin.root,
                 &plugin.cache_key,
                 &plugin.mcp,
                 &plugin.disabled_resources,
@@ -499,9 +484,18 @@ fn resolve_candidate(
                 *scope == reference.source.scope && binding == &reference.source.binding,
                 |selector| matches_selector(selector, &reference),
             );
-            (policy.enabled == Some(true) && matches).then_some(policy)
+            matches.then_some(policy)
         })
     });
+    if policy.is_some_and(|layer| layer.enabled == Some(false)) {
+        return (
+            PluginBindingState::Disabled,
+            vec![binding_diagnostic(
+                PluginDiagnosticCode::Disabled,
+                "Plugin is disabled by the installation owner",
+            )],
+        );
+    }
     let mut disabled_resources = policy.map_or_default(|p| p.disabled_resources.clone());
     if let (Some(_), Some(layer)) = (policy, exclusions) {
         disabled_resources.extend(
@@ -512,16 +506,7 @@ fn resolve_candidate(
                 .cloned(),
         );
     }
-    let mut root = exclusions
-        .and_then(|layer| layer.root)
-        .or_else(|| policy.and_then(|layer| layer.root))
-        .unwrap_or_default();
-    // A Session pin selects this installation without relaxing its call mode or component policy.
-    if pin.is_some() {
-        root.enabled = true;
-    }
     let effective = EffectivePlugin {
-        root,
         provenance: PluginProvenance {
             binding: binding.clone(),
             reference: reference.clone(),

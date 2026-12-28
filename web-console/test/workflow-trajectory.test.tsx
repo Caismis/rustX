@@ -9,7 +9,7 @@ import { refreshTrace } from '../src/client/trace';
 import { useWorkflowNodes } from '../src/app/trajectory/useWorkflowNodes';
 import { translator } from '../src/locale/translation';
 import { workflowTraceFixture } from './workflow-trace-fixture';
-import type { CheckpointPage } from '../../protocol/app-server/v104';
+import type { CheckpointPage } from '../../protocol/app-server/v106';
 import { WorkflowRunCanvasContext } from '../src/app/workflows/run-canvas/context';
 
 afterEach(() => {
@@ -26,7 +26,21 @@ it('pairs repeated workflow names only by native call and Step and removes their
   const items = trajectoryItems(tx, projectTrajectory(tx, cache.page.records));
   expect(items.filter((item) => 'record' in item && item.record.kind === 'workflow')).toHaveLength(0);
   const wrong = { ...roots[0], location: { attempt_id: 'other-attempt', step_id: '1' } };
-  expect(workflowCalls([calls[0], wrong]).size).toBe(0);
+  const unmatched = workflowCalls([calls[0], wrong]);
+  expect(unmatched.has(calls[0].id)).toBe(false);
+  expect(unmatched.get(wrong.id)).toBe(wrong);
+});
+
+it('keeps each workflow started by the same script independently inspectable', () => {
+  const { roots, calls } = workflowTraceFixture(3), tx = translator('en');
+  const program = { ...calls[0], tool: { ...calls[0].tool!, tool_id: 'tool-codemode', name: 'codemode' } };
+  const runs = roots.map(root => ({ ...root, originating_tool_call_id: program.tool.call_id }));
+  const records = [program, ...runs];
+  const matched = workflowCalls(records);
+  expect(matched.has(program.id)).toBe(false);
+  for (const run of runs) expect(matched.get(run.id)).toBe(run);
+  const items = trajectoryItems(tx, projectTrajectory(tx, records));
+  expect(items.flatMap(item => 'record' in item ? [item.record.id] : [])).toEqual(records.map(record => record.id));
 });
 
 it('does not read closed workflows, then reads every native node page once in admission order', async () => {

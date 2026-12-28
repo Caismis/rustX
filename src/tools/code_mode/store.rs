@@ -93,9 +93,10 @@ impl Batch {
                 }
             }
         };
+        let index = usize::from(super::native_receipts(&result.content).is_some());
         result
             .content
-            .insert(0, ToolResultContent::Text(TextBlock { text: heading }));
+            .insert(index, ToolResultContent::Text(TextBlock { text: heading }));
         changed
     }
 
@@ -178,6 +179,22 @@ mod tests {
                 ("kept".into(), json!([true, null]))
             ]
             .into()
+        );
+    }
+
+    #[test]
+    fn settlement_preserves_the_native_receipt_before_the_heading() {
+        let mut batch = Batch::new(Values::new(), 1);
+        batch.invocation(0).stage(StoreChanges::default()).unwrap();
+        let mut result = terminal(ToolExecutionStatus::Success);
+        let receipt = ToolResultContent::Json {
+            value: json!({"native_receipts":{"1":{"tool_id":"tool-todo_write"}},"omitted":false}),
+        };
+        result.content.push(receipt.clone());
+        batch.settle(0, &mut result, None);
+        assert_eq!(result.content[0], receipt);
+        assert!(
+            matches!(&result.content[1], ToolResultContent::Text(block) if block.text == "Script completed")
         );
     }
 

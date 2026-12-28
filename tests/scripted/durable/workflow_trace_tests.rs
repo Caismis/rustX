@@ -39,6 +39,7 @@ mod tests {
             append_workflow_event(&store, &format!("wf-trace-{ordinal}"), event)
         };
         let start = append(E::WorkflowStarted {
+            deadline: None,
             tool_call_id: None,
             workflow_id: workflow_id.clone(),
             run_id: run.clone(),
@@ -144,6 +145,7 @@ mod tests {
             append_workflow_event(&owner, &format!("reopen-node-{ordinal}"), event)
         };
         let start = append(E::WorkflowStarted {
+            deadline: None,
             tool_call_id: None,
             workflow_id: WorkflowId::parse("reopened").unwrap(),
             run_id: started.block.run.clone(),
@@ -228,6 +230,7 @@ mod tests {
             append_workflow_event(&owner, &id, event)
         };
         let start = append(E::WorkflowStarted {
+            deadline: None,
             tool_call_id: None,
             workflow_id: workflow_id.clone(),
             run_id: first.block.run.clone(),
@@ -248,6 +251,7 @@ mod tests {
             task_name: None,
             parent_agent_id: AgentId::new("parent"),
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             subagent_id: subagent_1.clone(),
             child_agent_id: child_agent_1.clone(),
             child_conversation_id: crate::durable::sqlite::test_support::child_conversation_id(
@@ -290,6 +294,7 @@ mod tests {
             task_name: None,
             parent_agent_id: AgentId::new("parent"),
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             subagent_id: subagent_2.clone(),
             child_agent_id: child_agent_2.clone(),
             child_conversation_id: crate::durable::sqlite::test_support::child_conversation_id(
@@ -383,6 +388,7 @@ mod workflow_tests {
         let mut run = WorkflowRunId {
             conversation_id: conversation.clone(),
             origin: WorkflowRunOrigin::Tool {
+                occurrence: None,
                 attempt_id: AttemptId::new("\"".repeat(256)),
             },
             invocation: 1,
@@ -396,6 +402,7 @@ mod workflow_tests {
                         &format!("locate-run-{ordinal}"),
                         None,
                         RuntimeEvent::WorkflowStarted {
+                            deadline: None,
                             tool_call_id: None,
                             workflow_id: workflow_id.clone(),
                             run_id: run.clone(),
@@ -491,6 +498,7 @@ mod workflow_tests {
             .run;
         run.conversation_id = conversation.clone();
         run.origin = WorkflowRunOrigin::Tool {
+            occurrence: None,
             attempt_id: AttemptId::new("\"".repeat(256)),
         };
         run.invocation = 9;
@@ -502,6 +510,7 @@ mod workflow_tests {
                     "start-only-1",
                     None,
                     RuntimeEvent::WorkflowStarted {
+                        deadline: None,
                         tool_call_id: None,
                         workflow_id: workflow_id.clone(),
                         run_id: run.clone(),
@@ -564,6 +573,7 @@ mod workflow_tests {
             }
         };
         append(RuntimeEvent::WorkflowStarted {
+            deadline: None,
             tool_call_id: None,
             workflow_id: WorkflowId::parse("exact_visit").unwrap(),
             run_id: instance.block.run.clone(),
@@ -668,6 +678,7 @@ mod workflow_tests {
                     "max-depth-start",
                     None,
                     E::WorkflowStarted {
+                        deadline: None,
                         tool_call_id: None,
                         workflow_id: workflow_id.clone(),
                         run_id: run.clone(),

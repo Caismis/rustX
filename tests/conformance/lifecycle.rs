@@ -225,7 +225,7 @@ fn emulator_models_json(emulator: &ProviderEmulator) -> String {
 }
 
 fn emulator_session_json() -> String {
-    toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-headless", "agent": {"model": {"model": format!("emulator/{CHAT_MODEL}")}, "tools": {"native": {"read": "direct", "bash": "direct"}}, "context": {"time": {"enabled": true}}}}))
+    toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-headless", "agent": {"model": {"model": format!("emulator/{CHAT_MODEL}")}, "context": {"time": {"enabled": true}}}}))
     .unwrap()
 }
 

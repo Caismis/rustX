@@ -1,6 +1,6 @@
 import { duplicateFragment } from '../src/app/workflows/document/clipboard';
 import { expect, it } from 'vitest';
-import type { WorkflowAnalysisQuery, WorkflowAnalysisReport, WorkflowEditorMetadata } from '../../protocol/app-server/v104';
+import type { WorkflowAnalysisQuery, WorkflowAnalysisReport, WorkflowEditorMetadata } from '../../protocol/app-server/v106';
 import { WorkflowAnalysisSession, type AnalysisInput } from '../src/app/workflows/document/analysis';
 import { CommandRejected, renameNode } from '../src/app/workflows/document/commands';
 import { renameNodePresentation } from '../src/app/workflows/document/presentation';
@@ -15,7 +15,7 @@ const empty = { outputs: [], references: [], selected: null, diagnostic: null, i
 function scripted() {
   const pending: { id: string; generation: string; query?: WorkflowAnalysisQuery; result: ReturnType<typeof deferred<WorkflowAnalysisReport>> }[] = [];
   const port: WorkflowScopePort = {
-    endpoint: 'ws://fixture/', scope: { kind: 'user' }, enable: () => new Promise(() => {}), list: () => new Promise(() => {}), read: () => new Promise(() => {}), check: () => new Promise(() => {}), write: () => new Promise(() => {}), toolCatalog: async () => ({ sources: [] }), modelChoices: () => new Promise(() => {}),
+    endpoint: 'ws://fixture/', scope: { kind: 'user' }, list: () => new Promise(() => {}), read: () => new Promise(() => {}), check: () => new Promise(() => {}), write: () => new Promise(() => {}), toolCatalog: async () => ({ sources: [] }), modelChoices: () => new Promise(() => {}),
     analyze: (id, _document, generation, query) => { const result = deferred<WorkflowAnalysisReport>(); pending.push({ id, generation, query, result }); return result.promise; },
   };
   const complete = (index: number, override: Partial<WorkflowAnalysisReport> = {}) => {

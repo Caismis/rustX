@@ -389,6 +389,14 @@ impl Drop for CatalogTicket {
     }
 }
 
+pub(super) fn poll_dispatch<T>(
+    published: bool,
+    poll: impl FnOnce() -> std::task::Poll<T>,
+) -> std::task::Poll<T> {
+    let _definition = published.then(|| store().lock().expect("MCP catalog store"));
+    poll()
+}
+
 pub(crate) fn invalidate_definition(
     isolation: &Path,
     server: &McpServerId,

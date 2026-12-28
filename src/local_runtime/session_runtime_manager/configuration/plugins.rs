@@ -159,10 +159,7 @@ impl SessionRuntimeManager {
         expected: &str,
         mutation: ConfigMutation,
     ) -> Result<SourceWriteReceipt, SettingsError> {
-        let membership = matches!(
-            mutation,
-            ConfigMutation::PluginPackage { .. } | ConfigMutation::PluginSkillSelected { .. }
-        );
+        let membership = matches!(mutation, ConfigMutation::PluginPackage { .. });
         let lock = (membership || endpoint.is_none()).then(|| self.applications.lock());
         let result = self.commit_plugin_config(target, endpoint, expected, mutation);
         let mut application = lock.unwrap_or_else(|| self.applications.lock());
@@ -211,15 +208,7 @@ impl SessionRuntimeManager {
         if document.revision != expected {
             return Err(directory::conflict(target, expected, &document.revision));
         }
-        let inherited = if matches!(mutation, ConfigMutation::PluginSkillSelected { .. }) {
-            self.configuration
-                .plugin_document(&SourceTarget::User, None)?
-                .layer
-                .agent
-        } else {
-            None
-        };
-        if !settings::apply(&mut document.layer, mutation, inherited.as_ref())? {
+        if !settings::apply(&mut document.layer, mutation)? {
             return Ok((document.revision, document.content_revision));
         }
         let path = endpoint.workspace().join("rustx.toml");
@@ -769,11 +758,8 @@ fn plugin_page_checks_the_whole_cut_and_delivers_the_tail() {
 pub(crate) fn is_plugin_config(mutation: &ConfigMutation) -> bool {
     matches!(
         mutation,
-        ConfigMutation::PluginPackage { .. }
-            | ConfigMutation::PluginMcpPolicy { .. }
-            | ConfigMutation::PluginSkillSelected { .. }
-    ) || matches!(mutation, ConfigMutation::SourceTools { id: crate::capabilities::ToolSourceId::Mcp(id), .. }
-        if id.as_ref().starts_with(crate::tools::mcp::PLUGIN_MCP_NAMESPACE))
+        ConfigMutation::PluginPackage { .. } | ConfigMutation::PluginMcpPolicy { .. }
+    )
 }
 
 pub(crate) fn client_import(

@@ -3,13 +3,11 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExterna
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
 import { AlertTriangleIcon, ChevronDownIcon, FolderIcon, SearchIcon } from 'lucide-react';
-import type { WorkflowFileSummary } from '../../../../../../protocol/app-server/v104';
+import type { WorkflowFileSummary } from '../../../../../../protocol/app-server/v106';
 import { useTranslation } from '../../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
-import { Spinner } from '@/components/ui/spinner';
-import { Switch } from '@/components/ui/switch';
 import { CatalogGroup, CatalogItem } from '../../../../presentation/catalog/CatalogItem';
 import { CatalogAction, CatalogHeader } from '../../../../presentation/catalog/CatalogHeader';
 import { CardMenu } from '../../../../presentation/catalog/CardMenu';
@@ -21,7 +19,7 @@ import { IconCopyOutline16, IconEditOutline16, IconTrashOutline16 } from '../../
 import type { WorkspaceAuthority } from '../../../../workspaces/authority';
 import type { LibraryOperation, WorkflowLibraryActor, WorkflowLibrarySnapshot } from '../../machines/library';
 import type { WorkflowSurfaceActor } from '../../machines/surface';
-import { USER_SCOPE, type WorkflowFailure, type WorkflowScope } from '../../port';
+import { USER_SCOPE, type WorkflowScope } from '../../port';
 import { IconFile } from '../icons';
 import { WorkflowIcon } from '../WorkflowIcon';
 import { FailureText } from '../notices';
@@ -140,7 +138,7 @@ function WorkflowFiles({ library, state, scopeLabel, groupLabel, query, view, re
   transferDisabled: boolean;
 }) {
   const tx = useTranslation();
-  const { scope, observation, listFailure, operationFailure, confirmation, switches } = state.context;
+  const { scope, observation, listFailure, operationFailure, confirmation } = state.context;
   const listing = observation?.listing;
   const settled = state.matches('ready');
   const modified = useModified();
@@ -156,17 +154,10 @@ function WorkflowFiles({ library, state, scopeLabel, groupLabel, query, view, re
   else body = <CatalogGroup label={groupLabel} count={files.length} view={view}
     empty={needle ? tx('workflows:library.empty-search') : tx('workflows:library.empty')}>
     {files.map(file => <WorkflowRow key={file.file_name} file={file} library={library} scope={scope}
-      view={view} settled={settled} modified={modified} onTransfer={onTransfer} transferDisabled={transferDisabled}
-      unconfigurable={!listing.configuration_revision} blocked={!!switches?.readFailure}
-      desired={file.id ? switches?.desired.get(file.id)?.enabled : undefined}
-      failure={file.id ? switches?.failures.get(file.id) : undefined} />)}
+      view={view} settled={settled} modified={modified} onTransfer={onTransfer} transferDisabled={transferDisabled} />)}
   </CatalogGroup>;
 
   return <>
-    {switches?.readFailure && <div className={catalogCss.banner} role="alert">
-      <FailureText failure={switches.readFailure} />
-      <Button variant="outline" size="sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button>
-    </div>}
     {operationFailure && <div className={catalogCss.banner} role="alert">
       <span>
         {operationFailure.failure.kind === 'uncertain'
@@ -180,13 +171,12 @@ function WorkflowFiles({ library, state, scopeLabel, groupLabel, query, view, re
   </>;
 }
 
-const WorkflowRow = memo(function WorkflowRow({ file, library, scope, view, settled, modified, onTransfer, transferDisabled, unconfigurable, blocked, desired, failure }: {
+const WorkflowRow = memo(function WorkflowRow({ file, library, scope, view, settled, modified, onTransfer, transferDisabled }: {
   file: WorkflowFileSummary; library: WorkflowLibraryActor; scope: WorkflowScope; view: CatalogView;
   settled: boolean; modified: ReturnType<typeof useModified>; onTransfer?: StartTransfer; transferDisabled: boolean;
-  unconfigurable: boolean; blocked: boolean; desired?: boolean; failure?: WorkflowFailure;
 }) {
   const tx = useTranslation();
-  const name = file.display?.title ?? file.id ?? file.file_name, off = failing(file);
+  const name = file.display?.title ?? file.id ?? file.file_name;
   const open = () => library.send({ type: 'OPEN', file: file.file_name });
   const confirm = (kind: 'edit' | 'copy' | 'delete') => library.send({ type: 'CONFIRM', kind, file: file.file_name });
   const actions = [
@@ -207,18 +197,8 @@ const WorkflowRow = memo(function WorkflowRow({ file, library, scope, view, sett
     icon={unreadable(file) ? <IconFile size={20} /> : <WorkflowIcon icon={file.display?.icon} size={20} />}
     description={file.display?.description || file.description || (view === 'list' ? '' : file.relative_path)}
     onOpen={open} disabled={!settled || !file.id || !file.revision}
-    controls={<>
-        {desired !== undefined && !blocked && <Spinner className="size-3.5" aria-label={tx('workflows:dialog.saving')} />}
-        <Switch aria-label={tx('workflows:library.enable', { p0: name })} checked={(desired ?? file.enabled) && !off}
-          disabled={!settled || !file.id || off || unconfigurable || blocked}
-          title={tx(off ? 'workflows:library.enable-failing' : unconfigurable ? 'workflows:library.enable-unconfigurable' : scope.kind === 'user' ? 'workflows:library.enable-global' : 'workflows:library.enable-workspace')}
-          onCheckedChange={enabled => library.send({ type: 'ENABLE', file: file.file_name, enabled })} />
-        <CardMenu label={tx('workflows:library.actions', { p0: file.file_name })} items={actions} onSelect={act} />
-    </>}>
+    controls={<CardMenu label={tx('workflows:library.actions', { p0: file.file_name })} items={actions} onSelect={act} />}>
     <FileFacts file={file} />
-    {failure && <p className={catalogCss.invalid} role="alert">
-      <FailureText failure={failure} operation={tx(file.enabled ? 'workflows:library.operation-disable' : 'workflows:library.operation-enable')} />
-    </p>}
     {view === 'list' && <div className="mt-1 flex items-center justify-between gap-2 ps-12 text-xs text-muted-foreground">
       <span className="wrap-anywhere font-mono">{file.relative_path}</span>
       <span className="whitespace-nowrap">{modified(file.modified_ms)}</span>
@@ -227,7 +207,6 @@ const WorkflowRow = memo(function WorkflowRow({ file, library, scope, view, sett
 });
 
 const unreadable = (file: WorkflowFileSummary) => !!file.diagnostic && file.nodes == null;
-const failing = (file: WorkflowFileSummary) => !!file.diagnostic && !presentationWarning(file.diagnostic);
 
 function FileFacts({ file }: { file: WorkflowFileSummary }) {
   const tx = useTranslation();

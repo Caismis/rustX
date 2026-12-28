@@ -1,4 +1,142 @@
 {
+  "agent__answer": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "string"
+      },
+      "activation_id": {
+        "type": "string",
+        "default": null
+      }
+    },
+    "required": [
+      "agent_id"
+    ]
+  },
+  "agent__list": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "archived": {
+        "type": "boolean",
+        "default": false
+      },
+      "cursor": {
+        "type": "string",
+        "default": null
+      }
+    }
+  },
+  "agent__send": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      },
+      "activation_id": {
+        "type": "string",
+        "default": null
+      },
+      "wait": {
+        "type": "boolean",
+        "default": false
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Request human approval for this call. Does not grant it."
+      }
+    },
+    "required": [
+      "agent_id",
+      "message"
+    ]
+  },
+  "agent__spawn": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "task": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "artifact_id": {
+                "type": "string",
+                "description": "Identifies a durable artifact produced or referenced by the runtime.\n\nAn artifact is identified by an opaque runtime-owned id, never by a\nlocal filesystem path: paths are executor concerns and are not a\nuniversal durable artifact identity."
+              },
+              "bytes": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "sha256": {
+                "type": "string",
+                "description": "Lowercase SHA-256 of the complete UTF-8 bytes."
+              }
+            },
+            "required": [
+              "artifact_id",
+              "bytes",
+              "sha256"
+            ]
+          }
+        ],
+        "description": "Task text or a sealed UTF-8 reference from this conversation."
+      },
+      "profile": {
+        "type": "string",
+        "description": "Exact profile ID. Defaults to general-purpose.",
+        "default": null
+      },
+      "wait": {
+        "type": "boolean",
+        "description": "Wait for the report. Expiry leaves the child running.",
+        "default": false
+      },
+      "once": {
+        "type": "boolean",
+        "description": "Wait and retire the child after this activation.",
+        "default": false
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Request human approval for this call. Does not grant it."
+      }
+    },
+    "required": [
+      "task"
+    ]
+  },
+  "agent__stop": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "string"
+      },
+      "activation_id": {
+        "type": "string"
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Request human approval for this call. Does not grant it."
+      }
+    },
+    "required": [
+      "agent_id",
+      "activation_id"
+    ]
+  },
   "ask_user_question": {
     "type": "object",
     "additionalProperties": false,
@@ -23,7 +161,7 @@
               "type": "string"
             },
             "options": {
-              "description": "Optional choices with distinct labels. Omit for free text. Custom input is always available.",
+              "description": "Distinct choices. Custom input remains available.",
               "type": "array",
               "items": {
                 "type": "object",
@@ -113,7 +251,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -124,11 +262,12 @@
     "type": "object",
     "properties": {
       "code": {
-        "type": "string"
+        "type": "string",
+        "description": "Function body without fences."
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -145,7 +284,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -158,7 +297,7 @@
     "properties": {
       "path": {
         "type": "string",
-        "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+        "description": "Client path, absolute or relative to the execution cwd."
       },
       "edits": {
         "type": "array",
@@ -167,12 +306,12 @@
           "type": "object",
           "properties": {
             "oldText": {
-              "description": "The source text to replace. Exact matching is preferred; when exact\nmatching fails, the executor applies its documented NFKC-based fuzzy\nnormalization without guessing between ambiguous candidates.",
+              "description": "Unique match. Exact first, then Unicode and trailing whitespace normalization.",
               "type": "string",
               "minLength": 1
             },
             "newText": {
-              "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
+              "description": "Replacement. Empty text deletes the match.",
               "type": "string"
             }
           },
@@ -182,12 +321,12 @@
             "newText"
           ]
         },
-        "description": "Replacements matched against one original file snapshot and committed\ntogether as one change.",
+        "description": "Disjoint replacements against the original file.",
         "minItems": 1
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -268,23 +407,6 @@
       "pattern"
     ]
   },
-  "interrupt_agent": {
-    "type": "object",
-    "additionalProperties": false,
-    "properties": {
-      "agent_id": {
-        "type": "string",
-        "description": "Agent name or `/root/<name>` path."
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
-      }
-    },
-    "required": [
-      "agent_id"
-    ]
-  },
   "job_kill": {
     "type": "object",
     "additionalProperties": false,
@@ -299,7 +421,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -336,10 +458,6 @@
       "job_id"
     ]
   },
-  "list_agents": {
-    "type": "object",
-    "additionalProperties": false
-  },
   "list_mcp_resource_templates": {
     "type": "object",
     "additionalProperties": false,
@@ -355,7 +473,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -377,7 +495,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -441,7 +559,7 @@
     "properties": {
       "path": {
         "type": "string",
-        "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+        "description": "Client path, absolute or relative to the execution cwd.",
         "minLength": 1
       },
       "offset": {
@@ -477,7 +595,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -513,7 +631,7 @@
       "workflow_arguments": true,
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -569,7 +687,7 @@
       "workflow_arguments": true,
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -612,125 +730,6 @@
       "id"
     ]
   },
-  "send_message": {
-    "type": "object",
-    "additionalProperties": false,
-    "properties": {
-      "agent_id": {
-        "type": "string",
-        "description": "Agent name or `/root/<name>` path."
-      },
-      "message": {
-        "type": "string"
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
-      }
-    },
-    "required": [
-      "agent_id",
-      "message"
-    ]
-  },
-  "subagent": {
-    "type": "object",
-    "additionalProperties": false,
-    "properties": {
-      "agent": {
-        "type": "string",
-        "description": "Name of an admitted Named Agent Profile."
-      },
-      "task_name": {
-        "type": "string",
-        "description": "Unique name for this Agent: lowercase letters, digits and underscores.\nDefaults to `<agent>_<n>`.",
-        "pattern": "^[a-z0-9_]{1,64}$"
-      },
-      "prompt": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "artifact_id": {
-                "type": "string",
-                "description": "Identifies a durable artifact produced or referenced by the runtime.\n\nAn artifact is identified by an opaque runtime-owned id, never by a\nlocal filesystem path: paths are executor concerns and are not a\nuniversal durable artifact identity."
-              },
-              "bytes": {
-                "type": "integer",
-                "format": "uint64",
-                "minimum": 0
-              },
-              "sha256": {
-                "type": "string",
-                "description": "Lowercase SHA-256 of the complete UTF-8 bytes."
-              }
-            },
-            "required": [
-              "artifact_id",
-              "bytes",
-              "sha256"
-            ]
-          }
-        ],
-        "description": "Complete task text or a sealed UTF-8 artifact from this conversation."
-      },
-      "context": {
-        "anyOf": [
-          {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "artifact_id": {
-                    "type": "string",
-                    "description": "Identifies a durable artifact produced or referenced by the runtime.\n\nAn artifact is identified by an opaque runtime-owned id, never by a\nlocal filesystem path: paths are executor concerns and are not a\nuniversal durable artifact identity."
-                  },
-                  "bytes": {
-                    "type": "integer",
-                    "format": "uint64",
-                    "minimum": 0
-                  },
-                  "sha256": {
-                    "type": "string",
-                    "description": "Lowercase SHA-256 of the complete UTF-8 bytes."
-                  }
-                },
-                "required": [
-                  "artifact_id",
-                  "bytes",
-                  "sha256"
-                ]
-              }
-            ]
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "Additional text or a sealed UTF-8 artifact for the child."
-      },
-      "description": {
-        "type": "string",
-        "description": "Optional concise label for this Agent in lists and tool rows."
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
-      }
-    },
-    "required": [
-      "agent",
-      "prompt"
-    ]
-  },
   "todo_write": {
     "type": "object",
     "additionalProperties": false,
@@ -764,6 +763,46 @@
     },
     "required": [
       "todos"
+    ]
+  },
+  "tool_search": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "query": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512,
+        "description": "Exact name or keywords."
+      },
+      "namespace": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Exact group. Omit for global search."
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20,
+        "description": "Defaults to 5 hits or 20 for listings."
+      },
+      "offset": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Resume at next_offset."
+      }
+    },
+    "anyOf": [
+      {
+        "required": [
+          "query"
+        ]
+      },
+      {
+        "required": [
+          "namespace"
+        ]
+      }
     ]
   },
   "update_goal": {
@@ -901,25 +940,7 @@
     "properties": {
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
-      }
-    }
-  },
-  "wait_agent": {
-    "type": "object",
-    "additionalProperties": false,
-    "properties": {
-      "agent_id": {
-        "type": "string",
-        "description": "Agent name or `/root/<name>` path. Omit to wait for an inbox message,\na completion notice or user input."
-      },
-      "timeout_seconds": {
-        "type": "number",
-        "format": "seconds",
-        "minimum": 0.001,
-        "multipleOf": 0.001,
-        "description": "Positive seconds. Defaults to 30. Expiry only releases this wait.",
-        "default": 30
+        "description": "Request human approval for this call. Does not grant it."
       }
     }
   },
@@ -929,7 +950,7 @@
     "properties": {
       "path": {
         "type": "string",
-        "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+        "description": "Client path, absolute or relative to the execution cwd."
       },
       "content": {
         "anyOf": [
@@ -965,7 +986,7 @@
       },
       "elevation_reason": {
         "type": "string",
-        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [

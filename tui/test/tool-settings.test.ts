@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import type { AgentInspection, SourceMutation, SourceSettings } from '../../protocol/app-server/v104.ts';
+import type { AgentInspection, SourceMutation, SourceSettings } from '../../protocol/app-server/v106.ts';
 import { ToolSettings } from '../src/commands/tool-settings.ts';
 import { harness, nextRequest } from './support/app-server-harness.ts';
 import { paramsOf } from './support/app-server-peer.ts';
@@ -11,7 +11,7 @@ function root(): AgentInspection {
     permissions: { plan: 'deny', automatic: 'ask', full_access: 'default' },
     permission_origins: { plan: 'exact_tool', automatic: 'source', full_access: 'mode_default' } } as const;
   return {
-    identity: { kind: 'main' }, tools: [], agent_controls: [], skills: [], agents: ['reviewer'], workflows: [], diagnostics: [],
+    identity: { kind: 'main' }, terminal: 'off', tools: [], agent_controls: [], skills: [], agents: ['reviewer'], workflows: [], diagnostics: [],
     plugins: [{ identity: 'scheduler', active: true }],
     tool_selection: { mode: 'code_only', native: { read: 'direct' },
       sources: { notes: { exposure: 'direct', selection: 'all', tool_exposure: { 'read note': 'code_mode' } } } },
@@ -25,8 +25,7 @@ function root(): AgentInspection {
 async function editor() {
   const h = await harness();
   const main = root();
-  const profile = { instructions: 'Check the report', description: 'Reviewer', skills: ['layout'], timeout_seconds: '0.321',
-    tools: { native: { edit: 'direct' as const } } };
+  const profile = { instructions: 'Check the report', description: 'Reviewer' };
   const source: SourceSettings = {
     target: { kind: 'workspace', directory: '/work' }, user_resource_root: '/user', runtime_root: '/run',
     process_policy_impacts: {}, resource_revisions: {}, absent_resource_revision: 'absent', provenance: {}, repair_sequence: '0',
@@ -35,8 +34,8 @@ async function editor() {
     workspace_mcp: { path: '/work/mcp', revision: 'wm', authored: { notes: {
       definition: { type: 'stdio', command: 'notes' }, retained_env: ['KEY'], retained_headers: [],
     } } },
+    builtin_agents: [{ name: 'explore', profile: { ...profile, capabilities: ['read'] } }],
     agents: [{ scope: 'workspace', name: 'reviewer', source: { path: '/work/agent', revision: 'a', authored: profile } }],
-    resolved: { agent: { tools: { sources: main.tool_selection.sources } } },
     prospective_resources: { main, agents: {}, workflows: {}, skills: [], sources: {}, definitions: [], resource_diagnostics: [], skill_diagnostics: [] },
   };
   const writes: { revision: string; mutation: SourceMutation }[] = [];
@@ -48,47 +47,31 @@ async function editor() {
   return { run, writes, main, profile, source };
 }
 
-it('copies a detached selection into a Profile draft without delegation or authority', async () => {
-  const { run, writes, main, profile } = await editor();
-  const preview = await run('agent', 'reviewer', 'copy', 'root');
-  assert.equal(preview.kind, 'inspect');
-  assert.match(preview.body, /omits Goal/);
-  assert.equal(writes.length, 0);
-  main.tool_selection.native!.read = 'disabled';
-  await run('agent', 'reviewer', 'save');
-  assert.deepEqual(writes, [{ revision: 'a', mutation: { kind: 'agent', name: 'reviewer', authored: { ...profile,
-    tools: { mode: 'code_only', native: { read: 'direct' }, sources: main.tool_selection.sources },
-  } } }]);
-});
-
-it('keeps the global mode and clears Todo across presets and rejects Root-only grants', async () => {
-  for (const action of ['clear', 'readonly']) {
-    const { run, writes, profile } = await editor();
-    for (const edit of [['derived', 'agents', 'direct'], ['native', 'goal', 'direct'], ['native', 'scheduler', 'direct'], ['native', 'job_kill', 'direct']]) {
-      await assert.rejects(run('agent', 'reviewer', ...edit));
-    }
-    await run('agent', 'reviewer', 'copy', 'root');
-    const draft = await run('agent', 'reviewer', action);
-    assert.equal(draft.kind, 'inspect');
-    assert.match(draft.body, /Code Mode · code_only · Todo · disabled/);
+it('keeps built-in roles immutable and separates inherited, empty and read-only selections', async () => {
+  const { run, writes, profile } = await editor();
+  await assert.rejects(run('agent', 'explore', 'clear'), /read-only/);
+  for (const action of ['clear', 'readonly', 'inherit']) {
+    await run('agent', 'reviewer', action);
     await run('agent', 'reviewer', 'save');
-    const native = action === 'clear' ? {} : { read: 'direct', grep: 'direct', find: 'direct', ls: 'direct' };
-    assert.deepEqual(writes, [{ revision: 'a', mutation: { kind: 'agent', name: 'reviewer', authored: {
-      ...profile, tools: { mode: 'code_only', native, sources: {} },
-    } } }]);
   }
+  assert.deepEqual(writes, [{ ...profile, capabilities: [] }, { ...profile, capabilities: ['read'] }, profile]
+    .map(authored => ({ revision: 'a', mutation: { kind: 'agent', name: 'reviewer', authored } })));
 });
 
-it('keeps Workspace native choices local and source overrides independent of Resource selection', async () => {
+it('rejects Root routes and writes MCP selection, pause and resource access with the server revision', async () => {
   const { run, writes } = await editor();
-  await run('root', 'native', 'todo', 'direct');
-  await run('root', 'source', 'notes', 'tool', 'read note', 'inherit');
-  await run('root', 'native', 'scheduler', 'disabled');
-  assert.deepEqual(writes.map(write => write.mutation), [
-    { kind: 'config', mutation: { unit: 'native_tools', authored: { todo: 'direct' } } },
-    { kind: 'config', mutation: { unit: 'source_tools', id: 'notes', authored: { exposure: 'direct', selection: 'all' } } },
-    { kind: 'config', mutation: { unit: 'native_tools', authored: { scheduler: 'disabled' } } },
-  ]);
+  for (const group of ['source', 'native', 'mode']) await assert.rejects(run('root', group, 'notes', 'direct'));
+  await assert.rejects(run('mcp', 'notes', 'inherit'));
+  await assert.rejects(run('mcp', 'notes', 'exact', 'foo', 'foo'));
+  await run('mcp', 'notes', 'exact', 'read note');
+  await run('mcp', 'notes', 'none');
+  await run('mcp', 'notes', 'pause');
+  await run('mcp', 'notes', 'resources', 'on');
+  assert.deepEqual(writes, [{ selection: ['read note'] }, { selection: [] }, { paused: true }, { resources: true }].map(patch => ({
+    revision: 'wm', mutation: { kind: 'mcp', id: 'notes', authored: {
+      definition: { type: 'stdio', command: 'notes', ...patch }, retained_env: ['KEY'], retained_headers: [],
+    } },
+  })));
 });
 
 it('writes standalone and plugin permissions to their respective owners for the same raw name', async () => {
@@ -124,4 +107,36 @@ it('reads frozen routes and committed declarations without probing a pending MCP
   }
   assert.equal(h.transport.log.count('configuration/sourcesRead'), 0);
   assert.equal(h.transport.log.count('mcp/probe'), 0);
+});
+
+it('rejects raw tool or skill membership edits without writing', async () => {
+  const { run, writes } = await editor();
+  for (const target of [['root'], ['agent', 'reviewer']]) {
+    await assert.rejects(run(...target, 'skills', 'none'));
+    await assert.rejects(run(...target, 'native', 'bash', 'direct'));
+  }
+  assert.equal(writes.length, 0);
+});
+
+it('a capability draft preserves the role text and commits once against the original revision', async () => {
+  const { run, profile, writes } = await editor();
+  await run('agent', 'reviewer', 'readonly');
+  await run('agent', 'reviewer', 'capabilities', 'terminal', 'background');
+  await run('agent', 'reviewer', 'capabilities', 'edit');
+  assert.equal(writes.length, 0);
+  await run('agent', 'reviewer', 'save');
+  assert.deepEqual(writes, [{ revision: 'a', mutation: { kind: 'agent', name: 'reviewer', authored: { ...profile, capabilities: ['edit'] } } }]);
+  await assert.rejects(run('agent', 'reviewer', 'save'), /No matching draft/);
+});
+
+it('invalid selections and stale drafts cannot overwrite a role', async () => {
+  const { run, source, writes } = await editor();
+  for (const invalid of ['capabilities background', 'capabilities read read', 'capabilities bash', 'mode hybrid', 'skills all', 'time on']) {
+    await assert.rejects(run('agent', 'reviewer', ...invalid.split(' ')));
+  }
+  await run('agent', 'reviewer', 'clear');
+  source.agents[0]!.source.revision = 'changed';
+  await assert.rejects(run('agent', 'reviewer', 'readonly'), /stale draft/);
+  await run('agent', 'reviewer', 'discard');
+  assert.deepEqual(writes, []);
 });

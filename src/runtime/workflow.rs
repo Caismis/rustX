@@ -27,7 +27,7 @@ pub use rustx_types::runtime::workflow::WorkflowPort;
 use super::subagent::SubagentName;
 
 mod admission;
-pub(crate) use admission::validate_agent_limits;
+pub(crate) use admission::InvocationResources;
 pub mod authoring;
 mod code;
 mod content;
@@ -45,6 +45,7 @@ pub fn run_template_renderer() -> i32 {
 mod defaults;
 pub(crate) use defaults::apply_schema_defaults;
 mod execution;
+mod fixed_bash;
 mod flow;
 mod transform;
 pub use transform::{
@@ -189,6 +190,14 @@ impl WorkflowProgram {
         &self.block.nodes
     }
 
+    pub(crate) fn required_sources(
+        &self,
+    ) -> impl Iterator<Item = &crate::capabilities::ToolSourceId> {
+        self.tools
+            .iter()
+            .filter_map(crate::capabilities::selection::ExactToolSelector::source)
+    }
+
     pub(crate) fn frozen_tools(
         &self,
     ) -> impl Iterator<Item = &crate::tools::types::ToolDefinition> {
@@ -196,10 +205,20 @@ impl WorkflowProgram {
     }
 
     pub(crate) fn agent_nodes(&self) -> Vec<&WorkflowAgentProgram> {
-        fn walk<'a>(block: &'a WorkflowBlockProgram, found: &mut Vec<&'a WorkflowAgentProgram>) {
-            for node in block.nodes.values() {
+        self.agent_entries()
+            .into_iter()
+            .map(|(_, agent)| agent)
+            .collect()
+    }
+
+    fn agent_entries(&self) -> Vec<(&str, &WorkflowAgentProgram)> {
+        fn walk<'a>(
+            block: &'a WorkflowBlockProgram,
+            found: &mut Vec<(&'a str, &'a WorkflowAgentProgram)>,
+        ) {
+            for (id, node) in &block.nodes {
                 match node {
-                    WorkflowNodeProgram::Agent(agent) => found.push(agent),
+                    WorkflowNodeProgram::Agent(agent) => found.push((id, agent)),
                     WorkflowNodeProgram::Loop { body, .. }
                     | WorkflowNodeProgram::Iteration { body, .. } => walk(body, found),
                     _ => {}
@@ -311,8 +330,6 @@ pub struct WorkflowAgentProgram {
     pub(crate) resolved: Option<Arc<crate::runtime::subagent::resolver::FrozenAgentComposition>>,
     /// The admitted native profile.
     pub profile: SubagentName,
-    /// Trusted static Profile replacements frozen at Workflow admission.
-    pub selection: crate::runtime::subagent::SubagentInvocationOverride,
     /// The task's fixed text and references.
     pub task: Vec<WorkflowValue>,
     /// Frozen output contract.
@@ -681,23 +698,50 @@ impl WorkflowRuntime {
         input: Value,
         cancellation: crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
+        let mut context = context;
+        let attempt_id = context.agent.attempt_id().ok_or_else(|| {
+            WorkflowRunError::InvocationAuthority(
+                "foreground Workflow requires a Tool Attempt".into(),
+            )
+        })?;
+        let origin = context
+            .invocation_origin
+            .take()
+            .unwrap_or_else(|| attempt_id.clone().into());
+        if !origin.has_valid_components() {
+            return Err(WorkflowRunError::InvalidInput(
+                "native run identity exceeds its bound".into(),
+            ));
+        }
+        if origin.attempt_id() != Some(attempt_id) {
+            return Err(WorkflowRunError::InvocationAuthority(
+                "workflow attempt mismatch".into(),
+            ));
+        }
+        let timeout = context
+            .agent
+            .resources()
+            .workflows()
+            .get(&workflow)
+            .ok_or_else(|| {
+                WorkflowRunError::InvalidProgram(format!("Workflow {workflow} is not discovered"))
+            })?
+            .timeout();
+        let cancellation = context.start_timer(&cancellation, timeout);
+        let prepared = context
+            .agent
+            .prepare_workflow(&workflow, cancellation.signal())
+            .await;
+        if cancellation.is_cancelled() {
+            return Err(WorkflowRunError::from_cancellation(&cancellation));
+        }
+        let _prepared = prepared?;
         let program = context
             .agent
             .resources()
             .workflows()
             .executable(&workflow)?
             .clone();
-        let attempt_id = context.agent.attempt_id().ok_or_else(|| {
-            WorkflowRunError::InvocationAuthority(
-                "foreground Workflow requires a Tool Attempt".into(),
-            )
-        })?;
-        if attempt_id.as_str().is_empty() || attempt_id.as_str().len() > MAX_RUN_ID_COMPONENT_BYTES
-        {
-            return Err(WorkflowRunError::InvalidInput(
-                "native run identity exceeds its bound".into(),
-            ));
-        }
         let invocation = self
             .next_run
             .try_update(
@@ -710,7 +754,7 @@ impl WorkflowRuntime {
             })?;
         let native_id = WorkflowRunId {
             conversation_id: self.event_store.conversation_id().clone(),
-            origin: attempt_id.clone().into(),
+            origin,
             invocation,
         };
         self.run_native(
@@ -786,6 +830,7 @@ impl WorkflowRuntime {
         run.effects = effects;
         run.model_invocations = model_invocations;
         self.read_model.register(read_model::WorkflowRunView {
+            deadline: context.run_deadline,
             id: run.run_id.clone(),
             workflow_id: program.id.clone(),
             program_digest: program.digest.clone(),
@@ -799,8 +844,12 @@ impl WorkflowRuntime {
             agents_consumed: 0,
             model_calls_consumed: 0,
         });
+        if let Some(receipt) = &context.admitted_run {
+            let _ = receipt.set(run.run_id.clone());
+        }
         self.emit_workflow_start_observability(
             RuntimeEvent::WorkflowStarted {
+                deadline: context.run_deadline,
                 tool_call_id,
                 workflow_id: program.id().clone(),
                 run_id: run.run_id.clone(),
@@ -842,6 +891,10 @@ impl WorkflowRuntime {
                     self.read_model.draining(&id);
                     execute.await
                 }
+                () = context.expire(&cancellation) => {
+                    self.read_model.draining(&id);
+                    execute.await
+                }
                 result = &mut execute => result,
             }
         };
@@ -856,6 +909,10 @@ impl WorkflowRuntime {
             Ok(value) => {
                 run.settle(WorkflowTerminalState::Completed(value.clone()))?;
                 self.read_model.update(&run.run_id, |view| {
+                    if let Some(deadline) = &mut view.deadline {
+                        deadline.settled_at_millis =
+                            chrono::Utc::now().timestamp_millis().try_into().ok();
+                    }
                     view.state = read_model::WorkflowState::Settled {
                         outcome: WorkflowExecutionOutcome::Completed,
                     }
@@ -878,6 +935,10 @@ impl WorkflowRuntime {
                 };
                 run.settle(terminal)?;
                 self.read_model.update(&run.run_id, |view| {
+                    if let Some(deadline) = &mut view.deadline {
+                        deadline.settled_at_millis =
+                            chrono::Utc::now().timestamp_millis().try_into().ok();
+                    }
                     view.state = read_model::WorkflowState::Settled {
                         outcome: execution::outcome::<()>(&Err(error.clone())),
                     }
@@ -1047,7 +1108,7 @@ impl WorkflowRuntime {
                 reason: read_model::WorkflowWait::Capacity,
             }
         });
-        let prepared = self
+        let mut prepared = self
             .subagents
             .prepare(&spec, &child_cancellation)
             .await
@@ -1067,6 +1128,9 @@ impl WorkflowRuntime {
                     },
                 }
             })?;
+        if let Some(remaining) = context.ancestor_remaining(cancellation) {
+            self.subagents.cap_activation(&mut prepared, remaining);
+        }
         let accepted = self
             .subagents
             .commit_waiting(prepared, &child_cancellation)
@@ -1151,20 +1215,13 @@ impl WorkflowRuntime {
                     crate::tools::deadline::ToolCancellationCause::Deadline(_) => crate::runtime::types::CancellationReason::ParentCancelled,
                 };
                 let _ = self.subagents.cancel(&subagent_id, reason);
-                let snapshot = (&mut wait).await;
-                if let Some(snapshot) = snapshot {
-                    return self.settled_agent_value(
-                            run, snapshot,
-                            &subagent_id,
-                            node_id,
-                            agent,
-                            cancellation,
-                        );
-                }
-                return Err(WorkflowRunError::from_cancellation(cancellation));
+                (&mut wait).await
             }
             snapshot = &mut wait => snapshot,
         };
+        if snapshot.is_none() && cancellation.is_cancelled() {
+            return Err(WorkflowRunError::from_cancellation(cancellation));
+        }
         let snapshot = snapshot.ok_or_else(|| WorkflowRunError::ChildOutcome {
             node: node_id.to_string(),
             status: crate::tools::types::ToolExecutionStatus::OutcomeUnknown {

@@ -131,6 +131,7 @@ fn fixture_with_policies(policies: NativeToolPolicies) -> IssueFixture {
 async fn dispatch_background_bash(
     fixture: &IssueFixture,
     arguments: serde_json::Value,
+    expected: rustx::tools::background::BackgroundLifecycle,
 ) -> (rustx::runtime::identity::ToolExecutionId, String) {
     let call = ToolCall {
         id: ToolCallId::new("call-big"),
@@ -183,12 +184,46 @@ async fn dispatch_background_bash(
         .wait_until_terminal(&execution_id)
         .await
         .expect("the execution settles");
-    assert_eq!(
-        terminal.state,
-        rustx::tools::background::BackgroundLifecycle::Succeeded
-    );
+    assert_eq!(terminal.state, expected);
     assert_eq!(job_id, rustx::runtime::identity::JobId::FIRST);
     (execution_id, advertised)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bash_completion_wakes_follow_intent_and_reads_preserve_command_exit() {
+    use rustx::tools::background::BackgroundLifecycle::{Failed, Succeeded};
+    for (intent, exit, wakes) in [
+        ("continue", 0, 1),
+        ("continue", 7, 1),
+        ("failure_only", 0, 0),
+        ("failure_only", 7, 1),
+        ("record_only", 0, 0),
+        ("record_only", 7, 0),
+    ] {
+        let fixture = fixture();
+        let _ = dispatch_background_bash(
+            &fixture,
+            serde_json::json!({"command": format!("echo once; exit {exit}"), "job_intent": intent}),
+            if exit == 0 { Succeeded } else { Failed },
+        )
+        .await;
+        let pending = fixture.runtime.mailbox().select_idle_batch().unwrap();
+        assert_eq!(
+            pending.map_or(0, |batch| batch.items().len()),
+            wakes,
+            "{intent} exit {exit}"
+        );
+        let jobs = fixture.runtime.background();
+        assert_eq!(jobs.job_list().unwrap().jobs.len(), 1);
+        let output = jobs
+            .job_output(rustx::runtime::identity::JobId::FIRST, None)
+            .await
+            .unwrap();
+        assert!(!output.timed_out);
+        assert_eq!(output.job.exit_code, Some(exit));
+        assert_eq!(output.output, "once\n");
+    }
 }
 
 #[cfg(unix)]
@@ -206,6 +241,7 @@ async fn successful_failure_only_job_stays_out_of_an_unrelated_request() {
     let (execution, path) = dispatch_background_bash(
         &fixture,
         serde_json::json!({"command":"echo quiet-job-output", "job_intent":"failure_only"}),
+        rustx::tools::background::BackgroundLifecycle::Succeeded,
     )
     .await;
     let model = fake_model(vec![vec![
@@ -281,8 +317,12 @@ fn terminal_message(fixture: &IssueFixture) -> UserMessageBlock {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
     let fixture = fixture();
-    let (execution_id, advertised) =
-        dispatch_background_bash(&fixture, serde_json::json!({"command":BIG_OUTPUT_COMMAND})).await;
+    let (execution_id, advertised) = dispatch_background_bash(
+        &fixture,
+        serde_json::json!({"command":BIG_OUTPUT_COMMAND}),
+        rustx::tools::background::BackgroundLifecycle::Succeeded,
+    )
+    .await;
 
     let snapshot = fixture
         .runtime
@@ -388,8 +428,12 @@ async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_m
         .durable_store()
         .initialize(&[support::user("msg-user-continue", "continue")])
         .unwrap();
-    let (execution_id, _) =
-        dispatch_background_bash(&fixture, serde_json::json!({"command":BIG_OUTPUT_COMMAND})).await;
+    let (execution_id, _) = dispatch_background_bash(
+        &fixture,
+        serde_json::json!({"command":BIG_OUTPUT_COMMAND}),
+        rustx::tools::background::BackgroundLifecycle::Succeeded,
+    )
+    .await;
     let snapshot = fixture
         .runtime
         .background()
@@ -510,13 +554,8 @@ async fn launch_blocked_bash(
 ) -> (Arc<ToolExecutionResult>, String, std::path::PathBuf) {
     let (command, fifo) = blocked_bash(fixture);
     let bash = serde_json::json!({"command": command, "timeout_seconds": 1, "run_in_background": run_in_background});
-    let (result, request) = run_agent_bash(
-        fixture,
-        bash,
-        std::time::Duration::from_millis(100),
-        support::default_monotonic_clock(),
-    )
-    .await;
+    let (result, request) =
+        run_agent_bash(fixture, bash, None, support::default_monotonic_clock()).await;
     (result, request, fifo)
 }
 
@@ -524,11 +563,14 @@ async fn launch_blocked_bash(
 async fn run_agent_bash(
     fixture: &IssueFixture,
     bash: serde_json::Value,
-    hard_deadline: std::time::Duration,
+    hard_deadline: Option<std::time::Duration>,
     clock: Arc<dyn rustx::runtime::MonotonicClock>,
 ) -> (Arc<ToolExecutionResult>, String) {
     let mut policy = support::default_execution_policy();
-    policy.tool_deadline_policy.hard_deadline = hard_deadline;
+    if let Some(cap) = hard_deadline {
+        policy.tool_deadline_policy =
+            crate::tools::deadline::ToolExecutionDeadlinePolicy::new(cap, None);
+    }
     policy.monotonic_clock = clock.clone();
     let arguments = bash.to_string();
     // A dynamically built SSE turn-one reply with the Bash call.
@@ -630,7 +672,6 @@ async fn run_agent_bash(
             _ => None,
         })
         .expect("the Bash tool result");
-    assert_eq!(tool_result.status, ToolExecutionStatus::Success);
     (tool_result, server.request_body(1))
 }
 
@@ -673,7 +714,7 @@ fn assert_background_launch_receipt<'a>(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn bash_handoff_survives_a_hard_deadline_during_promotion() {
+async fn hard_deadline_during_promotion_stops_the_private_shell() {
     use std::time::Duration;
 
     let fixture = fixture();
@@ -690,7 +731,7 @@ async fn bash_handoff_survives_a_hard_deadline_during_promotion() {
     let run = run_agent_bash(
         &fixture,
         serde_json::json!({"command":command,"timeout_seconds":1,"run_in_background":false}),
-        Duration::from_millis(1_100),
+        Some(Duration::from_millis(1_100)),
         clock.clone(),
     );
     tokio::pin!(run);
@@ -714,15 +755,9 @@ async fn bash_handoff_survives_a_hard_deadline_during_promotion() {
     assert!(futures_util::poll!(&mut run).is_pending());
     drop(hold);
     let (result, request) = run.await;
-    let receipt = assert_background_launch_receipt(&result, &request);
-    assert_eq!(receipt["background_reason"], "foreground_timeout");
-    let job = &background.active_snapshot()[0];
-    assert_eq!(receipt["job_id"], job.job_id.to_string());
-    background.cancel(&job.execution_id).unwrap();
-    background
-        .wait_until_terminal(&job.execution_id)
-        .await
-        .unwrap();
+    assert_eq!(result.status, ToolExecutionStatus::TimedOut);
+    assert_eq!(background.listing(false, 16).matched, 0);
+    assert!(!request.contains("foreground_timeout"));
 }
 
 #[cfg(unix)]
@@ -778,7 +813,7 @@ async fn bash_preserves_background_only_policy_for_an_omitted_or_false_flag() {
         let (result, request) = run_agent_bash(
             &fixture,
             bash,
-            std::time::Duration::from_secs(10),
+            Some(std::time::Duration::from_secs(10)),
             support::default_monotonic_clock(),
         )
         .await;
@@ -792,7 +827,7 @@ async fn bash_preserves_background_only_policy_for_an_omitted_or_false_flag() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn bash_without_timeout_ignores_the_shorter_general_tool_deadline() {
+async fn bash_without_timeout_keeps_the_default_soft_wait() {
     let fixture = fixture();
     let first_poll = Arc::new(rustx::tools::background::test_sync::FirstPollGate::default());
     fixture
@@ -803,7 +838,7 @@ async fn bash_without_timeout_ignores_the_shorter_general_tool_deadline() {
     let run = run_agent_bash(
         &fixture,
         serde_json::json!({"command":"printf foreground", "run_in_background":false}),
-        std::time::Duration::from_millis(100),
+        None,
         clock.clone(),
     );
     tokio::pin!(run);
@@ -825,7 +860,7 @@ async fn bash_without_timeout_ignores_the_shorter_general_tool_deadline() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn explicit_bash_timeout_longer_than_hard_deadline_promotes() {
+async fn direct_bash_promotes_after_a_soft_wait_without_a_host_cap() {
     use std::time::Duration;
 
     let fixture = fixture();
@@ -836,7 +871,7 @@ async fn explicit_bash_timeout_longer_than_hard_deadline_promotes() {
     let run = run_agent_bash(
         &fixture,
         serde_json::json!({"command":command,"timeout_seconds":1,"run_in_background":false}),
-        Duration::from_millis(100),
+        None,
         support::default_monotonic_clock(),
     );
     tokio::pin!(run);

@@ -41,6 +41,7 @@ pub struct McpDiscoveryOutcome {
 
 /// One shared runtime for every tool exposed by a configured server.
 pub struct McpServerRuntime {
+    pub(super) revoked: Arc<std::sync::OnceLock<Arc<AtomicBool>>>,
     pub(super) credentials: crate::credentials::SourceCredentials,
     pub(super) server_id: McpServerId,
     pub(super) protocol_version: ProtocolVersion,
@@ -95,6 +96,15 @@ impl std::fmt::Debug for McpServerRuntime {
 }
 
 impl McpServerRuntime {
+    pub(super) fn activation_revoked(&self) -> bool {
+        self.revoked
+            .get()
+            .is_some_and(|revoked| revoked.load(std::sync::atomic::Ordering::Acquire))
+            || self
+                .catalog_publication
+                .as_ref()
+                .is_some_and(|owner| !owner.eligible())
+    }
     /// The server identity captured by each MCP executor.
     #[must_use]
     pub fn server_id(&self) -> &McpServerId {

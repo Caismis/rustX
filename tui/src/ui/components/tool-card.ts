@@ -1,6 +1,7 @@
 import { unsignedQuantity } from '../../protocol/quantities.ts';
 
 import type { ToolExecutionResult } from "../../protocol/app-server.ts";
+import { peerResult } from '../../../../protocol/app-server/peer.ts';
 import { CODE_MODE_TOOL_ID, codeModeDomain, codeModeSource } from '../../../../protocol/app-server/code-mode.ts';
 import { workflowDetails, workflowStatus } from "./workflow-details.ts";
 import type { CorrelatedTool, ToolLifecycle } from "../../presentation/tools.ts";
@@ -49,6 +50,15 @@ export function renderToolCard(
   if (tool.toolId === CODE_MODE_TOOL_ID && part !== "continuation") {
     const code = codeModeSource(tool.argumentsText);
     const lines = codeModeLines(tool, code === undefined ? undefined : sanitizeField(code, true), context, part);
+    for (const run of tool.scriptWorkflows ?? []) {
+      if (run.id.origin.type !== "programmatic") continue;
+      lines.push(`  ${role.meta("◇")} ${sanitizeLine(run.workflow_id)} · child ${run.id.origin.child_sequence} · ${workflowStatus(run.state)}`);
+      if (context.expanded) {
+        for (const detail of preview(workflowDetails(run).slice(1), context, "Workflow detail line")) {
+          lines.push(`    ${detail}`);
+        }
+      }
+    }
     if (part === "full") pushResult(lines, renderer, tool, args, context);
     return drawable(lines);
   }
@@ -164,6 +174,7 @@ function drawableTool(tool: CorrelatedTool): CorrelatedTool {
     occurrence: tool.occurrence,
     committedResult:tool.committedResult == null ? undefined : sanitizeData(tool.committedResult) as CorrelatedTool["committedResult"],
     workflow: sanitizeData(tool.workflow) as CorrelatedTool["workflow"],
+    scriptWorkflows: sanitizeData(tool.scriptWorkflows) as CorrelatedTool["scriptWorkflows"],
   };
 }
 
@@ -397,7 +408,16 @@ function codeModeLines(tool: CorrelatedTool, code: string | undefined, context: 
     const call = renderer.renderCall(args) ?? genericRenderer.renderCall(args);
     if (call?.subject) lines.push(...toLines(call.subject).map(line => `    ${line}`));
     for (const line of call?.detail ?? toLines(child.arguments ?? "")) lines.push(`    ${line}`);
-    if (child.result) {
+    const peer = peerResult(child);
+    if (peer?.type === 'send') {
+      lines.push(`    ${peer.as} · ${peer.delivery} · ${peer.session_id} · ${peer.message_id}`);
+    } else if (peer?.type === 'answer') {
+      lines.push(`    ${peer.state}${peer.answers.length ? '' : ' · No final answers in this window.'}`);
+      for (const { at, author, text, truncated } of peer.answers) {
+        lines.push(`    ${new Date(at).toISOString()} · Preceding input · ${author?.session_id ?? author?.kind ?? 'unknown'}${truncated ? ' · truncated' : ''}`);
+        lines.push(...toLines(text).map(line => `    ${line}`));
+      }
+    } else if (child.result) {
       for (const line of resultBody(renderer, child.result, tool.resultCommitted && !tool.committedResultDeferred, args, context)) lines.push(`    ${line}`);
       for (const line of terminalDetail(child.result)) lines.push(`    ${line}`);
       continue;

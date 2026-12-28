@@ -235,18 +235,21 @@ async fn bounded_loop_exhaustion_keeps_one_outer_result_and_no_internal_provider
         Driver::start_with_workflow(&emulator, &serde_yaml_ng::to_string(&definition).unwrap())
             .await;
     let handoff = driver.submit();
-    let (events, outcome) = driver.settle(handoff).await;
+    let (_, outcome) = driver.settle(handoff).await;
     assert!(
         matches!(outcome, RuntimeClientOutcome::Completed { .. }),
         "{outcome:?}: {}",
         emulator.diagnostics()
     );
+    let runs = driver.workflow_runs().await;
+    assert_eq!(runs.len(), 1);
     assert_eq!(
-        events
+        runs[0]
+            .instances
             .iter()
-            .filter(|e| matches!(e, RuntimeClientEvent::ToolExecutionSettled { .. }))
+            .filter(|row| row.node.as_deref() == Some("inspect"))
             .count(),
-        1
+        3
     );
     assert_eq!(emulator.requests().await.len(), 2);
     let canonical = driver.canonical_history();
@@ -288,17 +291,14 @@ max_concurrent = 4
 
 
 [agent]
-agents = []
 
 [agent.model]
 model = "emulator/workflow-model"
 
 
-[agent.tools]
-native = {read = 'direct'}
 "#;
 
-const ENABLE: &str = "approval_mode = \"full_access\"\n[agent]\nworkflows = [\"review_pr\"]\n";
+const ENABLE: &str = "approval_mode = \"full_access\"\n";
 
 const WORKFLOW: &str = r"description: Review the request with a native child agent.
 block:
@@ -894,8 +894,7 @@ impl Driver {
     ) -> Self {
         let root = tempfile::tempdir().expect("temp root");
         let workspace = root.path().join("workspace");
-        std::fs::create_dir_all(workspace.join(".agents/agents/reviewer"))
-            .expect("subagent directory");
+        std::fs::create_dir_all(workspace.join(".agents/agents")).expect("subagent directory");
         std::fs::create_dir_all(workspace.join(".agents/workflows")).expect("workflow directory");
         std::fs::write(
             root.path().join("rustx.toml"),
@@ -911,8 +910,8 @@ impl Driver {
         )
         .expect("rustx.toml");
         std::fs::write(
-            workspace.join(".agents/agents/reviewer.toml"),
-            "description = \"The Workflow-only reviewer.\"\ninstructions = \"Review requests carefully.\\n\"\n",
+            workspace.join(".agents/agents/reviewer.md"),
+            "---\ndescription: Review a request\ncapabilities: []\n---\n\nReview requests carefully.\n",
         )
         .expect("reviewer instructions");
         std::fs::write(workspace.join(".agents/workflows/review_pr.yaml"), workflow)
@@ -949,9 +948,23 @@ impl Driver {
                 .keys()
                 .any(|id| id.as_str() == "review_pr")
         );
-        assert!(resources.delegatable_agents().is_empty());
+        assert_eq!(
+            resources
+                .delegatable_agents()
+                .iter()
+                .map(rustx::runtime::subagent::SubagentName::as_str)
+                .collect::<Vec<_>>(),
+            ["explore", "general-purpose", "reviewer"]
+        );
 
-        let tools = resources.capability().tool_registry().names();
+        assert!(
+            !resources
+                .capability()
+                .tool_registry()
+                .names()
+                .contains(&"review_pr")
+        );
+        let tools = resources.capability().script_registry().names();
         assert!(tools.contains(&"review_pr"));
         assert!(
             resources
@@ -960,7 +973,7 @@ impl Driver {
                 .is_none()
         );
         assert!(!tools.contains(&"inactive"));
-        assert!(!tools.contains(&"subagent"));
+        assert!(tools.contains(&"agent__spawn"));
 
         let (attachment, initialized) = runtime
             .host()
@@ -1504,7 +1517,7 @@ fn record_writer_starts(
 async fn workflow_selection_rejects_an_identity_outside_the_canonical_root() {
     let root = tempfile::tempdir().expect("temp root");
     let workspace = root.path().join("workspace");
-    std::fs::create_dir_all(workspace.join(".agents/agents/reviewer")).expect("subagent directory");
+    std::fs::create_dir_all(workspace.join(".agents/agents")).expect("subagent directory");
     std::fs::create_dir_all(workspace.join(".rustx/workflows")).expect("obsolete directory");
     std::fs::write(
         root.path().join("rustx.toml"),
@@ -1515,8 +1528,8 @@ async fn workflow_selection_rejects_an_identity_outside_the_canonical_root() {
     )
     .expect("rustx.toml");
     std::fs::write(
-        workspace.join(".agents/agents/reviewer.toml"),
-        "description = \"The Workflow-only reviewer.\"\ninstructions = \"Review requests carefully.\\n\"\n",
+        workspace.join(".agents/agents/reviewer.md"),
+        "---\ndescription: Review a request\ncapabilities: []\n---\n\nReview requests carefully.\n",
     )
     .expect("reviewer instructions");
     std::fs::write(workspace.join(".rustx/workflows/review_pr.yaml"), WORKFLOW)
@@ -1546,10 +1559,10 @@ async fn workflow_selection_rejects_an_identity_outside_the_canonical_root() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn discovered_workflow_can_remain_out_of_main_model_admission() {
+async fn discovered_workflow_is_admitted_without_root_selection() {
     let root = tempfile::tempdir().expect("temp root");
     let workspace = root.path().join("workspace");
-    std::fs::create_dir_all(workspace.join(".agents/agents/reviewer")).expect("subagent directory");
+    std::fs::create_dir_all(workspace.join(".agents/agents")).expect("subagent directory");
     std::fs::create_dir_all(workspace.join(".agents/workflows")).expect("workflow directory");
     std::fs::write(
         root.path().join("rustx.toml"),
@@ -1561,8 +1574,8 @@ async fn discovered_workflow_can_remain_out_of_main_model_admission() {
     )
     .expect("rustx.toml");
     std::fs::write(
-        workspace.join(".agents/agents/reviewer.toml"),
-        "description = \"The Workflow-only reviewer.\"\ninstructions = \"Review requests carefully.\\n\"\n",
+        workspace.join(".agents/agents/reviewer.md"),
+        "---\ndescription: Review a request\ncapabilities: []\n---\n\nReview requests carefully.\n",
     )
     .expect("reviewer instructions");
     std::fs::write(workspace.join(".agents/workflows/review_pr.yaml"), WORKFLOW)
@@ -1577,7 +1590,7 @@ async fn discovered_workflow_can_remain_out_of_main_model_admission() {
     let resources =
         LocalConversationCore::compose(&(paths).resolve(), &LocalRuntimeDependencies::default())
             .await
-            .expect("discovered but non-main Workflow composes")
+            .expect("discovered Workflow composes")
             .runtime()
             .runtime_resources();
     assert!(
@@ -1586,13 +1599,12 @@ async fn discovered_workflow_can_remain_out_of_main_model_admission() {
             .entries()
             .contains_key(&WorkflowId::parse("review_pr").expect("workflow id"))
     );
-    assert!(resources.root_profile().unwrap().workflows.is_empty());
     assert!(
-        !resources
-            .capability()
-            .tool_registry()
-            .names()
-            .contains(&"review_pr")
+        resources
+            .root_profile()
+            .unwrap()
+            .workflows
+            .contains(&WorkflowId::parse("review_pr").unwrap())
     );
 }
 
@@ -1733,13 +1745,12 @@ async fn fixed_question_and_review_use_root_client_while_parent_model_remains_in
 
 fn copy_reference(source: &std::path::Path, target: &std::path::Path) {
     for path in [
-        "rustx.toml",
         "AGENTS.md",
         "greeting.py",
-        ".agents/agents/implementer.toml",
-        ".agents/agents/navigator.toml",
-        ".agents/agents/planner.toml",
-        ".agents/agents/reviewer.toml",
+        ".agents/agents/implementer.md",
+        ".agents/agents/navigator.md",
+        ".agents/agents/planner.md",
+        ".agents/agents/reviewer.md",
         ".agents/skills/review-guidance/SKILL.md",
         ".agents/workflows/implement_and_review.yaml",
         ".agents/workflows/parallel_review.yaml",
@@ -1757,16 +1768,14 @@ impl Driver {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/local-runtime");
         let workspace = root.path().join("workspace");
         copy_reference(&source, &workspace);
-        let reviewer = workspace.join(".agents/agents/reviewer.toml");
-        let role = std::fs::read_to_string(&reviewer)
-            .unwrap()
-            .replace("example/demo-model", "emulator/workflow-model");
-        std::fs::write(reviewer, role).unwrap();
         let mut config: toml::Value =
-            toml::from_str(&std::fs::read_to_string(workspace.join("rustx.toml")).unwrap())
-                .unwrap();
+            toml::from_str(&std::fs::read_to_string(source.join("rustx.toml")).unwrap()).unwrap();
         let catalog: toml::Value =
             toml::from_str(&models_json(emulator).replace("1024", "4096")).unwrap();
+        config
+            .as_table_mut()
+            .unwrap()
+            .insert("approval_mode".into(), "full_access".into());
         config["providers"] = catalog["providers"].clone();
         config["models"] = catalog["models"].clone();
         config["agent"]["model"]["model"] = "emulator/workflow-model".into();
@@ -1774,24 +1783,9 @@ impl Driver {
             .as_table_mut()
             .unwrap()
             .remove("profile");
-        let enabled = config["agent"]
-            .as_table_mut()
-            .unwrap()
-            .remove("workflows")
-            .unwrap();
         std::fs::write(
             root.path().join("rustx.toml"),
             toml::to_string_pretty(&config).unwrap(),
-        )
-        .unwrap();
-        std::fs::write(
-            workspace.join("rustx.toml"),
-            toml::to_string(&toml::toml! {
-                approval_mode = "full_access"
-                [agent]
-                workflows = enabled
-            })
-            .unwrap(),
         )
         .unwrap();
         let venv = std::process::Command::new("uv")
@@ -1903,7 +1897,7 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
             emulator
                 .await_gate(&format!("reference-writer-{iteration}"))
                 .await;
-            assert_eq!(emulator.requests().await.len(), 2 * iteration + 2);
+            assert_eq!(emulator.requests().await.len(), 2 * iteration + 1);
             if tampered && iteration == 2 {
                 let required_revision = driver
                     .runtime
@@ -2112,7 +2106,7 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
                 break 'wait;
             }
         }
-        if (questions, reviews, approvals) != (2, 1, 0) {
+        if (questions, reviews, approvals) != (1, 1, 0) {
             eprintln!(
                 "reference decisions questions={questions} reviews={reviews} approvals={approvals} writes={writes} checks={}",
                 check_commands.len()
@@ -2121,7 +2115,7 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
                 .failure_diagnostics(&emulator, "reference decision count")
                 .await;
         }
-        assert_eq!((questions, reviews, approvals), (2, 1, 0));
+        assert_eq!((questions, reviews, approvals), (1, 1, 0));
         assert_eq!(writes, 0);
         assert_eq!(check_commands, [] as [std::string::String; 0]);
         let definition: serde_json::Value = serde_yaml_ng::from_str(include_str!(
@@ -2139,7 +2133,16 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
     tokio::time::timeout(EVENT_TIMEOUT, handoff)
         .await
         .expect("Workflow native handoff completes");
-    assert_eq!(emulator.requests().await.len(), 4 + 2 * iterations);
+    let requests = emulator.requests().await;
+    assert_eq!(requests.len(), 3 + 2 * iterations);
+    for child in &requests[1..requests.len() - 1] {
+        let tools = child["body"]["tools"].as_array().unwrap();
+        assert!(
+            tools
+                .iter()
+                .all(|tool| tool["function"]["name"] != "ask_user_question")
+        );
+    }
     let workspace = driver.root.path().join("workspace");
     assert!(
         !workspace.join(".git").exists(),
@@ -2162,16 +2165,19 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
             _ => None,
         })
         .unwrap();
-    let [rustx::tools::types::ToolResultContent::Json { value: output }] =
-        outer.result.content.as_slice()
-    else {
-        panic!(
-            "the Workflow result is one JSON part: {:?}",
-            outer.result.content
-        )
-    };
+    let output = outer
+        .result
+        .content
+        .iter()
+        .find_map(|part| {
+            let rustx::tools::types::ToolResultContent::Text(block) = part else {
+                return None;
+            };
+            serde_json::from_str::<serde_json::Value>(&block.text).ok()
+        })
+        .expect("script returns the exact Workflow output");
     assert_eq!(
-        *output,
+        output,
         if exhausted {
             serde_json::json!({
                 "passed": false,

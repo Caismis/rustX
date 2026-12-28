@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v104';
+import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v106';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@/components/ui/tabs';
@@ -18,7 +18,6 @@ type Section = 'tools' | 'permissions' | 'connection';
 interface Props {
   source: SourceSettings;
   scope: SourceScope;
-  revision?: string;
   focus: McpFocus & { name: string };
   onClose: () => void;
   mcpCatalog: McpCatalog;
@@ -26,7 +25,7 @@ interface Props {
   listingAvailable: boolean;
 }
 
-export function McpServerDetail({ source, scope, revision, focus, onClose, mcpCatalog, listingAuthority, listingAvailable }: Props) {
+export function McpServerDetail({ source, scope, focus, onClose, mcpCatalog, listingAuthority, listingAvailable }: Props) {
   const tx = useTranslation();
   const initialSection = focus.mode === 'permissions' ? 'permissions' : focus.mode === 'connection' ? 'connection' : 'tools';
   const [section, setSection] = useState<Section>(initialSection);
@@ -47,10 +46,7 @@ export function McpServerDetail({ source, scope, revision, focus, onClose, mcpCa
   const tools = result?.state === 'listed' ? result.tools : undefined;
   const mcp = documentAuthoring(scope === 'user' ? source.user_mcp : source.workspace_mcp);
   const authored = mcp.state === 'structured' && Object.hasOwn(mcp.document, focus.name) ? mcp.document[focus.name] : undefined;
-  const policies = source.resolved?.agent?.tools?.sources ?? (scope === 'user' ? source.user : source.workspace)?.authored?.agent?.tools?.sources;
-  const policy = policies && Object.hasOwn(policies, focus.name) ? policies[focus.name] : undefined;
-  const configured = new Set([...Object.keys(authored?.definition.tools ?? {}), ...Object.keys(policy?.tool_exposure ?? {}),
-    ...(Array.isArray(policy?.selection) ? policy.selection : [])]);
+  const configured = new Set([...Object.keys(authored?.definition.tools ?? {}), ...authored?.definition.selection ?? []]);
   for (const tool of tools ?? []) configured.delete(tool.name);
   const normalized = query.trim().toLocaleLowerCase();
   const filtered = tools?.filter(tool => !normalized || [tool.name, tool.description].some(value => value?.toLocaleLowerCase().includes(normalized)));
@@ -99,7 +95,7 @@ export function McpServerDetail({ source, scope, revision, focus, onClose, mcpCa
         </ul>}
       </TabsPanel>
       <TabsPanel value="permissions" className={mcpCss.serverPanel} keepMounted>
-        <McpPermissionDetail key={listingAuthority} embedded={openedConnection} source={source} scope={scope} revision={revision} name={focus.name} tools={tools}
+        <McpPermissionDetail key={listingAuthority} embedded={openedConnection} source={source} scope={scope} name={focus.name} tools={tools}
           catalog={catalog} />
       </TabsPanel>
       {openedConnection && <TabsPanel value="connection" className={mcpCss.serverPanel} keepMounted>

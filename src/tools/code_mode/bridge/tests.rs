@@ -253,7 +253,7 @@ async fn real_worker_stop_drains_admitted_children_during_reply_backpressure() {
         let finish_child = &finish_child;
         Box::pin(async move {
             match request {
-                Request::Call { .. } => {
+                Request::Call { path, .. } if path[0] == "blocked" => {
                     child_entered.notify_one();
                     children.cancelled().await;
                     child_stopping.notify_one();
@@ -262,10 +262,7 @@ async fn real_worker_stop_drains_admitted_children_during_reply_backpressure() {
                         value: json!({"status":"cancelled"}),
                     })
                 }
-                Request::Discover { arguments, .. } if arguments.is_empty() => {
-                    Response::Reply(Reply::Fulfilled { value: json!(null) })
-                }
-                Request::Discover { .. } => Response::Reply(Reply::Fulfilled {
+                Request::Call { .. } => Response::Reply(Reply::Fulfilled {
                     value: json!("x".repeat(1_500_000)),
                 }),
             }
@@ -279,7 +276,7 @@ async fn real_worker_stop_drains_admitted_children_during_reply_backpressure() {
             },
             controller: &controller,
             executable: crate::tools::code_mode::process::executable(),
-            code: r"tools.blocked({}); await api('next'); for (;;) {}".into(),
+            code: r"tools.blocked({}); await tools.next({}); for (;;) {}".into(),
             store: BTreeMap::new(),
             cancellation: &cancellation,
             child_cancellation: &children,
@@ -360,9 +357,7 @@ async fn return_exit_and_rejection_all_drain_children_and_preserve_native_uncert
         let request = |_, request| {
             let children = &children;
             Box::pin(async move {
-                let Request::Call { path, .. } = request else {
-                    panic!("expected tool call")
-                };
+                let Request::Call { path, .. } = request;
                 if path[0] == "ok" {
                     return Response::Reply(Reply::Fulfilled { value: json!(true) });
                 }

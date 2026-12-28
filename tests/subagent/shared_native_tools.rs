@@ -20,10 +20,14 @@ block:
 ";
 
 fn tool_reply(name: &str, arguments: &Value) -> crate::common::FixtureReply {
+    reply(name, name, arguments)
+}
+
+fn reply(id: &str, name: &str, arguments: &Value) -> crate::common::FixtureReply {
     let chunk = json!({"id":"shared-tools", "object":"chat.completion.chunk",
         "created":1, "model":"subagent-model", "choices":[{"index":0,
         "delta":{"role":"assistant", "tool_calls":[{"index":0,
-        "id":format!("shared-{name}"), "type":"function",
+        "id":format!("shared-{id}"), "type":"function",
         "function":{"name":name,"arguments":arguments.to_string()}}]},
         "finish_reason":"tool_calls"}]});
     crate::common::FixtureReply::body(
@@ -43,14 +47,18 @@ fn child_results(request: &Value) -> Vec<&Value> {
         .collect()
 }
 
-fn route_native_tools(body: &str) -> crate::common::FixtureReply {
+fn route_native_tools(
+    body: &str,
+    child_answer: &std::sync::Arc<crate::common::HeaderGate>,
+) -> crate::common::FixtureReply {
     let request: Value = serde_json::from_str(body).unwrap();
     let results = child_results(&request);
     if body.contains("ROOT-NATIVE-TOOLS") {
         return if results.is_empty() {
-            tool_reply(
+            reply(
                 "subagent",
-                &json!({"description":"Exercise native file tools", "agent":"explore", "prompt":"CHILD-NATIVE-TOOLS"}),
+                "codemode",
+                &json!({"code":"return await tools.agent__spawn({profile:'editor',task:'CHILD-NATIVE-TOOLS'});"}),
             )
         } else {
             assert!(
@@ -58,13 +66,11 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
                 "only the three admitted Root calls"
             );
             assert_eq!(results[0]["tool_call_id"], "shared-subagent");
-            let receipt: Value = serde_json::from_str(
-                results[0]["content"]
-                    .as_str()
-                    .expect("Chat tool content is plain text"),
-            )
-            .expect("the creation result retains its exact business JSON");
-            assert_eq!(receipt, json!({"agent_id":"explore_1", "status":"running"}));
+            let receipt = results[0]["content"].as_str().unwrap();
+            assert!(
+                receipt.contains("editor_1") && receipt.contains("running"),
+                "{receipt}"
+            );
             match results.as_slice() {
                 [_] => tool_reply("read", &json!({"path":"root.txt"})),
                 [_, root] => {
@@ -75,16 +81,21 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
                             .unwrap()
                             .contains("client-root-read")
                     );
-                    tool_reply("inspect_shared_mount", &json!({}))
+                    reply(
+                        "workflow",
+                        "codemode",
+                        &json!({"code":"return await tools.workflow__inspect_shared_mount({});"}),
+                    )
                 }
                 [_, _, workflow] => {
-                    assert_eq!(workflow["tool_call_id"], "shared-inspect_shared_mount");
+                    assert_eq!(workflow["tool_call_id"], "shared-workflow");
                     assert!(
                         workflow["content"]
                             .as_str()
                             .unwrap()
                             .contains("client-workflow-read")
                     );
+                    child_answer.release();
                     crate::common::sse_fixture("openai_chat", "plain_text.sse")
                 }
                 _ => unreachable!("root tool count validated"),
@@ -92,17 +103,42 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
         };
     }
     assert!(body.contains("CHILD-NATIVE-TOOLS"));
-    let mut tools: Vec<_> = request["tools"]
+    let bash = request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["function"]["name"] == "bash")
+        .unwrap();
+    let properties = bash["function"]["parameters"]["properties"]
+        .as_object()
+        .unwrap();
+    assert!(properties.contains_key("timeout_seconds"));
+    for key in ["run_in_background", "job_intent", "job_kind"] {
+        assert!(!properties.contains_key(key));
+    }
+    let tools: Vec<_> = request["tools"]
         .as_array()
         .unwrap()
         .iter()
         .map(|tool| tool["function"]["name"].as_str().unwrap())
         .collect();
-    tools.sort_unstable();
-    assert_eq!(
-        tools,
-        ["bash", "codemode", "edit", "read", "write"],
-        "child scope has no Root controls"
+    for required in ["bash", "codemode", "edit", "read", "tool_search", "write"] {
+        assert!(tools.contains(&required), "missing {required}: {tools:?}");
+    }
+    assert!(
+        tools.iter().all(|name| matches!(
+            *name,
+            "bash"
+                | "codemode"
+                | "edit"
+                | "find"
+                | "grep"
+                | "ls"
+                | "read"
+                | "tool_search"
+                | "write"
+        )),
+        "unexpected child controls: {tools:?}"
     );
     match results.len() {
         0 => tool_reply("write", &json!({"path":"child.txt", "content":"before\n"})),
@@ -148,6 +184,7 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
                     .contains("NATIVE-BASH-OK")
             );
             crate::common::sse_fixture("openai_chat", "subagent_child_answer.sse")
+                .with_header_gate(child_answer.clone())
         }
         count => panic!("unexpected child Tool result count: {count}"),
     }
@@ -179,6 +216,7 @@ fn stage_parent_with_client_path(
         "bash-supervisor",
         "interactive-supervisor",
         "workflow-renderer",
+        "rustx-code-mode-worker",
     ] {
         let source = binaries.join(name);
         let target = staged.join(name);
@@ -220,8 +258,9 @@ fn stage_parent_with_client_path(
 async fn a_real_child_executes_native_tools_in_the_frozen_nested_workspace() {
     let (handoff, received) = tokio::sync::oneshot::channel();
     let handoff = std::sync::Mutex::new(Some(handoff));
+    let child_answer = crate::common::HeaderGate::new();
     let server = crate::common::FixtureServer::start_with_body(move |_, _, body| {
-        let reply = route_native_tools(body);
+        let reply = route_native_tools(body, &child_answer);
         if body.contains("CHILD-ANSWER: three files") {
             handoff
                 .lock()
@@ -263,16 +302,10 @@ async fn a_real_child_executes_native_tools_in_the_frozen_nested_workspace() {
     let worktrees = git(&repository, &["worktree", "list", "--porcelain"]);
     let refs = git(&repository, &["show-ref"]);
     let identity = std::fs::metadata(&workspace).unwrap();
-    let session = SHARED_SUBDIRECTORY_SESSION_TOML
-        .replace(
-            "[agent.context.time]\nenabled = true",
-            "[agent.context.time]\nenabled = false",
-        )
-        .replacen(
-            "native = {read = 'direct'}",
-            "mode = 'hybrid'\nnative = {read = 'direct', write = 'direct', edit = 'direct', bash = 'direct'}",
-            1,
-        );
+    let session = SHARED_SUBDIRECTORY_SESSION_TOML.replace(
+        "[agent.context.time]\nenabled = true",
+        "[agent.context.time]\nenabled = false",
+    );
     // The Client starts a real preparation before Bash's FIFO reader
     // completes. Session drain must reap the physical probe.
     let bin = root.path().join("probe-bin");
@@ -318,6 +351,10 @@ with socket.socket(socket.AF_UNIX) as peer:
     );
     let models = models_json(&server.url("/v1"));
     write_parent_fixture(root.path(), physical, &models, &session);
+    std::fs::write(
+        physical.join(".agents/agents/editor.md"),
+        "---\ndescription: Exercise foreground file tools.\ncapabilities: [edit, terminal]\n---\nEdit and verify the workspace files.\n",
+    ).unwrap();
     let workflows = physical.join(".agents/workflows");
     std::fs::create_dir(&workflows).unwrap();
     std::fs::write(
@@ -325,15 +362,11 @@ with socket.socket(socket.AF_UNIX) as peer:
         SHARED_MOUNT_WORKFLOW,
     )
     .unwrap();
-    std::fs::write(
-        physical.join("rustx.toml"),
-        "[agent]\nworkflows = [\"inspect_shared_mount\"]\n",
-    )
-    .unwrap();
+    std::fs::write(physical.join("rustx.toml"), "").unwrap();
     std::fs::write(physical.join("root.txt"), b"client-root-read\n").unwrap();
     std::fs::write(physical.join("workflow.txt"), b"client-workflow-read\n").unwrap();
     if private.is_some() {
-        assert!(!workspace.join(".agents/agents/explore.toml").exists());
+        assert!(!workspace.join(".agents/agents/editor.md").exists());
         assert!(
             !workspace
                 .join(".agents/workflows/inspect_shared_mount.yaml")
@@ -401,13 +434,13 @@ with socket.socket(socket.AF_UNIX) as peer:
     );
     let tools = process.capability_tools().await;
     for control in [
-        "subagent",
-        "list_agents",
-        "send_message",
-        "wait_agent",
-        "interrupt_agent",
+        "agent__spawn",
+        "agent__list",
+        "agent__send",
+        "agent__answer",
+        "agent__stop",
     ] {
-        assert_eq!(tools.iter().filter(|tool| tool.name == control).count(), 1);
+        assert_eq!(tools.iter().filter(|tool| tool.name == control).count(), 0);
     }
     assert_eq!(
         std::fs::read_to_string(physical.join("child.txt")).unwrap(),

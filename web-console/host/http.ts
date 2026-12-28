@@ -200,9 +200,11 @@ export function workspaceHandler(host?: ProductHostWorkspaces) {
               case 'create-directory': value = await host.createClientDirectory?.(captured, string('parent'), string('name'), signal); break;
               case 'inspect-template': value = await host.inspectTemplate?.(captured, string('id'), signal); break;
               case 'create-managed-workspace': {
+                if (body.parent !== undefined && (typeof body.parent?.path !== 'string' || typeof body.parent.identity?.device !== 'string' || typeof body.parent.identity.inode !== 'string')) throw new Error('Expected a selected folder');
                 if ((body.sourceId === undefined) !== (body.revision === undefined)) throw new Error('Expected a reviewed Workspace template');
                 value = await host.createManagedWorkspace?.(captured, {
                   operationId: string('operationId'), displayName: string('displayName'),
+                  parent: body.parent,
                   ...(body.sourceId === undefined ? {} : { sourceId: string('sourceId'), revision: string('revision') }),
                 }, signal);
                 break;

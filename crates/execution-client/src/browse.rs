@@ -142,6 +142,10 @@ fn list(
     breadcrumbs.reverse();
     Ok((
         BrowseDirectory {
+            identity: DirectoryIdentity {
+                device: before[0].into(),
+                inode: before[1].into(),
+            },
             path,
             home: home.to_owned(),
             breadcrumbs,

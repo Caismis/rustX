@@ -1,7 +1,7 @@
 import { blockCss } from '../../presentation/agent/blockCss';
 /* Copyright (c) 2026 DeepSeek. MIT. WorkflowRunPanel adapted; see PROVENANCE.md. */
 import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { RuntimeClientInteractionHeader, WorkflowInstanceView, WorkflowNodeInstance, WorkflowRunView, WorkflowState } from '../../../../protocol/app-server/v104';
+import type { RuntimeClientInteractionHeader, WorkflowInstanceView, WorkflowNodeInstance, WorkflowRunView, WorkflowState } from '../../../../protocol/app-server/v106';
 import { useTranslation } from '../../locale/react';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconChevronRightOutline14 } from '../../presentation/primitives/icons';
@@ -10,6 +10,7 @@ import { WorkflowIcon } from 'lucide-react';
 import { KindIcon } from '../workflows/ui/icons';
 import { useSubagents } from './subagent-context';
 import { workflowChildren, workflowKey } from '../../bindings/workflow-children';
+import { RunTime } from '../workflows/RunTime';
 import { useWorkflowRunCanvas } from '../workflows/run-canvas/context';
 import { workflowDot as dot, workflowStatus } from './workflow-state';
 
@@ -130,6 +131,7 @@ export function WorkflowRunPanel({ run, pending = [], deliveries = [] }: {
  </span></span>
  <span className="inline-flex flex-none items-center gap-[4px] max-w-[45%] ml-2 font-medium whitespace-nowrap overflow-hidden"><StateDot state={attention ? 'warning' : dot(state)}/>{attention ? waiting : label(state)}</span>
  </>}>
+ {last && <RunTime deadline={run.deadline} />}
  {nodes.map(instance => <WorkflowMember instance={instance} key={nodeKey(instance)}
  onInspectCanvas={runCanvas ? trigger => openRun(instance, trigger) : undefined}>
  <span className="inline-flex flex-none w-[20px] h-[20px] items-center justify-center rounded-[5px] text-link bg-accent"><KindIcon kind={instance.kind === 'block' ? 'start' : instance.kind} size={14}/></span>

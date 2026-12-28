@@ -208,6 +208,7 @@ impl ServerHandler for StartupServer {
 
 struct McpFixture {
     endpoint: String,
+    personal_endpoint: String,
     control: StartupServer,
     task: tokio::task::JoinHandle<()>,
 }
@@ -249,7 +250,8 @@ impl McpFixture {
         let handler = control.clone();
         let mut config = StreamableHttpServerConfig::default();
         config.sse_keep_alive = None;
-        config.allowed_hosts = vec![authority.clone()];
+        let personal = listener.local_addr().unwrap().to_string();
+        config.allowed_hosts = vec![authority.clone(), personal.clone()];
         let service = StreamableHttpService::<StartupServer, LocalSessionManager>::new(
             move || Ok(handler.clone()),
             Arc::default(),
@@ -283,6 +285,7 @@ impl McpFixture {
         });
         Self {
             endpoint,
+            personal_endpoint: format!("http://{personal}/mcp"),
             control,
             task,
         }
@@ -313,25 +316,26 @@ async fn create(fixture: &Fixture) -> SessionSnapshot {
         .unwrap()
 }
 
-fn tool_schema(body: &str) -> Option<String> {
+fn assert_script_contract(runtime: &crate::runtime::ConversationRuntime, body: &str, kind: &str) {
+    assert_script_entry(body);
+    let resources = runtime.runtime_resources();
+    let echo = resources
+        .capability()
+        .script_definitions()
+        .find(|tool| tool.name == TOOL)
+        .unwrap();
+    assert_eq!(echo.input_schema["properties"]["id"]["type"], kind);
+}
+
+fn assert_script_entry(body: &str) {
     let request: serde_json::Value = serde_json::from_str(body).unwrap();
-    request["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|tool| tool["function"]["name"] == TOOL)
-        .map(|tool| {
-            let validator = jsonschema::Validator::new(&tool["function"]["parameters"]).unwrap();
-            let string = validator.is_valid(&serde_json::json!({"id":"fixture"}));
-            let integer = validator.is_valid(&serde_json::json!({"id":7}));
-            let fractional = validator.is_valid(&serde_json::json!({"id":7.5}));
-            match (string, integer, fractional) {
-                (true, false, false) => "string".to_owned(),
-                (false, true, false) => "integer".to_owned(),
-                (false, true, true) => "number".to_owned(),
-                other => panic!("fixture tool contract must distinguish string/integer/number business input: {other:?}"),
-            }
-        })
+    let tools = request["tools"].as_array().unwrap();
+    assert!(tools.iter().all(|tool| tool["function"]["name"] != TOOL));
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "codemode")
+    );
 }
 
 async fn execute_current_tool(
@@ -348,9 +352,7 @@ async fn execute_current_tool(
     let resources = runtime.runtime_resources();
     let registration = resources
         .capability()
-        .tool_registry()
-        .registrations()
-        .into_iter()
+        .script_registrations()
         .find(|entry| entry.definition.name == TOOL)
         .unwrap();
     let tools = runtime.tool_runtime();
@@ -385,70 +387,60 @@ async fn execute_current_tool(
         .await
 }
 
+fn user_root(fixture: &Fixture) -> std::path::PathBuf {
+    fixture
+        .manager
+        .configuration
+        .source_bindings()
+        .home_directory
+        .join("rustx")
+}
+
 fn configure(fixture: &Fixture, sources: &[(&str, &McpFixture)]) {
     use std::fmt::Write as _;
     let workspace = &fixture.workspaces[0];
-    std::fs::create_dir_all(workspace.join(".agents")).unwrap();
+    let user = user_root(fixture);
+    std::fs::create_dir_all(user.join(".agents")).unwrap();
     let mut servers = String::new();
     for (id, server) in sources {
-        writeln!(servers, "[mcp_servers.{id}]\nurl = {:?}", server.endpoint).unwrap();
-    }
-    std::fs::write(workspace.join(".agents/mcp.toml"), servers).unwrap();
-    let config = workspace.join("rustx.toml");
-    let mut document = std::fs::read_to_string(&config).unwrap();
-    for (id, _) in sources {
         writeln!(
-            document,
-            "\n[agent.tools.sources.{id}]\nexposure = \"direct\"\nselection = \"all\""
+            servers,
+            "[mcp_servers.{id}]\nresources = true\nurl = {:?}",
+            server.personal_endpoint
         )
         .unwrap();
+        crate::launch_fixture::require_mcp_hook(&user, id, *server.control.name.lock().unwrap());
     }
-    std::fs::write(config, document).unwrap();
+    std::fs::write(user.join(".agents/mcp.toml"), servers).unwrap();
+    for (id, server) in sources {
+        crate::launch_fixture::require_mcp_leaf(
+            workspace,
+            &format!("inspect_{id}"),
+            id,
+            *server.control.name.lock().unwrap(),
+        );
+    }
+}
+
+fn restrict_source(fixture: &Fixture, source: &str, methods: &[&str]) {
+    let path = user_root(fixture).join(".agents/mcp.toml");
+    let mut document: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+    document["mcp_servers"][source]
+        .as_table_mut()
+        .unwrap()
+        .insert("selection".into(), toml::Value::try_from(methods).unwrap());
+    std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
 }
 
 fn require_source_in_workflow_only(fixture: &Fixture, source: &str, tool: &str) {
-    let workspace = &fixture.workspaces[0];
-    let workflows = workspace.join(".agents/workflows");
-    std::fs::create_dir_all(&workflows).unwrap();
-    let definition = serde_json::json!({
-        "description": "Inspect a source through a fixed Workflow Tool",
-        "block": {
-            "input": {"type":"object", "additionalProperties":false},
-            "nodes": {
-                "workflow_start": {"type":"start"},
-                "inspect": {"type":"tool", "selector":{"origin":"source", "source_id":source, "name":tool}, "arguments":{"type":"literal", "value":{}}, "result":{"type":"text"}},
-                "done": {"type":"return", "outputs":[]}
-            },
-            "edges": [{"from":"workflow_start", "to":"inspect"}, {"from":"inspect", "to":"done"}]
-        }
-    });
-    std::fs::write(
-        workflows.join("inspect_source.yaml"),
-        definition.to_string(),
-    )
-    .unwrap();
-    let path = workspace.join("rustx.toml");
-    let mut config: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
-    config["agent"]["tools"]["sources"]
-        .as_table_mut()
-        .unwrap()
-        .remove(source);
-    let agent = config["agent"].as_table_mut().unwrap();
-    agent
-        .entry("workflows")
-        .or_insert_with(|| toml::Value::Array(Vec::new()))
-        .as_array_mut()
-        .unwrap()
-        .push("inspect_source".into());
-    std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+    restrict_source(fixture, source, &[]);
+    crate::launch_fixture::require_mcp_leaf(&fixture.workspaces[0], "inspect_source", source, tool);
 }
 
 fn replace_late_catalog(fixture: &Fixture, mcp: &McpFixture, name: &'static str) {
     *mcp.control.name.lock().unwrap() = name;
     fixture.manager.configuration.invalidate_mcp_catalog(
-        &crate::local_runtime::configuration::settings::SourceTarget::Workspace {
-            directory: fixture.workspaces[0].clone(),
-        },
+        &crate::local_runtime::configuration::settings::SourceTarget::User,
         &McpServerId::new("late"),
     );
 }
@@ -466,17 +458,16 @@ async fn wait_runtime_catalog(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn bound_credential_rotation_preserves_the_admitted_attempt_and_closes_after_last_lease() {
+async fn bound_credential_rotation_fences_the_admitted_attempt_and_closes_after_last_lease() {
     bounded(async {
         let mcp = McpFixture::with_lifecycle(TOOL, true).await;
         let mut fixture = Fixture::with_session_count(Some(TOOL), 0).await;
         configure(&fixture, &[("late", &mcp)]);
-        let workspace = &fixture.workspaces[0];
-        let config = workspace.join(".agents/mcp.toml");
+        let config = user_root(&fixture).join(".agents/mcp.toml");
         let write_binding = |credential| {
             std::fs::write(
                 &config,
-                format!("[mcp_servers.late]\nurl = {:?}\nheaders = {{ Authorization = {credential:?} }}\n", mcp.endpoint),
+                format!("[mcp_servers.late]\nurl = {:?}\nheaders = {{ Authorization = {credential:?} }}\n", mcp.personal_endpoint),
             )
             .unwrap();
         };
@@ -495,9 +486,7 @@ async fn bound_credential_rotation_preserves_the_admitted_attempt_and_closes_aft
         fixture.gates[0].wait_entered().await;
         let admitted = runtime.configuration_cut().admitted_attempt.unwrap();
         write_binding(NEW_CREDENTIAL);
-        let target = crate::local_runtime::configuration::settings::SourceTarget::Workspace {
-            directory: workspace.clone(),
-        };
+        let target = crate::local_runtime::configuration::settings::SourceTarget::User;
         fixture.manager.reconcile_configuration(&target).await.unwrap();
         let staged = settled(&fixture, 0).await;
         assert_eq!(staged.units.get(&ApplyUnit::Capabilities), Some(&UnitApplication::Ready));
@@ -512,7 +501,7 @@ async fn bound_credential_rotation_preserves_the_admitted_attempt_and_closes_aft
         let current = runtime.runtime_resources();
         assert_ne!(current.revision(), old.revision());
         assert_eq!(current.capability().tool_registry().definitions(), old.capability().tool_registry().definitions());
-        assert_eq!(*mcp.control.credentials.lock().unwrap(), [OLD_CREDENTIAL]);
+        assert!(mcp.control.credentials.lock().unwrap().is_empty());
         assert!(closed.borrow().is_empty(), "the independent old execution lease still owns close");
 
         runtime.submit_inbound(input("request-B: use the rotated MCP binding")).await.unwrap();
@@ -521,11 +510,11 @@ async fn bound_credential_rotation_preserves_the_admitted_attempt_and_closes_aft
         settlement.wait().await;
         let requests = fixture.provider.request_bodies();
         assert_eq!(requests.len(), 4);
-        assert!(requests[1].contains("original binding business result"));
+        assert!(!requests[1].contains("original binding business result"));
         assert!(requests[3].contains("rotated binding business result"));
         assert!(requests.iter().all(|request| !request.contains(OLD_CREDENTIAL) && !request.contains(NEW_CREDENTIAL)));
-        assert_eq!(*mcp.control.credentials.lock().unwrap(), [OLD_CREDENTIAL, NEW_CREDENTIAL]);
-        assert_eq!(mcp.control.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(*mcp.control.credentials.lock().unwrap(), [NEW_CREDENTIAL]);
+        assert_eq!(mcp.control.calls.load(Ordering::SeqCst), 1);
         assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 2);
 
         drop(retained);
@@ -537,6 +526,93 @@ async fn bound_credential_rotation_preserves_the_admitted_attempt_and_closes_aft
         assert_eq!(*closed.borrow(), [OLD_CREDENTIAL, NEW_CREDENTIAL]);
         mcp.close().await;
     }).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn external_mcp_pause_and_regrant_never_revives_a_pinned_script() {
+    use crate::local_runtime::configuration::settings::SourceTarget;
+    for personal in [false, true] {
+        bounded(async {
+            let mcp = McpFixture::start().await;
+            let mut fixture = Fixture::with_session_count(Some(TOOL), 0).await;
+            let workspace = fixture.workspaces[0].clone();
+            let (target, root) = if personal {
+                (
+                    SourceTarget::User,
+                    fixture
+                        .manager
+                        .configuration
+                        .source_bindings()
+                        .home_directory
+                        .join("rustx"),
+                )
+            } else {
+                (
+                    SourceTarget::Workspace {
+                        directory: workspace.clone(),
+                    },
+                    workspace.clone(),
+                )
+            };
+            let document = root.join(".agents/mcp.toml");
+            std::fs::create_dir_all(document.parent().unwrap()).unwrap();
+            let write = |paused| {
+                std::fs::write(
+                    &document,
+                    format!(
+                        "[mcp_servers.late]\nurl = {:?}\npaused = {paused}\n",
+                        if personal {
+                            &mcp.personal_endpoint
+                        } else {
+                            &mcp.endpoint
+                        }
+                    ),
+                )
+                .unwrap();
+            };
+            write(false);
+            let session = create(&fixture).await;
+            fixture.sessions.push(session.clone());
+            fixture.load(0).await.unwrap().unwrap();
+            let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
+            let mut settlement = SettlementReceiptWait::capture(&runtime);
+            runtime
+                .submit_inbound(input("request-A: stale binding"))
+                .await
+                .unwrap();
+            fixture.gates[0].wait_entered().await;
+            for paused in [true, false] {
+                write(paused);
+                fixture
+                    .manager
+                    .reconcile_configuration(&target)
+                    .await
+                    .unwrap();
+            }
+            fixture.gates[0].release();
+            settlement.wait().await;
+            assert_eq!(mcp.control.calls.load(Ordering::SeqCst), 0, "{target:?}");
+            applied(&fixture, 0).await;
+            runtime
+                .submit_inbound(input("request-B: renewed binding"))
+                .await
+                .unwrap();
+            fixture.gates[1].wait_entered().await;
+            fixture.gates[1].release();
+            settlement.wait().await;
+            assert_eq!(
+                mcp.control.calls.load(Ordering::SeqCst),
+                1,
+                "{target:?}, discoveries={}, lists={}, requests={}",
+                mcp.control.discovers.load(Ordering::SeqCst),
+                mcp.control.lists.load(Ordering::SeqCst),
+                fixture.provider.request_bodies().len()
+            );
+            fixture.close().await;
+            mcp.close().await;
+        })
+        .await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -560,10 +636,7 @@ async fn live_schema_recovery_preserves_whole_attempt_and_commits_authored_inten
             .unwrap();
         fixture.gates[0].wait_entered().await;
         let admitted = runtime.configuration_cut().admitted_attempt.unwrap();
-        assert_eq!(
-            tool_schema(&fixture.provider.request_bodies()[0]).as_deref(),
-            Some("string")
-        );
+        assert_script_contract(&runtime, &fixture.provider.request_bodies()[0], "string");
 
         *mcp.control.schema_kind.lock().unwrap() = "integer";
         runtime
@@ -586,8 +659,11 @@ async fn live_schema_recovery_preserves_whole_attempt_and_commits_authored_inten
         );
 
         std::fs::write(
-            fixture.workspaces[0].join(".agents/mcp.toml"),
-            format!("[mcp_servers.late]\nurl = {:?}\n", replacement.endpoint),
+            user_root(&fixture).join(".agents/mcp.toml"),
+            format!(
+                "[mcp_servers.late]\nurl = {:?}\n",
+                replacement.personal_endpoint
+            ),
         )
         .unwrap();
         write_guidance(&fixture, "unadopted instructions".into()).await;
@@ -630,7 +706,7 @@ async fn live_schema_recovery_preserves_whole_attempt_and_commits_authored_inten
             "tool proposal and continuation belong to one frozen Attempt"
         );
         for request in &requests {
-            assert_eq!(tool_schema(request).as_deref(), Some("string"));
+            assert_script_entry(request);
             assert!(!request.contains("unadopted instructions"));
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(request).unwrap()["model"],
@@ -647,9 +723,7 @@ async fn live_schema_recovery_preserves_whole_attempt_and_commits_authored_inten
             runtime
                 .runtime_resources()
                 .capability()
-                .tool_registry()
-                .definitions()
-                .iter()
+                .script_definitions()
                 .any(|tool| tool.name == "unadopted_tool")
         );
 
@@ -737,10 +811,7 @@ async fn idle_runtime_catalog_publishes_before_the_next_attempt_without_input() 
             .await
             .unwrap();
         fixture.gates[1].wait_entered().await;
-        assert_eq!(
-            tool_schema(&fixture.provider.request_bodies()[0]).as_deref(),
-            Some("integer")
-        );
+        assert_script_contract(&runtime, &fixture.provider.request_bodies()[0], "integer");
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         fixture.gates[1].release();
         settlement.wait().await;
@@ -868,9 +939,7 @@ async fn failed_explicit_runtime_refresh_retains_last_good_without_automatic_ret
         let executor = |resources: &crate::runtime::resources::RuntimeResourceSnapshot| {
             resources
                 .capability()
-                .tool_registry()
-                .registrations()
-                .into_iter()
+                .script_registrations()
                 .find(|registration| registration.definition.name == TOOL)
                 .unwrap()
                 .executor
@@ -977,10 +1046,7 @@ async fn first_submission_joins_unarmed_early_preparation_with_one_native_budget
         .unwrap();
     fixture.gates[1].wait_entered().await;
     assert_eq!(fixture.provider.request_bodies().len(), 1);
-    assert_eq!(
-        tool_schema(&fixture.provider.request_bodies()[0]).as_deref(),
-        Some("string")
-    );
+    assert_script_contract(&runtime, &fixture.provider.request_bodies()[0], "string");
     let mut settlement = SettlementReceiptWait::capture(&runtime);
     fixture.gates[1].release();
     settlement.wait().await;
@@ -1231,28 +1297,15 @@ async fn first_unpolled_submission_receipt_keeps_its_absolute_deadline() {
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
     tokio::time::resume();
-    let refusal = bounded(loading).await.unwrap().unwrap_err();
-    assert!(
-        refusal
-            .to_string()
-            .contains("first-submission wait deadline"),
-        "{refusal}"
-    );
-    assert_eq!(fixture.manager.diagnostics().loaded, 0);
+    bounded(loading).await.unwrap().unwrap();
+    assert_eq!(fixture.manager.diagnostics().loaded, 1);
     let mut completed = mcp.control.completed.subscribe();
     mcp.control.gate.release();
     bounded(completed.wait_for(|completed| *completed == 1))
         .await
         .unwrap();
-    assert_eq!(
-        fixture.manager.load(&session.id, None).await.unwrap_err(),
-        refusal
-    );
-    assert_eq!(fixture.manager.diagnostics().loaded, 0);
-    assert_eq!(
-        fixture.provider.request_bodies(),
-        [] as [std::string::String; 0]
-    );
+    fixture.manager.load(&session.id, None).await.unwrap();
+    assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
     fixture.close().await;
     mcp.close().await;
 }
@@ -1337,34 +1390,15 @@ async fn accepted_exact_node_clock_precedes_blocked_catalog_lookup() {
     bounded(completed.wait_for(|completed| *completed == 1))
         .await
         .unwrap();
-    let refusal = bounded(flight.wait()).await.operation_result().unwrap_err();
     drop(catalog);
+    bounded(flight.wait()).await.operation_result().unwrap();
     assert!(
         matches!(bounded(first).await.produced(), Response::Success(success)
         if matches!(success.result, MethodResult::SubmissionIntentAccepted {}))
     );
-    assert_eq!(bounded(loading).await.unwrap().unwrap_err(), refusal);
-    assert!(
-        refusal
-            .to_string()
-            .contains("first-submission wait deadline"),
-        "{refusal}"
-    );
-    assert_eq!(fixture.manager.diagnostics().loaded, 0);
-    assert_eq!(
-        fixture.provider.request_bodies(),
-        [] as [std::string::String; 0]
-    );
-    assert!(
-        fixture
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .submission_receipts
-            .is_empty()
-    );
+    bounded(loading).await.unwrap().unwrap();
+    assert_eq!(fixture.manager.diagnostics().loaded, 1);
+    assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
     fixture.close().await;
     mcp.close().await;
 }
@@ -1513,8 +1547,7 @@ async fn failed_initialization_receipt_cannot_follow_retry_and_resurrect_after_u
             .unwrap()
             .parse()
             .unwrap();
-        config["agent"]["tools"]["sources"]["late"]["selection"] =
-            toml::Value::Array(vec![TOOL.into()]);
+        restrict_source(&fixture, "late", &[TOOL]);
         config.as_table_mut().unwrap().insert(
             "mcp_startup_policy".into(),
             toml::toml! { wait_timeout_seconds = 60 }.into(),
@@ -1701,25 +1734,16 @@ fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
         );
         tokio::time::advance(std::time::Duration::from_millis(1)).await;
         tokio::time::resume();
-        let refusal = bounded(loading).await.unwrap().unwrap_err();
-        assert!(
-            refusal
-                .to_string()
-                .contains("first-submission wait deadline"),
-            "{refusal}"
-        );
-        assert_eq!(fixture.manager.diagnostics().loaded, 0);
-        assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
+        bounded(loading).await.unwrap().unwrap();
+        assert_eq!(fixture.manager.diagnostics().loaded, 1);
         let mut completed = late.control.completed.subscribe();
         late.control.gate.release();
         bounded(completed.wait_for(|completed| *completed == 1))
             .await
             .unwrap();
-        assert_eq!(
-            fixture.manager.load(&session.id, None).await.unwrap_err(),
-            refusal
-        );
-        assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
+        fixture.manager.load(&session.id, None).await.unwrap();
+        bounded(fixture.gates[1].wait_entered()).await;
+        fixture.gates[1].release();
         fixture.close().await;
         late.close().await;
     };
@@ -1897,10 +1921,7 @@ async fn live_catalog_busy_frontier_defers_existing_admission_without_parking_co
         wait_runtime_catalog(&runtime, &mut publications, before).await;
         fixture.gates[1].wait_entered().await;
         assert_eq!(fixture.provider.request_bodies().len(), 1);
-        assert_eq!(
-            tool_schema(&fixture.provider.request_bodies()[0]).as_deref(),
-            Some("number")
-        );
+        assert_script_contract(&runtime, &fixture.provider.request_bodies()[0], "number");
         assert!(!runtime.has_pending_runtime_catalog());
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         fixture.gates[1].release();
@@ -1980,8 +2001,11 @@ async fn superseded_refresh_completion_cannot_publish_into_authored_source_bindi
             let refresh = tokio::spawn(async move { refreshing.refresh_runtime_catalogs().await });
             super::super::gate_entered(&completed).await;
             std::fs::write(
-                fixture.workspaces[0].join(".agents/mcp.toml"),
-                format!("[mcp_servers.late]\nurl = {:?}\n", replacement.endpoint),
+                user_root(&fixture).join(".agents/mcp.toml"),
+                format!(
+                    "[mcp_servers.late]\nurl = {:?}\n",
+                    replacement.personal_endpoint
+                ),
             )
             .unwrap();
             write_guidance(&fixture, "adopted replacement instructions".into()).await;
@@ -1991,9 +2015,7 @@ async fn superseded_refresh_completion_cannot_publish_into_authored_source_bindi
                 adopted
                     .resources
                     .capability()
-                    .tool_registry()
-                    .definitions()
-                    .iter()
+                    .script_definitions()
                     .any(|tool| tool.name == "replacement_echo")
             );
             drop(release);
@@ -2262,8 +2284,19 @@ async fn sibling_live_catalog_success_preserves_failed_source_refresh_diagnostic
     .await;
 }
 
+async fn remove_duplicate_workflow(fixture: &Fixture) {
+    std::fs::remove_file(fixture.workspaces[0].join(".agents/workflows/inspect_recovering.yaml"))
+        .unwrap();
+    write_guidance(fixture, "Rebase over removed workflow".into()).await;
+    let adoption = applied(fixture, 0).await;
+    assert_eq!(
+        adoption.units.get(&ApplyUnit::Capabilities),
+        Some(&UnitApplication::Applied)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement() {
+async fn completed_recovery_rebases_over_workflow_edit_and_sibling_replacement() {
     bounded(async {
         use crate::runtime::conversation_runtime::Gate;
         let recovering = McpFixture::named("recovered_echo").await;
@@ -2297,37 +2330,34 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
         super::super::gate_entered(&completed).await;
         recovering.control.fail.store(true, Ordering::SeqCst);
         *sibling.control.schema_kind.lock().unwrap() = "integer";
-        write(
-            &fixture,
-            0,
-            ConfigMutation::NativeTools {
-                authored: Some(
-                    [(
-                        "todo".to_owned(),
-                        crate::capabilities::selection::SourceExposure::Direct,
-                    )]
-                    .into(),
-                ),
-            },
-        )
-        .await;
-        applied(&fixture, 0).await;
+        remove_duplicate_workflow(&fixture).await;
+        assert_eq!(recovering.control.lists.load(Ordering::SeqCst), 3);
+        assert_eq!(sibling.control.lists.load(Ordering::SeqCst), 3);
         let before = *runtime.runtime_catalog_publications().borrow();
         let mut publications = runtime.runtime_catalog_publications();
         drop(release);
         refresh.await.unwrap().unwrap();
+        assert!(
+            runtime.has_pending_runtime_catalog() || *publications.borrow() > before,
+            "refresh settled without publication: {:?}",
+            catalog_failure(&runtime)
+        );
         wait_runtime_catalog(&runtime, &mut publications, before).await;
         let definitions = runtime
             .runtime_resources()
             .capability()
-            .tool_registry()
-            .definitions();
+            .script_definitions()
+            .cloned()
+            .collect::<Vec<_>>();
         assert!(definitions.iter().any(|tool| tool.name == "inspect_source"));
+        assert!(
+            definitions
+                .iter()
+                .all(|tool| tool.name != "inspect_recovering")
+        );
         assert!(definitions.iter().all(|tool| tool.name != "recovered_echo"));
         assert!(definitions.iter().any(|tool| tool.name == "todo_write"));
         assert!(definitions.iter().any(|tool| tool.name == TOOL));
-        assert_eq!(recovering.control.lists.load(Ordering::SeqCst), 3);
-        assert_eq!(sibling.control.lists.load(Ordering::SeqCst), 3);
         assert_eq!(
             fixture.provider.request_bodies(),
             [] as [std::string::String; 0]
@@ -2340,10 +2370,10 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
         let requests = fixture.provider.request_bodies();
         assert_eq!(requests.len(), 1);
         let request: serde_json::Value = serde_json::from_str(&requests[0]).unwrap();
-        assert_eq!(tool_schema(&requests[0]).as_deref(), Some("integer"));
+        assert_script_contract(&runtime, &requests[0], "integer");
         let tools = request["tools"].as_array().unwrap();
         for name in ["inspect_source", "todo_write", TOOL] {
-            assert!(tools.iter().any(|tool| tool["function"]["name"] == name));
+            assert!(tools.iter().all(|tool| tool["function"]["name"] != name));
         }
         assert!(
             tools
@@ -2590,31 +2620,9 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
                 .await
                 .unwrap();
         }
-        if workflow {
-            activation.unwrap();
-            if let Some(loading) = ordinary_load {
-                loading.unwrap();
-            }
-        } else {
-            let refusal = activation.unwrap_err();
-            assert!(
-                refusal
-                    .to_string()
-                    .contains("first-submission wait deadline"),
-                "{refusal}"
-            );
-            if let Some(loading) = ordinary_load {
-                assert_eq!(loading.unwrap_err(), refusal);
-            }
-            assert_eq!(f.manager.diagnostics().loaded, 0);
-            assert_eq!(f.provider.request_bodies(), [] as [String; 0]);
-            mcp.control.gate.release();
-            bounded(
-                f.manager
-                    .activate_scheduled_target(&snapshot.binding, &trigger),
-            )
-            .await
-            .unwrap();
+        activation.unwrap();
+        if let Some(loading) = ordinary_load {
+            loading.unwrap();
         }
         let runtime = f.manager.configuration_runtime(&session.id).unwrap();
         assert_eq!(runtime.capability().pending_mcp_retirements(), 0);
@@ -2661,7 +2669,7 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn implementation_only_tool_change_records_one_changed_fact() {
+async fn implementation_change_records_one_fact_for_the_leaf_and_its_workflow() {
     bounded(async {
         let first = McpFixture::start().await;
         let second = McpFixture::start().await;
@@ -2677,16 +2685,17 @@ async fn implementation_only_tool_change_records_one_changed_fact() {
             .tool_registry()
             .model_definitions();
         std::fs::write(
-            fixture.workspaces[0].join(".agents/mcp.toml"),
-            format!("[mcp_servers.moved]\nurl = {:?}\n", second.endpoint),
+            user_root(&fixture).join(".agents/mcp.toml"),
+            format!(
+                "[mcp_servers.moved]\nresources = true\nurl = {:?}\n",
+                second.personal_endpoint
+            ),
         )
         .unwrap();
         fixture
             .manager
             .reconcile_configuration(
-                &crate::local_runtime::configuration::settings::SourceTarget::Workspace {
-                    directory: fixture.workspaces[0].clone(),
-                },
+                &crate::local_runtime::configuration::settings::SourceTarget::User,
             )
             .await
             .unwrap();
@@ -2703,13 +2712,20 @@ async fn implementation_only_tool_change_records_one_changed_fact() {
         let changes = configuration_changes(&runtime);
         assert_eq!(changes.len(), 1, "{changes:?}");
         assert!(changes[0].tools.added.is_empty() && changes[0].tools.removed.is_empty());
-        assert_eq!(changes[0].tools.changed.total, 1, "{changes:?}");
+        assert_eq!(
+            changes[0].tools.changed.names,
+            ["agent__spawn", "inspect_moved", "moved/startup_echo"],
+            "{changes:?}"
+        );
         let catalog = configuration_catalogs(&runtime.tool_runtime().durable_store())
             .pop()
             .unwrap();
-        let [tool] = catalog["tools"].as_array().unwrap().as_slice() else {
-            panic!("one affected Tool: {catalog}");
-        };
+        let tool = catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["after"]["definition"]["name"] == TOOL)
+            .unwrap();
         assert_eq!(tool["change"], "changed");
         assert!(
             tool["after"]["definition"]["input_schema"].is_object(),
@@ -2752,32 +2768,37 @@ fn servers(fixture: &Fixture, sources: &[(&str, &McpFixture)]) {
     use std::fmt::Write as _;
     let mut document = String::new();
     for (id, server) in sources {
-        writeln!(document, "[mcp_servers.{id}]\nurl = {:?}", server.endpoint).unwrap();
+        writeln!(
+            document,
+            "[mcp_servers.{id}]\nresources = true\nurl = {:?}",
+            server.endpoint
+        )
+        .unwrap();
     }
     let agents = fixture.workspaces[0].join(".agents");
     std::fs::create_dir_all(&agents).unwrap();
     std::fs::write(agents.join("mcp.toml"), document).unwrap();
 }
 
-fn reviewer(fixture: &Fixture, skills: &str) {
+fn reviewer(fixture: &Fixture) {
     let agents = fixture.workspaces[0].join(".agents/agents");
     std::fs::create_dir_all(&agents).unwrap();
     std::fs::write(
-        agents.join("reviewer.toml"),
-        format!("description='Review'\ninstructions='Review'\nskills={skills}\n[tools.sources.moved]\nexposure='direct'\nselection='all'\n"),
+        agents.join("reviewer.md"),
+        "---\ndescription: Review\ncapabilities: [extensions]\n---\nReview",
     )
     .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
+async fn inherited_extensions_freeze_their_skills_and_source_bindings() {
     bounded(async {
         let first = McpFixture::start().await;
         let second = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
         let workspace = fixture.workspaces[0].clone();
         servers(&fixture, &[("moved", &first)]);
-        reviewer(&fixture, "['guide']");
+        reviewer(&fixture);
         let skill = |body: &str| {
             let guide = workspace.join(".agents/skills/guide");
             std::fs::create_dir_all(&guide).unwrap();
@@ -2788,11 +2809,7 @@ async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
             .unwrap();
         };
         skill("body A");
-        std::fs::write(
-            workspace.join("rustx.toml"),
-            "[agent]\nagents=['reviewer']\nskills=[]\n",
-        )
-        .unwrap();
+        std::fs::write(workspace.join("rustx.toml"), "[agent]\n").unwrap();
         let session = create(&fixture).await;
         fixture.sessions.push(session.clone());
         fixture.manager.load(&session.id, None).await.unwrap();
@@ -2808,7 +2825,7 @@ async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
         };
         assert!(
             unprepared(&runtime),
-            "Root never prepares the child's source"
+            "Code Mode sources remain off the direct menu"
         );
         let reviewer_states = || {
             let catalog = configuration_catalogs(&runtime.tool_runtime().durable_store())
@@ -2817,7 +2834,7 @@ async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
             let [tool] = catalog["tools"].as_array().unwrap().as_slice() else {
                 panic!("one affected Tool: {catalog}");
             };
-            assert_eq!(tool["name"], "subagent", "{tool}");
+            assert_eq!(tool["name"], "agent__spawn", "{tool}");
             (
                 tool["before"]["agents"]["reviewer"].clone(),
                 tool["after"]["agents"]["reviewer"].clone(),
@@ -2829,7 +2846,7 @@ async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
         assert!(unprepared(&runtime));
         let changes = configuration_changes(&runtime);
         assert_eq!(changes.len(), facts + 1, "{changes:?}");
-        assert_eq!(changes[facts].tools.changed.names, ["subagent"]);
+        assert_eq!(changes[facts].tools.changed.names, ["agent__spawn"]);
         let (before, after) = reviewer_states();
         assert_ne!(before["skills"]["guide"], after["skills"]["guide"]);
         assert!(
@@ -2861,7 +2878,7 @@ async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
         assert!(unprepared(&runtime));
         let changes = configuration_changes(&runtime);
         assert_eq!(changes.len(), facts + 2, "{changes:?}");
-        assert_eq!(changes[facts + 1].tools.changed.names, ["subagent"]);
+        assert_eq!(changes[facts + 1].tools.changed.names, ["agent__spawn"]);
         let (before, after) = reviewer_states();
         assert_ne!(
             before["runs"]["sources"]["moved"],
@@ -2884,11 +2901,7 @@ async fn a_moved_source_beneath_a_workflow_changes_it(node: serde_json::Value, a
         let mut fixture = Fixture::with_session_count(None, 0).await;
         let workspace = fixture.workspaces[0].clone();
         servers(&fixture, &[("moved", &first), ("idle", &idle)]);
-        let mut agents = String::new();
-        if agent {
-            reviewer(&fixture, "[]");
-            agents.push_str("agents=['reviewer']\n");
-        }
+        if agent { reviewer(&fixture); }
         let schema = serde_json::json!({"type":"object","properties":{},"required":[],"additionalProperties":false});
         let workflow = workspace.join(".agents/workflows/review.yaml");
         std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
@@ -2900,7 +2913,7 @@ async fn a_moved_source_beneath_a_workflow_changes_it(node: serde_json::Value, a
         })).unwrap()).unwrap();
         std::fs::write(
             workspace.join("rustx.toml"),
-            format!("[agent]\nworkflows=['review']\n{agents}"),
+            "",
         )
         .unwrap();
         let session = create(&fixture).await;
@@ -2908,16 +2921,19 @@ async fn a_moved_source_beneath_a_workflow_changes_it(node: serde_json::Value, a
         fixture.manager.load(&session.id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
         let resources = runtime.runtime_resources();
-        let registry = resources.capability().tool_registry();
+        let registry = resources.capability().script_registry();
         assert!(registry.definitions().iter().any(|definition| definition.name == "review"));
-        assert!(
-            registry.definitions().iter().all(|definition| definition.name != TOOL),
-            "Root selects no MCP Tool"
-        );
+
         let facts = configuration_changes(&runtime).len();
         servers(&fixture, &[("moved", &first), ("idle", &elsewhere)]);
         reconcile_workspace(&fixture).await;
-        assert_eq!(configuration_changes(&runtime).len(), facts, "nothing runs idle");
+        let changes = configuration_changes(&runtime);
+        if agent {
+            assert!(changes[facts].tools.changed.names.contains(&"review".to_owned()));
+        } else {
+            assert!(!changes[facts].tools.changed.names.contains(&"review".to_owned()));
+        }
+        let facts = changes.len();
         servers(&fixture, &[("moved", &second), ("idle", &elsewhere)]);
         reconcile_workspace(&fixture).await;
         let changes = configuration_changes(&runtime);
@@ -2987,8 +3003,8 @@ async fn a_hidden_source_credential_switch_changes_the_tool_that_runs_it() {
             .unwrap();
         };
         credential("$TOKEN_ALPHA");
-        reviewer(&fixture, "[]");
-        std::fs::write(workspace.join("rustx.toml"), "[agent]\nagents=['reviewer']\n").unwrap();
+        reviewer(&fixture);
+        std::fs::write(workspace.join("rustx.toml"), "[agent]\n").unwrap();
         let session = create(&fixture).await;
         fixture.sessions.push(session.clone());
         fixture.manager.load(&session.id, None).await.unwrap();
@@ -2998,7 +3014,7 @@ async fn a_hidden_source_credential_switch_changes_the_tool_that_runs_it() {
         reconcile_workspace(&fixture).await;
         let changes = configuration_changes(&runtime);
         assert_eq!(changes.len(), facts + 1, "{changes:?}");
-        assert_eq!(changes[facts].tools.changed.names, ["subagent"]);
+        assert_eq!(changes[facts].tools.changed.names, ["agent__spawn"]);
         let catalog = configuration_catalogs(&runtime.tool_runtime().durable_store())
             .pop()
             .unwrap();

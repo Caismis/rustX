@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult, SessionSummary } from '../../protocol/app-server/v104';
+import type { MethodResult, SessionSummary } from '../../protocol/app-server/v106';
 import { configurationSystem } from '../src/app/settings/machines/system';
 import { workspaceSettingsTarget } from '../src/app/settings/projection';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
@@ -264,14 +264,13 @@ it('uses the authority of a follow-up Skills catalog without a manual refresh', 
       op.method === 'configuration/sourcesRead' && op.params.target.kind === 'workspace')).toBe(true);
     expect(page?.getAttribute('data-lifecycle')).toBe('loading');
     expect(screen.getByRole('listitem', { name: 'authored-skill' })).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'Skill access' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Allow authored-skill for the agent' })).toBeTruthy();
 
     await act(async () => respond(skillResult('client', 'client-skill')));
     const clientSkill = await screen.findByRole('listitem', { name: 'client-skill' });
     expect(page?.getAttribute('data-lifecycle')).toBe('ready');
     expect(within(clientSkill).queryByRole('switch')).toBeNull();
     expect(within(clientSkill).queryByRole('button', { name: /Actions/ })).toBeNull();
-    expect(screen.queryByRole('region', { name: 'Skill access' })).toBeNull();
     expect(screen.queryByRole('listitem', { name: 'authored-skill' })).toBeNull();
     expect(subject.state.generation).toBe(generation);
   } finally { stop(); }
@@ -526,7 +525,7 @@ it('distinguishes reverse-order results for two copies of the same Skill', async
   } finally { stop(); }
 });
 
-it('reads a projected Global skill through its Client when the Global list fails', async () => {
+it('reads a projected Global skill through its Client without a second Global catalog', async () => {
   const location = '/client/cache/global-guide/SKILL.md';
   const skill = {
     catalog: { name: 'global-guide', description: 'Global guide', location },
@@ -535,7 +534,6 @@ it('reads a projected Global skill through its Client when the Global list fails
   };
   const subject = cfg3Client(async op => {
     if (op.method === 'skills/list') {
-      if (op.params.target.kind === 'user') throw new Error('Global list unavailable');
       return { type: 'skills', authority: 'client', page: {
         revision: 'projected', diagnostics: [], diagnostics_truncated: false, data: [skill],
       } };
@@ -549,10 +547,10 @@ it('reads a projected Global skill through its Client when the Global list fails
   const stop = associations.start();
   try {
     render(surface('skills', first));
-    await screen.findByText(/Global list unavailable/);
     fireEvent.click(await screen.findByRole('button', { name: 'global-guide' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'global-guide' }));
     await dialog.findByText('Projected instructions');
+    expect(subject.request.mock.calls.some(([op]) => op.method === 'skills/list' && op.params.target.kind === 'user')).toBe(false);
     expect(dialog.getByText(location)).toBeTruthy();
     expect(subject.request.mock.calls.find(([op]) => op.method === 'skills/read')?.[0]).toMatchObject({
       params: { target: { kind: 'workspace', directory: cwd }, execution_session: first.id },

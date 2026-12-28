@@ -1654,7 +1654,11 @@ fn translate_message<'a>(
     let mut input = Vec::new();
     match block.view() {
         ModelMessageView::User(user) => {
-            input.push(translate_user_input(user, &request.images)?);
+            input.push(translate_user_input(
+                user,
+                &request.images,
+                crate::model::adapter::peer_origin(block),
+            )?);
         }
         ModelMessageView::Assistant(assistant) => {
             translate_assistant_inputs(assistant, origin, &mut input)?;
@@ -1704,7 +1708,11 @@ pub(crate) fn uncached_request<'a>(
         let before = input.len();
         match block.view() {
             ModelMessageView::User(user) => {
-                input.push(translate_user_input(user, &request.images)?);
+                input.push(translate_user_input(
+                    user,
+                    &request.images,
+                    crate::model::adapter::peer_origin(block),
+                )?);
             }
             ModelMessageView::Assistant(assistant) => {
                 translate_assistant_inputs(assistant, origin.as_ref(), &mut input)?;
@@ -1814,8 +1822,15 @@ fn assign_replayed_message_ids(input: &mut [WireInput<'_>], replayed: Vec<(usize
 fn translate_user_input<'a>(
     user: &'a [crate::message::types::UserContentBlock],
     images: &crate::model::images::ResolvedImages,
+    origin: Option<String>,
 ) -> Result<WireInput<'a>, ModelError> {
     let mut content = Vec::with_capacity(user.len());
+    if let Some(text) = origin {
+        content.push(WirePart::Text {
+            r#type: "input_text",
+            text: Cow::Owned(text),
+        });
+    }
     for block in user {
         match block {
             crate::message::types::UserContentBlock::Text(text) => {

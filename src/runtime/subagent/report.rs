@@ -44,7 +44,7 @@ fn final_answer(store: &dyn ConversationStore, attempt: &AttemptId) -> Option<(M
             _ => None,
         })
         .collect();
-    (!answer.is_empty()).then_some((assistant.id, answer))
+    (!answer.trim().is_empty()).then_some((assistant.id, answer))
 }
 
 pub(crate) fn final_frame(

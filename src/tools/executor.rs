@@ -125,6 +125,8 @@ pub struct ToolExecutionContext<'a> {
     pub(crate) subagent: Option<crate::runtime::subagent::NativeExecutionContext>,
     pub(crate) native: Option<Arc<crate::tools::invocation::NativeInvocationServices>>,
     pub(crate) canonical_occurrence: Option<&'a crate::message::types::ToolCallOccurrenceRef>,
+    pub(crate) canonical_call_id: Option<crate::runtime::identity::ToolCallId>,
+    pub(crate) directory: Option<&'a crate::tools::code_mode::Directory>,
     pub(crate) code_mode: Option<crate::tools::code_mode::InvocationContext<'a>>,
     pub(crate) programmatic_output: Option<&'a crate::tools::invocation::ProgrammaticOutput>,
     pub(crate) bash_route: crate::capabilities::selection::SourceExposure,
@@ -164,6 +166,8 @@ impl<'a> ToolExecutionContext<'a> {
             subagent: self.subagent.clone(),
             native: self.native.clone(),
             canonical_occurrence: self.canonical_occurrence,
+            canonical_call_id: self.canonical_call_id.clone(),
+            directory: self.directory,
             code_mode: self.code_mode,
             programmatic_output: self.programmatic_output,
             bash_route: self.bash_route,
@@ -211,6 +215,8 @@ impl<'a> ToolExecutionContext<'a> {
             subagent: None,
             native: None,
             canonical_occurrence: None,
+            canonical_call_id: None,
+            directory: None,
             code_mode: None,
             programmatic_output: None,
             #[cfg(test)]
@@ -590,9 +596,6 @@ pub enum ToolRegistryError {
     InvalidPolicy(String),
     /// The model-facing name belongs to a runtime-owned protocol.
     ReservedName(String),
-    /// A composed capability requires a runtime service this composition
-    /// does not own. This is never a valid zero-tool configuration.
-    MissingService(String),
 }
 
 impl core::fmt::Display for ToolRegistryError {
@@ -604,7 +607,7 @@ impl core::fmt::Display for ToolRegistryError {
                 "model-facing tool name {name:?} is already registered; \
                  tool names must be unambiguous"
             ),
-            Self::InvalidIdentity(message) | Self::MissingService(message) => {
+            Self::InvalidIdentity(message) => {
                 write!(f, "{message}")
             }
             Self::InvalidSchema(message) => write!(f, "invalid tool schema: {message}"),
@@ -705,7 +708,6 @@ pub struct PreparedInvocation {
     /// Native Write/Edit mutation target prepared before authorization and
     /// held through execute/commit. Absent for non-mutation tools.
     pub mutation_target: Option<crate::tools::native::support::BoundMutationTarget>,
-    pub(crate) spawn: Option<crate::tools::native::fleet::ReviewedSpawn>,
     pub(crate) agent_target: Option<crate::runtime::subagent::BoundAgentTarget>,
 }
 
@@ -864,6 +866,23 @@ impl ToolRegistration {
         self
     }
 
+    pub(crate) fn validated_arguments(
+        &self,
+        arguments: &serde_json::Value,
+        elevation_reason: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let normalized = (self.normalizer)(arguments)?;
+        let validator = self.business.validator().map_err(ToString::to_string)?;
+        validate_with(
+            validator,
+            &self.definition.input_schema,
+            &normalized,
+            elevation_reason,
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(normalized)
+    }
+
     pub(crate) fn prepare_fixed(
         &self,
         id: crate::tools::types::ToolInvocationId,
@@ -888,8 +907,31 @@ impl ToolRegistration {
             id,
             crate::tools::types::ToolInvocationId::Programmatic { .. }
         ) {
-            if crate::tools::code_mode::is_wrapper(expected) || expected.name == "workflow_output" {
+            if crate::tools::code_mode::is_wrapper(expected)
+                || matches!(
+                    expected.name.as_str(),
+                    WORKFLOW_OUTPUT_TOOL_NAME
+                        | ASK_USER_TOOL_NAME
+                        | "present"
+                        | "tool_search"
+                        | "codemode"
+                        | "fleet_create"
+                )
+                || matches!(
+                    expected.id.as_str(),
+                    "tool-present"
+                        | "tool-ask-user"
+                        | "native.fleet_create"
+                        | crate::tools::code_mode::SEARCH_ID
+                )
+            {
                 return Err("runtime control tools cannot be invoked by scripts".into());
+            }
+            if expected.origin == crate::tools::types::ToolOrigin::Builtin
+                && expected.id.as_str() == "tool-bash"
+                && arguments.get("elevation_reason").is_some()
+            {
+                return Err("Request elevation on the outer codemode call".into());
             }
             let (mode, _, business) = resolve_invocation_metadata(expected, arguments, true)
                 .map_err(|error| error.to_string())?;
@@ -1300,7 +1342,7 @@ impl ToolRegistry {
         elevation_reason: Option<String>,
         arguments: &serde_json::Value,
     ) -> PreflightOutcome {
-        let normalized = match (entry.normalizer)(arguments) {
+        let normalized = match entry.validated_arguments(arguments, elevation_reason.as_deref()) {
             Ok(arguments) => arguments,
             Err(error) => {
                 return PreflightOutcome::Rejected {
@@ -1310,28 +1352,6 @@ impl ToolRegistry {
                 };
             }
         };
-        let validator = match entry.business.validator() {
-            Ok(validator) => validator,
-            Err(error) => {
-                return PreflightOutcome::Rejected {
-                    tool_id: entry.definition.id.clone(),
-                    origin: entry.definition.origin.clone(),
-                    error: error.to_string(),
-                };
-            }
-        };
-        if let Err(error) = validate_with(
-            validator,
-            &entry.definition.input_schema,
-            &normalized,
-            elevation_reason.as_deref(),
-        ) {
-            return PreflightOutcome::Rejected {
-                tool_id: entry.definition.id.clone(),
-                origin: entry.definition.origin.clone(),
-                error: error.to_string(),
-            };
-        }
         let mut prepared = PreparedInvocation {
             invocation: ToolInvocation {
                 id,
@@ -1346,7 +1366,6 @@ impl ToolRegistry {
             resource_permissions: entry.resource_permissions,
             resource_permission_targets: entry.resource_permission_targets.clone(),
             mutation_target: None,
-            spawn: None,
             agent_target: None,
         };
         if !matches!(
@@ -2085,6 +2104,8 @@ mod tests {
             subagent: None,
             native: None,
             canonical_occurrence: None,
+            canonical_call_id: None,
+            directory: None,
             code_mode: None,
             programmatic_output: None,
             bash_route: crate::capabilities::selection::SourceExposure::Disabled,

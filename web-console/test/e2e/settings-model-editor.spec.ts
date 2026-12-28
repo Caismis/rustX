@@ -126,6 +126,7 @@ for (const theme of ['Light', 'Dark'] as const) for (const width of [1440,390]) 
   });
   test(`${theme} ${width}: appearance stays on one row, model basic/advanced and footer remain usable`, async ({page}) => {
     const errors = await start(page, theme, width);
+    await openSettingsPage(page, 'General');
     const appearance = settings(page).getByRole('group', {name:'Appearance'});
     const choices = await appearance.getByRole('button').evaluateAll(nodes => nodes.map(node => {
       const {y,height} = node.getBoundingClientRect(); return {y,height};
@@ -292,6 +293,7 @@ test('Chinese settings use the same model dialog without Smart configuration', a
   await page.addInitScript(() => localStorage.setItem('rustx-locale-v1','zh'));
   await page.goto(fixture);
   await page.getByRole('button',{name:'设置',exact:true}).click();
+  await page.getByRole('tab', { name: '通用设置' }).click();
   await page.getByRole('group',{name:'外观',exact:true}).getByRole('button',{name:'深色',exact:true}).click();
   await page.getByRole('tab',{name:'模型',exact:true}).click();
   await page.getByRole('button',{name:`${provider} →`,exact:true}).click();

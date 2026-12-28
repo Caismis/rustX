@@ -1,6 +1,6 @@
 use super::super::capture::parse_layer;
 use super::{
-    RuntimeLayer, SettingsError, SourceDirectory, SourceTarget, UserConfigManager, admit, encode,
+    SettingsError, SourceDirectory, SourceTarget, UserConfigManager, admit, encode,
     invalid_hook_source, reread, revision,
 };
 use crate::local_runtime::{
@@ -103,28 +103,10 @@ struct HookSource {
     rule: Option<HookRule>,
     path: PathBuf,
     revision: String,
-    inline: Option<RuntimeLayer>,
 }
 
 impl HookSource {
-    fn candidate(&mut self, rule: Option<HookRule>) -> Result<Option<Vec<u8>>, SettingsError> {
-        if let Some(mut layer) = self.inline.take() {
-            let rules = layer.hooks.as_mut().ok_or(SettingsError::Invalid)?;
-            let old = self.rule.as_ref().ok_or(SettingsError::Invalid)?;
-            let index = rules
-                .iter()
-                .position(|r| r.id == old.id)
-                .ok_or(SettingsError::Invalid)?;
-            if let Some(rule) = rule {
-                rules[index] = rule;
-            } else {
-                rules.remove(index);
-                if rules.is_empty() {
-                    layer.hooks = None;
-                }
-            }
-            return encode(layer).map(Some);
-        }
+    fn candidate(rule: Option<HookRule>) -> Result<Option<Vec<u8>>, SettingsError> {
         rule.map(|rule| {
             crate::toml_authoring::write(&HookFileDocument {
                 enabled: rule.enabled,
@@ -160,29 +142,14 @@ impl UserConfigManager {
         let workspace = target.workspace().is_some();
         let config = self.config_path(target);
         let bytes = read_bytes(target, bound, &config)?;
-        let layer = parse_layer(&config, bytes.as_deref().unwrap_or_default(), workspace)
+        parse_layer(&config, bytes.as_deref().unwrap_or_default(), workspace)
             .map_err(invalid_hook_source)?;
         let path = self
             .resource_root(target)
             .join("hooks")
             .join(format!("{id}.toml"));
         let file = read_bytes(target, bound, &path)?;
-        let mut matches = layer.hooks.iter().flatten().filter(|rule| rule.id == id);
-        let mut source = if let Some(rule) = matches.next() {
-            if matches.next().is_some() || file.is_some() {
-                return Err(SettingsError::InvalidHookSource {
-                    source_file: Some(config),
-                    reason: format!("duplicate hook id '{id}' in the same scope"),
-                });
-            }
-            rule.validate().map_err(|_| SettingsError::Invalid)?;
-            HookSource {
-                rule: Some(rule.clone()),
-                path: config,
-                revision: revision(bytes.as_deref()),
-                inline: Some(layer),
-            }
-        } else {
+        let mut source = {
             let rule = file
                 .as_deref()
                 .map(|bytes| {
@@ -195,7 +162,6 @@ impl UserConfigManager {
                 rule,
                 path,
                 revision: revision(file.as_deref()),
-                inline: None,
             }
         };
         if workspace && source.rule.is_none() && id.starts_with("plugin_") {
@@ -211,11 +177,11 @@ impl UserConfigManager {
         }
         if let Some(rule) = &mut source.rule {
             rule.workspace = workspace;
-            rule.document = Some(if !workspace && source.inline.is_none() {
+            rule.document = Some(if workspace {
+                source.path.clone()
+            } else {
                 super::super::capture::normalize_missing(&source.path)
                     .map_err(|_| SettingsError::Invalid)?
-            } else {
-                source.path.clone()
             });
             rule.document_revision = Some(source.revision.clone());
         }
@@ -244,7 +210,7 @@ impl UserConfigManager {
         expected_revision: &str,
         action: HookAction,
     ) -> Result<String, SettingsError> {
-        let mut source = self.hook_source(target, bound, id)?;
+        let source = self.hook_source(target, bound, id)?;
         if source.rule.as_ref().is_some_and(|r| r.plugin.is_some())
             && !matches!(action, HookAction::Authorize { .. })
         {
@@ -281,7 +247,7 @@ impl UserConfigManager {
                     reason,
                 })?;
         }
-        let candidate = source.candidate(rule)?;
+        let candidate = HookSource::candidate(rule)?;
         self.publish_hook(target, bound, &source.path, &source.revision, |_| {
             Ok(candidate)
         })
@@ -375,67 +341,17 @@ mod tests {
     }
 
     #[test]
-    fn hook_editor_rejects_stale_writes_after_identical_source_moves() {
+    fn hook_editor_rejects_inline_policy() {
         let (_root, manager) = fixture();
-        let target = SourceTarget::User;
-        let save = || HookAction::Save { rule: rule() };
-        manager
-            .write_hook(&target, None, "gate", "", save())
-            .unwrap();
-        let (file_rule, file_revision) = manager.read_hook(&target, None, "gate").unwrap();
-        let file = file_rule.document.as_ref().unwrap();
-        let bytes = std::fs::read(file).unwrap();
-        let config = manager.config_path(&target);
-        let inline = encode(RuntimeLayer {
-            hooks: Some(vec![rule()]),
-            ..Default::default()
-        })
-        .unwrap();
-        let check = |stale: &str| {
-            for action in [save(), HookAction::Delete] {
-                assert!(matches!(
-                    manager.write_hook(&target, None, "gate", stale, action),
-                    Err(SettingsError::Conflict { .. })
-                ));
-            }
-        };
-        std::fs::remove_file(file).unwrap();
-        std::fs::write(&config, &inline).unwrap();
-        check(&file_revision);
-        assert_eq!(std::fs::read(&config).unwrap(), inline);
-        let (inline_rule, inline_revision) = manager.read_hook(&target, None, "gate").unwrap();
-        assert_eq!(
-            manager.hook_catalog(&target, None).unwrap().0[0].revision,
-            inline_revision
+        let path = manager.config_path(&SourceTarget::User);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "hooks = []").unwrap();
+        assert!(
+            manager
+                .read_hook(&SourceTarget::User, None, "gate")
+                .is_err()
         );
-        assert_eq!(
-            crate::runtime::hooks::lifecycle::fingerprint(&file_rule),
-            crate::runtime::hooks::lifecycle::fingerprint(&inline_rule)
-        );
-        std::fs::remove_file(config).unwrap();
-        std::fs::write(file, &bytes).unwrap();
-        check(&inline_revision);
-        assert_eq!(std::fs::read(file).unwrap(), bytes);
-    }
-
-    #[test]
-    fn inline_hook_changes_preserve_other_rules_and_settings() {
-        let (_root, manager) = fixture();
-        let target = SourceTarget::User;
-        let path = manager.config_path(&target);
-        let mut other = rule();
-        other.id = "other".into();
-        let document = RuntimeLayer {
-            hooks: Some(vec![rule(), other.clone()]),
-            ..RuntimeLayer::default()
-        };
-        std::fs::write(&path, encode(document).unwrap()).unwrap();
-        let (_, revision) = manager.read_hook(&target, None, "gate").unwrap();
-        manager
-            .write_hook(&target, None, "gate", &revision, HookAction::Delete)
-            .unwrap();
-        let saved = parse_layer(&path, &std::fs::read(&path).unwrap(), false).unwrap();
-        assert_eq!(saved.hooks, Some(vec![other]));
+        assert!(parse_layer(&path, b"hooks = []", false).is_err());
     }
 
     #[test]

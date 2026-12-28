@@ -61,6 +61,7 @@ impl Family<'_> {
             | Method::JobList { target, .. }
             | Method::JobWait { target, .. }
             | Method::JobCancel { target, .. }
+            | Method::AgentAnswer { target, .. }
             | Method::AgentStatus { target, .. }
             | Method::AgentList { target, .. }
             | Method::AgentObserve { target, .. }
@@ -140,6 +141,9 @@ impl Family<'_> {
             | Method::FleetBoard { .. }
             | Method::FleetTask { .. }
             | Method::FleetCard { .. }
+            | Method::PeerStatus { .. }
+            | Method::PeerSetInbox { .. }
+            | Method::PeerReply { .. }
             | Method::FleetCommand { .. }
             | Method::SessionList { .. }
             | Method::SessionCreate { .. }

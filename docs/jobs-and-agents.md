@@ -8,7 +8,7 @@ physical settlement, bounded output, watches and Event Journal primitives.
 | Domain | Identity | Owner | Lifecycle | Model tools |
 | --- | --- | --- | --- | --- |
 | Job | `ToolExecutionId` with a Session-wide decimal `job_id` | Conversation's `ConversationBackgroundRegistry` | Active → terminal, permanently | `job_list`, `job_output`, `job_kill` |
-| Agent | `AgentId` with a task name or path in `agent_id` | Parent Conversation's `SubagentRegistry` | Inactive → Admitting → Active → Stopping → Inactive; unresolved authority → Unavailable | `subagent`, `list_agents`, `send_message`, `wait_agent`, `interrupt_agent`, composed automatically as one Root-only group when `agent.agents` is nonempty |
+| Agent | `AgentId` with a task name or path in `agent_id` | Parent Conversation's `SubagentRegistry` | Inactive → Admitting → Active → Stopping → Inactive; unresolved authority → Unavailable | `agent__spawn`, `agent__list`, `agent__send`, `agent__answer`, `agent__stop`, available to Root with a live registry |
 | Activation | `SubagentId` with a short `activation_id` for attribution | One Agent and the shared finite child supervisor | Admission → running → stopping/settlement → terminal | Controlled through its owning Agent |
 
 An ordinary foreground Tool invocation is not a Job. One Job ID identifies one
@@ -45,7 +45,7 @@ ancestor can manage descendant Jobs. A child cannot manage parent or sibling
 Jobs. A Session owner retains the registry, execution environment, and logs for
 each Conversation across child Activations.
 
-A direct foreground call can specify a wait in seconds.
+A direct call with background permission can specify a wait in seconds.
 
 ```json
 {"command":"cargo test","description":"Run the Rust tests","timeout_seconds":30}
@@ -58,6 +58,13 @@ wait ends, the registry takes ownership and the receipt identifies the Job with
 `background_reason: "foreground_timeout"`. The default wait is 120 seconds.
 `run_in_background: true` requests handoff at startup with reason `requested`.
 Neither path restarts the command or gives it a background deadline.
+
+For a foreground-only Agent or a foreground `tools.bash` call in Code Mode,
+the same timeout stops the command and its descendants. No Job is created.
+A script can request an immediate Job only with background permission.
+A fixed workflow Bash node cannot launch Jobs and must include
+`timeout_seconds` in its input. The editor starts new nodes at 120 seconds.
+An earlier host limit or parent deadline takes precedence.
 
 Use the returned ID on the available route. For example, with script-only Jobs,
 the following script reads a snapshot and waits at most 30 seconds.
@@ -121,12 +128,11 @@ The registry mutex owns current-activation selection, message admission, closing
 admission, cancellation intent and activation transitions. There is zero or one
 active activation per Agent; no tool, transport or client makes that decision.
 
-`subagent({agent:"explore",task_name:"settings_review",prompt:"Check the diff"})`
-selects a Profile and starts a fresh Conversation in the shared Workspace.
-If you omit `task_name`, the registry chooses an available name such as
-`explore_1`. An explicit duplicate fails. Use the returned `agent_id` for
-subsequent controls. `send_message({agent_id,message})` performs one operation under the
-registry mutex.
+`agent__spawn({profile:"explore",task:"Check the diff"})` starts a fresh
+Conversation in the shared Workspace. Omission selects `general-purpose`.
+The registry assigns a unique task name such as `explore_1`. Use that
+`agent_id` for follow-ups. `agent__send` binds the activation before approval
+and checks the same generation again at dispatch.
 
 - **Active:** admit the message to this activation's ordered guidance lane. The
   child commits it through its own canonical durable inbound authority and makes
@@ -182,38 +188,25 @@ Earlier activation answers, earlier guidance attempts, tool narration and provis
 stream text cannot substitute. Reads use durable storage even before coordinator
 state restoration. Workflow children retain their committed output-latch contract.
 
-`interrupt_agent` captures the reserved or current activation, requests cancellation
-through the admission signal or shared supervisor and waits for physical settlement.
-The same mutex orders admission commit versus interruption; no control gap exists. The Agent then
-becomes Inactive and can resume. It never deletes the durable Agent.
+`agent__stop` takes both the task name and activation ID. A stale request
+cannot stop a successor. Check the receipt for physical settlement and
+remaining Jobs before assuming cleanup finished.
 
-With `agent_id`, `wait_agent` captures the current or latest Activation. A
-committed result returns immediately even if the Agent is now inactive. A new
-Activation cannot extend or redirect the wait. Without an ID, it waits for an
-inbox message, completion, or user input. A pending unreported message
-wakes it immediately. A completed wait collects the pending terminal message
-in `report` and suppresses its asynchronous delivery if the complete JSON fits
-the model’s tool result budget. Otherwise the wait returns the status and
-leaves the full message and any archive locator in the inbox. A later targeted wait
-still returns the status. Ordinary messages remain in the inbox.
+A synchronous spawn or resume registers its waiter in the ownership
+transaction before launch. Terminal publication writes the inbound record
+and collects it in that transaction if the waiter remains attached. A user
+message, cancellation or the 30-second wait limit can detach the observer.
+If detachment wins, the parent receives one terminal notice. Losing a
+worker response after collection cannot generate another notice.
+`agent__answer` reads the original message ID and report without claiming
+delivery. Supplying only the task name selects the current or latest activation.
 
-The observation records its target, captured Activation IDs, original
-deadline and independent message and human-input watermarks. A targeted
-wait that captured no Activation stays empty. A wait that captured an
-Activation reconciled as interrupted returns that ID with
-`status: "interrupted"`. Both wait forms observe new human input. A single
-transaction records each inbox wake and its result, so competing waiters
-cannot report the same input. Replay returns that result without adopting
-any message.
+Each activation has 100 logical model calls and at most one hour from acceptance.
+An earlier ancestor deadline wins. Transport and compaction retries preserve
+the original charge. The last decision can report results or satisfy a mandatory
+completion contract. Extra tool actions cannot start.
 
-Both waits default to 30 seconds. A user message can end either wait early.
-Check `reason` before treating a wakeup as completion. On `user_input`, return
-to process that input. A lost response may refer to a different Activation
-than a new call would capture. An unavailable owner returns a control error.
-Interrupt settles only the captured Activation and lists transferred Jobs in
-`background_job_ids`.
-
-`send_message` succeeds only after the child accepts input through canonical
+`agent__send` succeeds only after the child accepts input through canonical
 inbound. Active Guidance uses `GuidanceResult::Accepted`; resumed input uses
 `DelegateAccepted` on the activation's uniquely owned control channel. Neither
 ownership commit nor writing either input frame proves acceptance. A positive pre-write
@@ -225,10 +218,10 @@ authoritative. Parent Tool cancellation can stop preparation before commit; once
 activation ownership commits the Agent owns settlement. Cancelling the waiting
 Tool releases its waiter, not that owned activation or already accepted input.
 
-`list_agents({})` returns one snapshot of the parent’s Agent registry. Only
-`running` instances contribute to the running count. Each instance retains its
-ID across Activations. Check `activation_id` when comparing snapshots. A large
-listing can use the ordinary complete output path.
+`agent__list` pages through running and resumable conversations. A one-shot
+rejects guidance from admission onward. After physical settlement its
+conversation is archived and `archived: true` includes it in results.
+Task names stay reserved for the lifetime of the parent.
 
 ## Authority, history and replay
 

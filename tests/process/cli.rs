@@ -51,11 +51,7 @@ impl Fixture {
             .unwrap(),
         )
         .unwrap();
-        std::fs::write(
-            workspace.join("rustx.toml"),
-            "[agent.tools.sources.project]\nexposure = 'direct'\nselection = \"all\"\n",
-        )
-        .unwrap();
+        std::fs::write(workspace.join("rustx.toml"), "").unwrap();
         Self { root, provider }
     }
 

@@ -1,6 +1,13 @@
-import type { WorkflowInstanceView, WorkflowRunView, WorkflowRunId } from '../../../protocol/app-server/v104';
+import type { WorkflowInstanceView, WorkflowRunView, WorkflowRunId } from '../../../protocol/app-server/v106';
 
-export const workflowKey = (id: WorkflowRunId) => JSON.stringify([id.conversation_id, id.origin.type === 'tool' ? ['tool',id.origin.attempt_id] : ['scheduled',id.origin.start_id], id.invocation]);
+export function workflowKey({ conversation_id, origin, invocation }: WorkflowRunId) {
+  if (origin.type === 'scheduled') return JSON.stringify([conversation_id, ['scheduled', origin.start_id], invocation]);
+  const occurrence = origin.type === 'tool' ? origin.occurrence : origin.parent;
+  const source: (string | number)[] = [origin.type, origin.attempt_id];
+  if (occurrence) source.push(occurrence.assistant_message_id, occurrence.block_index);
+  if (origin.type === 'programmatic') source.push(origin.child_sequence);
+  return JSON.stringify([conversation_id, source, invocation]);
+}
 
 /** Navigation references, not durable Agent owners or locally opened views. */
 export interface WorkflowChild {

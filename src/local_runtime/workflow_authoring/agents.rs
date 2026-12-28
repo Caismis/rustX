@@ -69,7 +69,7 @@ impl ProfileMetadata {
                 WorkflowAgentInspection {
                     address,
                     profile: node.profile.clone(),
-                    inspection: self.inspect_child(&node.profile, &node.selection),
+                    inspection: self.inspect_child(&node.profile),
                     permissions: entry.map(|(value, _)| value),
                     permission_origin: entry.map(|(_, origin)| origin),
                 }

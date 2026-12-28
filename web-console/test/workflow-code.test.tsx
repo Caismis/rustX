@@ -9,7 +9,7 @@ import { viewId } from '../src/app/workflows/ui/editor/selection';
 import { codeDocument } from './workflow-code-document';
 import { statusSource } from './workflow-fixtures';
 import { WorkflowAnalysisSession } from '../src/app/workflows/document/analysis';
-import type { WorkflowAnalysisReport } from '../../protocol/app-server/v104';
+import type { WorkflowAnalysisReport } from '../../protocol/app-server/v106';
 import { blockAt, type BlockPath, type NodeDefinition, type WorkflowDocument } from '../src/app/workflows/document/model';
 import { chooseCossOption } from './coss-select';
 
@@ -19,7 +19,7 @@ afterEach(()=>{cleanup();vi.unstubAllGlobals();localStorage.clear();});
 
 async function open(initial:WorkflowDocument=codeDocument(),block:BlockPath=[]) {
   const source={...statusSource(),document:initial};
-  const port:WorkflowScopePort={endpoint:'ws://127.0.0.1:1/',scope:{kind:'user'},enable:()=>new Promise(()=>{}),toolCatalog:async()=>({sources:[]}),modelChoices:()=>new Promise(()=>{}),analyze:()=>new Promise(()=>{}),list:()=>new Promise(()=>{}),check:()=>new Promise(()=>{}),read:async id=>({...source,id,revision:'sha256:base'}),write:()=>new Promise(()=>{})};
+  const port:WorkflowScopePort={endpoint:'ws://127.0.0.1:1/',scope:{kind:'user'},toolCatalog:async()=>({sources:[]}),modelChoices:()=>new Promise(()=>{}),analyze:()=>new Promise(()=>{}),list:()=>new Promise(()=>{}),check:()=>new Promise(()=>{}),read:async id=>({...source,id,revision:'sha256:base'}),write:()=>new Promise(()=>{})};
   const surface=createActor(workflowSurfaceMachine,{input:{ports:()=>port}}).start(),editor=createActor(workflowEditorMachine,{input:{port,target:{endpoint:port.endpoint,scope:port.scope,id:'flow'}}}).start();
   await act(async()=>{await Promise.resolve();});render(<WorkflowEditor surface={surface} editor={editor} scopeLabel="Global"/>);
   const card=document.querySelector<HTMLElement>(`.react-flow__node[data-id='${viewId(block,'node','code')}']`)!;

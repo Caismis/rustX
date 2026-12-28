@@ -37,7 +37,9 @@ use super::{
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
-use crate::store::request::{ModelAdmissionCommit, ModelStartCommit, StagedModelAdmission};
+use crate::store::request::{
+    ActivationBudget, ModelAdmissionCommit, ModelStartCommit, StagedModelAdmission,
+};
 use crate::{
     ContributionEmissionRecord, ConversationStoreError, ModelTurnStartCommit,
     ModelTurnStartCommitDisposition, RequestSnapshotPage, RequestStore,
@@ -55,7 +57,70 @@ use std::sync::atomic::Ordering;
 
 pub const SNAPSHOT_HEADERS_SQL: &str = "SELECT event_request_id,wire_sequence FROM entries INDEXED BY entries_journal_primary_request_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_owner_kind='agent' AND event_kind='model_request_started' AND wire_sequence>?1 ORDER BY wire_sequence LIMIT ?2";
 
+fn activation_budget(
+    connection: &Connection,
+) -> Result<Option<ActivationBudget>, ConversationStoreError> {
+    connection.query_row_cached(
+        "SELECT record->>'$.activation',record->>'$.expires',
+                (record->>'$.step_seq')-(record->>'$.step_base')
+         FROM conversations WHERE rowid=rustx_conversation_row() AND owner_conversation_id IS NOT NULL AND record->>'$.owner_agent' IS NOT NULL",
+        [],
+        |row| Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?,row.get::<_,u64>(2)?)),
+    ).optional().map_err(|error| super::sqlite_error(&error, format!("activation budget: {error}")))?
+        .map(|(activation, expiry, calls)| Ok(ActivationBudget {
+            activation: rustx_types::runtime::identity::SubagentId::new(activation),
+            expires_at: DateTime::from_timestamp_millis(expiry).ok_or_else(|| storage("invalid activation expiry"))?,
+            calls,
+        })).transpose()
+}
+
+fn admit_logical_step(
+    transaction: &Transaction<'_>,
+    snapshot: &RequestSnapshot,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let (step, owner) = transaction
+        .query_row_cached(
+            "SELECT record->>'$.step_seq', owner_conversation_id
+             FROM conversations WHERE rowid=rustx_conversation_row()",
+            [],
+            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Option<i64>>(1)?)),
+        )
+        .map_err(|error| super::sqlite_error(&error, format!("logical step: {error}")))?;
+    let fresh = snapshot.identity.retry_number == 0;
+    if owner.is_some()
+        && let Some(budget) = activation_budget(transaction)?
+    {
+        if Utc::now() >= budget.expires_at {
+            return Err(ConversationStoreError::ActivationExpired);
+        }
+        if fresh && budget.exhausted() {
+            return Err(ConversationStoreError::ActivationExhausted);
+        }
+    }
+    fresh
+        .then(|| {
+            step.checked_add(1)
+                .ok_or(ConversationStoreError::SequenceExhausted)
+        })
+        .transpose()
+}
+
 impl RequestStore for SqliteConversationStore {
+    fn activation_budget(&self) -> Result<Option<ActivationBudget>, ConversationStoreError> {
+        activation_budget(&*self.lock()?)
+    }
+
+    fn consume_workflow_correction(&self) -> Result<bool, ConversationStoreError> {
+        self.lock()?
+            .execute_cached(
+                "UPDATE conversations SET record=json_set(record,'$.workflow_correction',1)
+             WHERE rowid=rustx_conversation_row() AND record->>'$.workflow_correction' IS NULL",
+                [],
+            )
+            .map(|changed| changed == 1)
+            .map_err(|error| super::sqlite_error(&error, format!("workflow correction: {error}")))
+    }
+
     fn direct_declarations(
         &self,
     ) -> Result<Option<crate::DirectDeclarations>, ConversationStoreError> {
@@ -110,6 +175,7 @@ impl RequestStore for SqliteConversationStore {
                     admission: None,
                 }, None, None)));
             }
+            let next_step = admit_logical_step(transaction, &snapshot)?;
             if has_request_journal_fact_tx(transaction, &snapshot.request_id)? {
                 if let Some(started) =
                     snapshot::find_request_start_event(transaction, &snapshot.request_id)?
@@ -179,6 +245,7 @@ impl RequestStore for SqliteConversationStore {
                 &snapshot,
                 timestamp,
                 admission_epoch,
+                next_step,
             )?;
             if context.iter().any(|message|matches!(message,MessageBlock::User(user) if user.kind==rustx_types::message::types::InboundKind::Context(rustx_types::message::types::ContextKind::HookContinuation))) {
                 let boundary=super::recovery_frontier::read(transaction)?.stop_boundary.ok_or_else(||storage("hook continuation has no durable owner"))?;
@@ -610,15 +677,9 @@ pub fn validate_request_context(
 impl SqliteConversationStore {
     fn advance_logical_step_tx(
         transaction: &Transaction<'_>,
-        snapshot: &RequestSnapshot,
+        next: u64,
         start_sequence: u64,
     ) -> Result<(), ConversationStoreError> {
-        if snapshot.identity.retry_number != 0 {
-            return Ok(());
-        }
-        let next = read_logical_step_progress_tx(transaction)?
-            .checked_add(1)
-            .ok_or(ConversationStoreError::SequenceExhausted)?;
         transaction
             .execute_cached(
                 "UPDATE conversations SET record=json_set(record,'$.step_seq',?1,'$.tools',json(?2))
@@ -641,6 +702,7 @@ impl SqliteConversationStore {
         snapshot: &RequestSnapshot,
         timestamp: DateTime<Utc>,
         admission_epoch: u64,
+        next_step: Option<u64>,
     ) -> Result<(crate::ModelTurnStartCommit, document::CommittedInput), ConversationStoreError>
     {
         #[cfg(any(test, feature = "test-hooks"))]
@@ -808,7 +870,9 @@ impl SqliteConversationStore {
                 "request start sequence changed during admission".into(),
             ));
         }
-        Self::advance_logical_step_tx(transaction, snapshot, start_sequence)?;
+        if let Some(next) = next_step {
+            Self::advance_logical_step_tx(transaction, next, start_sequence)?;
+        }
         #[cfg(any(test, feature = "test-hooks"))]
         if self.consume_request_start_fault(RequestStartFaultOperation::AfterCompletionInsert) {
             return Err(storage("fault injected: after request-start event insert"));

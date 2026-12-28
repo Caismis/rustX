@@ -45,7 +45,7 @@ pub fn classify_tool_kind(
         return (BuiltinToolKind::ProgrammaticOrchestration, None);
     }
     match tool_name {
-        "read" | "find" | "ls" | "grep" => (BuiltinToolKind::NativeRead, None),
+        "read" | "find" | "ls" | "grep" | "tool_search" => (BuiltinToolKind::NativeRead, None),
         "write" | "edit" => {
             if is_workspace_plan_file(hints.workspace_root, hints.mutation_target) {
                 (BuiltinToolKind::PlanFileMutation, None)
@@ -76,11 +76,13 @@ pub fn classify_tool_kind(
         name if crate::tools::native::fleet::NAMES.contains(&name) => {
             (BuiltinToolKind::FleetCollaboration, None)
         }
+        "session__list" | "session__answer" => (BuiltinToolKind::NativeRead, None),
+        "session__send" => (BuiltinToolKind::SessionCommunication, None),
         "schedule_view" | "schedule_list" => (BuiltinToolKind::ScheduleRead, None),
         "schedule_create" | "schedule_edit" => (BuiltinToolKind::ScheduleMutation, None),
         "job_list" | "job_output" => (BuiltinToolKind::JobObserve, None),
-        "job_kill" | "interrupt_agent" => (BuiltinToolKind::JobControl, None),
-        "list_agents" | "wait_agent" => (BuiltinToolKind::AgentObserve, None),
+        "job_kill" | "agent__stop" => (BuiltinToolKind::JobControl, None),
+        "agent__list" | "agent__answer" => (BuiltinToolKind::AgentObserve, None),
         _ => (BuiltinToolKind::ExternalOrDelegated, None),
     }
 }
@@ -160,6 +162,10 @@ mod tests {
             ("update_goal", true),
             ("ask_user_question", false),
             ("present", false),
+            ("session__list", false),
+            ("session__answer", false),
+            ("session__send", false),
+            ("agent__send", true),
             ("job_list", false),
             ("job_output", false),
             ("job_kill", true),

@@ -40,13 +40,6 @@ pub fn plugin_registration(plugin: &str, raw_server: &str) -> McpServerId {
     McpServerId::new(format!("{PLUGIN_MCP_NAMESPACE}{plugin}:{raw_server}"))
 }
 
-pub(crate) fn is_plugin_registration(id: &McpServerId) -> bool {
-    id.as_str()
-        .strip_prefix(PLUGIN_MCP_NAMESPACE)
-        .and_then(|rest| rest.split_once(':'))
-        .is_some_and(|(plugin, server)| !plugin.is_empty() && !server.is_empty())
-}
-
 /// One plugin tool identity an exposed name must be allocated for.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PluginToolIdentity {

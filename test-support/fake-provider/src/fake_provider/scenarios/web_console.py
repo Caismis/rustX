@@ -19,6 +19,7 @@ from fake_provider.scenario import (
     Stream,
     Text,
     ToolCall,
+    script_call,
     Usage,
 )
 from fake_provider.scenarios.conformance import SUMMARY_INSTRUCTION, summary_json
@@ -82,7 +83,9 @@ def web_chat_history() -> Scenario:
     steps.append(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Keep this draft", "user_uploaded_files", "note.txt", ".agents/uploads/")),
                       Stream(Text("Uploaded workspace file received."), Finish())))
     steps.append(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Image please",)),
-                      Stream(ToolCall("chat-image", "render_image", "{}"), Finish("tool_calls"))))
+                      Stream(ToolCall("chat-image", "codemode", json.dumps({
+                          "code": "image((await tools.mcp__image_fixture__render_image({})).content[0])",
+                      })), Finish("tool_calls"))))
     steps.append(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("image omitted from this request", "chat-image")), Stream(Text("Image reference retained for a vision-capable model."), Finish("stop"))))
     return Scenario("web_chat_history", *steps)
 
@@ -200,12 +203,12 @@ def web_composer_context() -> Scenario:
     return Scenario(
         "web_composer_context",
         Step(expected("Plan the composer docks"), Stream(
-            ToolCall("todo-docks", "todo_write", json.dumps({"todos": [
+            script_call("todo-docks", "todo_write", json.dumps({"todos": [
                 {"content": "Binding native Todo", "status": "in_progress"},
                 {"content": "Render the Goal dock", "status": "pending"},
             ]})), Finish("tool_calls"))),
-        Step(expected("1 pending, 1 in progress, 0 completed"), Stream(Text("Plan recorded."), Finish())),
-        Step(expected("Keep working until the docks are verified"), Stream(ToolCall("goal-create", "create_goal", json.dumps(
+        Step(expected(r'\"counts\":{\"pending\":1,\"inProgress\":1,\"completed\":0}'), Stream(Text("Plan recorded."), Finish())),
+        Step(expected("Keep working until the docks are verified"), Stream(script_call("goal-create", "create_goal", json.dumps(
             {"objective": "Verify the composer docks"})), Finish("tool_calls"))),
         Step(expected("Verify the composer docks"), Stream(Text("Goal recorded."), Finish())),
         Step(expected("Continue pursuing the current Goal"), Stream(
@@ -226,7 +229,7 @@ def web_goal_schedule_cas() -> AdaptiveScenario:
                    if m.get("role") == "tool" and m.get("tool_call_id") == call]
         if len(results) != 1 or not isinstance(results[0].get("content"), str):
             raise ValueError(f"expected one text result for {call}")
-        value = json.loads(results[0]["content"])
+        value = json.loads(results[0]["content"].splitlines()[-1])
         goal = call.startswith("goal-")
         row = value.get("goal") if goal and isinstance(value, dict) else value
         if (not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]
@@ -247,8 +250,8 @@ def web_goal_schedule_cas() -> AdaptiveScenario:
         def invoke(call, name, **arguments):
             return Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
                                body_contains=("Create and pause a release Goal and a weekly release reminder",),
-                               tools_include=(name,)),
-                        Stream(ToolCall(call, name, json.dumps(arguments)), Finish("tool_calls"))), False
+                               tools_include=("codemode",)),
+                        Stream(script_call(call, name, json.dumps(arguments)), Finish("tool_calls"))), False
 
         if len(requests) == 1:
             return invoke("goal-create", "create_goal", objective="Prepare the weekly release")
@@ -275,28 +278,29 @@ def web_goal_schedule_cas() -> AdaptiveScenario:
 
 
 def web_scripted_tools() -> Scenario:
-    """A real question, Todo replacement and delivery survive a later script error."""
-    code = r"""const {answers} = await tools.ask_user_question({questions: [{
-  id: 'format', question: 'Which release report?', options: [{label: 'Brief'}, {label: 'Detailed'}]
-}]});
-const format = answers[0].selected[0];
-if (!format) throw new Error('Report format missing');
-const path = 'release-report.md';
-await tools.write({path, content: '# ' + format + ' release report\n'});
-const delivery = await tools.present({files: [{path, description: 'Release report'}]});
-const list = await tools.todo_write({todos: [{content: 'Deliver release report', status: 'completed'}]});
-if (delivery.files.length !== 1 || list.counts.completed !== 1) throw new Error('Missing receipt');
-text(format + ' report ' + 'delivered');
-throw new Error('post-delivery ' + 'failure');"""
+    """The host asks and delivers. Native state survives a script exception."""
+    code = r"""const path = 'release-report.md';
+await tools.write({path, content: '# Detailed release report\n'});
+await tools.todo_write({todos: [{content: 'Deliver release report', status: 'completed'}]});
+text('Detailed report written');
+throw new Error('post-write ' + 'failure');"""
+    def expected(*contains):
+        return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=contains)
+
     return Scenario("web_scripted_tools",
-        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", tools_include=("codemode",),
-                    body_contains=("Prepare a release report and record the Todo",)),
-             Stream(ToolCall("scripted-delivery", "codemode", json.dumps({
-                 "code": code, "elevation_reason": "Write and deliver the selected release report",
+        Step(expected("Prepare a release report and record the Todo"),
+             Stream(ToolCall("report-format", "ask_user_question", json.dumps({"questions": [{
+                 "id": "format", "question": "Which release report?", "options": [{"label": "Brief"}, {"label": "Detailed"}]
+             }]})), Finish("tool_calls"))),
+        Step(expected("Detailed"), Stream(ToolCall("scripted-delivery", "codemode", json.dumps({
+                 "code": code, "elevation_reason": "Write the selected release report and record the Todo",
              })), Finish("tool_calls"))),
-        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
-                    body_contains=("report delivered", "post-delivery failure")),
-             Stream(Text("The report was delivered before the script failed."), Finish())))
+        Step(expected("Detailed report written", "post-write failure"),
+             Stream(ToolCall("deliver-report", "present", json.dumps({"files": [
+                 {"path": "release-report.md", "description": "Release report"}
+             ]})), Finish("tool_calls"))),
+        Step(expected("release-report.md"),
+             Stream(Text("The report was written before the script failed and delivered afterwards."), Finish())))
 
 
 SCENARIOS["web_goal_schedule_cas"] = web_goal_schedule_cas
@@ -344,12 +348,12 @@ def web_workflow_observation() -> Scenario:
     return Scenario(
         "web_workflow_observation",
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
-                    body_contains=("workflow conformance request",), tools_include=("review_pr",)),
-             Stream(ToolCall("call-review-pr", "review_pr", '{"task":"workflow conformance request"}'), Finish("tool_calls"))),
+                    body_contains=("workflow conformance request",), tools_include=("codemode",)),
+             Stream(script_call("call-review-pr", "workflow__review_pr", '{"task":"workflow conformance request"}'), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
                     body_contains=("Review the request",), tools_include=("read", "workflow_output")),
              Stream(Gate("workflow-child-admitted"), Text("Inspecting the review profile."),
-                    ToolCall("call-child-read", "read", '{"path":".agents/agents/reviewer.toml"}', pieces=2), Finish("tool_calls"))),
+                    ToolCall("call-child-read", "read", '{"path":".agents/agents/reviewer.md"}', pieces=2), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
                     body_contains=("Workflow-only reviewer", "call-child-read"), tools_include=("workflow_output",)),
              Stream(Gate("workflow-child-read"), ToolCall("call-workflow-output", "workflow_output",
@@ -369,16 +373,16 @@ def web_removed_capability_history() -> Scenario:
     return Scenario(
         "web_removed_capability_history",
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
-                    body_contains=("Execute capabilities before removal",), tools_include=("read", "history_flow")),
+                    body_contains=("Execute capabilities before removal",), tools_include=("read", "codemode")),
              Stream(ToolCall("history-read", "read", '{"path":"history-evidence.txt"}'), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
-                    body_contains=("HISTORY_TOOL_RESULT_v1",), tools_include=("history_flow",)),
-             Stream(ToolCall("history-workflow", "history_flow", '{"message":"HISTORY_WORKFLOW_INPUT_v1"}'), Finish("tool_calls"))),
+                    body_contains=("HISTORY_TOOL_RESULT_v1",), tools_include=("codemode",)),
+             Stream(script_call("history-workflow", "workflow__history_flow", '{"message":"HISTORY_WORKFLOW_INPUT_v1"}'), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
                     body_contains=("Saved HISTORY_WORKFLOW_INPUT_v1",)),
              Stream(Text("Original capabilities executed."), Finish())),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
-                    body_contains=("Continue after capability removal",), tools_include=("fleet_create",)),
+                    body_contains=("Continue after capability removal",), tools_include=("codemode", "tool_search")),
              Stream(Text("Removed capabilities are absent from this request."), Finish())),
     )
 
@@ -445,13 +449,10 @@ def web_agent_continuation() -> Scenario:
     return Scenario(
         "web_agent_continuation",
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
-                    body_contains=("WEB_AGENT_PARENT",), tools_include=("subagent",)),
-             Stream(ToolCall("web-agent-create", "subagent", json.dumps({
-                 "agent": "reviewer",
-                 "description": "Review workspace",
-                 "prompt": "WEB_AGENT_CHILD: review the workspace",
-                 "elevation_reason": "integration fixture escalates subagent under Plan mode",
-             }, separators=(",", ":"))), Finish("tool_calls"))),
+                    body_contains=("WEB_AGENT_PARENT",), tools_include=("codemode",)),
+             Stream(ToolCall("web-agent-create", "codemode", json.dumps({
+                 "code": 'await tools.agent__spawn({profile:"reviewer",task:"WEB_AGENT_CHILD: review the workspace"}); return 42;',
+             })), Finish("tool_calls"))),
         *(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model"),
                Stream(Gate(f"agent-initial-{index}"), Text("Initial request completed."), Finish()),
                allow_disconnect=True) for index in range(2)),
@@ -702,20 +703,16 @@ SCENARIOS["web_fleet"] = lambda: Scenario("web_fleet")
 
 
 def web_fleet_management() -> Scenario:
-    """The model creates a stopped Fleet, then proposes stopping the user-started Run."""
+    """The model proposes stopping the user-started Run."""
     def expected(*needles: str, tools: tuple[str, ...] = ()) -> Expect:
         return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=needles, tools_include=tools)
 
-    create = json.dumps({"operation_id": "create-launch", "name": "Launch", "max_active_members": 2})
     # Creation writes revision 1, the creator's join makes it 2 and the user's Start makes it 3.
-    stop = json.dumps({"operation_id": "stop-launch", "expected_revision": "3", "action": {"kind": "stop"}})
+    stop = json.dumps({"elevation_reason": "Run the requested Fleet operation", "operation_id": "stop-launch", "expected_revision": "3", "action": {"kind": "stop"}})
     return Scenario(
         "web_fleet_management",
-        Step(expected("Create the Launch Fleet", tools=("fleet_create",)),
-             Stream(ToolCall("fleet-create", "fleet_create", create), Finish("tool_calls"))),
-        Step(expected("Created stopped"), Stream(Text("Launch is ready. Start it in Fleets."), Finish())),
-        Step(expected("Stop the Launch Fleet", tools=("fleet_manage",)),
-             Stream(ToolCall("fleet-stop", "fleet_manage", stop), Finish("tool_calls"))),
+        Step(expected("Stop the Launch Fleet", tools=("codemode",)),
+             Stream(script_call("fleet-stop", "fleet_manage", stop), Finish("tool_calls"))),
         Step(expected("interruptions"), Stream(Text("Launch is stopped."), Finish())),
     )
 
@@ -727,26 +724,22 @@ def web_fleet_spawn() -> Scenario:
     def expected(*needles: str, tools: tuple[str, ...] = ()) -> Expect:
         return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=needles, tools_include=tools)
 
-    create = json.dumps({"operation_id": "create-team", "name": "Launch", "max_active_members": 3})
-    nested = json.dumps({"operation_id": "recruit", "expected_revision": "4", "name": "Writer",
+    nested = json.dumps({"elevation_reason": "Run the requested Fleet operation", "operation_id": "recruit", "expected_revision": "4", "name": "Writer",
                          "brief": "Write release notes", "approval_mode": "plan"})
-    spawn = json.dumps({"operation_id": "recruit", "expected_revision": "3", "name": "Reviewer",
+    spawn = json.dumps({"elevation_reason": "Run the requested Fleet operation", "operation_id": "recruit", "expected_revision": "3", "name": "Reviewer",
                         "brief": "Check the manifest", "approval_mode": "full_access"})
     return Scenario(
         "web_fleet_spawn",
-        Step(expected("Create Launch", tools=("fleet_create",)),
-             Stream(ToolCall("create", "fleet_create", create), Finish("tool_calls"))),
-        Step(expected("Created stopped"), Stream(Text("Launch is ready."), Finish())),
-        Step(expected("Recruit a reviewer", tools=("fleet_spawn",)),
-             Stream(ToolCall("recruit", "fleet_spawn", spawn), Finish("tool_calls"))),
+        Step(expected("Recruit a reviewer", tools=("codemode",)),
+             Stream(script_call("recruit", "fleet_spawn", spawn), Finish("tool_calls"))),
         Step(expected(), Stream(Text("Recruitment cancelled."), Finish())),
-        Step(expected("Try recruitment again", tools=("fleet_spawn",)),
-             Stream(ToolCall("retry", "fleet_spawn", spawn), Finish("tool_calls"))),
+        Step(expected("Try recruitment again", tools=("codemode",)),
+             Stream(script_call("retry", "fleet_spawn", spawn), Finish("tool_calls"))),
         # Either the creator's continuation or the recruit's first request can arrive first.
         Step(expected(), Stream(Text("Acknowledged."), Finish())),
         Step(expected(), Stream(Text("Acknowledged."), Finish())),
-        Step(expected("Recruit a writer", tools=("fleet_spawn",)),
-             Stream(ToolCall("writer", "fleet_spawn", nested), Finish("tool_calls"))),
+        Step(expected("Recruit a writer", tools=("codemode",)),
+             Stream(script_call("writer", "fleet_spawn", nested), Finish("tool_calls"))),
         Step(expected(), Stream(Text("Ready."), Finish())),
         Step(expected(), Stream(Text("Ready."), Finish())),
     )
@@ -836,12 +829,10 @@ def web_child_capabilities() -> Scenario:
     return Scenario(
         "web_child_capabilities",
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
-                    body_contains=("CHILD_CAPABILITIES_PARENT",), tools_include=("subagent",)),
-             Stream(ToolCall("child-capabilities-create", "subagent", json.dumps({
-                 "agent": "reviewer",
-                 "description": "Research UI capabilities",
-                 "prompt": "CHILD_CAPABILITIES_TASK",
-                 "elevation_reason": "integration fixture escalates subagent under Plan mode",
+                    body_contains=("CHILD_CAPABILITIES_PARENT",), tools_include=("codemode",)),
+             Stream(script_call("child-capabilities-create", "agent__spawn", json.dumps({
+                 "profile": "reviewer",
+                 "task": "CHILD_CAPABILITIES_TASK",
              }, separators=(",", ":"))), Finish("tool_calls"))),
         *(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model"),
                Stream(Text("Live child first chunk."), Gate(f"child-first-{index}"),
@@ -856,8 +847,10 @@ def web_child_capabilities() -> Scenario:
              }, separators=(",", ":"))), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("child-write-report",)),
              Stream(ToolCall("child-present-report", "present", json.dumps({"files": [{"path":"child-report.md", "description":"Child result"}]})), Finish("tool_calls"))),
-        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", tools_include=("render_image",)),
-             Stream(ToolCall("child-image", "render_image", "{}"), Finish("tool_calls"))),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", tools_include=("codemode",)),
+             Stream(ToolCall("child-image", "codemode", json.dumps({
+                 "code": "image((await tools.mcp__image_fixture__render_image({})).content[0])",
+             })), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("child-image",)),
              Stream(Text("Canonical child final report."), Finish(), Usage(400, 40))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
@@ -915,7 +908,7 @@ def web_workflow_review() -> Scenario:
     steps = list(original.steps)
     report = {"overview": "## Review report\n\nThe workflow read the request and completed its analysis.",
               "issues": ["Check the release version before publishing."], "candidate": None}
-    steps[0] = replace(steps[0], respond=Stream(ToolCall("call-review-pr", "review_pr", json.dumps({"task": "workflow conformance request", "report": report})), Finish("tool_calls")))
+    steps[0] = replace(steps[0], respond=Stream(script_call("call-review-pr", "workflow__review_pr", json.dumps({"task": "workflow conformance request", "report": report})), Finish("tool_calls")))
     steps[-1] = replace(steps[-1], expect=replace(steps[-1].expect, body_contains=("workflow conformance request",)))
     return Scenario("web_workflow_review", *steps)
 

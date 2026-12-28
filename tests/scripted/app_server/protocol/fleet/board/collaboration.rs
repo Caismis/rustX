@@ -28,9 +28,8 @@ pub(super) fn offers(request: &Value, name: &str) -> bool {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
-    use crate::capabilities::selection::CodeMode;
     use crate::runtime::conversation_runtime::ConversationRole;
-    use crate::tools::native::fleet::{FleetTools, NAMES};
+    use crate::tools::native::{fleet::NAMES, session};
     bounded(async {
         let f = Fixture::new().await;
         let client = AppServerConnection::new(f.host.clone());
@@ -38,7 +37,10 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
         let runtime = f.load(0).await.unwrap().unwrap().inspect_runtime().unwrap();
         let base = runtime.capability().current_snapshot();
         let attempt = crate::runtime::identity::AttemptId::new("test-attempt");
-        let capture = |role| FleetTools::capture(&role, runtime.tool_runtime(), &attempt).unwrap();
+        let capture = |role| {
+            base.with_collaboration(&role, runtime.tool_runtime(), &attempt)
+                .unwrap()
+        };
         let check_routes = |independent: bool| {
             for role in [
                 ConversationRole::SubagentChild,
@@ -46,38 +48,43 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
             ] {
                 assert!(capture(role).is_none());
             }
-            for mode in [CodeMode::Direct, CodeMode::Hybrid, CodeMode::CodeOnly] {
-                let mut profile = base.resolved_profile().unwrap().clone();
-                profile.tool_selection.mode = mode;
-                let snapshot = (*base)
-                    .clone()
-                    .with_resolved_profile(Some(Arc::new(profile)))
-                    .with_fleet(capture(ConversationRole::Root).unwrap())
-                    .unwrap();
-                for name in NAMES {
-                    let has = |registry: &crate::tools::executor::ToolRegistry| {
-                        registry.definition_refs().any(|tool| tool.name == name)
-                    };
-                    assert!(!has(base.tool_registry()) && !has(base.script_registry()));
-                    let available = (name == "fleet_create") == independent;
-                    assert_eq!(
-                        has(snapshot.tool_registry()),
-                        available && mode != CodeMode::CodeOnly,
-                        "{mode:?} direct {name}"
-                    );
-                    assert_eq!(
-                        has(snapshot.script_registry()),
-                        available
-                            && !matches!(name, "fleet_manage" | "fleet_spawn")
-                            && mode != CodeMode::Direct,
-                        "{mode:?} script {name}"
-                    );
-                }
+            let snapshot = capture(ConversationRole::Root).unwrap();
+            let directory = crate::tools::code_mode::Directory::from_snapshot(
+                &snapshot,
+                Arc::new(tokio::sync::Semaphore::new(1)),
+            );
+            let visible = directory.review_capabilities();
+            for name in NAMES
+                .into_iter()
+                .chain(session::NAMES)
+                .chain(["fleet_create"])
+            {
+                let eligible = if independent {
+                    session::NAMES.contains(&name)
+                } else {
+                    NAMES.contains(&name)
+                };
+                assert_eq!(
+                    visible["tools"].as_array().unwrap().contains(&json!(name)),
+                    eligible
+                );
+                assert_eq!(directory.correction(name).is_some(), eligible);
+                let has = |registry: &crate::tools::executor::ToolRegistry| {
+                    registry.definition_refs().any(|tool| tool.name == name)
+                };
+                assert!(!has(base.tool_registry()) && !has(base.script_registry()));
+                assert!(!has(snapshot.tool_registry()));
+                assert_eq!(has(snapshot.script_registry()), eligible);
             }
+            directory
         };
-        check_routes(true);
+        let ordinary = check_routes(true);
         let fleet = running(&f, &client).await;
-        check_routes(false);
+        for name in session::NAMES {
+            assert!(ordinary.correction(name).is_none());
+            assert!(ordinary.resolve_plan(&[name.into()]).unwrap().is_none());
+        }
+        let pinned = check_routes(false);
         command(
             &client,
             "stop",
@@ -89,6 +96,11 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
         )
         .await;
         assert!(capture(ConversationRole::Root).is_none());
+        for name in NAMES {
+            assert!(pinned.correction(name).is_none());
+            assert!(pinned.resolve_plan(&[name.into()]).unwrap().is_none());
+        }
+        assert!(!pinned.review_capabilities().to_string().contains("fleet_"));
         drop(runtime);
         f.close().await;
     })
@@ -208,7 +220,7 @@ async fn collaborate(deny_reply: bool) {
     ];
     let initial: Value = serde_json::from_str(&f.provider.request_bodies()[0]).unwrap();
     for tool in tools {
-        assert!(offers(&initial, tool), "missing {tool}");
+        assert!(!offers(&initial, tool), "direct {tool}");
     }
 
     let cancel = CancellationToken::new();
@@ -316,7 +328,7 @@ async fn collaborate(deny_reply: bool) {
         let body = requests.last().unwrap();
         assert!(body.contains(text) && !body.contains(other));
         let request: Value = serde_json::from_str(body).unwrap();
-        assert!(offers(&request, "fleet_create"));
+        assert!(!offers(&request, "fleet_create"));
         assert!(!offers(&request, "fleet_manage"));
         for tool in tools {
             assert!(!offers(&request, tool), "still offering {tool}");

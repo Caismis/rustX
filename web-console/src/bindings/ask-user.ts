@@ -1,5 +1,5 @@
 import { parseModelToolCall } from '../../../protocol/app-server/model-tool-call';
-import type { QuestionSpecification, QuestionnaireSubmission } from '../../../protocol/app-server/v104';
+import type { QuestionSpecification, QuestionnaireSubmission } from '../../../protocol/app-server/v106';
 import type { QuestionRowView } from '../presentation/agent/QuestionRow';
 import type { CardTool } from './tools';
 
@@ -12,12 +12,12 @@ function questions(raw: string) {
   const questions: (QuestionSpecification & { id: string })[] = [];
   const ids = new Set<string>();
   for (const item of items) {
-    if (!record(item) || typeof item.id !== 'string' || ids.has(item.id) || typeof item.question !== 'string'
+    if (!record(item) || typeof item.id !== 'string' || !item.id.trim() || ids.has(item.id) || typeof item.question !== 'string' || !item.question.trim()
       || item.options !== undefined && !Array.isArray(item.options)) return;
     ids.add(item.id);
     const options: { label: string; description: string }[] = [];
     for (const option of item.options ?? []) {
-      if (!record(option) || typeof option.label !== 'string') return;
+      if (!record(option) || typeof option.label !== 'string' || !option.label.trim()) return;
       options.push({ label: option.label, description: typeof option.description === 'string' ? option.description : '' });
     }
     if (new Set(options.map(option => option.label)).size !== options.length) return;

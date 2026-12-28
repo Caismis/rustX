@@ -157,6 +157,7 @@ mod resources_executor;
 pub(crate) use resources_executor::test_resource_contracts;
 mod result;
 mod result_schema;
+pub(crate) use result_schema::structured_output;
 mod runtime;
 mod stdio;
 pub(crate) use stdio::launch_spec as stdio_launch_spec;
@@ -395,6 +396,16 @@ impl std::fmt::Debug for McpTransportConfig {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McpServerBinding {
+    /// Raw ordinary method names. An empty set reserves the service for independent uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<std::collections::BTreeSet<String>>,
+    /// Allow MCP resource operations and application reads.
+    #[serde(default)]
+    pub resources: bool,
+    /// Suspend every operation on this service.
+    #[serde(default)]
+    pub paused: bool,
+
     /// Host-authorized references and private resolved instance state.
     #[serde(default)]
     pub credentials: crate::credentials::SourceCredentials,
@@ -459,6 +470,16 @@ impl std::fmt::Debug for PluginServerOrigin {
 }
 
 impl McpServerBinding {
+    pub(crate) fn method_permissions(
+        &self,
+        name: &str,
+    ) -> Option<crate::runtime::permission::ResourcePermissionSet> {
+        self.tool_permissions
+            .get(name)
+            .copied()
+            .or(self.permissions)
+    }
+
     #[must_use]
     pub(crate) fn from_plugin(
         origin: PluginServerOrigin,
@@ -489,6 +510,9 @@ impl McpServerBinding {
             credentials: crate::credentials::SourceCredentials::default(),
             transport,
             policy: ToolInvocationPolicy::default(),
+            paused: false,
+            resources: policy.resources,
+            selection: policy.selection.clone(),
             permissions: policy.permissions,
             tool_permissions: policy
                 .tools
@@ -560,6 +584,9 @@ impl std::fmt::Debug for McpServerBinding {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("McpServerBinding")
+            .field("selection", &self.selection)
+            .field("resources", &self.resources)
+            .field("paused", &self.paused)
             .field("credentials", &self.credentials)
             .field("transport", &self.transport)
             .field("policy", &self.policy)

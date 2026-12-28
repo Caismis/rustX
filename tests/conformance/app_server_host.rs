@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+#[path = "../support/host_result.rs"]
+mod host_result;
 #[path = "../support/app_server_peer.rs"]
 mod peer;
 #[path = "app_server_host/save_backpressure.rs"]
@@ -58,7 +60,7 @@ impl ServerFixture {
         let config = root.path().join("rustx.toml");
         std::fs::write(&config,toml::to_string_pretty(&serde_json::json!({
                 "approval_mode": "full_access",
-                "agent":{"model":{"model":"emulator/chat-model"},"tools":{"native": {}}},
+                "agent":{"model":{"model":"emulator/chat-model"}},
                 "providers":{"emulator":{"protocol":"openai_chat_completions","base_url":provider.openai_base_url(),"api_key":"$HOST_TEST_KEY"}},
                 "models":{"emulator/chat-model":{"provider":"emulator","id":"chat-model","context_window":128_000,"max_output_tokens":1024,"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"compat":{"chat_reasoning_replay":"omit"}}}
             })).unwrap()).unwrap();
@@ -574,12 +576,17 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
             let store=SqliteConversationStore::open_existing(thread.id.clone(),&access.database_path).unwrap();
             let canonical=store.load_canonical().unwrap(); let results:Vec<_>=canonical.iter().filter_map(|message|if let MessageBlock::Tool(tool)=message {Some(&tool.result)}else{None}).collect();
             assert_eq!(results.len(),1,"one canonical ToolResult");
-            assert_eq!(matches!(results[0].status,ToolExecutionStatus::Success),winner == "success" || streamed || ordinary);
+            if saved_cancelled {
+                assert!(matches!(results[0].status, ToolExecutionStatus::Cancelled { .. }));
+            } else {
+                assert_eq!(matches!(results[0].status,ToolExecutionStatus::Success),winner == "success" || streamed || ordinary);
+            }
             if matches!(winner, "error" | "invalid") {assert!(matches!(results[0].status,ToolExecutionStatus::OutcomeUnknown {..}));}
             let requests = provider.requests().await;
             assert_eq!(requests.len(), if saved_cancelled { 1 } else { 2 }, "no business replay or post-cancel inference");
             if streamed || ordinary {
-                let result = results[0];
+                let result = host_result::completed(&store, &canonical);
+                assert_eq!(result.status, ToolExecutionStatus::Success);
                 let raw_bytes = ("start-of-host-output".len() + body.len()) as u64;
                 assert_eq!(result.truncation.as_ref().unwrap().original_bytes, Some(raw_bytes));
                 if saved {

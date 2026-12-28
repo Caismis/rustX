@@ -27,26 +27,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rustx_execution_protocol::Seconds;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-
-use crate::model::session::SessionModelConfig;
 
 /// The maximum byte length of one agent routing description.
 pub const MAX_SUBAGENT_DESCRIPTION_BYTES: usize = 512;
 
 /// The maximum byte length of one agent instruction document.
 pub const MAX_SUBAGENT_INSTRUCTIONS_BYTES: usize = 64 * 1024;
-
-/// The maximum whole-lifecycle wall-clock execution deadline one named
-/// subagent may hold.
-///
-/// Twenty-four hours is deliberately a rustX-owned bound: it is long enough
-/// for a legitimate repository task, while bounding how long one child can
-/// retain a process, a conversation capacity slot, and any workspace lease.
-/// This is one domain field, not a generic timeout policy framework.
-pub const MAX_SUBAGENT_EXECUTION_DEADLINE: Seconds = Seconds::from_secs(24 * 60 * 60);
 
 pub use rustx_types::runtime::subagent::{
     AgentTaskName, AgentTaskNameError, SubagentName, SubagentNameError,
@@ -56,7 +44,7 @@ pub use rustx_types::runtime::subagent::{
 ///
 /// The digest covers exactly the normalized semantics that change child
 /// behavior. It is computed over a rustX-owned versioned canonical framing —
-/// never over raw TOML bytes — so comments, whitespace, and JSON object
+/// never over raw Markdown bytes — so comments, whitespace, and JSON object
 /// insertion order cannot change it, while every semantic change does.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -68,8 +56,8 @@ pub struct NamedAgentDefinitionDigest(String);
 /// behavior-affecting field bumps this constant, so two framings can never
 /// collide into the same digest.
 ///
-/// v9 includes the selected hook identities and rule fingerprints.
-pub const SUBAGENT_DEFINITION_DIGEST_VERSION: &str = "rustx-agent-definition-v9";
+/// v10 identifies the Markdown role and built-in capability contract.
+pub const SUBAGENT_DEFINITION_DIGEST_VERSION: &str = "rustx-agent-definition-v10";
 
 impl NamedAgentDefinitionDigest {
     /// The stable textual form `sha256:<64 lowercase hex characters>`.
@@ -84,68 +72,6 @@ impl core::fmt::Display for NamedAgentDefinitionDigest {
         formatter.write_str(&self.0)
     }
 }
-
-/// A validated definition-level whole-lifecycle execution deadline.
-///
-/// Configuration uses seconds at the TOML boundary, but runtime code
-/// receives this typed value only after positivity and the rustX-owned maximum
-/// have been checked. Absolute firing time is derived from the runtime's
-/// monotonic clock only after ownership commits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "Seconds", into = "Seconds")]
-pub struct SubagentExecutionDeadline(Seconds);
-
-impl SubagentExecutionDeadline {
-    /// The validated duration in milliseconds for monotonic-clock arithmetic.
-    #[must_use]
-    pub fn as_millis(self) -> u64 {
-        self.0.as_millis()
-    }
-}
-
-impl TryFrom<Seconds> for SubagentExecutionDeadline {
-    type Error = SubagentExecutionDeadlineError;
-
-    fn try_from(seconds: Seconds) -> Result<Self, Self::Error> {
-        if seconds.duration().is_zero() {
-            return Err(SubagentExecutionDeadlineError::Zero);
-        }
-        if seconds > MAX_SUBAGENT_EXECUTION_DEADLINE {
-            return Err(SubagentExecutionDeadlineError::ExceedsMaximum);
-        }
-        Ok(Self(seconds))
-    }
-}
-
-impl From<SubagentExecutionDeadline> for Seconds {
-    fn from(deadline: SubagentExecutionDeadline) -> Self {
-        deadline.0
-    }
-}
-
-/// A definition-level execution deadline validation failure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SubagentExecutionDeadlineError {
-    /// A present deadline must be positive.
-    Zero,
-    /// The deadline is above [`MAX_SUBAGENT_EXECUTION_DEADLINE`].
-    ExceedsMaximum,
-}
-
-impl core::fmt::Display for SubagentExecutionDeadlineError {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Zero => formatter.write_str("must be positive when present"),
-            Self::ExceedsMaximum => write!(
-                formatter,
-                "must not exceed {} seconds",
-                MAX_SUBAGENT_EXECUTION_DEADLINE.duration().as_secs()
-            ),
-        }
-    }
-}
-
-impl std::error::Error for SubagentExecutionDeadlineError {}
 
 /// One immutable named subagent definition of a runtime resource generation.
 ///
@@ -190,13 +116,11 @@ impl NamedAgentDefinition {
             description,
             instructions,
             model,
-            execution_deadline,
             tools,
             skills,
             hooks,
             inherit_project_instructions,
             extensions,
-            workflows,
             permissions,
         } = profile;
         if description.len() > MAX_SUBAGENT_DESCRIPTION_BYTES {
@@ -216,11 +140,6 @@ impl NamedAgentDefinition {
             detail,
         };
         tools.validate_child().map_err(invalid)?;
-        if !workflows.is_empty() {
-            return Err(invalid(
-                "Workflow invocation requires the Root Agent".into(),
-            ));
-        }
         if let Some(unsupported) = crate::extensions::unsupported_child_scope(&extensions) {
             return Err(invalid(unsupported.reason.into()));
         }
@@ -236,14 +155,11 @@ impl NamedAgentDefinition {
             &name,
             &description,
             &instructions,
-            model.as_ref(),
-            execution_deadline,
             &tools,
             &skills,
             &hooks,
             inherit_project_instructions,
             &extensions,
-            &workflows,
             permissions,
         );
         Ok(Self {
@@ -254,11 +170,9 @@ impl NamedAgentDefinition {
                 description,
                 instructions,
                 model,
-                execution_deadline,
                 tools,
                 skills,
                 extensions,
-                workflows,
                 hooks,
                 inherit_project_instructions,
                 permissions,
@@ -288,19 +202,6 @@ impl NamedAgentDefinition {
     #[must_use]
     pub fn instructions_source(&self) -> &std::path::Path {
         &self.instructions_source
-    }
-
-    /// The explicit model selection, when the definition names one.
-    #[must_use]
-    pub const fn model(&self) -> Option<&SessionModelConfig> {
-        self.profile.model.as_ref()
-    }
-
-    /// The optional whole-lifecycle execution deadline frozen in this
-    /// definition.
-    #[must_use]
-    pub const fn execution_deadline(&self) -> Option<SubagentExecutionDeadline> {
-        self.profile.execution_deadline
     }
 
     /// Complete independent Tool selection, including source policies.
@@ -564,14 +465,11 @@ fn compute_digest(
     name: &SubagentName,
     description: &str,
     instructions: &str,
-    model: Option<&SessionModelConfig>,
-    execution_deadline: Option<SubagentExecutionDeadline>,
     tools: &ToolSelectionDocument,
     skills: &crate::runtime::agent_profile::AgentSkillSelection,
     hooks: &BTreeMap<String, String>,
     inherit_project_instructions: bool,
     extensions: &crate::extensions::NativeAgentExtensions,
-    workflows: &BTreeSet<crate::runtime::workflow::WorkflowId>,
     permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
 ) -> NamedAgentDefinitionDigest {
     let mut hasher = Sha256::new();
@@ -581,28 +479,9 @@ fn compute_digest(
         field(&mut hasher, "hook", hook);
         field(&mut hasher, "hook_revision", digest);
     }
-    for workflow in workflows {
-        field(&mut hasher, "workflow", workflow.as_str());
-    }
     field(&mut hasher, "name", name.as_str());
     field(&mut hasher, "description", description);
     field(&mut hasher, "instructions", instructions);
-    match model {
-        None => field(&mut hasher, "model", "\u{0}inherit"),
-        Some(model) => field(
-            &mut hasher,
-            "model",
-            &serde_json::to_string(model).expect("typed model serializes"),
-        ),
-    }
-    match execution_deadline {
-        None => field(&mut hasher, "execution_deadline", "\u{0}absent"),
-        Some(deadline) => field(
-            &mut hasher,
-            "execution_deadline",
-            &format!("millis:{}", deadline.as_millis()),
-        ),
-    }
     field(&mut hasher, "tools", &tool_selection_framing(tools));
     field(&mut hasher, "skill_selection", skills.polarity());
     count(&mut hasher, "skills", skills.names().len());
@@ -665,9 +544,8 @@ impl AsRef<str> for NamedAgentDefinitionDigest {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentCatalog, MAX_SUBAGENT_EXECUTION_DEADLINE, NamedAgentDefinition,
-        NamedAgentDefinitionError, SubagentExecutionDeadline, SubagentExecutionDeadlineError,
-        SubagentName, SubagentNameError,
+        AgentCatalog, NamedAgentDefinition, NamedAgentDefinitionError, SubagentName,
+        SubagentNameError,
     };
     use crate::capabilities::selection::{
         SourceExposure, SourcePolicyDocument, SourceToolSelection, ToolSelectionDocument,
@@ -688,16 +566,14 @@ mod tests {
                 description: "a description".to_owned(),
                 instructions: "instructions".to_owned(),
                 model: None,
-                execution_deadline: None,
                 tools,
                 skills: crate::runtime::agent_profile::AgentSkillSelection::Exact(skills),
                 hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
-            std::path::PathBuf::from("/w/.agents/agents/explore.toml"),
+            std::path::PathBuf::from("/w/.agents/agents/explore.md"),
         )
     }
 
@@ -710,16 +586,14 @@ mod tests {
                 description: "a description".to_owned(),
                 instructions: "instructions".to_owned(),
                 model: None,
-                execution_deadline: None,
                 tools: ToolSelectionDocument::default(),
                 skills,
                 hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
-            std::path::PathBuf::from("/w/.agents/agents/reviewer.toml"),
+            std::path::PathBuf::from("/w/.agents/agents/reviewer.md"),
         )
     }
 
@@ -828,26 +702,29 @@ mod tests {
     }
 
     #[test]
-    fn definition_identifies_entry_permissions_and_extension_exposure() {
+    fn definition_identifies_capability_changes() {
         let mut digests = std::collections::BTreeSet::new();
-        for document in [
-            "",
-            "[permissions]\nplan = 'default'\nautomatic = 'ask'\nfull_access = 'deny'",
-            "[tools.native]\ntodo = 'disabled'",
-            "[tools.native]\ntodo = 'direct'",
-            "[tools.native]\ntodo = 'code_mode'",
+        for capabilities in [
+            "[]",
+            "[read]",
+            "[edit]",
+            "[terminal]",
+            "[terminal, background]",
+            "[extensions]",
         ] {
-            let profile = crate::local_runtime::agent_resources::parse(document)
-                .unwrap()
-                .lower()
-                .unwrap();
+            let profile = crate::local_runtime::agent_resources::parse(&format!(
+                "---\ndescription: Review\ncapabilities: {capabilities}\n---\nReview code"
+            ))
+            .unwrap()
+            .lower()
+            .unwrap();
             let agent = NamedAgentDefinition::new(
                 SubagentName::parse("reviewer").unwrap(),
                 profile,
-                "reviewer.toml".into(),
+                "reviewer.md".into(),
             )
             .unwrap();
-            assert!(digests.insert(agent.digest().clone()), "{document}");
+            assert!(digests.insert(agent.digest().clone()), "{capabilities}");
         }
     }
 
@@ -859,17 +736,13 @@ mod tests {
             "subagent".into(),
             crate::capabilities::selection::SourceExposure::Direct,
         );
-        let mut workflow = agent.profile().clone();
-        workflow
-            .workflows
-            .insert(crate::runtime::workflow::WorkflowId::parse("audit").unwrap());
         let mut goal = agent.profile().clone();
         goal.extensions = goal.extensions.and_goal();
         let mut scheduler = agent.profile().clone();
         scheduler.extensions = scheduler.extensions.and_scheduler();
-        for profile in [recursive, workflow, goal, scheduler] {
+        for profile in [recursive, goal, scheduler] {
             assert!(matches!(
-                NamedAgentDefinition::new(agent.name().clone(), profile, "reviewer.toml".into()),
+                NamedAgentDefinition::new(agent.name().clone(), profile, "reviewer.md".into()),
                 Err(NamedAgentDefinitionError::InvalidChildProfile { .. })
             ));
         }
@@ -889,16 +762,14 @@ mod tests {
                 description: "a description".to_owned(),
                 instructions: "instructions".to_owned(),
                 model: None,
-                execution_deadline: None,
                 tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: false,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
-            std::path::PathBuf::from("/w/.agents/agents/explore.toml"),
+            std::path::PathBuf::from("/w/.agents/agents/explore.md"),
         )
         .expect("definition");
         let changed_instructions = NamedAgentDefinition::new(
@@ -907,16 +778,14 @@ mod tests {
                 description: "a description".to_owned(),
                 instructions: "different instructions".to_owned(),
                 model: None,
-                execution_deadline: None,
                 tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
-            std::path::PathBuf::from("/w/.agents/agents/explore.toml"),
+            std::path::PathBuf::from("/w/.agents/agents/explore.md"),
         )
         .expect("definition");
         let mut digests = vec![
@@ -937,14 +806,12 @@ mod tests {
                 description: "a description".to_owned(),
                 instructions: "instructions".to_owned(),
                 model: None,
-                execution_deadline: None,
                 tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/a.md"),
         )
@@ -955,14 +822,12 @@ mod tests {
                 description: "a description".to_owned(),
                 instructions: "instructions".to_owned(),
                 model: None,
-                execution_deadline: None,
                 tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/elsewhere/b.md"),
         )
@@ -971,58 +836,6 @@ mod tests {
             here.digest(),
             there.digest(),
             "the instruction content is the semantic identity; its host location is not"
-        );
-    }
-
-    #[test]
-    fn execution_deadline_is_typed_bounded_and_part_of_definition_semantics() {
-        assert_eq!(
-            SubagentExecutionDeadline::try_from(rustx_execution_protocol::Seconds::from_secs(0)),
-            Err(SubagentExecutionDeadlineError::Zero)
-        );
-        assert!(matches!(
-            SubagentExecutionDeadline::try_from(rustx_execution_protocol::Seconds::from_millis(
-                MAX_SUBAGENT_EXECUTION_DEADLINE.as_millis() + 1
-            )),
-            Err(SubagentExecutionDeadlineError::ExceedsMaximum)
-        ));
-        let deadline = SubagentExecutionDeadline::try_from(
-            rustx_execution_protocol::Seconds::from_millis(30_001),
-        )
-        .expect("valid deadline");
-        assert_eq!(deadline.as_millis(), 30_001);
-        assert_eq!(
-            serde_json::to_value(deadline).expect("serialize deadline"),
-            serde_json::json!(30.001)
-        );
-        assert!(serde_json::from_str::<SubagentExecutionDeadline>("0").is_err());
-        assert!(serde_json::from_str::<SubagentExecutionDeadline>("\"30s\"").is_err());
-
-        let without_deadline = definition("explore", ToolSelectionDocument::default(), Vec::new())
-            .expect("definition");
-        let with_deadline = NamedAgentDefinition::new(
-            SubagentName::parse("explore").expect("name"),
-            crate::runtime::agent_profile::AgentProfile {
-                description: "a description".to_owned(),
-                instructions: "instructions".to_owned(),
-                model: None,
-                execution_deadline: Some(deadline),
-                tools: ToolSelectionDocument::default(),
-                skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
-                hooks: std::collections::BTreeMap::new(),
-                inherit_project_instructions: true,
-                permissions: None,
-                extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
-            },
-            std::path::PathBuf::from("/w/.agents/agents/explore.toml"),
-        )
-        .expect("definition");
-        assert_eq!(with_deadline.execution_deadline(), Some(deadline));
-        assert_ne!(
-            without_deadline.digest(),
-            with_deadline.digest(),
-            "the frozen deadline changes definition identity"
         );
     }
 

@@ -273,8 +273,8 @@ fn approved_changes_bind_the_revision_and_recover_only_the_original_closure() {
         Ok(ManagementResult::Closing(_))
     ));
     assert!(grant(peer).is_none());
-    assert_eq!(grant(caller).as_ref(), Some(&actor));
-    assert!(card::info(&root, &FleetObserver::default(), &actor).is_ok());
+    assert!(grant(caller).is_none());
+    assert!(card::info(&root, &FleetObserver::default(), &actor).is_err());
     assert!(card::info(&root, &FleetObserver::default(), &peer_grant).is_err());
     let publish = |operation, target| {
         collaborate(
@@ -294,11 +294,8 @@ fn approved_changes_bind_the_revision_and_recover_only_the_original_closure() {
         )
         .is_err()
     );
-    publish("broadcast", serde_json::json!({"kind":"all"})).unwrap();
-    assert_eq!(
-        page(&root, &actor.fleet, None).unwrap().posts[0].recipients,
-        []
-    );
+    assert!(publish("broadcast", serde_json::json!({"kind":"all"})).is_err());
+    assert_eq!(page(&root, &actor.fleet, None).unwrap().posts, []);
     assert!(change("remove", &revision, Leave).is_err());
     assert!(matches!(
         change("remove", &revision, retire.clone()),
@@ -307,6 +304,7 @@ fn approved_changes_bind_the_revision_and_recover_only_the_original_closure() {
     let recovered = closing(&root).unwrap().remove(0);
     assert_eq!(recovered.members, vec![peer.clone()]);
     let outcome = finish_intent(&root, recovered).unwrap();
+    assert_eq!(grant(caller).as_ref(), Some(&actor));
     assert_eq!(outcome.interruptions, []);
     assert_eq!(current().edges, []);
     assert!(

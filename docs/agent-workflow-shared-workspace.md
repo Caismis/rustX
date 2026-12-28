@@ -8,13 +8,9 @@ automatically composed Root-only capability group.
 
 ## Behavior
 
-- **Agent controls.** `subagent`, `list_agents`, `send_message`, `wait_agent`
-  and `interrupt_agent` are composed together, exactly once each, for the Root
-  Agent when `agent.agents` admits at least one valid named Agent, and are absent
-  otherwise. They cannot be authored in `tools.native`, an invocation override
-  or a native policy table. Named and Workflow children never receive them, and
-  nested subagent delegation is unsupported. See
-  [configuration](configuration.md#automatic-agent-controls-462).
+- **Agent controls.** Root with a live registry receives the five
+  [Agent methods](tool-reference.md#agents). Neither interactive children
+  nor Workflow nodes can delegate. A Workflow Run owns its node output.
 - **Shared workspace.** Admission freezes the Session's workspace as one
   absolute path. Every activation of the same Agent runs exactly there, sees the
   parent's uncommitted state, and leaves its effects in place on success,

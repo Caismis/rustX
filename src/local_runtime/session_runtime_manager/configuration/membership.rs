@@ -4,19 +4,10 @@ use super::{
 use crate::local_runtime::configuration::{
     application::{ApplicationState, ApplyUnit, UnitApplication},
     observation::SourceWriteReceipt,
-    settings::{ConfigMutation, SourceMutation, SourceTarget},
+    settings::SourceTarget,
 };
 use crate::runtime::configuration_commit::MembershipGate;
 use std::sync::{Arc, atomic::Ordering};
-
-pub(super) fn is_membership(mutation: &SourceMutation) -> bool {
-    matches!(
-        mutation,
-        SourceMutation::Config {
-            mutation: ConfigMutation::WorkflowEnabled { .. }
-        }
-    )
-}
 
 impl SessionRuntimeManager {
     pub(in crate::local_runtime::session_runtime_manager) fn is_membership_echo(

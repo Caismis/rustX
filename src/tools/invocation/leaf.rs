@@ -15,13 +15,14 @@ use crate::tools::types::{
 };
 
 use super::{
-    Authorization, BashHandoff, ForegroundInvocation, NativeInvocationFact,
-    NativeInvocationServices, ProgrammaticOutput, authorize, terminal,
+    AgentBash, Authorization, ForegroundInvocation, NativeInvocationFact, NativeInvocationServices,
+    ProgrammaticOutput, authorize, terminal,
 };
 
 pub(crate) struct NativeInvocationScope<'a> {
     pub(super) services: &'a NativeInvocationServices,
     registrations: &'a [ToolRegistration],
+    workflow_resources: Option<&'a crate::tools::executor::ToolRegistry>,
     pub(super) environment: &'a ToolEnvironment,
     pub(super) cancellation: &'a ExecutionCancellation,
 }
@@ -36,9 +37,18 @@ impl<'a> NativeInvocationScope<'a> {
         Self {
             services,
             registrations,
+            workflow_resources: None,
             environment,
             cancellation,
         }
+    }
+
+    pub(crate) fn with_workflow_resources(
+        mut self,
+        registry: &'a crate::tools::executor::ToolRegistry,
+    ) -> Self {
+        self.workflow_resources = Some(registry);
+        self
     }
 
     pub(super) fn resolve(
@@ -110,7 +120,26 @@ pub(crate) async fn invoke_fixed_leaf(
 ) -> Result<SettledLeaf, LeafInvocationError> {
     let runner;
     let (business, code_review) = match arguments {
-        FixedLeafArguments::Native(value) => (value, None),
+        FixedLeafArguments::Native(value) => {
+            if tool.origin == crate::tools::types::ToolOrigin::Builtin
+                && tool.name == crate::tools::native::BASH_TOOL_NAME
+            {
+                if value.get("timeout_seconds").is_none() {
+                    return Err(LeafInvocationError::Rejected(
+                        "Fixed Bash requires timeout_seconds".into(),
+                    ));
+                }
+                if let Some(key) = crate::tools::native::BACKGROUND_FIELDS
+                    .into_iter()
+                    .find(|key| value.get(key).is_some())
+                {
+                    return Err(LeafInvocationError::Rejected(format!(
+                        "Fixed Bash does not accept {key}"
+                    )));
+                }
+            }
+            (value, None)
+        }
         FixedLeafArguments::WorkflowCode(review) => {
             if !matches!(id, ToolInvocationId::Workflow { .. })
                 || tool.origin != crate::tools::types::ToolOrigin::Builtin
@@ -141,6 +170,82 @@ pub(crate) async fn invoke_fixed_leaf(
         observe,
     )
     .await
+}
+
+async fn authorize_proposal(
+    services: &NativeInvocationServices,
+    view: crate::agent::PreToolView<'_>,
+    cancellation: &ExecutionCancellation,
+    parent: Option<&ToolExecutionContext<'_>>,
+    executor: &mut std::sync::Arc<dyn crate::tools::executor::ToolExecutor>,
+) -> Result<Authorization, crate::runtime::interaction::InteractionFailure> {
+    use crate::local_runtime::session_runtime_manager::SpawnReview;
+    use crate::runtime::permission::ResourcePermissionValue;
+    use crate::tools::native::fleet::{ReviewedProposal, SPAWN_ID};
+    use crate::tools::native::support::{failed_result, success_json};
+    let lifecycle = &services.lifecycle;
+    let Some(fleet) = parent
+        .and_then(|p| p.code_mode)
+        .and_then(|code| code.capability.snapshot().collaboration.as_ref())
+        .and_then(crate::capabilities::Collaboration::fleet)
+        .filter(|tools| tools.current())
+    else {
+        return Ok(Authorization::Stopped(failed_result(
+            "Missing active Fleet membership",
+        )));
+    };
+    if cancellation.is_cancelled()
+        || view.resource_permission == ResourcePermissionValue::Deny
+        || lifecycle
+            .pre_tool_policy()
+            .deterministic_denial(&view)
+            .is_some()
+    {
+        return authorize(lifecycle, &view, cancellation).await;
+    }
+    let mut proposal = view.arguments.clone();
+    let mut reviewed = view;
+    let decision = if reviewed.tool_id.as_str() == SPAWN_ID {
+        let creator_mode = lifecycle.approval_mode();
+        match fleet.review_spawn(&proposal, creator_mode).await {
+            Ok(SpawnReview::Committed(prior)) => {
+                return Ok(Authorization::Stopped(success_json(prior)));
+            }
+            Err(error) => return Ok(Authorization::Stopped(failed_result(&error))),
+            Ok(SpawnReview::Pending { review, required }) => {
+                proposal["review"] = review.clone();
+                if required {
+                    reviewed.require_human_approval();
+                }
+                ReviewedProposal::Spawn {
+                    creator_mode,
+                    review,
+                }
+            }
+        }
+    } else {
+        match fleet.review(&mut proposal) {
+            Ok(None) => {
+                reviewed.require_human_approval();
+                ReviewedProposal::Manage
+            }
+            Ok(Some(prior)) => return Ok(Authorization::Stopped(success_json(prior))),
+            Err(error) => return Ok(Authorization::Stopped(failed_result(&error))),
+        }
+    };
+    reviewed.arguments = &proposal;
+    let outcome = authorize(lifecycle, &reviewed, cancellation).await?;
+    if let Authorization::Granted(review) = &outcome {
+        if reviewed.resource_permission == ResourcePermissionValue::Ask
+            && *review != super::Review::HumanApproved
+        {
+            return Ok(Authorization::Stopped(failed_result(
+                "Fleet proposal requires human approval",
+            )));
+        }
+        *executor = fleet.for_proposal(decision);
+    }
+    Ok(outcome)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -218,6 +323,7 @@ pub(super) async fn invoke(
     };
     match crate::tools::native::agents::resolve_agent_target(
         &prepared,
+        None,
         options.parent.and_then(|(p, _)| p.subagent.as_ref()),
     ) {
         Ok(target) => prepared.agent_target = target,
@@ -259,9 +365,39 @@ pub(super) async fn invoke(
             .map(crate::tools::native::support::BoundMutationTarget::path),
         resource_permission,
     };
+    let mut executor = registration.executor.clone();
     let authorization = match emit(LeafInvocationEvent::Authorizing) {
+        Ok(())
+            if matches!(
+                definition.id.as_str(),
+                crate::tools::native::fleet::MANAGE_ID | crate::tools::native::fleet::SPAWN_ID
+            ) =>
+        {
+            authorize_proposal(
+                services,
+                view,
+                cancellation,
+                options.parent.map(|(parent, _)| parent),
+                &mut executor,
+            )
+            .await
+            .map_err(|error| {
+                LeafInvocationError::Control(InvocationControlFailure::Authority(error.to_string()))
+            })
+        }
         Ok(()) if let Some((_, review)) = options.parent => {
-            Ok(review.authorize_child(resource_permission))
+            if review != super::Review::HumanApproved
+                && let Some(reason) = services
+                    .lifecycle
+                    .pre_tool_policy()
+                    .deterministic_denial(&view)
+            {
+                Ok(Authorization::Stopped(terminal(
+                    ToolExecutionStatus::Denied { reason },
+                )))
+            } else {
+                Ok(review.authorize_child(resource_permission))
+            }
         }
         Ok(()) => authorize(&services.lifecycle, &view, cancellation)
             .await
@@ -332,16 +468,26 @@ pub(super) async fn invoke(
             let bash = code
                 .filter(|_| super::is_native_bash(&prepared))
                 .map(|code| {
-                    BashHandoff::prepare(
-                        &mut prepared.invocation,
-                        runtime.background(),
-                        code.capability,
-                    )
+                    AgentBash::prepare(&prepared.invocation, runtime.background(), code.capability)
                 });
+            let policy = if super::is_native_bash(&prepared) && options.code_review.is_none() {
+                services
+                    .leaf_policy
+                    .for_command(super::command_budget(&prepared.invocation))
+            } else {
+                services.leaf_policy
+            };
             context.bound_agent = prepared.agent_target.clone();
             context.bound_mutation = prepared.mutation_target;
             context.registered_origin = Some(&prepared.origin);
             context.programmatic_output = options.programmatic_output;
+            context.mcp_app_resources = code
+                .map(|code| code.capability.snapshot().script_registry().as_ref())
+                .or(scope.workflow_resources)
+                .is_some_and(|registry| {
+                    registry
+                        .permits_app_resource(&prepared.origin, services.lifecycle.approval_mode())
+                });
             if let Some(owner) = services.lifecycle.native_interaction_coordinator() {
                 context = context.with_questionnaire_requester(
                     crate::runtime::interaction::QuestionnaireRequester::for_execution(
@@ -353,9 +499,9 @@ pub(super) async fn invoke(
             }
             let driver = ForegroundInvocation {
                 clock: &*services.clock,
-                policy: services.leaf_policy,
+                policy,
                 registration: registration.foreground(),
-                handoff: bash.as_ref().map(|executor| &executor.handoff),
+                handoff: None,
                 on_control_failure: options.on_control_failure,
                 #[cfg(test)]
                 deadline_armed: None,
@@ -366,7 +512,7 @@ pub(super) async fn invoke(
             };
             let outcome = driver
                 .execute(
-                    bash.as_ref().map_or(&*registration.executor, |executor| {
+                    bash.as_ref().map_or(&*executor, |executor| {
                         executor as &dyn crate::tools::executor::ToolExecutor
                     }),
                     prepared.invocation,

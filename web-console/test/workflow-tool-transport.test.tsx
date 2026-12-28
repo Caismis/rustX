@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import type { Request1, WorkflowToolSource } from '../../protocol/app-server/v104';
+import type { Request1, WorkflowToolSource } from '../../protocol/app-server/v106';
 import { BaseTransport } from '../../tui/src/app-server/transport.ts';
 import { workspaceHandler } from '../host/http';
 import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
@@ -59,7 +59,7 @@ async function withToolTransport(sources: WorkflowToolSource[], test: (fixture: 
       const request = record as { id: string; method: string; params: CatalogParams };
       const reply = (result: unknown) => this.deliver({ jsonrpc: '2.0', id: request.id, result });
       if (request.method === 'initialize') {
-        reply({ type: 'initialized', authority_id: authorityId, protocol_version: 104, capabilities });
+        reply({ type: 'initialized', authority_id: authorityId, protocol_version: 106, capabilities });
         return;
       }
       expect(request.method).toBe('tools/catalog');
@@ -151,10 +151,10 @@ it('reads only the requested Workflow sources and retires a listing when the edi
   });
 });
 
-it('opens the Agent tool list without discovery and cancels an explicit read when the editor closes', async () => {
+it('opening Agent capabilities never starts MCP discovery', async () => {
   const sources = toolSources(index => index === 0 ? 'workspace' : 'user');
-  await withToolTransport(sources, async ({ root, endpoint, authorityId, http, rtl, listings, requests, active, peak }) => {
-    const { fireEvent, render, waitFor, within } = rtl;
+  await withToolTransport(sources, async ({ root, endpoint, authorityId, http, rtl, requests, active }) => {
+    const { fireEvent, render, within } = rtl;
     const subject = cfg3Client();
     subject.publish({ endpoint, authorityId, authorityRevision: 1 });
     subject.source.prospective_resources = {
@@ -176,32 +176,11 @@ it('opens the Agent tool list without discovery and cancels an explicit read whe
       associations={new WorkspaceAssociations(subject.client, authority)} initialWorkspace={catalog.workspaces[0].id} />);
     fireEvent.click(await resources.findByRole('button', { name: 'New subagent' }));
     const form = within(await resources.findByRole('form', { name: 'New subagent' }));
-    fireEvent.click(form.getByRole('button', { name: 'Resources' }));
-    fireEvent.click(form.getByRole('switch', { name: 'MCP servers inherit from main agent' }));
-    expect(await form.findByText('source-7')).toBeDefined();
+    fireEvent.click(form.getByRole('button', { name: 'Capabilities' }));
+    fireEvent.click(await form.findByRole('switch', { name: 'Inherit capabilities' }));
+    fireEvent.click(form.getByRole('checkbox', { name: 'Use inherited extensions' }));
     expect(requests).toEqual([]);
-    fireEvent.click(form.getByRole('button', { name: 'source-0' }));
-    fireEvent.click(form.getByRole('button', { name: 'Load tool catalog' }));
-    await waitFor(() => expect(listings.has('source-0')).toBe(true));
-    expect(active()).toEqual([1, 1]);
-    await expect(http.listWorkspaces()).resolves.toMatchObject({ authorityId: catalog.authorityId });
-    listings.get('source-0')!();
-    await form.findByText('This server returned no tools.');
-    expect(requests.map(request => request.source)).toEqual(['source-0']);
-    fireEvent.click(form.getByRole('button', { name: 'source-0' }));
-    fireEvent.click(form.getByRole('button', { name: 'source-1' }));
-    fireEvent.click(form.getByRole('button', { name: 'Load tool catalog' }));
-    await waitFor(() => expect(listings.has('source-1')).toBe(true));
-    fireEvent.click(resources.getByRole('button', { name: 'New subagent' }));
-    fireEvent.click(resources.getByRole('button', { name: 'Subagents' }));
-    expect(resources.queryByRole('form', { name: 'New subagent' })).toBeNull();
-    await waitFor(() => expect(active()).toEqual([0, 0]));
-    expect(peak()).toEqual([1, 1]);
-    expect(requests.map(({ source, expected_scope, target, execution_session }) =>
-      [source, expected_scope, target, execution_session ?? null])).toEqual([
-      ['source-0', 'workspace', { kind: 'workspace', directory: root }, null],
-      ['source-1', 'user', { kind: 'workspace', directory: root }, null],
-    ]);
-    expect(connect).toHaveBeenCalledTimes(2);
+    expect(active()).toEqual([0, 0]);
+    expect(connect).not.toHaveBeenCalled();
   });
 });

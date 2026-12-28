@@ -74,11 +74,13 @@ mod recovery_settlement;
 mod settlement;
 #[cfg(test)]
 mod test_hooks;
+#[cfg(test)]
+pub(crate) use agents::AgentWaitEvent;
 pub use agents::{
     AgentControlError, AgentMessageAccepted, AgentSnapshot, AgentState, AgentWaitResult,
     DurableAgentAuthority, MAX_AGENT_LIST_LIMIT,
 };
-pub(crate) use agents::{AgentOperation, AgentWaitEvent, BoundAgentTarget};
+pub(crate) use agents::{AgentOperation, BoundAgentTarget};
 pub(crate) use control::GuidanceTicket;
 pub use control::SubagentSteerError;
 pub use interactions::ChildPendingHeadProof;
@@ -150,7 +152,7 @@ impl SubagentLifecycle {
 enum Decision {
     Accepted {
         started_at: DateTime<Utc>,
-        deadline_at_millis: Option<u64>,
+        deadline_at_millis: u64,
         committed: Box<crate::events::types::RuntimeEventEnvelope>,
     },
     RolledBack,
@@ -361,6 +363,10 @@ impl SubagentRecord {
 }
 
 struct RegistryState {
+    report_files: BTreeMap<
+        crate::runtime::identity::ArtifactId,
+        Arc<tokio::sync::OnceCell<std::path::PathBuf>>,
+    >,
     job_owners: BTreeMap<ConversationId, crate::tools::background::ConversationBackgroundRegistry>,
     job_supervision: Option<jobs::JobSupervision>,
     activity_records: std::collections::BTreeSet<usize>,
@@ -379,7 +385,9 @@ struct RegistryState {
     next_ordinal: u64,
     next_response_id: u64,
     next_guidance_id: u64,
+    #[cfg(test)]
     reported_user_input: u64,
+    #[cfg(test)]
     reported_message: u64,
     agents: BTreeMap<AgentId, agents::AgentRecord>,
     agent_names: BTreeMap<super::catalog::AgentTaskName, AgentId>,
@@ -491,6 +499,7 @@ pub struct SubagentRegistryConfig {
 /// Cheaply cloneable: every clone shares the one registry state, the same
 /// contract as the background registry.
 pub struct SubagentRegistry {
+    terminal_grants: Arc<Mutex<Option<jobs::TerminalGrants>>>,
     resume_activity: Arc<std::sync::atomic::AtomicUsize>,
     recovery_reconciliation: tokio::sync::watch::Sender<bool>,
     config: SubagentRegistryConfig,
@@ -527,11 +536,13 @@ impl SubagentRegistry {
         Self {
             recovery_reconciliation: tokio::sync::watch::Sender::new(true),
             config,
+            terminal_grants: Arc::default(),
             hooks: None,
             execution_scope: None,
             identities: Arc::new(crate::runtime::identity::SystemUuidV7Generator),
             state: Arc::new(Mutex::new(RegistryState {
                 max_active,
+                report_files: BTreeMap::new(),
                 job_owners: BTreeMap::new(),
                 job_supervision: None,
                 goal_idle_committing: false,
@@ -546,7 +557,9 @@ impl SubagentRegistry {
                 next_ordinal: 1,
                 next_response_id: 1,
                 next_guidance_id: 1,
+                #[cfg(test)]
                 reported_user_input: 0,
+                #[cfg(test)]
                 reported_message: 0,
                 activity_records: std::collections::BTreeSet::new(),
                 activity_fault_records: std::collections::BTreeSet::new(),
@@ -746,6 +759,7 @@ impl SubagentRegistry {
         Self {
             recovery_reconciliation: self.recovery_reconciliation.clone(),
             config: self.config.clone(),
+            terminal_grants: self.terminal_grants.clone(),
             hooks: self.hooks.clone(),
             execution_scope: self.execution_scope.clone(),
             identities: Arc::clone(&self.identities),

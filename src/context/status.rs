@@ -545,11 +545,18 @@ fn directory_changes(
             None => changes.push(CodeModeChange::AddedNamespace {
                 name: name.clone(),
                 summary: summary.clone(),
+                contract: current.contracts.get(name).cloned(),
             }),
-            Some(old) if old != summary => changes.push(CodeModeChange::UpdatedNamespace {
-                name: name.clone(),
-                summary: summary.clone(),
-            }),
+            Some(old)
+                if old != summary
+                    || previous.contracts.get(name) != current.contracts.get(name) =>
+            {
+                changes.push(CodeModeChange::UpdatedNamespace {
+                    name: name.clone(),
+                    summary: summary.clone(),
+                    contract: current.contracts.get(name).cloned(),
+                });
+            }
             Some(_) => {}
         }
     }
@@ -1635,6 +1642,7 @@ mod tests {
     #[test]
     fn code_mode_delivers_net_changes_at_each_eligible_opportunity() {
         let mut previous = CodeModeDirectory {
+            contracts: std::collections::BTreeMap::new(),
             namespaces: [
                 ("docs".into(), "Pending connection".into()),
                 ("old".into(), "Old".into()),
@@ -1644,6 +1652,7 @@ mod tests {
             omitted: false,
         };
         let current = CodeModeDirectory {
+            contracts: std::collections::BTreeMap::new(),
             namespaces: [
                 ("docs".into(), "Search".into()),
                 ("jobs".into(), "Run".into()),
@@ -1680,7 +1689,7 @@ mod tests {
         let rendered = render_agent_status(&retry.status);
         assert_eq!(
             rendered,
-            "<system-reminder>\nCode Mode\n- Removed namespace old\n- Removed script tool before\n- Updated namespace docs — Search\n- Added namespace jobs — Run\n- Added script tool after\n- Directory shortened. Use api() for the current view.\n</system-reminder>"
+            "<system-reminder>\nCode Mode\n- Removed namespace old\n- Removed script tool before\n- Updated namespace docs — Search\n- Added namespace jobs — Run\n- Added script tool after\n- Directory shortened. Use tool_search for the current view.\n</system-reminder>"
         );
         retry.status.apply_code_mode(&mut previous);
         assert_eq!(previous, current);
@@ -1708,6 +1717,40 @@ mod tests {
             &mut [UserContentBlock::Text(TextBlock { text: rendered })],
             &mut retry.status.generation_metadata()
         ));
+    }
+
+    #[test]
+    fn unchanged_namespace_summary_retries_only_a_withheld_contract_change() {
+        let mut before = CodeModeDirectory::default();
+        before
+            .namespaces
+            .insert("mcp__docs".into(), "Search".into());
+        before.contracts.insert("mcp__docs".into(), "old".into());
+        let mut current = before.clone();
+        current.contracts.insert("mcp__docs".into(), "new".into());
+        let mut engine = engine(AgentStatusConfig::default());
+        let mut prepare = |last: &CodeModeDirectory| {
+            engine
+                .prepare_captured(
+                    &post_tool_opportunity(),
+                    &empty_surface(),
+                    ActiveWork::default(),
+                    None,
+                    Some((last, &current)),
+                )
+                .unwrap()
+                .unwrap()
+        };
+        let mut withheld = prepare(&before);
+        withheld.status.strip_code_mode();
+        withheld.status.apply_code_mode(&mut before);
+        let update = prepare(&before);
+        assert_eq!(update.emissions.len(), 1);
+        let text = render_agent_status(&update.status);
+        assert_eq!(text.matches("Updated namespace mcp__docs").count(), 1);
+        update.status.apply_code_mode(&mut before);
+        assert_eq!(before, current);
+        assert_eq!(prepare(&before).emissions.len(), 0);
     }
 
     #[test]
@@ -2849,6 +2892,31 @@ mod tests {
         };
         tool.tool_id = ToolId::new("tool-other");
         assert!(!covered(&receipt));
+        let MessageBlock::Tool(tool) = &mut receipt else {
+            unreachable!()
+        };
+        tool.tool_id = ToolId::new(crate::tools::code_mode::TOOL_ID);
+        let mut result = crate::tools::native::support::failed_result("script threw");
+        let header = serde_json::json!({
+            "native_receipts":{"1":{"tool_id":"tool-bash","result":{"job_id":job.job_id}}}
+        });
+        result
+            .content
+            .push(crate::tools::types::ToolResultContent::Text(
+                crate::message::content::TextBlock {
+                    text: header.to_string(),
+                },
+            ));
+        tool.result = Arc::new(result);
+        assert!(!covered(&receipt), "a script can only emit text and images");
+        let MessageBlock::Tool(tool) = &mut receipt else {
+            unreachable!()
+        };
+        Arc::make_mut(&mut tool.result).content.insert(
+            0,
+            crate::tools::types::ToolResultContent::Json { value: header },
+        );
+        assert!(covered(&receipt), "a native launch persists on failure");
     }
 
     #[test]

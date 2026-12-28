@@ -46,8 +46,8 @@ model = "a"
         )
         .unwrap();
         std::fs::write(
-            home.join("rustx/.agents/agents/reviewer.toml"),
-            "description = \"Review.\"\ninstructions = \"Review the input.\"\n\n[tools.native]\nread = \"direct\"\n",
+            home.join("rustx/.agents/agents/reviewer.md"),
+            "---\ndescription: Review.\ncapabilities: [read, edit]\n---\nReview the input.\n",
         )
         .unwrap();
         let manager = manager_at(&home, &a);
@@ -717,56 +717,25 @@ fn switching_invocation_keeps_unfinished_workflow_instructions_and_diagnostic() 
 }
 
 #[test]
-fn each_scope_enables_its_own_files_in_its_own_configuration() {
+fn discovering_workflows_needs_no_configuration_write() {
     let roots = Roots::new();
     let a = workspace(&roots.a);
     roots.create(&SourceTarget::User, "daily", "Daily");
     roots.create(&a, "local", "Local");
-    let enable = |target: &SourceTarget, expected: &str, name: &str, enabled: bool| {
-        roots.manager.write_source_settings(
-            target,
-            expected,
-            SourceMutation::Config {
-                mutation: super::super::configuration::settings::ConfigMutation::WorkflowEnabled {
-                    id: id(name),
-                    enabled,
-                },
-            },
-        )
-    };
-    let enabled = |target: &SourceTarget| {
-        let library = roots.manager.workflow_library(target).unwrap();
-        let ids = library
+    let files = |target: &SourceTarget| {
+        roots
+            .manager
+            .workflow_library(target)
+            .unwrap()
             .files
-            .iter()
-            .filter(|file| file.enabled)
-            .map(|file| file.file_name.clone())
-            .collect::<Vec<_>>();
-        (library.configuration_revision.unwrap(), ids)
+            .into_iter()
+            .map(|file| file.file_name)
+            .collect::<Vec<_>>()
     };
-    let (user, none) = enabled(&SourceTarget::User);
-    assert_eq!(none, [] as [std::string::String; 0]);
-    let user = enable(&SourceTarget::User, &user, "daily", true).unwrap();
-    assert_eq!(
-        enabled(&SourceTarget::User),
-        (user.clone(), vec!["daily.yaml".into()])
-    );
-    let (missing, none) = enabled(&a);
-    assert_eq!((missing.as_str(), none.len()), ("missing", 0));
-    let local = enable(&a, "missing", "local", true).unwrap();
-    assert_eq!(enabled(&a), (local, vec!["local.yaml".into()]));
-    assert_eq!(
-        enabled(&workspace(&roots.b)).1,
-        [] as [std::string::String; 0]
-    );
-    assert!(matches!(
-        enable(&SourceTarget::User, "missing", "daily", false),
-        Err(SettingsError::Conflict { .. })
-    ));
-    let user = enable(&SourceTarget::User, &user, "daily", false).unwrap();
-    assert_eq!(enabled(&SourceTarget::User), (user, vec![]));
-    let text = std::fs::read_to_string(roots.home.join("rustx/rustx.toml")).unwrap();
-    assert!(text.contains("[models.a]") && !text.contains("workflows"));
+    assert_eq!(files(&SourceTarget::User), ["daily.yaml"]);
+    assert_eq!(files(&a), ["local.yaml"]);
+    assert_eq!(files(&workspace(&roots.b)), Vec::<String>::new());
+    assert!(!roots.a.join("rustx.toml").exists());
 }
 
 #[test]
@@ -1158,7 +1127,10 @@ fn workflow_agent_routes_use_the_exact_saved_or_draft_selection() {
     use crate::runtime::permission::ResourcePermissionValue;
 
     let roots = Roots::new();
-    let draft = AGENT_PROGRAM.replace("profile: reviewer", "profile: reviewer\n      tools: {mode: code_only, native: {grep: direct}}\n      permissions: {plan: deny, automatic: ask, full_access: default}");
+    let draft = AGENT_PROGRAM.replace(
+        "profile: reviewer",
+        "profile: explore\n      permissions: {plan: deny, automatic: ask, full_access: default}",
+    );
     for target in [SourceTarget::User, workspace(&roots.a)] {
         let directory = roots.manager.resource_root(&target).join("workflows");
         std::fs::create_dir_all(&directory).unwrap();
@@ -1198,14 +1170,15 @@ fn workflow_agent_routes_use_the_exact_saved_or_draft_selection() {
         let selected = candidate.inspection.as_ref().unwrap();
         assert_eq!(
             selected.identity,
-            AgentIdentity::Named(saved.profile.clone())
+            AgentIdentity::Named(crate::runtime::subagent::SubagentName::parse("explore").unwrap())
         );
-        assert_eq!(selected.routes.native["read"].direct, RouteStatus::Disabled);
+        assert_eq!(selected.routes.native["read"].direct, RouteStatus::Allowed);
+        assert_eq!(selected.routes.native["grep"].direct, RouteStatus::Allowed);
+        assert_eq!(selected.routes.native["edit"].direct, RouteStatus::Disabled);
         assert_eq!(
-            selected.routes.native["grep"].direct,
-            RouteStatus::HiddenByOnly
+            saved.inspection.as_ref().unwrap().routes.native["edit"].direct,
+            RouteStatus::Allowed
         );
-        assert_eq!(selected.routes.native["grep"].script, RouteStatus::Allowed);
         assert_eq!(roots.read(&target, "review").revision, source.revision);
     }
 }
@@ -1420,7 +1393,6 @@ fn one_listing_entry_is_reduced_to_its_share_without_losing_its_identity() {
             )
         }),
         shadows_global: false,
-        enabled: false,
     };
     assert!(serde_json::to_vec(&summary).unwrap().len() > MAX_LISTED_ENTRY_BYTES);
     let fitted = fit_listing_share(summary);
@@ -2183,13 +2155,9 @@ fn issue527_incomplete_unused_tree_keeps_startup_and_settings_usable_with_comple
     .unwrap();
     let mut asset = std::fs::File::create(skill.join("asset.bin")).unwrap();
     asset.set_len(2 * 1024 * 1024).unwrap();
-    let agent = roots.a.join(".agents/agents/named.toml");
+    let agent = roots.a.join(".agents/agents/named.md");
     std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
-    std::fs::write(
-        &agent,
-        "description = \"Named agent\"\ninstructions = \"Review\"\n",
-    )
-    .unwrap();
+    std::fs::write(&agent, "---\ndescription: Named agent\n---\nReview\n").unwrap();
     let root = roots.a.join(".agents");
     std::fs::write(root.join("AGENTS.md"), "instructions").unwrap();
     let first = roots.manager.capture_source_settings(&target).unwrap();
@@ -2258,7 +2226,7 @@ fn issue527_incomplete_unused_tree_keeps_startup_and_settings_usable_with_comple
 }
 
 #[test]
-fn cross_scope_transfer_rejects_enabled_names_and_keeps_source_until_destination_is_durable() {
+fn cross_scope_transfer_keeps_source_until_destination_is_durable() {
     use super::super::configuration::settings::{
         ResourceTransfer, TransferOperation, TransferRejection,
     };
@@ -2282,19 +2250,6 @@ fn cross_scope_transfer_rejects_enabled_names_and_keeps_source_until_destination
             },
         )
     };
-    std::fs::write(
-        roots.a.join("rustx.toml"),
-        "[agent]\nworkflows = ['already-enabled']\n",
-    )
-    .unwrap();
-    assert!(matches!(
-        transfer(TransferOperation::Copy, "already-enabled", &source),
-        Err(SettingsError::TransferRejected(
-            TransferRejection::NameEnabled
-        ))
-    ));
-    assert_eq!(roots.read(&target, "already-enabled").revision, "missing");
-
     assert!(matches!(
         transfer(TransferOperation::Copy, "copy", "stale"),
         Err(SettingsError::Conflict { .. })

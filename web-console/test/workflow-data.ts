@@ -1,4 +1,4 @@
-import type { ReviewSpecification, WorkflowRunView } from '../../protocol/app-server/v104';
+import type { ReviewSpecification, WorkflowRunView } from '../../protocol/app-server/v106';
 export function workflowRun(): WorkflowRunView {
   const id = { conversation_id: 'conversation-A', origin: {type:'tool' as const,attempt_id:'attempt-1'}, invocation: '1' };
   const block = { run: id, definition: { workflow_id: 'file_checkup', blocks: [] }, invocations: [] };

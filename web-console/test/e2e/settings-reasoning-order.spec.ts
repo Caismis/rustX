@@ -84,6 +84,7 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     const expand = page.getByRole('button', { name: 'Home', exact: true });
     if (await expand.isVisible()) await expand.click();
     await openWorkspaceSettings(page, 'Workspace A');
+    await openSettingsPage(page, 'Models');
     const settings = page.getByRole('region', { name: 'Settings', exact: true });
     const open = async () => {
       const back = settings.getByRole('button', { name: 'Model Settings', exact: true });

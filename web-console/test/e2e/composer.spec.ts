@@ -25,13 +25,16 @@ test('Goal and reminder edits use the exact paused revisions returned to the mod
     const { requests } = await fixture.control('requests');
     expect(requests).toHaveLength(5);
     const messages: { role: string; tool_call_id?: string; content: string }[] = requests[4].body.messages;
-    const receipt = (id: string) => {
+    const receipt = (id: string, toolId: string) => {
       const result = messages.find(message => message.role === 'tool' && message.tool_call_id === id);
       if (!result) throw new Error(`Missing receipt for ${id}`);
-      return JSON.parse(result.content);
+      const header = JSON.parse(result.content.split('\n', 1)[0]);
+      const native = header.native_receipts['1'];
+      expect(native.tool_id).toBe(toolId);
+      return native.result;
     };
-    const { goal } = receipt('goal-pause');
-    const schedule = receipt('schedule-pause');
+    const goal = receipt('goal-pause', 'native.update_goal');
+    const schedule = receipt('schedule-pause', 'native.schedule_edit');
     const dock = page.getByRole('region', { name: 'Goal', exact: true });
     await expect(dock).toContainText('Paused Goal');
     await expect(dock).toContainText('Prepare the weekly release');
@@ -165,14 +168,15 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     const budget = goal.getByRole('spinbutton', { name: 'Autonomous round budget' });
     await budget.fill('1'); await budget.press('Enter');
     await expect(goal).toContainText('1/1 rounds');
-    const activity = page.locator('[data-goal-activity]').filter({ hasText: 'Goal started' });
-    await expect(activity).toHaveCount(1);
-    const process = activity.locator('xpath=ancestor::*[@data-turn-process-owner][1]').locator(':scope > [data-turn-process]');
+    const program = page.locator('[data-tool-call-id="goal-create"]');
+    const process = program.locator('xpath=ancestor::*[@data-turn-process-owner][1]').locator(':scope > [data-turn-process]');
     await expect(process).toHaveCount(1);
     await expect(process).toBeEnabled();
     if (await process.getAttribute('aria-expanded') === 'false') await process.click();
-    const step = page.locator('[data-step-process]').filter({ has: activity }).last().locator(':scope > button');
+    const step = page.locator('[data-step-process]').filter({ has: program }).last().locator(':scope > button');
     if (await step.getAttribute('aria-expanded') === 'false') await step.click();
+    await program.getByRole('button', { name: /Code Mode/, expanded: false }).click();
+    const activity = program.locator('[data-goal-activity]').filter({ hasText: 'Goal started' });
     await expect(activity).toBeVisible();
     const details = activity.locator('[data-disclosure-row]');
     await expect(details).toBeVisible();
@@ -290,7 +294,7 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     expect(beforeDisconnect).toEqual(placed);
 
     const settings = readFileSync(fixture.settings, 'utf8');
-    expect(settings).toContain('goal = "direct"');
+    expect(settings).not.toContain('[agent.tools');
     expect(settings).not.toMatch(/Verify the composer docks|Bind native Todo|Queued during/);
     expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toMatch(/Verify the composer docks|Bind native Todo|Queued during/);
 

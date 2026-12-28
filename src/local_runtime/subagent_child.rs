@@ -743,7 +743,14 @@ pub(crate) async fn serve_child_delegation(
         ),
         AttemptTerminal::LimitExceeded => failure(
             ChildResultStatus::LimitExceeded,
-            "the child attempt exceeded an execution limit".into(),
+            if workflow_output
+                .as_ref()
+                .is_some_and(|output| output.latch().is_some())
+            {
+                "The activation exhausted its model calls without committing the required workflow_output. Partial work remains in the child conversation.".into()
+            } else {
+                "The activation exhausted its model calls without a final report. Partial work remains in the child conversation.".into()
+            },
         ),
         AttemptTerminal::Orphaned => {
             return Ok(());
@@ -1018,6 +1025,10 @@ impl AttemptTerminal {
             NativeAttemptOutcome::LimitExceeded => Self::LimitExceeded,
             NativeAttemptOutcome::ModelFailed => Self::Failed(
                 "the child model request failed; native diagnostics are deferred".into(),
+            ),
+            NativeAttemptOutcome::MissingWorkflowOutput => Self::Failed(
+                "The Workflow Agent ended twice without submitting the required workflow_output."
+                    .into(),
             ),
             NativeAttemptOutcome::RuntimeFailed => Self::Failed(
                 "the child runtime attempt failed; native diagnostics are deferred".into(),
@@ -1807,7 +1818,6 @@ pub(crate) mod tests {
                     "sha256:0000000000000000000000000000000000000000000000000000000000000000"
                 ))
                 .expect("digest"),
-                execution_deadline: None,
                 instructions: "frozen child instructions".to_owned(),
                 model: crate::model::frozen::test_frozen_model_spec(
                     serde_json::from_value(serde_json::json!("local/model")).expect("model ref"),
@@ -2254,7 +2264,12 @@ pub(crate) mod tests {
             crate::tools::types::ToolInvocationPolicy::default(),
         )
         .unwrap();
-        crate::tools::native::register_subagent_child_tools(&mut tools, &[read]).unwrap();
+        crate::tools::native::register_subagent_child_tools(
+            &mut tools,
+            &[read],
+            rustx_types::tools::types::TerminalPolicy::Background,
+        )
+        .unwrap();
         let runtime = child_test_runtime_full(
             &dir,
             None,

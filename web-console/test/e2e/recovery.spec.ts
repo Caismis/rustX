@@ -1,4 +1,4 @@
-import { editMcpConnection, expandModelAuthoring, leaveRetainedDetail } from './shell-actions';
+import { editMcpConnection, leaveRetainedDetail } from './shell-actions';
 import { discardDraftForReconnect, openEmptySession } from './shell-actions';
 import { connectionAction, connectRemote, openSettingsPage, selectedSettingsPage, settingsSectionMenu } from './shell-actions';
 import { expect, test } from '@playwright/test';
@@ -51,7 +51,6 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
         }
         return;
       }
-      await expandModelAuthoring(page);
       await leaveRetainedDetail(settings.getByRole('button', { name: 'Model Settings', exact: true }), settings.getByRole('button', { name: 'fixture →', exact: true }));
       await settings.getByRole('button', { name: 'fixture →', exact: true }).click();
       await settings.getByRole('listitem', { name: 'fixture/console-model', exact: true }).getByRole('button', { name: 'Edit Model', exact: true }).click();

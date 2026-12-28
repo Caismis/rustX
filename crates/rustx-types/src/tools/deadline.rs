@@ -121,6 +121,7 @@ pub struct ToolExecutionDeadlinePolicy {
     /// The total maximum execution lifetime of one admitted foreground call,
     /// measured from its executor-start frontier. Progress never extends it.
     pub hard_deadline: Duration,
+    host_cap: Option<Duration>,
     /// The maximum time one started execution may go without meaningful
     /// progress evidence; each report starts a fresh idle window. `None`
     /// disables the idle watchdog. The window is additionally gated by the
@@ -131,10 +132,7 @@ pub struct ToolExecutionDeadlinePolicy {
 
 impl Default for ToolExecutionDeadlinePolicy {
     fn default() -> Self {
-        Self {
-            hard_deadline: DEFAULT_TOOL_HARD_DEADLINE,
-            idle_liveness: None,
-        }
+        Self::from_host(None, None)
     }
 }
 
@@ -142,9 +140,34 @@ impl ToolExecutionDeadlinePolicy {
     /// Creates one finite execution-liveness policy.
     #[must_use]
     pub const fn new(hard_deadline: Duration, idle_liveness: Option<Duration>) -> Self {
+        Self::from_host(Some(hard_deadline), idle_liveness)
+    }
+
+    /// Preserve omission separately from a configured limit of the same value.
+    #[must_use]
+    pub const fn from_host(host_cap: Option<Duration>, idle_liveness: Option<Duration>) -> Self {
         Self {
-            hard_deadline,
+            hard_deadline: match host_cap {
+                Some(cap) => cap,
+                None => DEFAULT_TOOL_HARD_DEADLINE,
+            },
+            host_cap,
             idle_liveness,
+        }
+    }
+
+    /// A generic fallback is not an operator-imposed command limit.
+    #[must_use]
+    pub const fn explicit_cap(self) -> Option<Duration> {
+        self.host_cap
+    }
+
+    /// Replace the fallback with the command duration, preserving any host cap.
+    #[must_use]
+    pub fn for_command(self, requested: Duration) -> Self {
+        Self {
+            hard_deadline: self.host_cap.map_or(requested, |cap| cap.min(requested)),
+            ..self
         }
     }
 

@@ -3,6 +3,7 @@ use crate::app_server::host::ServerOperation;
 use crate::app_server::protocol::{ErrorData, Method, MethodResult, RpcError};
 use crate::app_server::rpc_error::{domain, manager_error, rpc_error, session_error};
 use crate::local_runtime::session_controller::SessionController;
+use crate::local_runtime::session_runtime_manager::status::StatusRead;
 
 impl AppServerConnection {
     #[allow(clippy::too_many_lines)]
@@ -42,6 +43,7 @@ impl AppServerConnection {
                     thread: crate::app_server::thread_status::Thread::project(
                         metadata,
                         self.host.manager(),
+                        StatusRead::Immediate,
                     )
                     .await?,
                 })
@@ -88,6 +90,7 @@ impl AppServerConnection {
                     thread: crate::app_server::thread_status::Thread::project(
                         metadata,
                         self.host.manager(),
+                        StatusRead::AfterCommit,
                     )
                     .await
                     .map_err(|_| domain(ErrorData::OutcomeUnknown))?,
@@ -110,7 +113,9 @@ impl AppServerConnection {
                             .map_err(manager_error)?;
                         Ok(MethodResult::Thread {
                             thread: crate::app_server::thread_status::Thread::project(
-                                metadata, &manager,
+                                metadata,
+                                &manager,
+                                StatusRead::AfterCommit,
                             )
                             .await
                             .map_err(|_| domain(ErrorData::OutcomeUnknown))?,
@@ -228,6 +233,53 @@ impl AppServerConnection {
                 })
                 .await
                 .map_err(|_| domain(ErrorData::OperationFailed))?
+            }
+            Method::PeerStatus {
+                session_id,
+                addresses,
+            } => {
+                let status = self
+                    .host
+                    .manager()
+                    .fleet_manager()
+                    .peer_status(&session_id, addresses)
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::PeerStatus { status })
+            }
+            Method::PeerSetInbox {
+                session_id,
+                address,
+                replies_only,
+            } => {
+                let status = self
+                    .host
+                    .manager()
+                    .fleet_manager()
+                    .set_inbox(&session_id, &address, replies_only)
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::PeerInbox { status })
+            }
+            Method::PeerReply {
+                session_id,
+                address,
+                target_address,
+                message,
+                request_id,
+            } => {
+                use crate::local_runtime::session_runtime_manager::PeerSendError;
+                let receipt = self
+                    .host
+                    .manager()
+                    .fleet_manager()
+                    .peer_reply(&session_id, address, target_address, message, request_id)
+                    .await
+                    .map_err(|error| match error {
+                        PeerSendError::Rejected(message) => fleet_error(message),
+                        PeerSendError::Uncertain => domain(ErrorData::PeerUncertain),
+                    })?;
+                Ok(MethodResult::PeerReply { receipt })
             }
             Method::FleetList { after } => {
                 let fleets = self
@@ -513,6 +565,7 @@ pub(super) async fn transition(
                 .await
                 .map_err(|_| domain(ErrorData::OutcomeUnknown))?,
             manager,
+            StatusRead::AfterCommit,
         )
         .await
         .map_err(|_| domain(ErrorData::OutcomeUnknown))?,

@@ -159,13 +159,7 @@ fn spill_calls(body: &str) -> crate::common::FixtureReply {
         .lines()
         .find_map(|line| line.strip_prefix("Complete output: "))
         .unwrap_or_else(|| panic!("Bash must advertise complete capture: {preview}"));
-    model_calls([
-        ("read", json!({"path": locator, "offset": 8193, "limit": 1})),
-        (
-            "grep",
-            json!({"path": locator, "pattern": BASH_MARKER, "literal":true, "limit":1}),
-        ),
-    ])
+    model_calls([("read", json!({"path": locator, "offset": 8193, "limit": 1}))])
 }
 
 fn peak_rss(process: &Path) -> u64 {
@@ -207,7 +201,7 @@ async fn installed_file_tools(spill: bool) {
             (true, 1) => spill_calls(body),
             (false, 0) => model_calls([
                 ("read", json!({"path":"large.txt","offset":SOURCE_BYTES / LINE_BYTES + 1,"limit":1})),
-                ("grep", json!({"path":"large.txt","pattern":MARKER,"literal":true,"limit":1})),
+                ("bash", json!({"command":format!("grep -F -m 1 -- '{MARKER}' large.txt")})),
                 ("edit", json!({"path":"small.txt","edits":[{"oldText":"old line","newText":"new line"}]})),
             ]),
             _ => crate::common::sse_fixture("openai_chat", "plain_text.sse"),
@@ -219,7 +213,7 @@ async fn installed_file_tools(spill: bool) {
         std::fs::write(root.path().join("token"), "trusted-host-test").unwrap();
         std::fs::write(root.path().join("rustx.toml"), toml::to_string_pretty(&json!({
             "approval_mode": "full_access",
-            "agent": {"model": {"model": "emulator/chat-model"}, "tools": {"native": {"read": "direct", "grep": "direct", "edit": "direct", "bash": "direct"}}},
+            "agent": {"model": {"model": "emulator/chat-model"}},
             "providers": {"emulator": {"protocol": "openai_chat_completions", "base_url": fixture.url("/v1"), "api_key": "$HOST_TEST_KEY"}},
             "models": {"emulator/chat-model": {"provider": "emulator", "id": "chat-model", "context_window": 128_000, "max_output_tokens": 1024, "capabilities": {"input_modalities": ["text"], "output_modalities": ["text"]}, "compat": {"chat_reasoning_replay": "omit"}}},
             "app_server": {"environment_roots": [workspace]}
@@ -284,10 +278,8 @@ async fn installed_file_tools(spill: bool) {
         let final_request = requests.last().unwrap();
         let request: Value = serde_json::from_str(final_request).unwrap();
         let marker = if spill { BASH_MARKER } else { MARKER };
-        for name in ["read", "grep"] {
-            let content = tool_content(&request, name);
-            assert!(content.contains(marker), "{name} returned {content:?}");
-        }
+        assert!(tool_content(&request, "read").contains(marker));
+        if !spill {assert!(tool_content(&request, "bash").contains(marker));}
         {
             let wire = wire.lock().unwrap();
             if spill {
@@ -299,7 +291,7 @@ async fn installed_file_tools(spill: bool) {
             } else {
                 assert!(final_request.len() < 64 * 1024);
                 assert_eq!(std::fs::read(workspace.join("small.txt")).unwrap(), b"new line\n");
-                assert_eq!((wire.read, wire.grep, wire.edit, wire.commit), (1, 1, 1, 1));
+                assert_eq!((wire.read, wire.grep, wire.edit, wire.commit), (1, 0, 1, 1));
                 assert!(wire.tools.exchanges <= 16, "native file work is bounded: {wire:?}");
                 assert!(wire.pair.largest_reply <= 8192 && wire.tools.total_bytes() <= 16 * 1024,
                     "the wire carries only selected results and commit metadata: {wire:?}");

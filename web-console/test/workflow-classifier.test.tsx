@@ -18,7 +18,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 async function open() {
   const source = {...statusSource(),document:dataNodesDocument()}, writes:WorkflowEdit[]=[];
-  const port:WorkflowScopePort={endpoint:'ws://127.0.0.1:1/',scope:{kind:'user'},enable:()=>new Promise(()=>{}),toolCatalog:async()=>({sources:[]}),
+  const port:WorkflowScopePort={endpoint:'ws://127.0.0.1:1/',scope:{kind:'user'},toolCatalog:async()=>({sources:[]}),
     modelChoices:()=>new Promise(()=>{}),analyze:()=>new Promise(()=>{}),list:()=>new Promise(()=>{}),check:()=>new Promise(()=>{}),
     read:async id=>({...source,id,revision:'sha256:base'}),write:(_id,_expected,edit)=>{writes.push(edit);return new Promise(()=>{});}};
   const surface=createActor(workflowSurfaceMachine,{input:{ports:()=>port}}).start();

@@ -471,7 +471,7 @@ Native instructions
     )
     .unwrap();
     fixture.user(json!({
-        "agent": {"model": {"model": "host/one"}, "skills": ["cad:review", "docs:review", "review"]},
+        "agent": {"model": {"model": "host/one"}},
         "plugin_packages": {"cad": {"enabled": true}, "docs": {"enabled": true}}
     }));
     let config = manager.resolve_session(&workspace).unwrap();
@@ -583,8 +583,8 @@ fn install_extensions(agents: &Path) {
         fs::create_dir(root.join(dir)).unwrap();
     }
     fs::write(
-        root.join("agents/reviewer.toml"),
-        "description='Review code'\ninstructions='Inspect changes'\n[inherit]\nplugins=true\n",
+        root.join("agents/reviewer.md"),
+        "---\ndescription: Review code\ncapabilities: [extensions]\n---\nInspect changes\n",
     )
     .unwrap();
     fs::write(
@@ -613,12 +613,10 @@ fn plugin_resources_follow_package_and_individual_switches() {
     let name = crate::runtime::subagent::SubagentName::parse("plugin_kit__reviewer").unwrap();
     let id = crate::runtime::workflow::WorkflowId::parse("plugin_kit__release").unwrap();
     assert!(live.config.agent.agents.contains(&name));
-    assert!(live.config.agent.workflows.contains(&id));
     assert!(live.workflows.executable(&id).is_ok());
     assert_eq!(live.config.hooks[0].id, "plugin_kit__check");
     let child = live.subagents.get(&name).unwrap().profile();
     assert_eq!(child.hooks.len(), 1);
-    assert!(child.workflows.is_empty());
     assert_eq!(
         live.inspection
             .definitions
@@ -682,8 +680,8 @@ fn plugin_agent_never_replaces_a_standalone_identity() {
     install_extensions(&root);
     std::fs::create_dir_all(root.join("agents")).unwrap();
     std::fs::write(
-        root.join("agents/plugin_kit__reviewer.toml"),
-        "description='Native'\ninstructions='Read'",
+        root.join("agents/plugin_kit__reviewer.md"),
+        "---\ndescription: Native\n---\nRead",
     )
     .unwrap();
     configuration(&f, json!({"kit":{"enabled":true}}));
@@ -723,7 +721,7 @@ fn invalid_plugin_graph_does_not_block_sibling_resources() {
     let kit = live.plugin_bindings.enabled().next().unwrap();
     assert_eq!(kit.descriptor.diagnostics.len(), 3);
     assert_eq!(kit.descriptor.resources.len(), 2);
-    assert_eq!(live.config.agent.workflows.len(), 0);
+    assert_eq!(live.workflows.entries().len(), 0);
     assert!(
         live.config
             .agent
@@ -740,8 +738,8 @@ fn invalid_plugin_agent_is_isolated_and_disabled_hooks_can_be_inspected() {
     let root = f.host.home_directory.join("rustx/.agents");
     install_extensions(&root);
     fs::write(
-        root.join("plugins/kit/agents/reviewer.toml"),
-        format!("description='{}'\ninstructions='Read'", "a".repeat(513)),
+        root.join("plugins/kit/agents/reviewer.md"),
+        format!("---\ndescription: {}\n---\nRead", "a".repeat(513)),
     )
     .unwrap();
     configuration(&f, json!({"kit":{"enabled":false}}));
@@ -767,8 +765,8 @@ fn invalid_plugin_agent_is_isolated_and_disabled_hooks_can_be_inspected() {
     let live = manager.resolve_session(&workspace).unwrap();
     let kit = live.plugin_bindings.enabled().next().unwrap();
     assert_eq!(kit.descriptor.diagnostics.len(), 3);
-    assert_eq!(live.config.agent.agents.len(), 0);
-    assert_eq!(live.config.agent.workflows.len(), 1);
+    assert_eq!(live.config.agent.agents.len(), 2);
+    assert_eq!(live.workflows.entries().len(), 1);
 }
 
 #[test]
@@ -859,8 +857,8 @@ fn plugin_session_pin_does_not_mount_unreviewable_hooks() {
     });
     let live = manager.resolve_session(&input).unwrap();
     assert_eq!(live.config.hooks.len(), 0);
-    assert_eq!(live.config.agent.agents.len(), 1);
-    assert_eq!(live.config.agent.workflows.len(), 1);
+    assert_eq!(live.config.agent.agents.len(), 3);
+    assert_eq!(live.workflows.entries().len(), 1);
 }
 
 #[test]
@@ -943,7 +941,7 @@ fn plugin_invalid_exclusion_records_do_not_replace_settings() {
 }
 
 #[test]
-fn plugin_session_pin_keeps_policy_during_workspace_pause() {
+fn plugin_session_pin_respects_workspace_pause_and_recovers_policy() {
     let f = Fixture::new();
     let (manager, mut input) = f.request.session_input(&f.host).unwrap();
     install_mcp_plugin(
@@ -971,14 +969,14 @@ fn plugin_session_pin_keeps_policy_during_workspace_pause() {
         if paused {
             disabled.push("package");
         }
-        f.project(
-            json!({"plugin_packages":{"kit":{"disabled_resources":disabled,
-            "root":{"enabled":!paused,"code_mode":paused}}}}),
-        );
+        f.project(json!({"plugin_packages":{"kit":{"disabled_resources":disabled}}}));
         let live = manager.resolve_session(&input).unwrap();
+        if paused {
+            assert!(live.plugin_bindings.enabled().next().is_none());
+            assert!(live.plugin_mcp_servers.is_empty());
+            continue;
+        }
         let pinned = live.plugin_bindings.enabled().next().unwrap();
-        assert!(pinned.root.enabled);
-        assert_eq!(pinned.root.code_mode, paused);
         assert_eq!(pinned.mcp, global.mcp);
         assert!(pinned.disabled_resources.contains("skill:review"));
         assert!(

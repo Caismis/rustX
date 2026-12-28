@@ -13,9 +13,10 @@ import { CodeModeStatus } from './CodeModeStatus';
 import { ToolInspectionButton } from '../../presentation/agent/ToolCard';
 import { CodeBlock } from '../../presentation/markdown/CodeBlock';
 import { ToolArtifacts } from '../components/Artifact';
+import { CreatedScriptTasks } from '../scheduler/CreatedTasks';
 import { CodeModeChildren, useCodeModeRun } from './CodeModeChildren';
 import { observationSourceIdentity, useObservationSource } from './ObservationSource';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v104';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v106';
 import { codeModeReader, useToolInput } from './tool-source';
 import { useCodeModeRead } from './useCodeModeRead';
 import { useToolInspection } from './tool-inspection';
@@ -36,7 +37,7 @@ export function CodeModeTool({ tool: projected, disclosure }: {
   const identity = JSON.stringify([observationSourceIdentity(source), domain]);
   const needsSettlement = projected.state.type === 'assembled' && projected.committed_result == null
     && projected.occurrence.locator.type === 'by_ledger_position';
-  const shouldRead = ready && (needsSettlement || (open && projected.committed_result_deferred));
+  const shouldRead = ready && (needsSettlement || projected.committed_result_deferred);
   const reader = ready ? codeModeReader(source, projected) : undefined;
   const [page, move] = useState<{ identity: string; position: CollectionPosition }>();
   const position = page?.identity === identity ? page.position : undefined;
@@ -53,9 +54,16 @@ export function CodeModeTool({ tool: projected, disclosure }: {
   const tool = (shouldRead ? resolved?.tool : undefined) ?? projected;
   const collection = shouldRead && open ? resolved?.view : undefined;
   const result = tool.committed_result ?? (tool.state.type === 'settled' ? tool.state.result : undefined);
-  const view = toolCard(result ? { ...tool, state: { type: 'settled', arguments: tool.state.arguments, result } } : tool);
   const run = useCodeModeRun({ identity, revision: revision == null ? undefined : String(revision), children: open,
     inline: tool.code_mode, read: reader });
+  const rows = run.value?.rows.length ? run.value.rows : tool.code_mode?.children ?? [];
+  const header = result?.content?.[0];
+  const covered = header?.type === 'json' && header.value.native_receipts && !header.value.omitted &&
+    Object.entries(header.value.native_receipts).every(([sequence, receipt]) => rows.some(row =>
+      row.sequence === Number(sequence) && row.tool_id?.startsWith('tool-agent__') &&
+      row.tool_id === receipt?.tool_id && row.arguments != null && row.result?.status.type === 'success'));
+  const output = covered && result ? { ...result, content: result.content?.slice(1) } : result;
+  const view = toolCard(output ? { ...tool, committed_result: output, state: { type: 'settled', arguments: tool.state.arguments, result: output } } : tool);
   const control = run.value?.control ?? tool.code_mode?.control_failure;
   const total = run.value?.total ?? tool.code_mode?.total;
   const failed = control != null || view.state === 'failure' || view.state === 'uncertain';
@@ -111,5 +119,6 @@ export function CodeModeTool({ tool: projected, disclosure }: {
         {inspect && <ToolInspectionButton inspect={inspect}/>}
       </div>
     </DisclosureRow>
+    <CreatedScriptTasks header={header} rows={rows}/>
   </div>;
 }

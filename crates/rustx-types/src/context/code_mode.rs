@@ -4,16 +4,18 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-const INTRO: &str = "Code Mode\nAgent Status updates supersede this initial directory. Use return await api() for the current overview, api('tool') for signatures and api('namespace') to discover tools. MCP connects in the background. Named calls and scoped lookups wait for the source. Unscoped searchTools(query) and ALL_TOOLS cover resolved tools only. Emit results with return, text or image. Inspect returned business errors, including MCP isError, content and structuredContent. Text blocks remain text.";
+const INTRO: &str = "Code Mode\nUse top-level tool_search for missing signatures. Call known methods with await tools.<name>(args) in codemode. Agent Status updates supersede this directory.";
 const NAMESPACES: &str = "\nNamespaces";
 const TOOLS: &str = "\nOther script tools";
-const MORE: &str = "\nMore entries omitted. Use return await api() for discovery.";
+const MORE: &str = "\nMore entries omitted. Use tool_search to find methods.";
 const LIMIT: usize = 8192;
 
 #[derive(Debug, Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CodeModeDirectory {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub namespaces: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub contracts: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub tools: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -37,6 +39,8 @@ impl CodeModeDirectory {
             header = 0;
             true
         });
+        self.contracts
+            .retain(|name, _| self.namespaces.contains_key(name));
         header = TOOLS.len();
         self.tools.retain(|name| {
             let size = header + "\n- ".len() + name.len();

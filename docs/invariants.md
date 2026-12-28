@@ -2391,7 +2391,7 @@ before restart.
   every native child Agent's `AgentProfile` System authority is the
   definition's user-authored instruction document composed with the
   runtime-owned final-report handoff instruction at the child composition
-  boundary, so user-authored Agent TOML instructions need not repeat it and no
+  boundary, so user-authored role instructions need not repeat it and no
   provider adapter learns it. Workflow-owned children are exempt: their
   terminal protocol is the structured schema-validated `workflow_output`
   commit, which a free-form final-report instruction would contradict.
@@ -2497,7 +2497,7 @@ before restart.
   reattached.
 - **Capabilities are deny-by-construction.** The child's `ToolRegistry` is
   exactly the Builtin set its named definition resolved to — never "every
-  currently active native tool" — with no `subagent` and no `ask_user_question`
+  currently active native tool" — with no `agent__spawn` and no `ask_user_question`
   registration, so recursion and headless-only surfaces are impossible by
   construction rather than by policy. The startup input is the typed
   `SubagentChildSpec` carrying the frozen `ResolvedSubagentSpec`; no
@@ -2614,8 +2614,8 @@ second authority:
 ## Continuable Agent message and activation arbitration (#411)
 
 The native model-facing Agent has one durable `AgentId`, one child ConversationId
-and zero or one current finite activation (`SubagentId`). `subagent` creates it;
-`list_agents`, `send_message`, `wait_agent` and `interrupt_agent` are distinct
+and zero or one current finite activation (`SubagentId`). `agent__spawn` creates it;
+`agent__list`, `agent__send`, `agent__answer` and `agent__stop` are distinct
 Agent-domain controls. They are not Job operations or action-tagged execution
 routing. [Jobs and continuable Agents](jobs-and-agents.md) is the current contract.
 
@@ -2700,9 +2700,9 @@ exists before selection; a higher malformed duplicate shadows the lower source.
 Unused invalid definitions produce bounded ordered diagnostics. Admission of a
 selected invalid profile fails with its typed diagnostic.
 
-Root controls delegation through `agent.agents`. The child profile independently
-selects Native Tools, external sources, Skills and closed Plugins. Missing child
-model selection inherits the invoking Attempt's frozen effective model. Child
+Root can delegate to either built-in and to valid discovered Markdown roles.
+Role capabilities narrow delegated access. The child inherits the invoking
+Attempt’s frozen effective model. Child
 resolution never rereads current files, and preparation materializes only finite
 admitted demand. Exact model/Tool/source/Skill bindings freeze before child
 ownership commits. Global invocation policies remain global, not profile prose.
@@ -3206,17 +3206,16 @@ the launch-boundary policy inheritance.
   symlinks may resolve outside collections; broken links and cycles are skipped.
   Unused malformed resources yield bounded ordered diagnostics; selected invalid resources
   fail typed resolution/admission. MCP/Python discovery has no materialization effects.
-- **Skill selection is prompt visibility; loading stays lazy.** Root and named
-  Agents independently select `"all"`, exact names, or `[]`. The system prompt
+- **Skill selection is prompt visibility; loading stays lazy.** Children receive eligible Root Skills
+  when their roles include extensions. The system prompt
   enumerates selected names, descriptions and concrete absolute instruction
   locations. Bodies and supporting files are read lazily through ordinary Tools
   under their existing authorization rules. Visibility is not filesystem
   authorization. A package declaring `disable-model-invocation` remains outside
   model-facing prompt visibility.
 - **Discovery and admission are independent.** Whole project Agents replace user
-  Agents without merging instructions or capabilities. `agent.agents` and
-  `agent.workflows` select delegation and Workflow invocation capabilities from
-  admitted resources, warning and suppressing unavailable selections.
+  Agents without merging instructions or capabilities. Root can delegate to
+  discovered roles. The effective file supplies the Workflow identity.
   Workflow YAML alone declares static Workflow Agent dependencies.
   Discovery never prepares Python packages or grants execution or approval authority.
 - **One candidate publishes atomically.** Exact YAML loading, program
@@ -3277,10 +3276,9 @@ the launch-boundary policy inheritance.
   pending membership changes in its own scopes. A later edit during preparation
   requires another check before admission. Existing Attempts retain their frozen
   tools and history. A displayed switch confers no execution permission.
-- **Tool exposure is per Workflow.** Every `agent.workflows` id is one
-  independent concrete Tool named by the configured id, with its description
-  and input schema. There is no generic dispatcher and no implicit exposure
-  of discovered Workflows or Subagents. Parent canonical history receives one
+- **Tool exposure is per Workflow.** Each request names one concrete
+  workflow and carries its description and input schema. Admission freezes
+  the executable program before dispatch. Parent canonical history receives one
   bounded terminal Workflow ToolResult, not intermediate values or child
   transcripts.
 - **Native authorities remain native.** WorkflowRuntime composes the named
@@ -3367,7 +3365,7 @@ Runtime Client snapshot identity is never a configuration invalidation signal.
 Ordinary streaming Runtime Client deltas cause no Session-configuration RPC.
 ```
 
-See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v104).
+See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v106).
 
 Session/Node/Conversation/ToolExecution identities are typed UUIDv7, allocated with
 collision/no-overwrite checks. Semantic order uses explicit metadata. The fixed
@@ -4830,20 +4828,23 @@ MCP lifecycle owner's responsibility; it cannot republish configuration.
   Full paths identify actual Client output. A partial log, unavailable Client,
   or storage failure must remain distinguishable from preview truncation.
   A transport record size does not limit the total business result.
-- Bash admission requires a process owner and reachable `job_list`, `job_output`,
-  and `job_kill`. Completion, cancellation and handoff have one winner.
-  `timeout_seconds` measures foreground waiting in seconds, default 120.
-  `run_in_background` requests immediate handoff. The same process and log
+- Bash requires a process owner. Background admission also requires live
+  authority and reachable `job_list`, `job_output` and `job_kill`. Completion,
+  cancellation and handoff have one winner. Only direct background-capable
+  calls may transfer when `timeout_seconds` expires. For foreground-only
+  calls and scripts the timeout stops the command. The default is 120 seconds.
+  Fixed workflow Bash requires an explicit timeout and always runs in the
+  foreground. With permission, `run_in_background` requests immediate
+  handoff. The same process and log
   move to the registry once. Script exit, cancellation and foreground deadlines
   cannot end a transferred Job. Log loss cannot trigger a relaunch.
 - A Job owner or authorized ancestor can read a repeatable snapshot. A wait
   timeout affects only the waiter. A confirmed stop requires physical settlement.
   A terminal Job retains its outcome. A child's activation can end while its
   Jobs continue. See [Job and Agent ownership](jobs-and-agents.md).
-- A targeted `wait_agent` captures one current or latest Activation. A later
-  Activation cannot change its result. Either wait can collect a complete pending
-  report once, atomically with the wait result. An oversized report stays pending.
-  Ordinary messages remain in the inbox. User input can interrupt either wait.
+- A synchronous delegation captures its activation before launch. Settlement
+  returns one inline report or enqueues one notice if the waiter detached.
+  Repeated `agent__answer` reads preserve delivery and message identity.
 - Test infrastructure owns every `ConversationToolRuntime` storage root by
   RAII: `common::tool_runtime`/`tool_runtime_with_store` (integration and
   scripted suites alike) return a fixture that holds the runtime and a

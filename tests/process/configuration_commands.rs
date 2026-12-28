@@ -65,13 +65,6 @@ fn cfg237_binary_workflow_commands_share_json_exit_and_read_only_contract() {
         include_bytes!("../../examples/local-runtime/minimal/rustx.toml"),
     )
     .unwrap();
-    std::fs::write(
-        workspace.join("rustx.toml"),
-        r"[agent]
-workflows = ['human_plan']
-",
-    )
-    .unwrap();
     let file = workflows.join("human_plan.yaml");
     let valid = include_bytes!(
         "../../examples/local-runtime/workflow-templates/.agents/workflows/human_plan.yaml"
@@ -90,6 +83,8 @@ workflows = ['human_plan']
         assert_eq!(value["validity"], "valid");
         assert_eq!(value["readiness"], "unresolved");
         assert_eq!(value["workflow"]["admission"]["status"], "enabled");
+        assert_eq!(value["workflow"]["requestable"], true);
+        assert_eq!(value["workflow"]["timeout_seconds"].as_f64(), Some(120.0));
         assert_eq!(
             value["workflow"]["program"].is_object(),
             operation == "explain"
@@ -235,7 +230,7 @@ fn cfg235_binary_doctor_discloses_plan_and_preserves_mixed_results() {
     std::fs::create_dir_all(root.path().join("workspace/.agents")).unwrap();
     std::fs::write(
         root.path().join("workspace/.agents/mcp.toml"),
-        "[mcp_servers.unselected]\ncommand = \"must-never-spawn\"\n",
+        "[mcp_servers.paused]\npaused = true\ncommand = \"must-never-spawn\"\n",
     )
     .unwrap();
     let output = run(root.path(), &["doctor", "--probe", "--json"]);
@@ -262,7 +257,7 @@ fn cfg235_binary_doctor_discloses_plan_and_preserves_mixed_results() {
     assert_eq!(
         records[1]["results"].as_array().unwrap().len(),
         2,
-        "discovered sources remain inert without admitted demand"
+        "paused services must remain inert even during an explicit probe"
     );
     assert!(!root.path().join("home/.local/state").exists());
 

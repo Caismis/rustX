@@ -10,6 +10,9 @@ python3 benchmarks/runtime/controller.py --rust /absolute/preserved-conformance 
 node --test benchmarks/runtime/pi-oracle.test.mjs
 ```
 
+The fixture `expected_tools.json` pins the eight direct Root tools. The oracle
+checks the initial Code Mode directory against `expected_code_mode.txt`.
+
 Never run formal samples concurrently with a build. Preserve the executable,
 its hash, and the exact source commit before rebuilding. Profile in separate runs.
 
@@ -139,9 +142,7 @@ attempt settles without another request. No timing threshold judges correctness.
 Every case asserts terminal ownership/uniqueness/order, exact output and request
 count. Oracle version 2 independently constructs the **complete ordered input**
 for every request from the bounded workload: all prior user/reply pairs, the
-first generated time context, and the Read call/result when present. The pinned
-`expected_tools.json` pins the seven selected native tools, the Code Mode
-wrapper and `fleet_create` for the independent Root.
+first generated time context, and the Read call/result when present.
 
 The oracle compares captured HTTP bodies with an independent projection of the
 reconstructed provider-neutral request, without calling the production adapter

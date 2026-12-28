@@ -79,6 +79,13 @@ mod tests {
                 },
                 true,
             ),
+            (
+                UserSource::Session {
+                    session_id: "ses_A".into(),
+                    name: "A".into(),
+                },
+                true,
+            ),
             (UserSource::Runtime, false),
             (UserSource::Fleet, false),
             (UserSource::ExternalSystem, false),

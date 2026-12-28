@@ -878,13 +878,13 @@ their futures, because `Drop` merely requesting a shutdown is a cancellation
 signal, not proof of settlement.
 
 Initial MCP preparation uses this same ownership graph. Only the finite native
-Root/enabled-Workflow demand closure starts work, under the shared four-source
+Root and required Hook demand starts work, under the shared four-source
 preparation bound. A fresh Conversation owns its physical connections. Root
 Direct All and Exact require complete source-qualified declarations from a
 qualified catalog snapshot or live discovery. Discovery failure, timeout, or
 any missing exact name rejects initialization before the first model request.
-Workflow Tool nodes and MCP hooks keep separate live preparation requirements.
-Affected Workflows are disabled with diagnostics. Named Agents resolve and
+Workflow requests prepare their own fixed sources after authorization.
+Named Agents resolve and
 validate their own Direct selections before starting a child.
 
 Preparation without accepted executable intent has no elapsed-time startup deadline.
@@ -1716,10 +1716,15 @@ ordered `ToolExecutionStarted`, the retained progress facts,
 `ToolExecutionCompleted` last; the journal is observational evidence and the
 canonical ToolResult remains the only outcome authority.
 
-Bash requires reachable Job controls and an execution owner before startup.
-The foreground wait defaults to 120 seconds. An explicit `timeout_seconds` replaces
-that wait. `run_in_background: true` requests immediate transfer. A terminal
-result or cancellation that wins before transfer remains foreground-owned.
+Every Bash call needs an execution owner. A named Agent with only
+`bash = "direct"` in `[tools.native]` can run a foreground command. Adding
+`background = "direct"` grants background access with all three Job controls.
+Only a direct call with background access can transfer a running command
+when its wait ends. The wait defaults to 120 seconds and accepts an explicit
+`timeout_seconds`. For foreground-only Agents and scripts this value sets a
+stop deadline. With background access, `run_in_background: true` requests an
+immediate transfer. A terminal result or cancellation that wins before
+transfer remains foreground-owned.
 A successful transfer moves the same live process and output to the registry.
 The receipt identifies the Job and the reason for transfer. Only the new owner
 can settle it. See [Job handoff and supervision](jobs-and-agents.md).
@@ -2735,7 +2740,7 @@ visible entries against the last communicated view, including pending sources
 without connecting them. The conversation store owns both views and updates
 them in the existing request-start and projection transactions. With Code Mode enabled and
 no Direct reader, selected Skill metadata and paths remain visible even when
-the script directory is empty. The prompt asks the model to check `api()`
+the script directory is empty. The prompt asks the model to check `tool_search`
 and load the file only if a reader is available. Adding a script reader
 changes Agent Status without changing the Skill catalog or revealing bodies.
 With Code Mode off and no Direct reader, the catalog is omitted.
@@ -2875,13 +2880,13 @@ zero or one current activation. The model addresses the child by name or path.
 The runtime resolves the address within the caller's authority and binds the
 canonical identity before authorization. A targeted wait or interrupt keeps
 the selected activation across approval and dispatch.
-`subagent` creates the identity; `send_message` atomically admits to Active or
+`agent__spawn` creates the identity; `agent__send` atomically admits to Active or
 reserves a fresh activation of Inactive; Stopping rejects transiently. The child
 must request admission closure before sealing its guidance inbox. The same owner
 mutex decides send versus closure, and already-admitted FIFO input precedes seal
-grant. A targeted `wait_agent` captures one Activation. Without an ID the
-wait observes inbox activity. `interrupt_agent` ends only the captured
-Activation. The Agent remains resumable. See [Jobs and Agents](jobs-and-agents.md)
+grant. A synchronous spawn or resume binds a waiter before launch.
+`agent__answer` inspects one activation. `agent__stop` requires both IDs.
+One-shots retire after physical cleanup. See [Jobs and Agents](jobs-and-agents.md)
 for ownership, canonical history, Event Journal and replay contracts.
 
 The Todo extension gives each Conversation an independent ordered list.
@@ -4893,14 +4898,14 @@ carry optional Model-owned reasoning Profile order; selection ordinals and froze
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v104 records first-submission intent
+source state; App Server v106 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v104, the only external product control protocol, and
+console speak App Server v106, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -6098,19 +6103,17 @@ Tool Plane, Subagent runtime, Workflow scheduler, or approval authority.
 ### Configuration and identity
 
 Workflow YAML resources use the two `.agents/workflows` roots and complete
-identity shadowing. Root `agent.workflows` is an explicit allowlist. Unused
-invalid resources warn; selected invalid resources fail admission. A Workflow's
+identity shadowing. Invalid resources stay visible for repair. Cold resources
+can be requested through their concrete tools. A Workflow's
 static dependencies do not grant Root direct Tool capability. A run freezes its
 admitted configuration generation and complete bounded compiled program.
 
-A Workflow or plugin membership edit publishes a revision on the owning
+A workflow definition or plugin membership edit publishes a revision on the owning
 configuration scope. The native runtime compares the User and Workspace
 revisions with its applied revision before admitting new work. Only a stale
 consumer requests resolution through its resident observer. The configuration
 owner combines current sources with Session overrides and stages any changed
-capabilities through the existing commit boundary. It can reuse the validated
-Workflow catalog after checking the execution binding, selected files, and
-shadowing. Ordinary file notifications still invalidate definitions. A matching
+capabilities through the existing commit boundary. Ordinary file notifications still invalidate definitions. A matching
 notification for the committed configuration document needs no second capture.
 
 
@@ -6304,7 +6307,7 @@ projected User with `ProjectedUserKind::CompactionContext`, scoped checkpoint
 provenance, and independently validated cumulative file metadata. It receives
 neither a canonical MessageId nor an execution ownership inferred from position.
 
-Agent-to-agent communication uses a durable mailbox model. A `send_message` tool result reports only whether delivery was durably accepted or rejected. The recipient later receives the content as a `UserMessageBlock`.
+Agent-to-agent communication uses a durable mailbox model. A `agent__send` tool result reports only whether delivery was durably accepted or rejected. The recipient later receives the content as a `UserMessageBlock`.
 
 ## 5. Turn model
 
@@ -7594,7 +7597,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v104 carries references to Workflow documents.
+App Server v106 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the

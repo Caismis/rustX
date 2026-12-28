@@ -84,6 +84,70 @@ impl RequestMeasurements {
     }
 }
 impl AgentExecution<'_> {
+    fn validate_peer_inputs(
+        &self,
+        batch: &crate::runtime::inbound::InboundBatch,
+        mailbox: &crate::runtime::inbound::ConversationInboundMailbox,
+    ) -> Result<bool, crate::durable::ConversationStoreError> {
+        if !batch.items().iter().any(|item| {
+            matches!(
+                item.message().source,
+                crate::message::UserSource::Session { .. }
+            )
+        }) {
+            return Ok(true);
+        }
+        let root = self.tool_runtime.fleet.get().map(|binding| &binding.root);
+        let pending = self.store.load_pending()?;
+        for item in pending {
+            if !matches!(
+                item.message.source,
+                crate::message::UserSource::Session { .. }
+            ) || !batch
+                .items()
+                .iter()
+                .any(|selected| selected.sequence == item.sequence)
+            {
+                continue;
+            }
+            let Some((root, key)) = root.zip(item.correlation.as_deref()) else {
+                return Err(crate::durable::ConversationStoreError::Storage(
+                    "peer authority unavailable".into(),
+                ));
+            };
+            let Some(receipt) = self
+                .store
+                .lookup_peer(key)?
+                .filter(|r| r.inbound_sequence == item.sequence && r.message_id == item.message.id)
+            else {
+                return Err(crate::durable::ConversationStoreError::Storage(
+                    "peer receipt unavailable".into(),
+                ));
+            };
+            let verify = || {
+                crate::local_runtime::peer::valid_input(
+                    root,
+                    batch.conversation_id(),
+                    key,
+                    &receipt,
+                )
+            };
+            if !verify()
+                .or_else(|_| verify())
+                .map_err(crate::durable::ConversationStoreError::Storage)?
+            {
+                let publication = mailbox.pending_publication();
+                let outcome = self.store.revoke_peer(&crate::durable::PendingInboundRef {
+                    sequence: item.sequence,
+                    revision: item.revision,
+                })?;
+                publication.publish_mutation(&outcome);
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn start_model_turn(
         &mut self,
@@ -131,6 +195,11 @@ impl AgentExecution<'_> {
             let committed = {
                 #[cfg(test)]
                 let _profile = attribution::Timer::new(attribution::Phase::Commit);
+                if let Some(batch) = &self.staged_inbound
+                    && !self.validate_peer_inputs(batch.batch(), &mailbox)?
+                {
+                    return Ok(None);
+                }
                 let admission = self.staged_inbound.as_ref().map(|batch| {
                     publication = Some(mailbox.pending_publication());
                     crate::durable::store::request::StagedModelAdmission {
@@ -162,6 +231,15 @@ impl AgentExecution<'_> {
             }
             Ok(StartAdjudication::Started(Some(start_commit))) => start_commit,
             Ok(StartAdjudication::Started(None)) => return Ok(None),
+            Err(crate::durable::ConversationStoreError::ActivationExpired) => {
+                return Err(Terminal::Cancelled {
+                    reason:
+                        crate::runtime::types::CancellationReason::SubagentExecutionDeadlineExceeded,
+                });
+            }
+            Err(crate::durable::ConversationStoreError::ActivationExhausted) => {
+                return Err(Terminal::ActivationExhausted);
+            }
             Err(error) => {
                 self.durable_failure_kind = Some(DurableFailureKind::RequestStart);
                 self.durable_failure = Some(format!(

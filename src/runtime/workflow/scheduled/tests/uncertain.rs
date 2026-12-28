@@ -175,12 +175,16 @@ async fn assert_uncertain_capacity(guard_expiry: bool) {
         .unwrap()
         .unwrap();
     let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
-    let context = native_context(&current, &start, clock.clone());
+    let mut context = native_context(&current, &start, clock.clone());
     let runtime = native_runtime(&current, &store, clock.clone());
     let signal = crate::runtime::cancellation::CancellationSignal::new();
     let cancellation = crate::runtime::cancellation::ExecutionCancellation::detached(
         signal.clone(),
         crate::runtime::types::CancellationReason::UserRequested,
+    );
+    let cancellation = context.start_timer(
+        &cancellation,
+        std::time::Duration::from_millis(prepared.contract().limits.timeout_seconds.as_millis()),
     );
     let mut started = probe.started.subscribe();
     let mut cancelled = probe.cancelled.subscribe();

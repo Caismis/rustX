@@ -147,6 +147,7 @@ fn seed_record(registry: &SubagentRegistry, id: &str, lifecycle: SubagentLifecyc
             "conv_00000000-0000-7000-8000-{index:012x}"
         )),
         origin: AgentActivationOrigin::CreationTool {
+            delivery: None,
             invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new(format!("call-{id}")),
             },

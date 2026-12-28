@@ -112,33 +112,28 @@ native file and search tools.
 
 Agent resources have exactly two roots: User `~/rustx/.agents` and Workspace
 `<workspace>/.agents`. Workspace same-name resources shadow the complete User
-resource, including malformed higher definitions. Resource existence grants no
-Root authority. Root Native Tools use the `agent.tools.native` exposure map;
-MCP and Managed Python Tools use `agent.tools.sources`. Named Agents own independent
-complete Tool profiles.
+resource, including malformed higher definitions. Root can call `read`, `write`,
+`edit`, `bash`, `ask_user_question`, `present`, `tool_search` and `codemode`.
+Use Bash for file discovery and text search. The remaining operations run in
+[Code Mode](docs/tool-source-selection.md) under their own permissions.
 
-In each source policy, `exposure` selects Direct, Code Mode or disabled, and
-`selection` names the raw Tools or uses `"all"`. An enabled All policy with an
-admitted binding also grants MCP Resources, including for Managed Python. One
-or more grants automatically compose `list_mcp_resources`,
-`list_mcp_resource_templates`, and `read_mcp_resource`. Calls check peer support
-on the bound connection and can negotiate it on demand. Resource contents enter
-context through an explicit Tool call. See [Tool source policies and Code
-Mode](docs/tool-source-selection.md).
+Configure each MCP service in `.agents/mcp.toml`. Omit `selection` to make
+permitted methods available, list exact raw names to narrow access, or set
+`selection = []` to hide all ordinary methods. Set `resources = true` separately
+to allow resource reads. Pausing a service blocks all routes.
 
 Skills are discovered in `<workspace>/.agents/skills` and
 `~/rustx/.agents/skills`. Discovery is recursive, follows file and directory
-symlinks, stops at a package's `SKILL.md`, and uses the first valid definition
-for a name. The root Agent advertises eligible
-Skills by default. Use `agent.skills` to select `"all"`, exact names, or `[]`.
+symlinks, stops at a package's `SKILL.md`, and reserves the Workspace name even
+when the package is broken. The root Agent advertises eligible Skills automatically.
 The model receives names, descriptions and absolute instruction paths, then
 reads matching instructions on demand through Read or Bash.
 The [CFG3 reference](docs/configuration.md) defines the complete ownership model.
 
 Absolute paths resolve on the bound Execution Client. A truncated tool result
 can include a full output path there. Use `read` with logical line offsets for
-text or the same tool for supported images. `grep` and `find` honor ignore
-rules and include nonignored hidden files. `ls` lists one directory.
+text or the same tool for supported images. Read-only children can use
+`grep`, `find` and `ls` when their profiles allow them.
 
 This is a user-facing path model, not a general security-sandbox guarantee.
 See the [architecture](docs/architecture.md) and
@@ -151,13 +146,14 @@ Every Agent and Workflow runs in the Session's workspace. Agents see the
 parent's uncommitted state and their own effects in place; failure,
 cancellation and a rejected Review never roll anything back. rustX allocates
 no Git worktree, branch or copy for an Agent or Workflow, and Session deletion
-never removes project files. The five Agent controls (`subagent`,
-`list_agents`, `send_message`, `wait_agent`, `interrupt_agent`) are composed
-automatically for the Root Agent when `agent.agents` admits at least one Agent.
+never removes project files. Root can delegate without installing profiles.
+Use `agent__spawn({task})` for general-purpose work or set `profile: "explore"`
+for read-only searches. The [Agent tools](docs/tool-reference.md#agents)
+return a task handle for follow-ups, inspection and cancellation.
 See [the shared-workspace contract](docs/agent-workflow-shared-workspace.md).
 
 Native extensions default off. Root can enable Todo, Goal, Scheduler, and
-Agent Status. Named and Workflow Agents select their own Todo and Agent Status.
+Agent Status. Child roles inherit only eligible extensions.
 Installable Agent Plugins 1.0 packages contribute Skills and MCP
 servers through scoped `plugin_packages` bindings. See the
 [CAD review example](examples/local-runtime/agent-plugins/README.md).

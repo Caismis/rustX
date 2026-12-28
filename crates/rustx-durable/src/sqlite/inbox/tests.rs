@@ -1221,3 +1221,215 @@ fn followup_head_and_total_survive_a_full_passive_prefix_and_reopen() {
     assert_eq!(next.headers[0].sequence, last.sequence.get());
     assert_eq!(next.next_offset, None);
 }
+
+#[test]
+fn peer_input_falls_back_once_and_remains_delegated() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let mut input = draft("hello");
+    input.source = UserSource::Session {
+        session_id: "ses_A".into(),
+        name: "A".into(),
+    };
+    let key = "peer:id";
+    input.correlation = Some(key.into());
+    assert!(store.accept_inbound(input.clone()).is_err());
+    let attempt = response_start(&store, "steering");
+    let first = store
+        .accept_peer(input.clone(), Some(attempt.clone()))
+        .unwrap();
+    assert!(store.lookup_peer(key).unwrap().unwrap().steering);
+    assert!(
+        store
+            .accept_peer(input.clone(), Some(attempt.clone()))
+            .unwrap()
+            .retried
+    );
+    store.reconcile_inbound().unwrap();
+    let pending = store.select_pending_batch().unwrap().unwrap();
+    assert!(pending.clone().for_step().is_none());
+    let batch = pending.for_idle().unwrap();
+    assert_eq!(batch.items.len(), 1);
+    assert_eq!(batch.items[0].message.source, input.source);
+    store.adopt_pending_batch(batch.watermark, None).unwrap();
+    let receipt = store.lookup_peer(key).unwrap().unwrap();
+    assert!(!receipt.steering);
+    assert_eq!(receipt.message_id, first.message_id);
+    assert!(
+        store
+            .accept_peer(input.clone(), Some(attempt.clone()))
+            .unwrap()
+            .retried
+    );
+    input.content = draft("changed").content;
+    assert!(store.accept_peer(input, None).is_err());
+    assert_eq!(store.load_pending().unwrap(), []);
+}
+
+#[test]
+fn peer_answers_count_canonical_entries_but_attribute_before_window() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let input = store.accept_inbound(draft("hello")).unwrap();
+    store.adopt_pending_batch(input.sequence, None).unwrap();
+    let attempt = response_start(&store, "peer-answer");
+    response_message(&store, &attempt, "superseded");
+    response_message(&store, &attempt, "final");
+    assert_eq!(store.peer_answers(100, 100).unwrap(), []);
+    response_complete(&store, &attempt);
+    let answers = store.peer_answers(100, 100).unwrap();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].author, Some(UserSource::Human));
+    assert_eq!(answers[0].text, "original exact body 水");
+    let clipped = store.peer_answers(1, answers[0].text.len() - 1).unwrap();
+    assert_eq!(clipped[0].text, "original exact body ");
+    assert!(clipped[0].truncated);
+    assert_eq!(clipped[0].author, Some(UserSource::Human));
+    let input = store.accept_inbound(draft("next")).unwrap();
+    store.adopt_pending_batch(input.sequence, None).unwrap();
+    assert_eq!(store.peer_answers(1, 100).unwrap(), []);
+    assert_eq!(store.peer_answers(2, 100).unwrap(), answers);
+    assert!(store.peer_answers(101, 100).is_err());
+    assert!(store.peer_answers(0, 100).is_err());
+}
+
+#[test]
+fn peer_steering_cannot_follow_a_successor_or_consume_human_input() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let previous = response_start(&store, "previous");
+    response_complete(&store, &previous);
+    let current = response_start(&store, "current");
+    let mut peer = draft("hello");
+    peer.source = UserSource::Session {
+        session_id: "ses_A".into(),
+        name: "A".into(),
+    };
+    peer.correlation = Some("peer:stale".into());
+    let stale = store.accept_peer(peer.clone(), Some(previous)).unwrap();
+    assert_eq!(stale.message.kind, InboundKind::QueuedMessage);
+    peer.correlation = Some("peer:current".into());
+    let active = store.accept_peer(peer, Some(current.clone())).unwrap();
+    let batch = store
+        .select_pending_batch()
+        .unwrap()
+        .unwrap()
+        .for_step()
+        .unwrap();
+    assert_eq!(batch.items.len(), 1);
+    assert_eq!(batch.items[0].message_id, active.message_id);
+    response_complete(&store, &current);
+    assert!(
+        store
+            .select_pending_batch()
+            .unwrap()
+            .unwrap()
+            .for_step()
+            .is_none()
+    );
+    let human = store.accept_inbound(draft("human")).unwrap();
+    let expected = |sequence| PendingInboundRef {
+        sequence,
+        revision: 0,
+    };
+    assert_eq!(
+        store.revoke_peer(&expected(human.sequence)).unwrap(),
+        PendingMutationOutcome::InvalidItem
+    );
+    assert_eq!(
+        store.remove_pending(&expected(stale.sequence)).unwrap(),
+        PendingMutationOutcome::InvalidItem
+    );
+    assert!(matches!(
+        store.revoke_peer(&expected(stale.sequence)).unwrap(),
+        PendingMutationOutcome::Applied { .. }
+    ));
+    assert_eq!(
+        store.lookup_peer("peer:stale").unwrap().unwrap().message_id,
+        stale.message_id
+    );
+    let batch = store
+        .select_pending_batch()
+        .unwrap()
+        .unwrap()
+        .for_idle()
+        .unwrap();
+    assert_eq!(batch.items.len(), 1);
+    assert_eq!(batch.items[0].message_id, human.message_id);
+}
+
+#[test]
+fn peer_receipt_and_queue_commit_together_across_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("peer.db");
+    let id = ConversationId::new("conv_129ce50d-d90b-7244-8587-63d3f10932a9");
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let mut peer = draft("keep me");
+    peer.source = UserSource::Session {
+        session_id: "ses_B".into(),
+        name: "B".into(),
+    };
+    let key = "peer:ack";
+    peer.correlation = Some(key.into());
+    assert!(!store.peer_working().unwrap());
+    store.arm_fail_next_accept_commit();
+    assert!(store.accept_peer(peer.clone(), None).is_err());
+    drop(store);
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    assert!(store.lookup_peer(key).unwrap().is_none());
+    assert!(!store.peer_working().unwrap());
+    let accepted = store.accept_peer(peer.clone(), None).unwrap();
+    drop(store);
+    let store = SqliteConversationStore::open(id, &path).unwrap();
+    let receipt = store.lookup_peer(key).unwrap().unwrap();
+    assert_eq!(receipt.message_id, accepted.message_id);
+    assert!(store.peer_working().unwrap());
+    assert_eq!(store.load_pending().unwrap().len(), 1);
+    store
+        .adopt_pending_batch(receipt.inbound_sequence, None)
+        .unwrap();
+    assert!(store.peer_working().unwrap());
+    let attempt = response_start(&store, "cold");
+    response_message(&store, &attempt, "cold-final");
+    assert!(store.peer_working().unwrap());
+    response_complete(&store, &attempt);
+    assert!(!store.peer_working().unwrap());
+    let answers = store.peer_answers(1, 100).unwrap();
+    assert_eq!(answers[0].author, Some(peer.source));
+    assert_eq!(store.lookup_peer(key).unwrap(), Some(receipt));
+}
+
+#[test]
+fn deferred_peer_descriptor_preserves_origin_on_reopen() {
+    use crate::ObservationStore;
+    use crate::observation::transcript::{RuntimeClientMessageDescriptor, RuntimeClientPeer};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("deferred-peer.db");
+    let id = store().conversation_id().clone();
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let mut input = draft(&"untrusted".repeat(8192));
+    input.source = UserSource::Session {
+        session_id: "ses_A".into(),
+        name: "rustX / Kernel review".into(),
+    };
+    input.correlation = Some("peer:deferred".into());
+    let accepted = store.accept_peer(input, None).unwrap();
+    let adopted = store.adopt_pending_batch(accepted.sequence, None).unwrap();
+    let header = &adopted.canonical_receipts[0].observation.head[0];
+    let live = RuntimeClientMessageDescriptor::from_header(header).unwrap();
+    assert_eq!(live.source_label.as_deref(), Some("session"));
+    assert_eq!(
+        live.peer,
+        Some(RuntimeClientPeer {
+            session_id: "ses_A".into(),
+            name: "rustX / Kernel review".into(),
+        })
+    );
+    drop(store);
+    let reopened = SqliteConversationStore::open(id, &path).unwrap();
+    let cut = reopened.observation_read_cut().unwrap();
+    let replay = reopened.message_header_page(&cut, None, 8).unwrap();
+    assert!(replay.headers[0].deferred);
+    let replayed = RuntimeClientMessageDescriptor::from_header(&replay.headers[0]).unwrap();
+    assert_eq!(replayed, live);
+}

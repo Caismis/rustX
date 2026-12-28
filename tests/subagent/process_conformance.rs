@@ -59,25 +59,10 @@ stream_idle_timeout_seconds = 0.3
 [subagents]
 max_concurrent = 4
 
-[subagents.roles]
-[subagents.roles.conformance]
-description = "Issue 138 named conformance child."
-skills = ["conformance"]
-
-[subagents.roles.conformance.tools]
-native = {read = 'direct'}
-
-
-[agent]
-agents = ["conformance"]
-
 [agent.model]
 model = "fixture/subagent-model"
 
 
-[agent.tools]
-mode = "direct"
-native = {read = 'direct'}
 "#;
 
 async fn spawn_parent(
@@ -88,11 +73,10 @@ async fn spawn_parent(
     large_skill: bool,
 ) -> Parent {
     let workspace = root.join("workspace");
-    std::fs::create_dir_all(workspace.join(".agents/agents/conformance"))
-        .expect("subagent resources");
+    std::fs::create_dir_all(workspace.join(".agents/agents")).expect("subagent resources");
     std::fs::write(
-        workspace.join(".agents/agents/conformance.toml"),
-        "Execute the delegated conformance task exactly as requested.\n",
+        workspace.join(".agents/agents/conformance.md"),
+        "---\ndescription: Issue 138 named conformance child.\ncapabilities: [read, extensions]\n---\n\nExecute the delegated conformance task exactly as requested.\n",
     )
     .expect("subagent instructions");
     let skill = workspace.join(".agents/skills/conformance");
@@ -122,8 +106,7 @@ async fn spawn_parent(
             .set_len(2 * 1024 * 1024 * 1024)
             .unwrap();
     }
-    let mut document: serde_json::Value = rustx::toml_authoring::parse(session.as_bytes()).unwrap();
-    crate::launch_fixture::write_roles(&workspace, &mut document["subagents"]);
+    let document: serde_json::Value = rustx::toml_authoring::parse(session.as_bytes()).unwrap();
     std::fs::write(
         root.join("rustx.toml"),
         format!("{}\n{models}", toml::to_string_pretty(&document).unwrap()),
@@ -409,7 +392,7 @@ async fn run_real_child_inherits_the_frozen_timeout_policy_and_retries_locally()
         rustx::message::types::MessageBlock::Assistant(assistant) => Some(&assistant.content),
         _ => None,
     }).flatten().filter(|block| matches!(block,
-        rustx::message::types::AssistantContentBlock::ToolCall(call) if call.name == "subagent"
+        rustx::message::types::AssistantContentBlock::ToolCall(call) if call.name == "codemode" && call.arguments.to_string().contains("tools.agent__spawn")
     )).count();
     assert_eq!(parent_delegations, 1, "one authoritative parent delegation");
     assert!(

@@ -643,6 +643,7 @@ mod tests {
         let documents = WorkflowDocuments::default();
         let target = SourceTarget::User;
         let report = WorkflowCheckReport {
+            profiles: None,
             agent_nodes: Vec::new(),
             revision: None,
             structure: WorkflowStructure::Valid {
@@ -789,7 +790,7 @@ mod tests {
     #[test]
     fn transfer_preserves_native_timeout_precision_and_opaque_source_arguments() {
         use super::super::wire::workflow_document_from_json;
-        let json = r#"{"description":"Shell","block":{"nodes":{"shell":{"type":"tool","arguments":{"type":"literal","value":{"timeout_seconds":0.5}},"selector":{"origin":"builtin","name":"bash"},"result":{"type":"text"}}}}}"#;
+        let json = r#"{"description":"Shell","block":{"nodes":{"shell":{"type":"tool","arguments":{"type":"literal","value":{"command":"true","timeout_seconds":0.5}},"selector":{"origin":"builtin","name":"bash"},"result":{"type":"text"}}}}}"#;
         workflow_document_from_json(json).unwrap();
         let rounded = json.replace("0.5", "0.50000000000000000001");
         assert!(

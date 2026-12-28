@@ -39,7 +39,7 @@ async function open(id: string, document: WorkflowDocument = dataNodesDocument()
   const port: WorkflowScopePort = {
     endpoint: 'ws://127.0.0.1:1/',
     scope: { kind: 'user' },
-    enable: () => new Promise(() => {}),
+
     toolCatalog: async () => ({ sources: [] }),
     modelChoices: () => new Promise(() => {}),
     analyze: async (id, _document, generation, query) => ({
@@ -163,7 +163,7 @@ function pageDocument() {
   return insertNode({ description: 'Page a report', block: rootBlock() }, [], 0, 'read_content', 'page');
 }
 
-it('selects typed page inputs through distinct native consumers and saves the exact v104 document', async () => {
+it('selects typed page inputs through distinct native consumers and saves the exact v106 document', async () => {
   const initial = pageDocument();
   const report = { type: 'object', 'x-rustx-content-ref': true }, cursor = { type: 'integer' };
   initial.block.input = { type: 'object', properties: { report, cursor }, required: ['report', 'cursor'], additionalProperties: false };

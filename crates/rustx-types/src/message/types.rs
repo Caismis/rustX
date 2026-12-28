@@ -170,6 +170,8 @@ pub enum UserSource {
         /// Identity of the sending agent.
         agent_id: AgentId,
     },
+    /// An ordinary peer. The address identifies the sender, never authority.
+    Session { session_id: String, name: String },
     /// The fleet/control plane.
     Fleet,
     /// An external system.
@@ -188,9 +190,10 @@ impl UserSource {
     /// The provenance namespaces the canonical message contract exposes.
     /// Context Assembly can derive only `runtime` and `certified_extension`;
     /// the remaining namespaces belong to other core-owned inbound paths.
-    pub const PROVENANCE_NAMESPACES: [&'static str; 6] = [
+    pub const PROVENANCE_NAMESPACES: [&'static str; 7] = [
         "human",
         "agent",
+        "session",
         "fleet",
         "external_system",
         "runtime",

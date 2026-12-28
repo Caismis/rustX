@@ -109,10 +109,7 @@ fn large_session_collections_are_validated_per_definition() {
         let name = SubagentName::parse(&format!("agent-{index}")).unwrap();
         resources.agents.insert(
             name,
-            format!(
-                "description = 'agent'\ninstructions = '{}'",
-                "a".repeat(4096)
-            ),
+            format!("---\ndescription: agent\n---\n{}", "a".repeat(4096)),
         );
     }
     assert!(serde_json::to_vec(&resources).unwrap().len() > 512 * 1024);

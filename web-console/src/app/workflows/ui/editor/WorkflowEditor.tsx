@@ -121,7 +121,8 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
     const timer = setTimeout(() => editor.send({ type: 'CHECK' }), 400);
     return () => clearTimeout(timer);
   }, [unchecked, saving, generation, editor]);
-  const items = useMemo(() => document ? checklist(document, check?.generation === generation ? check.report : undefined) : [], [document, check, generation]);
+  const report = check?.generation === generation ? check.report : undefined;
+  const items = useMemo(() => document ? checklist(document, report) : [], [document, report]);
   const problems = useMemo(() => {
     const located: { location: DiagnosticLocation; severity: 'error' | 'warning' }[] = items.map(item => ({ location: { block: item.block, node: item.node }, severity: 'warning' }));
     if (notice?.kind === 'failure' && notice.failure.kind === 'invalid') located.push({ location: locate(notice.failure.diagnostic.path), severity: 'error' });
@@ -143,7 +144,7 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
     setFieldFocus(current => ({ address, epoch: (current?.epoch ?? 0) + 1 }));
   }, [editor, navigate]);
 
-  const fileState = !base?.source.present ? tx('workflows:editor.file-state-missing') : dirty ? tx('workflows:editor.file-state-unsaved') : tx('workflows:editor.file-state-saved');
+  const fileState = !base?.source.present ? tx('workflows:editor.file-state-missing') : dirty ? tx('workflows:editor.file-state-unsaved') : tx('workflows:editor.clean');
 
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -186,7 +187,8 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
     {/* As Dify: a selected connection only highlights and a note is written in
       place; neither opens a panel. */}
     {selection && selection.kind !== 'edge' && selection.kind !== 'note' && <DraftOwner.Provider value={owner$}><Inspector port={context.port} document={document} block={block} selection={selection} onSelect={setSelection} edit={edit} navigate={navigate} focus={fieldFocus}
-      vocabulary={dirty ? { ...base.source.vocabulary, agent_nodes: check?.generation === generation ? check.report.agent_nodes : [] } : base.source.vocabulary} rejection={context.rejection ? tx(`workflows:rejection.${context.rejection}`) : undefined} /></DraftOwner.Provider>}
+      vocabulary={{ ...base.source.vocabulary, profiles: report?.profiles ?? base.source.vocabulary.profiles,
+        agent_nodes: report?.agent_nodes ?? (dirty ? [] : base.source.vocabulary.agent_nodes) }} rejection={context.rejection ? tx(`workflows:rejection.${context.rejection}`) : undefined} /></DraftOwner.Provider>}
   </div></ToolCatalogProvider>;
 
   return <section className={editorCss.editor} aria-labelledby="workflow-editor-title">
@@ -199,11 +201,10 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
           {document?.editor?.display && <WorkflowIcon icon={document.editor.display.icon} size={16} />}
           <h1 id="workflow-editor-title" className={editorCss.titleCls}>{document?.editor?.display?.title.trim() || target.id}</h1>
         </div>
-        <p className={editorCss.fileLine}><IconFile size={14} /><code title={base?.source.path}>{base?.source.relative_path ?? /* i18n-raw: native canonical file location */ `.agents/workflows/${target.id}.yaml`}</code><span aria-hidden className={editorCss.sep}>│</span><span>{fileState}</span>
+        <p className={editorCss.fileLine}><IconFile size={14} /><code title={base?.source.path}>{base?.source.relative_path ?? /* i18n-raw: native canonical file location */ `.agents/workflows/${target.id}.yaml`}</code><span aria-hidden className={editorCss.sep}>│</span><span role="status">{fileState}</span>
           {base && <span className={editorCss.revision} title={base.revision}>{shortRevision(base.revision)}</span>}</p>
       </div>
       <div className={editorCss.actions}>
-        <span className={editorCss.saved} role="status"><b className={clsx(editorCss.dot, dirty && editorCss.dotDirty)} />{dirty ? tx('workflows:editor.dirty') : tx('workflows:editor.clean')}</span>
         <button type="button" className={editorCss.iconButton} aria-label={tx('workflows:editor.undo')} title={tx('workflows:editor.undo')} disabled={!context.past.length} onClick={() => editor.send({ type: 'UNDO' })}><IconUndo /></button>
         <button type="button" className={editorCss.iconButton} aria-label={tx('workflows:editor.redo')} title={tx('workflows:editor.redo')} disabled={!context.future.length} onClick={() => editor.send({ type: 'REDO' })}><IconRedo /></button>
         {editable && <Checklist items={items} onGo={go} />}
@@ -211,10 +212,12 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
         <Menu open={menu} onClose={() => setMenu(false)} align="end" autoFocus onSelect={id => {
           setMenu(false);
           if (id === 'settings') setSelection({ kind: 'block' });
+          else if (id === 'check') editor.send({ type: 'CHECK' });
           else if (id === 'layout') setLayoutEpoch(value => value + 1);
           else if (id === 'reload') { if (dirty) setReloading(true); else editor.send({ type: 'RELOAD' }); }
         }} items={[
           { id: 'settings', label: tx('workflows:editor.workflow-settings'), disabled: !editable },
+          { id: 'check', label: tx('workflows:editor.check-dependencies'), disabled: !editable || saving },
           { id: 'layout', label: tx('workflows:editor.reset-layout') },
           { type: 'separator', id: 'separator' },
           { id: 'reload', label: tx('workflows:editor.reload'), disabled: saving },

@@ -1,419 +1,208 @@
-use std::collections::{BTreeMap, BTreeSet};
-
+use super::signatures::Types;
+use super::{Catalog, HostError, Tool, diagnostic, identifier};
 use serde_json::{Value, json};
 
-use super::signatures::{Detail, Types};
-use super::{Catalog, Discovery, HostError, Lookup, Source, Tool, diagnostic, identifier};
+const DESCRIPTOR_BYTES: usize = 16 * 1024;
 
-const API_LIMIT: usize = 6;
-const SEARCH_LIMIT: usize = 8;
-const NAMESPACE_BUDGET: usize = 6000;
-
-pub(super) enum Query<'a> {
-    Api(Vec<Argument<'a>>),
-    Search(Search<'a>),
-    Tool(&'a str),
-    Namespace(&'a str),
-    All,
+fn descriptor(tool: &Tool, page: Option<&str>) -> Value {
+    let mut types = Types::default();
+    let signature = types.signature(tool, page);
+    let signature = types
+        .declarations()
+        .chain([signature])
+        .collect::<Vec<_>>()
+        .join("\n");
+    json!({"name":tool.id,"signature":signature})
 }
 
-pub(super) enum Argument<'a> {
-    Name(&'a str),
-    Namespace(&'a str),
-    Search(Search<'a>),
-    Help,
-}
-
-pub(super) struct Search<'a> {
-    text: &'a str,
-    namespace: Option<&'a str>,
-    limit: usize,
+fn descriptor_pages(tool: &Tool) -> Vec<Option<String>> {
+    if tool.id != crate::tools::native::SUBAGENT_TOOL_NAME {
+        return vec![None];
+    }
+    let (description, _) = tool.metadata();
+    let Some((heading, roles)) = description.split_once("\n- ") else {
+        return vec![None];
+    };
+    let overhead = serde_json::to_vec(&descriptor(tool, Some(heading)))
+        .unwrap()
+        .len();
+    let mut pages = Vec::new();
+    let mut page = heading.to_owned();
+    let mut size = overhead;
+    for role in roles.split("\n- ") {
+        let line = format!("\n- {role}");
+        let bytes = super::signatures::description_lines(&line)
+            .map(|line| serde_json::to_vec(&line).unwrap().len())
+            .sum::<usize>();
+        if size + bytes > DESCRIPTOR_BYTES && size > overhead {
+            pages.push(Some(std::mem::replace(&mut page, heading.to_owned())));
+            size = overhead;
+        }
+        page.push_str(&line);
+        size += bytes;
+    }
+    pages.push(Some(page));
+    pages
 }
 
 fn invalid(message: &str) -> HostError {
     diagnostic("invalid_arguments", message)
 }
 
-impl<'a> Query<'a> {
-    pub(super) fn parse(method: Discovery, args: &'a [Value]) -> Result<Self, HostError> {
-        let first = args.first().and_then(Value::as_str);
-        Ok(match method {
-            Discovery::AllTools => Self::All,
-            Discovery::DescribeTool => {
-                Self::Tool(first.ok_or_else(|| invalid("describeTool() expects a tool name"))?)
-            }
-            Discovery::DescribeNamespace => Self::Namespace(
-                first.ok_or_else(|| invalid("describeNamespace() expects a namespace name"))?,
-            ),
-            Discovery::SearchTools => {
-                let text = first.ok_or_else(|| invalid("searchTools() expects a query string"))?;
-                let options = args.get(1).unwrap_or(&Value::Null);
-                let namespace = match &options["namespace"] {
-                    Value::Null => None,
-                    Value::String(s) => Some(s.as_str()).filter(|s| !s.is_empty()),
-                    _ => return Err(invalid("searchTools() namespace must be a string")),
-                };
-                let limit = if options["limit"].is_null() {
-                    SEARCH_LIMIT
-                } else {
-                    positive_limit(&options["limit"], false)
-                        .ok_or_else(|| invalid("searchTools() limit must be a positive integer"))?
-                };
-                Self::Search(Search {
-                    text,
-                    namespace,
-                    limit,
-                })
-            }
-            Discovery::Api => {
-                let args = args.iter().flat_map(|arg| {
-                    arg.as_array()
-                        .map_or_else(|| std::slice::from_ref(arg), Vec::as_slice)
-                });
-                Self::Api(
-                    args.map(|arg| {
-                        if let Some(name) = arg.as_str() {
-                            return Argument::Name(name);
-                        }
-                        let namespace = arg["namespace"].as_str();
-                        if let Some(text) = arg["query"]
-                            .as_str()
-                            .map(str::trim)
-                            .filter(|query| !query.is_empty())
-                        {
-                            let limit = positive_limit(&arg["limit"], true).unwrap_or(API_LIMIT);
-                            Argument::Search(Search {
-                                text,
-                                namespace,
-                                limit,
-                            })
-                        } else {
-                            namespace.map_or(Argument::Help, Argument::Namespace)
-                        }
-                    })
-                    .collect(),
-                )
-            }
-        })
-    }
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn positive_limit(value: &Value, round_up: bool) -> Option<usize> {
-    let limit = value.as_f64()?;
-    (limit > 0.0 && (round_up || limit.fract() == 0.0)).then(|| limit.ceil() as usize)
-}
-
-impl<'a> Catalog<'a> {
-    fn pending_tool(&self, name: &str) -> Result<Option<&'a Source>, HostError> {
-        Ok(match self.lookup(name)? {
-            Some(Lookup::Pending(source, _)) => Some(source),
-            _ => None,
-        })
-    }
-
-    pub(super) fn demand(&self, query: &Query<'_>) -> Result<Vec<&'a Source>, HostError> {
-        let mut pending = BTreeMap::new();
-        let mut add = |source: Option<&'a Source>| {
-            if let Some(source) = source {
-                pending.insert(&source.grant.id, source);
-            }
+impl super::Directory {
+    pub(crate) fn correction(&self, name: &str) -> Option<String> {
+        let catalog = self.catalog();
+        let Some(super::Lookup::Known(tool)) = catalog.lookup(name).ok()? else {
+            return None;
         };
-        let namespace = |name: &str| {
-            Ok::<_, HostError>(
-                self.namespace(name)?
-                    .and_then(|key| self.namespaces[key].pending),
-            )
-        };
-        match query {
-            Query::Api(args) => {
-                for arg in args {
-                    match arg {
-                        Argument::Name(name) => match self.namespace(name)? {
-                            Some(key) => add(self.namespaces[key].pending),
-                            None => add(self.pending_tool(name)?),
-                        },
-                        Argument::Namespace(name)
-                        | Argument::Search(Search {
-                            namespace: Some(name),
-                            ..
-                        }) => add(namespace(name)?),
-                        _ => (),
-                    }
-                }
-            }
-            Query::Tool(name) => add(self.pending_tool(name)?),
-            Query::Namespace(name)
-            | Query::Search(Search {
-                namespace: Some(name),
-                ..
-            }) => add(namespace(name)?),
-            _ => (),
-        }
-        Ok(pending.into_values().collect())
-    }
-
-    fn tools_in(&self, key: &str) -> Vec<&'a Tool> {
-        self.tools
-            .iter()
-            .copied()
-            .filter(|tool| tool.namespace == key)
-            .collect()
-    }
-
-    fn named(&self, name: &str) -> Result<Option<&'a Tool>, HostError> {
-        match self.lookup(name)? {
-            Some(Lookup::Known(tool)) => Ok(Some(tool)),
-            _ => Ok(None),
-        }
-    }
-
-    pub(super) fn answer(&self, query: Query<'_>) -> Result<Value, HostError> {
-        match query {
-            Query::All => self.entries(&self.tools),
-            Query::Tool(name) => Ok(self
-                .named(name)?
-                .map_or(Value::Null, |tool| Value::String(tool.sample()))),
-            Query::Namespace(name) => {
-                let Some(key) = self.namespace(name)? else {
-                    return Ok(Value::Null);
-                };
-                let tools = self.tools_in(key);
-                self.check_ids(&tools)?;
-                let mut result = json!({ "name": identifier(key), "tools": tools.iter().map(|tool| &tool.id).collect::<Vec<_>>() });
-                if let Some(description) = self.namespaces[key].description {
-                    result["description"] = description.into();
-                }
-                if let Some(instructions) = self.namespaces[key].instructions {
-                    result["instructions"] = instructions.into();
-                }
-                Ok(result)
-            }
-            Query::Search(search) => {
-                let within = match search.namespace {
-                    Some(name) => match self.namespace(name)? {
-                        Some(key) => Some(key),
-                        None => return Ok(json!([])),
-                    },
-                    None => None,
-                };
-                self.entries(&self.rank(search.text, within, search.limit))
-            }
-            Query::Api(args) => {
-                let mut answer = Answer {
-                    catalog: self,
-                    blocks: Vec::new(),
-                    headers: BTreeSet::new(),
-                    types: Types::default(),
-                };
-                if args.is_empty() {
-                    answer.overview()?;
-                }
-                for arg in args {
-                    match arg {
-                        Argument::Name(name) => answer.name(name)?,
-                        Argument::Namespace(name) => answer.namespace(name)?,
-                        Argument::Search(search) => answer.search(&search)?,
-                        Argument::Help => answer.blocks.push("// api() takes tool and namespace names, { query, namespace?, limit? } and { namespace }".into()),
-                    }
-                }
-                Ok(Value::String(
-                    answer
-                        .types
-                        .declarations()
-                        .chain(answer.blocks)
-                        .collect::<Vec<_>>()
-                        .join("\n\n"),
-                ))
-            }
-        }
-    }
-
-    fn entries(&self, tools: &[&Tool]) -> Result<Value, HostError> {
-        self.check_ids(tools)?;
-        Ok(Value::Array(
-            tools
-                .iter()
-                .map(|tool| json!({"name": tool.id, "description": tool.sample()}))
-                .collect(),
+        Some(format!(
+            "No call was made. In codemode use return await tools.{}(args).",
+            tool.id
         ))
     }
-}
 
-struct Answer<'a, 'b> {
-    catalog: &'b Catalog<'a>,
-    blocks: Vec<String>,
-    headers: BTreeSet<&'a str>,
-    types: Types,
-}
-
-impl<'a> Answer<'a, '_> {
-    fn overview(&mut self) -> Result<(), HostError> {
-        let tools = self.catalog.tools_in("");
-        self.catalog.check_ids(&tools)?;
-        let mut names = tools.iter().map(|tool| tool.id.clone()).collect::<Vec<_>>();
-        names.extend(self.catalog.namespaces.keys().map(|key| identifier(key)));
-        self.blocks.push(format!(
-            "// Tools and namespaces for api(): {}",
-            names.join(", ")
-        ));
-        self.unsearched();
-        Ok(())
-    }
-
-    fn unsearched(&mut self) {
-        let names = self
-            .catalog
-            .namespaces
-            .iter()
-            .filter(|(_, ns)| ns.pending.is_some())
-            .map(|(key, _)| identifier(key))
-            .collect::<Vec<_>>();
-        if !names.is_empty() {
-            self.blocks.push(format!("// Pending namespaces not searched: {}. Use api(\"{}\") or call a tool by name to wait.", names.join(", "), names[0]));
-        }
-    }
-
-    fn header_text(&self, key: &str) -> String {
-        let name = identifier(key);
-        let mut header = format!("// {name}");
-        if let Some(text) = self.catalog.namespaces[key].instructions {
-            if text.len() <= 512 {
-                for line in text.split(['\n', '\r', '\u{2028}', '\u{2029}']) {
-                    header.push_str("\n// ");
-                    header.push_str(line);
-                }
-            } else {
-                use std::fmt::Write as _;
-                let _ = write!(
-                    header,
-                    "\n// Full server instructions: return await describeNamespace({name:?})"
-                );
-            }
-        }
-        header
-    }
-
-    fn header(&mut self, key: &'a str, lines: &mut Vec<String>) {
-        if !key.is_empty() && self.headers.insert(key) {
-            lines.push(self.header_text(key));
-        }
-    }
-
-    fn name(&mut self, name: &str) -> Result<(), HostError> {
-        if self.catalog.namespace(name)?.is_some() {
-            return self.namespace(name);
-        }
-        if let Some(tool) = self.catalog.named(name)? {
-            let mut lines = Vec::new();
-            self.header(&tool.namespace, &mut lines);
-            lines.push(self.types.signature(tool, Detail::Full));
-            self.blocks.push(lines.join("\n"));
-            return Ok(());
-        }
-        self.blocks.push(format!(
-            "// no namespace or tool named {name:?}; searching instead"
-        ));
-        self.search(&Search {
-            text: name,
-            namespace: None,
-            limit: API_LIMIT,
-        })
-    }
-
-    fn namespace(&mut self, name: &str) -> Result<(), HostError> {
-        let Some(key) = self.catalog.namespace(name)? else {
-            self.blocks.push(format!("// no namespace named {name:?}"));
-            return Ok(());
+    pub(crate) async fn search(
+        &self,
+        args: &Value,
+        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    ) -> Result<Value, HostError> {
+        let field = |key: &str| {
+            args.get(key)
+                .map(|v| {
+                    v.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| invalid("Expected nonblank query or namespace"))
+                })
+                .transpose()
         };
-        let tools = self.catalog.tools_in(key);
-        self.catalog.check_ids(&tools)?;
-        if self.fitting(key, &tools, Detail::Full) || self.fitting(key, &tools, Detail::Summary) {
-            return Ok(());
+        let query = field("query")?;
+        let namespace = field("namespace")?;
+        if query.is_none() && namespace.is_none() || query.is_some_and(|q| q.chars().count() > 512)
+        {
+            return Err(invalid(
+                "Provide a query (up to 512 characters) or namespace",
+            ));
         }
-        let mut lines = Vec::new();
-        self.header(key, &mut lines);
-        let names = tools.iter().map(|tool| tool.local()).collect::<Vec<_>>();
-        let examples = names
-            .iter()
-            .take(2)
-            .map(|name| format!("{name:?}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let namespace = identifier(key);
-        let called = if tools.iter().all(|tool| tool.name != tool.local()) {
-            format!(", called as tools.{namespace}__<name>(args)")
-        } else {
-            String::new()
+        let number = |key: &str, default| {
+            args.get(key).map_or(Ok(default), |v| {
+                v.as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| invalid("Expected a nonnegative integer"))
+            })
         };
-        lines.push(format!("// {} tools{called}. Signatures, several names at once: api({examples}); search: api({{ query: \"what you want to do\", namespace: \"{namespace}\" }}).", tools.len()));
-        lines.push(names.join(", "));
-        self.blocks.push(lines.join("\n"));
-        Ok(())
-    }
-
-    fn fitting(&mut self, key: &'a str, tools: &[&Tool], detail: Detail) -> bool {
-        let mut types = self.types.clone();
-        let mut lines = Vec::new();
-        if !self.headers.contains(key) {
-            lines.push(self.header_text(key));
+        let offset = number("offset", 0)?;
+        let limit = number("limit", if query.is_some() { 5 } else { 20 })?;
+        if !(1..=20).contains(&limit) {
+            return Err(invalid("limit must be between 1 and 20"));
         }
-        let mut length = lines.first().map_or(0, |line| line.encode_utf16().count());
-        for tool in tools {
-            let signature = types.signature(tool, detail);
-            length += usize::from(!lines.is_empty()) + signature.encode_utf16().count();
-            if length > NAMESPACE_BUDGET {
-                return false;
-            }
-            lines.push(signature);
+        if cancellation.is_cancelled() {
+            return Err(super::cancelled());
         }
-        self.headers.insert(key);
-        self.types = types;
-        self.blocks.push(lines.join("\n"));
-        true
-    }
-
-    fn search(&mut self, search: &Search<'_>) -> Result<(), HostError> {
-        let within = if let Some(name) = search.namespace {
-            let Some(key) = self.catalog.namespace(name)? else {
-                self.blocks.push(format!("// no namespace named {name:?}"));
-                return Ok(());
+        let catalog = self.catalog();
+        let within = if let Some(name) = namespace {
+            let Some(key) = catalog.namespace(name)? else {
+                return Ok(json!({"tools":[]}));
             };
-            let tools = self.catalog.tools_in(key);
-            self.catalog.check_ids(&tools)?;
-            if self.fitting(key, &tools, Detail::Full) {
-                return Ok(());
+            if let Some(source) = catalog.namespaces[key].pending
+                && let Err(error) = self.bind(source, cancellation).await
+            {
+                if cancellation.is_cancelled() {
+                    return Err(error);
+                }
+                return Ok(json!({"tools":[],"unavailable":[identifier(key)]}));
             }
             Some(key)
         } else {
             None
         };
-        let location = search
-            .namespace
-            .map_or_else(String::new, |name| format!(" in {name}"));
-        let found = self.catalog.rank(search.text, within, search.limit);
-        self.catalog.check_ids(&found)?;
-        if found.is_empty() {
-            self.blocks
-                .push(format!("// nothing matches {:?}{location}", search.text));
+        self.catalog().page(query, within, offset, limit)
+    }
+}
+
+impl Catalog<'_> {
+    fn page(
+        &self,
+        query: Option<&str>,
+        within: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Value, HostError> {
+        let matches = if let Some(query) = query {
+            self.rank(query, within, usize::MAX)
         } else {
-            let mut lines = vec![format!("// best matches for {:?}{location}", search.text)];
-            for (index, tool) in found.iter().enumerate() {
-                if index < 2 {
-                    self.header(&tool.namespace, &mut lines);
-                    lines.push(self.types.signature(tool, Detail::Hit));
-                } else {
-                    lines.push(tool.brief());
-                }
+            let mut list = self
+                .tools
+                .iter()
+                .copied()
+                .filter(|t| Some(t.namespace.as_str()) == within)
+                .collect::<Vec<_>>();
+            list.sort_by_key(|tool| &tool.id);
+            list
+        };
+        let mut page = matches
+            .into_iter()
+            .flat_map(|tool| {
+                descriptor_pages(tool)
+                    .into_iter()
+                    .map(move |description| (tool, description))
+            })
+            .skip(offset)
+            .peekable();
+        let mut tools = Vec::new();
+        let mut bytes = 0;
+        let mut consumed = 0;
+        let mut skipped = 0;
+        while consumed < limit
+            && let Some((tool, description)) = page.peek()
+        {
+            self.check_ids(&[tool])?;
+            let entry = descriptor(tool, description.as_deref());
+            let size = serde_json::to_vec(&entry).expect("JSON value").len();
+
+            if size > DESCRIPTOR_BYTES {
+                skipped += 1;
+            } else if bytes + size > DESCRIPTOR_BYTES {
+                break;
+            } else {
+                bytes += size;
+                tools.push(entry);
             }
-            if found.len() > 2 {
-                lines.push("// full signatures: api(\"<name>\")".into());
-            }
-            self.blocks.push(lines.join("\n"));
+            page.next();
+            consumed += 1;
+        }
+        let mut result = json!({"tools":tools});
+        if page.peek().is_some() {
+            result["next_offset"] = json!(offset + consumed);
+        }
+        if skipped > 0 {
+            result["oversized"] = json!(skipped);
         }
         if within.is_none() {
-            self.unsearched();
+            for (name, entry) in &self.namespaces {
+                if let Some(source) = entry.pending {
+                    let state = match source.grant.runtime.connection().hot_catalog() {
+                        Some(Ok(snapshot))
+                            if source.grant.validate_selection(&snapshot).is_ok() =>
+                        {
+                            "pending"
+                        }
+                        Some(_) => "unavailable",
+                        None => "pending",
+                    };
+                    let list = result
+                        .as_object_mut()
+                        .unwrap()
+                        .entry(state)
+                        .or_insert_with(|| json!([]))
+                        .as_array_mut()
+                        .unwrap();
+                    if list.len() < 20 && name.len() <= 256 {
+                        list.push(json!(identifier(name)));
+                    }
+                }
+            }
         }
-        Ok(())
+        Ok(result)
     }
 }

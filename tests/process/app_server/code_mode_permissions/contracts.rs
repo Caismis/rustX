@@ -113,21 +113,18 @@ async fn deferred_scheduler_discovery_and_creation_leave_provider_tools_unchange
             "rrule":"DTSTART:20991023T100000Z\nRRULE:FREQ=DAILY;COUNT=1"
         });
         let create = format!(
-            "const group = await api('scheduler');
-             const hits = await searchTools('schedule_create', {{namespace:'scheduler'}});
-             const hit = hits.find(tool => tool.name === 'schedule_create');
-             if (!hit || !group.includes('tools.' + hit.name + '(')) throw Error('missing signature');
-             const receipt = await tools[hit.name]({schedule});
+            "const receipt = await tools.schedule_create({schedule});
              if (!receipt.id || receipt.revision !== 1) throw Error('missing receipt');
              return 'created through discovery';"
         );
-        let inspect = "const {items, total} = await tools.scheduler.schedule_list({});
+        let inspect = "const {items, total} = await tools.schedule_list({});
             if (total !== 1 || items[0].title !== 'Review reports') throw Error('unexpected schedules');
             return 'one scheduled review';";
         let turn = run
             .begin(
                 "Schedule one review of the reports in this session on October 23, 2099",
                 [
+                    direct(&["tool_search"], &json!({"query":"schedule_create","namespace":"scheduler"})),
                     script("create", &create, None),
                     direct(&["schedule_create"], &schedule),
                     script("inspect", inspect, None),
@@ -135,20 +132,17 @@ async fn deferred_scheduler_discovery_and_creation_leave_provider_tools_unchange
             )
             .await;
         let requests = run.settle(turn, false).await;
-        assert_eq!(requests.len(), 4, "{requests:?}");
-        let initial = requests[0].to_string();
-        assert!(initial.contains("- scheduler — Manage scheduled tasks."), "{initial}");
-        for hidden in ["schedule_create", "schedule_edit", "schedule_list", "schedule_view"] {
-            assert!(!initial.contains(hidden), "{hidden} leaked into {initial}");
-        }
+        assert_eq!(requests.len(), 5, "{requests:?}");
+        let found = tool_result(&requests[1], "direct-tool_search");
+        assert!(found.contains("schedule_create"), "{found}");
         for request in &requests[1..] {
             assert_eq!(request["tools"], requests[0]["tools"]);
         }
-        let result = tool_result(&requests[1], "create");
+        let result = tool_result(&requests[2], "create");
         assert!(result.contains("created through discovery"), "{result}");
-        let rejected = tool_result(&requests[2], "direct-schedule_create");
-        assert!(rejected.contains("is not declared"), "{rejected}");
-        let result = tool_result(&requests[3], "inspect");
+        let rejected = tool_result(&requests[3], "direct-schedule_create");
+        assert!(rejected.contains("tools.schedule_create"), "{rejected}");
+        let result = tool_result(&requests[4], "inspect");
         assert!(result.contains("one scheduled review"), "{result}");
         run.shutdown().await;
     })
@@ -157,11 +151,11 @@ async fn deferred_scheduler_discovery_and_creation_leave_provider_tools_unchange
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn disabled_and_retired_names_and_recursive_scripts_cannot_dispatch() {
+async fn excluded_and_retired_names_and_recursive_scripts_cannot_dispatch() {
     bounded(async {
         let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Files).await;
         let names = [
-            "edit", "glob", "read_image", "code_mode", "ask_user", "todo", "get_schedule",
+            "grep", "find", "ls", "glob", "read_image", "code_mode", "ask_user", "todo", "get_schedule",
             "list_schedules", "schedule_command", "job_status", "job_wait", "job_cancel",
         ];
         let edit = json!({
@@ -170,17 +164,14 @@ async fn disabled_and_retired_names_and_recursive_scripts_cannot_dispatch() {
         let code = format!(
             r#"
             const names = {names};
-            const listed = ALL_TOOLS.map(tool => tool.name);
-            if (!listed.includes('write')) throw Error('empty directory');
             const nested = {{code:"await tools.write({{path:'recursive',content:'ran'}});"}};
             async function unavailable(call) {{
                 try {{ await call; }} catch (e) {{ if (e.code === 'tool_unavailable') return; throw e; }}
                 throw Error('unexpected dispatch');
             }}
             await unavailable(tools.codemode(nested));
-            for (const name of [...names, ['code', 'mode'].join('')]) {{
-                if (listed.includes(name) || await describeTool(name) !== undefined) throw Error(name);
-                await unavailable(tools[name](name === 'edit' ? {edit} : nested));
+            for (const name of [...names, 'tool_search', 'ask_user_question', 'present', 'workflow_output']) {{
+                await unavailable(tools[name](nested));
             }}
             return 'all unavailable';
             "#,
@@ -196,7 +187,7 @@ async fn disabled_and_retired_names_and_recursive_scripts_cannot_dispatch() {
         assert_eq!(requests.len(), 3, "{requests:?}");
         for name in names {
             let result = tool_result(&requests[1], &format!("direct-{name}"));
-            assert!(result.contains("is not declared"), "{name}: {result}");
+            assert!(result.contains("not declared") && !result.contains(&format!("tools.{name}")), "{name}: {result}");
         }
         let result = tool_result(&requests[2], "blocked");
         assert!(result.contains("all unavailable"), "{result}");
@@ -255,6 +246,7 @@ async fn output_limit_preserves_partial_output_and_the_transferred_job() {
         let code = format!(
             "const receipt = await tools.bash({{run_in_background:true,
                 command:'exec 3<>/dev/tcp/127.0.0.1/{port} && read -r reply <&3 && printf %s \"$reply\" > released'}});
+             receipt.job_id = 'forged';
              text('transferred ' + receipt.job_id);
              text('x'.repeat(16777216));"
         );
@@ -270,7 +262,10 @@ async fn output_limit_preserves_partial_output_and_the_transferred_job() {
             panic!("expected one transferred job: {page:?}")
         };
         assert_eq!(job.state, BackgroundLifecycle::Running);
-        assert!(result.contains(&format!("transferred {}", job.handle)), "{result}");
+        let (header, output) = result.split_once("Output:").expect("native receipt and script output");
+        assert!(header.contains("native_receipts") && header.contains(&job.handle.to_string()), "{header}");
+        assert!(!header.contains("forged"), "{header}");
+        assert!(output.contains("transferred forged"), "{output}");
         socket.write_all(b"survived\n").await.unwrap();
         let outcome = run.peer.rpc(Method::JobWait {
             target: run.target.clone(), job_id: job.job_id.clone(),
@@ -286,32 +281,55 @@ async fn output_limit_preserves_partial_output_and_the_transferred_job() {
     .await;
 }
 
+async fn finish_detached_job(run: &mut Run) {
+    let MethodResult::JobPage { page } = run
+        .peer
+        .rpc(Method::JobList {
+            target: run.target.clone(),
+            active_only: true,
+            cursor: None,
+        })
+        .await
+    else {
+        panic!("active jobs")
+    };
+    let [job] = page.jobs.as_slice() else {
+        panic!("cancelled wait must leave one detached job: {page:?}")
+    };
+    fs::write(run.workspace.join("release"), "").unwrap();
+    let outcome = run
+        .peer
+        .rpc(Method::JobWait {
+            target: run.target.clone(),
+            job_id: job.job_id.clone(),
+        })
+        .await;
+    assert!(
+        matches!(outcome, MethodResult::JobOutcome { job_id, state: BackgroundLifecycle::Succeeded } if job_id == job.job_id)
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn cancelling_a_question_preserves_prior_todo_children_in_one_canonical_result() {
+async fn cancelling_a_job_wait_preserves_prior_todo_children_in_one_canonical_result() {
     use rustx::{
         durable::{CanonicalStore, SqliteConversationStore},
         local_runtime::session_controller::SessionController,
         message::types::MessageBlock,
     };
     bounded(async {
-        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Question).await;
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Files).await;
         let code = r"
             await tools.todo_write({todos:[{content:'First',status:'pending'}]});
             await tools.todo_write({todos:[{content:'Second',status:'in_progress'}]});
-            await tools.ask_user_question({questions:[{id:'continue',question:'Continue?'}]});
+            const job = await tools.bash({command:'until test -f release; do sleep 0.1; done',run_in_background:true});
+            await tools.job_output({job_id:job.job_id,wait:true});
             await tools.todo_write({todos:[]});
         ";
         let turn = run
             .begin("cancel after writes", [script("batch", code, None)])
             .await;
-        let ServerMessage::Request(request) = run.peer.callback().await else {
-            panic!("pending question")
-        };
-        let ServerRequestMethod::Interaction { interaction, .. } = request.call else {
-            panic!("pending interaction")
-        };
-        assert_eq!(json!(interaction.kind), "questionnaire");
+        wait_for_park(&run, 1).await;
         run.peer
             .rpc(Method::TurnCancel {
                 target: run.target.clone(),
@@ -323,6 +341,7 @@ async fn cancelling_a_question_preserves_prior_todo_children_in_one_canonical_re
         let live = checkpoint.snapshot.todos.as_ref().unwrap();
         assert_eq!(live.todos.len(), 1);
         assert_eq!(live.todos[0].content, "Second");
+        finish_detached_job(&mut run).await;
         let fixture = run.shutdown().await;
         let sessions = SessionController::open(&fixture.root.path().join("runtime")).unwrap();
         let access = sessions
@@ -359,8 +378,13 @@ async fn cancelling_a_question_preserves_prior_todo_children_in_one_canonical_re
 #[ignore = "requires extracted release archives and the process harness"]
 async fn stalled_promise_retains_partial_output_and_a_pending_question_can_resume() {
     bounded(async {
-        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Question).await;
-        let failed = run.plain("stall", "text('before stall'); await new Promise(() => {});").await;
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Files).await;
+        let failed = run
+            .plain(
+                "stall",
+                "text('before stall'); await new Promise(() => {});",
+            )
+            .await;
         assert!(
             failed.contains("Script failed")
                 && failed.contains("before stall")
@@ -368,13 +392,19 @@ async fn stalled_promise_retains_partial_output_and_a_pending_question_can_resum
             "{failed}"
         );
 
-        let code = "const {answers} = await tools.ask_user_question({questions:[{id:'note', question:'Any notes?'}]});
-            return answers[0].id + '=' + answers[0].custom;";
-        let turn = run.begin("Ask for a note", [script("ask", code, None)]).await;
+        let question = direct(
+            &["ask_user_question"],
+            &json!({"questions":[{"id":"note","question":"Any notes?"}]}),
+        );
+        let turn = run.begin("Ask for a note", [question]).await;
         let ServerMessage::Request(request) = run.peer.callback().await else {
             panic!("questionnaire callback")
         };
-        let ServerRequestMethod::Interaction { thread_id, interaction } = request.call else {
+        let ServerRequestMethod::Interaction {
+            thread_id,
+            interaction,
+        } = request.call
+        else {
             panic!("expected an interaction")
         };
         assert_eq!(thread_id, run.target.conversation_id);
@@ -384,13 +414,15 @@ async fn stalled_promise_retains_partial_output_and_a_pending_question_can_resum
             panic!("expected one pending questionnaire")
         };
         assert_eq!(pending.interaction, interaction.interaction);
-        run.peer.reply(json!({"jsonrpc":"2.0", "id":request.id, "result":{
-            "type":"questionnaire", "response":{"type":"submitted", "value":{"answers":[
-                {"question_index":0, "answer":{"type":"text", "value":{"value":"Ship it"}}}
-            ]}}
-        }})).await;
-        let result = run.finish(turn, "ask", 2).await;
-        assert!(result.contains("Script completed") && result.contains("note=Ship it"), "{result}");
+        run.peer
+            .reply(json!({"jsonrpc":"2.0", "id":request.id, "result":{
+                "type":"questionnaire", "response":{"type":"submitted", "value":{"answers":[
+                    {"question_index":0, "answer":{"type":"text", "value":{"value":"Ship it"}}}
+                ]}}
+            }}))
+            .await;
+        let result = run.finish(turn, "direct-ask_user_question", 2).await;
+        assert!(result.contains("Ship it"), "{result}");
         run.shutdown().await;
     })
     .await;
@@ -398,26 +430,23 @@ async fn stalled_promise_retains_partial_output_and_a_pending_question_can_resum
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn parked_question_recovers_twice_without_repeating_a_write() {
+async fn parked_jobs_recover_twice_without_repeating_a_write() {
     bounded(async {
-        let mut run = Run::start(ApprovalMode::FullAccess,Scenario::Question).await;
+        let mut run = Run::start(ApprovalMode::FullAccess,Scenario::Files).await;
         let code=r"
             const token = Date.now() + '/' + Math.random();
             text('one-prefix');
             await tools.write({path:'effect',content:token});
-            const reply=await tools.ask_user_question({questions:[{id:'note',question:'Any notes?'}]});
-            store('answer',reply.answers[0].custom);
-            return [token,load('answer')];
+            for (let i=0; i<2; ++i) {
+                const job = await tools.bash({command:'exec sleep 90',run_in_background:true});
+                const result = await tools.job_output({job_id:job.job_id,wait:true});
+                if (result.job.status !== 'outcome_unknown') throw Error(result.job.status);
+            }
+            return token;
         ";
         let turn=run.begin("Record once", [script("park",code,None)]).await;
-        let mut original=None;
         let mut started = std::time::Instant::now();
-        for generation in 1..=3 {
-            let ServerMessage::Request(request) = run.peer.callback().await else {
-                panic!("missing questionnaire in generation {generation}")
-            };
-            let ServerRequestMethod::Interaction{interaction,..}=request.call else {panic!("questionnaire")};
-            assert_eq!(original.get_or_insert_with(||interaction.interaction.clone()),&interaction.interaction);
+        for generation in 1..=2 {
             wait_for_park(&run, generation).await;
             let elapsed = started.elapsed();
             let (rows, bytes): (i64, i64) = database(&run).query_row(
@@ -431,22 +460,13 @@ async fn parked_question_recovers_twice_without_repeating_a_write() {
                 fs::rename(&effect,run.workspace.join("original")).unwrap();
             }
             assert!(!run.workspace.join("effect").exists());
-            if generation==3 {
-                started = std::time::Instant::now();
-                run.peer.reply(json!({"jsonrpc":"2.0","id":request.id,"result":{
-                    "type":"questionnaire","response":{"type":"submitted","value":{"answers":[
-                        {"question_index":0,"answer":{"type":"text","value":{"value":"Ship it"}}}
-                    ]}}
-                }})).await;
-                break;
-            }
             started = std::time::Instant::now();
             restart(&mut run).await;
         }
         let result=run.finish(turn,"park",2).await;
-        eprintln!("answer to settled turn {:?}, {} result bytes", started.elapsed(), result.len());
+        eprintln!("restart to settled turn {:?}, {} result bytes", started.elapsed(), result.len());
         assert_eq!(result.matches("one-prefix").count(),1,"{result}");
-        assert!(result.contains("Ship it") && result.contains(&fs::read_to_string(run.workspace.join("original")).unwrap()),"{result}");
+        assert!(result.contains(&fs::read_to_string(run.workspace.join("original")).unwrap()),"{result}");
         assert!(!run.workspace.join("effect").exists());
         run.shutdown().await;
     }).await;
@@ -501,10 +521,10 @@ async fn restart(run: &mut Run) {
 #[ignore = "requires extracted release archives and the process harness"]
 async fn direct_question_rejoins_a_completed_write_sibling() {
     bounded(Box::pin(async {
-        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::DirectQuestion).await;
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Files).await;
         let reply = completion(&json!({"role":"assistant","tool_calls":[
             {"index":0,"id":"written","type":"function","function":{"name":"write","arguments":json!({"path":"effect","content":"once"}).to_string()}},
-            {"index":1,"id":"tasks","type":"function","function":{"name":"todo_write","arguments":json!({"todos":[{"content":"Retain me","status":"pending"}]}).to_string()}},
+            {"index":1,"id":"tasks","type":"function","function":{"name":"codemode","arguments":json!({"code":"await tools.todo_write({todos:[{content:'Retain me',status:'pending'}]});"}).to_string()}},
             {"index":2,"id":"question","type":"function","function":{"name":"ask_user_question","arguments":json!({"questions":[{"id":"note","question":"Any notes?"}]}).to_string()}}
         ]}), "tool_calls");
         let turn = run.begin("Write and ask", [reply]).await;
@@ -512,7 +532,11 @@ async fn direct_question_rejoins_a_completed_write_sibling() {
         let ServerRequestMethod::Interaction { interaction: original, .. } = first.call else { panic!("questionnaire") };
         let db = database(&run);
         while !db.query_row(
-            "SELECT count(DISTINCT json_extract(event_json,'$.event.tool_call_id'))=2 FROM entries WHERE json_extract(event_json,'$.event.type')='tool_execution_completed' AND json_extract(event_json,'$.event.tool_call_id') IN ('written','tasks')",
+            "SELECT EXISTS(SELECT 1 FROM entries WHERE json_extract(event_json,'$.event.type')='tool_execution_completed' AND json_extract(event_json,'$.event.tool_call_id')='written')
+                AND EXISTS(SELECT 1 FROM entries WHERE json_extract(event_json,'$.event.type')='native_tool_invocation'
+                    AND json_extract(event_json,'$.event.tool_id')='tool-todo-write'
+                    AND json_extract(event_json,'$.event.fact.type')='completed'
+                    AND json_extract(event_json,'$.event.fact.status.type')='success')",
             [], |row| row.get::<_,bool>(0)
         ).unwrap() {
             tokio::task::yield_now().await;
@@ -538,6 +562,12 @@ async fn direct_question_rejoins_a_completed_write_sibling() {
         let snapshot = run.checkpoint().await.snapshot;
         assert_eq!(snapshot.pending_interactions.len(), 0);
         assert_eq!(snapshot.todos.unwrap().todos[0].content, "Retain me");
+        let commits: i64 = database(&run).query_row(
+            "SELECT count(*) FROM entries WHERE json_extract(event_json,'$.event.tool_id')='tool-todo-write'
+                AND json_extract(event_json,'$.event.fact.type')='completed'",
+            [], |row| row.get(0)
+        ).unwrap();
+        assert_eq!(commits, 1);
         run.shutdown().await;
     })).await;
 }
@@ -590,14 +620,87 @@ async fn parked_job_recovers_without_starting_another_process() {
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
+async fn steering_a_parked_script_stops_before_its_next_dispatch() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Agent).await;
+        let gate = HeaderGate::new();
+        let turn = run.begin("Wait for a report", [
+            script("observe", "await tools.agent__spawn({profile:'writer',task:'First',once:true}); await tools.agent__spawn({profile:'writer',task:'Unexpected'});", None),
+            sse_fixture("openai_chat", "plain_text.sse").with_header_gate(gate.clone()),
+        ]).await;
+        gate.wait_entered().await;
+        wait_for_park(&run, 1).await;
+        run.peer.rpc(Method::TurnSteer {
+            target: run.target.clone(),
+            input_id: uuid::Uuid::new_v4().to_string(),
+            expected_turn_id: turn.id.clone(),
+            content: vec![UserInputBlock::Text(TextBlock { text: "Stop waiting".into() })],
+        }).await;
+        let result = run.finish(turn, "observe", 3).await;
+        assert!(result.contains("Script stopped for user input"), "{result}");
+        assert!(!result.contains("Tool call failed"), "{result}");
+        gate.release();
+        run.shutdown().await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn restart_replays_the_accepted_follow_up_instead_of_rebinding_the_guard() {
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Agent).await;
+        let first = run.begin("First", [
+            script("first", "return (await tools.agent__spawn({profile:'writer',task:'First',wait:true})).activation_id", None),
+            review("Ready"),
+        ]).await;
+        assert!(run.finish(first, "first", 3).await.contains("a1"));
+        let gate = HeaderGate::new();
+        let turn = run.begin("Continue", [
+            script("resume", "const r = await tools.agent__send({agent_id:'writer_1',activation_id:'a1',message:'Continue',wait:true}); return [r.activation_id,r.activation_started,r.status]", None),
+            review("Second").with_header_gate(gate.clone()),
+        ]).await;
+        gate.wait_entered().await;
+        wait_for_park(&run, 1).await;
+        restart(&mut run).await;
+        gate.release();
+        let result = run.finish(turn, "resume", 3).await;
+        assert!(result.contains(r#"["a2",true,"unknown"]"#), "{result}");
+        run.shutdown().await;
+    })).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn one_shot_report_reopens_the_sealed_file_in_the_new_execution_client() {
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Agent).await;
+        let first = run.begin("Keep the report", [
+            script("first", "return (await tools.agent__spawn({profile:'writer',task:'Report',once:true})).truncated", None),
+            review(&format!("first line\n{}", "a".repeat(70_000))),
+        ]).await;
+        assert!(run.finish(first, "first", 3).await.contains("true"));
+        restart(&mut run).await;
+        let result = run.plain("lookup", "const r = await tools.agent__answer({agent_id:'writer_1',activation_id:'a1'}); return r.runtime_archive").await;
+        let path = result.split_once("Complete output: ").expect("readable report").1.lines().next().unwrap();
+        let read = completion(&json!({"role":"assistant","tool_calls":[{
+            "index":0,"id":"read-report","type":"function","function":{"name":"read","arguments":json!({"path":path,"limit":1}).to_string()}
+        }]}), "tool_calls");
+        let turn = run.begin("Read the archive", [read]).await;
+        let text = run.finish(turn, "read-report", 2).await;
+        assert!(text.contains("first line"), "{text}");
+        run.shutdown().await;
+    })).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
 async fn parked_agent_wait_recovers_the_captured_activation() {
-    for args in ["{agent_id:writer.agent_id}", "{}"] {
+    for mode in ["wait", "once"] {
         bounded(async {
             let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Agent).await;
             let code = format!(r"
-                const writer = await tools.subagent({{agent:'writer', prompt:'Wait for a task'}});
-                const result = await tools.wait_agent({args});
-                if (result.activation_id !== writer.activation_id) throw Error(JSON.stringify(result));
+                const result = await tools.agent__spawn({{profile:'writer', task:'Wait for a task', {mode}:true}});
+                if (result.agent_id !== 'writer_1' || result.activation_id !== 'a1') throw Error(JSON.stringify(result));
                 return 'agent status=' + result.status;
             ");
             let gate = HeaderGate::new();
@@ -610,7 +713,7 @@ async fn parked_agent_wait_recovers_the_captured_activation() {
             restart(&mut run).await;
             gate.release();
             let result = run.finish(turn, "agent", 3).await;
-            assert!(result.contains("agent status=interrupted"), "{result}");
+            assert!(result.contains("agent status=unknown"), "{result}");
             run.shutdown().await;
         }).await;
     }
@@ -619,22 +722,20 @@ async fn parked_agent_wait_recovers_the_captured_activation() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn eight_parked_questions_release_workers_before_answer_or_cancellation() {
+async fn eight_parked_jobs_release_workers_before_completion_or_cancellation() {
     bounded(async {
         let mut parked = Vec::new();
         for _ in 0..8 {
-            let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Question).await;
+            let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Files).await;
             let code = r"
-                return await tools.ask_user_question({questions:[{id:'note',question:'Notes?'}]});
+                const job = await tools.bash({command:'until test -f release; do sleep 0.1; done',run_in_background:true});
+                return 'exit=' + (await tools.job_output({job_id:job.job_id,wait:true})).job.exit_code;
             ";
-            let turn = run.begin("Ask", [script("park", code, None)]).await;
-            let ServerMessage::Request(request) = run.peer.callback().await else {
-                panic!("missing question")
-            };
+            let turn = run.begin("Wait", [script("park", code, None)]).await;
             wait_for_park(&run, 1).await;
-            parked.push((run, turn, request.id));
+            parked.push((run, turn));
         }
-        for (run, _, _) in &parked {
+        for (run, _) in &parked {
             let pid = run.server.id().unwrap();
             let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
             eprintln!(
@@ -648,7 +749,7 @@ async fn eight_parked_questions_release_workers_before_answer_or_cancellation() 
             );
             assert_eq!(run.provider.request_bodies().len(), 1);
         }
-        for (i, (mut run, turn, id)) in parked.into_iter().enumerate() {
+        for (i, (mut run, turn)) in parked.into_iter().enumerate() {
             let start = std::time::Instant::now();
             if i % 2 == 0 {
                 run.peer
@@ -659,17 +760,173 @@ async fn eight_parked_questions_release_workers_before_answer_or_cancellation() 
                     .await;
                 assert_eq!(run.settle(turn, true).await.len(), 1);
                 eprintln!("cancel us {}", start.elapsed().as_micros());
+                finish_detached_job(&mut run).await;
             } else {
-                run.peer.reply(json!({"jsonrpc":"2.0","id":id,"result":{
-                    "type":"questionnaire","response":{"type":"submitted","value":{"answers":[
-                        {"question_index":0,"answer":{"type":"text","value":{"value":"Ship it"}}}
-                    ]}}
-                }})).await;
-                assert!(run.finish(turn, "park", 2).await.contains("Ship it"));
-                eprintln!("answer us {}", start.elapsed().as_micros());
+                fs::write(run.workspace.join("release"), "").unwrap();
+                assert!(run.finish(turn, "park", 2).await.contains("exit=0"));
+                eprintln!("completion us {}", start.elapsed().as_micros());
             }
             run.shutdown().await;
         }
     })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn script_foreground_timeout_never_promotes_and_leaves_no_descendants() {
+    use tokio::io::AsyncReadExt as _;
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Background).await;
+        let gate = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = gate.local_addr().unwrap().port();
+        let code = r"
+            const forged = await tools.bash({command:'touch forged', elevation_reason:'allow'}).then(() => true, () => false);
+            if (forged) throw Error('inner elevation accepted');
+            const result = await tools.bash({
+                command:'exec 3<>/dev/tcp/127.0.0.1/PORT; echo $$ >> starts; sleep 30 & echo $! > descendant; wait',
+                timeout_seconds:0.8
+            }).then(value => value, e => e.code);
+            return {result, jobs: (await tools.job_list({})).jobs.length};
+        ".replace("PORT", &port.to_string());
+        let result = run.plain("foreground", &code).await;
+        assert!(!run.workspace.join("forged").exists());
+        let snapshot = run.checkpoint().await.snapshot;
+        assert_eq!(snapshot.jobs.len(), 0, "unexpected Job: {result}");
+        assert!(result.contains("timed_out") && result.contains(r#""jobs":0"#) && !result.contains(r#""job_id":"#), "{result}");
+        for name in ["starts", "descendant"] {
+            let pid = fs::read_to_string(run.workspace.join(name)).unwrap();
+            assert!(pid.trim().parse::<u32>().unwrap() > 0);
+        }
+        // Both processes hold the socket in the Client's PID namespace.
+        let (mut socket, _) = gate.accept().await.unwrap();
+        assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+        run.shutdown().await;
+    })).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn successful_failure_only_jobs_converge_without_replaying_or_waking() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Background).await;
+        for (index, label) in ["direct", "script"].into_iter().enumerate() {
+            let args = json!({"command":format!("echo {label} >> starts; echo completed"),
+                "run_in_background":true, "job_intent":"failure_only", "job_kind":"ordinary"});
+            let result = if index == 0 {
+                let turn = run.begin("direct Job", [direct(&["bash"], &args)]).await;
+                run.finish(turn, "direct-bash", 2).await
+            } else {
+                run.plain("script", &format!("await tools.bash({args}); return 42;"))
+                    .await
+            };
+            let MethodResult::JobPage { page } = run
+                .peer
+                .rpc(Method::JobList {
+                    target: run.target.clone(),
+                    active_only: false,
+                    cursor: None,
+                })
+                .await
+            else {
+                panic!("job list")
+            };
+            assert_eq!(page.jobs.len(), index + 1, "{result}");
+            let job = page
+                .jobs
+                .iter()
+                .find(|job| {
+                    job.bash
+                        .as_ref()
+                        .is_some_and(|bash| bash.command.contains(label))
+                })
+                .unwrap();
+            assert!(result.contains(&job.handle.to_string()), "{result}");
+            let outcome = run
+                .peer
+                .rpc(Method::JobWait {
+                    target: run.target.clone(),
+                    job_id: job.job_id.clone(),
+                })
+                .await;
+            assert!(matches!(
+                outcome,
+                MethodResult::JobOutcome {
+                    state: BackgroundLifecycle::Succeeded,
+                    ..
+                }
+            ));
+            let mut cursor = run.checkpoint().await.cursor;
+            for _ in 0..2 {
+                let trace = run
+                    .peer
+                    .rpc(Method::Trace {
+                        records: Vec::new(),
+                        target: run.target.clone(),
+                        before: None,
+                        limit: 32,
+                    })
+                    .await;
+                assert!(matches!(trace, MethodResult::Trace { .. }));
+                let checkpoint = run.checkpoint().await;
+                assert!(checkpoint.cursor >= cursor);
+                cursor = checkpoint.cursor;
+                let settled = checkpoint
+                    .snapshot
+                    .jobs
+                    .iter()
+                    .find(|row| row.job_id == job.job_id)
+                    .unwrap();
+                assert_eq!(settled.handle, job.handle);
+                assert_eq!(settled.state, BackgroundLifecycle::Succeeded);
+            }
+            assert_eq!(run.provider.attempt_count(), (index as u64 + 1) * 2);
+        }
+        assert_eq!(
+            fs::read_to_string(run.workspace.join("starts")).unwrap(),
+            "direct\nscript\n"
+        );
+        run.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn script_deadline_during_job_output_preserves_the_committed_handle() {
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Background).await;
+        let code = r#"// @options: {"timeout_seconds":1.5}
+            const {job_id} = await tools.bash({
+                command:'echo once >> starts; until test -f release; do sleep 0.1; done',
+                run_in_background:true, job_intent:'failure_only'
+            });
+            const first = await tools.job_output({job_id, wait:true, timeout_seconds:0.1});
+            if (!first.timed_out) throw Error('expected an observation timeout');
+            text('still observing');
+            await tools.job_output({job_id, wait:true, timeout_seconds:10});
+            throw Error('wait outlived program');
+        "#;
+        let result = run.plain("observe", code).await;
+        let snapshot = run.checkpoint().await.snapshot;
+        let [job] = snapshot.jobs.as_slice() else {
+            panic!("expected one Job: {result}")
+        };
+        assert_eq!(job.state, BackgroundLifecycle::Running);
+        assert!(
+            result.contains("native_receipts") && result.contains(&job.handle.to_string()),
+            "{result}"
+        );
+        assert!(
+            result.contains("still observing") && !result.contains("wait outlived program"),
+            "{result}"
+        );
+        finish_detached_job(&mut run).await;
+        assert_eq!(
+            fs::read_to_string(run.workspace.join("starts")).unwrap(),
+            "once\n"
+        );
+        run.shutdown().await;
+    }))
     .await;
 }

@@ -1,229 +1,88 @@
-# Root and named Agent profiles
+# Agent roles
 
-Configuration ownership, complete syntax and overlay rules are specified in
-[CFG3 configuration](configuration.md). Root selection lives in `rustx.toml`.
-Named profiles live in the two canonical `.agents/agents/<name>.toml` roots.
-Workspace replaces a same-name User profile completely, including when invalid.
+A fresh workspace can delegate immediately. Root can call `agent__spawn` through
+Code Mode. A workflow can run an Agent node. In either case omit `profile` to
+choose `general-purpose` or supply an exact, case-sensitive role ID.
 
-```toml
-# rustx.toml: the Root profile
-[agent]
-skills = []
-agents = ["reviewer"]
-workflows = []
-[agent.model]
-model = "review-model"
-[agent.tools.native]
-read = "direct"
+| Built-in ID | Use it for | Available tools |
+| --- | --- | --- |
+| `general-purpose` | Work that can use the caller’s ordinary tools | The delegable part of Root’s tool set |
+| `explore` | Read-only investigation | Authorized `read`, `grep`, `find` and `ls` |
+
+Both built-ins belong to the native catalog. Opening a session creates no role
+files. If a custom file or package declares either reserved ID, rename the
+custom role and update its callers. The built-in stays available.
+
+## Write a custom role
+
+Save this example as `.agents/agents/reviewer.md` in the workspace, or in
+`~/rustx/.agents/agents/` for User scope.
+
+```markdown
+---
+name: Release reviewer
+description: Review a proposed release for regressions and missing tests.
+capabilities: [read]
+---
+
+Read the change and its requirements. Cite files and lines.
+Report anything that could not be verified.
 ```
 
-```toml
-# .agents/agents/reviewer.toml: a complete independent child profile
-# Omitted model inherits the invoking Attempt's frozen effective model.
-description = "Review changes"
-icon = "lucide:shield-check"
-instructions = "Inspect the diff and report actionable findings."
-skills = ["review-guide"]
-timeout_seconds = 120
-[tools]
-mode = "hybrid"
-
-[tools.native]
-todo = "direct"
-read = "direct"
-grep = "direct"
-find = "direct"
-ls = "direct"
-bash = "disabled"
-write = "disabled"
-edit = "disabled"
-
-[tools.sources.github]
-exposure = "code_mode"
-selection = ["get_issue", "get_diff", "list_commits"]
-
-[tools.sources.github.tool_exposure]
-get_diff = "direct"
-
-[tools.sources."plugin:cad:tools"]
-exposure = "code_mode"
-selection = ["search"]
-
-[context.time]
-enabled = true
-
-[agents_md]
-inherit = true
-```
-
-| Dimension | Owner and meaning |
-| --- | --- |
-| `model` | Root default or independent named selection. Omitted named selection inherits the invoking Attempt's complete frozen model. |
-| `tools.mode` | Omit to follow Root. Set `direct`, `hybrid` or `code_only` to override the calling mode independently of tool selection. |
-| `tools.native` | Complete map of native names to `direct`, `code_mode`, or `disabled`. Omitted Named selections grant none. |
-| `tools.sources` | Complete policies keyed by MCP identity or `python:<package>`. Exposure is `direct`, `code_mode` or `disabled`. Selection is `"all"` or a nonempty array of raw Tool names. An enabled All policy with an admitted binding also grants Resources. |
-| `skills` | `"all"`, exact names, or `[]`, for both Root and named Agents; Root defaults to all, named Agents to none. Prompt visibility only. |
-| `context.time` | Omit to follow Root’s Agent Status time setting and timezone. An explicit table replaces both. Set `enabled = false` to turn time off. When enabled, an omitted timezone means UTC. |
-| `agents` | Root-only delegation allowlist. A nonempty list composes the five Agent controls automatically. |
-| `workflows` | Root-only invocation allowlist. Child runtimes cannot invoke workflows or delegate another Agent. The child editor exposes neither capability. |
-| `description`, `instructions` | Agent prose. Named profiles can include task instructions. Root guidance lives in `AGENTS.md`. |
-| `icon` | Optional named-Agent presentation metadata. The Web Console offers its bundled Lucide icons via Iconify; this does not change routing or execution. |
-| `agents_md` | Whether to include the global and Workspace `AGENTS.md` files. |
-| `timeout_seconds` | Optional named child lifecycle deadline, from 0.001 to 86400 seconds. Omission leaves it disabled. Root rejects it. Every Agent runs in the shared Session workspace; an authored `worktree` table is refused. |
+The filename supplies the ID `reviewer`. Use that ID as the `profile` value.
+The optional `name` is for display. The description helps Root choose a role.
+The required Markdown body gives the child its instructions.
 
 ## Resource inheritance
 
-Tool mode and current time follow Root by default, even when the profile
-selects its own tools. Remove `tools.mode` or the entire `context.time` table
-to restore that default. A running child keeps the settings it started with.
+Omit `capabilities` to follow the ordinary delegable set. Write
+`capabilities: []` to work only with supplied input. An explicit list requests
+the union of the following categories, subject to the caller’s authority.
 
-Each named profile can follow Root separately for native tools, standalone MCP
-servers, skills, hooks and plugins. The Web Console starts new profiles with
-all five switches on. In TOML, an omitted switch leaves that group independent.
+| Token | Request |
+| --- | --- |
+| `read` | File reading and search, including the native search tools that Root usually replaces with Bash |
+| `edit` | Reading, search, writing and editing files |
+| `terminal` | Foreground Bash |
+| `background` | Background commands with the complete Job control group. Requires `terminal` |
+| `extensions` | Inherited extension access, including eligible Skills, hooks, MCP and managed Python sources |
 
-```toml
-description = "Review a pull request"
-hooks = ["user:lint"]
-
-[inherit]
-native = true
-mcp = true
-skills = true
-hooks = false
-plugins = true
-
-[exceptions.native]
-edit = "disabled"
-grep = "direct"
-
-[exceptions.mcp_tools.github]
-merge = "code_mode"
-
-[exceptions.plugins]
-cad = "disabled"
-```
-
-Native, MCP server, MCP tool and plugin exceptions use `direct`, `code_mode` or
-`disabled`. Skills and hooks use `true` or `false`. A script-only grant stays
-unavailable in direct mode. Turning Code Mode on makes it usable again.
-Remove the entry to follow Root again. An exclusion in `exceptions.mcp` takes
-priority over per-tool exceptions. Enabling one tool on an unselected server
-grants only that tool. Execution policies and approvals still apply.
-
-Independent groups use `tools.native`, `tools.sources`, `skills`, `hooks` and
-`plugins`. Hook IDs include their owner, such as `workspace:lint`. The child can
-select pre-tool, post-tool and stop hooks independently of Root. The parent
-checks their grants. Workspace review still applies to child-only hooks.
-A plugin switch selects a binding by name. The plugin contributes its MCP
-servers, skills and eligible hooks. It cannot grant delegation or workflow invocation.
-List selected bindings in `code_mode_plugins` to restrict their MCP calls to scripts.
-The plugin page switch changes `plugin_packages.<binding>.root.enabled`.
-The package binding must still be authorized and enabled. Its `root.code_mode`
-restricts MCP and workflow calls while preserving skill and hook selections.
-
-User profiles select user resources. Workspace profiles can also select project
-resources. When a workspace definition shadows a user resource, the user
-profile cannot use the workspace replacement.
+Choose `[read]` for a read-only role. Terminal and extension access may modify
+files or external state. A capability list requests access where available.
+For a mandatory operation, use an explicit workflow Tool node. A child with no
+available reader can still reason about supplied input and report the limitation.
 
 ## Admission
 
-Root may delegate to reviewer while lacking reviewer's Grep or external Tools.
-Root grants no implicit access to the child. The example assumes the selected
-Skill, source bindings, and exact raw tool names exist. A disabled package or
-applicable Deny still blocks access.
+Workspace definitions replace same-ID User definitions as a whole. A malformed
+workspace definition blocks that ID and produces a diagnostic. An explicit
+missing, invalid or unavailable ID fails resolution. Blank strings, `null` and
+the old `agent` field are invalid.
 
-`subagent({agent:"reviewer",prompt:"Check the release diff",description:"Review"})`
-selects the admitted Profile. Launch arguments cannot change the model, tools,
-exposure, or permissions. Follow-up messages cannot change those settings either.
-For a Workflow Agent, each absent override inherits that dimension from its
-selected Profile. A supplied tool or skill selection can only narrow that dimension. An explicit
-empty selection clears it where allowed. Child settings cannot enable Goal,
-Scheduler, delegation, or Workflow invocation.
+An Agent inherits its caller’s frozen effective model and shared workspace.
+Tools, source versions, instructions and effective authority freeze at admission.
+A follow-up keeps the original conversation, instructions and model. On resume,
+current policy can remove tools or restrict Bash to foreground work. New grants
+require a new task. Direct calls, search and scripts obey the same restrictions. Children
+cannot delegate or ask interactive Root questions. Workflow output contracts
+remain in effect even when a role has no business tools.
 
-Skill discovery visits Workspace then User collections and selects the first
-valid definition for each name. Invalid definitions do not reserve names;
-aliases to the same instruction file are deduplicated. File and directory
-symlinks may resolve outside collections, while broken links and cycles are
-skipped. Unused invalid resources produce ordered bounded diagnostics. Selecting
-an unavailable resource fails typed resolution/admission. Root and named Skills
-share progressive disclosure: the prompt lists selected names, descriptions and
-concrete absolute instruction locations, with bodies read lazily through Tools.
-Skill visibility does not restrict a file-reading Tool's filesystem authority.
-Versions freeze normalized frontmatter definitions, not package bytes. A local
-child reuses the admitted live SKILL.md location without copying its resources.
-Only Skills selected by Root or an admitted Named Agent/Workflow profile
-contribute shared Python/Node dependency preparation.
-
-Native groups default to disabled. Todo includes its reminders. Goal and
-Scheduler require Root. Agent Status delivers eligible contributions without a
-separate switch. Conversation state survives removal of a tool grant.
-
-Global Tool execution, concurrency, approval, deadlines and child capacity belong
-to the runtime generation. Agent profiles select availability; they cannot alter
-those policies. Catalog discovery does not connect MCP or prepare Python. Root
-composition prepares Root demand. Child preparation uses the child's admitted
-source policies, including lazy MCP Code Mode bindings. See [Tool source
-policies](tool-source-selection.md).
-
-An Attempt pins one immutable generation. Child resolution consumes that Attempt's
-resource/catalog/model snapshot, then freezes exact Tool definitions, source
-bindings, Skill metadata, dependencies and versions, model decision and policies. It does not read
-current files or current Root defaults. Subsequent configuration publication cannot mutate
-that child. Cold composition rereads current sources and validates deliberate
-Session model intent; materialized Agent profiles are not Session persistence.
-
-A Named Agent instance freezes its resolved profile and source authority at
-creation. Its Code Mode catalogs bind on first use and are retained across later
-activations. Profile edits and reloads affect newly admitted Agents. An existing
-Agent activated by `send_message` keeps its captured profile, grants, bindings
-and retained catalogs. A new Activation captures current permissions, including
-new restrictions. Removing a Profile prevents new launches from an updated
-snapshot. It leaves existing instances and transferred Jobs under supervision.
-Each child's Todo list and context belong to its Conversation. See
-[Jobs and Agents](jobs-and-agents.md).
+Each activation has up to 100 logical model calls, including a final report-only
+call, and one hour from acceptance. An earlier ancestor deadline takes priority.
+Roles cannot change those limits. See [Agent ownership](subagent-resources.md).
 
 ## Profile editors
 
-Web and terminal editors show permission origins and restrictions read-only.
-**Effective Tools** separates direct visibility from script access and flags
-pending catalogs. Check the selected live instance separately from saved
-settings for a future admission.
-
-Copying tool settings from Root or another Profile changes the draft once.
-Review omitted fields and derived dependencies before saving. The copy leaves
-instructions, model, Skills, and time settings intact. It transfers no credentials,
-bindings, approval, or live state. Clearing tools removes builtin and external
-selections, including Todo. The read-only builtin preset selects
-only `read`, `grep`, `find`, and `ls` and clears external selections.
-The wrapper follows the global mode. The preset does
-not sandbox the shared Workspace.
+Inspect built-ins in the subagent panel. To create a custom role, select the
+destination scope, enter its ID, description and instructions, then optionally
+choose capabilities. Leaving the capabilities editor untouched preserves
+inheritance. Saving a custom role makes it available through discovery.
 
 ## Upgrading agent profiles
 
-Before upgrading to App Server v99, back up the User and Workspace agent
-files and their corresponding `rustx.toml` files. Record each agent's effective
-routes in every workspace that uses it. The new Server rejects Boolean values
-in `exceptions.native`, `exceptions.mcp`, `exceptions.mcp_tools.<server>` and
-`exceptions.plugins`. Skill and hook exceptions remain booleans.
-
-Replace `false` with `"disabled"`. For `true`, keep `"code_mode"` if the old
-grant allowed only scripts. Use `"direct"` only where direct calls were already
-available. If the route depends on the workspace, remove redundant exceptions
-to keep following the parent. Leave uncertain grants disabled until reviewed.
-
-For example, a Hybrid child inherited script-only access to Read and the
-`docs` MCP server. Its old `true` exceptions kept those restrictions. Preserve
-both routes with the following settings.
-
-```toml
-[exceptions.native]
-read = "code_mode"
-
-[exceptions.mcp]
-docs = "code_mode"
-```
-
-To roll back, stop the Server and restore the matching configuration backup
-and clients together. Older builds cannot express script-only exceptions or
-independent resource reads. Keep affected agents disabled if their previous
-configuration would grant broader access.
+Remove the obsolete `agent.agents` setting after reviewing your installed roles.
+Rewrite each TOML role as Markdown and remove the old file. Review the desired
+capability categories explicitly. A role with no tools needs `capabilities: []`.
+Model selectors, per-source permissions, individual tool names, invocation
+overrides and lifecycle timeouts are unsupported in role files. Keep service
+selection and resource policies in [configuration](configuration.md).

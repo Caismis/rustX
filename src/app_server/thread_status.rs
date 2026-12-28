@@ -3,7 +3,7 @@ use super::protocol::RpcError;
 use crate::local_runtime::session::{SessionId, SessionNodeId};
 use crate::local_runtime::session_runtime_manager::{
     RuntimeIncarnationId, SessionRuntimeManager,
-    status::{ThreadRuntimeStatus, ThreadStatusObservation},
+    status::{StatusRead, ThreadRuntimeStatus, ThreadStatusObservation},
 };
 use crate::runtime::identity::ConversationId;
 use serde::{Deserialize, Serialize};
@@ -94,13 +94,12 @@ impl Thread {
     pub(crate) async fn project(
         metadata: crate::local_runtime::session::threads::Thread,
         manager: &SessionRuntimeManager,
+        read: StatusRead,
     ) -> Result<Self, RpcError> {
         let observation = manager
-            .thread_statuses(vec![metadata.id.clone()])
+            .thread_status(metadata.id.clone(), read)
             .await
-            .map_err(super::rpc_error::manager_error)?
-            .pop()
-            .expect("one addressed Thread");
+            .map_err(super::rpc_error::manager_error)?;
         Ok(Self {
             id: metadata.id,
             session_id: metadata.session_id,

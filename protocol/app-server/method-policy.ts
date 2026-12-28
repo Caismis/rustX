@@ -21,7 +21,7 @@
  *
  * Pure and browser-safe: generated types only.
  */
-import type { Request1 } from './v104.ts';
+import type { Request1 } from './v106.ts';
 
 export type MethodName = Request1['method'];
 export type MethodEffect = 'read' | 'side_effecting' | 'connection_local';
@@ -160,11 +160,15 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'agent/sendMessage': { effect: 'side_effecting' },
   'agent/wait': { effect: 'read', unbounded: true },
   'job/cancel': { effect: 'side_effecting', lane: 'control' },
+  'agent/answer': { effect: 'read' },
   'agent/status': { effect: 'read' },
   'agent/interrupt': { effect: 'side_effecting', lane: 'control' },
   initialize: { effect: 'connection_local' },
   'server/info': { effect: 'read' },
   'server/diagnostics': { effect: 'read' },
+  'peer/status': { effect: 'read' },
+  'peer/setInbox': { effect: 'side_effecting' },
+  'peer/reply': { effect: 'side_effecting' },
   'fleet/receipt': { effect: 'read' },
   'fleet/resources': { effect: 'read' },
   'fleet/cleanupSession': { effect: 'side_effecting' },

@@ -1,6 +1,5 @@
-import { WorkflowMembership, type MembershipState } from './membership';
-import { assign, enqueueActions, fromCallback, fromPromise, sendParent, setup, type ActorRefFrom, type SnapshotFrom } from 'xstate';
-import type { ToolExposure, WorkflowDisplay, WorkflowFileDocument, WorkflowFileSummary, WorkflowLibrary } from '../../../../../protocol/app-server/v104';
+import { assign, enqueueActions, fromPromise, sendParent, setup, type ActorRefFrom, type SnapshotFrom } from 'xstate';
+import type { ToolExposure, WorkflowDisplay, WorkflowFileDocument, WorkflowFileSummary, WorkflowLibrary } from '../../../../../protocol/app-server/v106';
 import type { WorkflowEdit } from '../../../../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowCommit } from '../../../../shared/workspaces/host';
 import { classifyFailure, sameScope, type WorkflowFailure, type WorkflowScope, type WorkflowScopePort } from '../port';
@@ -44,8 +43,6 @@ export interface PendingOperation {
 }
 
 export interface LibraryContext {
-  readonly membership: WorkflowMembership;
-  switches?: MembershipState;
   readonly ports: (scope: WorkflowScope) => WorkflowScopePort;
   scope: WorkflowScope;
   lastWorkspaceId?: string;
@@ -65,7 +62,6 @@ export interface LibraryContext {
 }
 
 export type LibraryEvent =
-  | { type: 'MEMBERSHIP'; key: string; listing: WorkflowLibrary; switches: MembershipState }
   | { type: 'PREFER'; workspaceId: string }
   | { type: 'SCOPE'; scope: WorkflowScope }
   | { type: 'REFRESH' }
@@ -74,8 +70,6 @@ export type LibraryEvent =
   /** Open a confirmation from the accepted observation, only while no
    * read replaces it. `file` names a listed file by its file name. */
   | { type: 'CONFIRM'; kind: LibraryConfirmation['kind']; file?: string }
-  /** Switch a listed file on or off for its scope's Sessions. */
-  | { type: 'ENABLE'; file: string; enabled: boolean }
   /** Submit confirmation `seq` with the author's form values; an edit sends
    * the edited document and the revision it was read at. */
   | { type: 'SUBMIT'; seq: number; id?: string; description?: string; exposure?: ToolExposure; display?: WorkflowDisplay; document?: WorkflowFileDocument; revision?: string }
@@ -126,24 +120,17 @@ function settled(context: LibraryContext): Partial<LibraryContext> {
  * listing; selecting a scope or refreshing re-enters `loading`, which stops
  * the older read, so its result has no completion path. */
 export const workflowLibraryMachine = setup({
-  types: { context: {} as LibraryContext, events: {} as LibraryEvent, input: {} as { ports: (scope: WorkflowScope) => WorkflowScopePort; scope: WorkflowScope; membership?: WorkflowMembership } },
+  types: { context: {} as LibraryContext, events: {} as LibraryEvent, input: {} as { ports: (scope: WorkflowScope) => WorkflowScopePort; scope: WorkflowScope } },
   actors: {
-    watch: fromCallback<LibraryEvent, WorkflowMembership>(({ input, sendBack }) =>
-      input.subscribe((key, listing, switches) => sendBack({ type: 'MEMBERSHIP', key, listing, switches }))),
-    list: fromPromise<LibraryObservation & { version?: number }, { port: WorkflowScopePort; membership: WorkflowMembership; refresh: boolean }>(
-      ({ input }) => input.membership.list(input.port, input.refresh)),
+    list: fromPromise<LibraryObservation, WorkflowScopePort>(async ({ input: port }) => ({ port, listing: await port.list() })),
     operate: fromPromise<WorkflowCommit, PendingOperation>(({ input: { port, operation, expected } }) => port.write(operation.id, expected, edit(operation))),
   },
   guards: {
     otherScope: ({ context, event }) => event.type === 'SCOPE' && !sameScope(context.scope, event.scope),
-    switchable: ({ context, event }) => {
-      if (event.type !== 'ENABLE' || !context.observation?.listing.configuration_revision) return false;
-      return !!listed(context.observation, event.file)?.id;
-    },
     submittable: ({ context, event }) => event.type === 'SUBMIT' && context.confirmation?.seq === event.seq && !context.confirmation.uncertain && !!operationOf(context.confirmation, event),
   },
   actions: {
-    selectScope: assign(({ event }) => event.type === 'SCOPE' ? { scope: event.scope, observation: undefined, switches: undefined, operationFailure: undefined } : {}),
+    selectScope: assign(({ event }) => event.type === 'SCOPE' ? { scope: event.scope, observation: undefined, operationFailure: undefined } : {}),
     confirm: assign(({ context, event }) => {
       if (event.type !== 'CONFIRM' || !context.observation || context.confirmation) return {};
       const file = listed(context.observation, event.file);
@@ -152,10 +139,6 @@ export const workflowLibraryMachine = setup({
     }),
     submit: assign(({ context, event }) => event.type === 'SUBMIT' && context.confirmation
       ? { pending: operationOf(context.confirmation, event), confirmation: { ...context.confirmation, failure: undefined }, operationFailure: undefined } : {}),
-    switchFile: ({ context, event }) => {
-      if (event.type !== 'ENABLE' || !context.observation) return;
-      context.membership.set(context.observation, listed(context.observation, event.file)!.id!, event.enabled);
-    },
     cancel: assign(({ context, event }) => event.type === 'CANCEL' && context.confirmation?.seq === event.seq && context.pending?.confirmation !== event.seq ? { confirmation: undefined } : {}),
     open: enqueueActions(({ context, event, enqueue }) => {
       const file = event.type === 'OPEN' && context.observation ? listed(context.observation, event.file) : undefined;
@@ -164,17 +147,9 @@ export const workflowLibraryMachine = setup({
   },
 }).createMachine({
   id: 'workflowLibrary',
-  context: ({ input }) => ({ ports: input.ports, scope: input.scope, confirmations: 0, membership: input.membership ?? new WorkflowMembership() }),
-  invoke: { src: 'watch', input: ({ context }) => context.membership },
+  context: ({ input }) => ({ ports: input.ports, scope: input.scope, confirmations: 0 }),
   initial: 'dormant',
   on: {
-    MEMBERSHIP: {
-      actions: assign(({ context, event }) => {
-        const { observation } = context;
-        if (!observation || !context.membership.matches(observation.port, event.key) || observation.listing.directory !== event.listing.directory) return {};
-        return { observation: { ...observation, listing: event.listing }, switches: event.switches };
-      }),
-    },
     SCOPE: { guard: 'otherScope', target: '.loading', actions: 'selectScope' },
     CANCEL: { actions: 'cancel' },
     DISMISS: { actions: assign({ operationFailure: undefined }) },
@@ -190,15 +165,8 @@ export const workflowLibraryMachine = setup({
         lastWorkspaceId: context.scope.kind === 'workspace' ? context.scope.workspaceId : context.lastWorkspaceId,
       })),
       invoke: {
-        src: 'list', input: ({ context }) => ({ port: context.reading!, membership: context.membership, refresh: !!context.observation }),
-        onDone: [
-          {
-            target: 'ready',
-            guard: ({ context, event }) => event.output.port === context.reading && event.output.version === context.membership.version(event.output.port),
-            actions: assign(({ context, event }) => ({ observation: event.output, switches: context.membership.accept(event.output), reading: undefined })),
-          },
-          { target: 'loading', reenter: true },
-        ],
+        src: 'list', input: ({ context }) => context.reading!,
+        onDone: { target: 'ready', actions: assign(({ event }) => ({ observation: event.output, reading: undefined })) },
         onError: { target: 'failed', actions: assign(({ event }) => ({ listFailure: classifyFailure(event.error, false), reading: undefined })) },
       },
       on: {
@@ -214,7 +182,6 @@ export const workflowLibraryMachine = setup({
         REFRESH: 'loading',
         CONFIRM: { actions: 'confirm' },
         OPEN: { actions: 'open' },
-        ENABLE: { guard: 'switchable', actions: 'switchFile' },
         SUBMIT: { guard: 'submittable', target: 'operating', actions: 'submit' },
       },
     },

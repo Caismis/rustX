@@ -43,6 +43,7 @@ pub(super) struct ToolListChangedSink {
     catalog_publication: Option<super::catalog_store::CatalogPublication>,
     change_notify: Arc<tokio::sync::Notify>,
     closed: Arc<AtomicBool>,
+    revoked: Arc<std::sync::OnceLock<Arc<AtomicBool>>>,
     call_gate: Arc<tokio::sync::RwLock<()>>,
 }
 
@@ -67,6 +68,19 @@ impl ToolListChangedSink {
 impl AdmittedNotification<'_> {
     pub(super) fn invalidate(self) {
         let mut guard = self.sink.invalidation.lock();
+        if self
+            .sink
+            .revoked
+            .get()
+            .is_some_and(|revoked| revoked.load(Ordering::Acquire))
+            || self
+                .sink
+                .catalog_publication
+                .as_ref()
+                .is_some_and(|owner| !owner.eligible())
+        {
+            return;
+        }
         guard.advance(&self.sink.server_id);
         if let Some(publication) = &self.sink.catalog_publication {
             publication.invalidate();
@@ -192,6 +206,7 @@ impl McpServerRuntime {
             catalog_publication: self.catalog_publication.clone(),
             change_notify: self.change_notify.clone(),
             closed: self.closed.clone(),
+            revoked: self.revoked.clone(),
             call_gate: self.call_gate.clone(),
         }
     }
@@ -242,10 +257,25 @@ mod tests {
                 catalog_publication: None,
                 change_notify: Arc::new(tokio::sync::Notify::new()),
                 closed: Arc::clone(&closed),
+                revoked: Arc::default(),
                 call_gate: Arc::new(tokio::sync::RwLock::new(())),
             },
             closed,
         )
+    }
+
+    #[tokio::test]
+    async fn retired_notification_cannot_invalidate_a_replacement() {
+        let state = Arc::new(McpInvalidationState::new());
+        let (old, _) = sink(&state);
+        let (replacement, _) = sink(&state);
+        let retired = Arc::new(AtomicBool::new(false));
+        old.revoked.set(retired.clone()).unwrap();
+        let pending = old.admit().await.unwrap();
+        retired.store(true, Ordering::Release);
+        replacement.admit().await.unwrap().invalidate();
+        pending.invalidate();
+        assert_eq!(state.epoch(&old.server_id), 1);
     }
 
     #[tokio::test]

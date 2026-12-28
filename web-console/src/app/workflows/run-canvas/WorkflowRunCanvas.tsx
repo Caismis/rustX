@@ -18,7 +18,8 @@ import type {
   WorkflowRunView,
   WorkflowRunId,
   WorkflowTraceNode,
-} from '../../../../../protocol/app-server/v104';
+} from '../../../../../protocol/app-server/v106';
+import { RunTime } from '../RunTime';
 import { workflowKey } from '../../../bindings/workflow-children';
 import { checkpointReadCutKey } from '../../../../../protocol/app-server/content-identity';
 import { traceInspectionHead, type TraceFieldReader } from '../../../client/trace';
@@ -391,7 +392,7 @@ export function WorkflowRunCanvas({
     ? target.selectedTraceNode
     : undefined;
   const rootReaderToken = readerIdentityToken(effectiveTraceReader);
-  const rootIdentityKey = (!target.runId && !target.selectedTraceNode
+  const rootIdentityKey = (!target.runId && !target.selectedTraceNode && !effectiveTraceRoot?.workflow_run_id
     && effectiveTraceRoot && effectiveTraceCut && effectiveTraceReader)
     ? JSON.stringify([
       target.conversationId,
@@ -408,6 +409,7 @@ export function WorkflowRunCanvas({
     : null;
   const resolvedRunId = target.runId
     ?? target.selectedTraceNode?.instance.block.run
+    ?? effectiveTraceRoot?.workflow_run_id
     ?? exactRootIdentity?.runId;
 
   const resolvedRunKey = resolvedRunId ? workflowKey(resolvedRunId) : '';
@@ -1094,6 +1096,7 @@ export function WorkflowRunCanvas({
         <div className={runCanvasCss.titleGroup}>
           <h2 className={runCanvasCss.titleCls}>{tx('workflows:run-canvas.title', { p0: displayWorkflowId })}</h2>
           <Badge variant="outline">{tx(activeRun && activeRun.state.type !== 'settled' ? 'workflows:run-canvas.source-live' : 'workflows:run-canvas.source-history')}</Badge>
+          <RunTime deadline={activeRun?.deadline ?? effectiveTraceRoot?.workflow_deadline} />
           {readyHeader && !readyHeader.has_source_presentation && <Badge variant="outline">{tx('workflows:run-canvas.auto-layout')}</Badge>}
           {readyHeader ? <details className={runCanvasCss.provenance}>
             <summary>{tx('workflows:run-canvas.read-only')}</summary>
@@ -1257,6 +1260,9 @@ export function WorkflowRunCanvas({
                         {currentVisit.instance.block.invocations.length > 1 && <span>
                           {tx('workflows:run-canvas.iterations', { p0: currentVisit.instance.block.invocations.slice(1).join('.') })}
                         </span>}
+                        {currentVisit.instanceView?.bash_deadline && <span>
+                          {tx(`workflows:run-canvas.bash-limit-${currentVisit.instanceView.bash_deadline.source}`, { p0: deadlineSeconds(currentVisit.instanceView.bash_deadline.effective_millis) })}
+                        </span>}
                         {currentVisit.instanceView?.iteration != null && <span>
                           {tx('workflows:run-canvas.loop-iteration', { p0: `${currentVisit.instanceView.iteration}/${currentVisit.instanceView.iterations_max ?? '—'}` })}
                         </span>}
@@ -1316,4 +1322,10 @@ export function WorkflowRunCanvas({
       </div>
     </div></section>
   </DialogSurface>;
+}
+
+function deadlineSeconds(milliseconds: string): string {
+  const digits = milliseconds.padStart(4, '0');
+  const fraction = digits.slice(-3).replace(/0+$/, '');
+  return fraction ? `${digits.slice(0, -3)}.${fraction}` : digits.slice(0, -3);
 }

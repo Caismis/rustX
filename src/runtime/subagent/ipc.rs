@@ -828,7 +828,6 @@ mod tests {
             agent: SubagentName::parse("explore").expect("name"),
             definition_digest: serde_json::from_value(serde_json::json!("sha256:abc"))
                 .expect("digest"),
-            execution_deadline: None,
             instructions: "instructions".to_owned(),
             model: crate::model::frozen::test_frozen_model_spec(
                 serde_json::from_value(serde_json::json!("local/model")).expect("model ref"),
@@ -919,6 +918,9 @@ mod tests {
                         },
                         policy: crate::tools::types::ToolInvocationPolicy::default(),
                         permissions: None,
+                        selection: None,
+                        resources: true,
+                        paused: false,
                         tool_permissions: std::collections::BTreeMap::new(),
                         plugin: None,
                     },

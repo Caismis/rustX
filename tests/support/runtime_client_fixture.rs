@@ -45,7 +45,6 @@ impl RuntimeClientFixture {
                         mode: rustx::capabilities::selection::CodeMode::Direct,
                         ..Default::default()
                     },
-                    skills: Some(rustx::runtime::agent_profile::AgentSkillSelection::All),
                     ..Default::default()
                 },
                 ..Default::default()

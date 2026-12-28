@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AppServerTransport } from '../../tui/src/app-server/transport.ts';
-import type { SourceTarget, WorkflowFileDocument } from '../../protocol/app-server/v104';
+import type { SourceTarget, WorkflowFileDocument } from '../../protocol/app-server/v106';
 import type { WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
 import { boundedSettings, capabilities as nativeCapabilities } from './fixture';
 import { cfg3Source } from './cfg3-data';
@@ -32,7 +32,7 @@ const native = vi.hoisted(() => {
       const request = message as ObservedRequest;
       state.requests.push(request);
       const reply = (result: unknown) => queueMicrotask(() => this.deliver({ jsonrpc: '2.0', id: request.id, result }));
-      if (request.method === 'initialize') void (state.gate ?? Promise.resolve()).then(() => reply({ type: 'initialized', authority_id: state.native, protocol_version: 104, capabilities: nativeCapabilities }));
+      if (request.method === 'initialize') void (state.gate ?? Promise.resolve()).then(() => reply({ type: 'initialized', authority_id: state.native, protocol_version: 106, capabilities: nativeCapabilities }));
       else if (request.method === 'configuration/sourceWrite') reply({ type: 'sources_written', revision: 'sha256:created', configuration_revision: null });
       else if (request.method === 'configuration/sourcesRead') reply({ type: 'source_settings', projection: boundedSettings({ ...cfg3Source(), target: request.params.target as SourceTarget }) });
       else if (request.method === 'workflow/read') reply({ type: 'workflow_source', source: { id: 'flow', revision: 'sha256:created' } });
@@ -65,7 +65,6 @@ const endpoint = 'ws://127.0.0.1:8080/';
 const document = exampleSource('parallel_review').document as unknown as WorkflowFileDocument;
 const operations: WorkflowHostOperation[] = [
   { kind: 'list' },
-  { kind: 'enable', expected_directory: '/old', id: 'flow', expected_revision: 'missing', enabled: true },
   { kind: 'tool_catalog', source: 'fast' },
   { kind: 'tool_catalog', source: 'fast', cursor: { offset: 16, version: '1', domain: 'a'.repeat(64) } },
   { kind: 'read', id: 'flow' },
@@ -80,7 +79,7 @@ describe('Workflow operations and Product Host authority (R1)', () => {
     const a = join(root, 'A'), b = join(root, 'B'); mkdirSync(a); mkdirSync(b);
     const metadataFile = join(root, 'registrations.json');
     const base = { endpoint, transportToken: 'transport-token', metadataFile,
-      readSettings: ({ path }: { path: string }): import('../../protocol/app-server/v104').SourceSettings => ({ ...cfg3Source(), target: { kind: 'workspace', directory: path } }) };
+      readSettings: ({ path }: { path: string }): import('../../protocol/app-server/v106').SourceSettings => ({ ...cfg3Source(), target: { kind: 'workspace', directory: path } }) };
     const h1 = new LocalWorkspaceHost({ ...base, registrations: [{ id: 'location', cwd: a, displayName: 'Location' }] });
     const h2 = new LocalWorkspaceHost({ ...base, registrations: [{ id: 'location', cwd: b, displayName: 'Location' }] });
     return { h1, h2, a, b };
@@ -124,7 +123,6 @@ describe('Workflow operations and Product Host authority (R1)', () => {
 
     host = h2;
     await expect(port.write('flow', 'missing', { operation: 'create', description: 'x' })).rejects.toMatchObject({ failure: { kind: 'unavailable' } });
-    await expect(port.enable('flow', 'missing', true, { kind: 'workspace', directory: '/old' })).rejects.toMatchObject({ failure: { kind: 'unavailable' } });
     await authority.observe();
     await expect(port.list()).rejects.toMatchObject({ failure: { kind: 'unavailable', message: 'product_host_replaced' } });
     expect(native.state.requests).toHaveLength(0);
@@ -167,7 +165,6 @@ describe('Workflow operations and native App Server authority', () => {
   });
   const portOperations: [string, (port: ReturnType<typeof createWorkflowPort>, directory: string) => Promise<unknown>][] = [
     ['list', port => port.list()],
-    ['enable', (port, directory) => port.enable('flow', 'missing', true, { kind: 'workspace', directory })],
     ['tool catalog', port => port.toolCatalog('fast')],
     ['read', port => port.read('flow')],
     ['model choices', port => port.modelChoices({ type: 'models', offset: 0 })],
@@ -187,14 +184,6 @@ describe('Workflow operations and native App Server authority', () => {
     expect(dispatched()).toEqual([]);
   });
 
-  it('checks the observed directory and returns the native source revision for a Workspace switch', async () => {
-    const { h, registration, authority, directory } = await host();
-    const port = createWorkflowPort({ client: browser().client, host: () => h, hostAuthority: authority.capture(), scope: { kind: 'workspace', workspaceId: registration } });
-    await expect(port.enable('flow', 'missing', true, { kind: 'workspace', directory: '/different' })).rejects.toMatchObject({ failure: { kind: 'unavailable' } });
-    expect(dispatched()).toEqual([]);
-    await expect(port.enable('flow', 'missing', true, { kind: 'workspace', directory })).resolves.toBe('sha256:created');
-    expect(dispatched().map(request => request.method)).toEqual(['configuration/sourceWrite']);
-  });
 
   it('refuses a write whose native authority is replaced while the Host is initializing its connection', async () => {
     const { h, registration, authority } = await host();

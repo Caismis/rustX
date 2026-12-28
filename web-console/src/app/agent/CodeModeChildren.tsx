@@ -1,3 +1,5 @@
+import { PeerId } from './PeerSession';
+import { peerResult } from '../../../../protocol/app-server/peer';
 import { useState } from 'react';
 import { codeModeChild, CODE_MODE_PAGE_SIZE } from '../../../../protocol/app-server/code-mode';
 import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
@@ -10,7 +12,7 @@ import { Button } from '../../components/ui/button';
 import { blockCss } from '../../presentation/agent/blockCss';
 import { CodeModeStatus } from './CodeModeStatus';
 import { ToolPresentation } from './ToolPresentation';
-import type { CodeModeChild, CodeModeObservation, RuntimeClientToolOccurrence, CheckpointPage, CheckpointReadCut } from '../../../../protocol/app-server/v104';
+import type { CodeModeChild, CodeModeObservation, RuntimeClientToolOccurrence, CheckpointPage, CheckpointReadCut } from '../../../../protocol/app-server/v106';
 import { useTranslation } from '../../locale/react';
 import { ToolCard, type ToolCardView } from '../../presentation/agent/ToolCard';
 import { CatalogIcon } from '../../presentation/catalog/CatalogIcon';
@@ -166,7 +168,27 @@ function CodeModeChildCard({ child, parent, panelId }: { parent?: RuntimeClientT
         panelId={panelId} sourceName={display?.source} titleOverride={title} icon={icon}/>
         : <ToolCard tool={{ variant: 'generic', state, nativeName: child.name, title, icon, input: child.arguments ?? undefined,
           output: detail ?? tx('tools:code-mode.details-unavailable'), summary: '' }}/>}
+      <PeerResult child={child}/>
     </div>
     <CodeModeStatus state={state} label={status} duration={child.duration_ms ?? child.result?.duration_ms}/>
+  </div>;
+}
+
+function PeerResult({ child }: { child: CodeModeChild }) {
+  const tx = useTranslation();
+  const result = peerResult(child);
+  if (!result) return null;
+  return <div className={`${blockCss.detail} max-h-60 overflow-auto wrap-anywhere`}>
+    {result.type === 'send' && <p>{tx(result.as === 'message' ? 'inbound:sent' : 'inbound:response')} · {tx(`inbound:${result.delivery}`)} · <PeerId value={result.session_id}/> · <code>{result.message_id}</code></p>}
+    {result.type === 'list' && result.sessions.map(row => <p key={row.session_id}><bdi>{row.name}</bdi> · {tx(row.may === 'start' ? 'inbound:start' : 'inbound:returnOnly')} · <PeerId value={row.session_id}/></p>)}
+    {result.type === 'answer' && <>
+      <p>{tx(`inbound:${result.state}`)}{!result.answers.length && ' · ' + tx('inbound:empty')}</p>
+      {result.answers.map(({ author, at, text, truncated }, index) => <div key={at + ':' + index}>
+        <div className="text-muted-foreground"><time dateTime={new Date(at).toISOString()}>{new Date(at).toLocaleString(tx.language)}</time>
+          {' · '}{tx('inbound:preceding', { author: author?.kind === 'session' ? author.session_id ?? tx('inbound:peer') : tx(`inbound:${author?.kind ?? 'unknown'}`) })}
+          {truncated && ' · ' + tx('inbound:truncated')}</div>
+        <p className="whitespace-pre-wrap">{text}</p>
+      </div>)}
+    </>}
   </div>;
 }

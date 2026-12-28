@@ -204,6 +204,9 @@ impl Fixture {
                 },
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             },
@@ -289,6 +292,7 @@ fn coordinator(
 
 fn selected_plan(fixtures: &[Fixture]) -> SelectedCapabilityPlan {
     SelectedCapabilityPlan {
+        terminal: crate::tools::types::TerminalPolicy::Off,
         resource_sources: std::collections::BTreeSet::new(),
         routes: crate::capabilities::selection::ToolRouteProjection::default(),
         source_tools: fixtures
@@ -969,20 +973,9 @@ async fn invalidated_parallel_candidate_preserves_the_last_good_snapshot() {
     assert_eq!(coordinator.pending_mcp_retirements(), 0);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn cancelled_catalog_reconnect_retains_ownership_until_physical_settlement() {
-    use crate::tools::mcp::fixture::{
-        FIXTURE_MODE_ENV, FixtureServer, fixture_spawn_args, serve_if_fixture_mode,
-    };
-    use crate::tools::mcp::test_sync::ConnectOwnershipPause;
-
-    if serve_if_fixture_mode(FixtureServer::with_list_changed()).await {
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let (coordinator, lifecycle) = coordinator(&dir, &[], 0);
-    let server_id = McpServerId::new("replacement");
-    let binding = McpServerBinding {
+fn reconnect_fixture_binding() -> McpServerBinding {
+    use crate::tools::mcp::fixture::{FIXTURE_MODE_ENV, fixture_spawn_args};
+    McpServerBinding {
         credentials: crate::credentials::SourceCredentials::default(),
         transport: McpTransportConfig::Stdio {
             program: std::env::current_exe().unwrap().display().to_string(),
@@ -994,9 +987,26 @@ async fn cancelled_catalog_reconnect_retains_ownership_until_physical_settlement
         },
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: std::collections::BTreeMap::new(),
         plugin: None,
-    };
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelled_catalog_reconnect_retains_ownership_until_physical_settlement() {
+    use crate::tools::mcp::fixture::{FixtureServer, serve_if_fixture_mode};
+    use crate::tools::mcp::test_sync::ConnectOwnershipPause;
+
+    if serve_if_fixture_mode(FixtureServer::with_list_changed()).await {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (coordinator, lifecycle) = coordinator(&dir, &[], 0);
+    let server_id = McpServerId::new("replacement");
+    let binding = reconnect_fixture_binding();
     let generation = coordinator
         .inner
         .mcp_owner

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { IconChevronDownOutline14, IconQuestionOutline14, IconTrashOutline16 } from '../../../../../presentation/primitives/icons';
 import { Tooltip } from '../../../../../presentation/primitives/Tooltip';
 import { useTranslation } from '../../../../../locale/react';
+import { reviewReachesDeadline } from '../../../document/checklist';
 import { CommandRejected, freshIdentifier, renameExit, replaceNodeExits } from '../../../document/commands';
 import { encodeField, type ArrayEdit } from '../../../document/fields';
 import { blockAt, nodeAt, type NodeDefinition } from '../../../document/model';
@@ -86,8 +87,12 @@ function ReviewActions(props: PanelProps) {
 
 function ReviewTimeout(props: PanelProps) {
   const tx = useTranslation(), { node, at } = useNode(props, 'review');
-  return <WorkflowSecondsField label={tx('workflows:review.timeout')} hint={tx('workflows:review.timeout-hint')}
-    value={node.timeout_seconds} address={at('timeout_seconds')} />;
+  return <>
+    <WorkflowSecondsField label={tx('workflows:review.timeout')} hint={tx('workflows:review.timeout-hint')}
+    value={node.timeout_seconds} address={at('timeout_seconds')} />
+    {reviewReachesDeadline(props.document, node) &&
+      <p role="status" className="text-xs text-warning-foreground">{tx('workflows:review.total-warning')}</p>}
+  </>;
 }
 
 function ReviewOutputs() {

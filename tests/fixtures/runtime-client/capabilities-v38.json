@@ -4,6 +4,7 @@
       "kind": "main"
     },
     "source": null,
+    "terminal": "off",
     "tools": [
       {
         "id": "builtin:read",

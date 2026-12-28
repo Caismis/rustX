@@ -1,7 +1,7 @@
 import { randomUuid } from '../../../../../protocol/app-server/random';
 import { lazy, Suspense, useCallback, useState } from 'react';
 import { Braces, Pencil, Square } from 'lucide-react';
-import type { SourceScope, SourceSettings, PythonFunction, PythonOutcome } from '../../../../../protocol/app-server/v104';
+import type { SourceScope, SourceSettings, PythonFunction, PythonOutcome } from '../../../../../protocol/app-server/v106';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTab, TabsPanel } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
@@ -13,7 +13,6 @@ import { Modal } from '../../../presentation/primitives/Modal';
 import { DetailFormSkeleton } from '../../../presentation/primitives/Skeleton';
 import { useReadSnapshot } from '../../useReadSnapshot';
 import { useNavigationGuard } from '../../settings/forms/guard';
-import { AvailabilityDetail } from '../shared/AvailabilityDetail';
 import { EnvironmentPanel } from './Environment';
 import { Permissions } from './Permissions';
 import { Trial } from './Trial';
@@ -166,7 +165,7 @@ function moduleDescription(line: string): string | undefined {
   }
 }
 
-function Editor({ focus, initial, active, request, source, scope, revision, disabled, close, refresh }: Props & { initial: Package }) {
+function Editor({ focus, initial, active, request, disabled, close, refresh }: Props & { initial: Package }) {
   const tx = useTranslation();
   const { name, owner } = focus;
   const [saved, setSaved] = useState(initial);
@@ -315,7 +314,6 @@ function Editor({ focus, initial, active, request, source, scope, revision, disa
       setJob(current => (current?.token === token ? { token, cancelError: String(e) } : current));
     }
   };
-  const policy = { source, scope, revision, name, definitionOwner: owner, family: 'managed_python' as const };
   const load = (
     <div className="grid gap-3">
       <p className={css.muted}>{tx('resources:python.inspectHint')}</p>
@@ -378,7 +376,6 @@ function Editor({ focus, initial, active, request, source, scope, revision, disa
             {description && ' · ' + description}
           </span>
         </div>
-        {saved.revision && <AvailabilityDetail {...policy} quick={{ open: false, close: () => {} }} />}
         {job && <span role="status">{tx(job.stopping ? 'resources:python.stopping' : 'resources:python.running')}</span>}
         {job?.token && (
           <Button variant="outline" disabled={job.stopping} onClick={cancel}>
@@ -442,7 +439,6 @@ function Editor({ focus, initial, active, request, source, scope, revision, disa
           />
         </TabsPanel>
         <TabsPanel value="permissions">
-          {saved.revision && <AvailabilityDetail {...policy} tools={tools} />}
           {!tools && load}
           <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-semibold">{tx('resources:python.permissions')}</h2>

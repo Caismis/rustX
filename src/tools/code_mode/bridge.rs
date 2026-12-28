@@ -26,6 +26,7 @@ use crate::tools::deadline::{ToolCancellationCause, ToolDeadlineKind};
 mod tests;
 
 pub(super) enum Stop {
+    UserInput,
     Finished(StoreChanges),
     Failed(String),
     CapacityUnavailable,
@@ -318,16 +319,9 @@ impl Vm {
         Ok(())
     }
 
-    async fn deliver(
-        &mut self,
-        delivery: Delivery,
-        synchronous: Option<RequestId>,
-    ) -> Result<(), Stop> {
+    async fn deliver(&mut self, delivery: Delivery) -> Result<(), Stop> {
         if self.frontier.delivered.checked_add(1) != Some(delivery.sequence)
-            || synchronous.map_or_else(
-                || self.pending.remove(&delivery.id).is_none(),
-                |id| id != delivery.id,
-            )
+            || self.pending.remove(&delivery.id).is_none()
         {
             return Err(Stop::Failed(
                 "Code Mode delivery does not match a pending call".into(),
@@ -508,16 +502,7 @@ impl<'a> Run<'a> {
                     }
                     self.controller.issued(call, &request)?;
                     vm.frontier.issued = call;
-                    if request.synchronous() {
-                        let answer = match self.controller.replay()? {
-                            Some(answer) => answer,
-                            None => match (self.request)(call, request).await {
-                                Response::Reply(reply) => self.controller.delivery(call, reply)?,
-                                Response::Stop(stop) => return Err(stop),
-                            },
-                        };
-                        vm.deliver(answer, Some(call)).await?;
-                    } else {
+                    {
                         if let Some(order) = self.controller.completion_order(call) {
                             vm.receipts.insert((order, call));
                         }
@@ -536,7 +521,7 @@ impl<'a> Run<'a> {
                     vm.verify(frontier)?;
                     self.controller.checkpoint(frontier, false)?;
                     if let Some(answer) = self.controller.replay()? {
-                        vm.deliver(answer, None).await?;
+                        vm.deliver(answer).await?;
                         continue;
                     }
                     children.admit(self, vm)?;
@@ -555,8 +540,7 @@ impl<'a> Run<'a> {
                     }
                     let (id, reply) = children.ready.take().expect("completed child");
                     children.active.remove(&id);
-                    vm.deliver(self.controller.delivery(id, reply)?, None)
-                        .await?;
+                    vm.deliver(self.controller.delivery(id, reply)?).await?;
                 }
                 WorkerMessage::Finished {
                     frontier, result, ..

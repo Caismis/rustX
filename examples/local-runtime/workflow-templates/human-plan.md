@@ -1,12 +1,7 @@
 # Human Review of a bounded plan
 
 Copy `.agents/workflows/human_plan.yaml` into a Workspace and select a
-model for the ordinary invoking Agent turn. This template needs no Subagent role:
-
-```toml
-[agent]
-workflows = ["human_plan"]
-```
+model for the ordinary invoking Agent turn. This template needs no Subagent role.
 
 Inspect with `rustx workflow check human_plan` or `rustx workflow explain human_plan`.
 Invoke the concrete `human_plan` Tool with `{"plan":{"summary":"Write a short summary, then check clarity."}}`.

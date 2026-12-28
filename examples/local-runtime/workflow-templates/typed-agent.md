@@ -1,23 +1,11 @@
 # Typed Agent → Return
 
 Copy `.agents/workflows/typed_agent.yaml` and the canonical
-`.agents/agents/reviewer.toml` into your Workspace. Select a model in
+`.agents/agents/reviewer.md` into your Workspace. Select a model in
 user settings (`model.model = "your-provider/your-model"`), or supply
 `--config <absolute-rustx.toml> --model <model-name>` at launch and inspection.
 
-Minimum project selection:
-
-```toml
-[subagents]
-
-[agent]
-workflows = ["typed_agent"]
-```
-
-The role need not appear in `agent.agents`. The canonical Agent TOML file defines the resource;
-Workflow YAML references the discovered Agent directly. `agent.workflows`
-permits this concrete Workflow Tool to be exposed to the main model. Inspection
-changes none of those lists.
+Workflow YAML references the discovered Agent directly. Inspection leaves the role and workflow unchanged.
 
 Run `rustx workflow check typed_agent` and `rustx workflow explain typed_agent`.
 The explicit `args.topic` binding enters `summarize`; `return_summary` returns

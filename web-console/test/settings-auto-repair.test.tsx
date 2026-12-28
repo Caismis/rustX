@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActor } from 'xstate';
 import { useState } from 'react';
-import type { ConfigRepairReceipt, ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v104';
+import type { ConfigRepairReceipt, ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v106';
 import { RepairNotice, repairNoticeText } from '../src/app/RepairNotice';
 import { repairChangeLabel } from '../src/app/settings/advanced/AutoRepair';
 import { inspectionAcknowledger, RepairAcknowledgements } from '../src/app/repair-notices';
@@ -32,7 +32,7 @@ function receipt(overrides: Partial<ConfigRepairReceipt> = {}): ConfigRepairRece
     changes: [
       { kind: 'removed_field', object_path: 'agent.plugins.stale' },
       { kind: 'removed_field', object_path: 'agent.plugins.todo' },
-      { kind: 'removed_native_tool', position: 1, name: null, reason: 'unknown' },
+      { kind: 'removed_field', object_path: 'agent.context' },
     ],
     truncated: false, backup_available: true, diagnostic: null, ...overrides,
   };
@@ -488,12 +488,8 @@ it('words every change from native vocabulary alone', () => {
   const en = translator('en');
   expect(repairChangeLabel(en, { kind: 'removed_field', object_path: '' })).toBe('Removed an unknown top-level field');
   expect(repairChangeLabel(en, { kind: 'removed_field', object_path: 'models.*.profiles.*' })).toBe('Removed an unknown field from models.*.profiles.*');
-  expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 4, name: null, reason: 'unknown' })).toBe('Removed agent.tools.native[4]: no such Native Tool');
-  expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 2, name: 'job_output', reason: 'derived' })).toBe('Removed job_output (agent.tools.native[2]) because it is provided automatically');
-  expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 0, name: 'todo', reason: 'plugin_owned' })).toBe('Removed todo (agent.tools.native[0]): it is provided by an Extension');
   const zh = translator('zh');
   expect(repairChangeLabel(zh, { kind: 'removed_field', object_path: '' })).toBe('已删除一个未知的顶层字段');
-  expect(repairChangeLabel(zh, { kind: 'removed_native_tool', position: 4, name: null, reason: 'unknown' })).toBe('已删除 agent.tools.native[4]：不存在此原生工具');
 });
 
 it('attributes a receipt delivered during initialization to the authority that connection negotiates', async () => {
@@ -545,11 +541,11 @@ it('opens the exact source owner at Advanced → Auto Repair', async () => {
   expect(navigation.getSnapshot().context).toMatchObject({ target: workspaceSettingsTarget('wA', 'Workspace A'), page: 'advanced', focus: { advanced: { kind: 'auto_repair' } } });
   navigation.send({ type: 'OPEN.OWNER', directory: '/workspace/A' });
   await act(async () => resolve({ kind: 'resolved', id: 'wA', displayName: 'Workspace A' }));
-  expect(navigation.getSnapshot().context.page).toBe('models');
+  expect(navigation.getSnapshot().context.page).toBe('agent');
   expect(navigation.getSnapshot().context.focus).toEqual({});
 });
 
-const automaticGuidance = () => screen.getByRole('switch', { name: 'Automatically load project guidance' });
+const instructions = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Global instructions' });
 
 class Native {
   revision = 'user-1';
@@ -558,6 +554,7 @@ class Native {
   projection(): SourceSettings {
     const source = cfg3Source();
     source.user.revision = this.revision;
+    source.global_guidance!.revision = this.revision;
     source.user_repair = this.repair ?? null;
     return source;
   }
@@ -591,23 +588,23 @@ it('renders Auto Repair from the authoritative read and keeps an unsaved draft f
   await openSettingsPage('Advanced');
   expect(screen.queryByRole('region', { name: 'Auto Repair' })).toBeNull();
   await openSettingsPage('Agent');
-  fireEvent.click(automaticGuidance());
+  fireEvent.change(instructions(), { target: { value: 'Draft' } });
   native.revision = 'user-2'; native.repair = receipt({ after_revision: 'user-2' }); native.version = 2;
   await announce(s, { kind: 'user' }, native.repair);
   await act(async () => { s.socket.deliver({ jsonrpc: '2.0', method: 'configuration/changed', params: { application: applicationReceipt(native.application()) } }); });
   await waitFor(() => expect(sent(s, 'configuration/sourcesRead').length).toBeGreaterThan(1));
-  expect(automaticGuidance().getAttribute('aria-checked')).toBe('false');
+  expect(instructions().value).toBe('Draft');
   expect(await screen.findByRole('button', { name: 'Use latest setting' })).toBeTruthy();
   expect(sent(s, 'configuration/sourceWrite')).toHaveLength(0);
   await leaveSettings('Advanced');
   const repaired = await screen.findByRole('region', { name: 'Auto Repair' });
   expect(within(repaired).getByRole('status').textContent).toBe('Automatically repaired: 3 changes committed.');
-  for (const line of ['Removed an unknown field from agent.plugins.stale', 'Removed an unknown field from agent.plugins.todo', 'Removed agent.tools.native[1]: no such Native Tool'])
+  for (const line of ['Removed an unknown field from agent.plugins.stale', 'Removed an unknown field from agent.plugins.todo', 'Removed an unknown field from agent.context'])
     expect(within(repaired).getByText(line)).toBeTruthy();
   expect(within(repaired).getByText('An exact private copy of the original file is kept in rustX storage.')).toBeTruthy();
   expect(within(repaired).queryByText(/sha256:/)).toBeNull();
   await openSettingsPage('Agent');
-  expect(automaticGuidance().getAttribute('aria-checked')).toBe('true');
+  expect(instructions().value).toBe('');
   expect(sent(s, 'configuration/sourceWrite')).toHaveLength(0);
   s.client.disconnect();
 });
@@ -797,7 +794,7 @@ it('WEB-BOUND-08 repair observations never touch a Settings draft, its CAS base,
   render(<SettingsSurface client={s.client} target={userSettingsTarget} />);
   await settingsReady();
   await openSettingsPage('Agent');
-  fireEvent.click(automaticGuidance());
+  fireEvent.change(instructions(), { target: { value: 'Draft' } });
   await leaveSettings('Advanced');
   s.held.add('configuration/sourceWrite');
   fireEvent.change(screen.getByLabelText('Response start timeout (seconds)'), { target: { value: '19' } });
@@ -819,7 +816,7 @@ it('WEB-BOUND-08 repair observations never touch a Settings draft, its CAS base,
   expect(sent(s, 'configuration/reconcile')).toHaveLength(0);
   expect((screen.getByLabelText('Response start timeout (seconds)') as HTMLInputElement).value).toBe('19');
   await leaveSettings('Agent');
-  expect(automaticGuidance().getAttribute('aria-checked')).toBe('true');
+  expect(instructions().value).toBe('');
   s.client.disconnect();
 });
 
@@ -991,7 +988,7 @@ it('LEDGER-EVICT-08 a warning whose receipt native forgets retires while W0 stay
   </>);
   await settingsReady();
   await openSettingsPage('Agent');
-  fireEvent.click(automaticGuidance());
+  fireEvent.change(instructions(), { target: { value: 'Draft' } });
   await deliverAt(s, w0, unresolvedAt(w0, 'w0-1'), 1);
   expect(shownNotice()!.textContent).toMatch(/Workspace configuration could not be repaired automatically/);
   const requests = s.requests.length;
@@ -1014,7 +1011,7 @@ it('LEDGER-EVICT-08 a warning whose receipt native forgets retires while W0 stay
   expect(after.sessions).toBe(before.sessions);
   expect(sent(s, 'configuration/sourceWrite')).toHaveLength(0);
   expect(sent(s, 'configuration/reconcile')).toHaveLength(0);
-  expect(automaticGuidance().getAttribute('aria-checked')).toBe('false');
+  expect(instructions().value).toBe('Draft');
   await leaveSettings('Advanced');
   fireEvent.change(screen.getByLabelText('Response start timeout (seconds)'), { target: { value: '19' } });
   await savePageAfterNoWrite(s);
@@ -1044,7 +1041,7 @@ it('CONVERGE-WEB a stale warning retires when native re-admits its forgotten Wor
   </>);
   await settingsReady();
   await openSettingsPage('Agent');
-  fireEvent.click(automaticGuidance());
+  fireEvent.change(instructions(), { target: { value: 'Draft' } });
   w0Receipt = unresolvedAt(w0, 'w0-1');
   await deliverAt(s, w0, w0Receipt, ++sequence);
   for (let index = 1; index < 64; index++) await deliverAt(s, workspaceAt(index), null, ++sequence);
@@ -1075,7 +1072,7 @@ it('CONVERGE-WEB a stale warning retires when native re-admits its forgotten Wor
   expect(shownNotice()).toBeNull();
   expect(sent(s, 'configuration/sourceWrite')).toHaveLength(0);
   expect(sent(s, 'configuration/reconcile')).toHaveLength(0);
-  expect(automaticGuidance().getAttribute('aria-checked')).toBe('false');
+  expect(instructions().value).toBe('Draft');
   await leaveSettings('Advanced');
   fireEvent.change(screen.getByLabelText('Response start timeout (seconds)'), { target: { value: '19' } });
   await savePageAfterNoWrite(s);

@@ -1,11 +1,9 @@
-import { Choice } from '../../settings/primitives/aria';
-import { toggleSource } from '../shared/sourcePolicy';
 import { packageActivation } from '../../../../../protocol/app-server/plugin-activation';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { BookOpenIcon, BotIcon, ChevronRightIcon, MoreHorizontalIcon, WebhookIcon, WorkflowIcon, WrenchIcon } from 'lucide-react';
 import type { AppServerClient } from '../../../client/app-server';
 import { HookReview } from '../HooksPage';
-import type { MethodResult, PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, PluginSourceId, ResourcePermissionSet } from '../../../../../protocol/app-server/v104';
+import type { MethodResult, PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, PluginSourceId, ResourcePermissionSet } from '../../../../../protocol/app-server/v106';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -21,11 +19,11 @@ import { ResourcePermissionFields } from '../../settings/forms/ResourcePermissio
 import { useCatalogRead } from '../../tool-catalog';
 import type { CatalogScope } from '../../../client/tool-catalog';
 import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
-import { SourcePolicyFields } from '../shared/SourcePolicyFields';
+import { McpAccess } from '../shared/AvailabilityDetail';
 import type { PluginSourceMutation } from '../../../../shared/workspaces/host';
 
 type ConfigEdit = Extract<PluginSourceMutation, { kind: 'config' }>['mutation'];
-type Edit = (mutation: ConfigEdit, followUp?: ConfigEdit) => Promise<boolean>;
+type Edit = (mutation: ConfigEdit) => Promise<boolean>;
 type Mcp = Extract<PluginComponent, { kind: 'mcp' }>;
 type Tool = Extract<PluginComponent, { kind: 'tool' }>;
 const actionRow = 'flex flex-wrap items-center gap-2';
@@ -36,7 +34,7 @@ export function PluginFacts({ entry, scope, saving }: {
 }) {
   const tx = useTranslation();
   const origin = (entry.effective_ref ?? entry.installation)?.source.scope ?? entry.owner;
-  const relationship = entry.authored?.root?.enabled === false ? tx('resources:plugins.explicit-disable') : entry.relationship === 'disabled'
+  const relationship = entry.relationship === 'disabled'
     ? (entry.owner === scope || entry.authored?.disabled_resources?.includes('package')) && tx('resources:plugins.explicit-disable')
     : tx(`resources:plugins.relationship-${entry.relationship}`);
   const invalid = entry.relationship === 'invalid';
@@ -158,20 +156,20 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
   const local = new Set(entry.authored?.disabled_resources);
   const disabled = new Set(inherited ? [...entry.disabled_resources ?? [], ...local] : entry.authored?.disabled_resources ?? entry.disabled_resources);
   const lockedByGlobal = (key: string) => inherited && disabled.has(key) && !local.has(key);
-  const setResource = (key: string, checked: boolean, followUp?: ConfigEdit) => {
+  const setResource = (key: string, checked: boolean) => {
     const next = new Set(inherited ? local : disabled);
     if (checked) next.delete(key);
     else next.add(key);
     if (inherited) {
       void edit({ unit: 'plugin_package', binding: entry.binding,
-        authored: next.size || entry.authored?.root ? { ...entry.authored, disabled_resources: [...next].sort() } : null }, followUp);
+        authored: next.size ? { ...entry.authored, disabled_resources: [...next].sort() } : null });
       return;
     }
     const source = entry.effective_ref?.source;
     const reference = entry.authored?.reference ?? (source && source.scope !== scope
       ? { scope: source.scope, binding: source.binding } : undefined);
     void edit({ unit: 'plugin_package', binding: entry.binding,
-      authored: { ...entry.authored, enabled: true, reference, disabled_resources: [...next].sort() } }, followUp);
+      authored: { ...entry.authored, enabled: true, reference, disabled_resources: [...next].sort() } });
   };
   const components = details?.flatMap(row => row.kind === 'component' ? [row.item] : []) ?? [];
   const diagnostics = details?.flatMap(row => row.kind === 'diagnostic' ? [row.item] : []) ?? entry.diagnostics;
@@ -188,30 +186,19 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
         {children}
         <PluginFacts entry={entry} scope={scope} saving={saving} />
       </div>
-      {(servers.length > 0 || resources.some(item => item.resource === 'workflow')) &&
-        <Choice label={tx('resources:mcp.access-mode')} disabled={!canEdit}
-          value={entry.root?.code_mode ? 'code_mode' : 'direct'}
-          options={[[ 'direct', tx('resources:subagents.grants.on') ], ['code_mode', tx('resources:source-policy.only-code')]]}
-          onChange={mode => void edit({ unit: 'plugin_package', binding: entry.binding,
-            authored: { ...entry.authored, root: { enabled: true, code_mode: mode === 'code_mode' } } })} />}
       <Group label={tx('resources:skills.title')} count={skills.length}>
         {skills.map(skill => {
           const key = `skill:${skill.raw_name}`;
-          const exact = page.skill_selection_mode === 'exact';
-          const checked = !disabled.has(key) && skill.selected === true;
-          const change = (value: boolean) => {
-            const membership = { unit: 'plugin_skill_selected' as const, name: skill.name, selected: value };
-            if (exact && !disabled.has(key)) void edit(membership);
-            else setResource(key, value, exact && value && !skill.selected ? membership : undefined);
-          };
-          const locked = !canEdit || lockedByGlobal(key) || skill.selected == null;
+          const checked = !disabled.has(key);
+          const change = (value: boolean) => setResource(key, value);
+          const locked = !canEdit || lockedByGlobal(key);
           return <CatalogItem key={key} disabled={locked} onOpen={() => change(!checked)} name={skill.raw_name} icon={<BookOpenIcon />} description={skill.description}
             controls={<Switch aria-label={skill.name} checked={checked} disabled={locked} onCheckedChange={change} />} />;
         })}
       </Group>
       <Group label={tx('resources:mcp.title')} count={servers.length}>
         {servers.map(server => <PluginMcp key={server.id} entry={entry} server={server} tools={tools.filter(tool => tool.id === server.id)}
-          setResource={setResource} excluded={disabled.has(`mcp:${server.raw_server}`)} scope={scope} enabled={canEdit && !lockedByGlobal(`mcp:${server.raw_server}`) && server.selection_mode != null} edit={edit} toolCatalog={toolCatalog} />)}
+          setResource={setResource} excluded={disabled.has(`mcp:${server.raw_server}`)} enabled={canEdit && !lockedByGlobal(`mcp:${server.raw_server}`)} edit={edit} toolCatalog={toolCatalog} />)}
       </Group>
       {([['agent', BotIcon], ['workflow', WorkflowIcon], ['hook', WebhookIcon]] as const).map(([kind, Icon]) => {
         const items = resources.filter(row => row.resource === kind);
@@ -234,9 +221,9 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
   </SettingsPageShell>;
 }
 
-function PluginMcp({ entry, server, tools, scope, enabled, edit, toolCatalog, excluded, setResource }: {
-  excluded: boolean; setResource: (key: string, checked: boolean, followUp?: ConfigEdit) => void;
-  entry: PluginInventoryEntry; server: Mcp; tools: Tool[]; scope: 'user' | 'workspace'; enabled: boolean; edit: Edit;
+function PluginMcp({ entry, server, tools, enabled, edit, toolCatalog, excluded, setResource }: {
+  excluded: boolean; setResource: (key: string, checked: boolean) => void;
+  entry: PluginInventoryEntry; server: Mcp; tools: Tool[]; enabled: boolean; edit: Edit;
   toolCatalog?: CatalogScope;
 }) {
   const tx = useTranslation();
@@ -244,46 +231,34 @@ function PluginMcp({ entry, server, tools, scope, enabled, edit, toolCatalog, ex
   const catalog = useMemo(() => server.probe_revision && (owner === 'user' || owner === 'workspace')
     ? toolCatalog?.source(server.id, owner) : undefined, [toolCatalog, owner, server.id, server.probe_revision]);
   const listing = useCatalogRead(catalog);
-  const selection = server.selection?.selection;
+  const selection = server.selection;
   const policy = entry.authored?.mcp?.[server.raw_server];
   const knownNames = [...new Set([
     ...tools.map(tool => tool.raw_tool), ...(Array.isArray(selection) ? selection : []),
-    ...Object.keys(server.selection?.tool_exposure ?? {}), ...Object.keys(policy?.tools ?? {}),
+    ...Object.keys(policy?.tools ?? {}),
   ])];
   const permissions = (name?: string) => <PluginPermissions key={JSON.stringify(name ? policy?.tools?.[name] : policy?.permissions)}
     enabled={enabled && entry.authored?.enabled === true} value={name ? policy?.tools?.[name]?.permissions : policy?.permissions}
     save={permissions => edit({ unit: 'plugin_mcp_policy', binding: entry.binding, raw_server: server.raw_server, raw_tool: name, permissions })} />;
-  const selected = server.selection && server.selection.exposure !== 'disabled';
+  const editable = enabled && entry.authored?.enabled === true;
   return <CatalogItem name={server.raw_server} description={tx(`resources:plugins.transport-${server.transport}`)}
     icon={<CatalogIcon icons={listing.status === 'ready' ? listing.value.server?.icons : undefined} fallback={<WrenchIcon />} />}
     diagnostic={server.preparation_diagnostic ?? undefined}
-    controls={<Switch aria-label={server.raw_server} checked={!excluded && !!selected} disabled={!enabled}
-      onCheckedChange={checked => {
-        const activate = checked && !selected ? {
-          unit: 'source_tools' as const, id: server.id,
-          authored: toggleSource(server.selection ?? { selection: 'all', exposure: 'disabled' }, true),
-        } : undefined;
-        if (excluded || !checked) setResource(`mcp:${server.raw_server}`, checked, activate);
-        else if (activate) void edit(activate);
-      }} />}
+    controls={<Switch aria-label={server.raw_server} checked={!excluded} disabled={!enabled}
+      onCheckedChange={checked => setResource(`mcp:${server.raw_server}`, checked)} />}
     disclosure={{ label: server.raw_server, content: <CatalogPanel><div className="grid gap-3">
     <p className={catalogCss.muted}><span>{tx(`resources:plugins.preparation-${server.preparation}`)}</span> · {tx(`resources:plugins.${server.runs_on === 'server' ? 'server' : 'execution-client'}`)}</p>
     {permissions()}
-    <SourcePolicyFields name={server.id} agent={tx('resources:source-policy.root')} value={server.selection ?? undefined}
-      disabled={!enabled} change={authored => void edit({ unit: 'source_tools', id: server.id, authored })}
-      tools={knownNames.map(name => ({ name }))}
-      catalog={catalog}
-      toolDetails={listed => [...new Set([...knownNames, ...listed.map(tool => tool.name)])].map(name => <div key={name}
-        className="rounded-lg border border-border/70 bg-background/60 p-3 grid gap-2">
-        <span className="flex items-center gap-2 font-mono text-xs font-medium text-foreground"><CatalogIcon icons={listed.find(tool => tool.name === name)?.icons} size={14} />{name}</span>
-        {permissions(name)}
-      </div>)} />
-    {server.selection && <div>
-      <Button type="button" size="sm" variant="outline" disabled={!enabled}
-        onClick={() => void edit({ unit: 'source_tools', id: server.id, authored: null })}>
-        {tx(scope === 'workspace' ? 'resources:source-policy.inherit' : 'resources:source-policy.remove')}
-      </Button>
-    </div>}
+    <McpAccess value={{ selection, resources: server.resources }} disabled={!editable}
+      change={patch => void edit({ unit: 'plugin_package', binding: entry.binding, authored: {
+        ...entry.authored, mcp: { ...entry.authored?.mcp, [server.raw_server]: { ...policy, ...patch } },
+      } })}
+      tools={knownNames.map(name => ({ name }))} catalog={catalog} />
+    {[...new Set([...knownNames, ...(listing.status === 'ready' ? listing.value.tools ?? [] : []).map(tool => tool.name)])].map(name => <div key={name}
+      className="rounded-lg border border-border p-3 grid gap-2">
+      <span className="font-mono text-xs font-medium text-foreground">{name}</span>
+      {permissions(name)}
+    </div>)}
     </div></CatalogPanel> }} />;
 }
 

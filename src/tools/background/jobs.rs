@@ -146,12 +146,59 @@ impl ConversationBackgroundRegistry {
         }
     }
 
+    pub(crate) fn valid_child_call(
+        invocation: &super::ToolInvocation,
+        budget: Option<std::time::Duration>,
+        terminal: crate::tools::types::TerminalPolicy,
+    ) -> bool {
+        use crate::tools::native::{BASH_TOOL_NAME, jobs};
+        use crate::tools::types::{TerminalPolicy, ToolInvocationId, ToolInvocationMode};
+        let name = invocation.tool_name.as_str();
+        if invocation.tool_id.as_str() != format!("tool-{name}") {
+            return false;
+        }
+        if name == BASH_TOOL_NAME {
+            if terminal == TerminalPolicy::Off
+                || matches!(invocation.id, ToolInvocationId::Workflow { .. })
+            {
+                return false;
+            }
+            let background = terminal == TerminalPolicy::Background;
+            if !background
+                && crate::tools::native::BACKGROUND_FIELDS
+                    .iter()
+                    .any(|key| invocation.arguments.get(*key).is_some())
+            {
+                return false;
+            }
+            return match (invocation.mode, budget) {
+                (ToolInvocationMode::Foreground, None) => true,
+                (ToolInvocationMode::Foreground, Some(wait)) => {
+                    background
+                        && invocation.id.canonical_call_id().is_some()
+                        && !wait.is_zero()
+                        && std::time::Instant::now().checked_add(wait).is_some()
+                }
+                (ToolInvocationMode::Background, None) => background,
+                _ => false,
+            };
+        }
+        terminal == TerminalPolicy::Background
+            && jobs::NAMES.contains(&name)
+            && invocation.mode == ToolInvocationMode::Foreground
+            && budget.is_none()
+    }
+
     pub(crate) async fn execute_child_job_tool(
         &self,
         invocation: super::ToolInvocation,
         budget: Option<std::time::Duration>,
         environment: &super::ToolEnvironment,
         cancellation: super::ExecutionCancellation,
+        (terminal, authority): (
+            crate::tools::types::TerminalPolicy,
+            crate::tools::invocation::JobAuthority,
+        ),
     ) -> (ToolExecutionResult, bool) {
         struct NoProgress;
         impl super::ProgressReporter for NoProgress {
@@ -167,8 +214,20 @@ impl ConversationBackgroundRegistry {
             &self.resources.tool_output,
             environment,
         );
-        if invocation.tool_name == crate::tools::native::BASH_TOOL_NAME {
-            self.supervised_bash(invocation, context, budget).await
+        let bash = invocation.tool_name == crate::tools::native::BASH_TOOL_NAME;
+        if !Self::valid_child_call(&invocation, budget, terminal)
+            || (bash && terminal == crate::tools::types::TerminalPolicy::Background && !authority())
+        {
+            return (
+                crate::tools::native::support::failed_result(
+                    "Tool invocation exceeds the Agent's terminal permission",
+                ),
+                false,
+            );
+        }
+        if bash {
+            self.supervised_bash(invocation, context, budget, authority)
+                .await
         } else {
             (
                 crate::tools::native::jobs::execute(self, invocation, context).await,
@@ -314,6 +373,52 @@ impl ConversationBackgroundRegistry {
             return Err(JobControlError::PublicationAbandoned);
         }
         Ok((snapshot(record, &owner.agent_id), record.result.clone()))
+    }
+
+    pub(crate) fn validate_workflow_job_value(
+        &self,
+        value: &serde_json::Value,
+    ) -> Result<(), String> {
+        use serde_json::Value;
+        let handle = value.as_str().or_else(|| value.get("job_id")?.as_str());
+        if let Some(text) = handle
+            && let Ok(id) = JobId::parse(text)
+            && self.owner_of(id).is_ok()
+        {
+            return Err(
+                "Collect the completed job_output before submitting a Workflow result.".into(),
+            );
+        }
+        if let Some(text) = value.pointer("/job/id").and_then(Value::as_str)
+            && let Ok(id) = JobId::parse(text)
+        {
+            let (owner, execution) = self.owner_of(id).map_err(|_| "Unknown Workflow Job")?;
+            let (mut snapshot, result) = owner
+                .job_read(&execution)
+                .map_err(|_| "Workflow Job is unavailable")?;
+            owner
+                .project_job_owners(std::slice::from_mut(&mut snapshot))
+                .map_err(|_| "Workflow Job owner is unavailable")?;
+            let matches = snapshot.status == JobStatus::Completed
+                && result.is_some_and(|result| {
+                    serde_json::from_value::<JobOutput>(value.clone())
+                        .is_ok_and(|reported| reported == terminal_output(snapshot, &result))
+                });
+            if !matches {
+                return Err("Workflow Job output does not match a completed Job".into());
+            }
+            return Ok(());
+        }
+        match value {
+            Value::Object(fields) => fields
+                .values()
+                .filter(|field| field.is_object() || field.is_array())
+                .try_for_each(|field| self.validate_workflow_job_value(field)),
+            Value::Array(items) => items
+                .iter()
+                .try_for_each(|item| self.validate_workflow_job_value(item)),
+            _ => Ok(()),
+        }
     }
 
     pub(crate) async fn wait_job(&self, id: &ToolExecutionId) -> Result<(), JobControlError> {

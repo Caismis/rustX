@@ -1,6 +1,6 @@
 import type {
   PluginProvenance, RuntimeClientSnapshot, ResourceFamily, SourceInspection, SourceScope, SourceSettings, WorkflowInspection,
-} from '../../../../../protocol/app-server/v104';
+} from '../../../../../protocol/app-server/v106';
 type CapabilityInspection = NonNullable<NonNullable<RuntimeClientSnapshot['resources']>['inspection']>;
 import { resourceCapability, toolSourceId, type ResourceCapability } from '../../settings/capability';
 import type { ExtensionFamily } from '../../settings/projection';
@@ -71,7 +71,6 @@ function selectedOf(resources: CapabilityInspection, family: ResourceFamily, nam
   if (!main) return undefined;
   if (family === 'skill') return main.skills.some(skill => skill.name === name);
   if (family === 'agent') return main.agents.includes(name);
-  if (family === 'workflow') return main.workflows.includes(name);
   const id = toolSourceId(family, name);
   const sources = main.tool_selection.sources;
   return !!sources && Object.hasOwn(sources, id) && sources[id].exposure !== 'disabled';
@@ -128,7 +127,7 @@ readonly { name: string; path: string; valid?: boolean; diagnostic?: string }[] 
   if (family === 'mcp') {
     const view = scope === 'user' ? source.user_mcp : source.workspace_mcp;
     if (!view?.authored) return [];
-    return Object.keys(view.authored).map(name => ({ name, path: view.path }));
+    return Object.keys(view.authored).filter(name => !view.authored?.[name].definition.inherit).map(name => ({ name, path: view.path }));
   }
   if (family === 'agent') {
     return source.agents.filter(entry => entry.scope === scope).map(entry => ({

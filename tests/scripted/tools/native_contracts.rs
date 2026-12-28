@@ -487,14 +487,12 @@ fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor
             description: "Worker".into(),
             instructions: "Do the task".into(),
             model: None,
-            execution_deadline: None,
             tools: rustx::capabilities::selection::ToolSelectionDocument::default(),
             skills: rustx::runtime::agent_profile::AgentSkillSelection::default(),
             hooks: std::collections::BTreeMap::new(),
             inherit_project_instructions: false,
             permissions: None,
             extensions: rustx::extensions::NativeAgentExtensions::none(),
-            workflows: std::collections::BTreeSet::default(),
         },
         "worker.md".into(),
     )
@@ -604,14 +602,22 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
     use rustx::capabilities::selection::{CodeMode, SourceExposure};
     for (mode, selected, expected) in [
         (CodeMode::Direct, vec![], vec![]),
-        (CodeMode::Hybrid, vec![], vec!["codemode"]),
-        (CodeMode::Hybrid, vec!["read"], vec!["read", "codemode"]),
-        (CodeMode::CodeOnly, vec!["read", "bash"], vec!["codemode"]),
+        (CodeMode::Hybrid, vec![], vec![]),
+        (
+            CodeMode::Hybrid,
+            vec!["read"],
+            vec!["read", "tool_search", "codemode"],
+        ),
+        (
+            CodeMode::CodeOnly,
+            vec!["read", "bash"],
+            vec!["tool_search", "codemode"],
+        ),
         (CodeMode::Direct, vec!["read", "grep"], vec!["read", "grep"]),
         (
             CodeMode::Hybrid,
             vec!["read", "bash"],
-            vec!["read", "bash", "codemode"],
+            vec!["read", "bash", "tool_search", "codemode"],
         ),
         (
             CodeMode::Direct,
@@ -621,14 +627,14 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
     ] {
         let direct_reader = mode != CodeMode::CodeOnly
             && (selected.contains(&"read") || selected.contains(&"bash"));
-        let advertises_skills = direct_reader || mode != CodeMode::Direct;
+        let discovery = expected.contains(&"tool_search");
+        let advertises_skills = direct_reader || discovery;
         let mut selection = Selection::default();
         selection.profile.tools.mode = mode;
         selection.profile.tools.native = selected
             .into_iter()
             .map(|name| (name.into(), SourceExposure::Direct))
             .collect();
-        selection.profile.skills = Some(rustx::runtime::agent_profile::AgentSkillSelection::All);
         let fixture = common::native_fixture_without_extensions();
         let skill_root = fixture
             .runtime
@@ -669,7 +675,7 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
                 .available_tools()
                 .definitions()
                 .iter()
-                .any(|tool| tool.name == "subagent")
+                .any(|tool| tool.name == "agent__spawn")
         );
         assert!(
             !snapshot
@@ -692,7 +698,12 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
             .find(|tool| tool.name == "read")
             .unwrap();
         let mut child = rustx::tools::executor::ToolRegistry::new();
-        rustx::tools::native::register_subagent_child_tools(&mut child, &[frozen_read]).unwrap();
+        rustx::tools::native::register_subagent_child_tools(
+            &mut child,
+            &[frozen_read],
+            rustx_types::tools::types::TerminalPolicy::Background,
+        )
+        .unwrap();
         assert_eq!(child.names(), ["read"]);
         assert_ne!(snapshot.model_skill_entries(), []);
         assert!(matches!(
@@ -773,8 +784,8 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
         assert_eq!(
             requests[0]
                 .effective_system_prompt
-                .contains("api() in codemode to find an available file reader"),
-            mode != CodeMode::Direct && !direct_reader
+                .contains("tool_search to find an available file reader"),
+            discovery && !direct_reader
         );
         assert_eq!(
             requests[0]
@@ -833,7 +844,7 @@ async fn invalid_exact_selection_rejects_capability_preparation_without_fallback
 async fn filtered_calls_cannot_recover_available_native_or_generated_dispatchers() {
     for (name, id) in [
         ("read", "tool-read"),
-        ("subagent", "tool-subagent"),
+        ("agent__spawn", "tool-agent__spawn"),
         ("review_task", "tool-workflow-review_task"),
         ("external", "tool-external"),
         ("python_echo", "tool-python_echo"),
@@ -955,7 +966,12 @@ async fn main_no_direct_tools_coexists_with_independent_workflow_terminal_author
         .find(|tool| tool.name == "read")
         .unwrap();
     let mut child = rustx::tools::executor::ToolRegistry::new();
-    rustx::tools::native::register_subagent_child_tools(&mut child, &[admitted_read]).unwrap();
+    rustx::tools::native::register_subagent_child_tools(
+        &mut child,
+        &[admitted_read],
+        rustx_types::tools::types::TerminalPolicy::Background,
+    )
+    .unwrap();
     let child_capability = common::capability_lease(child, &fixture.runtime).await;
     let model = support::fake::fake_model(native_tool_turn(&support::fake::ScriptedCall {
         id: "terminal",
@@ -990,7 +1006,7 @@ async fn main_no_direct_tools_coexists_with_independent_workflow_terminal_author
             .iter()
             .map(|tool| tool.name.as_str())
             .collect::<Vec<_>>(),
-        ["read", "codemode", "workflow_output"]
+        ["read", "tool_search", "codemode", "workflow_output"]
     );
     assert_eq!(
         latch.committed_value(),
@@ -1095,7 +1111,10 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         rustx::capabilities::CapabilityCommitError::Busy,
         "a leased attempt prevents publication"
     );
-    assert_eq!(frozen.tool_registry().names(), ["bash", "codemode"]);
+    assert_eq!(
+        frozen.tool_registry().names(),
+        ["bash", "tool_search", "codemode"]
+    );
     assert_eq!(before.invocation.mode, ToolInvocationMode::Foreground);
     drop(lease);
     let candidate = coordinator
@@ -1114,7 +1133,10 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         panic!("frozen ready");
     };
     assert_eq!(after.invocation, before.invocation);
-    assert_eq!(frozen.tool_registry().names(), ["bash", "codemode"]);
+    assert_eq!(
+        frozen.tool_registry().names(),
+        ["bash", "tool_search", "codemode"]
+    );
 }
 
 struct RendezvousNative {

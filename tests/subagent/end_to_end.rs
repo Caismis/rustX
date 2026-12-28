@@ -35,18 +35,6 @@ approval_mode = "full_access"
 [subagents]
 max_concurrent = 4
 
-[subagents.roles]
-[subagents.roles.explore]
-description = "Read-only repository exploration."
-
-[subagents.roles.explore.tools]
-native = {read = 'direct', find = 'direct', grep = 'direct'}
-
-
-[agent]
-agents = ["explore"]
-tools.mode = "direct"
-
 [agent.model]
 model = "fixture/subagent-model"
 "#;
@@ -58,30 +46,16 @@ approval_mode = "full_access"
 [subagents]
 max_concurrent = 4
 
-[subagents.roles]
-[subagents.roles.explore]
-description = "Read the preserved logical project scope."
-
-[subagents.roles.explore.tools]
-native = {read = 'direct'}
-
-
-[agent]
-agents = ["explore"]
-
 [agent.model]
 model = "fixture/subagent-model"
 
 
-[agent.tools]
-mode = "direct"
-native = {read = 'direct'}
 
 [agent.context.time]
 enabled = true
 "#;
 
-const EXPLORE_INSTRUCTIONS: &str = "You are a read-only exploration subagent of the rustX \
+const REVIEW_INSTRUCTIONS: &str = "You are a read-only exploration subagent of the rustX \
 runtime. Answer the delegated task by inspecting the shared workspace with the capabilities \
 your definition authorized.";
 
@@ -119,14 +93,12 @@ fn write_parent_fixture(
     models: &str,
     session: &str,
 ) {
-    std::fs::create_dir_all(workspace.join(".agents/agents/explore")).expect("workspace");
-    std::fs::write(
-        workspace.join(".agents/agents/explore.toml"),
-        EXPLORE_INSTRUCTIONS,
-    )
-    .expect("explore instructions");
-    let mut document: serde_json::Value = rustx::toml_authoring::parse(session.as_bytes()).unwrap();
-    crate::launch_fixture::write_roles(workspace, &mut document["subagents"]);
+    std::fs::create_dir_all(workspace.join(".agents/agents")).expect("workspace");
+    let reviewer = workspace.join(".agents/agents/reviewer.md");
+    if !reviewer.exists() {
+        std::fs::write(reviewer, format!("---\ndescription: Review the repository.\ncapabilities: [read, extensions]\n---\n\n{REVIEW_INSTRUCTIONS}\n")).expect("reviewer instructions");
+    }
+    let document: serde_json::Value = rustx::toml_authoring::parse(session.as_bytes()).unwrap();
     std::fs::write(
         root.join("rustx.toml"),
         format!("{}\n{models}", toml::to_string_pretty(&document).unwrap()),
@@ -302,13 +274,7 @@ async fn a_real_child_shares_the_session_workspace_subdirectory() {
     let root = tempfile::tempdir().expect("temp root");
     let repository = root.path().join("repository");
     let logical_parent = repository.join("backend");
-    std::fs::create_dir_all(logical_parent.join(".agents/agents/explore"))
-        .expect("logical workspace");
-    std::fs::write(
-        logical_parent.join(".agents/agents/explore.toml"),
-        EXPLORE_INSTRUCTIONS,
-    )
-    .expect("instructions");
+    std::fs::create_dir_all(&logical_parent).expect("logical workspace");
     std::fs::write(
         logical_parent.join("scope-marker.txt"),
         "ISSUE187_BACKEND_MARKER\n",
@@ -322,19 +288,14 @@ async fn a_real_child_shares_the_session_workspace_subdirectory() {
     let wider = repository.join(".agents");
     std::fs::create_dir_all(wider.join("agents")).unwrap();
     std::fs::create_dir_all(wider.join("skills/wider")).unwrap();
-    std::fs::write(
-        wider.join("agents/explore.toml"),
-        "CFG236_INVALID_WIDER_ROLE",
-    )
-    .unwrap();
+    std::fs::write(wider.join("agents/wider.md"), "CFG236_INVALID_WIDER_ROLE").unwrap();
     std::fs::write(
         wider.join("skills/wider/SKILL.md"),
         "---\nname: wider\ndescription: CFG236_WIDER_SKILL_MUST_NOT_APPEAR\n---\nWider guidance",
     )
     .unwrap();
-    let mut session: serde_json::Value =
+    let session: serde_json::Value =
         rustx::toml_authoring::parse(SHARED_SUBDIRECTORY_SESSION_TOML.as_bytes()).unwrap();
-    crate::launch_fixture::write_roles(&logical_parent, &mut session["subagents"]);
     std::fs::create_dir_all(logical_parent.join("local")).expect("overlay parent");
     std::fs::write(
         logical_parent.join("local/runtime.env"),
@@ -534,12 +495,12 @@ async fn alias_product_root_child_startup_and_historical_inspection_share_author
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_delegated_model_change_resolves_its_own_profile_in_the_real_child() {
+async fn a_child_inherits_the_parents_default_model_profile() {
     Box::pin(subagent_process_stack(false, true)).await;
 }
 
 #[allow(clippy::too_many_lines)]
-async fn subagent_process_stack(alias_root: bool, explicit_model: bool) {
+async fn subagent_process_stack(alias_root: bool, default_profile: bool) {
     let server =
         crate::common::FixtureServer::start_with_body(|_attempt, _head, body| route(body)).await;
     let root = tempfile::tempdir().expect("temp root");
@@ -584,9 +545,8 @@ profile = "high"
 request_params = '{"temperature":0.37,"seed":17}'
 max_output_tokens = { mode = "limit", tokens = 333 }"#,
     );
-    if explicit_model {
-        session
-            .push_str("\n[subagents.roles.explore.model]\nmodel = \"fixture/delegated-model\"\n");
+    if default_profile {
+        session = SESSION_TOML.replace("fixture/subagent-model", "fixture/delegated-model");
     }
     let mut process = spawn_parent(root.path(), &models, &session, "subagent-secret").await;
 
@@ -595,8 +555,9 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
 
     let tools = process.capability_tools().await;
     assert!(
-        tools.iter().any(|tool| tool.name.as_str() == "subagent"),
-        "the subagent intrinsic is composed: {:?}",
+        tools.iter().any(|tool| tool.name == "codemode")
+            && tools.iter().all(|tool| tool.name != "agent__spawn"),
+        "delegation is script-only: {:?}",
         tools
             .iter()
             .map(|tool| tool.name.as_str())
@@ -676,30 +637,24 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
             .as_u64()
             .or_else(|| request["max_completion_tokens"].as_u64())
     };
-    for body in parent_requests {
+    for body in parent_requests.chain(std::iter::once(child_request)) {
         let request: serde_json::Value = serde_json::from_str(body).unwrap();
-        assert_eq!(request["model"], "subagent-model");
-        assert_eq!(request["reasoning_effort"], "high");
-        assert_eq!(request["temperature"], 0.37);
-        assert_eq!(request["seed"], 17);
-        assert_eq!(budget(&request), Some(333));
-    }
-    let child: serde_json::Value = serde_json::from_str(child_request).unwrap();
-    if explicit_model {
-        assert_eq!(child["model"], "delegated-model");
-        assert_eq!(child["reasoning_effort"], "medium");
-        assert_eq!(child["temperature"], 0.6);
-        assert!(child.get("seed").is_none());
-        assert_eq!(budget(&child), Some(200));
-    } else {
-        assert_eq!(child["model"], "subagent-model");
-        assert_eq!(child["reasoning_effort"], "high");
-        assert_eq!(child["temperature"], 0.37);
-        assert_eq!(child["seed"], 17);
-        assert_eq!(budget(&child), Some(333));
+        if default_profile {
+            assert_eq!(request["model"], "delegated-model");
+            assert_eq!(request["reasoning_effort"], "medium");
+            assert_eq!(request["temperature"], 0.6);
+            assert!(request.get("seed").is_none());
+            assert_eq!(budget(&request), Some(200));
+        } else {
+            assert_eq!(request["model"], "subagent-model");
+            assert_eq!(request["reasoning_effort"], "high");
+            assert_eq!(request["temperature"], 0.37);
+            assert_eq!(request["seed"], 17);
+            assert_eq!(budget(&request), Some(333));
+        }
     }
     assert!(
-        child_request.contains(EXPLORE_INSTRUCTIONS),
+        child_request.contains(REVIEW_INSTRUCTIONS),
         "the child request carries the frozen user-authored instructions"
     );
     assert!(
@@ -714,7 +669,7 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
         subagent.activation_state,
         rustx::runtime::subagent::SubagentState::Succeeded
     );
-    assert_eq!(subagent.agent, "explore");
+    assert_eq!(subagent.agent, "reviewer");
     assert!(
         subagent.definition_digest.starts_with("sha256:"),
         "the committed child carries the definition digest it started with: {}",
@@ -763,10 +718,19 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
         })
         .expect("the subagent tool result is committed");
     let tool_result = serde_json::to_value(&tool_message.result).unwrap();
-    assert_eq!(tool_result["content"][0]["value"]["agent_id"], "explore_1");
-    let text = tool_result.to_string();
-    assert!(!text.contains(subagent.activation_id.as_str()));
-    assert!(!text.contains(subagent.agent_id.as_str()));
+    let receipts = tool_result["content"][0]["value"]["native_receipts"]
+        .as_object()
+        .unwrap();
+    assert!(
+        receipts
+            .values()
+            .any(|receipt| receipt["tool_id"] == "tool-agent__spawn"
+                && receipt["result"]["agent_id"] == "reviewer_1"
+                && receipt["result"]["instance_id"] == subagent.agent_id.as_str()
+                && receipt["result"]["native_activation_id"] == subagent.activation_id.as_str()
+                && receipt["result"]["child_conversation_id"]
+                    == subagent.child_conversation_id.as_str())
+    );
 
     let bodies = (0..server.attempt_count())
         .map(|index| server.request_body(usize::try_from(index).expect("index fits usize")))
@@ -778,7 +742,7 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
         })
         .expect("the child runtime called the provider");
     assert!(
-        !child_request.contains("\"name\":\"subagent\""),
+        !child_request.contains("\"name\":\"agent__spawn\""),
         "the child has no subagent tool (no recursion): {child_request}"
     );
     assert!(
@@ -1211,6 +1175,16 @@ fn normalized_parent_context(body: &str, workspace: &std::path::Path) -> String 
         text.replace(&cwd, "Current working directory: <fixture-workspace>"),
     );
     for message in messages {
+        if message["role"] == "tool"
+            && let Some(text) = message["content"].as_str()
+            && let Some((prefix, timing)) = text.split_once("Script completed\nWall time: ")
+            && let Some((seconds, output)) = timing.split_once(" seconds\nOutput:")
+        {
+            assert!(seconds.parse::<f64>().unwrap().is_finite());
+            message["content"] = serde_json::Value::String(format!(
+                "{prefix}Script completed\nWall time: <elapsed> seconds\nOutput:{output}"
+            ));
+        }
         let Some(content) = message["content"].as_array_mut() else {
             continue;
         };
@@ -2211,6 +2185,7 @@ async fn child_durable_trace_reads_survive_live_to_exit_with_live_cut() {
                 conversation_id: live_agent.child_conversation_id.clone(),
                 invocation: 1,
                 origin: rustx::runtime::workflow::WorkflowRunOrigin::Tool {
+                    occurrence: None,
                     attempt_id: rustx::runtime::identity::AttemptId::new("absent-workflow"),
                 },
             },

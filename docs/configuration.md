@@ -62,7 +62,7 @@ removes a managed directory. Only choose it for an unused instance.
 │   ├── skills/<name>/SKILL.md
 │   ├── tools/<package>/server.py
 │   │                  /requirements.txt
-│   ├── agents/<name>.toml
+│   ├── agents/<name>.md
 │   ├── hooks/<rule-id>.toml
 │   └── workflows/<name>.yaml
 ├── credentials/
@@ -92,7 +92,7 @@ removes a managed directory. Only choose it for an unused instance.
     ├── plugins/<binding>/plugin.json
     ├── skills/<name>/SKILL.md
     ├── tools/<package>/...
-    ├── agents/<name>.toml
+    ├── agents/<name>.md
     ├── hooks/<rule-id>.toml
     └── workflows/<name>.yaml
 ```
@@ -162,7 +162,7 @@ format version field.
 | `models` | Independently named Model definitions |
 | `agent` | Root capability profile and model default |
 | `agent_id` | Root runtime Agent identity label |
-| `approval_mode` | Global `plan`, `automatic`, or `full_access` execution approval mode |
+| `approval_mode` | User ceiling of `plan` (default), `automatic`, or `full_access`. A workspace can only narrow it |
 | `model_timeout_policy` | Response-start and stream-idle deadlines |
 | `tool_deadline_policy` | Tool hard deadline and optional idle-liveness window |
 | `environment` | Literal Tool environment, keyed by variable; projections carry the identities only |
@@ -466,112 +466,44 @@ auxiliary choice.
 
 ### Root Agent
 
-`agent` supports `description`, `model`, `tools`, `skills`,
-`plugins`, `agents`, `workflows`, and `agents_md`.
+The root `agent` table supports `description`, `model`, `context`,
+and `workflows`. The root Agent receives built-in guidance, the
+execution working directory and the instruction files in User then Workspace
+order. In Settings, choose User to edit `~/rustx/.agents/AGENTS.md` or
+Workspace to edit `<workspace>/AGENTS.md`. Each file has its own revision.
 
-Every primary Agent request includes rustX's built-in coding-assistant guidance
-and execution working directory. The effective System Prompt starts with that
-guidance, then includes any named Agent profile instructions, project instructions
-selected by `agents_md`, certified-extension sections, and visible Skill guidance.
-In WebUI User Settings, Agent → Global instructions edits
-`~/rustx/.agents/AGENTS.md` directly. The Workspace root's `AGENTS.md` holds
-project-specific rules.
+Existing installations must review `agent.skills` and `agent.agents_md.inherit`
+before removing these obsolete keys by hand. rustX rejects the affected
+configuration and leaves the file intact. Review which Skills the root Agent
+will see and what both instruction files contain before resuming execution.
+
 Auxiliary summary requests retain their separate task-specific input.
 
+Root has a fixed [tool menu](tool-source-selection.md). Remove obsolete
+`agent.tools` and `agent.plugins` entries manually after reviewing access. Set method selection
+and resource access in each scope’s `.agents/mcp.toml`.
+
 ```toml
-[agent]
-skills = ["review"]
-agents = ["reviewer"]
-workflows = []
-
-[agent.tools]
-mode = "hybrid"
-
-[agent.tools.native]
-todo = "direct"
-read = "direct"
-find = "direct"
-grep = "direct"
-ls = "direct"
-
-[agent.tools.sources]
-github = { exposure = "direct", selection = ["search"] }
-reference = { exposure = "code_mode", selection = "all" }
-"python:analysis" = { exposure = "direct", selection = "all" }
-unused = { exposure = "disabled", selection = "all" }
-
-[agent.agents_md]
-inherit = true
+[mcp_servers.github]
+url = "https://github.example.invalid/mcp"
+selection = ["get_issue", "search"]
+resources = true
 ```
 
-Set `agent.tools.mode` to `direct`, `hybrid` (default), or `code_only`.
-Each native tool or group accepts `direct`, `code_mode`, or `disabled`.
-In Hybrid, a Direct tool also runs through scripts. Direct mode leaves
-script-only choices unavailable. Code Only routes business tools through
-`codemode`. The runtime supplies Jobs, Agent controls and resource helpers
-when the corresponding grants need them.
+Omitting `selection` allows all permitted raw methods. An empty array leaves
+only independent resource grants and exact workflow leaves. Use `paused = true`
+to stop all access. A Workspace can narrow a User service using `inherit = true`.
+Remove that Workspace entry to restore the personal settings.
 
-The Python tools page edits standalone packages in the selected Execution
-Client's User or Workspace `.agents/tools/<name>/` directory. Use lowercase
-letters, digits and single internal hyphens in package names. The editor
-handles up to 64 UTF-8 files totaling 128 KiB, with `server.py`,
-`requirements.txt`, optional `permissions.toml` and additional Python modules
-at the package root. Use an external editor for larger packages, nested
-modules or additional assets. The runtime can still use these packages.
+Workflows come from effective YAML files in `.agents/workflows/`.
+A Workspace file shadows a User file with the same name, including when the
+Workspace file needs repair. Discovery leaves providers cold. A request prepares
+only the selected program's required dependencies and checks session grants.
 
-Opening a file checks Python locally in the editor. Loading tools for a
-trial imports the saved server and can install dependencies and run its
-initialization code. A trial runs under the Execution Client's OS account
-with the Workspace as its working directory. Only load packages you trust.
-Agent exposure controls govern Agent calls. A manual trial is a direct
-user action and can change files or access the network.
-
-MCP and Managed Python policies require both `exposure` and `selection`.
-Select `"all"` or distinct exact raw names. An MCP `tool_exposure` map overrides
-the source default per selected raw name. See [tool owners, exposure, and Code
-Mode](tool-source-selection.md) and the [tool reference](tool-reference.md).
-
-An enabled `"all"` policy with an admitted source binding grants MCP Resources,
-including for Managed Python. One or more grants automatically compose one
-set of three native Tools `list_mcp_resources`, `list_mcp_resource_templates`,
-and `read_mcp_resource`. The helpers use the Agent's frozen grant set. Exact and
-disabled policies grant no Resources, and an independently prepared Workflow or
-hook source does not confer Agent access. The helper names are reserved.
-
-The helper negotiates the source on demand if needed and checks Resources
-support on that transport before dispatch. A peer without Resources reports
-`unsupported` for its source while the frozen helpers remain available. Peers
-with only Resources, empty listings, or only URI templates can serve helpers.
-Admission fetches no resource listings or bodies.
-
-Both list helpers require `server` and accept the peer's optional `cursor`.
-Pass `nextCursor` unchanged to the same server. Reads require `server` and
-`uri`, including expanded templates. Only that peer interprets a `file://` URI.
-Direct access requires direct exposure for both helper group and server.
-Individual tool overrides cannot grant Resources. Large outputs use Client
-paths. Resource contents remain untrusted tool output.
-
-Named and Workflow Agents freeze their own Resources grants and execution bindings.
-An All policy can admit a resource-only source with zero ordinary Tools. Later
-configuration changes affect future admissions. An existing Named Agent retains
-its frozen grants across `send_message` activations.
-
-A Workspace policy replaces the entire User policy for that source, including
-selection, exposure, and exact overrides. Use `disabled` to shadow it. Remove the Workspace
-entry to restore inheritance. An empty source map changes no entries. The Agent
-allowlist is a complete array, default empty. `agent.workflows` is the one
-accumulating unit. The User and Workspace arrays are merged, and each enables
-only the Workflow files its own scope owns. A Global file enabled in User
-`rustx.toml` is enabled in every Workspace that does not shadow it, and a
-Workspace enables its own files. The Workflows page edits it one
-file at a time (`workflow_enabled`). Dispatcher capabilities follow admission
-of those selections. Definition existence never selects a resource.
-
-`agents_md.inherit` defaults to true. Automatic instruction discovery reads
+Automatic instruction discovery reads
 `AGENTS.md` from `~/rustx/.agents/`, then from the resolved Workspace root.
 The global directory stays bound to the User home even with an explicit
 `--config`. Coincident global and Workspace paths contribute only once.
-Setting `inherit = false` excludes both scopes from the prompt.
 All instruction files must be UTF-8; one optional leading BOM is removed.
 Each nonempty file is rendered in the System Prompt as
 `<project_instructions path="/absolute/source/path">` followed by its content
@@ -587,11 +519,9 @@ Root has no child timeout field; it belongs to named profiles.
 
 ### Native Extensions
 
-Select `todo`, `goal`, or `scheduler` under `[agent.tools.native]`.
-All three default to disabled. Named and Workflow Agents can select Todo.
-Goal and Scheduler require Root. Disabling Todo preserves committed lists.
-Disabling Goal disarms pursuit until authorized resume. Disabling Scheduler
-management leaves existing [schedules](scheduler.md) running.
+Root always has Todo, Goal, Job and schedule controls through Code Mode.
+They start with no work queued. Named and Workflow Agents can select Todo.
+Goal and [schedule management](scheduler.md) require Root.
 
 Agent Status supplies eligible Todo reminders, background updates and Code Mode
 changes automatically. Time defaults off. To include local time, set
@@ -602,10 +532,9 @@ enabled = true
 timezone = "Asia/Tokyo"
 ```
 
-Use `tools.mode`, `tools.native` and `context.time` in named Profiles and
-Workflow Agent overrides. Obsolete `codemode`, `builtin`, `derived` and Agent
-`plugins` settings require an explicit rewrite. Automatic repair leaves these
-files unchanged.
+Use [role capabilities](agent-profiles.md#resource-inheritance) to narrow
+the tools a child receives. Review and remove obsolete `agent.agents` and
+tool selector settings manually. Automatic repair leaves those files unchanged.
 
 ### Agent Plugin packages
 
@@ -636,7 +565,7 @@ example uses the same file formats as standalone resources.
 }
 ```
 
-The loader reads `agents/reviewer.toml`, `workflows/release.yaml` and
+The loader reads `agents/reviewer.md`, `workflows/release.yaml` and
 `hooks/check.toml` relative to the package. Lists, category and bundled Lucide
 icon are optional. Undeclared files stay private to the package. Each agent,
 workflow or hook name
@@ -653,7 +582,7 @@ Supply a `server.py` exporting a FastMCP instance called `mcp` and a
 and single internal hyphens for the package name. Choose a name distinct
 from every server in `mcp.json`. The Execution Client prepares this package
 from the retained plugin release when it starts the server. Configure
-exposure and approval rules for `plugin:cad:geometry` in Plugins. Omit
+approval rules for `plugin:cad:geometry` in Plugins. Omit
 `permissions.toml` from bundled Python packages. The exclusion
 `mcp:geometry` disables this package independently.
 
@@ -661,10 +590,8 @@ Manage these resources in Plugins. The package switch preserves individual
 choices. For example, `disabled_resources = ["agent:reviewer", "hook:check"]`
 in `[plugin_packages.cad]` leaves the workflow enabled. Use `workflow:release`
 to disable it too. A workflow still needs all of its dependencies to pass
-admission. `skill:review` excludes a skill when the root selects all skills.
-With an exact root selection the Web skill switch edits that list. In the TUI,
-package exclusions and root selection are separate actions. `mcp:tools` stops
-the bundled server without changing its exposure, tool selection or permissions.
+admission. `skill:review` excludes one skill. `mcp:tools` pauses the bundled
+server while preserving its permissions.
 
 A Workspace entry containing only `disabled_resources` excludes those components
 from the inherited User package. It leaves the source, permissions and hook
@@ -692,11 +619,6 @@ has no package directory and its TOML rejects `plugin_packages`.
 [plugin_packages.cad]
 enabled = true
 
-[agent]
-skills = ["cad:review"]
-
-[agent.tools.sources]
-"plugin:cad:tools" = { exposure = "direct", selection = ["search"] }
 
 [plugin_packages.cad.mcp.tools.tools.search.permissions]
 plan = "ask"
@@ -794,11 +716,14 @@ through numeric storage without changing the decimal value.
 `{ mode = "window", seconds = N }`. Meaningful progress can satisfy an
 idle window but cannot extend a hard deadline.
 
-Bash waits in the foreground for 120 seconds by default. Set
-`timeout_seconds` to override the foreground wait. A process still running at the threshold
-continues as a Job. `run_in_background: true` skips the wait. Background Bash
-has no default deadline. Code Mode has no default script timeout. Its optional
-first-line `timeout_seconds` bounds only work the script still owns. See
+Direct Bash waits 120 seconds by default. With background access, a running
+command can become a Job after that wait. Use `run_in_background: true` to
+request a Job immediately. Neither wait limits an accepted Job.
+
+For foreground-only Agents and Bash inside Code Mode, `timeout_seconds` is a
+command deadline. It defaults to 120 seconds. Fixed Bash workflow nodes require
+an explicit value. An earlier host or parent deadline wins. Script expiry stops
+work the script still owns. It cannot stop a Job already handed off. See
 [Jobs and Agents](jobs-and-agents.md).
 
 Initial MCP readiness uses a separate native policy in `rustx.toml`:
@@ -982,22 +907,20 @@ units; there is no recursive TOML merge.
 
 | Domain | Atomic replacement unit | Explicit empty behavior |
 | --- | --- | --- |
-| Independent scalars | `agent_id`, `approval_mode`, Root `description` individually | Empty strings undergo the field's validation |
+| Independent scalars | `agent_id`, `approval_mode`, Root `description` individually | Workspace settings preserve User approval limits and disabled tool entries. Empty strings undergo the field's validation |
 | Providers | Complete `providers.<name>` | An incomplete Provider fails; `{}` map replaces no identities |
 | Models | Complete `models.<name>` | An incomplete Model fails; `{}` map replaces no identities |
 | Root model | Complete `agent.model` | Missing required model fails; optional members use domain defaults |
-| Native selection | Each `agent.tools.native` entry | Omission inherits. `disabled` denies access |
-| Tool mode | `agent.tools.mode` | Omission inherits |
-| MCP source policy | Complete `agent.tools.sources.<server>` object | `exposure = "disabled"` shadows inherited access. Removing the entry restores inheritance. |
-| Python source policy | Complete `agent.tools.sources."python:<package>"` object | Same as MCP source policy. |
-| Skill visibility | Complete `agent.skills` value | `[]` exposes none; `"all"` exposes valid eligible packages |
+| Ordinary MCP methods | `mcp_servers.<id>.selection` in `.agents/mcp.toml` | Omit for permitted methods or list exact raw names |
+| MCP resources | `mcp_servers.<id>.resources` | Off by default |
+| Skill discovery | Workspace package replaces User package by name | An invalid override keeps its name |
 | Time | Complete `agent.context.time` preference | Omission inherits, an empty table disables time |
 | Agent Plugin packages | Complete `plugin_packages.<binding>` object | `enabled = false` shadows the lower binding |
-| Agent delegation | Complete `agent.agents` array | `[]` permits no named Agents and composes no Agent controls |
-| Workflow enablement | `agent.workflows` array, merged across User and Workspace | `[]` adds none; it never disables a Global Workflow |
-| Project guidance | Complete `agent.agents_md` object | `{}` uses inherit=true |
-| Model timeouts | Complete `model_timeout_policy` object | `{}` restores product defaults |
-| Tool deadlines | Complete `tool_deadline_policy` object | `{}` restores product defaults |
+| Agent delegation | Built-ins and discovered Markdown roles | Omit `profile` to select `general-purpose` |
+| Workflows | Whole YAML file by id | A Workspace definition shadows the User definition |
+| Instructions | Append Workspace guidance after User guidance | Removing Workspace guidance leaves User guidance intact |
+| Model timeouts | Each `model_timeout_policy` field | Omitted fields inherit |
+| Tool deadlines | Each `tool_deadline_policy` field | Omitted fields inherit |
 | Initial MCP readiness wait | Complete `mcp_startup_policy` object | `{}` restores the 15-second product default |
 | Runtime child capacity | Complete `subagents` object | `{}` restores product defaults |
 | Environment | One `environment.<variable>` string | Empty string is an authored empty value; `{}` replaces no identities |
@@ -1043,32 +966,26 @@ for the CLI overrides and SSH forwarding.
 For every Agent, Workflow, Python package and MCP identity, the Workspace
 definition shadows the complete User definition. Shadow selection occurs before
 validation. An invalid Workspace duplicate never restores a valid User duplicate.
-Unused invalid resources yield bounded ordered diagnostics; selecting an invalid
-resource fails the typed resolution or admission operation. A malformed collection
-whose identities cannot be read cannot expose lower definitions through fallback.
+A broken named Agent remains visible in diagnostics. Ordinary chat stays
+available, and actions that require the broken definition remain unavailable.
+If a collection cannot be enumerated, rustX withholds potentially shadowed
+definitions of that kind.
 
 Skills are discovered from `<workspace>/.agents/skills` and
-`~/rustx/.agents/skills`, in that order. Collection and instruction symlinks
-may resolve outside these directories. The first valid definition of a name wins. The root Agent advertises eligible Skills
-by default, with exact selections and `[]` available in `agent.skills`.
+`~/rustx/.agents/skills`. A Workspace definition takes precedence even if
+it is invalid or paused. The root Agent advertises eligible Skills automatically.
 The system prompt includes names, descriptions, and real instruction paths
 when Read or Bash is available. Skill bodies and supporting files are read on
 demand. `disable-model-invocation: true` keeps a Skill in the management catalog
 and out of the automatic prompt. Child Agents receive frozen Skill metadata.
 See [Skill discovery](skill-discovery.md).
 
-Named Agents use complete TOML profiles at `agents/<name>.toml` with description,
-instructions, optional model selection, tools, skills, hooks, plugins,
-project guidance and optional `timeout_seconds`. See
-[resource inheritance](agent-profiles.md#resource-inheritance) for group switches
-and exceptions. There is no `worktree` table:
-every Agent runs in the Session's shared workspace, and an authored `worktree`
-table is refused (#462). See [`agent.schema.json`](../schemas/agent.schema.json).
-There is no Root Tool or Plugin ceiling. Root's explicit `agent.agents` array
-controls whether delegation is allowed. Omitted child model means the invoking
-Attempt's already-frozen effective model, including deliberate Session selection.
-It never rereads the current Root default. Child admission freezes the complete
-profile and generation. Existing child-scope restrictions remain domain-owned.
+Custom roles live in `.agents/agents/<name>.md`. Supply a YAML description
+and a Markdown body. Display names and capability lists are optional.
+See [Agent roles](agent-profiles.md) for the two immutable built-ins, the
+capability categories and the [frontmatter schema](../schemas/agent.schema.json).
+Each Agent inherits the invoking Attempt’s frozen effective model and runs in
+the Session’s shared workspace. A role cannot override the model or deadline.
 
 Standalone MCP definitions live in `.agents/mcp.toml`. Agent Plugin packages declare their own servers in `mcp.json`.
 
@@ -1131,8 +1048,7 @@ preparation. Code Mode alone never gates the first request on discovery. Direct 
 complete catalog, which may be empty. Direct Exact also requires every selected
 name from its configured source. Missing credentials, failed discovery, timeout,
 or a missing selected name rejects the candidate before the first model request.
-Named Agents prepare their own Direct selections at invocation and reject an
-incomplete child before it starts. Workflow Tool nodes and MCP hooks apply their
+A role can use available inherited extensions. Workflow Tool nodes and MCP hooks apply their
 own admission rules. Unselected sources perform no initialization.
 
 Deadline expiry cancels and retires pending source preparation. An expired source
@@ -1276,13 +1192,13 @@ its exact bytes, so a name that is not UTF-8 — where the operating system and
 filesystem allow one — is written like any other. The App Server process
 bindings still require a lossless UTF-8 representation for the JSON protocol.
 
-Workflow and plugin membership switches show the latest choice while a save is
+Plugin switches show the latest choice while a save is
 pending. The Web Console starts the first write immediately and keeps the last
 choice for each item. Concurrent edits to the same document wait for the previous
 receipt. A missing receipt requires a fresh observation before another write.
 Built-in tool settings remain local until Save. Cancel discards those drafts.
 
-A successful membership write publishes a User or Workspace revision. Each
+Saving a workflow or changing plugin membership publishes a User or Workspace revision. Each
 Session checks those revisions when it next has work to admit. An application
 failure belongs to the Session and leaves the saved source intact. Queued work
 stays blocked until the capabilities apply. Correct the source or retry with
@@ -1322,7 +1238,7 @@ change fact makes explicit.
 
 Whether a model or catalog edit reaches an existing Session at all is decided by
 the effective invocations an Attempt of that Session would freeze — its primary
-and explicit auxiliary selections and those of its admitted named Agents — resolved
+and explicit auxiliary selections — resolved
 exactly as admission resolves them: provider endpoint and credential source,
 wire model, protocol, limits, compat, effective capabilities, the resolved
 Profile, output budget and request parameters. An omitted
@@ -1340,12 +1256,8 @@ Session's own configured Model or Profile is one the new catalog no longer
 admits: the catalog is what the replacement is chosen from, and a stale Session
 selection never makes a valid catalog unpublishable. The Provider unit settles on
 its own: an Instructions, context or Capability change in the same generation
-neither holds it back nor is committed by it. That includes the named Agents Root
-admits and their definitions, which are the Capability unit's until it commits: a
-newly admitted Agent is not an invocation of the committed closure, and an Agent
-naming no model inherits the invoking Attempt's. What publication must preserve
-is each committed Agent's own explicit selection, which resolves against the
-published catalog. Those units are then prepared as
+neither holds it back nor is committed by it. Role definitions belong to the Capability unit.
+All roles inherit the invoking Attempt’s effective model. Those units are then prepared as
 usual against the binding just published, and their candidate commits at the
 next safe boundary like any other. An explicit selection committed meanwhile
 recaptures the generation over the new selection; the older staged candidate's
@@ -1360,10 +1272,8 @@ against exactly that catalog, never unpublished sources. An admitted Attempt
 keeps the snapshot and registry it froze. A failed or overtaken generation never
 publishes, so the last good catalog remains the authority; a catalog the source
 document cannot validate fails that generation's context units with it. When the
-edit changes an invocation the Session can still resolve — its own, or what an
-committed named Agent's explicit selection resolves to — the catalog arrives with
-that change's commit,
-together with any capability or context change of the same generation. A cold
+edit changes an invocation the Session can still resolve, the catalog arrives
+with that change’s commit, together with any capability or context change of the same generation. A cold
 Session receives the catalog when it next becomes resident. New Sessions start
 from the Workspace's published creation catalog. A typed settings edit can
 publish a validated catalog and default for new Sessions at the source commit,
@@ -1525,21 +1435,18 @@ coerces or invents a value.
 | --- | --- |
 | Field unknown to its closed schema object — including inside policy, approval, security, plugin or isolation objects | The field and its value are deleted; there is no semantic exemption |
 | Unknown configuration table | The table is deleted; unrelated tables stay |
-| Unknown or non-selectable key in `agent.tools.native` | Remove the invalid key and report its owner or validation reason |
+| Obsolete Root tool configuration | Review access and rewrite manually. Repair preserves the file |
 | Obsolete `native_tools` / `mcp_tool_policies` overlay | That unknown top-level table is deleted |
 | Invalid TOML syntax, wrong type or value of a known field, missing required facts, broken Provider/Model references, invalid `request_params` JSON, `app_server` in a Workspace, any other remaining failure | Nothing is edited; the source is unchanged and reported `unresolved` |
 
 Eligibility comes from the generated source schema of `RuntimeLayer`
 (`schemas/rustx.schema.json`): only keys of closed objects
 (`additionalProperties: false`) are fields. Declared open maps — Provider,
-Model and Profile identities, `agent.tools.sources`, `environment` — hold
+Model and Profile identities, `environment` — hold
 authored identities, never unknown fields, and the JSON inside `request_params`
 is an opaque string that is never entered. A union is entered only through the
 one alternative that admits the authored shape, so an unknown `mode` tag
-selects nothing and nothing beneath it is touched. Tool entries are classified
-by the native Tool domain itself (the Agent control vocabulary, the extension
-plane and the definitions a root profile can select), which is also the owner
-of the strict `agent.tools.native` validation.
+selects nothing and nothing beneath it is touched.
 
 Candidate construction uses `toml_edit` in one finite pass over one exact byte
 revision: comments, formatting, quoting, secrets and every unrelated value stay as
@@ -1834,22 +1741,23 @@ current layout explicitly; retain old development data separately if needed.
 ## Child authority across activation boundaries
 
 An Agent keeps its resolved Profile, resources, bindings, and workspace across
-`send_message` resume. New Activations capture current permissions. A newly
+`agent__send` resume. New Activations capture current permissions. A newly
 applicable Deny can block a call even when the Agent retained the tool.
 `subagents.max_concurrent` sets a positive limit on simultaneous child activations and defaults to four. Inactive durable identities consume no slots. Choose a value that fits the host’s process and memory capacity. Job controls and Agent controls are
 separate fixed foreground control Tools. See [Jobs and Agents](jobs-and-agents.md).
 
-### Automatic Agent controls (#462)
+### Automatic Agent controls
 
-`subagent`, `list_agents`, `send_message`, `wait_agent` and `interrupt_agent` are
-a Root Agent group. The runtime supplies it when `agent.agents` admits at least
-one valid named Agent. Workflow dependencies and unselected definitions do
-not authorize delegation. Named and Workflow children cannot delegate.
+Root can use `agent__spawn`, `agent__list`, `agent__send`, `agent__answer` and
+`agent__stop` through Code Mode. These controls are available even with zero
+custom roles. Children cannot delegate.
 
-Bash and delegation share Job controls. Direct mode exposes supervision
-directly. Hybrid and Code Only expose it through scripts. Removing the last
-admission prevents new launches. Running work retains inspection and stop
-controls, including `wait_agent` and `interrupt_agent` for active delegates.
+### Bash access for named Agents
+
+Set `capabilities: [terminal]` for foreground Bash. Choose
+`capabilities: [terminal, background]` to request background execution and
+the complete Job control group. Removing a grant affects new admissions.
+The original owner and Root can still inspect and stop running Jobs.
 
 ## Image Tool and Bash presentation (#412)
 
@@ -1885,11 +1793,6 @@ output_modalities = ["text"]
 
 [agent.model]
 model = "vision"
-
-[agent.tools.native]
-todo = "direct"
-read = "direct"
-bash = "direct"
 ```
 
 ### MCP settings observation

@@ -1,22 +1,21 @@
-import type { ReactNode } from 'react';
-import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v104';
+import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v106';
 import { useTranslation } from '../../../locale/react';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { CardMenu } from '../../../presentation/catalog/CardMenu';
 import type { CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { transferActions } from '../shared/ResourceTransfer';
-import { IconEditOutline16 } from '../../../presentation/primitives/icons';
-import { ResourceAvailability } from '../shared/ResourceAvailability';
-import { CatalogItem, CatalogGroup } from '../../../presentation/catalog/CatalogItem';
+import { IconEditOutline16, IconAgentPresetOutline16 } from '../../../presentation/primitives/icons';
+import { Button } from '@/components/ui/button';
+import { profileLabel } from '../../../bindings/agent-profiles';
+import { CapabilitySummary } from './Capabilities';
+import { CatalogItem, CatalogGroup, CatalogPanel } from '../../../presentation/catalog/CatalogItem';
 import { standaloneEntries } from '../shared/inventory';
-import { AgentIcon } from './AgentIcon';
 
-export function SubagentList({ source, scope, revision, query, group, view, onOpen, onTransfer, transferDisabled, workspaceAvailability, canOverride, onOverride }: {
+export function SubagentList({ source, scope, query, group, view, onOpen, onTransfer, transferDisabled, canOverride, onOverride }: {
   canOverride?: (name: string) => boolean; onOverride?: (name: string) => void;
-  workspaceAvailability?: (name: string, valid?: boolean) => ReactNode;
   group?: string; view: CatalogView; transferDisabled?: boolean;
   onTransfer?: (scope: SourceScope, name: string, revision: string, operation: TransferOperation) => void;
-  source: SourceSettings; scope: SourceScope; revision?: string; query: string; onOpen: (name: string) => void;
+  source: SourceSettings; scope: SourceScope; query: string; onOpen: (name: string) => void;
 }) {
   const tx = useTranslation();
   const documents = new Map(source.agents.map(agent => [`${agent.scope}:${agent.name}`, agent.source]));
@@ -24,16 +23,15 @@ export function SubagentList({ source, scope, revision, query, group, view, onOp
   const entries = standaloneEntries(source, scope, 'agent', 'owned').map(entry => {
     const document = documents.get(`${entry.owner}:${entry.name}`);
     return { ...entry, document, profile: document?.authored };
-  }).filter(({ name, profile }) => `${name} ${profile?.description ?? ''} ${profile?.model?.model ?? ''}`.toLocaleLowerCase().includes(needle));
+  }).filter(({ name, profile }) => `${name} ${profile?.description ?? ''} ${profile?.name ?? ''}`.toLocaleLowerCase().includes(needle));
   const description = (entry: typeof entries[number]) => entry.valid === false ? tx('resources:subagents.invalid-definition')
     : entry.profile?.description?.trim() || tx('resources:subagents.no-description');
-  const availability = (entry: typeof entries[number]) => workspaceAvailability?.(entry.name, entry.valid) ?? (revision && <ResourceAvailability family="agent" source={source}
-    scope={scope} name={entry.name} valid={entry.valid} revision={revision} />);
-
+  const builtins = group ? [] : source.builtin_agents.filter(({ name, profile }) =>
+    [name, profile.name, profile.description].join(' ').toLocaleLowerCase().includes(needle));
   const menu = (entry: typeof entries[number]) => {
     const authored = entry.document;
     return <CardMenu label={tx('resources:card.actions', { p0: entry.name })}
-      items={[{ id: 'edit', label: tx('resources:card.edit'), icon: <IconEditOutline16 /> },
+      items={[{ id: 'edit', label: tx(group ? 'settings:catalog.edit-original' : 'resources:card.edit'), icon: <IconEditOutline16 /> },
         ...(canOverride?.(entry.name) ? [{ id: 'override', label: tx('resources:card.override'), icon: <IconEditOutline16 /> }] : []),
         ...(onTransfer ? transferActions(tx, scope, !!transferDisabled || !authored?.authored) : [])]}
       onSelect={action => {
@@ -42,12 +40,36 @@ export function SubagentList({ source, scope, revision, query, group, view, onOp
         else if (authored) onTransfer?.(scope, entry.name, authored.revision, action === 'copy-scope' ? 'copy' : 'move');
       }} />;
   };
-  if (!entries.length && (needle || !group)) return group ? null : <p className={catalogCss.state}>{tx(needle ? 'resources:no-results' : 'resources:empty')}</p>;
-  const title = group ?? tx(scope === 'user' ? 'resources:scope.global' : 'resources:scope.workspace');
-  return <CatalogGroup label={title} count={entries.length} view={view}
-    empty={<p role="status">{tx('resources:empty')}</p>}>
-    {entries.map(entry => <CatalogItem key={entry.name} name={entry.name}
-      icon={<AgentIcon size={18} icon={entry.profile?.icon} />} description={description(entry)} diagnostic={entry.diagnostics[0]}
-      onOpen={() => onOpen(entry.name)} controls={<>{availability(entry)}{menu(entry)}</>} />)}
-  </CatalogGroup>;
+  if (!entries.length && !builtins.length && (needle || group)) return group ? null : <p className={catalogCss.state}>{tx('resources:no-results')}</p>;
+  const reserved = (name: string) => source.builtin_agents.some(builtin => builtin.name === name);
+  const routes = source.prospective_resources?.agents.explore?.routes.native;
+  const searchUnavailable = routes && !['read', 'grep', 'find', 'ls'].some(id =>
+    routes[id]?.direct === 'allowed' || routes[id]?.script === 'allowed');
+  return <>
+    {(!needle || entries.length > 0) && <CatalogGroup label={group ?? tx('resources:subagents.installed')} count={entries.length} view={view}
+      empty={null}>
+      {entries.map(entry => <CatalogItem key={entry.name} name={entry.profile?.name || entry.name}
+        subtitle={entry.profile?.name ? entry.name : entry.shadowed ? tx('settings:catalog.overrides', { p0: entry.shadowed }) : undefined}
+        icon={<IconAgentPresetOutline16 size={18} />} description={description(entry)}
+        diagnostic={entry.document?.diagnostic ?? entry.diagnostics[0]}
+        onOpen={reserved(entry.name) ? undefined : () => onOpen(entry.name)}
+        controls={reserved(entry.name) ? undefined : entry.valid === false
+          ? <Button size="sm" variant="outline" onClick={() => onOpen(entry.name)}>{tx('resources:subagents.repair')}</Button>
+          : menu(entry)} />)}
+    </CatalogGroup>}
+    {builtins.length > 0 && <CatalogGroup label={tx('resources:subagents.builtin')} count={builtins.length} view={view} empty={null}>
+      {builtins.map(({ name, profile }) => <CatalogItem key={name} name={profileLabel(name, tx)}
+        subtitle={tx(name === 'explore' ? 'resources:subagents.read-only' : 'resources:subagents.default')}
+        icon={<IconAgentPresetOutline16 size={18} />} description={profile.description}
+        diagnostic={name === 'explore' && searchUnavailable ? tx('resources:subagents.no-search') : undefined}
+        disclosure={{ label: profileLabel(name, tx), content: <CatalogPanel>
+          <div className="grid gap-3 text-sm">
+            <code>{name}</code>
+            <span>{profile.description}</span>
+            <span className="whitespace-pre-wrap">{profile.instructions}</span>
+            <span className="text-muted-foreground">{tx('resources:subagents.inherit-model')} · <CapabilitySummary value={profile.capabilities}/></span>
+          </div>
+        </CatalogPanel> }} />)}
+    </CatalogGroup>}
+  </>;
 }

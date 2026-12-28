@@ -1,12 +1,12 @@
 import { useReadSnapshot } from '../useReadSnapshot';
 import { useRef, useState } from 'react';
-import type { CanonicalContentLocator, CheckpointPage, ContentBinding, ForegroundToolExecution, ToolResultContent } from '../../../../protocol/app-server/v104';
+import type { CanonicalContentLocator, CheckpointPage, ContentBinding, ForegroundToolExecution, ToolResultContent } from '../../../../protocol/app-server/v106';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
 import { canonicalLocatorKey, checkpointReadCutKey, entryReadCut, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
 import { PagedOriginal, readContentText } from '../../client/content-text';
 import { codeModeDomain } from '../../../../protocol/app-server/code-mode';
 import type { TraceFieldReader } from '../../client/trace';
-import { CollectionView, readTraceBlocks } from '../../client/trace-content';
+import { CollectionView, readTraceBlocks, readTraceJsonHeader } from '../../client/trace-content';
 import { childHistoryReadCut, observationSourceIdentity, useContentSource, useObservationSource } from './ObservationSource';
 
 type Source = NonNullable<ReturnType<typeof useObservationSource>>;
@@ -54,10 +54,13 @@ export function codeModeReader(source: Source, tool: ForegroundToolExecution) {
   };
   const occurrence = async (open: boolean, current: () => boolean, view: CollectionView) => {
     const { tool: original, page } = await readToolOccurrence(fixed, tool.occurrence.locator, tool.block_index, current, frozen);
-    if (!open || !original.committed_result_deferred || !original.committed_result) return original;
-    const blocks = await readTraceBlocks({ value, content,
-      page: (_cut, domain, offset, owns) => readMessageObservation(fixed, domain, offset, 32, owns, frozen),
-    }, page.read_cut, page.collections ?? [], current, undefined, undefined, view);
+    if (!original.committed_result_deferred || !original.committed_result) return original;
+    const reader: TraceFieldReader = { value, content,
+      page: (_cut, domain, offset, owns) => readMessageObservation(fixed, domain, offset, open ? 32 : 1, owns, frozen),
+    };
+    const blocks = open
+      ? await readTraceBlocks(reader, page.read_cut, page.collections ?? [], current, undefined, undefined, view)
+      : await readTraceJsonHeader(reader, page.read_cut, page.collections ?? [], current);
     if (!blocks) return original;
     const result = blocks.map((block): ToolResultContent => {
       if (block.type === 'text') return { type: 'text', text: block.text.text };
@@ -66,7 +69,7 @@ export function codeModeReader(source: Source, tool: ForegroundToolExecution) {
       if (block.type === 'file') return { type: 'file', artifact_id: block.artifact.artifact_id, name: block.artifact.name, mime_type: block.artifact.mime_type };
       throw Error('Unexpected Code Mode result block.');
     });
-    return { ...original, committed_result: { ...original.committed_result, content: result }, committed_result_deferred: false };
+    return { ...original, committed_result: { ...original.committed_result, content: result }, committed_result_deferred: !open };
   };
   return { value, occurrence, page: (offset: number, limit: number, current: () => boolean) =>
     readMessageObservation(fixed, domain, offset, limit, current, frozen) };

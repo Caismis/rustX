@@ -5,7 +5,7 @@ import { cfg3Client, cfg3Host } from './cfg3-fixture';
 import { cfg3Effective, cfg3Source } from './cfg3-data';
 import { chooseOption, enableWorkspaceCustomization, openSettingsPage, renderEditor, settingsReady, SettingsSurface } from './settings-harness';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
-import { ModelsPage } from '../src/app/settings/models/ModelsPage';
+import { AgentPage } from '../src/app/settings/agent/AgentPage';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
 
 afterEach(cleanup);
@@ -295,8 +295,8 @@ it('keeps auxiliary model settings editable after the primary model is removed',
   const authored = source.user.authored!;
   authored.models = { main: cfg3Effective().document.models!.main };
   authored.agent = { model: { model: 'removed', auxiliary: { mode: 'explicit', model: 'main' } } };
-  const { writes } = await renderEditor(<ModelsPage client={cfg3Client().client} target={userSettingsTarget}
-    source={source} scope="user" revision={source.user.revision} models={['main']} profiles={{}} onFocus={() => {}} />,
+  const { writes } = await renderEditor(<AgentPage source={source} scope="user"
+    config={{ ...source.user, document: source.user.authored! }} models={['main']} profiles={{}} />,
   { source, context: source });
   const form = within(screen.getByRole('form', { name: 'Default model' }));
   fireEvent.click(form.getByRole('button', { name: 'Auxiliary models' }));

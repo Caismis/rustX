@@ -15,6 +15,7 @@ pub(super) const REMOVED_CONTEXT_DIAGNOSTIC: &str = "remove the obsolete [contex
 
 pub(super) enum RuntimeLayerParseFailure {
     RemovedContext,
+    RemovedPolicy(&'static str),
     ObsoleteTools,
     Invalid(crate::toml_authoring::ParseFailure),
 }
@@ -23,13 +24,36 @@ impl RuntimeLayerParseFailure {
     pub(super) fn into_detail(self) -> String {
         match self {
             Self::ObsoleteTools => OBSOLETE_TOOLS_DIAGNOSTIC.to_owned(),
+            Self::RemovedPolicy(key) => removed_policy_diagnostic(key),
             Self::RemovedContext => REMOVED_CONTEXT_DIAGNOSTIC.to_owned(),
             Self::Invalid(error) => error.into_detail(),
         }
     }
 }
 
-pub(super) const OBSOLETE_TOOLS_DIAGNOSTIC: &str = "replace agent.tools.codemode with agent.tools.mode (direct, hybrid or code_only). Move agent.tools.builtin and agent.plugins tool choices to agent.tools.native. Remove agent.tools.derived and configure time under agent.context.time";
+pub(super) const OBSOLETE_TOOLS_DIAGNOSTIC: &str = "Remove agent.tools and agent.plugins from rustx.toml. Root tools are built in. Review MCP selection and resource access in .agents/mcp.toml first.";
+
+pub(super) fn removed_policy(document: &toml_edit::DocumentMut) -> Option<&'static str> {
+    let agent = document.get("agent")?.as_table_like()?;
+    if agent.contains_key("agents") {
+        Some("agent.agents")
+    } else if agent.contains_key("skills") {
+        Some("agent.skills")
+    } else if agent.contains_key("agents_md") {
+        Some("agent.agents_md.inherit")
+    } else {
+        None
+    }
+}
+
+pub(super) fn removed_policy_diagnostic(key: &str) -> String {
+    if key == "agent.agents" {
+        return "agent.agents was removed. Review the discovered Markdown roles in .agents/agents before removing this restriction from rustx.toml.".into();
+    }
+    format!(
+        "{key} was removed. Review discovered skills and both AGENTS.md files before manually removing the obsolete policy from rustx.toml."
+    )
+}
 
 pub(super) fn has_obsolete_tools(document: &toml_edit::DocumentMut) -> bool {
     let Some(agent) = document
@@ -38,15 +62,7 @@ pub(super) fn has_obsolete_tools(document: &toml_edit::DocumentMut) -> bool {
     else {
         return false;
     };
-    agent.contains_key("plugins")
-        || agent
-            .get("tools")
-            .and_then(toml_edit::Item::as_table_like)
-            .is_some_and(|tools| {
-                ["builtin", "derived", "codemode"]
-                    .iter()
-                    .any(|key| tools.contains_key(key))
-            })
+    agent.contains_key("plugins") || agent.contains_key("tools")
 }
 
 pub(super) fn has_removed_context(document: &toml_edit::DocumentMut) -> bool {
@@ -57,6 +73,9 @@ pub(super) fn parse_runtime_layer(bytes: &[u8]) -> Result<RuntimeLayer, RuntimeL
     if let Ok(text) = std::str::from_utf8(bytes)
         && let Ok(document) = text.parse::<toml_edit::DocumentMut>()
     {
+        if let Some(key) = removed_policy(&document) {
+            return Err(RuntimeLayerParseFailure::RemovedPolicy(key));
+        }
         if has_removed_context(&document) {
             return Err(RuntimeLayerParseFailure::RemovedContext);
         }
@@ -135,8 +154,8 @@ pub struct RuntimeLayer<P = crate::model::authoring::Provider, E = AuthoredEnvir
     pub providers: Option<BTreeMap<String, P>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_packages: Option<super::plugin_resources::PluginPackageLayers>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hooks: Option<Vec<crate::runtime::hooks::HookRule>>,
+    #[serde(skip)]
+    pub(crate) hooks: Option<Vec<crate::runtime::hooks::HookRule>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_grants: Option<Vec<crate::runtime::hooks::WorkspaceHookGrant>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,32 +249,13 @@ pub struct McpStartupPolicyLayer {
     pub wait_timeout_seconds: Option<Seconds>,
 }
 partial!(AgentProfileLayer {
-    description: String, model: ModelLayer,
-    tools: ToolsLayer,
-    skills: crate::runtime::agent_profile::AgentSkillSelection,
-    context: ContextLayer,
-    agents: Vec<crate::runtime::subagent::SubagentName>,
-    workflows: Vec<crate::runtime::workflow::WorkflowId>,
-    agents_md: super::config::AgentProjectInstructionsDocument
-});
-partial!(ToolsLayer {
-    mode: crate::capabilities::selection::CodeMode,
-    native: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
-    sources: BTreeMap<crate::capabilities::ToolSourceId, crate::capabilities::selection::SourcePolicyDocument>
+    description: String,
+    model: ModelLayer,
+    context: ContextLayer
 });
 partial!(ContextLayer {
     time: crate::extensions::TimePreference
 });
-impl ToolsLayer {
-    #[must_use]
-    pub fn resolve(self) -> crate::capabilities::selection::ToolSelectionDocument {
-        crate::capabilities::selection::ToolSelectionDocument {
-            mode: self.mode.unwrap_or_default(),
-            native: self.native.unwrap_or_default(),
-            sources: self.sources.unwrap_or_default(),
-        }
-    }
-}
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelLayer {
@@ -416,9 +416,22 @@ impl AuxiliaryModelAuthoring {
 
 /// Secret-field presence is retained even for empty tables, so project authority
 /// cannot be widened by replacing an authored empty table with a default map.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpAuthoring {
+    /// Workspace restriction on an existing personal service.
+    #[serde(default)]
+    pub inherit: bool,
+    /// Raw ordinary method names. An empty set reserves the service for independent uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<std::collections::BTreeSet<String>>,
+    /// Allow MCP resource operations and application reads.
+    #[serde(default)]
+    pub resources: bool,
+    /// Suspend every operation on this service.
+    #[serde(default)]
+    pub paused: bool,
+
     /// HTTP authentication. Never contains a raw credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<crate::mcp_oauth::McpAuth>,
@@ -450,6 +463,9 @@ pub struct McpAuthoring {
 impl McpAuthoring {
     pub(super) fn resolve(self) -> McpServerDocument {
         McpServerDocument {
+            paused: self.paused,
+            resources: self.resources,
+            selection: self.selection,
             auth: self.auth,
             oauth_home: None,
             description: self.description,
@@ -480,40 +496,8 @@ macro_rules! replace_units {
 impl AgentProfileLayer {
     fn overlay(&mut self, layer: Self, origin: &Origin, origins: &mut Origins) {
         replace_units!(self, layer, "agent.", origin, origins;
-            description, model, skills,
-            agents, agents_md
+            description, model
         );
-        if let Some(ids) = layer.workflows {
-            let target = self.workflows.get_or_insert_default();
-            if matches!(origin, Origin::Session { .. }) {
-                target.clear();
-            }
-            let lower = target.len();
-            for id in ids {
-                if !target[..lower].contains(&id) {
-                    target.push(id);
-                }
-            }
-            origins.insert("agent.workflows".into(), origin.clone());
-        }
-        if let Some(tools) = layer.tools {
-            let target = self.tools.get_or_insert_default();
-            replace_units!(target, tools, "agent.tools.", origin, origins; mode);
-            named(
-                &mut target.native,
-                tools.native,
-                "agent.tools.native",
-                origin,
-                origins,
-            );
-            named(
-                &mut target.sources,
-                tools.sources,
-                "agent.tools.sources",
-                origin,
-                origins,
-            );
-        }
         if let Some(context) = layer.context {
             let target = self.context.get_or_insert_default();
             replace_units!(target, context, "agent.context.", origin, origins; time);
@@ -590,10 +574,6 @@ impl RuntimeLayer {
         for path in [
             "agent_id",
             "approval_mode",
-            "agent.tools",
-            "agent.tools.native",
-            "agent.tools.mode",
-            "agent.skills",
             "agent.model.model",
             "agent.model.profile",
             "agent.model.request_params",
@@ -606,8 +586,6 @@ impl RuntimeLayer {
             "mcp_startup_policy.wait_timeout_seconds",
             "agent.context.time",
             "subagents.max_concurrent",
-            "agent.agents",
-            "agent.workflows",
         ] {
             let mut parent = path;
             let mut owner = Origin::Builtin;
@@ -625,11 +603,30 @@ impl RuntimeLayer {
         map(origins, "mcp_servers", config.mcp_servers.keys());
     }
 
-    pub fn overlay(&mut self, layer: Self, origin: &Origin, origins: &mut Origins) {
+    pub fn overlay(&mut self, mut layer: Self, origin: &Origin, origins: &mut Origins) {
+        if matches!(origin, Origin::Workspace { .. }) {
+            use crate::runtime::ApprovalMode::{Automatic, FullAccess, Plan};
+            let ceiling = self.approval_mode.unwrap_or_default();
+            if matches!(
+                (ceiling, layer.approval_mode),
+                (Plan, Some(Automatic | FullAccess)) | (Automatic, Some(FullAccess))
+            ) {
+                layer.approval_mode = None;
+            }
+        }
         replace_units!(self, layer, "", origin, origins;
-            agent_id, approval_mode, hook_grants, phase_budget_seconds,
-            model_timeout_policy, tool_deadline_policy, mcp_startup_policy, subagents
+            agent_id, approval_mode, hook_grants, phase_budget_seconds, mcp_startup_policy, subagents
         );
+        if let Some(timeout) = layer.model_timeout_policy {
+            let target = self.model_timeout_policy.get_or_insert_default();
+            replace_units!(target, timeout, "model_timeout_policy.", origin, origins;
+                response_start_timeout_seconds, stream_idle_timeout_seconds);
+        }
+        if let Some(deadline) = layer.tool_deadline_policy {
+            let target = self.tool_deadline_policy.get_or_insert_default();
+            replace_units!(target, deadline, "tool_deadline_policy.", origin, origins;
+                hard_deadline_seconds, idle_liveness_seconds);
+        }
         if let Some(rules) = layer.hooks {
             let destination = self.hooks.get_or_insert_default();
             for mut rule in rules {
@@ -725,15 +722,9 @@ impl RuntimeLayer {
         }
         if let Some(layer) = self.agent {
             let mut profile = config.agent;
-            apply!(layer, profile, description, agents, workflows, agents_md);
-            if let Some(tools) = layer.tools {
-                profile.tools = tools.resolve();
-            }
+            apply!(layer, profile, description);
             if let Some(time) = layer.context.and_then(|context| context.time) {
                 profile.extensions.time = time;
-            }
-            if let Some(skills) = layer.skills {
-                profile.skills = Some(skills);
             }
             config.agent = profile;
         }
@@ -749,7 +740,7 @@ impl RuntimeLayer {
         }
         if let Some(layer) = self.tool_deadline_policy {
             let mut policy = config.tool_deadline_policy;
-            apply!(layer, policy, hard_deadline_seconds);
+            policy.hard_deadline_seconds = layer.hard_deadline_seconds;
             if let Some(idle) = layer.idle_liveness_seconds {
                 policy.idle_liveness_seconds = idle.resolve();
             }
@@ -844,7 +835,11 @@ timezone = "UTC"
             reset.agent.extensions.time.timezone.unwrap(),
             chrono_tz::UTC
         );
-        for field in ["agent.model", "tool_deadline_policy", "agent.context.time"] {
+        for field in [
+            "agent.model",
+            "tool_deadline_policy.idle_liveness_seconds",
+            "agent.context.time",
+        ] {
             assert!(matches!(origins[field], Origin::Workspace { .. }));
         }
     }
@@ -962,7 +957,7 @@ tokens = 256
 "#;
 
     #[test]
-    fn root_and_named_selections_write_json_strings_and_reread_exactly() {
+    fn root_selections_write_json_strings_and_reread_exactly() {
         let config = layer(SELECTION).resolve().unwrap();
         let model = config.initial_model().clone();
         assert_eq!(model.profile.as_ref().unwrap().as_str(), "fast");
@@ -1065,15 +1060,6 @@ tokens = 256
                 assert!(error.contains(&format!("{path} {reason}")), "{error}");
                 assert!(!error.contains("SECRET_VALUE"), "{error}");
                 assert!(!error.contains("9007199254740993"), "{error}");
-                let named = text.replace("agent.model", "model");
-                let error = crate::toml_authoring::parse::<
-                    super::super::config::NamedAgentProfileDocument,
-                >(named.as_bytes())
-                .unwrap_err();
-                assert!(
-                    error.contains(path.strip_prefix("agent.").unwrap()),
-                    "{error}"
-                );
             }
             let text = format!("{prefix}\nrequest_params = {{temperature = 0.7}}\n");
             let error = crate::toml_authoring::parse::<RuntimeLayer>(text.as_bytes()).unwrap_err();

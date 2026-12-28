@@ -466,10 +466,23 @@ pub(crate) fn mcp_authority(
     if !rule.enabled {
         return None;
     }
-    let HookHandler::McpTool { server, .. } = &rule.handler else {
+    let HookHandler::McpTool { server, tool, .. } = &rule.handler else {
         return None;
     };
     let document = config.mcp_servers.get(server)?;
+    if document.paused
+        || matches!(
+            crate::runtime::permission::resolve_resource_permission(
+                document.tools.get(tool).and_then(|entry| entry.permissions),
+                document.permissions,
+                config.approval_mode
+            ),
+            crate::runtime::permission::ResourcePermissionValue::Deny
+                | crate::runtime::permission::ResourcePermissionValue::Ask
+        )
+    {
+        return None;
+    }
     let workspace = config.hook_workspace.as_ref()?;
     let digest = mcp_execution_digest(workspace, server, document, rule);
     if (rule.workspace || document.client_owned || document.workspace_source)

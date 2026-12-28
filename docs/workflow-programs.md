@@ -14,14 +14,16 @@ remain native execution and settlement conformance evidence.
 
 The fixed Workflow architecture (#216–#223) extends the native Workflow foundation (#83). A selected
 Workflow remains one foreground Tool. Canonical discovery reads
-`.agents/workflows/<id>.yaml`; settings expose it through
-`agent.workflows`. Agent nodes reference discovered named Profiles. Static admission
+`.agents/workflows/<id>.yaml`. The effective file supplies a whole-workflow request.
+Agent nodes reference discovered named Profiles. Static admission
 freezes all required capabilities before publication; a block never rediscovers them.
 
 ## Authoring and lexical scope
 
 An executable definition contains `description`, `block`, and trusted `timeout_seconds`
-(default 600 seconds). There is no `workspace` key; authoring one is refused. The root
+(default 3600 seconds). An explicit 600 still means ten minutes. Values from
+0.001 through 86400 seconds support millisecond precision, including 7200.001.
+The compiler rejects a `workspace` key. The root
 block contains an `input` JSON Schema (omitted, it is the empty closed object),
 `nodes`, and `edges`. As in Dify, there is no declared output schema: the
 workflow's result is what its Return nodes return (see below). Exactly one node in each block has `type: start`;
@@ -192,6 +194,7 @@ block:
       arguments:
         type: literal
         value:
+          timeout_seconds: 120
           command: |
             python3 -I -B - <<'PY'
             """Fixed checker. Exit zero means checks ran, not that business checks passed."""
@@ -285,7 +288,8 @@ As Dify's tool node, a Tool node may retry and handle failure. `retry:
 {max_retries: 1..=10, interval_seconds: 0.1..=60}` calls it again after a
 proven-settled `failed` or `timed_out` status; each call is a new invocation
 whose `ToolInvocationId` carries its `retry` ordinal, so it is prepared,
-approved and recorded on its own, and its effects may repeat. `on_error` is
+approved and recorded on its own, and its effects may repeat. A fixed Bash
+timeout skips retries and goes directly to error handling. `on_error` is
 `stop` (the default), `default_value` with a `value` satisfying the result
 schema, or `fail_branch`, which adds a `fail` exit whose value is
 `{error_type, error_message}`, as for a Model. Denial, cancellation, an
@@ -325,8 +329,21 @@ The outer registration freezes one positive finite hard-only total policy
 (`timeout_seconds`, maximum 86400 seconds). Its immutable deadline starts at the outer
 native execution-start frontier, after outer permission approval. All nodes,
 capacity waits and nested permission waits consume it. Steps and progress never
-reset it. Each leaf retains its ordinary frozen hard/eligible idle policy and
-also observes ancestor cancellation. No artificial idle heartbeat is emitted.
+reset it. Parallel branches share elapsed time. After 3510 seconds of a
+default Run, each branch has at most 90 seconds left. A script deadline may
+shorten the Run. A scheduled Run keeps its claim time and frozen duration.
+An Agent activation has at most one hour even inside a longer Run.
+Each leaf observes ancestor cancellation. Fixed builtin Bash accepts only
+`command`, a required `timeout_seconds` and an optional `description`. The timeout
+must be positive with millisecond precision. The editor starts new nodes at
+120 seconds. A requested 300 seconds replaces the generic 120-second fallback.
+An explicit host hard limit and the remaining Run time still cap execution.
+The node reports the effective limit and its source. A timeout stops the
+foreground command and its descendants without creating a Job. Workflow Agents
+follow their own terminal permissions. Collect required Job output with
+`job_output` before submitting a result. A launch receipt alone cannot
+satisfy a dependency. The registry stops unused Jobs before publishing the
+child result and retains custody when settlement is uncertain. No artificial idle heartbeat is emitted.
 
 Observable cancellation before node admission prevents any leaf start. After
 approval and the leaf scheduling gate, cancellation is checked again before the
@@ -989,6 +1006,11 @@ schema}` requires the sole native `workflow_output` protocol with that root
 object schema, and the committed object is the node's value, its fields read
 as `[agent, field]`.
 
+When `workflow_output` is required, one premature plain-text final answer
+allows one correction within the original time and model-call budgets. The
+child records the spent allowance durably. A second plain-text final answer
+fails with `missing_workflow_output`. Ordinary tool steps leave the allowance intact.
+
 An Agent may declare `routes`. Each route has a unique `id` (a local key
 that cannot name a reserved port) and a non-empty
 `description` of when to choose it. Routes replace the `next` exit: every route
@@ -1199,7 +1221,8 @@ A Human Input node, as Dify's, has `type: review`, a `content` template, its
 `actions` and a `timeout_seconds`. The person is asked in the conversation with the
 questionnaire: the rendered content is the question and each action's title is
 an option. Each action is an exit of its own, named by its ID, and `timeout` is
-the exit taken when nobody answers within `timeout_seconds`:
+the exit taken when nobody answers within `timeout_seconds` while the Run
+is live. Expiry of the Run closes the pending Review and stops the graph.
 
 ```yaml
 review_plan:

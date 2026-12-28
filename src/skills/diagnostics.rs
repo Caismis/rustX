@@ -72,8 +72,21 @@ pub enum SkillDiagnostic {
         source: SkillSource,
         /// The candidate package directory.
         package: String,
+        /// Marker stamp when the entry was readable.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
         /// The preserved typed validation cause.
         cause: SkillPackageError,
+    },
+    /// A host decision has paused this source for the selected target.
+    Paused {
+        source: SkillSource,
+        package: String,
+    },
+    /// The host could not establish this source's activation decision.
+    DecisionUnavailable {
+        source: SkillSource,
+        package: String,
     },
     /// A usable package with a naming, description, or dependency warning.
     PackageWarning {
@@ -133,6 +146,8 @@ impl SkillDiagnostic {
             Self::Shadowed { .. }
             | Self::SourceRootInvalid { .. }
             | Self::PackageInvalid { .. }
+            | Self::Paused { .. }
+            | Self::DecisionUnavailable { .. }
             | Self::PackageWarning { .. }
             | Self::DuplicateIdentity { .. } => SkillDiagnosticSeverity::Warning,
         }
@@ -145,6 +160,8 @@ impl SkillDiagnostic {
             Self::SourceRootMissing { source, .. }
             | Self::SourceRootInvalid { source, .. }
             | Self::PackageInvalid { source, .. }
+            | Self::Paused { source, .. }
+            | Self::DecisionUnavailable { source, .. }
             | Self::PackageWarning { source, .. }
             | Self::DuplicateIdentity { source, .. } => Some(*source),
             Self::Shadowed { .. } => None,
@@ -171,9 +188,17 @@ impl core::fmt::Display for SkillDiagnostic {
                 source,
                 package,
                 cause,
+                ..
             } => write!(
                 formatter,
                 "the {source} Skill package {package:?} is excluded: {cause}"
+            ),
+            Self::Paused { source, package } => {
+                write!(formatter, "the {source} Skill {package:?} is paused")
+            }
+            Self::DecisionUnavailable { source, package } => write!(
+                formatter,
+                "cannot read the host decision for the {source} Skill {package:?}"
             ),
             Self::PackageWarning {
                 source,

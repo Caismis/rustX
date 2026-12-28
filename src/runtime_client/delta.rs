@@ -402,7 +402,7 @@ object_delta!(ToolDelta,crate::observation::tool::ForegroundToolExecution,|a:&cr
     tool_id:Option<crate::runtime::identity::ToolId>,name:String,state:crate::observation::tool::ForegroundToolState,
 } lists {});
 object_delta!(DescriptorDelta,crate::observation::transcript::RuntimeClientMessageDescriptor,|a:&crate::observation::transcript::RuntimeClientMessageDescriptor,b:&crate::observation::transcript::RuntimeClientMessageDescriptor|a.locator==b.locator,scalars {
-    source_label:Option<String>,agent_id:Option<crate::runtime::identity::AgentId>,input_id:Option<String>,inbound:Option<crate::observation::transcript::RuntimeClientInboundReceipt>,
+    peer:Option<crate::observation::transcript::RuntimeClientPeer>,source_label:Option<String>,agent_id:Option<crate::runtime::identity::AgentId>,input_id:Option<String>,inbound:Option<crate::observation::transcript::RuntimeClientInboundReceipt>,
     deliveries:Option<crate::observation::delivery::RuntimeClientDeliveryHead>,identity:Option<crate::runtime::identity::MessageId>,locator:crate::observation::content::CanonicalContentLocator,
     role:String,kind:String,block_count:u64,tool_call_count:u64,
     turn_process:Option<crate::observation::turn::TurnProcessView>,completed_response:Option<crate::observation::turn::CompletedResponseView>,
@@ -836,6 +836,7 @@ mod tests {
             input_id: None,
             inbound: None,
             source_label: None,
+            peer: None,
             agent_id: None,
             deliveries: None,
             identity: Some(MessageId::new("message")),

@@ -123,10 +123,7 @@ fn text(fixed: &str) -> WorkflowValue {
 
 fn agent(output: Value) -> WorkflowNodeDefinition {
     WorkflowNodeDefinition::Agent {
-        profile: "reviewer".into(),
-        tools: None,
-        skills: None,
-        context: None,
+        profile: Some("reviewer".into()),
         task: vec![text("Review the input."), reference("args.task")],
         output: WorkflowAgentOutput::JsonSchema { schema: output },
         routes: Vec::new(),
@@ -328,13 +325,11 @@ fn workflow_test_context_for_generation(
             description: "Workflow test reviewer".to_owned(),
             instructions: instructions.to_owned(),
             model: Some(SessionModelConfig::of(model.clone())),
-            execution_deadline: None,
             tools: crate::capabilities::selection::ToolSelectionDocument::default(),
             skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
             hooks: std::collections::BTreeMap::new(),
             inherit_project_instructions: false,
             extensions: crate::extensions::NativeAgentExtensions::none(),
-            workflows: std::collections::BTreeSet::default(),
             permissions: reviewer_permissions,
         },
         plane.dir.path().join("reviewer.md"),
@@ -460,14 +455,19 @@ impl ScriptedWorkflowChild {
     }
 
     async fn cancel_after_delegate(&mut self) {
+        self.cancel_with_reason(CancellationReason::UserRequested)
+            .await;
+    }
+
+    async fn cancel_with_reason(&mut self, expected: CancellationReason) {
         let frame = crate::runtime::subagent::ipc::read_parent_frame(&mut self.peer)
             .await
             .expect("workflow cancel frame");
         assert!(matches!(
             frame,
             Some(crate::runtime::subagent::ipc::ParentFrame::Cancel {
-                reason: Some(CancellationReason::UserRequested)
-            })
+                reason: Some(reason)
+            }) if reason == expected
         ));
         crate::runtime::subagent::ipc::write_child_frame(
             &mut self.peer,
@@ -496,10 +496,7 @@ fn parallel_test_program(keys: &[&str]) -> Arc<WorkflowProgram> {
         nodes.insert(
             (*key).into(),
             WorkflowNodeDefinition::Agent {
-                profile: "reviewer".into(),
-                tools: None,
-                skills: None,
-                context: None,
+                profile: Some("reviewer".into()),
                 task: vec![text(&format!("Run the {key} workflow branch."))],
                 output: WorkflowAgentOutput::JsonSchema {
                     schema: output.clone(),
@@ -538,10 +535,7 @@ fn snapshot_test_program(result_field: &str, description: &str) -> Arc<WorkflowP
             (
                 "work".into(),
                 WorkflowNodeDefinition::Agent {
-                    profile: "reviewer".into(),
-                    tools: None,
-                    skills: None,
-                    context: None,
+                    profile: Some("reviewer".into()),
                     task: vec![text(&format!("Run the {description} branch."))],
                     output: WorkflowAgentOutput::JsonSchema {
                         schema: output.clone(),
@@ -969,6 +963,73 @@ async fn parallel_runtime_capacity_one_waits_and_releases_for_every_branch() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workflow_deadline_interrupts_idle_parallel_children_and_drains() {
+    let plane = workflow_test_plane(2);
+    let mut alpha = stage_workflow_child(&plane);
+    let mut zulu = stage_workflow_child(&plane);
+    let runtime = workflow_runtime(&plane);
+    let mut context = workflow_test_context(&plane);
+    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    Arc::get_mut(&mut context.native).unwrap().clock = clock.clone();
+    let program = parallel_test_program(&["alpha", "zulu"]);
+    let (_, cancellation) = workflow_cancellation();
+    let task = tokio::spawn(async move {
+        runtime
+            .run_test_foreground(
+                program,
+                ToolCallId::new("parallel-expiry"),
+                context,
+                json!({"task":"parallel"}),
+                cancellation,
+            )
+            .await
+    });
+    alpha.expect_delegate().await;
+    zulu.expect_delegate().await;
+    clock.advance(600_000);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(
+            alpha.cancel_with_reason(CancellationReason::ParentCancelled),
+            zulu.cancel_with_reason(CancellationReason::ParentCancelled)
+        );
+        let error = task.await.unwrap().unwrap_err();
+        assert!(matches!(
+            error.execution_status(),
+            crate::tools::types::ToolExecutionStatus::TimedOut
+        ));
+    })
+    .await
+    .unwrap();
+    assert_eq!(plane.registry.unsettled_snapshot(), Vec::new());
+    assert!(!alpha.root.exists() && !zulu.root.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workflow_branches_share_one_elapsed_budget() {
+    let plane = workflow_test_plane(2);
+    for (total, elapsed) in [(600, 510), (3600, 3510)] {
+        let mut context = workflow_test_context(&plane);
+        let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+        Arc::get_mut(&mut context.native).unwrap().clock = clock.clone();
+        let (_, cancellation) = workflow_cancellation();
+        let execution = context.start_timer(&cancellation, std::time::Duration::from_secs(total));
+        clock.advance(elapsed * 1000);
+        let sibling = context.clone();
+        for remaining in [90, 60] {
+            for branch in [&context, &sibling] {
+                assert_eq!(
+                    branch.ancestor_remaining(&execution),
+                    Some(std::time::Duration::from_secs(remaining))
+                );
+            }
+            clock.advance(30_000);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parallel_runtime_cancellation_drains_every_admitted_child() {
     let plane = workflow_test_plane(2);
     let mut alpha = stage_workflow_child(&plane);
@@ -1082,7 +1143,8 @@ async fn workflow_run_and_future_invocation_keep_separate_program_snapshots() {
     .unwrap();
     future.model_timeout_policy.response_start_timeout_seconds =
         rustx_types::Seconds::from_millis(41_000);
-    future.tool_deadline_policy.hard_deadline_seconds = rustx_types::Seconds::from_millis(42_000);
+    future.tool_deadline_policy.hard_deadline_seconds =
+        Some(rustx_types::Seconds::from_millis(42_000));
     plane.registry.publish_configuration(&future);
     let new_policy = crate::runtime::subagent::InheritedExecutionPolicy {
         model_timeout: future.timeout_policy().unwrap(),
@@ -1798,10 +1860,7 @@ fn rejects_unavailable_optional_and_use_before_definition_values() {
             (
                 "review".to_owned(),
                 WorkflowNodeDefinition::Agent {
-                    profile: "reviewer".into(),
-                    tools: None,
-                    skills: None,
-                    context: None,
+                    profile: Some("reviewer".into()),
                     task: vec![text("Review the input."), reference("later.summary")],
                     output: WorkflowAgentOutput::JsonSchema {
                         schema: output.clone(),
@@ -1868,10 +1927,7 @@ fn rejects_path_dependent_values_and_return_schema_mismatches() {
             (
                 "join".to_owned(),
                 WorkflowNodeDefinition::Agent {
-                    profile: "reviewer".into(),
-                    tools: None,
-                    skills: None,
-                    context: None,
+                    profile: Some("reviewer".into()),
                     task: vec![text("Join the committed facts."), reference("yes.summary")],
                     output: WorkflowAgentOutput::JsonSchema {
                         schema: schema(json!({"ok": {"type": "boolean"}}), &["ok"]),
@@ -1924,10 +1980,7 @@ fn rejects_nested_schema_mismatches_and_optional_nested_references() {
                     (
                         "review".to_owned(),
                         WorkflowNodeDefinition::Agent {
-                            profile: "reviewer".into(),
-                            tools: None,
-                            skills: None,
-                            context: None,
+                            profile: Some("reviewer".into()),
                             task: vec![text("Review the input."), reference("args.task.detail")],
                             output: WorkflowAgentOutput::JsonSchema {
                                 schema: schema(json!({}), &[]),
@@ -2119,6 +2172,7 @@ fn workflow_event_ids_are_stable_and_distinct_per_fact() {
     let workflow_id = WorkflowId::parse("review").expect("workflow id");
     let run_id = test_instance("review", "done").block.run;
     let started = RuntimeEvent::WorkflowStarted {
+        deadline: None,
         tool_call_id: Some(ToolCallId::new("run-1")),
         workflow_id: workflow_id.clone(),
         run_id: run_id.clone(),
@@ -2222,6 +2276,7 @@ async fn workflow_snapshot_start_failure_never_alters_execution_outcome() {
     let missing_run = WorkflowRunId {
         conversation_id: plane.conversation_id.clone(),
         origin: WorkflowRunOrigin::Tool {
+            occurrence: None,
             attempt_id: crate::runtime::identity::AttemptId::new("obs-fault-attempt"),
         },
         invocation: 0,

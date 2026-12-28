@@ -218,6 +218,7 @@ fn recovered_activation_constructors_preserve_domain_defaults() {
     let plane = plane(4);
     let frozen = spec("recovery constructor").authority.resolved;
     let mut evidence = crate::runtime::recovery::SubagentEvidence {
+        expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
         subagent_id: SubagentId::for_conversation(&plane.conversation_id, 1),
         child_agent_id: AgentId::new("recovered-agent"),
         child_conversation_id: ConversationId::new("conv_01900000-0000-7000-8000-000000000002"),

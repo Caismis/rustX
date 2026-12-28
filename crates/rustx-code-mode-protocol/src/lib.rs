@@ -112,33 +112,6 @@ pub enum Request {
         path: Vec<String>,
         arguments: Map<String, Value>,
     },
-    Discover {
-        method: Discovery,
-        arguments: Vec<Value>,
-    },
-}
-
-impl Request {
-    #[must_use]
-    pub fn synchronous(&self) -> bool {
-        matches!(
-            self,
-            Self::Discover {
-                method: Discovery::AllTools,
-                ..
-            }
-        )
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Discovery {
-    Api,
-    SearchTools,
-    DescribeTool,
-    DescribeNamespace,
-    AllTools,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

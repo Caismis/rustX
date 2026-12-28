@@ -339,6 +339,7 @@ pub(crate) fn definitions_owned(
                     annotations: tool.annotations,
                     plugin: origin.map(|origin| {
                         Box::new(PluginToolOrigin {
+                            managed_python: false,
                             provenance: origin.provenance.clone(),
                             raw_server: origin.raw_server.clone(),
                             raw_tool: tool.name.clone(),
@@ -365,14 +366,17 @@ pub(crate) fn with_binding_permissions(
     {
         *source = Some("workspace".to_owned());
     }
+    if let ToolOrigin::Mcp {
+        plugin: Some(origin),
+        ..
+    } = &mut definition.origin
+    {
+        origin.managed_python =
+            matches!(binding.transport, super::McpTransportConfig::PluginPython);
+    }
     let remote_name = definition.source_local_name().to_owned();
     let mut registration = crate::tools::executor::ToolRegistration::plain(definition, executor);
-    if let Some(set) = binding
-        .tool_permissions
-        .get(&remote_name)
-        .copied()
-        .or(binding.permissions)
-    {
+    if let Some(set) = binding.method_permissions(&remote_name) {
         registration = registration.with_resource_permissions(set);
     }
     registration

@@ -336,9 +336,10 @@ impl ToolSelectionDocument {
         for name in self.native.keys() {
             if !BUILTIN_TOOL_NAMES.contains(&name.as_str())
                 && !NATIVE_GROUPS.contains(&name.as_str())
+                && name != "background"
             {
                 return Err(format!(
-                    "{name:?} is not a selectable native tool. Select todo, goal or scheduler by group in tools.native. Controls are composed automatically"
+                    "{name:?} is not a selectable native tool. Select background, todo, goal or scheduler by group in tools.native. Controls are composed automatically"
                 ));
             }
         }
@@ -518,7 +519,7 @@ impl ExactSourceToolNames {
     }
 }
 
-/// Source-wide authority or a nonempty set of original tool names.
+/// Source-wide authority or an exact set of original tool names.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -539,11 +540,8 @@ impl SourceToolSelection {
     }
 
     /// # Errors
-    /// Rejects an empty selection, empty names, and duplicate names.
+    /// Rejects empty names and duplicate names. An empty selection grants no methods.
     pub fn exact(names: Vec<String>) -> Result<Self, String> {
-        if names.is_empty() {
-            return Err("source selection must be nonempty; use exposure = \"disabled\" to disable the source".into());
-        }
         let mut seen = BTreeSet::new();
         for name in &names {
             if name.is_empty() {
@@ -561,10 +559,7 @@ impl SourceToolSelection {
 #[serde(untagged)]
 enum AuthoredSourceSelection {
     All(AllTools),
-    Exact(
-        #[schemars(length(min = 1), inner(length(min = 1)), extend("uniqueItems" = true))]
-        Vec<String>,
-    ),
+    Exact(#[schemars(inner(length(min = 1)), extend("uniqueItems" = true))] Vec<String>),
 }
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]

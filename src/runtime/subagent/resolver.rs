@@ -10,17 +10,8 @@
 //! ResolvedSubagentSpec   (frozen: every semantic identity the child needs)
 //! ```
 //!
-//! # Independent child authority
-//!
-//! The invoking generation supplies the named Agent definition and inert source
-//! catalog. Root authorizes delegation through its named-Agent allowlist. The
-//! child owns its complete Tool, Skill and Plugin profile; the Root Tool set is
-//! not a ceiling. Admission prepares only this child's finite selected demand.
-//! Omitted model selection inherits the invoking Attempt's frozen model.
-//!
-//! Invocation replacements are bounded execution data. Requested Tools must
-//! exist in the prepared admitted catalog, and Plugins must support child scope.
-//! Neither current files nor a later published generation participates.
+//! Roles inherit the invoking model. The generation has already intersected
+//! the authored categories with the caller's delegable capability ceiling.
 //!
 //! # The parent decides; the child materializes
 //!
@@ -39,7 +30,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::capabilities::{AvailableToolCatalog, CapabilityAvailability};
 use crate::model::frozen::FrozenModelSpec;
 use crate::model::invocation::ModelBindingRegistry;
 use crate::model::session::SessionModelConfig;
@@ -51,10 +41,8 @@ use crate::tools::mcp::{McpServerBinding, McpServerBindings};
 use crate::tools::types::ToolDefinition;
 
 use super::catalog::{
-    AgentCatalog, NamedAgentDefinition, NamedAgentDefinitionDigest, SubagentExecutionDeadline,
-    SubagentName,
+    AgentCatalog, NamedAgentDefinition, NamedAgentDefinitionDigest, SubagentName,
 };
-use super::invocation::{SubagentInvocationOverride, SubagentOverrideError};
 use crate::capabilities::selection::{
     RouteStatus, SourceDemand, SourceExposure, SourcePolicyDocument, SourceToolSelection,
     ToolRouteProjection,
@@ -212,17 +200,13 @@ pub struct ResolvedSubagentSpec {
     pub agent: SubagentName,
     /// The deterministic semantic identity of the definition at start.
     pub definition_digest: NamedAgentDefinitionDigest,
-    /// The optional whole-lifecycle execution deadline frozen by definition
-    /// resolution. The registry starts its monotonic countdown only after
-    /// durable ownership commits.
-    pub execution_deadline: Option<SubagentExecutionDeadline>,
     /// The exact child instruction document, composed as the child's
     /// request-time `AgentProfile` System section.
     pub instructions: String,
     /// The frozen child model **authority**: the completely resolved
     /// invocation (provider binding, protocol, context window, output
     /// budget, Model Profile, effective request parameters, effective
-    /// capabilities, compat) of the definition's explicit selection, or of
+    /// capabilities, compat) of
     /// the invoking attempt's frozen effective configuration.
     ///
     /// A resolved invocation crosses the boundary, never a desired
@@ -249,129 +233,13 @@ pub struct ResolvedSubagentSpec {
     /// The frozen physical materialization plane of the selected external
     /// capabilities (Issue #145).
     pub materialization: ResolvedSubagentMaterialization,
-    /// The frozen **native Agent Extension composition** of this child
-    /// (Issue #256, invocation-scoped by Issue #258).
-    ///
-    /// It is the named definition's composition, or the composition an
-    /// authorized invocation override replaced it with. The invoking root
-    /// Agent's own composition is never *inherited*: it participates only as
-    /// one half of the explicit delegation ceiling, so a child composes an
-    /// extension only because a definition authored it or a caller asked for
-    /// it and was entitled to. The child process materializes exactly this
-    /// value and rereads no configuration document, role file, or later
-    /// resource generation to reinterpret which extensions it owns.
+    /// Inherited extensions permitted by this role and the invoking generation.
     pub extensions: crate::extensions::NativeAgentExtensions,
 }
 
-/// The deterministic semantic identity of one **effective** child execution
-/// profile (Issue #258).
-///
-/// # The rule the framing obeys
-///
-/// > The digest identifies the semantic final frozen execution profile, not
-/// > its authoring history, and no behavior-affecting frozen field may be
-/// > omitted.
-///
-/// Both halves are load-bearing, and they are why this is not
-/// [`NamedAgentDefinitionDigest`]:
-///
-/// ```text
-/// definition_digest  identity of the SOURCE named definition
-///                    (its routing description, its DEFAULT tool/Skill/
-///                    extension selections, its authored spellings)
-///
-/// profile_digest     identity of the FINAL FROZEN effective child
-///                    execution contract, after replacement
-/// ```
-///
-/// A default that an invocation completely replaced is authoring history and
-/// must not survive into this identity; a routing description never executes
-/// at all. So `definition_digest` is deliberately **not** in this preimage,
-/// even though [`ResolvedSubagentSpec`] carries it as independent source
-/// provenance. Every behavior-affecting field it summarizes — instructions,
-/// deadline, project instruction chain, the effective tool
-/// and Skill selections, the effective extension composition — is framed here
-/// directly, as its final frozen value.
-///
-/// # What the framing covers
-///
-/// ```text
-/// agent name                 the named role identity the child runs as
-/// tool policy                mode, native groups, exact exposure overrides,
-///                            and the frozen direct and script routes
-/// instructions               the exact child instruction document
-/// execution deadline         the frozen whole-lifecycle bound
-/// frozen model decision      the complete non-binding semantics of the
-///                            primary invocation (see
-///                            `frame_frozen_model_invocation`)
-/// frozen summary policy      "follows the session primary" vs an explicit
-///                            invocation framed by the SAME helper, so an
-///                            explicit summary model is framed exactly as
-///                            completely as the primary one
-/// effective tools            origin, exact ToolId, model-facing name, the
-///                            COMPLETE frozen ToolDefinition the child
-///                            executes (description, canonical input schema,
-///                            and the execution/concurrency/approval/replay
-///                            policies), and — for an MCP tool — its frozen
-///                            cross-process identity (see
-///                            `frame_tool_definition`)
-/// effective Skills           exact SkillId + SkillVersionId binding and the
-///                            model-visible name AND description, both of
-///                            which cross to the child verbatim (see
-///                            `compute_profile_digest`)
-/// project instruction chain  path AND content, in order
-/// resource authority         typed source identities authorized for Resources
-///                            Pending namespaces include their applicable
-///                            first-use permissions and execution policy.
-///                            and each source's frozen effective approval policy
-/// materialization plane      exactly the external source identities the
-///                            effective selection requires. The bindings
-///                            behind them are physical (transport, resource
-///                            root) or secret (credentials). Ordinary Tools'
-///                            effective three-mode permissions are framed
-///                            per selected Tool, using exact-tool overrides
-///                            before source defaults. Resource helpers frame
-///                            the same precedence per authorized source even
-///                            when no ordinary Tool is selected.
-/// effective extensions       the closed composition's EFFECTIVE framing:
-///                            an omitted timezone frames as the UTC it
-///                            actually renders, and a DISABLED Time
-///                            contributor's timezone frames as one inactive
-///                            sentinel because no zone executes
-/// ```
-///
-/// # What the framing deliberately excludes
-///
-/// ```text
-/// source-definition-only     definition_digest, and with it the role's
-///   provenance               routing description and its replaced-away
-///                            default tool/Skill/extension selections
-/// desired model config       FrozenModelSpec::configured is the descriptive
-///                            record of what was ASKED for; the resolved
-///                            invocations are the authority and are framed
-/// provider binding material  provider id, endpoint, credential source, and
-///                            any admitted credential value
-/// execution identities       SubagentId, conversation/agent ids, tool call id
-/// timestamps                 nothing time-derived enters the preimage
-/// physical paths             the staging root and MCP
-///                            server's physical launch plane
-/// raw payload formatting     the override JSON's key order, whitespace,
-///                            duplicate entries, or whether an override was
-///                            written at all
-/// ```
-///
-/// Excluding the raw payload is the whole point: the digest names the
-/// *profile*, so a caller cannot make two identical children look different
-/// by respelling their request, and cannot make two different children look
-/// identical either. Excluding provider binding material keeps credential
-/// data out of the preimage of a value the runtime projects and durably
-/// commits — and it is a real exclusion, not an omission: rotating a key or
-/// repointing an endpoint leaves the identity unchanged.
-///
-/// Collections that carry no meaning in their order — the Tool and Skill
-/// selections — are already canonically ordered and deduplicated before they
-/// reach the framing. Collections whose order *is* meaning — the project
-/// instruction chain — are framed in their exact order.
+/// Semantic identity of the executable child, independent of definition
+/// provenance and process-local credentials. Includes the concrete role,
+/// frozen routes, model, instructions, tools, skills and source permissions.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SubagentExecutionProfileDigest(String);
@@ -381,7 +249,7 @@ pub struct SubagentExecutionProfileDigest(String);
 /// It is part of the hashed preimage, exactly like the definition digest's
 /// version: a later milestone that admits a new profile-defining field bumps
 /// this constant so two framings can never collide into one digest.
-pub const SUBAGENT_EXECUTION_PROFILE_DIGEST_VERSION: &str = "rustx-subagent-profile-v11";
+pub const SUBAGENT_EXECUTION_PROFILE_DIGEST_VERSION: &str = "rustx-subagent-profile-v12";
 
 impl SubagentExecutionProfileDigest {
     /// The stable textual form `sha256:<64 lowercase hex characters>`.
@@ -414,10 +282,10 @@ impl core::fmt::Display for SubagentExecutionProfileDigest {
 impl ResolvedSubagentSpec {
     pub(crate) fn child_profile(&self) -> crate::runtime::agent_profile::ResolvedAgentProfile {
         crate::runtime::agent_profile::ResolvedAgentProfile {
+            terminal: self.selection.terminal,
             description: String::new(),
             instructions: self.instructions.clone(),
             model: None,
-            execution_deadline: self.execution_deadline,
             tools: self
                 .tools
                 .iter()
@@ -446,31 +314,7 @@ impl ResolvedSubagentSpec {
         self.tools.iter().map(ResolvedSubagentTool::name).collect()
     }
 
-    /// The deterministic identity of this **effective execution profile**
-    /// (Issue #258).
-    ///
-    /// [`Self::definition_digest`] identifies the source role; this value
-    /// identifies the child that role plus an authorized override actually
-    /// produced. Two children of one role with materially different effective
-    /// tools, Skills, or extensions differ here; two semantically equivalent
-    /// resolutions — no override, and an override restating the defaults —
-    /// agree here, and so do the Tool and Workflow paths for equivalent
-    /// authorized inputs.
-    ///
-    /// It is **derived**, not stored, and that is deliberate. Every input is
-    /// already part of this frozen contract, so the identity is frozen
-    /// exactly as strongly as the contract is, while a second stored copy
-    /// could disagree with the very specification it labels. The child
-    /// recomputes the same value from the same frozen bytes; it never
-    /// consults configuration, a role file, or a later generation to do so.
-    ///
-    /// It is identity and diagnostic/recovery correlation over an
-    /// already-authorized contract, and never an authorization token: no
-    /// resolution, admission, or execution path consults it to decide what a
-    /// child may do.
-    ///
-    /// See [`SubagentExecutionProfileDigest`] for the exact included and
-    /// excluded fields.
+    /// Derived from frozen behavior, never used as an authorization token.
     #[must_use]
     pub fn profile_digest(&self) -> SubagentExecutionProfileDigest {
         let Self {
@@ -478,7 +322,6 @@ impl ResolvedSubagentSpec {
             selection,
             agent,
             definition_digest: _,
-            execution_deadline,
             instructions,
             model,
             tools,
@@ -493,7 +336,6 @@ impl ResolvedSubagentSpec {
         compute_profile_digest(&ProfileFraming {
             agent,
             selection,
-            execution_deadline: *execution_deadline,
             instructions,
             model,
             tools,
@@ -549,19 +391,12 @@ pub enum SubagentResolutionError {
         /// The offending Skill name.
         skill: String,
     },
-    /// The definition names a model the admitted model authority cannot
-    /// resolve.
+    /// The invoking model cannot be resolved against the frozen registry.
     UnknownModel {
         /// The offending model reference.
         model: String,
         /// The resolution failure detail.
         detail: String,
-    },
-    /// The invocation override is structurally invalid, independently of any
-    /// authority or availability question (Issue #258).
-    InvalidOverride {
-        /// The structural violation.
-        error: SubagentOverrideError,
     },
 }
 
@@ -609,12 +444,9 @@ impl core::fmt::Display for SubagentResolutionError {
             ),
             Self::UnknownModel { model, detail } => write!(
                 formatter,
-                "the subagent names model {model:?}, which the admitted model catalog \
+                "the Agent inherits model {model:?}, which the admitted model catalog \
                  cannot resolve: {detail}"
             ),
-            Self::InvalidOverride { error } => {
-                write!(formatter, "invalid subagent invocation override: {error}")
-            }
         }
     }
 }
@@ -635,9 +467,6 @@ pub struct SubagentResolution<'a> {
     pub attempt_model: &'a SessionModelConfig,
     /// The admitted model binding authority of that same generation.
     pub models: &'a ModelBindingRegistry,
-    /// The invocation-scoped capability override, when the caller supplied
-    /// one. `None` and an empty override are deliberately equivalent.
-    pub invocation: Option<&'a SubagentInvocationOverride>,
 }
 
 #[derive(Debug, Clone)]
@@ -683,7 +512,11 @@ impl FrozenAgentComposition {
         skills: &crate::skills::SkillSnapshot,
         servers: &crate::tools::mcp::McpServerBindings,
     ) -> Result<Self, SubagentResolutionError> {
-        if let Some(diagnostic) = profile.diagnostics.first() {
+        if let Some(diagnostic) = profile
+            .diagnostics
+            .iter()
+            .find(|reason| reason.blocks_delegation())
+        {
             return Err(SubagentResolutionError::InvalidProfile {
                 diagnostic: diagnostic.redacted(),
             });
@@ -717,9 +550,8 @@ impl FrozenAgentComposition {
             selection: self.selection.clone(),
             agent: definition.name().clone(),
             definition_digest: definition.digest().clone(),
-            execution_deadline: definition.execution_deadline(),
             instructions: definition.instructions().to_owned(),
-            model: resolve_model(definition, attempt_model, models)?,
+            model: resolve_model(attempt_model, models)?,
             tools: self.tools.clone(),
             resource_sources: self.resource_sources.clone(),
             skills: self.skills.clone(),
@@ -736,16 +568,15 @@ impl FrozenAgentComposition {
     }
 }
 
-/// Dynamic delegation and named-profile authoring validation. Static Workflow
-/// admission shares `AgentProfile` replacement/resolution and `FrozenAgentComposition`.
+/// Dynamic delegation and workflow admission share the resolved role
+/// and `FrozenAgentComposition`.
 pub struct SubagentResolver;
 
 impl SubagentResolver {
     /// Resolves and freezes one child execution contract.
     ///
-    /// Check delegation against the invoking snapshot before applying typed
-    /// replacements. Resolve the effective child selection once against that
-    /// generation. Any unresolved dependency fails before process staging.
+    /// Use the role and tool routes admitted in the invoking snapshot.
+    /// Unavailable optional tools stay excluded from the child contract.
     ///
     /// # Errors
     ///
@@ -768,38 +599,10 @@ impl SubagentResolver {
                     .map(|name| name.as_str().to_owned())
                     .collect(),
             })?;
-        let empty = SubagentInvocationOverride::default();
-        let invocation = request.invocation.unwrap_or(&empty);
-        invocation
-            .validate_spelling()
-            .map_err(|error| SubagentResolutionError::InvalidOverride { error })?;
-
         let capability = resources.capability();
-        let replacement;
-        let resolved = if invocation.is_empty() {
-            resources
-                .resolved_agent(definition.name())
-                .expect("generation resolved its complete catalog")
-        } else {
-            use crate::runtime::agent_profile::{
-                AgentProfileAuthority, AgentScope, resolve_agent_profile,
-            };
-            let profile = invocation.effective_profile(definition);
-            if invocation.skills.is_some() {
-                resolve_skills(profile.skills.names(), capability.skills())?;
-            }
-            replacement = resolve_agent_profile(
-                &profile,
-                &AgentProfileAuthority {
-                    tools: capability.available_tools(),
-                    availability: resources.capability_availability(),
-                    skills: capability.skills(),
-                    workflows: &resources.workflows().enabled_exposures(),
-                    scope: AgentScope::OneShotChild,
-                },
-            );
-            &replacement
-        };
+        let resolved = resources
+            .resolved_agent(definition.name())
+            .expect("generation resolved its complete catalog");
         let frozen = FrozenAgentComposition::freeze(
             definition,
             resolved,
@@ -807,47 +610,6 @@ impl SubagentResolver {
             capability.mcp_servers(),
         )?;
         frozen.bind(resources, request.attempt_model, request.models)
-    }
-
-    /// Validate explicit model references when preparing a generation.
-    /// Definitions already enforce child scope and selector spelling. Tool
-    /// and Skill availability are checked against the admitted snapshot
-    /// when freezing the effective profile, after any replacement.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first static violation, naming the offending agent.
-    pub fn validate_catalog(
-        catalog: &AgentCatalog,
-        _available_tools: &AvailableToolCatalog,
-        _availability: &CapabilityAvailability,
-        skills: &SkillSnapshot,
-        models: &ModelBindingRegistry,
-    ) -> Result<(), (SubagentName, SubagentResolutionError)> {
-        for definition in catalog.definitions() {
-            let named = |error: SubagentResolutionError| (definition.name().clone(), error);
-            Self::validate_definition_local_references(definition, skills, &mut |model| {
-                FrozenModelSpec::freeze(models, model)
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
-            })
-            .map_err(named)?;
-        }
-        Ok(())
-    }
-
-    fn validate_definition_local_references(
-        definition: &NamedAgentDefinition,
-        _skills: &SkillSnapshot,
-        model_check: &mut impl FnMut(&SessionModelConfig) -> Result<(), String>,
-    ) -> Result<(), SubagentResolutionError> {
-        if let Some(model) = definition.model() {
-            model_check(model).map_err(|detail| SubagentResolutionError::UnknownModel {
-                model: model.model.to_string(),
-                detail,
-            })?;
-        }
-        Ok(())
     }
 }
 
@@ -940,15 +702,10 @@ fn resolve_materialization(
 }
 
 fn resolve_model(
-    definition: &NamedAgentDefinition,
-    attempt_model: &SessionModelConfig,
+    configured: &SessionModelConfig,
     models: &ModelBindingRegistry,
 ) -> Result<FrozenModelSpec, SubagentResolutionError> {
-    let configured = match definition.model() {
-        None => attempt_model.clone(),
-        Some(model) => model.clone(),
-    };
-    FrozenModelSpec::freeze(models, &configured).map_err(|error| {
+    FrozenModelSpec::freeze(models, configured).map_err(|error| {
         SubagentResolutionError::UnknownModel {
             model: configured.model.to_string(),
             detail: error.to_string(),
@@ -970,7 +727,6 @@ pub(crate) fn resolve_project_instructions(
 struct ProfileFraming<'a> {
     agent: &'a SubagentName,
     selection: &'a FrozenAgentSelection,
-    execution_deadline: Option<SubagentExecutionDeadline>,
     instructions: &'a str,
     model: &'a FrozenModelSpec,
     tools: &'a [ResolvedSubagentTool],
@@ -997,14 +753,6 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
     for (name, value) in framing.environment {
         field(&mut hasher, "environment.name", name);
         field(&mut hasher, "environment.value", value);
-    }
-    match framing.execution_deadline {
-        None => field(&mut hasher, "execution_deadline", "\u{0}absent"),
-        Some(deadline) => field(
-            &mut hasher,
-            "execution_deadline",
-            &format!("millis:{}", deadline.as_millis()),
-        ),
     }
     let crate::model::frozen::FrozenModelSpec {
         configured: _,
@@ -1111,6 +859,11 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
         &mut hasher,
         "tool_selection",
         &super::catalog::tool_selection_framing(&framing.selection.tools),
+    );
+    field(
+        &mut hasher,
+        "terminal_policy",
+        &canonical_json(&framing.selection.terminal),
     );
     field(
         &mut hasher,
@@ -1682,7 +1435,6 @@ mod tests {
                 description: "description".to_owned(),
                 instructions: "instructions".to_owned(),
                 model: None,
-                execution_deadline: None,
                 tools,
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 hooks: std::collections::BTreeMap::new(),
@@ -1692,7 +1444,6 @@ mod tests {
                     crate::context::AgentStatusConfig::default(),
                 )
                 .and_todo(),
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/explore.md"),
         )
@@ -1754,6 +1505,9 @@ mod tests {
             },
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         };
@@ -1841,6 +1595,9 @@ mod tests {
                 },
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             };
@@ -1962,12 +1719,10 @@ mod tests {
         let other = definition(selection(
             "sources.other = {exposure = 'direct', selection = ['read']}",
         ));
-        assert!(matches!(
-            resolve_tools(&other, &catalog, &ready()),
-            Err(SubagentResolutionError::InvalidProfile {
-                diagnostic: AgentProfileDiagnostic::Tool(ToolSelectionError::SourceUnavailable { source, .. })
-            }) if source.to_string() == "other"
-        ));
+        assert_eq!(
+            resolve_tools(&other, &catalog, &ready()).unwrap(),
+            [] as [ResolvedSubagentTool; 0]
+        );
     }
 
     #[test]
@@ -1981,27 +1736,37 @@ mod tests {
         let exact = definition(selection(
             "sources.github = {exposure = 'direct', selection = ['get_issue']}",
         ));
+        let diagnostic = |definition: &NamedAgentDefinition,
+                          availability: &CapabilityAvailability| {
+            use crate::runtime::agent_profile::{
+                AgentProfileAuthority, AgentScope, resolve_agent_profile,
+            };
+            let profile = resolve_agent_profile(
+                definition.profile(),
+                &AgentProfileAuthority {
+                    tools: &catalog,
+                    availability,
+                    skills: &crate::skills::SkillSnapshot::new(Vec::new()),
+                    workflows: &std::collections::BTreeMap::new(),
+                    scope: AgentScope::OneShotChild,
+                },
+            );
+            assert_eq!(
+                resolve_tools(definition, &catalog, availability).unwrap(),
+                [] as [ResolvedSubagentTool; 0]
+            );
+            assert_eq!(profile.diagnostics.len(), 1);
+            profile.diagnostics.into_iter().next().unwrap()
+        };
         assert!(matches!(
-            resolve_tools(&exact, &catalog, &availability),
-            Err(SubagentResolutionError::InvalidProfile {
-                diagnostic: AgentProfileDiagnostic::Tool(
-                    ToolSelectionError::SourceUnavailable { .. }
-                )
-            })
+            diagnostic(&exact, &availability),
+            AgentProfileDiagnostic::Tool(ToolSelectionError::SourceUnavailable { .. })
         ));
-        assert!(matches!(
-            resolve_tools(&exact, &catalog, &ready()),
-            Err(SubagentResolutionError::InvalidProfile {
-                diagnostic: AgentProfileDiagnostic::Tool(ToolSelectionError::ExactToolAbsent { name, .. })
-            }) if name == "get_issue"
-        ));
+        assert!(matches!(diagnostic(&exact, &ready()),
+            AgentProfileDiagnostic::Tool(ToolSelectionError::ExactToolAbsent { name, .. }) if name == "get_issue"));
         let write = definition(selection("native.write = 'direct'"));
-        assert!(matches!(
-            resolve_tools(&write, &catalog, &availability),
-            Err(SubagentResolutionError::InvalidProfile {
-                diagnostic: AgentProfileDiagnostic::Tool(ToolSelectionError::UnknownCapability { selector })
-            }) if selector == "builtin:write"
-        ));
+        assert!(matches!(diagnostic(&write, &availability),
+            AgentProfileDiagnostic::Tool(ToolSelectionError::UnknownCapability { selector }) if selector == "builtin:write"));
     }
 
     pub(super) fn role_with(
@@ -2014,14 +1779,12 @@ mod tests {
                 description: "description".to_owned(),
                 instructions: "instructions".to_owned(),
                 model: None,
-                execution_deadline: None,
                 tools,
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions,
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from("/w/reviewer.md"),
         )
@@ -2029,7 +1792,7 @@ mod tests {
     }
 
     #[test]
-    fn cfg332_named_profile_resolves_independently_of_root_tool_and_plugin_visibility() {
+    fn authorized_child_profile_freezes_only_available_tools() {
         let available = available();
         let definition = role_with(
             selection("native.read = 'direct'"),
@@ -2080,7 +1843,6 @@ mod tests {
                     description: "Deep research.".to_owned(),
                     instructions: "instructions".to_owned(),
                     model: None,
-                    execution_deadline: None,
                     tools: ToolSelectionDocument::default(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                     hooks: std::collections::BTreeMap::new(),
@@ -2090,7 +1852,6 @@ mod tests {
                         crate::context::AgentStatusConfig::default(),
                     )
                     .and_todo(),
-                    workflows: std::collections::BTreeSet::default(),
                 },
                 std::path::PathBuf::from("/w/research.md"),
             )
@@ -2101,7 +1862,6 @@ mod tests {
                     description: "Read-only exploration.".to_owned(),
                     instructions: "instructions".to_owned(),
                     model: None,
-                    execution_deadline: None,
                     tools: ToolSelectionDocument::default(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                     hooks: std::collections::BTreeMap::new(),
@@ -2111,7 +1871,6 @@ mod tests {
                         crate::context::AgentStatusConfig::default(),
                     )
                     .and_todo(),
-                    workflows: std::collections::BTreeSet::default(),
                 },
                 std::path::PathBuf::from("/w/explore.md"),
             )
@@ -2131,7 +1890,6 @@ mod tests {
     use super::{FrozenModelSpec, ResolvedSubagentSkill, ResolvedSubagentSpec, SessionModelConfig};
     use crate::runtime::ProjectContextFile;
     use crate::runtime::identity::{SkillId, SkillVersionId};
-    use crate::runtime::subagent::catalog::SubagentExecutionDeadline;
 
     fn frozen_invocation() -> crate::model::frozen::FrozenModelInvocation {
         crate::model::frozen::FrozenModelInvocation {
@@ -2169,7 +1927,6 @@ mod tests {
             selection: crate::runtime::agent_profile::FrozenAgentSelection::default(),
             agent: definition.name().clone(),
             definition_digest: definition.digest().clone(),
-            execution_deadline: None,
             instructions: "instructions".to_owned(),
             model: FrozenModelSpec {
                 configured: SessionModelConfig::of(
@@ -2185,6 +1942,69 @@ mod tests {
             materialization: super::ResolvedSubagentMaterialization::default(),
             extensions: crate::extensions::NativeAgentExtensions::none(),
         }
+    }
+
+    #[test]
+    fn inactive_resume_can_only_reduce_the_frozen_terminal_and_native_tools() {
+        use crate::runtime::agent_profile::{
+            AgentProfileAuthority, AgentScope, resolve_agent_profile,
+        };
+        use crate::tools::types::{TerminalPolicy, ToolInvocationPolicy};
+        let catalog = catalog(
+            ["bash", "read", "write"]
+                .map(|name| {
+                    crate::tools::native::subagent_child_definition(
+                        name,
+                        ToolInvocationPolicy::default(),
+                    )
+                    .unwrap()
+                })
+                .to_vec(),
+        );
+        let resolve = |capabilities: &str| {
+            let document = crate::local_runtime::agent_resources::parse(&format!(
+                "---\ndescription: Review\ncapabilities: {capabilities}\n---\nTask"
+            ))
+            .unwrap();
+            resolve_agent_profile(
+                &document.lower().unwrap(),
+                &AgentProfileAuthority {
+                    tools: &catalog,
+                    availability: &CapabilityAvailability::new(),
+                    skills: &crate::skills::SkillSnapshot::new(Vec::new()),
+                    workflows: &std::collections::BTreeMap::new(),
+                    scope: AgentScope::OneShotChild,
+                },
+            )
+        };
+        let original = resolve("[terminal, background, read]");
+        let mut base = frozen_spec();
+        base.selection = original.frozen_selection();
+        base.tools = original.tools.iter().map(freeze_tool).collect();
+        let mut active = base.clone();
+        super::super::resume::intersect(&mut active, &resolve("[terminal, edit]"));
+        assert_eq!(active.selection.terminal, TerminalPolicy::Foreground);
+        assert!(active.tool_names().contains(&"read"));
+        assert!(!active.tool_names().contains(&"write"));
+        for name in crate::tools::native::jobs::NAMES {
+            assert!(!active.selection.routes.native[name].reachable());
+        }
+        let terminal_tool = active
+            .tools
+            .iter()
+            .find(|tool| tool.name() == "bash")
+            .unwrap();
+        assert!(
+            terminal_tool.definition().input_schema["properties"]
+                .get("run_in_background")
+                .is_none()
+        );
+        super::super::resume::intersect(&mut active, &resolve("[]"));
+        assert_eq!(active.selection.terminal, TerminalPolicy::Off);
+        assert_eq!(active.tools, [] as [ResolvedSubagentTool; 0]);
+        assert_eq!(active.model, base.model);
+        assert_eq!(active.instructions, base.instructions);
+        assert_eq!(base.selection.terminal, TerminalPolicy::Background);
     }
 
     #[test]
@@ -2243,15 +2063,6 @@ mod tests {
         let mut reinstructed = base.clone();
         reinstructed.instructions = "different instructions".to_owned();
         variants.push(reinstructed);
-
-        let mut deadlined = base.clone();
-        deadlined.execution_deadline = Some(
-            SubagentExecutionDeadline::try_from(rustx_execution_protocol::Seconds::from_millis(
-                60_000,
-            ))
-            .expect("deadline"),
-        );
-        variants.push(deadlined);
 
         let mut with_tool = base.clone();
         with_tool.tools = vec![ResolvedSubagentTool::Builtin {
@@ -2461,7 +2272,7 @@ mod tests {
     fn sub258_the_profile_framing_is_versioned() {
         assert_eq!(
             super::SUBAGENT_EXECUTION_PROFILE_DIGEST_VERSION,
-            "rustx-subagent-profile-v11",
+            "rustx-subagent-profile-v12",
             "the corrected framing is not one of the readings it replaced"
         );
         assert!(
@@ -2701,6 +2512,9 @@ mod tests {
                 },
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             },
@@ -2950,6 +2764,9 @@ mod tests {
             },
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions,
             plugin: Some(PluginServerOrigin {
                 provenance: provenance.clone(),
@@ -2985,6 +2802,7 @@ mod tests {
                 source: None,
                 annotations: None,
                 plugin: Some(Box::new(PluginToolOrigin {
+                    managed_python: false,
                     provenance: provenance.clone(),
                     raw_server: raw_server.to_owned(),
                     raw_tool: raw_tool.to_owned(),

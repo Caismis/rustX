@@ -1,6 +1,7 @@
+import { fixedBash, selectedInputs, bashSeconds } from '../../../document/tool-inputs';
 import clsx from 'clsx';
-import { useState } from 'react';
-import type { WorkflowToolChoice } from '../../../../../../../protocol/app-server/v104';
+import { useId, useState } from 'react';
+import type { WorkflowToolChoice } from '../../../../../../../protocol/app-server/v106';
 import { useTranslation } from '../../../../../locale/react';
 import { IconChevronDownOutline14 } from '../../../../../presentation/primitives/icons';
 import { Switch } from '../../../../../presentation/primitives/Switch';
@@ -53,7 +54,7 @@ export function ToolPanel(props: PanelProps) {
     : listing?.source.tools.find(item => item.name === selector.name);
   const fields = argumentFields(node.arguments);
   return <>
-    {selector.origin==='builtin' && selector.name==='bash' && <p className={editorCss.noteCls}>{tx('workflows:data.code-cwd')}</p>}
+    {fixedBash(selector) && <p className={editorCss.noteCls}>{tx('workflows:data.code-cwd')}</p>}
     {source !== undefined && listing?.loading && <p className={editorCss.noteCls} role="status">{tx('workflows:tool.loading')}</p>}
     <ToolSelection {...props} tool={tool} />
     {choice && fields ? <ToolInputs {...props} tool={tool} choice={choice} fields={fields} />
@@ -91,33 +92,44 @@ function ToolFailure(props: PanelProps & { tool: ToolNode }) {
 
 function ToolSelection(props: PanelProps & { tool: ToolNode }) {
   const tx = useTranslation(), { node, at, update } = props.tool, catalog = useToolCatalog();
+  const selectBuiltin = (name: string) => update(current => {
+    const selector = { origin: 'builtin' as const, name };
+    return { ...current, selector, arguments: selectedInputs(selector, current.arguments) };
+  }, at('selector'));
   const sources = catalog.sources.map(entry => entry.source);
   const selectedSource = node.selector.origin === 'source' ? node.selector.source_id : '';
   const selected = catalog.sources.find(entry => entry.source.source_id === selectedSource);
   const tools = selected?.source.tools ?? [];
+  const choices = (value: string, names: string[]) => [
+    { value: '', label: tx('workflows:tool.choose') },
+    ...(value && !names.includes(value) ? [{ value, label: value }] : []),
+    ...names.map(name => ({ value: name, label: name })),
+  ];
   return <Section title={tx('workflows:panel.tool-config')}>
     <SelectField label={tx('workflows:inspector.tool-origin')} value={node.selector.origin} options={[{ value: 'builtin', label: tx('workflows:inspector.tool-origin-builtin') }, { value: 'source', label: tx('workflows:inspector.tool-origin-source') }]}
-      onChange={origin => { if (origin !== node.selector.origin) update(current => ({ ...current, selector: origin === 'builtin' ? { origin, name: current.selector.name } : { origin, source_id: '', name: current.selector.name } }), at('selector')); }} />
+      onChange={origin => { if (origin === node.selector.origin) return;
+        if (origin === 'builtin') selectBuiltin(node.selector.name);
+        else update(current => ({ ...current, selector: { origin, source_id: '', name: current.selector.name } }), at('selector')); }} />
     {node.selector.origin === 'source' && (sources.length
       ? <SelectField label={tx('workflows:inspector.tool-source')} value={node.selector.source_id}
-        options={[{ value: '', label: tx('workflows:tool.choose') }, ...sources.map(item => ({ value: item.source_id, label: item.source_id }))]}
+        field={encodeField(at('selector', 'source_id'))} options={choices(selectedSource, sources.map(item => item.source_id))}
         onChange={source_id => {
           update(current => ({ ...current, selector: { origin: 'source', source_id, name: current.selector.name } }), at('selector', 'source_id'));
           catalog.loadSource(source_id);
         }} />
       : <TextField label={tx('workflows:inspector.tool-source')} value={node.selector.source_id} invalid={!node.selector.source_id} field={encodeField(at('selector', 'source_id'))}
         onChange={(source_id, session) => update(current => ({ ...current, selector: { origin: 'source', source_id, name: current.selector.name } }), at('selector', 'source_id'), undefined, session)} />)}
-    {node.selector.origin === 'source' && (catalog.status !== 'ready' || selected) &&
+    {node.selector.origin === 'source' &&
       <button type="button" className={editorCss.chooserRetry} disabled={catalog.status === 'loading' || selected?.loading}
-        onClick={() => void catalog.loadSource(selectedSource, !!selected && selected.source.state !== 'pending')}>
+        onClick={() => void catalog.loadSource(selectedSource, catalog.status === 'ready' && selected?.source.state !== 'pending')}>
         {tx(selected?.source.state === 'listed' ? 'resources:refresh' : 'resources:plugins.load-tools')}
       </button>}
     {node.selector.origin === 'builtin'
-      ? <SelectField label={tx('workflows:inspector.tool-name')} value={node.selector.name} options={[{ value: '', label: tx('workflows:tool.choose') }, ...(props.vocabulary?.builtin_tools ?? []).map(item => ({ value: item.name, label: item.name }))]}
-        onChange={name => update(current => ({ ...current, selector: { origin: 'builtin', name } }), at('selector', 'name'))} />
+      ? <SelectField label={tx('workflows:inspector.tool-name')} value={node.selector.name} field={encodeField(at('selector', 'name'))} options={choices(node.selector.name, (props.vocabulary?.builtin_tools ?? []).map(item => item.name))}
+        onChange={selectBuiltin} />
       : tools.length
         ? <SelectField label={tx('workflows:inspector.tool-name')} value={node.selector.name}
-          options={[{ value: '', label: tx('workflows:tool.choose') }, ...tools.map(item => ({ value: item.name, label: item.name }))]}
+          field={encodeField(at('selector', 'name'))} options={choices(node.selector.name, tools.map(item => item.name))}
           onChange={name => update(current => ({ ...current, selector: { ...current.selector, name } }), at('selector', 'name'))} />
         : <TextField label={tx('workflows:inspector.tool-name')} value={node.selector.name} invalid={!node.selector.name} field={encodeField(at('selector', 'name'))}
           onChange={(name, session) => update(current => ({ ...current, selector: { ...current.selector, name } }), at('selector', 'name'), undefined, session)} />}
@@ -129,6 +141,11 @@ function ToolInputs(props: PanelProps & { tool: ToolNode; choice: WorkflowToolCh
   const schema = schemaObject(props.choice.input_schema), properties = schemaObject(schema?.properties) ?? {};
   const required = Array.isArray(schema?.required) ? schema.required : [];
   const set = (name: string, value: Value | undefined, session?: string) => update(current => {
+    if (fixedBash(current.selector) && current.arguments.type === 'literal' && (!value || value.type === 'literal')) {
+      const literal = { ...schemaObject(current.arguments.value) };
+      if (value) literal[name] = value.value; else delete literal[name];
+      return { ...current, arguments: { type: 'literal', value: literal } };
+    }
     const fields = { ...argumentFields(current.arguments) };
     if (value) fields[name] = value; else delete fields[name];
     return { ...current, arguments: { type: 'object', fields } };
@@ -146,7 +163,8 @@ function ToolArgument({ name, schema, required, value, set, tool, edit }: PanelP
   tool: ToolNode; name: string; schema: Record<string, unknown>; required: boolean; value?: Value; set: (name: string, value: Value | undefined, session?: string) => void;
 }) {
   const tx = useTranslation(), address = tool.at('arguments', 'fields', { key: name }), kind = argumentKind(schema);
-  const description = typeof schema.description === 'string' ? schema.description : undefined;
+  const deadline = fixedBash(tool.node.selector) && name === 'timeout_seconds';
+  const description = deadline ? tx('workflows:tool.bash-timeout') : typeof schema.description === 'string' ? schema.description : undefined;
   const constant = value?.type === 'literal' ? value.value : undefined;
   const variable = value?.type === 'reference';
   const options = kind === 'enum' ? schema.enum as string[] : [];
@@ -157,7 +175,7 @@ function ToolArgument({ name, schema, required, value, set, tool, edit }: PanelP
     {value && value.type !== 'literal' && value.type !== 'reference' && !(kind === 'string' && value.type === 'template')
       ? <ValueEditor label={name} address={address} value={value} edit={edit} />
       : kind === 'string' ? <TemplateInput parts={templateParts(value)} address={address} edit={edit} label={name} badge={tx('workflows:tool.type-string')} invalid={required && !value}
-      multiline={name==='command' && tool.node.selector.origin==='builtin' && tool.node.selector.name==='bash'}
+      multiline={name==='command' && fixedBash(tool.node.selector)}
       onChange={(parts, session) => set(name, templateValue(parts), `${encodeField(address)}:${session}`)} />
       // As Dify's FormInputItem: a JSON constant's editor sits under the switch.
       : <div className={kind === 'json' && !variable ? editorCss.toolArgumentStack : editorCss.toolArgumentRow}>
@@ -173,19 +191,25 @@ function ToolArgument({ name, schema, required, value, set, tool, edit }: PanelP
             : kind === 'enum' ? <EnumSelect className={editorCss.input} label={name} value={selected < 0 ? null : String(selected)} aria-invalid={required && !value || undefined}
               onChange={next => set(name, next === '' ? undefined : { type: 'literal', value: options[Number(next)] })}
               options={[{ value: '', label: tx('workflows:tool.unset') }, ...options.map((item, index) => ({ value: String(index), label: item || '""' }))]} />
-              : <ConstantInput kind={kind} name={name} value={constant} invalid={required && !value}
+              : <ConstantInput deadline={deadline} kind={kind} name={name} value={constant} invalid={required && !value}
                 wrapped={tool.node.arguments.type !== 'literal'} address={tool.node.arguments.type === 'literal' ? tool.at('arguments', 'value', { key: name }) : address} />}
       </div>}
   </div>;
 }
 
-function ConstantInput({ kind, name, value, invalid, address, wrapped }: {
+function ConstantInput({ kind, name, value, invalid, address, wrapped, deadline }: {
+  deadline: boolean;
   kind: 'integer' | 'number' | 'json'; name: string; value: unknown; invalid: boolean; address: FieldAddress; wrapped: boolean;
 }) {
-  const tx = useTranslation(), describe = useFieldError();
+  const tx = useTranslation(), describe = useFieldError(), errorId = useId();
   const location = { ...address, role: wrapped ? 'literal' as const : 'optional' as const };
   const field = useFieldDraft({ address: location, canonical: value === undefined ? '' : JSON.stringify(value, null, 2), command: (document, text) => {
     if (!fieldValue(document, location)) return { status: 'rejected', error: { kind: 'missing' } };
+    if (deadline) {
+      const seconds = bashSeconds(text);
+      if (seconds === undefined) return { status: 'rejected', error: { kind: 'number' } };
+      return { status: 'applied', document: setField(document, location, seconds) };
+    }
     if (!text.trim()) {
       const parent = { ...location, role: 'value' as const, path: location.path.slice(0, -1) };
       const { [name]: _removed, ...fields } = schemaObject(fieldValue(document, parent)?.value)!;
@@ -197,15 +221,16 @@ function ConstantInput({ kind, name, value, invalid, address, wrapped }: {
       return { status: 'rejected', error: { kind: 'syntax' } };
     return { status: 'applied', document: setField(document, location, reading.value) };
   } });
-  const error = describe(field.error);
+  const error = deadline && (field.error?.kind === 'number' || !field.error && bashSeconds(field.text) === undefined)
+    ? tx('workflows:tool.bash-timeout-invalid') : describe(field.error);
   return <div onBlur={kind === 'json' ? field.apply : undefined} onKeyDown={event => {
     if (kind === 'json' && event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) field.apply();
   }}>
     {kind === 'json'
       ? <JsonCodeEditor label={tx('workflows:tool.json')} value={field.text} minHeight={96} onChange={field.change} error={error} />
-      : <TextInput unstyled className={editorCss.input} data-workflow-field={encodeField(location)} inputMode={kind === 'integer' ? 'numeric' : 'decimal'} aria-label={name} aria-invalid={!!field.error || invalid || undefined} value={field.text}
+      : <TextInput unstyled className={editorCss.input} data-workflow-field={encodeField(location)} inputMode={kind === 'integer' ? 'numeric' : 'decimal'} aria-label={name} aria-required={deadline || undefined} aria-describedby={error ? errorId : undefined} aria-invalid={!!error || invalid || undefined} value={field.text}
         onChange={event => field.change(event.target.value)} onBlur={field.apply} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) field.apply(); }} />}
-    {error && <small className={editorCss.hintError} role="alert">{error}</small>}
+    {error && <small id={errorId} className={editorCss.hintError} role="alert">{error}</small>}
     <ConflictActions field={field} />
   </div>;
 }

@@ -244,7 +244,7 @@ async fn issue491_saved_workflow_files_change_only_future_adoption() {
         };
         std::fs::write(
             f.workspaces[0].join("rustx.toml"),
-            "[environment]\nRESIDENCY_SESSION = \"A\"\n[agent]\nworkflows = [\"fresh\"]\n",
+            "[environment]\nRESIDENCY_SESSION = \"A\"\n",
         )
         .unwrap();
         let created = f

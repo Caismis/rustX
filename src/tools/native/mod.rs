@@ -37,7 +37,8 @@ mod bash;
 pub(crate) use bash::NAME as BASH_TOOL_NAME;
 pub(crate) use bash::handoff::drive_private_bash;
 pub(crate) use bash::{
-    BashCaptureOwner, BashOutputLocator, PreparedBash, operation_at as bash_operation_at,
+    BACKGROUND_FIELDS, BashCaptureOwner, BashOutputLocator, PreparedBash, fixed_bash_input_schema,
+    operation_at as bash_operation_at, project_bash, project_bash_definition, run_foreground_bash,
 };
 mod edit;
 mod find;
@@ -45,6 +46,7 @@ pub(crate) mod fleet;
 mod goal;
 mod ls;
 mod schedule;
+pub(crate) mod session;
 pub(crate) use schedule::NAMES as SCHEDULE_TOOL_NAMES;
 #[cfg(target_os = "linux")]
 #[cfg(test)]
@@ -139,25 +141,23 @@ pub(super) fn freeze_named_agent_permissions(
 fn agent_control_registrations(
     subagents: Option<&crate::runtime::subagent::SubagentRegistry>,
     catalog: &crate::runtime::subagent::AgentCatalog,
-) -> Result<Vec<NativeToolRegistration>, ToolRegistryError> {
+) -> Vec<NativeToolRegistration> {
     if catalog.is_empty() {
-        return Ok(subagents
+        return subagents
             .filter(|registry| registry.has_running_delegates())
             .map_or_else(Vec::new, |registry| {
                 agents::registrations(registry, catalog)
                     .into_iter()
                     .filter(|registration| is_agent_supervision(&registration.definition.name))
                     .collect()
-            }));
+            });
     }
-    let subagents = subagents.ok_or_else(|| {
-        ToolRegistryError::MissingService(
-            "the Root admits named Agents, but the subagent registry is unavailable".into(),
-        )
-    })?;
+    let Some(subagents) = subagents else {
+        return Vec::new();
+    };
     let mut registrations = agents::registrations(subagents, catalog);
     registrations.push(subagent::registration(subagents.clone(), catalog));
-    Ok(registrations)
+    registrations
 }
 
 pub(crate) use bash::workflow_output_schema as bash_workflow_output_schema;
@@ -214,13 +214,7 @@ pub struct NativeToolResources {
     /// (Issue #60). It is common infrastructure owned independently of model
     /// exposure: Workflow Agent nodes and typed Agent controls use it too.
     pub subagents: Option<crate::runtime::subagent::SubagentRegistry>,
-    /// The Root-admitted named-Agent catalog of the resource generation this
-    /// registration set belongs to (Issue #144).
-    ///
-    /// It alone decides whether the five Agent controls exist and, when
-    /// nonempty, supplies the `subagent` routing description. A nonempty
-    /// catalog without `subagents` is a composition error, never a valid
-    /// zero-tool configuration.
+    /// Routing entries for eligible parents. Controls also require a live registry.
     pub subagent_catalog: crate::runtime::subagent::AgentCatalog,
 }
 
@@ -289,7 +283,7 @@ pub fn register_native_tools(
     resources: NativeToolResources,
     policies: NativeToolPolicies,
 ) -> Result<(), ToolRegistryError> {
-    for registration in native_tool_registrations(resources, policies)? {
+    for registration in native_tool_registrations(resources, policies) {
         registry.register_registration(registration.into_tool_registration())?;
     }
     Ok(())
@@ -324,7 +318,7 @@ fn register_workflow_registrations(
 pub(crate) fn native_tool_registrations(
     resources: NativeToolResources,
     policies: NativeToolPolicies,
-) -> Result<Vec<NativeToolRegistration>, ToolRegistryError> {
+) -> Vec<NativeToolRegistration> {
     let NativeToolResources {
         background,
         subagents,
@@ -346,8 +340,8 @@ pub(crate) fn native_tool_registrations(
     registrations.extend(agent_control_registrations(
         subagents.as_ref(),
         &subagent_catalog,
-    )?);
-    Ok(registrations)
+    ));
+    registrations
 }
 
 fn subagent_child_registration(
@@ -424,6 +418,7 @@ pub(crate) fn subagent_child_definition(
 pub fn register_subagent_child_tools(
     registry: &mut ToolRegistry,
     frozen: &[crate::tools::types::ToolDefinition],
+    terminal: crate::tools::types::TerminalPolicy,
 ) -> Result<(), ToolRegistryError> {
     for definition in frozen {
         let policy = ToolInvocationPolicy::new(definition.execution_policy);
@@ -434,11 +429,18 @@ pub fn register_subagent_child_tools(
             )));
         };
         let NativeToolRegistration {
-            definition: reconstructed,
+            definition: mut reconstructed,
             executor,
             normalizer,
             ..
         } = registration;
+        if definition.name == BASH_TOOL_NAME && terminal == crate::tools::types::TerminalPolicy::Off
+        {
+            return Err(ToolRegistryError::InvalidIdentity(
+                "Bash is disabled for this Agent".into(),
+            ));
+        }
+        project_bash_definition(&mut reconstructed, terminal, false);
         if reconstructed != *definition {
             return Err(ToolRegistryError::InvalidIdentity(format!(
                 "the subagent child plane cannot faithfully materialize the frozen \
@@ -505,14 +507,12 @@ mod tests {
                 description: format!("{name} agent"),
                 instructions: "instructions".into(),
                 model: None,
-                execution_deadline: None,
                 tools: crate::capabilities::selection::ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
-                workflows: std::collections::BTreeSet::default(),
             },
             std::path::PathBuf::from(format!("/w/{name}.md")),
         )
@@ -534,10 +534,13 @@ mod tests {
             .chain([
                 super::todo_tool_definition(),
                 crate::tools::code_mode::registration().definition,
+                crate::tools::code_mode::search_registration().definition,
             ]);
         let mut schemas = std::collections::BTreeMap::new();
         for tool in tools {
-            if !crate::tools::code_mode::is_wrapper(&tool) {
+            if !crate::tools::code_mode::is_wrapper(&tool)
+                && tool.id.as_str() != crate::tools::code_mode::SEARCH_ID
+            {
                 let output = tool.output_schema.as_deref().unwrap_or_else(|| {
                     panic!("{} is missing its programmatic output schema", tool.name)
                 });
@@ -557,7 +560,7 @@ mod tests {
             );
             assert!(schemas.insert(tool.name, model.input_schema).is_none());
         }
-        assert_eq!(schemas.len(), 29);
+        assert_eq!(schemas.len(), 30);
         let actual = serde_json::to_string_pretty(&schemas).unwrap() + "\n";
         assert_eq!(
             actual,
@@ -589,7 +592,7 @@ mod tests {
             effective_invocation_resource_permission(
                 frozen.resource_permissions,
                 &frozen.resource_permission_targets,
-                &serde_json::json!({"agent": "beta"}),
+                &serde_json::json!({"profile": "beta"}),
                 ExecutionPermissionMode::FullAccess,
             ),
             ResourcePermissionValue::Default,
@@ -619,7 +622,7 @@ mod tests {
             effective_invocation_resource_permission(
                 frozen.resource_permissions,
                 &frozen.resource_permission_targets,
-                &serde_json::json!({"agent": "alpha", "agent_id": "agent_01900000-0000-7000-8000-0000000000aa"}),
+                &serde_json::json!({"profile": "alpha", "agent_id": "agent_01900000-0000-7000-8000-0000000000aa"}),
                 ExecutionPermissionMode::Automatic,
             ),
             ResourcePermissionValue::Allow,
@@ -653,6 +656,7 @@ mod tests {
         register_subagent_child_tools(
             &mut registry,
             &frozen(&["read", "find", "grep"], ToolInvocationPolicy::default()),
+            crate::tools::types::TerminalPolicy::Off,
         )
         .expect("selected tools register");
         assert_eq!(registry.names(), vec!["read", "find", "grep"]);
@@ -669,6 +673,7 @@ mod tests {
         register_subagent_child_tools(
             &mut narrower,
             &frozen(&["grep"], ToolInvocationPolicy::default()),
+            crate::tools::types::TerminalPolicy::Off,
         )
         .expect("a narrower selection registers");
         assert_eq!(narrower.names(), vec!["grep"]);
@@ -677,11 +682,11 @@ mod tests {
     #[test]
     fn child_unsafe_capabilities_are_structurally_absent() {
         for name in [
-            "subagent",
-            "send_message",
-            "wait_agent",
-            "interrupt_agent",
-            "list_agents",
+            "agent__spawn",
+            "agent__send",
+            "agent__answer",
+            "agent__stop",
+            "agent__list",
         ] {
             assert!(
                 subagent_child_definition(name, ToolInvocationPolicy::default()).is_none(),
@@ -694,7 +699,12 @@ mod tests {
                     .expect("read exists")
             };
             assert!(
-                register_subagent_child_tools(&mut registry, &[definition]).is_err(),
+                register_subagent_child_tools(
+                    &mut registry,
+                    &[definition],
+                    crate::tools::types::TerminalPolicy::Off
+                )
+                .is_err(),
                 "{name} must not be registrable in a subagent child"
             );
         }
@@ -703,8 +713,12 @@ mod tests {
                 .is_some()
         );
         let mut route_only_registry = ToolRegistry::new();
-        register_subagent_child_tools(&mut route_only_registry, &[])
-            .expect("an empty frozen capability selection is valid");
+        register_subagent_child_tools(
+            &mut route_only_registry,
+            &[],
+            crate::tools::types::TerminalPolicy::Off,
+        )
+        .expect("an empty frozen capability selection is valid");
         assert!(
             !route_only_registry.names().contains(&"ask_user_question"),
             "the interaction route does not grant ask_user_question implicitly"
@@ -713,6 +727,7 @@ mod tests {
         register_subagent_child_tools(
             &mut registry,
             &frozen(&["ask_user_question"], ToolInvocationPolicy::default()),
+            crate::tools::types::TerminalPolicy::Off,
         )
         .expect("explicit ask_user_question selection is registrable in a child");
         assert_eq!(registry.names(), vec!["ask_user_question"]);
@@ -731,8 +746,12 @@ mod tests {
         );
 
         let mut registry = ToolRegistry::new();
-        register_subagent_child_tools(&mut registry, &frozen_definitions)
-            .expect("the frozen definition registers");
+        register_subagent_child_tools(
+            &mut registry,
+            &frozen_definitions,
+            crate::tools::types::TerminalPolicy::Off,
+        )
+        .expect("the frozen definition registers");
         let registered = registry
             .definitions()
             .into_iter()
@@ -755,8 +774,12 @@ mod tests {
             .expect("read exists");
         tampered.description = "a description this build does not own".to_owned();
         let mut registry = ToolRegistry::new();
-        let error = register_subagent_child_tools(&mut registry, &[tampered])
-            .expect_err("an unfaithful materialization is refused");
+        let error = register_subagent_child_tools(
+            &mut registry,
+            &[tampered],
+            crate::tools::types::TerminalPolicy::Off,
+        )
+        .expect_err("an unfaithful materialization is refused");
         assert!(
             format!("{error:?}").contains("faithfully materialize"),
             "the refusal names the contract it defends: {error:?}"
@@ -772,7 +795,12 @@ mod tests {
         conflicting.execution_policy = ToolExecutionPolicy::BackgroundOnly;
         let mut registry = ToolRegistry::new();
         assert!(
-            register_subagent_child_tools(&mut registry, &[conflicting]).is_err(),
+            register_subagent_child_tools(
+                &mut registry,
+                &[conflicting],
+                crate::tools::types::TerminalPolicy::Off
+            )
+            .is_err(),
             "a fixed policy is never silently overwritten by a frozen one"
         );
     }
@@ -790,7 +818,12 @@ mod tests {
         };
         let mut registry = ToolRegistry::new();
         assert!(
-            register_subagent_child_tools(&mut registry, &[definition]).is_err(),
+            register_subagent_child_tools(
+                &mut registry,
+                &[definition],
+                crate::tools::types::TerminalPolicy::Off
+            )
+            .is_err(),
             "a frozen ordinary selection naming todo is refused"
         );
         assert_eq!(registry.len(), 0);

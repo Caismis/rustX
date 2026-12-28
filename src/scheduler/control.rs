@@ -92,7 +92,7 @@ impl ScheduleControl {
             .map_err(|e| e.to_string())
     }
 
-    pub(crate) fn command(
+    pub(crate) async fn command(
         &self,
         grant: &Mutex<Option<ScheduleHumanGrant>>,
         command: &ScheduleCommand,
@@ -100,13 +100,14 @@ impl ScheduleControl {
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<ScheduleCommandResult, String> {
         let bound = self.bound()?;
-        let grant = grant.lock().expect("Schedule request grant");
-        let grant = grant
-            .as_ref()
+        let current = grant
+            .lock()
+            .expect("Schedule request grant")
+            .clone()
             .ok_or("Schedule mutation requires a live current Human request")?;
         let authority = ScheduleCommandAuthority::HumanRequest {
-            message_id: grant.message_id.clone(),
-            original_attempt_id: grant.original_attempt_id.clone(),
+            message_id: current.message_id.clone(),
+            original_attempt_id: current.original_attempt_id.clone(),
         };
         let prepared = match bound
             .store
@@ -117,13 +118,23 @@ impl ScheduleControl {
             SchedulePreparation::Resolve { id, arguments } => Some(
                 preparation
                     .ok_or("native Workflow preparation is unavailable")?
-                    .prepare_schedule_workflow(bound.context.binding.clone(), &id, &arguments)?,
+                    .prepare_schedule_workflow(
+                        bound.context.binding.clone(),
+                        &id,
+                        &arguments,
+                        cancellation.signal(),
+                    )
+                    .await?,
             ),
             SchedulePreparation::Revalidate { pinned, arguments } => Some(
                 crate::runtime::workflow::scheduled::reprepare_arguments(&pinned, &arguments)?,
             ),
             SchedulePreparation::Ready => None,
         };
+        let live = grant.lock().expect("Schedule request grant");
+        if live.as_ref() != Some(&current) {
+            return Err("Schedule request expired during preparation".into());
+        }
         let result = self
             .0
             .mailbox

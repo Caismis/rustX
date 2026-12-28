@@ -636,8 +636,7 @@ async fn scheduled_native_effect(kind: ScheduledEffectKind) {
         let returned=if kind==ScheduledEffectKind::Agent {serde_json::json!([])} else {serde_json::json!([{"variable":"value","value_selector":["work","text"]}])};
         f.install_scheduled_workflow_definition(&serde_json::json!({"description":"Native scheduled effect","block":{"input":input,"nodes": {"workflow_start":{"type":"start"},"work":node,"done":{"type":"return","outputs":returned}},"edges": [{"from":"workflow_start","to":"work"},{"from":"work","to":"done"}],}}));
         if kind==ScheduledEffectKind::Agent {
-            let path=f.workspaces[0].join(".agents/agents/reviewer.toml");std::fs::create_dir_all(path.parent().unwrap()).unwrap();std::fs::write(path,"description='Review'\ninstructions='Return the Workflow output'\n").unwrap();
-            let path=f.workspaces[0].join("rustx.toml");let mut config:toml::Value=toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();config["agent"].as_table_mut().unwrap().insert("agents".into(),vec![toml::Value::from("reviewer")].into());std::fs::write(path,toml::to_string(&config).unwrap()).unwrap();
+            let path=f.workspaces[0].join(".agents/agents/reviewer.md");std::fs::create_dir_all(path.parent().unwrap()).unwrap();std::fs::write(path,"---\ndescription: Review\ncapabilities: []\n---\n\nReturn the Workflow output\n").unwrap();
         }
         let mut execution=if kind==ScheduledEffectKind::Tool {Some(f.start_execution(0).await)} else {None};
         let clock=Clock::new();f.manager.schedule_clock=clock.clone();let resident=f.load(0).await.unwrap().unwrap();let runtime=resident.inspect_runtime().unwrap();let created=scheduled(&f).await;clock.add(60);
@@ -683,11 +682,8 @@ async fn scheduler85_review_invalid_workflow_does_not_fence_valid_commands_or_ad
             let mut f = Fixture::with_session_count(None, 1).await;
             f.install_scheduled_workflow("Validation refusal");
             if denied {
-                let path = f.workspaces[0].join("rustx.toml");
-                let mut config: toml::Value =
-                    toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-                config["agent"]["workflows"] = toml::Value::Array(Vec::new());
-                std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+                std::fs::remove_file(f.workspaces[0].join(".agents/workflows/scheduled.yaml"))
+                    .unwrap();
             }
             let clock = Clock::new();
             f.manager.schedule_clock = clock.clone();

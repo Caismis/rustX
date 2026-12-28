@@ -206,10 +206,9 @@ impl McpPreparationOwner {
         server_id: &McpServerId,
         binding: &crate::tools::mcp::McpServerBinding,
         epoch: u64,
-        mut generation: McpRuntimeGeneration,
+        generation: McpRuntimeGeneration,
         discovery: Arc<crate::tools::mcp::McpDiscoveryOutcome>,
     ) -> McpPreparationOutcome {
-        generation.instructions.clone_from(&discovery.instructions);
         let aliases = match binding.plugin.as_ref() {
             None => None,
             Some(origin) => {

@@ -19,8 +19,7 @@ use crate::model::deadline::{
 use crate::model::session::SessionModelConfig;
 use crate::runtime::ApprovalMode;
 use crate::runtime::identity::{AgentId, McpServerId};
-use crate::runtime::subagent::{SubagentExecutionDeadline, SubagentName};
-use crate::runtime::workflow::WorkflowId;
+use crate::runtime::subagent::SubagentName;
 use crate::tools::environment::{ToolEnvironment, ToolEnvironmentError};
 use crate::tools::mcp::{McpServerBinding, McpServerBindings, McpTransportConfig};
 use crate::tools::types::ToolInvocationPolicy;
@@ -40,10 +39,6 @@ use crate::tools::types::ToolInvocationPolicy;
 pub struct CurrentRuntimeConfig {
     #[serde(skip)]
     pub(crate) hook_workspace: Option<PathBuf>,
-    #[serde(skip)]
-    pub(crate) child_only_hooks: std::collections::BTreeSet<String>,
-    #[serde(skip)]
-    pub(crate) root_plugins: BTreeMap<String, super::plugin_resources::PluginRootPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<crate::runtime::hooks::HookRule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -54,7 +49,7 @@ pub struct CurrentRuntimeConfig {
     /// The agent executed by attempts of this conversation.
     #[serde(default = "default_agent_id")]
     pub agent_id: AgentId,
-    /// Runtime-wide approval mode resolved from User < Workspace configuration.
+    /// Runtime-wide approval mode bounded by the User setting.
     /// Frozen in the published generation, never deliberate Session intent.
     #[serde(default)]
     pub approval_mode: ApprovalMode,
@@ -114,230 +109,79 @@ impl Default for SubagentsDocument {
 /// The generation-owned subagent capacity used when the document omits it.
 pub const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 4;
 
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(default, deny_unknown_fields)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "Each resource group has an independent TOML switch."
-)]
-pub struct AgentInheritance {
-    pub native: bool,
-    pub mcp: bool,
-    pub skills: bool,
-    pub hooks: bool,
-    pub plugins: bool,
+/// Root Agent profile. Only the root can delegate to named Agents.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct AgentProfileDocument {
+    #[serde(skip)]
+    pub admitted_skills: Option<crate::runtime::agent_profile::AgentSkillSelection>,
+    #[serde(skip)]
+    pub agents: Vec<SubagentName>,
+    #[serde(default, rename = "context")]
+    pub extensions: AgentContextDocument,
+    #[serde(skip, default = "root_tools")]
+    pub tools: ToolSelectionDocument,
+    /// The bounded model-facing routing description. Empty defaults stay omitted
+    /// in native source projections and complete-resource serialization.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Explicit primary Agent instructions authored as TOML data.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
+    /// Default model for new Sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "super::authoring::deserialize_profile_model",
+        serialize_with = "super::authoring::serialize_profile_model"
+    )]
+    #[schemars(with = "Option<super::authoring::ModelLayer>")]
+    pub model: Option<SessionModelConfig>,
+    /// Source-default three-mode permission object (Issue #544).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
 }
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-pub struct AgentExceptions {
-    pub native: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
-    pub mcp: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
-    pub skills: BTreeMap<String, bool>,
-    pub hooks: BTreeMap<String, bool>,
-    pub plugins: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
-    pub mcp_tools:
-        BTreeMap<String, BTreeMap<String, crate::capabilities::selection::SourceExposure>>,
-}
-
-macro_rules! agent_profile_document {
-    ($(#[$doc:meta])* $name:ident, $default_skills:expr, { $($fields:tt)* }) => {
-        $(#[$doc])*
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema, Default)]
-        #[serde(deny_unknown_fields)]
-        pub struct $name {
-            $($fields)*
-            /// The bounded model-facing routing description. Empty defaults stay omitted
-            /// in native source projections and complete-resource serialization.
-            #[serde(default, skip_serializing_if = "String::is_empty")]
-            pub description: String,
-            /// Explicit primary Agent instructions authored as TOML data.
-            #[serde(default, skip_serializing_if = "String::is_empty")]
-            pub instructions: String,
-            /// The explicit model this agent runs on. Omit to inherit the invoking
-            /// attempt's frozen effective model configuration.
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            #[serde(
-                deserialize_with = "super::authoring::deserialize_profile_model",
-                serialize_with = "super::authoring::serialize_profile_model"
-            )]
-            #[schemars(with = "Option<super::authoring::ModelLayer>")]
-            pub model: Option<SessionModelConfig>,
-            /// The optional maximum wall-clock duration of the complete child
-            /// lifecycle, in seconds. The model cannot override or extend it.
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub timeout_seconds: Option<Seconds>,
-            /// Skill descriptions advertised in the prompt: "all", exact names, or [].
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub skills: Option<crate::runtime::agent_profile::AgentSkillSelection>,
-            /// The project-instruction policy of this agent.
-            #[serde(default)]
-            pub agents_md: AgentProjectInstructionsDocument,
-            /// Source-default three-mode permission object (Issue #544).
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
-        }
-
-        impl $name {
-            pub(crate) fn lower(&self) -> Result<crate::runtime::agent_profile::AgentProfile, String> {
-                use crate::runtime::subagent::catalog::{
-                    MAX_SUBAGENT_DESCRIPTION_BYTES, MAX_SUBAGENT_INSTRUCTIONS_BYTES,
-                };
-                let (tools, context, workflows) = self.resolve_settings()?;
-                if self.description.len() > MAX_SUBAGENT_DESCRIPTION_BYTES
-                    || self.instructions.len() > MAX_SUBAGENT_INSTRUCTIONS_BYTES
-                {
-                    return Err("Agent description or instructions exceeds its native bound".into());
-                }
-                Ok(crate::runtime::agent_profile::AgentProfile {
-                    description: self.description.clone(),
-                    instructions: self.instructions.clone(),
-                    model: self.model.clone(),
-                    execution_deadline: self.execution_deadline()?,
-                    extensions: NativeAgentExtensions::resolve(&tools, &context),
-                    tools,
-                    skills: self.skills.clone().unwrap_or_else($default_skills),
-                    workflows: workflows.iter().cloned().collect(),
-                    hooks: std::collections::BTreeMap::new(),
-                    inherit_project_instructions: self.agents_md.inherit,
-                    permissions: self.permissions,
-                })
-            }
-
-            /// Converts the TOML seconds field into the validated runtime type.
-            ///
-            /// # Errors
-            /// Returns the explicit zero/maximum validation detail.
-            pub fn execution_deadline(&self) -> Result<Option<SubagentExecutionDeadline>, String> {
-                self.timeout_seconds
-                    .map(SubagentExecutionDeadline::try_from)
-                    .transpose()
-                    .map_err(|error| format!("timeout_seconds: {error}"))
-            }
-        }
-    };
-}
-
-agent_profile_document!(
-    /// Root Agent profile. Only the root can delegate to named Agents.
-    AgentProfileDocument, || crate::runtime::agent_profile::AgentSkillSelection::All, {
-        #[serde(default)]
-        pub agents: Vec<SubagentName>,
-        #[serde(default)]
-        pub workflows: Vec<WorkflowId>,
-        #[serde(default, rename = "context")]
-        pub extensions: AgentContextDocument,
-        #[serde(default)]
-        pub tools: ToolSelectionDocument,
-    }
-);
-
-agent_profile_document!(
-    /// A complete named Agent resource profile.
-    NamedAgentProfileDocument,
-    crate::runtime::agent_profile::AgentSkillSelection::default,
-    {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub inherit: Option<AgentInheritance>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub exceptions: Option<AgentExceptions>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        pub hooks: Vec<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        pub plugins: Vec<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        pub code_mode_plugins: Vec<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        pub paused_code_native: Vec<String>,
-        /// Presentation-only Iconify identifier (for example `lucide:shield-check`).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(length(max = 128))]
-        pub icon: Option<String>,
-        #[serde(default, rename = "context")]
-        pub extensions: super::authoring::ContextLayer,
-        #[serde(default)]
-        pub tools: super::authoring::ToolsLayer,
-    }
-);
 
 impl AgentProfileDocument {
-    fn resolve_settings(
-        &self,
-    ) -> Result<(ToolSelectionDocument, AgentContextDocument, &[WorkflowId]), String> {
-        self.tools.validate_spelling()?;
-        Ok((self.tools.clone(), self.extensions.clone(), &self.workflows))
-    }
-}
-
-impl NamedAgentProfileDocument {
-    fn resolve_settings(
-        &self,
-    ) -> Result<(ToolSelectionDocument, AgentContextDocument, &[WorkflowId]), String> {
-        if let Some(exceptions) = &self.exceptions {
-            let native = exceptions
-                .native
-                .keys()
-                .map(|name| {
-                    (
-                        name.clone(),
-                        crate::capabilities::selection::SourceExposure::Direct,
-                    )
-                })
-                .collect();
-            ToolSelectionDocument {
-                native,
-                ..Default::default()
-            }
-            .validate_child()?;
-            if exceptions
-                .mcp
-                .keys()
-                .chain(exceptions.mcp_tools.keys())
-                .any(|id| id.is_empty() || id.starts_with("python:") || id.starts_with("plugin:"))
-                || exceptions
-                    .mcp_tools
-                    .values()
-                    .any(|tools| tools.keys().any(String::is_empty))
-            {
-                return Err(
-                    "MCP exceptions require a standalone server and nonempty tool names".into(),
-                );
-            }
-        }
-        let tools = self.tools.clone().resolve();
-        tools.validate_child()?;
-        Ok((
-            tools,
-            AgentContextDocument {
-                time: self.extensions.time.clone().unwrap_or_default(),
-            },
-            &[],
-        ))
-    }
-
-    pub(crate) fn validate_presentation(&self) -> Result<(), String> {
-        if self
-            .icon
-            .as_deref()
-            .is_some_and(|icon| !rustx_types::display_icon::valid_iconify_id(icon))
+    pub(crate) fn lower(&self) -> Result<crate::runtime::agent_profile::AgentProfile, String> {
+        use crate::runtime::subagent::catalog::{
+            MAX_SUBAGENT_DESCRIPTION_BYTES, MAX_SUBAGENT_INSTRUCTIONS_BYTES,
+        };
+        let (tools, context) = self.resolve_settings()?;
+        let (skills, inherit_project_instructions) = self.resource_settings();
+        if self.description.len() > MAX_SUBAGENT_DESCRIPTION_BYTES
+            || self.instructions.len() > MAX_SUBAGENT_INSTRUCTIONS_BYTES
         {
-            return Err("Agent icon must be an Iconify identifier in prefix:name form".into());
+            return Err("Agent description or instructions exceeds its native bound".into());
         }
-        Ok(())
+        Ok(crate::runtime::agent_profile::AgentProfile {
+            description: self.description.clone(),
+            instructions: self.instructions.clone(),
+            model: self.model.clone(),
+            extensions: NativeAgentExtensions::resolve(&tools, &context),
+            tools,
+            skills,
+            hooks: std::collections::BTreeMap::new(),
+            inherit_project_instructions,
+            permissions: self.permissions,
+        })
     }
 }
 
-/// Whether to include the automatically discovered AGENTS.md guidance chain.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, default)]
-pub struct AgentProjectInstructionsDocument {
-    pub inherit: bool,
-}
+pub use super::agent_resources::selection::{NamedAgentProfileDocument, RoleCapability};
 
-impl Default for AgentProjectInstructionsDocument {
-    fn default() -> Self {
-        Self { inherit: true }
+impl AgentProfileDocument {
+    fn resource_settings(&self) -> (crate::runtime::agent_profile::AgentSkillSelection, bool) {
+        (
+            self.admitted_skills
+                .clone()
+                .unwrap_or(crate::runtime::agent_profile::AgentSkillSelection::All),
+            true,
+        )
+    }
+
+    fn resolve_settings(&self) -> Result<(ToolSelectionDocument, AgentContextDocument), String> {
+        self.tools.validate_spelling()?;
+        Ok((self.tools.clone(), self.extensions.clone()))
     }
 }
 
@@ -404,13 +248,13 @@ impl ModelTimeoutPolicyDocument {
 /// containing only finite [`std::time::Duration`] values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
-#[derive(schemars::JsonSchema)]
+#[derive(Default, schemars::JsonSchema)]
 pub struct ToolDeadlinePolicyDocument {
     /// The total maximum execution lifetime of one admitted foreground Tool
     /// call, measured from its executor-start frontier. Progress never
     /// extends it.
     #[serde(rename = "hard_deadline_seconds")]
-    pub hard_deadline_seconds: Seconds,
+    pub hard_deadline_seconds: Option<Seconds>,
     /// The optional idle-liveness window: the maximum time one started
     /// execution may go without meaningful executor progress evidence.
     /// Omitted means no idle watchdog. The window applies only to
@@ -418,17 +262,6 @@ pub struct ToolDeadlinePolicyDocument {
     /// all other executions run under the hard deadline only.
     #[serde(rename = "idle_liveness_seconds")]
     pub idle_liveness_seconds: Option<Seconds>,
-}
-
-impl Default for ToolDeadlinePolicyDocument {
-    fn default() -> Self {
-        Self {
-            hard_deadline_seconds: Seconds::from_secs(
-                crate::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE.as_secs(),
-            ),
-            idle_liveness_seconds: None,
-        }
-    }
 }
 
 impl ToolDeadlinePolicyDocument {
@@ -440,7 +273,10 @@ impl ToolDeadlinePolicyDocument {
     /// window is zero.
     #[must_use = "the validated policy must be used by runtime composition"]
     pub fn to_policy(self) -> Result<crate::tools::deadline::ToolExecutionDeadlinePolicy, String> {
-        if self.hard_deadline_seconds.duration().is_zero() {
+        if self
+            .hard_deadline_seconds
+            .is_some_and(|hard| hard.duration().is_zero())
+        {
             return Err("tool_deadline_policy.hard_deadline_seconds must be positive".to_owned());
         }
         if let Some(idle) = self.idle_liveness_seconds
@@ -448,10 +284,12 @@ impl ToolDeadlinePolicyDocument {
         {
             return Err("tool_deadline_policy.idle_liveness_seconds must be positive".to_owned());
         }
-        Ok(crate::tools::deadline::ToolExecutionDeadlinePolicy::new(
-            self.hard_deadline_seconds.duration(),
-            self.idle_liveness_seconds.map(Seconds::duration),
-        ))
+        Ok(
+            crate::tools::deadline::ToolExecutionDeadlinePolicy::from_host(
+                self.hard_deadline_seconds.map(Seconds::duration),
+                self.idle_liveness_seconds.map(Seconds::duration),
+            ),
+        )
     }
 }
 
@@ -501,7 +339,29 @@ fn default_agent_id() -> AgentId {
 }
 
 pub(crate) fn builtin_root_profile() -> AgentProfileDocument {
-    AgentProfileDocument::default()
+    AgentProfileDocument {
+        tools: root_tools(),
+        ..Default::default()
+    }
+}
+
+fn root_tools() -> ToolSelectionDocument {
+    use crate::capabilities::selection::{NATIVE_GROUPS, SourceExposure};
+    let mut tools = ToolSelectionDocument::default();
+    for name in [
+        "read",
+        "write",
+        "edit",
+        "bash",
+        "ask_user_question",
+        "present",
+    ] {
+        tools.native.insert(name.into(), SourceExposure::Direct);
+    }
+    for name in NATIVE_GROUPS {
+        tools.native.insert(name.into(), SourceExposure::CodeMode);
+    }
+    tools
 }
 
 impl CurrentRuntimeConfig {
@@ -527,8 +387,6 @@ impl CurrentRuntimeConfig {
             model_timeout_policy: ModelTimeoutPolicyDocument::default(),
             tool_deadline_policy: ToolDeadlinePolicyDocument::default(),
             hook_workspace: None,
-            child_only_hooks: std::collections::BTreeSet::new(),
-            root_plugins: BTreeMap::new(),
             hooks: Vec::new(),
             hook_grants: Vec::new(),
             phase_budget_seconds: BTreeMap::new(),
@@ -621,17 +479,6 @@ impl CurrentRuntimeConfig {
         self.agent
             .lower()
             .map_err(|detail| at("agent", "invalid root Agent profile")(invalid(detail)))?;
-        if self.agent.timeout_seconds.is_some() {
-            return Err(at(
-                "agent.timeout_seconds",
-                "the root Agent cannot declare a child lifecycle deadline",
-            )(invalid(
-                "root scope cannot declare a child lifecycle deadline".into(),
-            )));
-        }
-        self.agent
-            .execution_deadline()
-            .map_err(|detail| at("agent", "invalid Agent execution deadline")(invalid(detail)))?;
         if self.subagents.max_concurrent == 0 {
             return Err(at(
                 "subagents.max_concurrent",
@@ -640,25 +487,6 @@ impl CurrentRuntimeConfig {
                 "subagents.max_concurrent must be positive, found {}",
                 self.subagents.max_concurrent
             ))));
-        }
-        Self::validate_subagent_admission("agent.agents", &self.agent.agents)
-            .map_err(at("agent.agents", "duplicate subagent profile"))?;
-        validate_unique_workflow_ids("agent.workflows", &self.agent.workflows)
-            .map_err(at("agent.workflows", "duplicate Workflow identity"))?;
-        Ok(())
-    }
-
-    pub(super) fn validate_subagent_admission(
-        label: &str,
-        admission: &[SubagentName],
-    ) -> Result<(), CurrentRuntimeConfigError> {
-        let mut seen = std::collections::BTreeSet::new();
-        for name in admission {
-            if !seen.insert(name) {
-                return Err(CurrentRuntimeConfigError::Invalid {
-                    detail: format!("{label} contains duplicate profile {name:?}"),
-                });
-            }
         }
         Ok(())
     }
@@ -749,6 +577,7 @@ pub(super) fn resolve_mcp_bindings(
 ) -> Result<McpServerBindings, CurrentRuntimeConfigError> {
     servers
         .iter()
+        .filter(|(_, document)| !document.paused)
         .map(|(server_id, document)| {
             let transport = resolve_mcp_entry(server_id, document)?;
             let mut credentials = crate::credentials::SourceCredentials {
@@ -785,6 +614,9 @@ pub(super) fn resolve_mcp_bindings(
                     transport,
                     policy: ToolInvocationPolicy::default(),
                     permissions: document.permissions,
+                    selection: document.selection.clone(),
+                    resources: document.resources,
+                    paused: document.paused,
                     tool_permissions: document
                         .tools
                         .iter()
@@ -836,21 +668,6 @@ pub(super) fn resolve_mcp_entry(
         })
 }
 
-pub(super) fn validate_unique_workflow_ids(
-    label: &str,
-    ids: &[WorkflowId],
-) -> Result<(), CurrentRuntimeConfigError> {
-    let mut seen = std::collections::BTreeSet::new();
-    for id in ids {
-        if !seen.insert(id) {
-            return Err(CurrentRuntimeConfigError::Invalid {
-                detail: format!("{label} contains duplicate workflow id {id:?}"),
-            });
-        }
-    }
-    Ok(())
-}
-
 /// One `mcpServers` entry, in the shape mainstream MCP clients use.
 ///
 /// The document is deliberately flat and permissive at the *field* level and
@@ -870,7 +687,21 @@ pub(super) fn validate_unique_workflow_ids(
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "transport ownership and access grants are independent"
+)]
 pub struct McpServerDocument {
+    /// Raw ordinary method names. An empty set reserves the service for independent uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<std::collections::BTreeSet<String>>,
+    /// Allow MCP resource operations and application reads.
+    #[serde(default)]
+    pub resources: bool,
+    /// Suspend every operation on this service.
+    #[serde(default)]
+    pub paused: bool,
+
     /// Trusted Server path, never accepted from a configuration or Client.
     #[serde(skip)]
     pub(crate) oauth_home: Option<PathBuf>,

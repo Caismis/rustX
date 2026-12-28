@@ -129,43 +129,27 @@ fn committed_runtime_config_selects_a_catalog_model_and_configures_runtime_polic
     );
     assert!(config.mcp_servers.is_empty());
     assert_eq!(config.environment["RUSTX_EXAMPLE_MODE"], "local-runtime");
-    assert!(
-        config
-            .agent
-            .agents
-            .iter()
-            .any(|name| name.as_str() == "navigator")
-    );
+    let mut roles = std::fs::read_dir(examples_root().join(".agents/agents"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    roles.sort();
     assert_eq!(
-        std::fs::read_dir(examples_root().join(".agents/agents"))
-            .unwrap()
-            .filter(|entry| entry
-                .as_ref()
-                .unwrap()
-                .path()
-                .extension()
-                .is_some_and(|ext| ext == "toml"))
-            .count(),
-        4
+        roles,
+        [
+            "implementer.md",
+            "navigator.md",
+            "planner.md",
+            "reviewer.md"
+        ]
     );
-    assert_eq!(
-        config
-            .agent
-            .agents
-            .iter()
-            .map(rustx::runtime::subagent::SubagentName::as_str)
-            .collect::<Vec<_>>(),
-        vec!["navigator"]
-    );
-    assert_eq!(
-        config
-            .agent
-            .workflows
-            .iter()
-            .map(rustx::runtime::workflow::WorkflowId::as_str)
-            .collect::<Vec<_>>(),
-        vec!["parallel_review", "implement_and_review"]
-    );
+    for id in ["parallel_review", "implement_and_review"] {
+        assert!(
+            examples_root()
+                .join(format!(".agents/workflows/{id}.yaml"))
+                .is_file()
+        );
+    }
 
     let policies = rustx::tools::NativeToolPolicies::default();
     assert_eq!(policies.read.execution, ToolExecutionPolicy::ForegroundOnly);
@@ -222,10 +206,6 @@ fn committed_example_skill_is_found_by_project_agents_discovery() {
 
 #[test]
 fn plug641_p7_documented_example_loads_and_routes() {
-    use rustx::capabilities::{
-        ToolSourceId,
-        selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection},
-    };
     use rustx::local_runtime::configuration::{
         SessionConfigInput, UserConfigManager, UserConfigSources,
     };
@@ -282,33 +262,16 @@ fn plug641_p7_documented_example_loads_and_routes() {
         .collect();
     assert_eq!(servers, ["plugin:cad:reference", "plugin:cad:tools"]);
 
-    let selectors = &resolved.config().agent.tools.sources;
-    assert_eq!(selectors.len(), 1);
-    let Some((
-        ToolSourceId::Mcp(registration),
-        SourcePolicyDocument {
-            exposure: SourceExposure::Direct,
-            selection: SourceToolSelection::Exact(tools),
-            tool_exposure,
-            ..
-        },
-    )) = selectors.first_key_value()
-    else {
-        panic!("expected one exact MCP selection, got {selectors:?}");
-    };
-    assert!(tool_exposure.is_empty());
-    assert_eq!(registration.as_str(), servers[1]);
-    let tools = tools.as_slice();
-    assert_eq!(tools, &["search"]);
+    let registration = rustx::runtime::identity::McpServerId::new(servers[1]);
     let identity = PluginToolIdentity {
         registration: registration.clone(),
         plugin: plugin.reference.name.clone(),
         raw_server: "tools".into(),
-        raw_tool: tools[0].clone(),
+        raw_tool: "search".into(),
     };
     let aliases = allocate(&std::collections::BTreeSet::default(), &[identity]).unwrap();
     assert_eq!(
-        aliases[&(registration.clone(), "search".into())],
+        aliases[&(registration, "search".into())],
         "mcp__cad__tools__search"
     );
 }
@@ -352,6 +315,10 @@ fn reference_authoring_errors_fail_before_execution() {
             serde_json::json!(["implemented"]),
         ),
         ("/block/nodes/repair/loop_count", serde_json::json!(0)),
+        (
+            "/block/nodes/repair/body/nodes/check/arguments/value/timeout_seconds",
+            serde_json::Value::Null,
+        ),
         (
             "/block/nodes/plan/task/2/path",
             serde_json::json!(["repair"]),

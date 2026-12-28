@@ -3,8 +3,13 @@
 ## Contract and ownership
 
 Skill discovery visits `<workspace>/.agents/skills` and then
-`~/rustx/.agents/skills`. The first valid definition for a name wins and aliases
-to the same instruction file are deduplicated. Discovery skips hidden entries,
+`~/rustx/.agents/skills`. A workspace candidate occupies its name even
+when malformed or paused. The catalog records the selected path and shadowed
+source. Removing the override reveals the current personal definition. If a
+workspace directory cannot be scanned, discovery withholds personal skills
+that could be shadowed until the directory becomes readable. It still reports
+the readable workspace packages. Aliases to one instruction file are deduplicated.
+Discovery skips hidden entries,
 `node_modules`, and entries excluded by `.gitignore`, `.ignore` or `.fdignore`.
 It stops traversal at a `SKILL.md`. Standalone Markdown files with Skill
 frontmatter are discovered directly in each collection root. Nested directories
@@ -22,10 +27,13 @@ Client-visible path; it opens the instruction file and its supporting files
 only when needed.
 
 `skills/frontmatter.rs` reads up to 2 MiB of frontmatter with 4 KiB cancellable
-read-ahead and stops at the closing YAML delimiter. Two matching prefix reads verify the
+read-ahead and stops at the closing YAML delimiter. Discovery admits up to
+16,384 candidate files and 512 MiB of frontmatter per collection. If either
+limit is exceeded, the collection is unavailable. Two matching prefix reads verify the
 definition using content equality. Discovery requires parseable YAML and a
-nonempty string description. It uses the parent directory name when the
-frontmatter supplies no string name. Nonstandard names and descriptions over
+nonempty string description. Discovery first identifies a package by its
+parent directory or a standalone file by its stem. A string name in the
+frontmatter identifies the declared skill even if its description is invalid. Nonstandard names and descriptions over
 1024 characters produce warnings. Optional fields, including generic
 `metadata`, do not gate discovery and do not install anything.
 
@@ -35,9 +43,26 @@ materialization root. `rustx.python-dependencies` and
 `rustx.node-dependencies`, when present inside otherwise valid metadata, are
 uninterpreted text.
 `SkillSnapshot` publishes immutable catalog metadata, bindings, provenance and
-diagnostics. `all`, `exact` and `none` remain visibility choices, never filesystem
-ACLs. During agent execution, normal Tools read or execute bodies and resource
-files at the Client-visible catalog paths under the existing authorization rules.
+diagnostics. The main agent automatically sees eligible skills. Named agents
+retain their explicit selections. During agent execution, normal tools read
+bodies and resource files at the Client-visible catalog paths under the
+existing authorization rules. Discovery grants no command permissions.
+
+## Pausing a skill
+
+Use the switch in **Skills** to pause or resume a skill in the selected scope.
+A workspace pause can hide a personal skill in one workspace while keeping
+the original file available elsewhere. Switch to the owning scope to edit
+display information or delete a package. A workspace definition replaces the
+personal definition as a whole.
+
+The host keeps each decision under its runtime root in `skill-pauses`. The key
+includes the host account, workspace path and physical directory identity, the source scope,
+the skill name and the offered file path. A write checks the revision of the
+marker and current decision under the native source lock. Activation of a
+default-off copy expires when its marker is replaced. An unreadable record
+blocks that skill and produces a diagnostic. Restore access to the host record
+and refresh the catalog to retry inspection.
 
 ## Skill display information
 

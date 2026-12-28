@@ -946,19 +946,30 @@ it('keeps ordered child results and supervised Job actions when a script fails',
   assert.match(detail, /script failed[\s\S]*partial script output/);
 });
 
-it('preserves question IDs, skipped answers and the distinction between any and targeted Agent waits', () => {
+it('opens the exact native task and activation from an expanded Code Mode child receipt', () => {
+  const receipt = { instance_id: 'agent-child', native_activation_id: 'activation-a', agent_id: 'explore_1', activation_id: 'a1', status: 'completed' };
+  const detail = card({ toolId: CODE_MODE_TOOL_ID, name: 'codemode', argumentsText: '{"code":"unrelated"}',
+    codeMode: { total: 1, children: [{ sequence: 1, tool_id: 'tool-agent__spawn', name: 'agent__spawn',
+      state: { type: 'settled', status: { type: 'success' } }, result: toolResult({ content: [{ type: 'json', value: receipt }] }) }] },
+  }, expanded);
+  assert.match(detail, /explore_1 · a1 · completed/);
+  assert.match(detail, /\/agent-read agent-child/);
+  assert.match(detail, /\/agent-answer agent-child activation-a/);
+});
+
+it('preserves question IDs, skipped answers and Agent activation identities and wait outcomes', () => {
   const ask = card({ toolId: 'tool-ask-user', name: 'ask_user_question',
     argumentsText: JSON.stringify({ questions: [{ id: 'plan', question: 'Which plan?' }, { id: 'comment', question: 'Comment?' }] }),
     lifecycle: settled({ content: [{ type: 'json', value: { answers: [{ id: 'plan', selected: [] }, { id: 'comment', selected: [], custom: 'later' }] } }] }) }, expanded);
   assert.match(ask, /plan · skipped[\s\S]*comment · later/);
-  assert.match(card({ toolId: 'tool-wait_agent', argumentsText: '{"timeout_seconds":0.012}' }), /Wait for Agent any Agent/);
-  assert.match(card({ toolId: 'tool-wait_agent', argumentsText: '{"agent_id":"agent-1"}' }), /Wait for Agent agent-1/);
-  for (const reason of ['user_input', 'timed_out', 'agent_completed']) {
-    const rendered = card({ toolId: 'tool-wait_agent', argumentsText: '{"agent_id":"agent-1"}',
+  assert.match(card({ toolId: 'tool-agent__spawn', argumentsText: '{"task":"Review"}' }), /Create Agent general-purpose/);
+  assert.match(card({ toolId: 'tool-agent__answer', argumentsText: '{"agent_id":"agent-1"}' }), /Read Agent answer agent-1/);
+  for (const reason of ['user_input', 'wait_expired']) {
+    const rendered = card({ toolId: 'tool-agent__send', argumentsText: '{"agent_id":"agent-1"}',
       lifecycle: settled({ content: [{ type: 'json', value: { reason, agent_id: 'agent-1', activation_id: 'activation-1' } }] }),
     });
     assert.ok(rendered.includes(`${reason} · agent-1 · activation-1`));
-    if (reason !== 'agent_completed') assert.doesNotMatch(rendered, /agent_completed/);
+    assert.doesNotMatch(rendered, /completed/);
   }
 });
 
@@ -986,7 +997,7 @@ describe("native Goal activity", () => {
 
 it("Job and Agent controls display distinct identities without inventing lifecycle", async () => {
   const { rendererFor } = await import("../src/ui/components/tool-renderers.ts");
-  const message = rendererFor("tool-send_message").renderCall({ agent_id: "agent-42", message: "continue" });
+  const message = rendererFor("tool-agent__send").renderCall({ agent_id: "agent-42", message: "continue" });
   assert.equal(message?.title, "Message Agent");
   assert.equal(message?.subject, "agent-42");
   const wait = rendererFor("tool-job_output").renderCall({ job_id: "job-42" });
@@ -1025,4 +1036,21 @@ it("renders flat business fields without unwrapping a nested arguments property"
   assert.match(generic, /"arguments"/);
   assert.match(generic, /"query": "preserved"/);
   assert.match(generic, /business reason/);
+});
+
+it('separates peer delivery, empty windows and input attribution', () => {
+  const children = [
+    ['send', { as: 'reply', message_id: 'msg_B', session_id: 'ses_B', delivery: 'queued' }],
+    ['answer', { state: 'working', answers: [] }],
+    ['answer', { state: 'idle', answers: [{ at: 1000, author: { kind: 'session', session_id: 'ses_C' }, text: 'Earlier result', truncated: true }] }],
+  ] as const;
+  const detail = card({ toolId: CODE_MODE_TOOL_ID, name: 'codemode', argumentsText: '{"code":"run()"}',
+    codeMode: { total: children.length, children: children.map(([method, value], index) => ({
+      sequence: index + 1, tool_id: 'native.session__' + method, name: 'session__' + method,
+      state: { type: 'settled', status: { type: 'success' } }, result: toolResult({ content: [{ type: 'json', value }] }),
+    })) },
+  }, expanded);
+  assert.match(detail, /reply · queued · ses_B · msg_B/);
+  assert.match(detail, /working · No final answers in this window/);
+  assert.match(detail, /1970-01-01T00:00:01.000Z · Preceding input · ses_C · truncated[\s\S]*Earlier result/);
 });

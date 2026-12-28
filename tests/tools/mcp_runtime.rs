@@ -55,6 +55,9 @@ chat_reasoning_replay = "omit"
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         }
@@ -308,6 +311,9 @@ chat_reasoning_replay = "omit"
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         };
@@ -487,6 +493,9 @@ chat_reasoning_replay = "omit"
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         };
@@ -580,6 +589,9 @@ chat_reasoning_replay = "omit"
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         };
@@ -776,8 +788,9 @@ chat_reasoning_replay = "omit"
         let args = fixture::fixture_spawn_args(
             "mcp_runtime::unix_tests::a_named_map_entry_composes_into_exactly_one_runtime_server",
         );
+        let user = root.path().join(".test-host/rustx");
         crate::launch_fixture::write_mcp(
-            &workspace,
+            &user,
             &serde_json::json!({
                 "exa-local": {
                     "command": program,
@@ -786,7 +799,8 @@ chat_reasoning_replay = "omit"
                 },
             }),
         );
-        let session = serde_json::json!({"agent_id": "agent-46", "agent": {"model": {"model": "local/composed-model"}, "tools": {"sources": {"exa-local": {"exposure":"direct","selection":"all"}}}}});
+        let session = serde_json::json!({"agent_id": "agent-46", "agent": {"model": {"model": "local/composed-model"}}});
+        crate::launch_fixture::require_mcp_hook(&user, "exa-local", "echo");
         let config_path = root.path().join("rustx.toml");
         crate::launch_fixture::write_document(
             &config_path,
@@ -819,7 +833,7 @@ chat_reasoning_replay = "omit"
 
         let snapshot = runtime.capability().current_snapshot();
         let mcp_tools = snapshot
-            .tool_registry()
+            .available_tools()
             .definitions()
             .iter()
             .filter(|definition| {
@@ -887,6 +901,9 @@ chat_reasoning_replay = "omit"
                 },
                 policy: ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             },
@@ -954,6 +971,9 @@ chat_reasoning_replay = "omit"
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         }
@@ -1343,6 +1363,9 @@ chat_reasoning_replay = "omit"
                 },
                 policy: ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             }
@@ -1769,6 +1792,9 @@ async fn measure_configured_http_mcp() {
         },
         policy: rustx::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: std::collections::BTreeMap::new(),
         plugin: None,
     };

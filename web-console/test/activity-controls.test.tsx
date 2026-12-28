@@ -5,7 +5,7 @@ import { translator } from '../src/locale/translation';
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientAgent, RuntimeClientJob } from '../../protocol/app-server/v104';
+import type { RuntimeClientAgent, RuntimeClientJob } from '../../protocol/app-server/v106';
 import { RpcFailure } from '../src/client/errors';
 import { RuntimeFacts as OtherActivity } from './runtime-facts';
 import { AgentCard } from '../src/app/components/ActivityCards';
@@ -105,7 +105,7 @@ it('Job stopping needs a second press, stays pending until native publication, a
 });
 
 it('native Tool renderers explicitly distinguish Jobs and durable Agents', () => {
-  for (const [name, domain] of [['job_output', 'job'], ['send_message', 'agent'], ['subagent', 'agent']] as const) {
+  for (const [name, domain] of [['job_output', 'job'], ['agent__send', 'agent'], ['agent__spawn', 'agent']] as const) {
     const ui = render(<Tool tool={{committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:'assistant'},block_index:0},assembly_complete:true, message_id: 'assistant', block_index: 0, call_id: `call-${name}`, tool_id: `tool-${name}`, name,
       state: { type: 'settled', arguments: JSON.stringify(domain === 'job' ? { job_id: 'job-a' } : { agent_id: 'agent-a' }), result: { status: { type: 'success' }, duration_ms: "0" } } }}/>);
     expect(ui.container.querySelector(`[data-activity-domain="${domain}"]`)).toBeTruthy();
@@ -626,4 +626,36 @@ it.each(['unavailable', 'disconnect', 'release'])('stops live jobs on %s and rec
     expect(ui.queryByText('Observation unavailable')).toBeNull();
     expect(ui.getByText('8s')).toBeTruthy();
   } finally { vi.useRealTimers(); }
+});
+
+it('restarts expired Job reads at the head and keeps terminal rows across late observations', async () => {
+  const server = new Server(); servers.push(server);
+  const job: RuntimeClientJob = { handle: '1011', job_id: 'exec-one', tool_id: 'tool-bash', tool_name: 'bash', state: 'running' };
+  server.snapshots.set('A', { ...snapshot(), jobs: [job] });
+  const expired = new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
+  server.handlers.set('session/checkpoint', () => {
+    server.handlers.delete('session/checkpoint');
+    throw expired;
+  });
+  await server.attached('A');
+  const cursors: (string | null | undefined)[] = [];
+  server.handlers.set('job/list', request => {
+    if (request.method !== 'job/list') throw Error('Unexpected method');
+    cursors.push(request.params.cursor);
+    if (request.params.cursor) throw expired;
+    return { type: 'job_page', page: { jobs: [job], returned: 1, matched: '2', limit: 1, truncated: true, next_cursor: 'expired' } };
+  });
+  const ui = render(<BackgroundJobs client={server.client} sessionId="A"/>);
+  const click = async (name: string) => act(async () => { fireEvent.click(ui.getByRole('button', { name })); });
+  await click('Browse all jobs');
+  await act(async () => server.update('A', { ...snapshot(), jobs: [{ ...job, state: 'succeeded' }] }));
+  await click('Older jobs');
+  expect(cursors).toEqual([undefined, 'expired', undefined]);
+  await act(async () => server.update('A', { ...snapshot(), jobs: [job] }));
+  const state = () => ui.container.querySelector('[data-job-id="exec-one"]')?.getAttribute('data-job-state');
+  expect(state()).toBe('succeeded');
+  await click('Live preview');
+  expect(state()).toBe('succeeded');
+  expect(server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(2);
+  expect(server.requests.filter(row => row.request.method === 'job/cancel')).toHaveLength(0);
 });

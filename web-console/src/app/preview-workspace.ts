@@ -1,4 +1,4 @@
-import type { AttachmentTarget } from '../../../protocol/app-server/v104';
+import type { AttachmentTarget } from '../../../protocol/app-server/v106';
 import type { AppServerClient } from '../client/app-server';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { FilePreviewCoordinator, samePreviewSource, type FilePreviewLease, type PreviewSource } from '../client/session-files';

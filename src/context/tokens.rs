@@ -589,12 +589,12 @@ mod tests {
                     });
                 }
                 3 => {
-                    result.workflow =
-                        Some(Box::new(crate::runtime::workflow::WorkflowToolIdentity {
-                            workflow_id: crate::runtime::workflow::WorkflowId::parse("workflow")
-                                .unwrap(),
-                            program_digest: "runtime-only".repeat(1000),
-                        }));
+                    result.workflow = Some(Box::new(crate::tools::types::WorkflowToolReceipt {
+                        run_id: None,
+                        workflow_id: crate::runtime::workflow::WorkflowId::parse("workflow")
+                            .unwrap(),
+                        program_digest: "runtime-only".repeat(1000),
+                    }));
                 }
                 4 => result
                     .deliveries

@@ -1,11 +1,12 @@
 mod content;
+mod effects;
 
 use super::{
     InvocationContext,
     bridge::{Controller, Stop},
 };
 use crate::durable::{ConversationStore, script::ParkDependencies};
-use crate::message::types::ToolCallOccurrenceRef;
+use crate::message::{content::FileReference, types::ToolCallOccurrenceRef};
 use crate::runtime::identity::AttemptId;
 use crate::tools::types::{ToolExecutionResult, ToolInvocationId};
 use futures_util::future::BoxFuture;
@@ -42,6 +43,8 @@ enum Record {
     Park(Vec<RequestId>),
     Dispatched(RequestId, String),
     Completed {
+        receipt: Option<Value>,
+        artifacts: Vec<FileReference>,
         id: RequestId,
         status: crate::tools::types::ToolExecutionStatus,
         todos: Vec<crate::tools::todo::TodoEffect>,
@@ -70,7 +73,13 @@ fn divergence() -> Stop {
     )
 }
 
+fn peer_observation(name: &str) -> bool {
+    matches!(name, "session__list" | "session__answer")
+}
+
 struct Cursor {
+    observed_peer: bool,
+    effects: effects::Effects,
     revision: u64,
     position: u64,
     sequence: u32,
@@ -84,6 +93,8 @@ struct Cursor {
 
 #[derive(Default)]
 struct History {
+    observed_peer: bool,
+    effects: effects::Effects,
     projected: u32,
     revision: u64,
     interrupted: BTreeSet<RequestId>,
@@ -101,19 +112,26 @@ impl History {
         while let Some(record) = read(self.revision + 1)? {
             self.revision += 1;
             match record {
-                Record::Output(value) => {
+                Record::Output(value) if !self.observed_peer => {
                     output.append(value).map_err(Stop::Failed)?;
                     self.projected += 1;
                 }
-                Record::Dispatched(id, _) => {
+                Record::Dispatched(id, name) => {
+                    self.observed_peer |= peer_observation(&name);
                     self.interrupted.insert(id);
                 }
                 Record::Completed {
                     id,
+                    receipt,
+                    artifacts,
                     todos,
                     deliveries,
                     ..
                 } => {
+                    self.effects.record_artifacts(id, &artifacts);
+                    if let Some(text) = receipt {
+                        self.effects.record(id, &text);
+                    }
                     program
                         .restore_effects(id, todos, deliveries)
                         .map_err(Stop::Failed)?;
@@ -125,7 +143,7 @@ impl History {
                 Record::Delivered { id, .. } => {
                     self.ready.remove(&id);
                 }
-                Record::Candidate(result, delta) => {
+                Record::Candidate(result, delta) if !self.observed_peer => {
                     self.candidate = Some((result, delta));
                 }
                 _ => {}
@@ -189,7 +207,7 @@ impl<'a> Replay<'a> {
             turn: authority.turn,
             code: code.into(),
             store: authority.store.snapshot(),
-            capabilities: serde_json::json!({"revision":authority.capability.snapshot().revision(),"selection":authority.directory.review_capabilities()}),
+            capabilities: serde_json::json!({"revision":authority.capability.snapshot().revision(),"selection":authority.directory.resumable_capabilities()}),
             approved: authority.review == crate::tools::invocation::Review::HumanApproved,
             environment,
             fingerprint: fingerprint().into(),
@@ -222,6 +240,8 @@ impl<'a> Replay<'a> {
                 .map_err(control)?;
         }
         let History {
+            observed_peer,
+            effects,
             projected,
             revision,
             candidate,
@@ -239,8 +259,10 @@ impl<'a> Replay<'a> {
             attempt: attempt.clone(),
             environment,
             cursor: Mutex::new(Cursor {
+                observed_peer,
+                effects,
                 revision,
-                position: 2,
+                position: if observed_peer { revision } else { 2 },
                 sequence: 0,
                 time_ms: environment.start_ms,
                 pending: BTreeSet::new(),
@@ -269,6 +291,9 @@ impl<'a> Replay<'a> {
                     "Code Mode child #{id} was dispatched without a recoverable result"
                 )));
             }
+        }
+        if self.cursor.lock().expect("script cursor").observed_peer {
+            return Err(Stop::Failed("Session observations cannot be replayed. Check confirmed receipts before continuing.".into()));
         }
         Ok(())
     }
@@ -366,6 +391,15 @@ impl<'a> Replay<'a> {
     }
 
     pub fn receipt(&self, id: u32) -> Result<Option<Reply>, Stop> {
+        if self
+            .cursor
+            .lock()
+            .expect("script cursor")
+            .effects
+            .user_input
+        {
+            return Err(Stop::UserInput);
+        }
         let Some(seq) = self.ready.get(&id) else {
             return Ok(None);
         };
@@ -402,20 +436,29 @@ impl<'a> Replay<'a> {
         c.revision += count;
         c.position += count;
         crate::runtime::process_death::reach("after:script_ready");
+        if c.effects.user_input {
+            return Err(Stop::UserInput);
+        }
         Ok(())
     }
 
     pub fn native(
         &self,
         id: u32,
-        name: &str,
+        tool: &crate::tools::types::ToolDefinition,
         fact: &super::NativeInvocationFact,
     ) -> Result<(), crate::tools::invocation::InvocationControlFailure> {
         let record = match fact {
-            super::NativeInvocationFact::Started => Record::Dispatched(id, name.into()),
+            super::NativeInvocationFact::Started => Record::Dispatched(id, tool.name.clone()),
             super::NativeInvocationFact::Completed { status, result } => Record::Completed {
+                receipt: result
+                    .as_deref()
+                    .and_then(|result| effects::receipt(tool, result)),
                 id,
                 status: status.clone(),
+                artifacts: result
+                    .as_ref()
+                    .map_or_else(Vec::new, |r| r.artifacts.clone()),
                 todos: result
                     .as_ref()
                     .map_or_else(Vec::new, |r| r.todo_effects.clone()),
@@ -426,12 +469,32 @@ impl<'a> Replay<'a> {
             _ => return Ok(()),
         };
         let mut c = self.cursor.lock().expect("script cursor");
+        if let Record::Dispatched(_, name) = &record {
+            c.observed_peer |= peer_observation(name);
+        }
+        if let Record::Completed {
+            receipt, artifacts, ..
+        } = &record
+        {
+            c.effects.record_artifacts(id, artifacts);
+            if let Some(text) = receipt {
+                c.effects.record(id, text);
+            }
+        }
         self.observe(&mut c, &record).map_err(|stop| {
             crate::tools::invocation::InvocationControlFailure::Authority(match stop {
                 Stop::Control(reason) => reason,
                 _ => "Code Mode native admission diverged".into(),
             })
         })
+    }
+
+    pub fn attach_effects(&self, result: &mut ToolExecutionResult) {
+        self.cursor
+            .lock()
+            .expect("script cursor")
+            .effects
+            .attach(result);
     }
 
     pub fn summary(&self) -> Result<String, Stop> {
@@ -609,7 +672,8 @@ impl Controller for Replay<'_> {
     fn park(&self) -> Result<bool, Stop> {
         let mut c = self.cursor.lock().expect("script cursor");
         let waits = self.waits.lock().expect("native wait set");
-        if c.pending.is_empty()
+        if c.observed_peer
+            || c.pending.is_empty()
             || c.pending != *waits
             || c.position != c.revision
             || c.pending.last().is_some_and(|id| *id > c.acknowledged)

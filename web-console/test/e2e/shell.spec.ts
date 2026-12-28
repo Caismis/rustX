@@ -1,3 +1,4 @@
+import { openSettingsPage } from './shell-actions';
 const fixtureOrigin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
 import { test, expect, type Page } from '@playwright/test';
 import { expectStableScreenshot } from './screenshot';
@@ -218,6 +219,7 @@ test('Harness shell reference states and presentation-only navigation', async ({
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.mouse.move(0, 0);
   await expectStableScreenshot(page, 'settings-shell-light.png');
+  await openSettingsPage(page, 'General');
   await page.getByRole('group', { name: 'Appearance', exact: true }).getByRole('button', { name: 'Dark', exact: true }).click();
   await expectStableScreenshot(page, 'settings-shell-dark.png');
   await page.getByRole('button', { name: 'Home' }).click();
@@ -477,7 +479,7 @@ for (const departure of ['drawer', 'User Settings', 'Workspace Settings'] as con
   await page.evaluate(() => window.sessionFixture.settleInput());
 });
 
-const nativeMutations = (requests: import('../../../protocol/app-server/v104').Request[]) => requests.filter(request => [
+const nativeMutations = (requests: import('../../../protocol/app-server/v106').Request[]) => requests.filter(request => [
   'thread/start', 'thread/resume', 'thread/fork', 'thread/archive', 'thread/unarchive', 'thread/name/set',
   'session/detach', 'session/switchNode', 'session/unload',
   'turn/start', 'turn/steer', 'turn/interrupt', 'inbound/queue', 'inbound/edit', 'inbound/remove',
@@ -603,7 +605,7 @@ async function openFixtureSettings(page: Page, workspace: boolean) {
   await expect(settings).toBeVisible();
   await expect(workspace
     ? settings.getByRole('button', { name: 'rustX', exact: true })
-    : settings.getByRole('heading', { name: 'General', exact: true })).toBeVisible();
+    : settings.getByRole('heading', { name: 'Agent', exact: true })).toBeVisible();
   if (workspace) expect((await page.evaluate(() => window.sessionFixture.settingsTargets())).at(-1)).toBe('project');
   return settings;
 }
@@ -645,7 +647,7 @@ for (const scenario of ['global', 'workspace', 'global-refusal', 'workspace-refu
   await expect(settings).toBeVisible();
   await expect(workspace
     ? settings.getByRole('button', { name: 'rustX', exact: true })
-    : settings.getByRole('heading', { name: 'General', exact: true })).toBeVisible();
+    : settings.getByRole('heading', { name: 'Agent', exact: true })).toBeVisible();
   if (!refused) await expect(page.getByRole('alert', { includeHidden: true }).filter({ hasText: 'Navigation fixture rejected' })).toHaveCount(0);
   await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', competing ? 'session' : 'session-draft');
   await page.getByRole('button', { name: 'Home', exact: true }).click();

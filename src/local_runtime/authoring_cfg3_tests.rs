@@ -1,8 +1,5 @@
 use super::*;
-use crate::local_runtime::config::{
-    McpStartupPolicyDocument, ModelTimeoutPolicyDocument, SubagentsDocument,
-    ToolDeadlinePolicyDocument,
-};
+use crate::local_runtime::config::{McpStartupPolicyDocument, SubagentsDocument};
 
 fn parse(text: &str) -> RuntimeLayer {
     crate::toml_authoring::parse(text.as_bytes()).unwrap()
@@ -131,7 +128,7 @@ fn incomplete_higher_model_selection_does_not_borrow_lower_identity() {
 }
 
 #[test]
-fn timeout_and_deadline_objects_never_splice() {
+fn timeout_and_deadline_fields_inherit_independently() {
     let (config, origins) = effective(
         LOWER,
         "[model_timeout_policy]\nresponse_start_timeout_seconds = 0.888\n[tool_deadline_policy]\nhard_deadline_seconds = 0.777",
@@ -145,43 +142,43 @@ fn timeout_and_deadline_objects_never_splice() {
     );
     assert_eq!(
         config.model_timeout_policy.stream_idle_timeout_seconds,
-        ModelTimeoutPolicyDocument::default().stream_idle_timeout_seconds
+        Seconds::from_millis(5678)
     );
     assert_eq!(
         config
             .tool_deadline_policy
             .hard_deadline_seconds
+            .unwrap()
             .as_millis(),
         777
     );
     assert_eq!(
         config.tool_deadline_policy.idle_liveness_seconds,
-        ToolDeadlinePolicyDocument::default().idle_liveness_seconds
+        Some(Seconds::from_millis(8765))
     );
-    assert_eq!(
-        origins["model_timeout_policy.stream_idle_timeout_seconds"],
-        workspace()
-    );
-    assert_eq!(
-        origins["tool_deadline_policy.idle_liveness_seconds"],
-        workspace()
-    );
+    for key in [
+        "model_timeout_policy.stream_idle_timeout_seconds",
+        "tool_deadline_policy.idle_liveness_seconds",
+    ] {
+        assert!(matches!(origins[key], Origin::User { .. }));
+    }
+    for key in [
+        "model_timeout_policy.response_start_timeout_seconds",
+        "tool_deadline_policy.hard_deadline_seconds",
+    ] {
+        assert_eq!(origins[key], workspace());
+    }
 }
 
 #[test]
-fn explicit_empty_policy_objects_reset_to_domain_defaults() {
+fn empty_timeout_tables_inherit_both_fields() {
     let (config, _) = effective(
         LOWER,
         "[model_timeout_policy]\n[tool_deadline_policy]\n[subagents]",
     );
-    assert_eq!(
-        config.model_timeout_policy,
-        ModelTimeoutPolicyDocument::default()
-    );
-    assert_eq!(
-        config.tool_deadline_policy,
-        ToolDeadlinePolicyDocument::default()
-    );
+    let (lower, _) = effective(LOWER, "");
+    assert_eq!(config.model_timeout_policy, lower.model_timeout_policy);
+    assert_eq!(config.tool_deadline_policy, lower.tool_deadline_policy);
     assert_eq!(config.subagents, SubagentsDocument::default());
 }
 
@@ -335,56 +332,6 @@ fn mcp_startup_policy_checks_the_absolute_clock_range() {
 }
 
 #[test]
-fn native_entries_inherit_by_key_and_source_policies_replace_as_units() {
-    use crate::capabilities::selection::{CodeMode, SourceExposure};
-    let lower = r#"
-[agent.model]
-model = "chosen"
-[agent.tools]
-mode = "code_only"
-native = {read = "direct", bash = "disabled", todo = "direct"}
-[agent.tools.sources.docs]
-exposure = "code_mode"
-selection = "all"
-tool_exposure = {fetch = "direct"}
-"#;
-    let (upper, origins) = effective(
-        lower,
-        r#"
-[agent.tools.native]
-todo = "disabled"
-[agent.tools.sources.docs]
-exposure = "direct"
-selection = ["list"]
-"#,
-    );
-    let tools = &upper.agent.tools;
-    assert_eq!(tools.mode, CodeMode::CodeOnly);
-    assert_eq!(tools.native["read"], SourceExposure::Direct);
-    assert_eq!(tools.native["todo"], SourceExposure::Disabled);
-    assert!(matches!(
-        origins["agent.tools.native.todo"],
-        Origin::Workspace { .. }
-    ));
-    assert!(matches!(
-        origins["agent.tools.native.read"],
-        Origin::User { .. }
-    ));
-    assert!(
-        tools
-            .sources
-            .values()
-            .next()
-            .unwrap()
-            .tool_exposure
-            .is_empty()
-    );
-    assert!(upper.extension_composition().todo().is_none());
-    let (restored, _) = effective(lower, "[agent.tools.native]");
-    assert!(restored.extension_composition().todo().is_some());
-}
-
-#[test]
 fn obsolete_native_and_mcp_execution_overlays_are_rejected() {
     for text in [
         "[native_tools.bash]\nexecution = 'background_only'",
@@ -412,14 +359,6 @@ fn empty_identity_maps_do_not_erase_unmentioned_identities() {
 
 #[test]
 fn mcp_destination_replacement_drops_lower_secrets_and_headers() {
-    let (config, _) = effective(
-        &format!("{LOWER}\n[agent.tools.sources.docs]\nexposure = 'direct'\nselection = 'all'"),
-        "",
-    );
-    assert_eq!(
-        serde_json::to_value(&config.agent.tools).unwrap()["sources"]["docs"],
-        serde_json::json!({"exposure": "direct", "selection": "all"})
-    );
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("user/.agents");
     let workspace = root.path().join("workspace");
@@ -443,28 +382,19 @@ fn mcp_destination_replacement_drops_lower_secrets_and_headers() {
 }
 
 #[test]
-fn enabled_workflows_accumulate_across_scopes() {
-    let (config, origins) = effective(
-        "[agent]\nworkflows = [\"daily\", \"shared\"]\n",
-        "[agent]\nworkflows = [\"shared\", \"local\"]\n",
-    );
-    assert_eq!(
-        config
-            .agent
-            .workflows
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>(),
-        ["daily", "shared", "local"]
-    );
-    assert_eq!(origins["agent.workflows"], workspace());
-    let (config, _) = effective(
-        "[agent]\nworkflows = [\"daily\"]\n",
-        "[agent]\nworkflows = []\n",
-    );
-    assert_eq!(
-        config.agent.workflows.len(),
-        1,
-        "a Workspace never disables a Global Workflow"
-    );
+fn workspace_cannot_raise_permission() {
+    use crate::runtime::ApprovalMode;
+    let project = "approval_mode = 'full_access'";
+    for (value, mode) in [
+        ("", ApprovalMode::Plan),
+        ("approval_mode = 'plan'", ApprovalMode::Plan),
+        ("approval_mode = 'automatic'", ApprovalMode::Automatic),
+    ] {
+        let (config, origins) = effective(&format!("{value}\n{LOWER}"), project);
+        assert_eq!(config.approval_mode, mode);
+        assert!(!matches!(
+            origins["approval_mode"],
+            Origin::Workspace { .. }
+        ));
+    }
 }

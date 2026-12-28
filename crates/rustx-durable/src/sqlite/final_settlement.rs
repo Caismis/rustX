@@ -287,6 +287,12 @@ impl SqliteConversationStore {
             let adopt = if item.message.source == rustx_types::message::types::UserSource::Fleet {
                 concat!("UPDATE submissions SET status='adopted', record=json_object('id',record->>'$.id','intent',record->>'$.intent','fleet_verified',1)
                          WHERE ", queued!(), " AND inbound_sequence=?1 AND record->>'$.fleet_verified'=1")
+            } else if matches!(
+                item.message.source,
+                rustx_types::message::types::UserSource::Session { .. }
+            ) {
+                concat!("UPDATE submissions SET status='adopted', record=json_object('id',record->>'$.id','intent',record->>'$.kind')
+                         WHERE ", queued!(), " AND inbound_sequence=?1 AND correlation GLOB 'peer:*'")
             } else {
                 concat!("UPDATE submissions SET status='adopted', record=json_object('id',json_extract(record,'$.id'),'intent',json_extract(record,'$.intent'))
                          WHERE ", queued!(), " AND inbound_sequence=?1")

@@ -12,7 +12,8 @@ pub(super) fn fixture_activation(
         &mut activation.profile,
         runtime.extensions(),
     );
-    activation.profile.skills = Some(crate::runtime::agent_profile::AgentSkillSelection::All);
+    activation.profile.admitted_skills =
+        Some(crate::runtime::agent_profile::AgentSkillSelection::All);
     activation
 }
 
@@ -31,7 +32,6 @@ pub(super) fn test_resolved_subagent(
             "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         ))
         .expect("digest"),
-        execution_deadline: None,
         instructions: "instructions".to_owned(),
         model: crate::model::frozen::test_frozen_model_spec(
             serde_json::from_value(serde_json::json!("local/model")).expect("model reference"),
@@ -173,9 +173,9 @@ pub(super) async fn started_foreground_deadline_fixture(
             workspace: tool_runtime.workspace().clone(),
             agent_activation: {
                 let mut activation = fixture_activation(&tool_runtime);
-                activation.profile.tools.native.extend(
-                    crate::scripted_suites::common::fixture_tool_selection(&registry).native,
-                );
+                let selection = crate::scripted_suites::common::fixture_tool_selection(&registry);
+                activation.profile.tools.mode = selection.mode;
+                activation.profile.tools.native.extend(selection.native);
                 activation
             },
             base_tool_registry: Arc::new(registry),
@@ -320,7 +320,7 @@ pub(super) struct HeadlessRuntimeOptions {
     pub(super) project_context_files: Vec<crate::runtime::ProjectContextFile>,
     pub(super) agent_profile: Option<String>,
     pub(super) workflow_catalog: crate::runtime::WorkflowCatalog,
-    pub(super) root_workflows: std::collections::BTreeSet<crate::runtime::workflow::WorkflowId>,
+    pub(super) with_native_bash: bool,
     pub(super) with_subagents: bool,
     pub(super) mcp_servers: std::collections::BTreeMap<
         crate::runtime::identity::McpServerId,
@@ -345,7 +345,7 @@ impl Default for HeadlessRuntimeOptions {
             project_context_files: Vec::new(),
             agent_profile: None,
             workflow_catalog: crate::runtime::WorkflowCatalog::empty(),
-            root_workflows: std::collections::BTreeSet::new(),
+            with_native_bash: false,
             with_subagents: false,
             mcp_servers: std::collections::BTreeMap::new(),
             pre_activation_mcp_close_probe: None,
@@ -359,7 +359,12 @@ pub(super) fn with_native_read(mut registry: ToolRegistry) -> ToolRegistry {
         crate::tools::NativeToolPolicies::default().read,
     )
     .unwrap();
-    crate::tools::native::register_subagent_child_tools(&mut registry, &[read]).unwrap();
+    crate::tools::native::register_subagent_child_tools(
+        &mut registry,
+        &[read],
+        rustx_types::tools::types::TerminalPolicy::Background,
+    )
+    .unwrap();
     registry
 }
 
@@ -398,9 +403,19 @@ pub(super) async fn headless_runtime_with_options(
         config,
     )
     .expect("tool runtime");
-    let base_tool_registry = base_tool_registry.unwrap_or_default();
-    let mut selected_builtin =
-        crate::scripted_suites::common::fixture_tool_selection(&base_tool_registry).native;
+    let mut base_tool_registry = base_tool_registry.unwrap_or_default();
+    if options.with_native_bash {
+        base_tool_registry
+            .register_registration(crate::tools::native::test_bash_registration())
+            .unwrap();
+        for job in crate::tools::native::jobs::registrations(tool_runtime.background()) {
+            base_tool_registry
+                .register_registration(job.into_tool_registration())
+                .unwrap();
+        }
+    }
+    let fixture = crate::scripted_suites::common::fixture_tool_selection(&base_tool_registry);
+    let mut selected_builtin = fixture.native;
     for name in options.script_builtins {
         selected_builtin.insert(
             name,
@@ -421,7 +436,12 @@ pub(super) async fn headless_runtime_with_options(
         .map(|source| (source, options.source_policy.clone()))
         .collect();
     let mut activation = fixture_activation(&tool_runtime);
-    activation.profile.tools.mode = options.tool_mode;
+    activation.profile.tools.mode =
+        if options.tool_mode == rustx_types::capabilities::selection::CodeMode::default() {
+            fixture.mode
+        } else {
+            options.tool_mode
+        };
     activation.profile.tools.native.extend(selected_builtin);
     activation.profile.tools.sources = source_selection;
     let coordinator = crate::capabilities::CapabilityCoordinator::new(
@@ -475,10 +495,10 @@ pub(super) async fn headless_runtime_with_options(
         coordinator.current_snapshot(),
     )
     .with_workflow_catalog(options.workflow_catalog);
-    let resources = if options.root_workflows.is_empty() {
+    let resources = if resources.workflows().entries().is_empty() {
         Arc::new(resources)
     } else {
-        let resources = resources.with_test_root_workflows(options.root_workflows);
+        let resources = resources.with_test_root_workflows();
         coordinator.replace_snapshot_for_test(resources.capability().clone());
         Arc::new(resources)
     };

@@ -2,26 +2,28 @@
 
 YAML defines a complete bounded program at `.agents/workflows/<name>.yaml`.
 User and Workspace discovery follows [CFG3 identity shadowing](configuration.md).
-Existence grants no Root authority: `agent.workflows` enables Workflows for
-Sessions, merged across the User and Workspace documents and switched per file on
-the Workflows page. Each document enables only the files its own scope owns,
-so a Global entry never enables the Workspace file that shadows it. Invalid
-resources remain diagnostic entries. An enabled
-program that fails its check stays off: it is never admitted, never keeps a
-Session from starting, and no partial program executes.
+A Workspace file replaces the User file with the same id. Invalid definitions
+stay visible for repair. A session-scoped definition also needs its session grant.
+A valid program with cold dependencies exposes a request for the whole workflow.
+That request cannot start any node until every branch and nested body passes
+admission. A repair refreshes availability without starting a run.
 
-Each Tool node selects one concrete ordinary Tool. Agent nodes select complete
-named profiles. A node can narrow tool and skill selection. Admission rejects
-additional tools, skills, resource reads or call routes. An exact tool list cannot
-be broadened to all tools, including tools a server might add later. No Root Tool/Plugin ceiling narrows named profiles. Root gains no direct
-access to a Workflow's internal capabilities by selecting that Workflow.
+Each fixed Tool node selects an exact method. Agent nodes resolve the same
+roles as interactive delegation. Omitting the role selects `general-purpose`.
+Optional inherited services do not become fixed dependencies. A reviewer can
+receive a change as input without gaining permission to call the Git service.
 
-Discovery and offline check/explain perform no external preparation. Workflow
-admission calculates its finite demand, resolves sources and credentials, and
+Discovery and offline check/explain perform no external preparation.
+For a cold source, check and explain report `unprepared` with the node path
+and exit with code 3. The workflow remains requestable. A disabled workflow
+cannot be requested.
+
+Admission calculates the required sources, resolves credentials and
 uses the existing lifecycle owner to prepare exact capabilities. The admitted
 program freezes Tool definitions and global policies, child profiles, model
 bindings, Skill versions and its runtime generation. It never rereads files while
-running. Later configuration publication cannot alter admitted execution.
+running. Replacing a binding prevents further calls through the old connection.
+Existing leases allow in-flight work to settle.
 
 Workflow retains its existing language and progression/value/budget/settlement
 owners. The outer Tool is foreground-only and sequential. Cancellation, native

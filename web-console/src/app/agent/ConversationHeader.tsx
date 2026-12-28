@@ -4,6 +4,7 @@ import { IconWarningOutline16 } from '../../presentation/primitives/icons';
 import { actionError } from '../../bindings/action-error';
 import { SessionTasks } from '../scheduler/SessionTasks';
 import { SubagentHeader } from './Subagents';
+import { PeerDetails } from './PeerSession';
 import { SessionPanelToggle } from './SessionPanelToggle';
 import { useSubagents } from './subagent-context';
 import { useConversationPreferences } from '../conversation-preferences';
@@ -11,10 +12,10 @@ import { OpenWorkspace } from './OpenWorkspace';
 import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
 import { useTranslation } from '../../locale/react';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionSummary, SessionView } from '../../client/contracts';
-import type { SourceTarget } from '../../../../protocol/app-server/v104';
+import type { SourceTarget } from '../../../../protocol/app-server/v106';
 import { useClientSelector } from '../../client/selectors';
 import { Menu } from '../../presentation/primitives/Menu';
 import { Button } from '@/components/ui/button';
@@ -47,7 +48,7 @@ export function ConversationHeader({ openFleets, host, authority, client, sessio
           {sessionId && summary && !subagents?.selected && <SessionTasks key={`${authorityRevision}:${sessionId}`} client={client} sessionId={sessionId} nodeId={view?.nodeId ?? summary.active_node} disabled={!connected || !!view?.deleting}/>}
           {subagents?.selected && <div id="subagent-header-actions"/>}
           {sessionId && summary && <OpenWorkspace client={client} host={host} authority={authority} target={{ session_id: sessionId, active_node: summary.active_node }} disabled={!connected || !!view?.deleting}/>}
-          {sessionId && !subagents?.selected && <SessionActions openFleets={openFleets} client={client} sessionId={sessionId} connected={connected} attached={attached} commandOpen={commandOpen} tree={() => invokeCommand({ id: 'tree' })} exportSession={exportSession}/>}
+          {sessionId && !subagents?.selected && <SessionActions key={sessionId} openFleets={openFleets} client={client} sessionId={sessionId} connected={connected} attached={attached} commandOpen={commandOpen} tree={() => invokeCommand({ id: 'tree' })} exportSession={exportSession}/>}
         </div>
         <div className={conversationCss.headerCorner}>{previewToggle}</div>
       </div>
@@ -63,10 +64,15 @@ function SessionActions({ openFleets, client, sessionId, connected, attached, co
   tree: () => void; exportSession: () => void;
 }) {
   const tx = useTranslation();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [details, setDetails] = useState(false);
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
   const safe = useClientSelector(client, state => lineageSwitchSafe(state.views[sessionId]));
-  return <Menu open={sessionMenuOpen} onClose={() => setSessionMenuOpen(false)} align="end" dense autoFocus
-          anchor={<Button variant="ghost" size="sm" className={conversationCss.iconButton} aria-label={tx('agent:conversation-header.session-actions')} aria-haspopup="menu" aria-expanded={sessionMenuOpen} onClick={() => setSessionMenuOpen(value => !value)}><IconEllipsisOutline16 /></Button>}
-          items={[{ id: 'fleets', label: tx('sidebar:navigation.fleets') }, { id: 'export', label: tx('agent:conversation-header.export'), icon: <IconDownloadOutline16/>, disabled: !connected }, { id: 'tree', label: tx('agent:conversation-header.session-tree'), icon: <IconForkOutline16/>, disabled: !attached || commandOpen || !safe }]}
-          onSelect={id => { setSessionMenuOpen(false); if (id === 'fleets') openFleets(); else if (id === 'tree') tree(); else if (id === 'export') exportSession(); }} />;
+  return <>
+    {details && <PeerDetails client={client} sessionId={sessionId} onClose={() => setDetails(false)} finalFocus={() => trigger.current ?? false}/>}
+    <Menu open={sessionMenuOpen} onClose={() => setSessionMenuOpen(false)} align="end" dense autoFocus
+          anchor={<Button ref={trigger} variant="ghost" size="sm" className={conversationCss.iconButton} aria-label={tx('agent:conversation-header.session-actions')} aria-haspopup="menu" aria-expanded={sessionMenuOpen} onClick={() => setSessionMenuOpen(value => !value)}><IconEllipsisOutline16 /></Button>}
+          items={[{ id: 'details', label: tx('inbound:details'), disabled: !connected }, { id: 'fleets', label: tx('sidebar:navigation.fleets') }, { id: 'export', label: tx('agent:conversation-header.export'), icon: <IconDownloadOutline16/>, disabled: !connected }, { id: 'tree', label: tx('agent:conversation-header.session-tree'), icon: <IconForkOutline16/>, disabled: !attached || commandOpen || !safe }]}
+          onSelect={id => { setSessionMenuOpen(false); if (id === 'details') setDetails(true); else if (id === 'fleets') openFleets(); else if (id === 'tree') tree(); else if (id === 'export') exportSession(); }} />
+  </>;
 }

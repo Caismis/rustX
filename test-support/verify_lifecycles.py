@@ -15,6 +15,12 @@ from formal_checks import JAR, LEAN, ROOT, check_lean, check_tlc, check_versions
 
 SKILLS = ROOT / ".agents/skills"
 CASES = {
+    "SettingsReset": ("settings-reset", [
+        "malformed_project_skill_reserves_user_identity",
+        "inherited_skill_pause_is_host_only_scoped_and_revision_fenced",
+        "broken_selected_role_keeps_ordinary_chat_and_healthy_skill_available",
+        "restoring_one_model_follows_the_latest_user_value_without_touching_other_workspaces",
+    ]),
     "AgentLoop": ("agent-loop", [
         "cancellation_before_arbitration_never_commits",
         "committed_start_wins_over_concurrent_cancellation",
@@ -30,6 +36,7 @@ CASES = {
         "one_failed_mcp_close_never_abandons_a_sibling_runtime",
         "a_closed_runtime_refuses_admission_and_close_waits_for_an_admitted_one",
         "invalidation_after_validation_before_enqueue_refuses_tools_call",
+        "revocation_and_regrant_before_enqueue_refuses_old_owner",
         "replacement_transport_revalidates_schema_and_coalesces_concurrent_fetches",
         "drain_closes_every_connection_generation_and_refuses_reconnection",
         "a_failed_capability_refresh_keeps_the_last_known_good_generation",
@@ -48,6 +55,7 @@ CASES = {
         "mcp_progress_refreshes_idle_liveness_and_never_extends_the_hard_deadline",
     ]),
     "SubagentLifecycle": ("subagent-lifecycle", [
+        "inline_completion_is_collected_before_the_worker_returns",
         "initial_uncommitted_physical_authority_consumes_activation_identity_on_restart",
         "simultaneous_preparations_cannot_claim_the_same_sibling_name",
         "admission_receipts_publish_rollback_and_owner_state",
@@ -70,6 +78,7 @@ CASES = {
         "first_publication_failure_is_retried_by_the_production_runner",
         "exhausted_publication_budget_retains_candidate_and_reports_failure",
         "successful_terminal_settlement_implies_durable_inbound_ownership",
+        "bash_completion_wakes_follow_intent_and_reads_preserve_command_exit",
     ]),
     "BashPromotion": ("bash-promotion", [
         "cancelling_after_transfer_preserves_the_same_shell_write_and_exit",
@@ -78,15 +87,30 @@ CASES = {
         "adopted_stage_still_starts_after_the_retired_attempt_is_cancelled",
         "promoted_bash_keeps_the_same_log_until_natural_completion",
         "bash_stays_private_when_a_goal_still_holds_the_idle_claim",
-        "bash_handoff_survives_a_hard_deadline_during_promotion",
+        "hard_deadline_during_promotion_stops_the_private_shell",
+        "revocation_during_promotion_keeps_the_private_shell_owned",
+        "script_timeout_settles_the_process_tree_without_creating_a_job",
     ]),
     "ExecutionOwnership": ("execution-ownership", [
+        "activation_budget_charges_parallel_work_once_and_reserves_the_final_report",
+        "earlier_ancestor_deadline_caps_the_activation",
         "activation_shutdown_stops_only_foreground_work_and_session_drain_stops_the_job",
         "inactive_job_survives_reactivation_and_only_its_owner_and_root_can_control_it",
         "missing_job_control_refuses_the_channel_before_dispatch",
+        "foreground_child_rejects_job_ipc_and_settles_descendants_without_jobs",
+        "script_in_background_role_cannot_request_soft_handoff_or_outlive_parent_budget",
         "workflow_agent_controls_only_its_own_job_after_reactivation",
     ]),
     "WorkflowExecution": ("workflow-execution", [
+        "workflow_output_second_plain_final_is_terminal",
+        "workflow_output_retry_does_not_replenish_the_correction",
+        "shorter_script_deadline_limits_workflow_and_its_children",
+        "human_wait_uses_outer_manual_deadline_and_never_synthesizes_business_response",
+        "unanswered_review_takes_its_timeout_exit",
+        "workflow_deadline_interrupts_idle_parallel_children_and_drains",
+        "workflow_branches_share_one_elapsed_budget",
+        "workflow_child_collects_output_before_returning_a_result",
+        "workflow_job_drain_is_private_to_the_completed_node",
         "parallel_runtime_capacity_one_waits_and_releases_for_every_branch",
         "parallel_runtime_cancellation_drains_every_admitted_child",
         "cancellation_before_node_admission_starts_zero_executors",
@@ -94,6 +118,9 @@ CASES = {
         "simultaneous_leaf_completion_outer_deadline_and_cancellation_have_one_terminal",
     ]),
     "ScheduledWorkflow": ("scheduled-workflow", [
+        "scheduled_workflow_revalidates_effective_timeout_and_role",
+        "scheduled_claim_retains_original_expiry",
+        "scheduled_workflow_source_identity_excludes_native_credential_values",
         "workflow_admission_requires_the_resolved_target_and_retries_keep_the_original_start",
         "scheduler85_claim_is_not_reissued_after_reopen_or_cancellation",
         "scheduled_values_survive_reopen_claim_execution_and_return_recovery",
@@ -102,6 +129,9 @@ CASES = {
         "scheduler85_review_settlement_guard_expiry_retains_native_capacity_and_deletion_blocker",
     ]),
     "WorkflowComposition": ("workflow-composition", [
+        "workflow_discovery_is_cold_and_admission_prepares_only_selected_sources",
+        "release_check_reports_both_blockers_before_dispatch",
+        "invalid_fixed_arguments_in_an_inactive_branch_block_the_first_call",
         "shared_admission_counts_agents_separately_and_rejection_commits_nothing",
         "sibling_agents_share_one_budget_across_serial_graph_waves",
         "fixed_admission_rejects_orchestration_background_and_composite_leaves",
@@ -145,6 +175,13 @@ CASES = {
         "runtime_shutdown_waits_for_foreground_process_terminality",
     ]),
     "RecoveryComposition": ("recovery-composition", [
+        "peer_reply_grants_and_lost_ack_survive_process_exit",
+        "peer_directory_filters_before_paging_and_rechecks_inbox",
+        "peer_answer_withholds_observation_after_transient_revocation",
+        "peer_reply_only_hides_answers_and_spends_oldest_first",
+        "peer_membership_and_archive_invalidate_addresses",
+        "session_methods_allow_one_explicit_return_without_read_or_steering",
+        "detached_delivery_survives_reopen_once",
         "resumed_admission_deletion_requires_exact_generation_settlement_proof",
         "cold_shared_agent_deletion_retains_unproven_terminal_evidence",
         "recovery_with_unproven_catalog_durability_retains_delete_fence",
@@ -154,7 +191,7 @@ CASES = {
 }
 
 
-MODELS = {name: skill for name, (skill, _) in CASES.items()} | {"SettingsReset": "settings-reset"}
+MODELS = {name: skill for name, (skill, _) in CASES.items()}
 
 
 def load_model(name):

@@ -20,7 +20,7 @@ use crate::tools::executor::{
     PreflightOutcome, PreparedInvocation, ProgressReporter, ToolExecutionContext, ToolExecutor,
     ToolRegistry,
 };
-use crate::tools::invocation::{Authorization, BashHandoff, Review, is_native_bash};
+use crate::tools::invocation::{AgentBash, Authorization, Review, is_native_bash};
 use crate::tools::types::{
     ToolCall, ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
     ToolInvocationMode, ToolOrigin, ToolProgress,
@@ -383,9 +383,32 @@ impl AgentExecution<'_> {
         }
     }
 
+    fn reject_truncated(call: &ToolCall, outcome: PreflightOutcome) -> PreflightOutcome {
+        let error = format!(
+            "Tool call {:?} was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.",
+            call.name
+        );
+        match outcome {
+            PreflightOutcome::Ready(prepared) => PreflightOutcome::Rejected {
+                tool_id: prepared.invocation.tool_id,
+                origin: prepared.origin,
+                error,
+            },
+            PreflightOutcome::Rejected {
+                tool_id, origin, ..
+            } => PreflightOutcome::Rejected {
+                tool_id,
+                origin,
+                error,
+            },
+            PreflightOutcome::Undeclared { .. } => PreflightOutcome::Undeclared { error },
+        }
+    }
+
     pub(super) fn preflight_tool_calls(
         &self,
         calls: &[ToolCall],
+        recovery: Option<&[crate::message::types::ToolCallOccurrenceRef]>,
         finish_reason: &crate::model::finish::ModelFinishReason,
     ) -> Result<Vec<PreflightOutcome>, RuntimeError> {
         let truncated = *finish_reason == crate::model::finish::ModelFinishReason::Length;
@@ -406,12 +429,20 @@ impl AgentExecution<'_> {
                 .unwrap_or_default();
             &resumed.tools
         };
-        for call in calls {
+        for (slot, call) in calls.iter().enumerate() {
             if !declared.iter().any(|tool| {
                 (tool.name == call.name || tool.id == call.tool_id)
                     && self.tool_registry().model_definition_refs().contains(tool)
             }) {
-                outcomes.push(ToolRegistry::undeclared(call));
+                let correction = declared
+                    .iter()
+                    .any(|tool| tool.id.as_str() == crate::tools::code_mode::TOOL_ID)
+                    .then(|| self.capability.code_directory().correction(&call.name))
+                    .flatten();
+                outcomes.push(match correction {
+                    Some(error) => PreflightOutcome::Undeclared { error },
+                    None => ToolRegistry::undeclared(call),
+                });
                 continue;
             }
             let mut outcome = self.tool_registry().preflight(call).map_err(|error| {
@@ -424,29 +455,20 @@ impl AgentExecution<'_> {
                 }
             })?;
             if truncated {
-                let error = format!(
-                    "Tool call {:?} was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.",
-                    call.name
-                );
-                outcome = match outcome {
-                    PreflightOutcome::Ready(prepared) => PreflightOutcome::Rejected {
-                        tool_id: prepared.invocation.tool_id,
-                        origin: prepared.origin,
-                        error,
-                    },
-                    PreflightOutcome::Rejected {
-                        tool_id, origin, ..
-                    } => PreflightOutcome::Rejected {
-                        tool_id,
-                        origin,
-                        error,
-                    },
-                    PreflightOutcome::Undeclared { .. } => PreflightOutcome::Undeclared { error },
-                };
+                outcomes.push(Self::reject_truncated(call, outcome));
+                continue;
             }
             if let PreflightOutcome::Ready(prepared) = &mut outcome {
                 match crate::tools::native::agents::resolve_agent_target(
                     prepared,
+                    recovery.map(|occurrences| {
+                        crate::runtime::wait::NativeWait::direct(
+                            self.store.clone(),
+                            self.request.attempt_id.clone(),
+                            prepared.invocation.id.clone(),
+                            &occurrences[slot],
+                        )
+                    }),
                     self.subagent_context.as_ref(),
                 ) {
                     Ok(target) => prepared.agent_target = target,
@@ -587,7 +609,6 @@ impl AgentExecution<'_> {
             };
             if self.workflow_output.is_some()
                 || self.cancellation.is_cancelled()
-                || prepared.invocation.tool_id.as_str() == crate::tools::native::fleet::SPAWN_ID
                 || (matches!(prepared.origin, ToolOrigin::Builtin)
                     && matches!(prepared.invocation.tool_name.as_str(), "write" | "edit"))
                 || hooks.pre.as_ref().is_some_and(|plan| {
@@ -826,9 +847,6 @@ impl AgentExecution<'_> {
                             }
                             let outcome =
                                 authorize_owned(&lifecycle, &cancellation, &mut facts, runtime.zip(pre),store,phase_started,gates).await;
-                            if let Some(prepared) = prepared_opt.as_mut() {
-                                prepared.spawn = facts.spawn;
-                            }
                             (facts.slot_index, prepared_opt, outcome)
                         }));
                     }
@@ -850,10 +868,6 @@ impl AgentExecution<'_> {
                                         slots[slot_index].result = Some(result);
                                     }
                                     Ok(Authorization::Granted(review)) => {
-                                        if slots[slot_index].tool_id.as_str() == crate::tools::native::fleet::MANAGE_ID && review != Review::HumanApproved {
-                                            slots[slot_index].result = Some(failed_result("Fleet management requires human approval"));
-                                            continue;
-                                        }
                                         if self.cancellation.is_cancelled() {
                                             let reason = self.cancellation.reason();
                                             slots[slot_index].result = Some(if slots[slot_index].executor_started {
@@ -1400,8 +1414,17 @@ impl AgentExecution<'_> {
             snapshot.revision(),
             snapshot.workspace_root(),
             snapshot.tool_registry().definitions(),
-            snapshot.script_registry().definitions(),
-            self.capability.code_directory().review_capabilities(),
+            snapshot
+                .script_registry()
+                .definition_refs()
+                .filter(|tool| !crate::tools::native::session::NAMES.contains(&tool.name.as_str()))
+                .collect::<Vec<_>>(),
+            snapshot
+                .collaboration
+                .as_ref()
+                .and_then(crate::capabilities::Collaboration::fleet)
+                .map(|tools| tools.authority()),
+            self.capability.code_directory().resumable_capabilities(),
             self.tool_runtime
                 .hooks
                 .as_ref()
@@ -1477,10 +1500,7 @@ impl AgentExecution<'_> {
             .id
             .canonical_call_id()
             .expect("Agent-owned invocation");
-        let executor = match (&prepared.spawn, &self.capability.snapshot().fleet) {
-            (Some(spawn), Some(fleet)) => fleet.for_spawn(spawn.clone()),
-            _ => self.tool_registry().executor(&invocation.tool_id),
-        };
+        let executor = self.tool_registry().executor(&invocation.tool_id);
         let buffer = ForegroundProgressBuffer::new(call_id.clone(), invocation.tool_id.clone());
         let progress = ForegroundProgressFanout {
             buffer: &buffer,
@@ -1554,6 +1574,7 @@ impl AgentExecution<'_> {
         let registration = self.tool_registry().foreground_policy(&invocation.tool_id);
         let mut context = context;
         context.canonical_occurrence = Some(occurrence);
+        context.canonical_call_id = invocation.id.canonical_call_id().cloned();
         if registration.is_composite() {
             context.native = Some(Arc::new(
                 crate::tools::invocation::NativeInvocationServices {
@@ -1587,7 +1608,7 @@ impl AgentExecution<'_> {
         let direct_wait = prepared.origin == ToolOrigin::Builtin
             && matches!(
                 invocation.tool_name.as_str(),
-                "ask_user_question" | "wait_agent" | "job_output" | "job_kill"
+                "ask_user_question" | "agent__spawn" | "agent__send" | "job_output" | "job_kill"
             );
         let review = if is_code_mode || direct_wait {
             match self.admit_resumable(occurrence, invocation, review, post) {
@@ -1612,6 +1633,9 @@ impl AgentExecution<'_> {
         } else {
             review
         };
+        if invocation.tool_id.as_str() == crate::tools::code_mode::SEARCH_ID {
+            context.directory = Some(self.capability.code_directory());
+        }
         if is_code_mode {
             context.code_mode = Some(crate::tools::code_mode::InvocationContext {
                 journal: &self.store,
@@ -1644,19 +1668,26 @@ impl AgentExecution<'_> {
         let cancellation_won = || self.park_after_tool_cancellation_settlement();
         #[cfg(test)]
         let completion_won = || self.park_after_tool_physical_settlement();
-        let mut invocation_to_execute = invocation.clone();
+        let invocation_to_execute = invocation.clone();
         let handoff = is_native_bash(prepared).then(|| {
-            BashHandoff::prepare(
-                &mut invocation_to_execute,
+            AgentBash::prepare(
+                &invocation_to_execute,
                 self.tool_runtime.background(),
                 &self.capability,
             )
         });
         let driver = crate::tools::invocation::ForegroundInvocation {
             clock: &*self.monotonic_clock,
-            policy: self.tool_deadline_policy,
+            policy: if handoff.as_ref().is_some_and(|bash| bash.handoff.is_none()) {
+                self.tool_deadline_policy
+                    .for_command(crate::tools::invocation::command_budget(invocation))
+            } else {
+                self.tool_deadline_policy
+            },
             registration,
-            handoff: handoff.as_ref().map(|executor| &executor.handoff),
+            handoff: handoff
+                .as_ref()
+                .and_then(|executor| executor.handoff.as_ref()),
             on_control_failure: is_code_mode.then_some(&retain_code_control_failure),
             #[cfg(test)]
             deadline_armed: Some(&armed),
@@ -1783,8 +1814,6 @@ impl AgentExecution<'_> {
 }
 
 struct ParallelAuthFacts {
-    spawn: Option<crate::tools::native::fleet::ReviewedSpawn>,
-    fleet: Option<Arc<crate::tools::native::fleet::FleetTools>>,
     task: Option<Arc<crate::runtime::permission::PermissionTaskEvidence>>,
     slot_index: usize,
     conversation_id: crate::runtime::identity::ConversationId,
@@ -1839,8 +1868,6 @@ impl ParallelAuthFacts {
             execution.permission_reminder.mode,
         );
         Self {
-            spawn: None,
-            fleet: execution.capability.snapshot().fleet.clone(),
             task: execution.permission_task.clone(),
             slot_index,
             conversation_id: execution.request.conversation_id.clone(),
@@ -1935,95 +1962,9 @@ async fn authorize_owned(
             )));
         }
     }
-    authorize_reviewed(lifecycle, cancellation, facts).await
-}
-
-async fn authorize_reviewed(
-    lifecycle: &crate::agent::AttemptLifecycle,
-    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
-    facts: &mut ParallelAuthFacts,
-) -> Result<Authorization, CanonicalCommitError> {
-    use crate::local_runtime::session_runtime_manager::SpawnReview;
-    use crate::runtime::permission::ResourcePermissionValue;
-    use crate::tools::native::fleet::{ReviewedSpawn, SPAWN_ID};
-    let mut view = facts.view();
-    let mut proposal;
-    let mut spawn = None;
-    if facts.tool_id.as_str() == SPAWN_ID {
-        if view.resource_permission == ResourcePermissionValue::Deny
-            || lifecycle
-                .pre_tool_policy()
-                .deterministic_denial(&view)
-                .is_some()
-        {
-            return crate::tools::invocation::authorize(lifecycle, &view, cancellation)
-                .await
-                .map_err(CanonicalCommitError::Interaction);
-        }
-        let Some(fleet) = &facts.fleet else {
-            return Ok(Authorization::Stopped(failed_result(
-                "Missing Fleet membership",
-            )));
-        };
-        let creator_mode = lifecycle.approval_mode();
-        match fleet.review_spawn(&facts.arguments, creator_mode).await {
-            Ok(SpawnReview::Committed(prior)) => {
-                return Ok(Authorization::Stopped(
-                    crate::tools::native::support::success_json(prior),
-                ));
-            }
-            Err(error) => return Ok(Authorization::Stopped(failed_result(&error))),
-            Ok(SpawnReview::Pending { review, required }) => {
-                proposal = facts.arguments.clone();
-                proposal["review"] = review.clone();
-                view.arguments = &proposal;
-                if required {
-                    view.require_human_approval();
-                }
-                spawn = Some(ReviewedSpawn {
-                    creator_mode,
-                    review,
-                });
-            }
-        }
-    } else if facts.tool_id.as_str() == crate::tools::native::fleet::MANAGE_ID
-        && lifecycle
-            .pre_tool_policy()
-            .deterministic_denial(&view)
-            .is_none()
-    {
-        proposal = facts.arguments.clone();
-        let review = facts
-            .fleet
-            .as_ref()
-            .ok_or_else(|| "Missing Fleet membership".to_string())
-            .and_then(|tools| tools.review(&mut proposal));
-        match review {
-            Ok(None) => view.arguments = &proposal,
-            Ok(Some(prior)) => {
-                return Ok(Authorization::Stopped(
-                    crate::tools::native::support::success_json(prior),
-                ));
-            }
-            Err(error) => return Ok(Authorization::Stopped(failed_result(&error))),
-        }
-    }
-    let outcome = crate::tools::invocation::authorize(lifecycle, &view, cancellation)
+    crate::tools::invocation::authorize(lifecycle, &facts.view(), cancellation)
         .await
-        .map_err(CanonicalCommitError::Interaction)?;
-    if let Authorization::Granted(review) = &outcome
-        && spawn.is_some()
-    {
-        if view.resource_permission == ResourcePermissionValue::Ask
-            && *review != Review::HumanApproved
-        {
-            return Ok(Authorization::Stopped(failed_result(
-                "Fleet spawn requires human approval",
-            )));
-        }
-        facts.spawn = spawn;
-    }
-    Ok(outcome)
+        .map_err(CanonicalCommitError::Interaction)
 }
 
 #[cfg(test)]

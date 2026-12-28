@@ -72,9 +72,16 @@ async fn fleet_workspace_reads_resident_facts_and_shares_the_task_revision_with_
         };
         let MethodResult::FleetCard { result } = call(&client, 30, describe()).await else { panic!() };
         assert!(result.peers[0].effective.is_none());
-        f.load(0).await.unwrap().unwrap();
-        let MethodResult::FleetCard { result } = call(&client, 31, describe()).await else { panic!() };
-        assert!(result.peers[0].effective.is_some());
+        let index = f.sessions.iter().position(|session| session.id == member.session_id).unwrap();
+        let target = attach(&client, &f, index).await;
+        assert_eq!(target.conversation_id, member.conversation_id);
+        loop {
+            let MethodResult::FleetCard { result } = call(&client, 31, describe()).await else { panic!() };
+            if result.peers[0].effective.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
         let task = |request| Method::FleetTask { fleet_id: team.fleet_id.clone(), request };
         let create = FleetTaskRequest::Create {
             operation_id: "create".into(), title: "Review".into(), description: String::new(),

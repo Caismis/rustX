@@ -217,11 +217,7 @@ async def main(a):
             await control('observations/await?kind=gate_reached&name=' + name + '&count=1&timeoutMs=30000')
 
         config = out / 'rustx.toml'
-        config.write_text(f'''[agent]
-[agent.tools]
-mode = "direct"
-native = {{read = "direct", write = "direct", edit = "direct", find = "direct", grep = "direct", bash = "direct"}}
-[agent.model]
+        config.write_text(f'''[agent.model]
 model = "fixture/capacity"
 [providers.fixture]
 protocol = "openai_chat_completions"

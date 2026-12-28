@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { WorkflowModelChoices, WorkflowModelChoicesQuery } from '../../protocol/app-server/v104';
+import type { WorkflowModelChoices, WorkflowModelChoicesQuery } from '../../protocol/app-server/v106';
 import type { WorkflowScopePort } from '../src/app/workflows/port';
 import { useModelChoices } from '../src/app/workflows/ui/editor/forms/ModelSelection';
 
@@ -14,7 +14,7 @@ function deferred<T>() {
 function scripted() {
   const requests: { query: WorkflowModelChoicesQuery; expected?: string; result: ReturnType<typeof deferred<WorkflowModelChoices>> }[] = [];
   const port: WorkflowScopePort = {
-    endpoint: 'ws://fixture/', scope: { kind: 'user' }, enable: () => new Promise(() => {}), list: () => new Promise(() => {}), read: () => new Promise(() => {}),
+    endpoint: 'ws://fixture/', scope: { kind: 'user' }, list: () => new Promise(() => {}), read: () => new Promise(() => {}),
     check: () => new Promise(() => {}), write: () => new Promise(() => {}),
     analyze: () => new Promise(() => {}), toolCatalog: async () => ({ sources: [] }), modelChoices: (query, expected) => { const result = deferred<WorkflowModelChoices>(); requests.push({ query, expected, result }); return result.promise; },
   };

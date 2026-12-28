@@ -1,9 +1,11 @@
 use super::*;
+use crate::local_runtime::environment::workspaces::WorkspaceRegistration;
 use crate::local_runtime::fleet::{FleetAuthority, spawn::SpawnResult};
 use std::slice::from_ref;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+mod peers;
 mod recursive;
 
 async fn create(
@@ -12,6 +14,7 @@ async fn create(
 ) -> io::Result<crate::local_runtime::environment::workspaces::WorkspaceRegistration> {
     manager
         .create_managed_workspace(
+            None,
             "owner".into(),
             operation,
             None,
@@ -68,6 +71,7 @@ async fn managed_workspace_recovers_process_exit() {
         assert!(
             manager
                 .create_managed_workspace(
+                    None,
                     "owner".into(),
                     operation,
                     None,
@@ -99,19 +103,90 @@ async fn managed_workspace_recovers_process_exit() {
     }
 }
 
+const REVIEW_FILE: &str = ".agents/workflows/review.yaml";
+const REVIEW_DOCUMENT: &str = r"description: Review an external change.
+block:
+  input: {type: object, properties: {}, additionalProperties: false}
+  nodes:
+    start: {type: start}
+    changes:
+      type: tool
+      selector: {origin: source, source_id: git, name: get_pull_request}
+      arguments: {type: literal, value: {}}
+      result: {type: text}
+    review:
+      type: agent
+      profile: reviewer
+      task: [{type: reference, path: [changes, text]}]
+      output: {type: text}
+    done: {type: return, outputs: []}
+  edges: [{from: start, to: changes}, {from: changes, to: review}, {from: review, to: done}]
+";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_workspace_template_reports_only_missing_setup() {
+    let (root, manager, _) = fixture(0).await;
+    let path = root.path().join("workspace");
+    std::fs::create_dir_all(path.join(".agents/workflows")).unwrap();
+    std::fs::write(path.join(REVIEW_FILE), REVIEW_DOCUMENT).unwrap();
+    manager.seed_workspaces(from_ref(&path)).await.unwrap();
+    let source = manager.list_workspaces().unwrap().pop().unwrap();
+    let preview = manager.inspect_workspace_template(source.id).await.unwrap();
+    let missing = manager
+        .template_workflow_setup(source.id, &preview.files)
+        .await;
+    assert!(
+        missing
+            .iter()
+            .any(|line| line.contains("changes.selector") && line.contains("git")),
+        "{missing:?}"
+    );
+    assert!(
+        missing
+            .iter()
+            .any(|line| line.contains("review.profile") && line.contains("reviewer")),
+        "{missing:?}"
+    );
+    let mcp = path.join(".agents/mcp.toml");
+    std::fs::write(&mcp, "[mcp_servers.git]\nurl = 'http://127.0.0.1:9/mcp'\n").unwrap();
+    let cold = manager.inspect_workspace_template(source.id).await.unwrap();
+    let missing = manager
+        .template_workflow_setup(source.id, &cold.files)
+        .await;
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(missing[0].contains("review.profile"), "{missing:?}");
+    manager.shutdown_workspace_machine().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_workspace_template_and_session_admission() {
     let (root, manager, _) = fixture(0).await;
     let path = root.path().join("workspace");
     std::fs::write(path.join("AGENTS.md"), "independent").unwrap();
     std::fs::write(path.join("project"), "do not copy").unwrap();
+    std::fs::create_dir_all(path.join(".agents/workflows")).unwrap();
+    std::fs::write(path.join(REVIEW_FILE), REVIEW_DOCUMENT).unwrap();
     manager.seed_workspaces(from_ref(&path)).await.unwrap();
     let source = manager.list_workspaces().unwrap().pop().unwrap();
     assert!(source.template_eligible);
     assert!(manager.delete_managed_workspace(source.id).await.is_err());
-    let (_, revision) = manager.inspect_workspace_template(source.id).await.unwrap();
+    let preview = manager.inspect_workspace_template(source.id).await.unwrap();
+    let revision = preview.digest;
+    let parent = root.path().join("copies");
+    std::fs::create_dir(&parent).unwrap();
+    let alias = root.path().join("alias");
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+    let listed = manager
+        .browse_workspace_directory(alias.clone(), None, None, CancellationToken::new())
+        .await
+        .unwrap();
+    let selected = rustx_execution_protocol::machine::ResolvedDirectory {
+        path: listed.path,
+        identity: listed.identity,
+    };
     let derive = || {
         manager.create_managed_workspace(
+            Some(selected.clone()),
             "owner".into(),
             Uuid::now_v7(),
             Some(source.id),
@@ -123,6 +198,17 @@ async fn managed_workspace_template_and_session_admission() {
     let first = derive().await.unwrap();
     let second = derive().await.unwrap();
     assert_ne!(first.id, second.id);
+    assert!(first.path.starts_with(&parent) && second.path.starts_with(&parent));
+    std::fs::write(path.join("AGENTS.md"), "revised source").unwrap();
+    assert!(derive().await.is_err());
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 2);
+    std::fs::remove_file(&alias).unwrap();
+    std::fs::create_dir(&alias).unwrap();
+    assert_eq!(
+        derive().await.unwrap_err().to_string(),
+        "Destination changed. Choose the folder again."
+    );
+    assert_eq!(std::fs::read_dir(&alias).unwrap().count(), 0);
     assert!(!first.template_eligible);
     assert!(
         manager
@@ -145,7 +231,25 @@ async fn managed_workspace_template_and_session_admission() {
             "independent"
         );
         assert!(!row.path.join("project").exists());
+        assert_eq!(
+            std::fs::read_to_string(row.path.join(REVIEW_FILE)).unwrap(),
+            REVIEW_DOCUMENT
+        );
     }
+    std::fs::write(first.path.join("AGENTS.md"), "first edit").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(second.path.join("AGENTS.md")).unwrap(),
+        "independent"
+    );
+    assert_session_admission(&manager, &first, &second).await;
+    manager.shutdown_workspace_machine().await.unwrap();
+}
+
+async fn assert_session_admission(
+    manager: &SessionRuntimeManager,
+    first: &WorkspaceRegistration,
+    second: &WorkspaceRegistration,
+) {
     let session = SessionId::generate();
     let Claim::Create(slot) = manager
         .execution
@@ -198,7 +302,6 @@ async fn managed_workspace_template_and_session_admission() {
             .is_err()
     );
     assert!(second.path.is_dir());
-    manager.shutdown_workspace_machine().await.unwrap();
 }
 
 fn spawn_manager(root: &Path) -> SessionRuntimeManager {
@@ -207,7 +310,8 @@ fn spawn_manager(root: &Path) -> SessionRuntimeManager {
     std::fs::create_dir_all(home.join("rustx")).unwrap();
     std::fs::write(
         home.join("rustx/rustx.toml"),
-        r#"[providers.local]
+        r#"approval_mode = "full_access"
+[providers.local]
 protocol = "openai_responses"
 base_url = "http://127.0.0.1:9/v1"
 api_key = "test"
@@ -221,7 +325,6 @@ input_modalities = ["text"]
 output_modalities = ["text"]
 [agent]
 description = "Review changes"
-skills = []
 [agent.model]
 model = "local/a"
 "#,
@@ -351,6 +454,7 @@ async fn recruit_reader(
     use crate::runtime::ApprovalMode::{FullAccess, Plan};
     use serde_json::json;
     std::fs::create_dir(&base).unwrap();
+    std::fs::write(base.join("rustx.toml"), "approval_mode = 'plan'\n").unwrap();
     std::fs::create_dir(destination).unwrap();
     std::fs::write(
         destination.join("rustx.toml"),

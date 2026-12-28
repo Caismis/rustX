@@ -55,10 +55,10 @@ fn inherited_policy() -> ModelTimeoutPolicy {
 }
 
 fn inherited_tool_deadline_policy() -> rustx::tools::deadline::ToolExecutionDeadlinePolicy {
-    rustx::tools::deadline::ToolExecutionDeadlinePolicy {
-        hard_deadline: Duration::from_secs(42),
-        idle_liveness: Some(Duration::from_secs(2)),
-    }
+    rustx::tools::deadline::ToolExecutionDeadlinePolicy::new(
+        Duration::from_secs(42),
+        Some(Duration::from_secs(2)),
+    )
 }
 
 fn transient_failure(message: &str, retry_after_ms: Option<u64>) -> ModelEvent {
@@ -384,7 +384,6 @@ fn resolved_child_spec(agent: &str) -> ResolvedSubagentSpec {
             "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         ))
         .expect("definition digest"),
-        execution_deadline: None,
         instructions: "Issue 138 conformance child".to_owned(),
         model: rustx::model::frozen::test_frozen_model_spec(
             serde_json::from_value(serde_json::json!("local/model")).expect("model ref"),
@@ -403,8 +402,12 @@ fn child_ask_user_tools() -> ToolRegistry {
     let definition = crate::tools::native::subagent_child_definition("ask_user_question", policy)
         .expect("ask_user_question is a child-plane capability");
     let mut tools = ToolRegistry::new();
-    rustx::tools::native::register_subagent_child_tools(&mut tools, &[definition])
-        .expect("explicit ask_user_question selection materializes");
+    rustx::tools::native::register_subagent_child_tools(
+        &mut tools,
+        &[definition],
+        rustx_types::tools::types::TerminalPolicy::Background,
+    )
+    .expect("explicit ask_user_question selection materializes");
     tools
 }
 
@@ -597,6 +600,7 @@ async fn compose_parent_runtime_plane(
         .with_extensions(extensions),
     )
     .expect("parent tool runtime");
+    let role_name = SubagentName::parse("conformance").unwrap();
     let capability = rustx::capabilities::CapabilityCoordinator::new(
         rustx::capabilities::CapabilityCoordinatorConfig {
             source_demand: rustx::capabilities::source::ToolSourceDemand::default(),
@@ -605,7 +609,9 @@ async fn compose_parent_runtime_plane(
             base_tool_registry: Arc::new(ToolRegistry::new()),
             extension_tools: tool_runtime.extension_tool_plane(),
             agent_activation: rustx::capabilities::AgentActivation {
+                admitted_agents: [role_name.clone()].into(),
                 profile: rustx::local_runtime::config::AgentProfileDocument {
+                    agents: vec![role_name.clone()],
                     tools: serde_json::from_value(serde_json::json!({"native":{"goal":if with_goal {"code_mode"} else {"disabled"}}})).unwrap(),
                     ..Default::default()
                 },
@@ -634,6 +640,19 @@ async fn compose_parent_runtime_plane(
     .with_identity_generator(identities.clone());
     let model = fake_model(parent_scripts);
     let adapter: Arc<dyn rustx::model::ModelAdapter> = model.clone();
+    let profile = crate::local_runtime::agent_resources::parse(
+        "---\ndescription: Inspect a task\ncapabilities: []\n---\n\nReview",
+    )
+    .unwrap();
+    let catalog = crate::runtime::subagent::AgentCatalog::new([
+        crate::runtime::subagent::NamedAgentDefinition::new(
+            role_name,
+            profile.lower().unwrap(),
+            "conformance.md".into(),
+        )
+        .unwrap(),
+    ])
+    .unwrap();
     let runtime_config = RuntimeConversationConfig {
         explicit_model: true,
         agent_id: AgentId::new("agent-parent-138"),
@@ -648,13 +667,16 @@ async fn compose_parent_runtime_plane(
         },
         tool_runtime: tool_runtime.clone(),
         capability: capability.clone(),
-        resources: Arc::new(rustx::runtime::RuntimeResourceSnapshot::new(
-            rustx::runtime::RuntimeResourceRevision::new(1),
-            Vec::new(),
-            None,
-            rustx::context::ContextAssembly::new(),
-            capability.current_snapshot(),
-        )),
+        resources: Arc::new(
+            rustx::runtime::RuntimeResourceSnapshot::new(
+                rustx::runtime::RuntimeResourceRevision::new(1),
+                Vec::new(),
+                None,
+                rustx::context::ContextAssembly::new(),
+                capability.current_snapshot(),
+            )
+            .with_subagent_catalog(catalog),
+        ),
         clock: None,
         initial_messages: Vec::new(),
         subagents: Some(registry.clone()),
@@ -822,6 +844,7 @@ async fn launch_wired_child_full(
                     task: task.into(),
                     context: context.map(Into::into),
                     origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                        delivery: None,
                         invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                             call_id: ToolCallId::new("call-138"),
                         },
@@ -1309,7 +1332,12 @@ async fn long_delegation_survives_reap_in_child_history_and_the_frozen_request()
         crate::tools::types::ToolInvocationPolicy::default(),
     )
     .unwrap();
-    crate::tools::native::register_subagent_child_tools(&mut tools, &[read]).unwrap();
+    crate::tools::native::register_subagent_child_tools(
+        &mut tools,
+        &[read],
+        rustx_types::tools::types::TerminalPolicy::Background,
+    )
+    .unwrap();
     let child = child_fixture(
         &dir,
         &ConversationId::new("conv_c959e31c-c2f7-79e0-81c4-69631cbd39ee"),

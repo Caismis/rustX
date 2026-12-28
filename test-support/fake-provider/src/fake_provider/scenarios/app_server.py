@@ -1,18 +1,20 @@
 """Shared App Server callbacks through the production provider boundary."""
-import hashlib
 import json
 from fake_provider.scenario import Expect, Finish, Gate, Scenario, Step, Stream, Text, ToolCall, OPENAI_CHAT_COMPLETIONS
 
 
-def tool_name(namespace: str) -> str:
-    identity = json.dumps([namespace, "lookup"], separators=(",", ":")).encode()
-    return "host_" + hashlib.sha256(identity).hexdigest()[:56]
+def lookup(call_id: str) -> ToolCall:
+    code = (
+        "const value = await tools.business.lookup({key:'invoice'});"
+        "return value.length > 1024 ? value.slice(0,512) + '...' + value.slice(-512) : value;"
+    )
+    return ToolCall(call_id, "codemode", json.dumps({"code": code}))
 
 
 def host_dispatch() -> Step:
     return Step(
-        Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="chat-model", body_contains=("shared host request",), tools_include=(tool_name("business"), tool_name("inventory"))),
-        Stream(Gate("host-call"), ToolCall("host-call-1", tool_name("business"), '{"key":"invoice"}'), Finish("tool_calls")),
+        Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="chat-model", body_contains=("shared host request",), tools_include=("codemode", "tool_search"), body_excludes=('"name":"host_',)),
+        Stream(Gate("host-call"), lookup("host-call-1"), Finish("tool_calls")),
     )
 
 
@@ -42,8 +44,10 @@ def shared_control() -> Scenario:
 def host_crash() -> Scenario:
     return Scenario(
         "app_server_host_crash",
-        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="chat-model", body_contains=("crash-host",), tools_include=(tool_name("business"),)),
-             Stream(ToolCall("uncertain-host-call",tool_name("business"),'{"key":"invoice"}'),Finish("tool_calls"))),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="chat-model", body_contains=("crash-host",), tools_include=("codemode", "tool_search")),
+             Stream(lookup("uncertain-host-call"), Finish("tool_calls"))),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="chat-model", body_contains=("uncertain-host-call", "without a recoverable result")),
+             Stream(Text("Verify the uncertain result before retrying."), Finish())),
     )
 
 SCENARIOS = {
@@ -66,8 +70,8 @@ def measure_host() -> Scenario:
     for index in range(20):
         call_id = f"measure-call-{index}"
         steps.extend([
-            Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="chat-model", body_contains=("measure-input",), tools_include=(tool_name("business"),)),
-                 Stream(ToolCall(call_id, tool_name("business"), '{"key":"invoice"}'), Finish("tool_calls"))),
+            Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="chat-model", body_contains=("measure-input",), tools_include=("codemode", "tool_search")),
+                 Stream(lookup(call_id), Finish("tool_calls"))),
             Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="chat-model", body_contains=(call_id,)), Stream(Text("measured"), Finish())),
         ])
     return Scenario("app_server_measure_host", *steps)

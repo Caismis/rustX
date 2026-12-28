@@ -156,26 +156,24 @@ async fn control_loss_blocks_agent_controls_before_and_after_reopen() {
 fn admitted_catalog(names: &[&str]) -> super::super::super::AgentCatalog {
     super::super::super::AgentCatalog::new(names.iter().map(|name| {
         let document = crate::local_runtime::agent_resources::parse(&format!(
-            "description = '{name} role'\ninstructions = 'Act as {name}'\n[tools]\nnative = {{read = 'direct'}}"
+            "---\ndescription: {name} role\ncapabilities: [read]\n---\nAct as {name}"
         ))
         .unwrap();
         super::super::super::NamedAgentDefinition::new(
             super::super::super::SubagentName::parse(name).unwrap(),
-            document.lower()
-            .unwrap(),
-            format!("{name}.toml").into(),
+            document.lower().unwrap(),
+            format!("{name}.md").into(),
         )
         .unwrap()
     }))
     .unwrap()
 }
 
-#[tokio::test]
-async fn domain_tool_metadata_matches_registered_authority() {
-    use crate::tools::native::{AGENT_CONTROL_TOOL_NAMES, NativeToolPolicies, NativeToolResources};
-    let plane = plane(4);
+fn background_registry(
+    plane: &TestPlane,
+) -> crate::tools::background::ConversationBackgroundRegistry {
     let artifacts = plane.dir.path().join("tool-artifacts");
-    let background = crate::tools::background::ConversationBackgroundRegistry::new(
+    crate::tools::background::ConversationBackgroundRegistry::new(
         plane.conversation_id.clone(),
         crate::tools::background::BackgroundResources {
             mailbox: plane.registry.config.mailbox.clone(),
@@ -194,7 +192,14 @@ async fn domain_tool_metadata_matches_registered_authority() {
             clock: Arc::new(SystemClock),
             event_sink: None,
         },
-    );
+    )
+}
+
+#[tokio::test]
+async fn domain_tool_metadata_matches_registered_authority() {
+    use crate::tools::native::{AGENT_CONTROL_TOOL_NAMES, NativeToolPolicies, NativeToolResources};
+    let plane = plane(4);
+    let background = background_registry(&plane);
     let policies = NativeToolPolicies::default();
     for (catalog, owns_registry) in [
         (super::super::super::AgentCatalog::empty(), false),
@@ -239,8 +244,12 @@ async fn domain_tool_metadata_matches_registered_authority() {
         {
             let mut child = crate::tools::executor::ToolRegistry::new();
             assert!(
-                crate::tools::native::register_subagent_child_tools(&mut child, &[definition])
-                    .is_err()
+                crate::tools::native::register_subagent_child_tools(
+                    &mut child,
+                    &[definition],
+                    rustx_types::tools::types::TerminalPolicy::Background
+                )
+                .is_err()
             );
             assert_eq!(
                 child.definitions(),
@@ -248,21 +257,30 @@ async fn domain_tool_metadata_matches_registered_authority() {
             );
         }
     }
-    let mut degraded = crate::tools::executor::ToolRegistry::new();
-    let error = crate::tools::native::register_native_tools(
-        &mut degraded,
+    let (builtins, _) = crate::local_runtime::agent_resources::load_authorized(
+        None,
+        &plane.dir.path().join("empty-user"),
+    )
+    .unwrap();
+    assert_eq!(builtins.len(), 2);
+    let mut standalone = crate::tools::executor::ToolRegistry::new();
+    crate::tools::native::register_native_tools(
+        &mut standalone,
         NativeToolResources {
-            background: background.clone(),
+            background,
             subagents: None,
-            subagent_catalog: admitted_catalog(&["reviewer"]),
+            subagent_catalog: builtins,
         },
         policies,
     )
-    .expect_err("a nonempty admission without the registry is a composition failure");
-    assert!(matches!(
-        error,
-        crate::tools::executor::ToolRegistryError::MissingService(_)
-    ));
+    .unwrap();
+    assert!(standalone.names().contains(&"read"));
+    assert!(
+        standalone
+            .names()
+            .iter()
+            .all(|name| !crate::tools::native::is_agent_control(name))
+    );
 }
 
 use crate::runtime::observation::{ConversationObservation, PendingObservations};

@@ -1,11 +1,10 @@
 import { SettingsNotice } from '../SettingsFeedback';
-import type { TranslationKey } from '../../../locale/translation';
 import { useTranslation } from '../../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted settings cards and request controls; see PROVENANCE.md. */
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { shallowEqual, useSelector } from '@xstate/react';
 import { ChevronRightIcon, XIcon } from 'lucide-react';
-import type { Model, ModelLayer, ProviderView, ProviderWrite, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v104';
+import type { Model, ModelLayer, ProviderView, ProviderWrite, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v106';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -36,8 +35,6 @@ import { modelsCss } from './modelsCss';
 export interface ModelsPageProps {
   client: AppServerClient; host?: ProductHostWorkspaces; target: SettingsTarget;
   source: SourceSettings; scope: SourceScope; revision: string;
-  models: string[];
-  profiles: ModelProfiles;
   focus?: PageFocus['models'];
   onFocus: (focus?: PageFocus['models']) => void;
   onRefresh?: () => void;
@@ -53,7 +50,7 @@ const emptyModel = (provider = '', id = ''): Model => ({
 
 /** Provider and model settings backed by rustX's native semantic units.
  * Each model inherits its provider's connection protocol. */
-export function ModelsPage({ client, host, target, source, scope, revision, models, profiles, focus, onFocus, onRefresh, bodyDisabled = false }: ModelsPageProps) {
+export function ModelsPage({ client, host, target, source, scope, revision, focus, onFocus, onRefresh, bodyDisabled = false }: ModelsPageProps) {
   const tx = useTranslation();
   const landing = useRef<HTMLElement>(null);
   const previousProvider = useRef<string>(undefined);
@@ -103,13 +100,6 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
   const providerEntry = navigationProviders.find(entry => entry.id === selected);
   const selectedProvider = providerEntry?.authored ?? providerEntry?.effective;
   const selectedModels = catalog.filter(entry => (entry.authored ?? entry.effective)?.provider === selected);
-  const visibleModels = models.filter(id => {
-    const entry = catalog.find(entry => entry.id === id);
-    const model = entry?.authored ?? entry?.effective;
-    const owner = providers.find(entry => entry.id === model?.provider);
-    const provider = owner?.authored ?? owner?.effective;
-    return !!model && !!provider && !model.hidden && !provider.hidden;
-  });
   const application = observedResult(unitApplication(source.application, 'provider'));
   const guard = useNavigationGuard();
   const saving = usePageTransaction()?.saving ?? false;
@@ -121,10 +111,9 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
   const wsModels = Object.keys(wsAuthored?.models ?? {});
   const wsProviders = Object.keys(wsAuthored?.providers ?? {});
   const hasWorkspaceOverrides = scope === 'workspace' && (
-    wsAuthored?.agent?.model != null || wsModels.length > 0 || wsProviders.length > 0
+    wsModels.length > 0 || wsProviders.length > 0
   );
   const workspaceRemovals: SourceMutation[] = scope === 'workspace' ? [
-    ...(wsAuthored?.agent?.model != null ? [{ kind: 'config', mutation: { unit: 'root_model', authored: null } } as const] : []),
     ...wsModels.map(id => ({ kind: 'config', mutation: { unit: 'model', id, authored: null } } as const)),
     ...wsProviders.map(id => providerMutation(id, null, !!source.user.authored?.providers?.[id])),
   ] : [];
@@ -157,15 +146,7 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
     bodyDisabled={bodyDisabled} toolbar={listToolbar} footer={<PageTransactionFooter />}>
     <section ref={landing} tabIndex={-1} aria-label={tx('settings:models-page.models')} className={modelsCss.section}>
       <SettingsNotice text={application.state === 'failed' ? `${observedResultLabel(tx, application)} · ${application.diagnostic}` : undefined}/>
-      <WorkspaceFollowGlobal scope={scope} hasOverrides={hasWorkspaceOverrides} authoredRemovals={workspaceRemovals} units={['root_model', 'model', 'provider']}>
-        <SettingsGroup title={tx('settings:models-page.default-model-for-new-sessions')}>
-          <UnitForm<ModelLayer> title={tx('settings:models-page.default-model')} legendHidden authored={sourceView(source, scope)?.authored?.agent?.model ?? undefined}
-            blank={{}} revision={revision} mutation={authored => ({ kind: 'config', mutation: { unit: 'root_model', authored } })}
-            removalNotice={<p>{tx('settings:models-page.new-sessions-fall-back-to-the-native-default-model-once-no-sourc')}</p>}>
-            {(value, change) => <><p className={settingsContentCss.hintCls}>{tx('settings:models-page.this-is-the-model-new-sessions-start-from-it-is-not-the-model-an')}</p>
-              <DefaultModelSelection value={value} change={change} models={visibleModels} profiles={profiles} /></>}
-          </UnitForm>
-        </SettingsGroup>
+      <WorkspaceFollowGlobal scope={scope} hasOverrides={hasWorkspaceOverrides} authoredRemovals={workspaceRemovals} units={['model', 'provider']}>
         <SettingsGroup plain title={tx('settings:models.custom-providers')}
           action={<Button size="sm" variant="outline" onClick={() => setAdding('provider')}>{tx('settings:models.add-provider')}</Button>}>
           <Search label={tx('settings:models-page.find-a-provider')} value={query} onChange={setQuery} placeholder={tx('settings:models.search')} />
@@ -325,6 +306,30 @@ export type ModelProfiles = Readonly<Record<string, readonly string[]>>;
 
 type ModelSelectionProps = { value: ModelLayer; change: (next: ModelLayer) => void; models: string[]; profiles: ModelProfiles };
 
+export function DefaultModel({ source, scope, revision, models, profiles }: {
+  source: SourceSettings; scope: SourceScope; revision: string; models: string[]; profiles: ModelProfiles;
+}) {
+  const tx = useTranslation();
+  const providers = catalogEntries<ProviderView>(source, scope, 'providers');
+  const catalog = catalogEntries<Model>(source, scope, 'models');
+  const visibleModels = models.filter(id => {
+    const entry = catalog.find(entry => entry.id === id);
+    const model = entry?.authored ?? entry?.effective;
+    const owner = providers.find(entry => entry.id === model?.provider);
+    const provider = owner?.authored ?? owner?.effective;
+    return !!model && !!provider && !model.hidden && !provider.hidden;
+  });
+  return (
+    <SettingsGroup title={tx('settings:models-page.model')}>
+      <UnitForm<ModelLayer> title={tx('settings:models-page.default-model')} legendHidden authored={sourceView(source, scope)?.authored?.agent?.model ?? undefined}
+        blank={{}} revision={revision} mutation={authored => ({ kind: 'config', mutation: { unit: 'root_model', authored } })}
+        removalNotice={<p>{tx('settings:models-page.new-sessions-fall-back-to-the-native-default-model-once-no-sourc')}</p>}>
+        {(value, change) => <DefaultModelSelection value={value} change={change} models={visibleModels} profiles={profiles} />}
+      </UnitForm>
+    </SettingsGroup>
+  );
+}
+
 function DefaultModelSelection({ value, change, models, profiles }: ModelSelectionProps) {
   const tx = useTranslation();
   const choices = new Set(models);
@@ -332,7 +337,7 @@ function DefaultModelSelection({ value, change, models, profiles }: ModelSelecti
   const { profile, request_params: _params, max_output_tokens: _limit, ...selection } = value;
   return <>
     <div className={modelsCss.defaultChoices}>
-      <Choice label={tx('settings:models-page.model')} value={model} placeholder={tx('settings:copy.select-model')} disabled={choices.size === 0}
+      <Choice hideLabel={!model} label={tx('settings:models-page.model')} value={model} placeholder={tx('settings:copy.select-model')} disabled={choices.size === 0}
         options={[...choices].map(id => [id, id])} onChange={model => change({ ...selection, model })}/>
       {model && <ModelProfileChoice label={tx('settings:models-page.profile')} profile={profile} profiles={profiles[model] ?? []}
         onChange={profile => change(profile ? { ...selection, profile } : selection)}/>}
@@ -340,14 +345,6 @@ function DefaultModelSelection({ value, change, models, profiles }: ModelSelecti
     {value.model && <Advanced title={tx('settings:models-page.auxiliary-models')}>
       <AuxiliaryModelSelections value={value} change={change} models={models} profiles={profiles}/>
     </Advanced>}
-  </>;
-}
-
-/** The remaining invocation settings after a named Agent chooses its model and preset. */
-export function AgentModelOptions({ value, change, models, profiles }: ModelSelectionProps) {
-  return <>
-    <ModelRequestFields value={value} change={change} profiles={[]} showProfile={false} />
-    <AuxiliaryModelSelections value={value} change={change} models={models} profiles={profiles}/>
   </>;
 }
 
@@ -405,22 +402,6 @@ function AuxiliaryModelSelections({ value, change, models, profiles }: ModelSele
     </fieldset>
   </>;
 }
-type RequestFields = Pick<ModelLayer, 'profile' | 'max_output_tokens' | 'request_params'>;
-const REQUEST_FIELD_LABELS = {
-  default: { profile: 'settings:models-page.profile', limit: 'settings:models-page.output-limit', params: 'settings:models-page.request-parameter-overrides' },
-} as const satisfies Record<string, Record<string, TranslationKey>>;
-function ModelRequestFields<T extends RequestFields>({ value, change, profiles, variant = 'default', showProfile = true }: { value: T; change: (next: T) => void; profiles: readonly string[]; variant?: keyof typeof REQUEST_FIELD_LABELS; showProfile?: boolean }) {
-  const tx = useTranslation();
-  const labels = REQUEST_FIELD_LABELS[variant];
-  return <>
-    {showProfile && <ModelProfileChoice label={tx(labels.profile)} profile={value.profile} profiles={profiles}
-      onChange={profile => { const { profile: _, ...rest } = value; change((profile ? { ...rest, profile } : rest) as T); }}/>}
-    <label className={modelsCss.fieldLabel}>{tx(labels.limit)}<Input type="number" min="1" value={value.max_output_tokens?.mode === 'limit' ? value.max_output_tokens.tokens : ''}
-      onChange={event => change({ ...value, max_output_tokens: event.target.value ? { mode: 'limit', tokens: Number(event.target.value) } : { mode: 'catalog_default' } })} /></label>
-    <JsonObjectEditor label={tx(labels.params)} value={value.request_params ?? undefined} change={request_params => change({ ...value, request_params })} />
-  </>;
-}
-
 export function ModelProfileChoice({ label, profile, profiles, onChange }: {
   label: string; profile?: string | null; profiles: readonly string[]; onChange: (profile: string) => void;
 }) {

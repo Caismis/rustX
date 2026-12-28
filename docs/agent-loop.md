@@ -659,7 +659,7 @@ See [native contribution lifecycle](native-context-contributions.md).
 The first committed request fixes the Code Mode section of the system prompt.
 Its directory lists namespace summaries, pending connections and ungrouped
 script-only names. It reserves space for a discovery hint within 8,192 UTF-8
-bytes. Use `api()` for current availability and named discovery for signatures.
+bytes. Use `tool_search` for current availability and named discovery for signatures.
 A directory entry grants no permission to execute a tool.
 
 At FreshInbound or PostToolBatch, Agent Status compares the admitted directory
@@ -1565,8 +1565,8 @@ terminal Journal fact or observer event.
 
 ## 6.1 Workflow Agent terminal protocol (Issue #83)
 
-A Workflow Agent is an ordinary named Subagent child with one additional
-frozen terminal contract supplied by `WorkflowRuntime`: the Agent Loop adds
+A Workflow Agent with structured output or routes receives a frozen
+terminal contract from `WorkflowRuntime`. The Agent Loop adds
 the reserved `workflow_output` declaration to the child request. The canonical
 Tool registry rejects that model-facing name for every ordinary Builtin
 or MCP capability, so the child request contains exactly one provider-
@@ -1579,8 +1579,10 @@ another model turn.
 
 The protocol call must be the sole tool-shaped call in its Assistant turn.
 Mixed ordinary calls and `workflow_output`, duplicate protocol calls, invalid
-JSON/schema values, and a normal final Assistant message without the protocol
-are all nonterminal protocol outcomes. The Loop executes no ordinary side
+JSON and schema violations receive bounded feedback. The first premature
+plain-text final answer consumes the child conversation’s durable correction
+allowance if time and calls remain. A second fails with `missing_workflow_output`.
+Intermediate tool calls leave this allowance intact. The Loop executes no ordinary side
 effect for those turns, commits no Workflow value, emits bounded feedback in
 the next model request, and lets the child continue while its ordinary model,
 turn, and retry budgets permit. A valid value is checked against the frozen
@@ -2102,7 +2104,7 @@ request corresponding to a selected batch always contains that batch.
 
 The parent `SubagentRegistry` owns durable child identity and zero-or-one current
 activation. An activation uses the ordinary Agent Loop and canonical child
-ConversationRuntime. Native `send_message` input follows the same durable inbox
+ConversationRuntime. Native `agent__send` input follows the same durable inbox
 and legal loop boundaries as ordinary input; it is not a second message/result
 channel. Before a successful activation seals guidance, `SealRequested` arbitrates
 with parent admission under the registry lock, changes the Agent to Stopping and
@@ -2112,7 +2114,7 @@ more work, `SealOpen` reopens admission under the owner mutex; the child waits f
 Active therefore always means message admission remains open. Inactive resumes
 through one durable owner reservation with fresh activation identity and the same
 frozen child authority. The Admitting phase covers staging until activation control is installed.
-`send_message` additionally awaits `DelegateAccepted`, sent after durable child inbound commit, which
+`agent__send` additionally awaits `DelegateAccepted`, sent after durable child inbound commit, which
 proves delivery. A lost acknowledgement reports unknown delivery without replaying
 input. Unproven precommit rollback retains the exact reserved target as Unavailable,
 including after recovery; it cannot grant a fresh physical activation.

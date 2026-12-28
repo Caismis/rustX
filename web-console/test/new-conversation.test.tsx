@@ -8,7 +8,7 @@ import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { routeFixture } from './shell-navigation-fixture';
 import { RpcFailure } from '../src/client/errors';
 import { WorkspaceHostError, type ProductHostWorkspaces } from '../shared/workspaces/host';
-import type { CatalogModelView, SourceSettings } from '../../protocol/app-server/v104';
+import type { CatalogModelView, SourceSettings } from '../../protocol/app-server/v106';
 import { cfg3Source } from './cfg3-data';
 import { Server, snapshot, endpoint } from './fixture';
 import { modelPreferences, NewSessionModelPreference } from '../src/app/model-preference';
@@ -113,6 +113,13 @@ it('loads initial permissions and models silently without replacing the editor o
   expect([input.selectionStart, input.selectionEnd]).toEqual([2, 7]);
   expect(screen.getByRole('button', { name: 'Model and thinking effort' }).textContent).toContain('fixture/native');
   expect(screen.getByRole('button', { name: 'Workspace permissions' }).textContent).toBe('Plan');
+});
+it('explains why the effective permission is lower than the workspace request', async () => {
+  const source = workspaceSource();
+  source.workspace!.authored = { approval_mode: 'full_access' };
+  await mount({ source });
+  expect(screen.getByRole('button', { name: 'Workspace permissions' }).textContent).toBe('Plan');
+  expect(screen.getByText('Limited by User settings')).toBeTruthy();
 });
 it.each(['resolve', 'create'] as const)('known %s rejection keeps the actual composer editable and retries only on a new gesture', async phase => {
   const { host, opened } = await mount();

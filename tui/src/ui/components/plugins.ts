@@ -1,7 +1,7 @@
 import { packageActivation } from '../../../../protocol/app-server/plugin-activation.ts';
 import { fuzzyMatch, Input, matchesKey, truncateToWidth } from '@earendil-works/pi-tui';
 import { readToolCatalog } from '../../../../protocol/app-server/tool-catalog.ts';
-import type { ConfigMutation, PluginComponent, PluginDirectorySource, PluginListTarget, PluginRef, SessionPluginOverride, SourceMutation, SourcePolicyDocument } from '../../../../protocol/app-server/v104.ts';
+import type { ConfigMutation, PluginComponent, PluginDirectorySource, PluginListTarget, PluginRef, SessionPluginOverride, SourceMutation } from '../../../../protocol/app-server/v106.ts';
 import type { AppServerClient } from '../../app-server/client.ts';
 import { readPluginInventory, type PluginInventory } from '../../app-server/plugins.ts';
 import type { AppServerSession } from '../../app-server/session.ts';
@@ -223,7 +223,7 @@ export class PluginPanel implements PopupContent {
       const reference = entry.authored?.reference ?? (source.scope === 'user' && this.#scope === 'workspace'
         ? { scope: source.scope, binding: source.binding } : undefined);
       const disabled_resources = [...disabled].sort();
-      const authored = inherited ? (disabled.size || entry.authored?.root ? { ...entry.authored, disabled_resources } : null)
+      const authored = inherited ? (disabled.size ? { ...entry.authored, disabled_resources } : null)
         : { ...entry.authored, enabled: true, ...(reference && { reference }), disabled_resources };
       choices.push({ label: `${enable ? 'Enable' : 'Disable'} ${kind} · ${name} in package`, choose: () => this.#config({
         unit: 'plugin_package', binding: entry.binding,
@@ -233,47 +233,37 @@ export class PluginPanel implements PopupContent {
     for (const item of inventory.components) {
       if (item.kind === 'skill') {
         addSwitch('skill', item.raw_name);
-        const mode = inventory.page.skill_selection_mode;
-        if (mode && item.selected != null && (!item.selected || mode === 'exact')) choices.push({ label: `${item.selected ? 'Clear' : 'Select'} Skill ${item.name}`, choose: () => this.#config({unit: 'plugin_skill_selected', name: item.name, selected: !item.selected}) });
       } else if (item.kind === 'mcp') {
         addSwitch('mcp', item.raw_server);
-        const policy = item.selection;
-        if (item.selection_mode != null) {
-          const selection = policy?.selection ?? 'all';
-          for (const [exposure, label] of [['direct', 'Direct'], ['code_mode', 'Code Mode'], ['disabled', 'Disabled']] as const) {
-            if (exposure !== policy?.exposure) choices.push({ label: `Root Agent ${label} · ${item.id}`, choose: () => this.#config({
-              unit: 'source_tools', id: item.id, authored: { ...policy, exposure, selection },
-            }) });
-          }
-          if (selection !== 'all') choices.push({ label: `All tools · ${item.id}`, choose: () => this.#config({
-            unit: 'source_tools', id: item.id, authored: { ...policy, exposure: policy?.exposure ?? 'disabled', selection: 'all' },
-          }) });
-          if (policy) choices.push({ label: `${this.#scope === 'workspace' ? 'Use Global' : 'Remove'} Root Agent policy · ${item.id}`,
-            choose: () => this.#config({ unit: 'source_tools', id: item.id, authored: null }) });
+        const entry = inventory.entry;
+        if (entry?.desired_enabled && entry.authored?.enabled) {
+          if (item.selection) choices.push({ label: `All tools · ${item.id}`, choose: () => this.#access(item, { selection: undefined }) });
+          if (item.selection?.length !== 0) choices.push({ label: `No tools · ${item.id}`, choose: () => this.#access(item, { selection: [] }) });
+          choices.push({ label: `${item.resources ? 'Disable' : 'Enable'} resource reads · ${item.id}`, choose: () => this.#access(item, { resources: !item.resources }) });
         }
         if (item.probe_revision && (item.runs_on !== 'execution_client' || this.#options.session)) choices.push({label: `Browse tool catalog · ${item.id}`, choose: () => { void this.#browse(item); }});
       } else if (item.kind === 'resource') {
         if (!item.disabled_by_package) addSwitch(item.resource, item.name);
       } else {
         const server = inventory.components.find((component): component is Registration => component.kind === 'mcp' && component.id === item.id);
-        if (server?.selection_mode != null) choices.push(this.#toolChoice(server, item.raw_tool));
+        if (server && inventory.entry?.authored?.enabled && inventory.entry.desired_enabled) choices.push(this.#toolChoice(server, item.raw_tool));
       }
     }
     return choices;
   }
+  #access(server: Registration, patch: { selection?: string[]; resources?: boolean }) {
+    const entry = this.#inventory?.entry;
+    if (!entry?.desired_enabled || !entry.authored?.enabled) return;
+    const mcp = entry.authored.mcp;
+    this.#config({ unit: 'plugin_package', binding: entry.binding,
+      authored: { ...entry.authored, mcp: { ...mcp, [server.raw_server]: { ...mcp?.[server.raw_server], ...patch } } } });
+  }
   #toolChoice(server: Registration, name: string): Choice {
-    const policy = server.selection;
-    const selection = policy?.selection;
-    const exact: readonly string[] = Array.isArray(selection) ? selection : [];
+    const exact = server.selection ?? [];
     const selected = exact.includes(name);
-    const [first, ...rest] = selected ? exact.filter(item => item !== name) : [...exact, name];
-    const retained = new Set(first ? [first, ...rest] : [name]);
-    const overrides = Object.entries(policy?.tool_exposure ?? {}).filter(([key]) => retained.has(key));
-    const authored: SourcePolicyDocument = first ? { exposure: policy?.exposure ?? 'disabled', selection: [first, ...rest] }
-      : { exposure: 'disabled', selection: [name] };
-    if (overrides.length) authored.tool_exposure = Object.fromEntries(overrides);
-    return { label: `${selection === 'all' ? 'Keep only' : selected ? 'Clear' : 'Select'} tool ${name} · ${server.id}`,
-      choose: () => this.#config({ unit: 'source_tools', id: server.id, authored }) };
+    const selection = selected ? exact.filter(item => item !== name) : [...exact, name];
+    return { label: `${!server.selection ? 'Keep only' : selected ? 'Clear' : 'Select'} tool ${name} · ${server.id}`,
+      choose: () => this.#access(server, { selection }) };
   }
   async #browse(server: Registration, refresh = false) {
     const target = this.#inventory!.page.target;
@@ -295,7 +285,7 @@ export class PluginPanel implements PopupContent {
       if (!current()) return;
       if (!source) throw new Error('Missing source in tool catalog');
       this.#message = `Catalog · ${source.state}`;
-      this.#catalog = [reload, ...(source.state === 'listed' && server.selection_mode != null
+      this.#catalog = [reload, ...(source.state === 'listed' && this.#inventory?.entry?.authored?.enabled
         ? source.tools.map(tool => this.#toolChoice(server, tool.name)) : [])];
     } catch (error) {
       if (!current()) return;

@@ -16,7 +16,7 @@ mod settings;
 
 const MAX_PENDING: usize = 32;
 pub(crate) const PATH: &str = "/product-host/workspace-picker";
-pub(crate) const SUBPROTOCOL: &str = "rustx.product-host.workspace-picker.v3";
+pub(crate) const SUBPROTOCOL: &str = "rustx.product-host.workspace-picker.v4";
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -50,6 +50,7 @@ enum ManagedRequest {
         revision: Option<String>,
     },
     CreateManagedWorkspace {
+        parent: Option<rustx_execution_protocol::machine::ResolvedDirectory>,
         caller: String,
         operation_id: Uuid,
         display_name: String,
@@ -303,14 +304,47 @@ async fn manage(
     })
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TemplatePreview {
+    files: Vec<String>,
+    revision: String,
+    user_sources: Vec<String>,
+    missing_setup: Vec<String>,
+    python_omitted: bool,
+    plugin_manifests: Vec<String>,
+    review_mcp: bool,
+    review_hooks: bool,
+}
+
 async fn manage_instance(
     manager: &crate::local_runtime::session_runtime_manager::SessionRuntimeManager,
     request: ManagedRequest,
 ) -> Result<Value, Failure> {
     Ok(match request {
         ManagedRequest::InspectTemplate { workspace_id } => {
-            let (files, revision) = manager.inspect_workspace_template(workspace_id).await?;
-            serde_json::json!({ "files": files, "revision": revision })
+            let preview = manager.inspect_workspace_template(workspace_id).await?;
+            let missing_setup = manager
+                .template_workflow_setup(workspace_id, &preview.files)
+                .await;
+            serde_json::to_value(TemplatePreview {
+                missing_setup,
+                review_mcp: preview.files.iter().any(|path| path == ".agents/mcp.toml"),
+                review_hooks: preview
+                    .files
+                    .iter()
+                    .any(|path| path.starts_with(".agents/hooks/")),
+                plugin_manifests: preview
+                    .files
+                    .iter()
+                    .filter(|path| path.starts_with(".agents/plugins/"))
+                    .cloned()
+                    .collect(),
+                files: preview.files,
+                revision: preview.digest,
+                user_sources: preview.user_sources,
+                python_omitted: preview.python_omitted,
+            })?
         }
         ManagedRequest::SetTemplateEligibility {
             workspace_id,
@@ -323,6 +357,7 @@ async fn manage_instance(
             Value::Null
         }
         ManagedRequest::CreateManagedWorkspace {
+            parent,
             caller,
             operation_id,
             display_name,
@@ -331,6 +366,7 @@ async fn manage_instance(
         } => {
             let registration = manager
                 .create_managed_workspace(
+                    parent,
                     caller,
                     operation_id,
                     source_workspace_id,

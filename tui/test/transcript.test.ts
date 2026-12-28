@@ -1,3 +1,5 @@
+import { ComposerContext } from "../src/ui/components/composer-context.ts";
+import { ComposerDraft } from "../src/ui/composer-draft.ts";
 import { contentAdvance } from './support/fixtures.ts';
 
 import assert from "node:assert/strict";
@@ -476,4 +478,21 @@ it("renders typed workspace upload names in canonical order", () => {
   assert.ok(rendered.indexOf("report.pdf") < rendered.indexOf("data.csv"));
   assert.ok(rendered.includes("Analyze these files."));
   assert.ok(!rendered.includes("user_uploaded_files"));
+});
+
+it("labels peer input with trusted session identity and acceptance", () => {
+  const message = { ...userMessage("peer", "from User"), source: { session: { name: "Kernel / Review", session_id: "ses_B" } } };
+  const state = stateOf({ messages: [message] });
+  assert.match(transcriptString(state, prefs()), /Session · Kernel \/ Review · ses_B · accepted[\s\S]*from User/);
+});
+
+it("keeps queued peer input separate from editable human drafts", () => {
+  const message = { ...userMessage("peer", "content"), source: { session: { name: "Kernel / Review", session_id: "ses_B" } } };
+  const other = { ...message, id: "other", source: { session: { name: "Web / Review", session_id: "ses_C" } } };
+  const state = stateOf({ inbound: { pending: [{ message, revision: "1", sequence: "2" }, { message: other, revision: "1", sequence: "3" }] } });
+  const draft = new ComposerDraft();
+  const rows = new ComposerContext(() => ({ state, draft })).render(100);
+  assert.equal(rows[0], "Queued 1 · Session · Kernel / Review · ses_B");
+  assert.equal(rows[1], "Queued 1 · Session · Web / Review · ses_C");
+  assert.doesNotMatch(rows.join("\n"), /edit\/remove/);
 });

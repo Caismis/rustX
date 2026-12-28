@@ -174,17 +174,8 @@ impl<'a> HookSources<'a> {
         Ok(())
     }
 
-    pub(super) fn rules(
-        &self,
-        inline: Option<&[HookRule]>,
-        path: &Path,
-        workspace: bool,
-    ) -> Result<Vec<HookRule>, LaunchFailure> {
-        let mut rules = inline.unwrap_or_default().to_vec();
-        for rule in &mut rules {
-            rule.workspace = workspace;
-            rule.document = Some(path.into());
-        }
+    pub(super) fn rules(&self, workspace: bool) -> Result<Vec<HookRule>, LaunchFailure> {
+        let mut rules = Vec::new();
         if let Some(scope) = self.scopes.get(usize::from(workspace)) {
             rules.extend(scope.rules.iter().cloned());
         }
@@ -204,17 +195,13 @@ impl<'a> HookSources<'a> {
 
     pub(super) fn overlay_scope(
         &self,
-        mut layer: RuntimeLayer,
+        layer: RuntimeLayer,
         origin: &Origin,
         merged: &mut RuntimeLayer,
         provenance: &mut BTreeMap<String, Origin>,
     ) -> Result<(), LaunchFailure> {
-        let (path, workspace) = match origin {
-            Origin::User { document, .. } => (document, false),
-            Origin::Workspace { document, .. } => (document, true),
-            _ => unreachable!("authored hook scopes"),
-        };
-        let rules = self.rules(layer.hooks.take().as_deref(), path, workspace)?;
+        let workspace = matches!(origin, Origin::Workspace { .. });
+        let rules = self.rules(workspace)?;
         merged.overlay(layer, origin, provenance);
         for rule in rules {
             let document = rule.document.clone().expect("admitted hook source");
@@ -314,10 +301,6 @@ mod tests {
         "phase = 'pre_tool_use'\ndeadline_seconds = 1\n[handler]\ntype = 'command'\nargv = ['true']\n"
     }
 
-    fn inline(id: &str) -> HookRule {
-        toml::from_str(&format!("id = '{id}'\n{}", hook())).unwrap()
-    }
-
     fn write(root: &Path, name: &str) -> PathBuf {
         std::fs::create_dir_all(root.join("hooks")).unwrap();
         let path = root.join("hooks").join(name);
@@ -342,12 +325,7 @@ mod tests {
                 std::fs::write(&parent, "not a resource directory").unwrap();
             }
             let capture = HookSources::capture(&user, Some(&workspace), None).unwrap();
-            assert_eq!(
-                capture
-                    .rules(None, &workspace.join("rustx.toml"), true)
-                    .unwrap(),
-                [] as [HookRule; 0],
-            );
+            assert_eq!(capture.rules(true).unwrap(), [] as [HookRule; 0],);
             assert!(capture.ensure_available().is_err());
             capture.verify().unwrap();
             std::fs::remove_file(&parent).unwrap();
@@ -382,9 +360,7 @@ mod tests {
         let source = write(&physical.join(".agents"), "gate.toml");
         std::os::unix::fs::symlink(&physical, home.join("rustx")).unwrap();
         let capture = HookSources::capture(&home.join("rustx/.agents"), None, None).unwrap();
-        let rules = capture
-            .rules(None, &physical.join("rustx.toml"), false)
-            .unwrap();
+        let rules = capture.rules(false).unwrap();
         assert_eq!(rules[0].document.as_ref(), Some(&source));
         assert!(
             capture
@@ -405,9 +381,7 @@ mod tests {
             .join(".agents");
         write(&user, "gate.toml");
         let capture = HookSources::capture(&user, None, None).unwrap();
-        let rules = capture
-            .rules(None, &user.join("rustx.toml"), false)
-            .unwrap();
+        let rules = capture.rules(false).unwrap();
         let row = rules[0].catalog(&super::super::settings::SourceTarget::User, &[]);
         assert_eq!(row.id, "gate");
         assert!(
@@ -428,13 +402,7 @@ mod tests {
         let file = write(&root, ".tmp-check.toml");
         let added = revision();
         let capture = HookSources::capture(&root, None, None).unwrap();
-        assert_eq!(
-            capture
-                .rules(None, &root.join("rustx.toml"), false)
-                .unwrap()[0]
-                .id,
-            ".tmp-check"
-        );
+        assert_eq!(capture.rules(false).unwrap()[0].id, ".tmp-check");
         std::fs::write(
             &file,
             hook().replace("deadline_seconds = 1", "deadline_seconds = 2"),
@@ -459,50 +427,28 @@ mod tests {
         let workspace_a = write(&workspace_root, "a.toml");
         write(&workspace_root, "ignored.TOML");
         let capture = HookSources::capture(&user, Some(&workspace), None).unwrap();
-        let user_rules = capture
-            .rules(
-                Some(&[inline("first")]),
-                &temp.path().join("user.toml"),
-                false,
-            )
-            .unwrap();
-        let workspace_rules = capture
-            .rules(
-                Some(&[inline("second")]),
-                &workspace.join("rustx.toml"),
-                true,
-            )
-            .unwrap();
+        let user_rules = capture.rules(false).unwrap();
+        let workspace_rules = capture.rules(true).unwrap();
         let rules: Vec<_> = user_rules.into_iter().chain(workspace_rules).collect();
         assert_eq!(
             rules
                 .iter()
                 .map(|rule| rule.id.as_str())
                 .collect::<Vec<_>>(),
-            ["first", "a", "z", "second", "a"]
+            ["a", "z", "a"]
         );
-        assert_eq!(rules[1].document.as_ref(), Some(&user_a));
-        assert_eq!(rules[4].document.as_ref(), Some(&workspace_a));
+        assert_eq!(rules[0].document.as_ref(), Some(&user_a));
+        assert_eq!(rules[2].document.as_ref(), Some(&workspace_a));
         assert!(!rules[1].workspace);
-        assert!(rules[4].workspace);
+        assert!(rules[2].workspace);
         capture.verify().unwrap();
     }
 
     #[test]
-    fn standalone_hooks_reject_duplicates_invalid_stems_and_embedded_identity() {
+    fn standalone_hooks_reject_invalid_stems_and_embedded_identity() {
         let temp = tempfile::tempdir().unwrap();
         let user = temp.path().join(".agents");
         let path = write(&user, "same.toml");
-        let capture = HookSources::capture(&user, None, None).unwrap();
-        let error = capture
-            .rules(
-                Some(&[inline("same")]),
-                &temp.path().join("rustx.toml"),
-                false,
-            )
-            .unwrap_err();
-        assert!(error.diagnostic.reason.contains("duplicate hook id 'same'"));
-        assert_eq!(error.diagnostic.file, Some(path.clone()));
         std::fs::write(&path, format!("id = 'other'\n{}", hook())).unwrap();
         assert!(HookSources::capture(&user, None, None).is_err());
         std::fs::remove_file(path).unwrap();
@@ -531,31 +477,5 @@ mod tests {
         assert!(edited.verify().is_err());
         let deleted = HookSources::capture(&user, None, None).unwrap();
         assert_eq!(empty.revisions(), deleted.revisions());
-    }
-
-    #[test]
-    fn standalone_hooks_normalized_identity_is_independent_of_source_location() {
-        let temp = tempfile::tempdir().unwrap();
-        let user = temp.path().join(".agents");
-        write(&user, "gate.toml");
-        let capture = HookSources::capture(&user, None, None).unwrap();
-        let file = capture
-            .rules(None, &temp.path().join("rustx.toml"), false)
-            .unwrap()
-            .remove(0);
-        std::fs::remove_file(file.document.as_ref().unwrap()).unwrap();
-        let capture = HookSources::capture(&user, None, None).unwrap();
-        let inline = capture
-            .rules(
-                Some(&[inline("gate")]),
-                &temp.path().join("rustx.toml"),
-                false,
-            )
-            .unwrap()
-            .remove(0);
-        assert_eq!(
-            crate::runtime::hooks::lifecycle::fingerprint(&file),
-            crate::runtime::hooks::lifecycle::fingerprint(&inline)
-        );
     }
 }

@@ -2,6 +2,7 @@
 //! pending mutation, each committed in the caller's single transaction.
 
 use crate::sqlite::statements::FixedStatements;
+mod peer;
 #[cfg(test)]
 mod tests;
 
@@ -335,9 +336,64 @@ impl InboxStore for SqliteConversationStore {
         if draft.kind != InboundKind::Message {
             return Err(storage("direct admission requires a steering message"));
         }
-        reject_fleet(&draft)?;
+        reject_host_input(&draft)?;
         self.accept_for_attempt(draft, Some(attempt_id))
     }
+    fn accept_peer(
+        &self,
+        draft: InboundDraft,
+        expected: Option<rustx_types::runtime::identity::AttemptId>,
+    ) -> Result<AcceptedInbound, ConversationStoreError> {
+        let store = self.clone();
+        let accepted = self.write_batch(move |tx| {
+            let accepted = peer::accept(&store, tx, draft, expected.as_ref())?;
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&store.fail_accept_remaining) {
+                return Err(storage("fault injected: peer accept commit"));
+            }
+            process_death::reach("before:accept_inbound");
+            Ok(accepted)
+        })?;
+        process_death::reach("after:accept_inbound");
+        Ok(accepted)
+    }
+
+    fn lookup_peer(&self, key: &str) -> Result<Option<crate::PeerReceipt>, ConversationStoreError> {
+        peer::lookup(&*self.lock()?, key)
+    }
+
+    fn peer_working(&self) -> Result<bool, ConversationStoreError> {
+        let connection = self.lock()?;
+        let frontier = super::recovery_frontier::read(&connection)?;
+        let cut = reading::cut(&connection, &self.conversation_id)?;
+        if cut.journal != frontier.through() {
+            return Err(storage("peer recovery frontier changed"));
+        }
+        Ok(cut.pending_total != 0
+            || !frontier.attempts.is_empty()
+            || !frontier.repairs.is_empty()
+            || !frontier.background.is_empty()
+            || !frontier.subagents.is_empty()
+            || frontier.unanswered_adopted_turn.is_some()
+            || frontier.unadopted_goal_round.is_some()
+            || frontier.stop_boundary.is_some())
+    }
+
+    fn peer_answers(
+        &self,
+        entries: usize,
+        byte_limit: usize,
+    ) -> Result<Vec<crate::PeerAnswer>, ConversationStoreError> {
+        peer::answers(&*self.lock()?, entries, byte_limit)
+    }
+
+    fn revoke_peer(
+        &self,
+        expected: &crate::PendingInboundRef,
+    ) -> Result<crate::PendingMutationOutcome, ConversationStoreError> {
+        self.mutate_pending(expected, None, None, true)
+    }
+
     fn accept_fleet(
         &self,
         draft: InboundDraft,
@@ -479,6 +535,13 @@ impl InboxStore for SqliteConversationStore {
                     && let Some(batch) = native.make_mut::<NativeObservationBatch>()
                 {
                     batch.read_cut = super::observation::cut(transaction, &owner.conversation_id)?;
+                    batch.pending = observation_receipt::pending(
+                        transaction,
+                        &owner.conversation_id,
+                        None,
+                        None,
+                        None,
+                    );
                 }
                 return Ok((None, persisted.event, true));
             }
@@ -550,10 +613,16 @@ impl InboxStore for SqliteConversationStore {
                 &store.conversation_id,
                 event,
             )?;
+            super::wait::collect_delegation(
+                transaction,
+                &store.conversation_id,
+                &persisted.event.event,
+            )?;
             refresh_pending_receipt(transaction, &store.conversation_id, &mut accepted)?;
             if let Some(native) = &mut persisted.event.observation
                 && let Some(batch) = native.make_mut::<NativeObservationBatch>()
             {
+                batch.read_cut = super::observation::cut(transaction, &store.conversation_id)?;
                 batch.pending.clone_from(&accepted.pending_observation);
             }
             Ok((accepted, persisted.event))
@@ -613,7 +682,7 @@ impl InboxStore for SqliteConversationStore {
         text: &str,
         submission_key: Option<&str>,
     ) -> Result<crate::PendingMutationOutcome, ConversationStoreError> {
-        self.mutate_pending(expected, Some(text), submission_key)
+        self.mutate_pending(expected, Some(text), submission_key, false)
     }
     fn consume_job(
         &self,
@@ -635,7 +704,7 @@ impl InboxStore for SqliteConversationStore {
         &self,
         expected: &crate::PendingInboundRef,
     ) -> Result<crate::PendingMutationOutcome, ConversationStoreError> {
-        self.mutate_pending(expected, None, None)
+        self.mutate_pending(expected, None, None, false)
     }
     fn steer_pending(
         &self,
@@ -760,19 +829,19 @@ pub fn refresh_pending_receipt(
     Ok(())
 }
 
-fn reject_fleet(draft: &InboundDraft) -> Result<(), ConversationStoreError> {
-    if draft.source == UserSource::Fleet
+fn reject_host_input(draft: &InboundDraft) -> Result<(), ConversationStoreError> {
+    if matches!(draft.source, UserSource::Fleet | UserSource::Session { .. })
         || draft
             .correlation
             .as_deref()
-            .is_some_and(|key| key.starts_with("fleet:"))
+            .is_some_and(|key| key.starts_with("fleet:") || key.starts_with("peer:"))
         || draft
             .message_id
             .as_ref()
-            .is_some_and(|id| id.as_str().starts_with("fleet:"))
+            .is_some_and(|id| id.as_str().starts_with("fleet:") || id.as_str().starts_with("peer:"))
     {
         return Err(ConversationStoreError::InvalidReference(
-            "Fleet input requires trusted Board admission".into(),
+            "Collaboration input requires trusted admission".into(),
         ));
     }
     Ok(())
@@ -932,7 +1001,7 @@ pub(super) fn insert_inbound_tx(
     transaction: &Transaction<'_>,
     draft: InboundDraft,
 ) -> Result<AcceptedInbound, ConversationStoreError> {
-    reject_fleet(&draft)?;
+    reject_host_input(&draft)?;
     if draft.content.is_empty() {
         return Err(ConversationStoreError::EmptyContent);
     }
@@ -1206,6 +1275,7 @@ fn pending_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PendingInboundItem> 
     let intent: Option<String> = row.get(4)?;
     let trigger = match intent.as_deref() {
         Some("required_result") => Some(ProducerTrigger::Continuation),
+        Some("actionable") if matches!(message.source, UserSource::Session { .. }) => None,
         Some("actionable") => Some(ProducerTrigger::Actionable),
         Some("inject") => Some(ProducerTrigger::Information),
         Some("queued_message") if message.source == UserSource::Runtime => {
@@ -1355,6 +1425,7 @@ impl SqliteConversationStore {
         expected: &crate::PendingInboundRef,
         text: Option<&str>,
         submission_key: Option<&str>,
+        revoke_peer: bool,
     ) -> Result<crate::PendingMutationOutcome, ConversationStoreError> {
         use crate::PendingMutationOutcome as Outcome;
         let store = self.clone();
@@ -1395,7 +1466,11 @@ impl SqliteConversationStore {
             let Some(mut item) = load_pending_exact(transaction, expected.sequence)? else {
                 return Ok(Outcome::NotPending);
             };
-            if !text.map_or_else(|| item.is_user_mutable(), |text| item.can_edit_text(text)) {
+            if revoke_peer {
+                if !matches!(item.message.source, UserSource::Session {..}) {
+                    return Ok(Outcome::InvalidItem);
+                }
+            } else if !text.map_or_else(|| item.is_user_mutable(), |text| item.can_edit_text(text)) {
                 return Ok(Outcome::InvalidItem);
             }
             if let Some(text) = text {
@@ -1413,7 +1488,7 @@ impl SqliteConversationStore {
                 transaction
                     .execute_cached(
                         concat!(
-                            "UPDATE submissions SET status='removed', record=json_object('id',json_extract(record,'$.id')) WHERE ",
+                            "UPDATE submissions SET status='removed', record=CASE WHEN correlation GLOB 'peer:*' THEN record ELSE json_object('id',json_extract(record,'$.id')) END WHERE ",
                             queued!(),
                             " AND inbound_sequence=?1"
                         ),

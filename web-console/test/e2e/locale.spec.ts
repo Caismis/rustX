@@ -19,6 +19,7 @@ test('Chinese General switches the resident UI without requests, keeps native id
   await expect(page.getByRole('textbox', { name: '消息', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '设置', exact: true }).click();
   const dialog = page.getByRole('region', { name: '设置', exact: true });
+  await dialog.getByRole('tab', { name: '通用设置' }).click();
   await expect(dialog.getByRole('heading', { name: '通用设置' })).toBeVisible();
   await expectStableScreenshot(page, 'locale-general-zh.png');
   const before = await page.evaluate(() => (window as unknown as { rustxNativeRequests(): unknown[] }).rustxNativeRequests());
@@ -31,6 +32,7 @@ test('Chinese General switches the resident UI without requests, keeps native id
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const settings = page.getByRole('region', { name: 'Settings', exact: true });
+  await settings.getByRole('tab', { name: 'General' }).click();
   await choose(settings, 'Language', '中文');
   await page.getByRole('button', { name: '主页' }).click();
   await expect(page.getByRole('textbox', { name: '消息', exact: true })).toBeVisible();

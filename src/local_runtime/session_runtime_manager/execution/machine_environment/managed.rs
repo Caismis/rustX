@@ -44,15 +44,10 @@ impl SessionRuntimeManager {
         Ok(result)
     }
 
-    pub(crate) async fn inspect_workspace_template(
-        &self,
-        id: Uuid,
-    ) -> io::Result<(Vec<String>, String)> {
+    pub(crate) async fn inspect_workspace_template(&self, id: Uuid) -> io::Result<WorkspaceResult> {
         let source = directory(&self.workspace_by_id(id)?);
-        let result = self
-            .workspace_operation(WorkspaceOperation::Inspect { source })
-            .await?;
-        Ok((result.files, result.digest))
+        self.workspace_operation(WorkspaceOperation::Inspect { source })
+            .await
     }
 
     pub(crate) async fn set_workspace_eligibility(
@@ -63,7 +58,7 @@ impl SessionRuntimeManager {
     ) -> io::Result<WorkspaceRegistration> {
         let environment = &self.execution.machine;
         let _mutation = environment.mutation.lock().await;
-        if eligible && Some(self.inspect_workspace_template(id).await?.1) != revision {
+        if eligible && Some(self.inspect_workspace_template(id).await?.digest) != revision {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "review the current workspace template before publication",
@@ -85,8 +80,38 @@ impl SessionRuntimeManager {
         })
     }
 
+    async fn creation_root(
+        &self,
+        parent: Option<&ResolvedDirectory>,
+    ) -> io::Result<(std::path::PathBuf, Option<ResolvedDirectory>)> {
+        Ok(if let Some(parent) = parent {
+            let path = parent.path.clone();
+            let actual = self
+                .machine_file(move |connection| connection.resolve_directory(&path))
+                .await?;
+            if actual.identity != parent.identity {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Destination changed. Choose the folder again.",
+                ));
+            }
+            (actual.path.clone(), Some(actual))
+        } else {
+            (
+                self.workspace_browse_info(self.execution.machine.stop.child_token())
+                    .await?
+                    .paths
+                    .user_root
+                    .join("workspaces"),
+                None,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn create_managed_workspace(
         &self,
+        parent: Option<ResolvedDirectory>,
         caller: String,
         operation_id: Uuid,
         source_workspace_id: Option<Uuid>,
@@ -108,13 +133,9 @@ impl SessionRuntimeManager {
         let environment = &self.execution.machine;
         let _mutation = environment.mutation.lock().await;
         let runtime = self.configuration.runtime_root();
-        let root = self
-            .workspace_browse_info(environment.stop.child_token())
-            .await?
-            .paths
-            .user_root
-            .join("workspaces");
+        let (root, parent) = self.creation_root(parent.as_ref()).await?;
         let request = CreationRequest {
+            parent: parent.clone(),
             origin,
             caller,
             operation_id,
@@ -145,7 +166,7 @@ impl SessionRuntimeManager {
                 })
                 .transpose()?;
             if let Some(source_id) = source_workspace_id
-                && self.inspect_workspace_template(source_id).await?.1 != digest
+                && self.inspect_workspace_template(source_id).await?.digest != digest
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -154,6 +175,7 @@ impl SessionRuntimeManager {
             }
             let staged = self
                 .workspace_operation(WorkspaceOperation::Stage {
+                    parent: parent.clone(),
                     id: id.clone(),
                     source,
                     digest: digest.clone(),
@@ -168,6 +190,8 @@ impl SessionRuntimeManager {
         interrupt_creation("staged");
         let result = self
             .workspace_operation(WorkspaceOperation::Publish {
+                parent,
+                source: creation.source.clone(),
                 id,
                 identity,
                 digest,

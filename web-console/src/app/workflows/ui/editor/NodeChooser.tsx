@@ -1,6 +1,7 @@
+import { selectedInputs } from '../../document/tool-inputs';
 import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import clsx from 'clsx';
-import type { WorkflowToolChoice, WorkflowToolSource } from '../../../../../../protocol/app-server/v104';
+import type { WorkflowToolChoice, WorkflowToolSource } from '../../../../../../protocol/app-server/v106';
 import { CatalogIcon } from '../../../../presentation/catalog/CatalogIcon';
 import { useTranslation } from '../../../../locale/react';
 import type { Translate } from '../../../../locale/translation';
@@ -47,7 +48,7 @@ export function chosenNode(tx: Translate, document: WorkflowDocument, block: Blo
   const { tool, source } = choice;
   const selector = source === undefined ? { origin: 'builtin' as const, name: tool.name } : { origin: 'source' as const, source_id: source, name: tool.name };
   return {
-    document: replaceNode(document, block, id, { type: 'tool', selector, arguments: { type: 'object', fields: {} }, result: tool.result }),
+    document: replaceNode(document, block, id, { type: 'tool', selector, arguments: selectedInputs(selector), result: tool.result }),
     title: numbered(tool.name, others.filter(node => node.type === 'tool' && sameDocument(node.selector, selector)).length),
     description: toolSummary(tool.description),
   };

@@ -406,18 +406,17 @@ fn skill_entry(snapshot: &RuntimeResourceSnapshot, name: &str) -> Option<SkillEn
     })
 }
 
-fn enabled_programs(
+fn requestable_programs(
     snapshot: &RuntimeResourceSnapshot,
 ) -> BTreeMap<crate::runtime::identity::ToolId, &crate::runtime::workflow::WorkflowProgram> {
     snapshot
         .workflows()
         .entries()
         .iter()
-        .filter_map(|(id, entry)| match &entry.admission {
-            crate::runtime::workflow::WorkflowAdmission::Enabled(program) => {
-                Some((crate::tools::native::workflow_tool_id(id), program.as_ref()))
-            }
-            crate::runtime::workflow::WorkflowAdmission::Disabled(_) => None,
+        .filter_map(|(id, entry)| {
+            entry
+                .request()
+                .map(|program| (crate::tools::native::workflow_tool_id(id), program.as_ref()))
         })
         .collect()
 }
@@ -425,12 +424,18 @@ fn enabled_programs(
 fn tool_entries(snapshot: &RuntimeResourceSnapshot) -> BTreeMap<String, ToolEntry> {
     let capability = snapshot.capability();
     let registry = capability.tool_registry();
-    let programs = enabled_programs(snapshot);
-    registry
+    let programs = requestable_programs(snapshot);
+    let scripts = capability
+        .script_definitions()
+        .map(|tool| (tool.clone(), tool.input_schema.clone()));
+    let direct = registry
         .definitions()
         .into_iter()
         .zip(registry.model_definitions())
-        .map(|(definition, model)| {
+        .map(|(tool, model)| (tool, model.input_schema));
+    scripts
+        .chain(direct)
+        .map(|(definition, model_input_schema)| {
             let server = match &definition.origin {
                 crate::tools::types::ToolOrigin::Builtin
                 | crate::tools::ToolOrigin::Host { .. } => None,
@@ -443,16 +448,20 @@ fn tool_entries(snapshot: &RuntimeResourceSnapshot) -> BTreeMap<String, ToolEntr
             let program = programs.get(&definition.id).copied();
             let (runs, agents) = match program {
                 Some(program) => (
-                    Dependencies::new(snapshot, program.frozen_tools(), []),
+                    Dependencies::new(
+                        snapshot,
+                        program.frozen_tools(),
+                        program.required_sources().cloned(),
+                    ),
                     program
                         .agent_nodes()
                         .into_iter()
                         .filter_map(|agent| {
-                            let frozen = agent.resolved.as_ref()?;
-                            Some((
-                                agent.profile.to_string(),
-                                AgentEntry::frozen(snapshot, frozen),
-                            ))
+                            let role = match &agent.resolved {
+                                Some(frozen) => AgentEntry::frozen(snapshot, frozen),
+                                None => AgentEntry::delegated(snapshot, &agent.profile)?,
+                            };
+                            Some((agent.profile.to_string(), role))
                         })
                         .collect(),
                 ),
@@ -473,9 +482,12 @@ fn tool_entries(snapshot: &RuntimeResourceSnapshot) -> BTreeMap<String, ToolEntr
                 None => (Dependencies::default(), BTreeMap::new()),
             };
             (
-                definition.name.clone(),
+                definition.origin.source().map_or_else(
+                    || definition.name.clone(),
+                    |source| format!("{source}/{}", definition.source_local_name()),
+                ),
                 ToolEntry {
-                    model_input_schema: model.input_schema,
+                    model_input_schema,
                     server_binding_digest: binding.as_ref().map(binding_digest),
                     binding,
                     workflow: program.map(crate::runtime::workflow::WorkflowProgram::tool_identity),
@@ -502,30 +514,8 @@ fn same_invocations(
             || (analyze_session_model_config(left, before).is_err()
                 && analyze_session_model_config(right, after).is_err())
     };
-    let agent_models = |snapshot: &RuntimeResourceSnapshot| {
-        let workflow_agents = enabled_programs(snapshot)
-            .into_values()
-            .flat_map(|program| {
-                program
-                    .agent_nodes()
-                    .into_iter()
-                    .map(|agent| agent.profile.clone())
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        snapshot
-            .delegatable_agents()
-            .iter()
-            .cloned()
-            .chain(workflow_agents)
-            .filter_map(|name| {
-                let model = snapshot.subagents().get(&name)?.model()?.clone();
-                Some((name, model))
-            })
-            .collect::<BTreeMap<_, _>>()
-    };
     let workflow_models = |snapshot: &RuntimeResourceSnapshot| {
-        enabled_programs(snapshot)
+        requestable_programs(snapshot)
             .into_iter()
             .flat_map(|(tool, program)| {
                 program
@@ -540,12 +530,8 @@ fn same_invocations(
                     selection: &crate::model::ModelSelection| {
         catalog.same_invocation(selection, catalog, selection, SESSION_LAYER)
     };
-    let before = agent_models(old);
     let before_workflows = workflow_models(old);
     same(old_model.config(), new_model.config())
-        && agent_models(new)
-            .iter()
-            .all(|(name, after)| before.get(name).is_none_or(|before| same(before, after)))
         && workflow_models(new).iter().all(|(node, after)| {
             before_workflows.get(node).is_none_or(|before| {
                 left.same_invocation(before, right, after, SESSION_LAYER)

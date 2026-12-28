@@ -2,7 +2,7 @@ import type { Translate } from '../../locale/translation';
 import type {
   ConfigurationApplication, McpView, McpWrite, Origin, ProcessPolicyImpact, ResourceFamily, RuntimeLayer,
   SourceMutation, SourceScope, SourceSettings, SourceTarget, UnitApplication,
-} from '../../../../protocol/app-server/v104';
+} from '../../../../protocol/app-server/v106';
 import type { ConnectionState } from '../../client/contracts';
 
 /** Each Settings target names one exact configuration owner. The catalog scope
@@ -47,16 +47,9 @@ export function authoredUnit(document: RuntimeLayer | null | undefined, mutation
     case 'provider': case 'restore_provider': return document.providers?.[unit.id];
     case 'model': return document.models?.[unit.id];
     case 'root_model': return document.agent?.model;
-    case 'mode': return document.agent?.tools?.mode;
-    case 'native_tools': return document.agent?.tools?.native;
-    case 'source_tools': return document.agent?.tools?.sources?.[unit.id];
-    case 'skills': return document.agent?.skills;
     case 'time': return document.agent?.context?.time;
-    case 'agents': return document.agent?.agents;
-    case 'workflow_enabled': return document.agent?.workflows?.includes(unit.id);
     case 'agent_identity': return document.agent_id;
     case 'description': return document.agent?.description;
-    case 'project_guidance': return document.agent?.agents_md;
     case 'approval': return document.approval_mode;
     case 'model_timeout': return document.model_timeout_policy;
     case 'tool_deadline': return document.tool_deadline_policy;
@@ -89,16 +82,9 @@ export function unitProvenancePath(mutation: SourceMutation): string | undefined
     case 'provider': case 'restore_provider': return `providers.${unit.id}`;
     case 'model': return `models.${unit.id}`;
     case 'root_model': return 'agent.model';
-    case 'mode': return 'agent.tools.mode';
-    case 'native_tools': return 'agent.tools.native';
-    case 'source_tools': return `agent.tools.sources.${unit.id}`;
-    case 'skills': return 'agent.skills';
     case 'time': return 'agent.context.time';
-    case 'agents': return 'agent.agents';
-    case 'workflow_enabled': return 'agent.workflows';
     case 'agent_identity': return 'agent_id';
     case 'description': return 'agent.description';
-    case 'project_guidance': return 'agent.agents_md';
     case 'approval': return 'approval_mode';
     case 'model_timeout': return 'model_timeout_policy';
     case 'tool_deadline': return 'tool_deadline_policy';
@@ -205,8 +191,8 @@ export function configAuthoring(source: SourceSettings | undefined, scope: Sourc
 /** Native authored membership for exactly this scope. A parse failure means the
  * document was not loaded, so membership is unknown, never absent. */
 export function authoredFacts(source: SourceSettings | undefined, scope: SourceScope, mutation: SourceMutation): AuthoredFacts {
-  if (mutation.kind === 'global_guidance') {
-    const view = source?.global_guidance;
+  if (mutation.kind === 'global_guidance' || mutation.kind === 'workspace_guidance') {
+    const view = source?.[mutation.kind];
     if (!view) return { state: 'unavailable' };
     if (view.diagnostic) return { state: 'invalid', diagnostic: view.diagnostic };
     return view.authored == null ? { state: 'absent' } : { state: 'present', value: view.authored };
@@ -224,7 +210,7 @@ export function authoredFacts(source: SourceSettings | undefined, scope: SourceS
  * a merged configuration that parsed but does not resolve. Neither is an empty
  * value, an unset unit or a native default. */
 export function effectiveFacts(source: SourceSettings | undefined, mutation: SourceMutation): EffectiveFacts {
-  if (!source || mutation.kind === 'global_guidance') return { state: 'unavailable' };
+  if (!source || mutation.kind === 'global_guidance' || mutation.kind === 'workspace_guidance') return { state: 'unavailable' };
   const diagnostic = source.prospective_diagnostic ?? undefined;
   if (!source.resolved) return diagnostic ? { state: 'invalid', diagnostic } : { state: 'unavailable' };
   if (diagnostic) return { state: 'invalid', diagnostic };
@@ -254,10 +240,11 @@ export function effectiveStateLabel(tx: Translate, effective: EffectiveFacts): s
 export type RevisionSelector =
   | { kind: 'config'; unit?: Extract<SourceMutation, { kind: 'config' }>['mutation']['unit']; entry?: string; removesModels?: boolean }
   | { kind: 'global_guidance' }
+  | { kind: 'workspace_guidance' }
   | { kind: 'mcp'; entry: string }
   | { kind: 'agent'; name: string };
 export function revisionSelector(mutation: SourceMutation): RevisionSelector {
-  if (mutation.kind === 'global_guidance') return { kind: 'global_guidance' };
+  if (mutation.kind === 'global_guidance' || mutation.kind === 'workspace_guidance') return { kind: mutation.kind };
   if (mutation.kind === 'config') {
     const config = mutation.mutation;
     if (config.unit === 'restore_provider') return { kind: 'config', unit: 'provider', entry: config.id };
@@ -283,7 +270,7 @@ export function separateUnitsInDocument(draft: RevisionSelector, written: Revisi
  * the native absent-resource revision, never a fabricated one. */
 export function selectedRevision(source: SourceSettings, selector: RevisionSelector): string {
   const scope = source.target.kind;
-  if (selector.kind === 'global_guidance') return source.global_guidance?.revision ?? source.absent_resource_revision;
+  if (selector.kind === 'global_guidance' || selector.kind === 'workspace_guidance') return source[selector.kind]?.revision ?? source.absent_resource_revision;
   if (selector.kind === 'config') return source[scope]!.revision;
   if (selector.kind === 'mcp') return (scope === 'user' ? source.user_mcp : source.workspace_mcp)!.revision;
   return source.agents.find(agent => agent.scope === scope && agent.name === selector.name)?.source.revision ?? source.absent_resource_revision;
@@ -321,8 +308,7 @@ export function catalogEntries<T>(source: SourceSettings | undefined, scope: Sou
 }
 /** The one identity-discovery rule of a named catalog, shared by every Settings
  * surface that lists or selects its identities — the Providers & Models
- * catalog, the Root model selector and a named Agent's explicit-model
- * selector all reach exactly these, so they can never disagree.
+ * catalog and the Root model selector reach the same identities.
  *
  * - User: exactly the identities the User document authors.
  * - Workspace: exactly the identities the Workspace document authors, together
@@ -415,15 +401,24 @@ export function shadowedDefinition(source: SourceSettings | undefined, scope: So
   const inventoried = listed?.scope === 'user' ? listed.path : listed?.shadowed;
   if (mutation.kind === 'mcp') {
     const view = source.user_mcp.authored?.[name];
-    if (view) return { path: source.user_mcp.path, seed: mcpOverrideSeed(view), withheld: [...view.retained_env, ...view.retained_headers] };
+    if (view) return { path: source.user_mcp.path, seed: mcpOverrideSeed(view, source.workspace_mcp?.authored?.[name]), withheld: [...view.retained_env, ...view.retained_headers] };
     return inventoried === undefined ? undefined : { path: inventoried, withheld: [], diagnostic: source.user_mcp.diagnostic ?? undefined };
   }
   const user = source.agents.find(agent => agent.scope === 'user' && agent.name === name);
   if (user) return { path: user.source.path, seed: user.source.authored ?? undefined, withheld: [], diagnostic: user.source.diagnostic ?? undefined };
   return inventoried === undefined ? undefined : { path: inventoried, withheld: [] };
 }
-function mcpOverrideSeed(view: McpView): McpWrite {
+function mcpOverrideSeed(view: McpView, workspace?: McpView): McpWrite {
   const { env: _env, headers: _headers, ...definition } = view.definition;
+  const restriction = workspace?.definition;
+  if (restriction?.inherit) {
+    if (restriction.paused) definition.paused = true;
+    if (!restriction.resources) definition.resources = false;
+    if (restriction.selection) {
+      const allowed = new Set(restriction.selection);
+      definition.selection = definition.selection?.filter(name => allowed.has(name)) ?? restriction.selection;
+    }
+  }
   return { definition, retained_env: [], retained_headers: [] };
 }
 

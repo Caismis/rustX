@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { createActor } from 'xstate';
-import type { WorkflowLibrary } from '../../protocol/app-server/v104';
+import type { WorkflowLibrary } from '../../protocol/app-server/v106';
 import type { WorkflowEdit } from '../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowCommit } from '../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../src/workspaces/authority';
@@ -23,17 +23,15 @@ interface Authority {
   replaced: boolean;
   lists: ReturnType<typeof deferred<WorkflowLibrary>>[];
   writes: { id: string; expected: string; edit: WorkflowEdit; result: ReturnType<typeof deferred<WorkflowCommit>> }[];
-  enables: { id: string; expected: string; enabled: boolean; result: ReturnType<typeof deferred<string>> }[];
   source?: Awaited<ReturnType<WorkflowScopePort['read']>>;
 }
 function authorityNamed(name: string): Authority {
-  return { name, replaced: false, lists: [], writes: [], enables: [] };
+  return { name, replaced: false, lists: [], writes: [] };
 }
 function portOf(authority: Authority, scope: WorkflowScope): WorkflowScopePort {
   const refuse = () => Promise.reject(new WorkflowOperationError({ kind: 'unavailable', message: 'product_host_replaced' }));
   return {
     endpoint: `ws://${authority.name}/`, scope,
-    enable: (id, expected, enabled) => { const result = deferred<string>(); authority.enables.push({ id, expected, enabled, result }); return result.promise; },
     analyze: () => new Promise(() => {}), toolCatalog: async () => ({ sources: [] }), modelChoices: () => new Promise(() => {}), list: () => { if (authority.replaced) return refuse(); const result = deferred<WorkflowLibrary>(); authority.lists.push(result); return result.promise; },
     read: () => authority.source ? Promise.resolve(authority.source) : new Promise(() => {}),
     check: () => new Promise(() => {}),
@@ -47,7 +45,7 @@ function portOf(authority: Authority, scope: WorkflowScope): WorkflowScopePort {
 }
 const listing = (authority: Authority): WorkflowLibrary => ({
   target: { kind: 'user' }, directory: `/home/${authority.name}/.agents/workflows`, absent_revision: `missing-${authority.name}`, diagnostic: null,
-  files: [{ file_name: 'flow.yaml', id: 'flow', relative_path: '.agents/workflows/flow.yaml', revision: `sha256:${authority.name}`, byte_length: '1', modified_ms: null, description: `${authority.name} flow`, nodes: 1, diagnostic: null, shadows_global: false, enabled: false }],
+  files: [{ file_name: 'flow.yaml', id: 'flow', relative_path: '.agents/workflows/flow.yaml', revision: `sha256:${authority.name}`, byte_length: '1', modified_ms: null, description: `${authority.name} flow`, nodes: 1, diagnostic: null, shadows_global: false }],
 });
 const host = { subscribe: () => () => {}, getCatalog: () => undefined, observe: () => new Promise(() => {}) } as unknown as WorkspaceAuthority;
 
@@ -69,161 +67,15 @@ it('keeps retained presentation warnings distinct from invalid executables and p
   expect(a.writes[0]).toMatchObject({ id: 'copied', edit: { operation: 'copy', source: 'flow', source_revision: 'sha256:a' } });
 });
 
-describe('enabling in Sessions', () => {
-  const sessions = () => screen.getByRole('switch', { name: 'Enable flow in Sessions' }) as HTMLButtonElement;
-  it('paints immediately and coalesces rapid changes without listing again', async () => {
-    const { a, show } = mount(); show();
-    a.lists[0].resolve({ ...listing(a), configuration_revision: 'cfg-1' }); await flush();
-    expect(sessions().getAttribute('aria-checked')).toBe('false');
-    expect(sessions().title).toBe('Enabled in the Sessions of every Workspace');
-    fireEvent.click(sessions());
-    expect(a.enables.map(({ id, expected, enabled }) => ({ id, expected, enabled }))).toEqual([{ id: 'flow', expected: 'cfg-1', enabled: true }]);
-    expect(sessions().getAttribute('aria-checked')).toBe('true');
-    expect(sessions().getAttribute('aria-disabled')).not.toBe('true');
-    fireEvent.click(sessions());
-    expect(sessions().getAttribute('aria-checked')).toBe('false');
-    fireEvent.click(sessions());
-    a.enables[0].result.resolve('cfg-2'); await flush();
-    expect(sessions().getAttribute('aria-checked')).toBe('true');
-    expect(a.enables).toHaveLength(1);
-    expect(a.lists).toHaveLength(1);
-  });
-
-  it('serializes different rows and rebases a newer choice on every receipt', async () => {
-    const { a, show } = mount(); show();
-    const observed = listing(a);
-    observed.files.push({ ...observed.files[0], file_name: 'other.yaml', id: 'other' });
-    a.lists[0].resolve({ ...observed, configuration_revision: 'one' }); await flush();
-    fireEvent.click(sessions());
-    const other = screen.getByRole('switch', { name: 'Enable other in Sessions' });
-    fireEvent.click(other);
-    fireEvent.click(sessions());
-    expect(other.getAttribute('aria-checked')).toBe('true');
-    expect(a.enables).toHaveLength(1);
-    a.enables[0].result.resolve('two'); await flush();
-    expect(sessions().getAttribute('aria-checked')).toBe('false');
-    expect(a.enables[1]).toMatchObject({ expected: 'two', enabled: false, id: 'flow' });
-    a.enables[1].result.resolve('three'); await flush();
-    expect(a.enables[2]).toMatchObject({ expected: 'three', enabled: true, id: 'other' });
-    a.enables[2].result.resolve('four'); await flush();
-    expect(a.lists).toHaveLength(1);
-  });
-
-  it('reconciles an external change observed before a delayed receipt', async () => {
-    const { a, show, library } = mount(); show();
-    a.lists[0].resolve({ ...listing(a), configuration_revision: 'one' }); await flush();
-    fireEvent.click(sessions());
-    act(() => library().send({ type: 'REFRESH' }));
-    const external = { ...listing(a), configuration_revision: 'three' };
-    a.lists[1].resolve(external); await flush();
-    a.enables[0].result.resolve('two'); await flush();
-    a.lists[2].resolve(external); await flush();
-    expect(library().getSnapshot().context.observation?.listing.configuration_revision).toBe('three');
-    expect(sessions().getAttribute('aria-checked')).toBe('false');
-    expect(a.enables).toHaveLength(1);
-  });
-
-  it('observes a lost acknowledgement before dispatching a newer intent', async () => {
-    const { a, show } = mount(); show();
-    a.lists[0].resolve({ ...listing(a), configuration_revision: 'one' }); await flush();
-    fireEvent.click(sessions());
-    fireEvent.click(sessions());
-    a.enables[0].result.reject(new Error('disconnected')); await flush();
-    expect(a.enables).toHaveLength(1);
-    const observed = listing(a);
-    observed.files[0].enabled = true;
-    a.lists[1].resolve({ ...observed, configuration_revision: 'two' }); await flush();
-    expect(a.enables[1]).toMatchObject({ expected: 'two', enabled: false });
-    a.enables[1].result.resolve('three'); await flush();
-    expect(sessions().getAttribute('aria-checked')).toBe('false');
-  });
-
-  it.each(['uncertain', 'failed'] as const)('shows a %s write and never replays it on refresh', async kind => {
-    const { a, show } = mount(); show();
-    a.lists[0].resolve({ ...listing(a), configuration_revision: 'one' }); await flush();
-    fireEvent.click(sessions());
-    a.enables[0].result.reject(new WorkflowOperationError({ kind, message: 'rejected' })); await flush();
-    a.lists[1].resolve({ ...listing(a), configuration_revision: 'two' }); await flush();
-    expect(screen.getByRole('alert').textContent).toMatch(kind === 'failed' ? /rejected/ : /may or may not/);
-    expect(sessions().getAttribute('aria-checked')).toBe('false');
-    expect(a.enables).toHaveLength(1);
-  });
-
-  it('shares pending Global intent with the inherited section and isolates Workspace receipts', async () => {
-    const { a, surface, library, show } = mount(); show();
-    a.lists[0].resolve({ ...listing(a), configuration_revision: 'global' }); await flush();
-    fireEvent.click(sessions());
-    const inherited = surface.getSnapshot().context.globalLibrary;
-    act(() => {
-      library().send({ type: 'SCOPE', scope: { kind: 'workspace', workspaceId: 'w' } });
-      inherited.send({ type: 'ACTIVATE' });
-    });
-    a.lists[1].resolve({ ...listing(a), target: { kind: 'workspace', directory: '/w' }, directory: '/w/.agents/workflows', configuration_revision: 'workspace' }); await flush();
-    expect(inherited.getSnapshot().context.switches?.desired.get('flow')?.enabled).toBe(true);
-    act(() => {
-      inherited.send({ type: 'ENABLE', file: 'flow.yaml', enabled: false });
-      library().send({ type: 'ENABLE', file: 'flow.yaml', enabled: true });
-    });
-    expect(a.enables.map(write => write.expected)).toEqual(['global', 'workspace']);
-    a.enables[0].result.resolve('global-2'); await flush();
-    expect(a.enables[2]).toMatchObject({ expected: 'global-2', enabled: false });
-    expect(library().getSnapshot().context.observation?.listing.configuration_revision).toBe('workspace');
-    a.enables[1].result.resolve('workspace-2');
-    a.enables[2].result.resolve('global-3'); await flush();
-    expect(library().getSnapshot().context.observation?.listing.files[0].enabled).toBe(true);
-    expect(inherited.getSnapshot().context.observation?.listing.files[0].enabled).toBe(false);
-  });
-
-  it('waits for a successful reconnect read before continuing after a lost receipt', async () => {
-    const { a, show, library } = mount(); show();
-    a.lists[0].resolve({ ...listing(a), configuration_revision: 'one' }); await flush();
-    fireEvent.click(sessions());
-    fireEvent.click(sessions());
-    a.enables[0].result.reject(new Error('disconnected')); await flush();
-    a.lists[1].reject(new Error('offline')); await flush();
-    expect(a.enables).toHaveLength(1);
-    expect(screen.getByRole('alert').textContent).toContain('offline');
-    act(() => library().send({ type: 'REFRESH' }));
-    const observed = listing(a);
-    observed.files[0].enabled = true;
-    a.lists[2].resolve({ ...observed, configuration_revision: 'reconnected' }); await flush();
-    expect(a.enables[1]).toMatchObject({ expected: 'reconnected', enabled: false });
-    a.enables[1].result.resolve('three'); await flush();
-    expect(sessions().getAttribute('aria-checked')).toBe('false');
-  });
-
-  it('refuses a listing overtaken by an acknowledgement in another view', async () => {
-    const { a, surface, show } = mount(); show();
-    a.lists[0].resolve({ ...listing(a), configuration_revision: 'one' }); await flush();
-    const inherited = surface.getSnapshot().context.globalLibrary;
-    act(() => inherited.send({ type: 'ACTIVATE' }));
-    fireEvent.click(sessions());
-    a.enables[0].result.resolve('two'); await flush();
-    a.lists[1].resolve({ ...listing(a), configuration_revision: 'one' }); await flush();
-    expect(inherited.getSnapshot().matches('loading')).toBe(true);
-    const observed = listing(a);
-    observed.files[0].enabled = true;
-    a.lists[2].resolve({ ...observed, configuration_revision: 'two' }); await flush();
-    expect(inherited.getSnapshot().context.observation?.listing.configuration_revision).toBe('two');
-    expect(sessions().getAttribute('aria-checked')).toBe('true');
-  });
-
-  it('forces a file that fails its check off and gray, even when its scope enables it', async () => {
-    const { a, show } = mount(); show();
-    const observed = listing(a);
-    observed.files[0] = { ...observed.files[0], enabled: true, diagnostic: { path: 'block.edges.0.to', category: 'compile', reason: 'unknown node', correction: null, detail: null, line: null, column: null } };
-    a.lists[0].resolve({ ...observed, configuration_revision: 'cfg-1' }); await flush();
-    expect(sessions().getAttribute('aria-checked')).toBe('false');
-    expect(sessions().getAttribute('aria-disabled')).toBe('true');
-    expect(sessions().title).toMatch(/fails its check/);
-  });
-
-  it('cannot switch while the scope configuration does not parse', async () => {
-    const { a, show } = mount(); show();
-    a.lists[0].resolve({ ...listing(a), configuration_revision: null }); await flush();
-    expect(sessions().getAttribute('aria-disabled')).toBe('true');
-    expect(sessions().title).toMatch(/rustx\.toml cannot be read/);
-  });
+it('shows broken files for repair without writing to the scope configuration', async () => {
+  const { a, show } = mount(); show();
+  const observed = listing(a);
+  observed.files[0].diagnostic = { path: 'block.edges.0.to', category: 'compile', reason: 'unknown node', correction: null, detail: null, line: null, column: null };
+  a.lists[0].resolve(observed); await flush();
+  expect(screen.getByText('Check failed')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'flow' })).toBeTruthy();
+  expect(screen.queryByRole('switch')).toBeNull();
+  expect(a.writes).toHaveLength(0);
 });
 
 function mount() {

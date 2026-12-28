@@ -2,7 +2,7 @@ import { message } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
 import type { ReactNode } from 'react';
 import { useSelector } from '@xstate/react';
-import type { ExecutionPermissionMode as ApprovalMode, SessionModelConfig, SourceSettings } from '../../../../protocol/app-server/v104';
+import type { ExecutionPermissionMode as ApprovalMode, SessionModelConfig, SourceSettings } from '../../../../protocol/app-server/v106';
 import type { AppServerClient } from '../../client/app-server';
 import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import { PermissionSelect } from '../../presentation/agent/PermissionSelect';
@@ -54,7 +54,11 @@ export function WorkspacePermission({ source, approval, disabled = false }: { so
   const outcome = unit.outcome;
   const saving = unit.busy || outcome.kind === 'committed';
   const value = saving && unit.draft ? unit.displayed : source?.prospective_approval_mode ?? undefined;
+  const requested = source?.workspace?.authored?.approval_mode;
   return <div aria-busy={saving}><PermissionSelect value={value} disabled={blocked || unit.draft} choose={unit.apply}/>{!saving && <>
+    {!unit.draft && requested && value && requested !== value && <small role="status" className="block text-xs text-muted-foreground">
+      {tx('workspace:workspace-controls.limited')}
+    </small>}
     {unit.draft && <small>{tx('workspace:workspace-controls.requested')}{' '}{unit.displayed === 'full_access' ? tx('workspace:workspace-controls.full-access') : unit.displayed === 'automatic' ? tx('workspace:workspace-controls.automatic') : tx('workspace:workspace-controls.plan')}</small>}
     {outcome.kind === 'conflict' && <small role="alert">{tx('workspace:workspace-controls.workspace-changed-your-selection-is-preserved')}</small>}
     {outcome.kind === 'rejected' && <small role="alert">{outcome.detail}</small>}

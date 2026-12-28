@@ -1,4 +1,4 @@
-import type { PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginRef, PluginProvenance } from '../../../protocol/app-server/v104.ts';
+import type { PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginRef, PluginProvenance } from '../../../protocol/app-server/v106.ts';
 import type { PluginInventory } from '../app-server/plugins.ts';
 import type { PresentationState } from './state.ts';
 import { sanitizeField } from '../sanitize.ts';
@@ -35,10 +35,8 @@ export function diagnosticLabel(item: PluginDiagnostic): string {
 function componentLines(item: PluginComponent): string[] {
   if (item.kind === 'resource') return [`  ${item.resource} · ${item.name} · ${item.hook_preview?.phase ?? item.description}`];
   if (item.kind === 'mcp') {
-    const policy = item.selection;
-    const selection = policy ? `${policy.exposure} / ${policy.selection === 'all' ? 'all tools' : policy.selection.join(', ')}`
-      : item.selection_mode == null ? 'unavailable' : 'no source policy';
-    const summary = `${item.id} · ${item.transport} on ${item.runs_on} · ${item.preparation} · Root Agent ${selection} · ${item.tool_count} tools`;
+    const selection = item.selection ? item.selection.join(', ') || 'no tools' : 'all tools';
+    const summary = `${item.id} · ${item.transport} on ${item.runs_on} · ${item.preparation} · ${selection} · resources ${item.resources ? 'on' : 'off'} · ${item.tool_count} tools`;
     return item.preparation_diagnostic ? [summary, item.preparation_diagnostic] : [summary];
   }
   const name = item.kind === 'skill' ? item.name : `${item.exposed_name} (${item.id}/${item.raw_tool})`;

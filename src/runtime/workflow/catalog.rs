@@ -13,10 +13,21 @@ pub struct WorkflowEntry {
     pub admission: WorkflowAdmission,
 }
 
+impl WorkflowEntry {
+    pub(crate) fn request(&self) -> Option<&Arc<WorkflowProgram>> {
+        match &self.admission {
+            WorkflowAdmission::Enabled(program) => Some(program),
+            WorkflowAdmission::Unprepared(_) => Some(&self.source),
+            WorkflowAdmission::Disabled(_) => None,
+        }
+    }
+}
+
 /// Only Enabled carries a frozen executable program. Discovery alone is inert.
 #[derive(Debug, Clone)]
 pub enum WorkflowAdmission {
     Enabled(Arc<WorkflowProgram>),
+    Unprepared(Vec<WorkflowAdmissionDiagnostic>),
     Disabled(Vec<WorkflowAdmissionDiagnostic>),
 }
 
@@ -46,6 +57,17 @@ pub enum WorkflowDependencyFailure {
 }
 
 impl WorkflowAdmissionDiagnostic {
+    pub(crate) fn is_unprepared(&self) -> bool {
+        use crate::capabilities::selection::{SourceResolutionFailure, ToolSelectionError};
+        matches!(
+            self.reason,
+            WorkflowDependencyFailure::Tool(ToolSelectionError::SourceUnavailable {
+                reason: SourceResolutionFailure::Unprepared,
+                ..
+            })
+        )
+    }
+
     pub(crate) fn redacted(&self) -> Self {
         let mut fact = self.clone();
         match &mut fact.reason {
@@ -74,14 +96,6 @@ pub struct WorkflowCatalog {
 }
 
 impl WorkflowCatalog {
-    pub(crate) fn clear_plugins(&mut self) {
-        for id in self.plugins.keys() {
-            self.entries.remove(id);
-            self.locations.remove(id);
-        }
-        self.plugins.clear();
-    }
-
     pub(crate) fn insert_plugin(
         &mut self,
         program: WorkflowProgram,
@@ -178,28 +192,11 @@ impl WorkflowCatalog {
         self.entries.get(id).map(|entry| &entry.source)
     }
 
-    #[must_use]
-    pub(crate) fn enabled_by_owning_scope(
-        &self,
-        id: &WorkflowId,
-        user_selected: &[WorkflowId],
-        workspace_selected: &[WorkflowId],
-        session_selected: Option<&[WorkflowId]>,
-    ) -> bool {
-        use crate::runtime::resources::SourceScope;
-        self.locations.get(id).is_some_and(|location| {
-            let selected = match location.scope {
-                SourceScope::User => user_selected,
-                SourceScope::Workspace => workspace_selected,
-                SourceScope::Session => session_selected.unwrap_or_default(),
-            };
-            selected.contains(id)
-        })
-    }
-
-    pub(crate) fn authorize_session_definitions(&mut self, selected: &[WorkflowId]) {
+    pub(crate) fn authorize_session_definitions<'a>(
+        &mut self,
+        selected: impl Iterator<Item = &'a WorkflowId>,
+    ) {
         self.session_grants = selected
-            .iter()
             .filter(|id| {
                 self.locations.get(*id).is_some_and(|location| {
                     location.scope == crate::runtime::resources::SourceScope::Session
@@ -224,6 +221,19 @@ impl WorkflowCatalog {
             .collect()
     }
 
+    pub(crate) fn requestable_exposures(
+        &self,
+    ) -> BTreeMap<WorkflowId, crate::capabilities::selection::ToolExposure> {
+        self.entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                entry
+                    .request()
+                    .map(|program| (id.clone(), program.exposure))
+            })
+            .collect()
+    }
+
     #[must_use]
     pub fn enabled_exposures(
         &self,
@@ -237,7 +247,7 @@ impl WorkflowCatalog {
             .collect()
     }
 
-    /// The common direct/native execution gate; it never rediscovers dependencies.
+    /// Only returns the program after every explicit dependency has been bound.
     ///
     /// # Errors
     /// Returns the generation's retained disabled reason or an unknown identity.
@@ -248,7 +258,9 @@ impl WorkflowCatalog {
                 ..
             }) => Ok(program),
             Some(WorkflowEntry {
-                admission: WorkflowAdmission::Disabled(diagnostics),
+                admission:
+                    WorkflowAdmission::Disabled(diagnostics)
+                    | WorkflowAdmission::Unprepared(diagnostics),
                 ..
             }) => Err(WorkflowRunError::Disabled {
                 workflow: id.clone(),

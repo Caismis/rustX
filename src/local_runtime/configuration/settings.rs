@@ -1,122 +1,18 @@
 //! Typed semantic-unit authoring. Native writers canonicalize rustX-owned documents.
 //! Typed CAS persistence transfers application responsibility to the native coordinator.
 use super::super::authoring::{
-    AgentProfileLayer, McpAuthoring, ModelLayer, RuntimeLayer, SubagentsLayer, TimeoutLayer,
-    ToolDeadlineLayer,
+    McpAuthoring, ModelLayer, RuntimeLayer, SubagentsLayer, TimeoutLayer, ToolDeadlineLayer,
 };
 use super::super::settings::{AdmittedSource, SourceDirectory, SourceReread};
 use super::{LaunchFailure, UserConfigManager};
-use crate::capabilities::selection::{CodeMode, SourceExposure, SourcePolicyDocument};
 use crate::model::authoring::{Model, Provider};
 use crate::model::catalog::{CredentialSource, CredentialSourceView};
-use crate::runtime::agent_profile::AgentSkillSelection;
 use crate::runtime::resources::SourceScope;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct AgentResourceChoices {
-    pub hooks: Vec<AgentHookChoice>,
-    pub plugins: Vec<AgentPluginChoice>,
-    pub skills: Vec<String>,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct AgentHookChoice {
-    pub id: String,
-    pub enabled: bool,
-    pub workspace: bool,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct AgentPluginChoice {
-    #[serde(default)]
-    pub code_mode: bool,
-    pub binding: String,
-    pub enabled: bool,
-    pub workspace: bool,
-    pub skills: Vec<String>,
-    pub mcp: Vec<String>,
-    pub hooks: Vec<String>,
-}
-impl AgentResourceChoices {
-    pub(crate) fn collect(
-        config: &super::super::config::CurrentRuntimeConfig,
-        bindings: &super::super::plugin_resources::PluginBindingSet,
-        inventory: &crate::runtime::capability_inspection::CapabilityInspection,
-    ) -> Self {
-        let hooks = super::super::agent_resources::selection::child_hooks(config)
-            .filter(|rule| rule.plugin.is_none())
-            .map(|rule| AgentHookChoice {
-                id: crate::runtime::hooks::lifecycle::scoped_id(rule),
-                workspace: rule.workspace,
-                enabled: super::super::agent_resources::selection::root_hook(config, rule),
-            })
-            .collect();
-        let main = inventory.main.as_ref();
-        let skills = main
-            .into_iter()
-            .flat_map(|agent| &agent.skills)
-            .filter(|skill| skill.plugin.is_none())
-            .map(|skill| skill.name.clone())
-            .collect();
-        let plugins = bindings
-            .enabled()
-            .map(|plugin| {
-                let provenance = &plugin.provenance;
-                let selected_skill = main.is_some_and(|agent| {
-                    agent
-                        .skills
-                        .iter()
-                        .any(|skill| skill.plugin.as_ref() == Some(provenance))
-                });
-                let selected_server = plugin.active_servers().any(|server| {
-                    let id = crate::tools::mcp::plugin_registration(
-                        &provenance.reference.name,
-                        &server.raw_server,
-                    );
-                    config
-                        .agent
-                        .tools
-                        .sources
-                        .get(&crate::capabilities::ToolSourceId::Mcp(id))
-                        .is_some_and(SourcePolicyDocument::is_enabled)
-                });
-                let hooks: Vec<_> = super::super::agent_resources::selection::child_hooks(config)
-                    .filter(|r| r.plugin.as_ref() == Some(&provenance.binding))
-                    .map(crate::runtime::hooks::lifecycle::scoped_id)
-                    .collect();
-                AgentPluginChoice {
-                    binding: provenance.binding.to_string(),
-                    workspace: provenance.reference.source.scope
-                        == rustx_types::plugins::PluginSourceScope::Workspace,
-                    code_mode: plugin.root.code_mode,
-                    enabled: plugin.root.enabled
-                        && (selected_skill || selected_server || !hooks.is_empty()),
-                    skills: plugin
-                        .descriptor
-                        .skills
-                        .iter()
-                        .map(|skill| {
-                            format!("{}:{}", provenance.reference.name, skill.frontmatter.name)
-                        })
-                        .collect(),
-                    mcp: plugin
-                        .active_servers()
-                        .map(|server| server.raw_server.clone())
-                        .collect(),
-                    hooks,
-                }
-            })
-            .collect();
-        Self {
-            hooks,
-            plugins,
-            skills,
-        }
-    }
-}
 
 mod hook_editor;
 mod transfer;
@@ -266,8 +162,7 @@ pub struct McpWrite {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SourceSettings {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_resources: Option<AgentResourceChoices>,
+    pub builtin_agents: Vec<super::super::agent_resources::BuiltinAgent>,
     pub target: SourceTarget,
     pub process_policy_impacts: BTreeMap<String, ProcessPolicyImpact>,
     pub process_bindings: Option<super::super::app_server_policy::AppServerPolicy>,
@@ -304,6 +199,8 @@ pub struct SourceSettings {
     pub user_resource_root: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub global_guidance: Option<SourceView<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_guidance: Option<SourceView<String>>,
     pub workspace_resource_root: Option<PathBuf>,
     pub runtime_root: PathBuf,
     pub user_mcp: SourceView<BTreeMap<crate::runtime::identity::McpServerId, McpView>>,
@@ -368,23 +265,9 @@ pub enum ConfigMutation {
     RootModel {
         authored: Option<ModelLayer>,
     },
-    NativeTools {
-        authored: Option<BTreeMap<String, SourceExposure>>,
-    },
-    Mode {
-        authored: Option<CodeMode>,
-    },
-    SourceTools {
-        id: crate::capabilities::ToolSourceId,
-        authored: Option<SourcePolicyDocument>,
-    },
     PluginPackage {
         binding: crate::plugins::PluginBindingKey,
         authored: Option<super::super::plugin_resources::PluginPackageLayer>,
-    },
-    PluginSkillSelected {
-        name: String,
-        selected: bool,
     },
     PluginMcpPolicy {
         binding: crate::plugins::PluginBindingKey,
@@ -392,29 +275,14 @@ pub enum ConfigMutation {
         raw_tool: Option<String>,
         permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
     },
-    Skills {
-        authored: Option<crate::runtime::agent_profile::AgentSkillSelection>,
-    },
     Time {
         authored: Option<crate::extensions::TimePreference>,
-    },
-    Agents {
-        authored: Option<Vec<crate::runtime::subagent::SubagentName>>,
-    },
-    /// Enable or disable one Workflow for this scope's Sessions: its
-    /// membership in `agent.workflows`, every other identity untouched.
-    WorkflowEnabled {
-        id: crate::runtime::workflow::WorkflowId,
-        enabled: bool,
     },
     AgentIdentity {
         authored: Option<crate::runtime::identity::AgentId>,
     },
     Description {
         authored: Option<String>,
-    },
-    ProjectGuidance {
-        authored: Option<super::super::config::AgentProjectInstructionsDocument>,
     },
     ModelTimeout {
         authored: Option<TimeoutLayer>,
@@ -445,6 +313,9 @@ pub enum SourceMutation<D = Box<crate::workflow_file::WorkflowFileDocument>> {
     GlobalGuidance {
         document: String,
     },
+    WorkspaceGuidance {
+        document: Option<String>,
+    },
     /// Explicit repair of a configuration document violating its source contract. Never used
     /// for ordinary semantic-unit editing and never accepts an invalid source.
     RepairConfig {
@@ -467,6 +338,10 @@ pub enum SourceMutation<D = Box<crate::workflow_file::WorkflowFileDocument>> {
         authored: super::super::skill_management::SkillDisplayWrite,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         upload: Option<super::super::skill_management::SkillIconUpload>,
+    },
+    SkillPaused {
+        name: String,
+        paused: bool,
     },
     SkillDelete {
         name: String,
@@ -562,23 +437,6 @@ fn revision(bytes: Option<&[u8]>) -> String {
     super::super::settings::revision(bytes)
 }
 
-fn raw_workflow_selection(
-    document: &super::super::settings::AdmittedSource,
-    workspace: bool,
-) -> Result<Vec<crate::runtime::workflow::WorkflowId>, SettingsError> {
-    let Some(bytes) = document
-        .read()
-        .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?
-    else {
-        return Ok(Vec::new());
-    };
-    let layer = super::capture::parse_layer(document.path(), &bytes, workspace)
-        .map_err(|_| SettingsError::Invalid)?;
-    Ok(layer
-        .agent
-        .and_then(|agent| agent.workflows)
-        .unwrap_or_default())
-}
 fn source_resolution_diagnostic(document: &RuntimeLayer) -> Option<String> {
     match super::semantics::composition_semantics(document) {
         Ok(_) => None,
@@ -612,6 +470,10 @@ pub(in crate::local_runtime) fn view(
             Err(super::super::authoring::RuntimeLayerParseFailure::ObsoleteTools) => (
                 None,
                 Some(super::super::authoring::OBSOLETE_TOOLS_DIAGNOSTIC.into()),
+            ),
+            Err(super::super::authoring::RuntimeLayerParseFailure::RemovedPolicy(key)) => (
+                None,
+                Some(super::super::authoring::removed_policy_diagnostic(key)),
             ),
             Err(super::super::authoring::RuntimeLayerParseFailure::RemovedContext) => (
                 None,
@@ -683,12 +545,17 @@ pub(crate) fn mcp_document_view(
 }
 fn agent_view(path: PathBuf, scope: SourceScope, bytes: Option<&[u8]>) -> Option<AgentSourceView> {
     let name = crate::runtime::subagent::SubagentName::parse(path.file_stem()?.to_str()?).ok()?;
-    let authored = bytes
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(|text| super::super::agent_resources::parse(text).ok());
-    let diagnostic = authored
-        .is_none()
-        .then(|| "invalid named Agent definition".into());
+    let parsed = super::super::agent_resources::validate_path(&name, &path)
+        .and_then(|()| {
+            bytes
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .ok_or_else(|| "Cannot read this role as UTF-8".to_owned())
+        })
+        .and_then(super::super::agent_resources::parse);
+    let (authored, diagnostic) = match parsed {
+        Ok(document) => (Some(document), None),
+        Err(error) => (None, Some(error)),
+    };
     Some(AgentSourceView {
         scope,
         name,
@@ -703,12 +570,13 @@ fn agent_view(path: PathBuf, scope: SourceScope, bytes: Option<&[u8]>) -> Option
 
 fn agent_views(root: &Path, scope: SourceScope) -> Result<Vec<AgentSourceView>, SettingsError> {
     let mut result = Vec::new();
-    for path in super::super::resource_directory::files(root, &root.join("agents"), "toml")
-        .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?
-        .iter()
-    {
+    let Ok(paths) = super::super::resource_directory::files(root, &root.join("agents"), "md")
+    else {
+        return Ok(result);
+    };
+    for path in paths.iter() {
         let path = path.map_err(SettingsError::Io)?;
-        let bytes = read(&path)?;
+        let bytes = read(&path).ok().flatten();
         result.extend(agent_view(path, scope, bytes.as_deref()));
     }
     Ok(result)
@@ -723,11 +591,10 @@ pub(in crate::local_runtime) fn bound_agent_views(
     };
     let catalog = BoundDefinitions::capture_agents(endpoint).map_err(map)?;
     let mut views = Vec::new();
-    for path in catalog
+    let files = catalog
         .files(&endpoint.workspace().join(".agents/agents"))
-        .map_err(map)?
-        .iter()
-    {
+        .unwrap_or_default();
+    for path in files.iter() {
         let path = path.map_err(SettingsError::Io)?;
         let bytes = catalog
             .read(&path, rustx_bounded_file::MAX_RESOURCE_BYTES)
@@ -739,19 +606,12 @@ pub(in crate::local_runtime) fn bound_agent_views(
 }
 
 pub(in crate::local_runtime) fn agent_candidate(
-    name: crate::runtime::subagent::SubagentName,
+    name: &crate::runtime::subagent::SubagentName,
     path: &Path,
     profile: &super::super::config::NamedAgentProfileDocument,
 ) -> Result<Vec<u8>, SettingsError> {
-    profile
-        .validate_presentation()
-        .map_err(|_| SettingsError::Invalid)?;
-    let resolved = profile.lower().map_err(|_| SettingsError::Invalid)?;
-    crate::runtime::subagent::NamedAgentDefinition::new(name, resolved, path.to_path_buf())
-        .map_err(|_| SettingsError::Invalid)?;
-    crate::toml_authoring::write(profile)
-        .map(String::into_bytes)
-        .map_err(|_| SettingsError::Invalid)
+    super::super::agent_resources::validate_path(name, path).map_err(|_| SettingsError::Invalid)?;
+    super::super::agent_resources::encode(profile).map_err(|_| SettingsError::Invalid)
 }
 pub(in crate::local_runtime) fn repair_candidate(
     path: &Path,
@@ -803,7 +663,9 @@ pub(in crate::local_runtime) fn mcp_candidate(
                 }
             }
         }
-        super::super::config::resolve_mcp_entry(&id, &authored.definition.clone().resolve())
+        authored
+            .definition
+            .validate(&id)
             .map_err(|_| SettingsError::Invalid)?;
         document.mcp_servers.insert(id, authored.definition);
     } else {
@@ -820,38 +682,10 @@ fn identity_unit<K: Ord, V>(map: &mut Option<BTreeMap<K, V>>, key: K, value: Opt
         map.remove(&key);
     }
 }
-fn edit_member(
-    exact: Option<&[String]>,
-    name: String,
-    selected: bool,
-) -> Result<Option<Vec<String>>, SettingsError> {
-    if name.is_empty() {
-        return Err(SettingsError::Invalid);
-    }
-    let Some(exact) = exact else {
-        return if selected {
-            Ok(None)
-        } else {
-            Err(SettingsError::Invalid)
-        };
-    };
-    if exact.contains(&name) == selected {
-        return Ok(None);
-    }
-    let mut names = exact.to_vec();
-    if selected {
-        names.push(name);
-    } else {
-        names.retain(|item| item != &name);
-    }
-    Ok(Some(names))
-}
-
 #[allow(clippy::too_many_lines)]
 pub(in crate::local_runtime) fn apply(
     document: &mut RuntimeLayer,
     mutation: ConfigMutation,
-    inherited: Option<&AgentProfileLayer>,
 ) -> Result<bool, SettingsError> {
     use ConfigMutation as M;
     match mutation {
@@ -927,41 +761,6 @@ pub(in crate::local_runtime) fn apply(
             }
             document.agent.get_or_insert_default().model = authored;
         }
-        M::NativeTools { authored } => {
-            document
-                .agent
-                .get_or_insert_default()
-                .tools
-                .get_or_insert_default()
-                .native = authored;
-        }
-        M::Mode { authored } => {
-            document
-                .agent
-                .get_or_insert_default()
-                .tools
-                .get_or_insert_default()
-                .mode = authored;
-        }
-        M::SourceTools { id, authored } => {
-            let local = document
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.tools.as_ref()?.sources.as_ref()?.get(&id));
-            if local == authored.as_ref() {
-                return Ok(false);
-            }
-            identity_unit(
-                &mut document
-                    .agent
-                    .get_or_insert_default()
-                    .tools
-                    .get_or_insert_default()
-                    .sources,
-                id,
-                authored,
-            );
-        }
         M::PluginPackage { binding, authored } => {
             let bindings = document
                 .plugin_packages
@@ -999,32 +798,9 @@ pub(in crate::local_runtime) fn apply(
             } else {
                 policy.permissions = permissions;
             }
-            if policy.permissions.is_none() && policy.tools.is_empty() {
+            if policy == &super::super::plugin_resources::PluginMcpPolicy::default() {
                 package.mcp.remove(&raw_server);
             }
-        }
-        M::PluginSkillSelected { name, selected } => {
-            if !name.split_once(':').is_some_and(|(plugin, skill)| {
-                !plugin.is_empty() && !skill.is_empty() && !skill.contains(':')
-            }) {
-                return Err(SettingsError::Invalid);
-            }
-            let effective = document
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.skills.as_ref())
-                .or_else(|| inherited.and_then(|agent| agent.skills.as_ref()));
-            let exact = match effective {
-                Some(AgentSkillSelection::Exact(names)) => Some(names.as_slice()),
-                Some(AgentSkillSelection::All) | None => None,
-            };
-            let Some(names) = edit_member(exact, name, selected)? else {
-                return Ok(false);
-            };
-            document.agent.get_or_insert_default().skills = Some(AgentSkillSelection::Exact(names));
-        }
-        M::Skills { authored } => {
-            document.agent.get_or_insert_default().skills = authored;
         }
         M::Time { authored } => {
             document
@@ -1034,22 +810,9 @@ pub(in crate::local_runtime) fn apply(
                 .get_or_insert_default()
                 .time = authored;
         }
-        M::Agents { authored } => document.agent.get_or_insert_default().agents = authored,
-        M::WorkflowEnabled { id, enabled } => {
-            let agent = document.agent.get_or_insert_default();
-            let mut ids = agent.workflows.take().unwrap_or_default();
-            ids.retain(|item| *item != id);
-            if enabled {
-                ids.push(id);
-            }
-            agent.workflows = (!ids.is_empty()).then_some(ids);
-        }
         M::AgentIdentity { authored } => document.agent_id = authored,
         M::Description { authored } => {
             document.agent.get_or_insert_default().description = authored;
-        }
-        M::ProjectGuidance { authored } => {
-            document.agent.get_or_insert_default().agents_md = authored;
         }
         M::ModelTimeout { authored } => document.model_timeout_policy = authored,
         M::ToolDeadline { authored } => document.tool_deadline_policy = authored,
@@ -1086,7 +849,13 @@ pub(in crate::local_runtime) fn encode(
         api_key: String,
     }
     super::semantics::source_semantics(&document).map_err(|_| SettingsError::Invalid)?;
-    let hooks = document.hooks.take();
+    if document
+        .agent
+        .as_ref()
+        .is_some_and(|agent| *agent == super::super::authoring::AgentProfileLayer::default())
+    {
+        document.agent = None;
+    }
     let grants = document.hook_grants.take();
     let mut document = document.project(
         |provider| PrivateProvider {
@@ -1102,7 +871,6 @@ pub(in crate::local_runtime) fn encode(
         },
         |environment| environment,
     );
-    document.hooks = hooks;
     document.hook_grants = grants;
     crate::toml_authoring::write(&document)
         .map(String::into_bytes)
@@ -1246,6 +1014,12 @@ impl UserConfigManager {
                 )),
         }
         if let Some(skills) = &mut skills {
+            super::super::skill_management::apply_skill_pauses(
+                self.runtime_root(),
+                target.workspace(),
+                None,
+                skills,
+            );
             skills.admit_plugin_packages(super::capture::plugin_skill_packages(
                 plugin_catalogs,
                 plugin_bindings,
@@ -1322,13 +1096,19 @@ impl UserConfigManager {
             SourceTarget::Workspace { directory } => directory.join(".agents"),
         }
     }
+    fn read_guidance(path: PathBuf) -> SourceView<String> {
+        let content = super::super::settings::read_source(&path);
+        Self::guidance_view(path, content)
+    }
     fn global_guidance_path(&self) -> PathBuf {
         self.resource_root(&SourceTarget::User).join("AGENTS.md")
     }
 
-    fn global_guidance(&self) -> SourceView<String> {
-        let path = self.global_guidance_path();
-        let (revision, authored, diagnostic) = match super::super::settings::read_source(&path) {
+    pub(in crate::local_runtime) fn guidance_view<E>(
+        path: PathBuf,
+        content: Result<Option<Vec<u8>>, E>,
+    ) -> SourceView<String> {
+        let (revision, authored, diagnostic) = match content {
             Ok(Some(bytes)) => {
                 let version = revision(Some(&bytes));
                 match String::from_utf8(bytes) {
@@ -1369,27 +1149,6 @@ impl UserConfigManager {
     ) -> Result<(SourceSettings, String), SettingsError> {
         self.with_source_documents(target, |user, workspace| {
             self.capture_round(target, user, workspace)
-        })
-    }
-
-    pub(super) fn scoped_workflow_selections(
-        &self,
-        workspace: &SourceTarget,
-    ) -> Result<
-        (
-            Vec<crate::runtime::workflow::WorkflowId>,
-            Vec<crate::runtime::workflow::WorkflowId>,
-        ),
-        SettingsError,
-    > {
-        self.with_source_documents(workspace, |user, workspace_document| {
-            Ok((
-                raw_workflow_selection(user, false)?,
-                workspace_document
-                    .map(|document| raw_workflow_selection(document, true))
-                    .transpose()?
-                    .unwrap_or_default(),
-            ))
         })
     }
 
@@ -1556,7 +1315,9 @@ impl UserConfigManager {
                         crate::runtime::hooks::HookHandler::McpTool { server, .. },
                     ) = (&user_mcp, &rule.handler)
                         && rule.enabled
-                        && !catalog.definitions.get(server).is_some_and(Result::is_ok)
+                        && !catalog.definitions.get(server).is_some_and(|entry| {
+                            entry.as_ref().is_ok_and(|service| !service.paused)
+                        })
                     {
                         row.status = crate::runtime::hooks::CatalogStatus::HandlerUnavailable;
                     }
@@ -1749,31 +1510,26 @@ impl UserConfigManager {
         );
         let mut inventory =
             self.authoring_inventory(target, skills, &plugin_catalogs, &plugin_bindings);
-        let agent_resources = resolved
+        if let Some(mut config) = resolved
             .as_ref()
             .ok()
             .and_then(|layer| layer.clone().resolve().ok())
-            .and_then(|mut config| {
-                plugin_bindings
-                    .mount_hooks(&plugin_catalogs, &mut config.hooks)
-                    .ok()?;
-                self.inspect_authoring_profiles(
-                    target,
-                    config.clone(),
-                    &plugin_catalogs,
-                    &plugin_bindings,
-                    &mut inventory,
-                );
-                Some(AgentResourceChoices::collect(
-                    &config,
-                    &plugin_bindings,
-                    &inventory,
-                ))
-            });
+            && plugin_bindings
+                .mount_hooks(&plugin_catalogs, &mut config.hooks)
+                .is_ok()
+        {
+            self.inspect_authoring_profiles(
+                target,
+                config,
+                &plugin_catalogs,
+                &plugin_bindings,
+                &mut inventory,
+            );
+        }
         let prospective_resources = Some(inventory);
         let (repair_sequence, user_repair, workspace_repair) = self.repairs().snapshot(target);
         let result = SourceSettings {
-            agent_resources,
+            builtin_agents: super::super::agent_resources::builtins(),
             target: target.clone(),
             process_policy_impacts: [
                 ("environment_roots", ProcessPolicyImpact::Hot),
@@ -1824,7 +1580,10 @@ impl UserConfigManager {
             workspace_repair,
             repair_sequence,
             user_resource_root: self.resource_root(&SourceTarget::User),
-            global_guidance: matches!(target, SourceTarget::User).then(|| self.global_guidance()),
+            global_guidance: Some(Self::read_guidance(self.global_guidance_path())),
+            workspace_guidance: target
+                .workspace()
+                .map(|workspace| Self::read_guidance(workspace.join("AGENTS.md"))),
             workspace_resource_root: target
                 .workspace()
                 .map(|directory| directory.join(".agents")),
@@ -1897,6 +1656,10 @@ impl UserConfigManager {
             SourceMutation::Config { .. } | SourceMutation::RepairConfig { .. }
         );
         let path = match &mutation {
+            SourceMutation::WorkspaceGuidance { .. } => target
+                .workspace()
+                .ok_or(SettingsError::Invalid)?
+                .join("AGENTS.md"),
             SourceMutation::GlobalGuidance { .. } => {
                 if scope != SourceScope::User {
                     return Err(SettingsError::Invalid);
@@ -1915,10 +1678,13 @@ impl UserConfigManager {
             SourceMutation::Config { .. } | SourceMutation::RepairConfig { .. } => {
                 self.config_path(target)
             }
+            SourceMutation::Agent { name, .. } if name.is_builtin() => {
+                return Err(SettingsError::Invalid);
+            }
             SourceMutation::Agent { name, .. } => self
                 .resource_root(target)
                 .join("agents")
-                .join(format!("{name}.toml")),
+                .join(format!("{name}.md")),
             SourceMutation::Workflow { id, .. } => {
                 super::super::workflow_authoring::file_path(self, target, id)
             }
@@ -1934,6 +1700,9 @@ impl UserConfigManager {
                     authored.clone(),
                     upload.as_ref(),
                 );
+            }
+            SourceMutation::SkillPaused { name, paused } => {
+                return self.set_skill_paused(target, None, name, expected, *paused);
             }
             SourceMutation::SkillDelete { name } => {
                 return self.delete_skill(target, name, expected);
@@ -1983,6 +1752,7 @@ impl UserConfigManager {
 
             let candidate = match mutation {
                 SourceMutation::GlobalGuidance { document } => Some(document.into_bytes()),
+                SourceMutation::WorkspaceGuidance { document } => document.map(String::into_bytes),
                 SourceMutation::RepairConfig { document } => Some(repair_candidate(
                     &path,
                     original.as_deref(),
@@ -1990,6 +1760,13 @@ impl UserConfigManager {
                     scope == SourceScope::Workspace,
                 )?),
                 SourceMutation::Mcp { id, authored, .. } => {
+                    if scope != SourceScope::Workspace
+                        && authored
+                            .as_ref()
+                            .is_some_and(|entry| entry.definition.inherit)
+                    {
+                        return Err(SettingsError::Invalid);
+                    }
                     Some(mcp_candidate(original.as_deref(), id, authored)?)
                 }
                 SourceMutation::Config { mutation, .. } => {
@@ -2008,7 +1785,7 @@ impl UserConfigManager {
                     .map_err(|_| SettingsError::Invalid)?;
                     super::semantics::source_semantics(&document)
                         .map_err(|_| SettingsError::Invalid)?;
-                    if !apply(&mut document, mutation, None)? {
+                    if !apply(&mut document, mutation)? {
                         return Ok(actual);
                     }
                     super::capture::source_restrictions(
@@ -2020,7 +1797,7 @@ impl UserConfigManager {
                     Some(encode(document)?)
                 }
                 SourceMutation::Agent { name, authored, .. } => authored
-                    .map(|profile| agent_candidate(name, &path, &profile))
+                    .map(|profile| agent_candidate(&name, &path, &profile))
                     .transpose()?,
                 SourceMutation::Workflow { id, edit } => {
                     super::super::workflow_authoring::candidate(
@@ -2035,6 +1812,7 @@ impl UserConfigManager {
                 SourceMutation::PluginDirectory { .. }
                 | SourceMutation::ResourceTransfer { .. }
                 | SourceMutation::SkillDisplay { .. }
+                | SourceMutation::SkillPaused { .. }
                 | SourceMutation::SkillDelete { .. } => {
                     unreachable!()
                 }
@@ -2298,6 +2076,29 @@ mod mcp_write_tests {
     use super::*;
 
     #[test]
+    fn removed_resource_policies_block_automatic_repair() {
+        for (text, key) in [
+            ("agent.skills = []", "agent.skills"),
+            (
+                "[agent.agents_md]\ninherit = false",
+                "agent.agents_md.inherit",
+            ),
+            ("agent = { skills = ['private'] }", "agent.skills"),
+        ] {
+            let path = PathBuf::from("/project/rustx.toml");
+            let bytes = text.as_bytes();
+            let source = view(path.clone(), Some(bytes), true);
+            assert!(source.authored.is_none());
+            assert!(source.diagnostic.unwrap().contains(key));
+            assert!(
+                matches!(super::super::repair::plan(bytes), Err(super::super::repair::Uneditable::RemovedPolicy(policy)) if policy == key)
+            );
+            let error = super::super::capture::parse_layer(&path, bytes, true).unwrap_err();
+            assert_eq!(error.diagnostic.path, key);
+        }
+    }
+
+    #[test]
     fn removed_context_is_actionable_without_exposing_source_values() {
         let bytes =
             b"[context]\nreserve_tokens = 321\n[providers.local]\napi_key = 'SECRET_SENTINEL'\n";
@@ -2322,7 +2123,6 @@ mod mcp_write_tests {
             ConfigMutation::Description {
                 authored: Some("updated description".into()),
             },
-            None,
         )
         .unwrap();
         let encoded = encode(document).unwrap();
@@ -2408,14 +2208,11 @@ headers = { Authorization = "private-original" }
     #[test]
     fn hook_documents_survive_private_settings_writes_and_stay_out_of_the_wire_view() {
         let layer: RuntimeLayer = serde_json::from_value(serde_json::json!({
-            "hooks":[{"id":"gate","phase":"pre_tool_use","deadline_seconds":1,"handler":{
-                "type":"command","argv":["check"],"env":{"CHECK":"private-test-value"}
-            }}],
             "hook_grants":[{"workspace":"/fixture","rule_id":"gate","execution_digest":"e".repeat(64)}]
         })).unwrap();
         let encoded = encode(layer.clone()).unwrap();
         let stored: RuntimeLayer = crate::toml_authoring::parse(&encoded).unwrap();
-        assert_eq!(stored.hooks, layer.hooks);
+        assert!(serde_json::from_value::<RuntimeLayer>(serde_json::json!({"hooks":[]})).is_err());
         assert_eq!(stored.hook_grants, layer.hook_grants);
         let public = serde_json::to_value(redact(layer)).unwrap();
         assert!(public.get("hooks").is_none());

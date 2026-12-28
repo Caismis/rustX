@@ -84,7 +84,9 @@ fn fresh_sources_change_only_later_snapshots_and_omission_stays_omission() {
     let f = Fixture::new();
     let (manager, input) = f.request.session_input(&f.host).unwrap();
     let a = manager.resolve_session(&input).unwrap();
-    f.user(json!({"agent":{"model":{"model":"host/two", "request_params":"{\"temperature\":0.3}"}, "skills": []}}));
+    f.user(
+        json!({"agent":{"model":{"model":"host/two", "request_params":"{\"temperature\":0.3}"}}}),
+    );
     let b = manager.resolve_session(&input).unwrap();
     assert_eq!(a.session_model().model.to_string(), "host/one");
     assert_eq!(b.session_model().model.to_string(), "host/two");
@@ -414,4 +416,107 @@ fn whole_session_model_provenance_covers_every_field_and_catalog_default_choice(
             assert!(!text.contains("secret-model-parameter"));
         }
     }
+}
+
+#[test]
+fn broken_selected_role_keeps_ordinary_chat_and_healthy_skill_available() {
+    let f = Fixture::new();
+    f.project(json!({}));
+    f.role(
+        true,
+        "reviewer",
+        json!({"description":"Personal"}),
+        "personal",
+    );
+    let path = f.role(false, "reviewer", json!({"description":"Team"}), "team");
+    std::fs::write(&path, "invalid = [").unwrap();
+    let skill = f.host.launch_directory.join(".agents/skills/release-check");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: release-check\ndescription: Check releases\n---\nRun tests.",
+    )
+    .unwrap();
+    let (manager, input) = f.request.session_input(&f.host).unwrap();
+    let chat = manager.resolve_session(&input).unwrap();
+    assert_eq!(chat.skill_provenance()[0].name, "release-check");
+    assert!(
+        chat.config()
+            .agent
+            .agents
+            .iter()
+            .all(crate::runtime::subagent::SubagentName::is_builtin),
+        "unexpected activation: {:?}",
+        chat.config().agent.agents
+    );
+    assert!(
+        chat.subagents
+            .invalid()
+            .keys()
+            .any(|name| name.to_string() == "reviewer")
+    );
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let unreadable = manager.resolve_session(&input).unwrap();
+    assert_eq!(unreadable.skill_provenance()[0].name, "release-check");
+    assert!(
+        unreadable
+            .config()
+            .agent
+            .agents
+            .iter()
+            .all(crate::runtime::subagent::SubagentName::is_builtin),
+        "directory shadow activated a role"
+    );
+}
+
+#[test]
+fn restoring_one_model_follows_the_latest_user_value_without_touching_other_workspaces() {
+    use super::super::configuration::settings::{
+        ConfigMutation, SettingsError, SourceMutation, SourceTarget,
+    };
+    let f = Fixture::new();
+    let (manager, a) = f.request.session_input(&f.host).unwrap();
+    let other = f.root.path().join("empty");
+    std::fs::create_dir(&other).unwrap();
+    let b = SessionConfigInput::new(other.clone());
+    let model = |input| {
+        manager
+            .resolve_session(input)
+            .unwrap()
+            .session_model()
+            .model
+            .to_string()
+    };
+    assert_eq!(model(&b), "host/one");
+    assert!(std::fs::read_dir(&other).unwrap().next().is_none());
+    f.project(json!({"agent":{"model":{"model":"host/one"}},"approval_mode":"automatic"}));
+    f.user(json!({"agent":{"model":{"model":"host/two"}}}));
+    assert_eq!(model(&a), "host/one");
+    assert_eq!(model(&b), "host/two");
+    let target = SourceTarget::Workspace {
+        directory: a.cwd.clone(),
+    };
+    let before = manager
+        .read_source_settings(&target)
+        .unwrap()
+        .workspace
+        .unwrap();
+    let restore = SourceMutation::Config {
+        mutation: ConfigMutation::RootModel { authored: None },
+    };
+    manager
+        .write_source_settings(&target, &before.revision, restore.clone())
+        .unwrap();
+    assert_eq!(model(&a), "host/two");
+    assert!(
+        std::fs::read_to_string(before.path)
+            .unwrap()
+            .contains("automatic")
+    );
+    assert!(matches!(
+        manager.write_source_settings(&target, &before.revision, restore),
+        Err(SettingsError::Conflict { .. })
+    ));
+    assert!(std::fs::read_dir(&other).unwrap().next().is_none());
 }

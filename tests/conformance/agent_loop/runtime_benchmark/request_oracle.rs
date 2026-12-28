@@ -7,7 +7,7 @@
 //! - Core system prompt: `src/context/system_prompt.rs` (`DEFAULT_SYSTEM_PROMPT`)
 //! - Full-access reminder: `src/runtime/permission/reminder.rs`
 //! - Provider replay binding: `SHA256(provider_bytes || 0x00 || endpoint_bytes)`
-//! - Native contracts in `src/tools/native/{read,write,edit,find,grep,bash,todo,fleet}` and `src/tools/code_mode`
+//! - Native contracts in `src/tools/native/{ask_user,read,present,write,edit,bash}` and `src/tools/code_mode`
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -46,23 +46,23 @@ Working guidelines:
 const FULL_ACCESS_PERMISSION_REMINDER: &str = "Execution permission mode: full_access. All selected tools remain visible. \
 Defaults are allowed without Auxiliary or ordinary human review. Effective explicit deny and ask resource settings still apply.";
 
-const EXPECTED_TOOL_NAMES: [&str; 9] = [
+const EXPECTED_TOOL_NAMES: [&str; 8] = [
+    "ask_user_question",
     "read",
+    "present",
     "write",
     "edit",
-    "find",
-    "grep",
     "bash",
-    "todo_write",
+    "tool_search",
     "codemode",
-    "fleet_create",
 ];
 
 fn expected_tool_id(name: &str) -> String {
-    if name == "fleet_create" {
-        return "native.fleet_create".into();
+    match name {
+        "ask_user_question" => "tool-ask-user".into(),
+        "tool_search" => "native.tool_search".into(),
+        _ => format!("tool-{name}"),
     }
-    format!("tool-{}", name.replace('_', "-"))
 }
 
 pub(super) fn expected_replay_binding(provider: &str, endpoint: &str) -> String {
@@ -115,11 +115,11 @@ fn assert_flat_tool_contract(tools: &[Value]) {
             .expect("tool properties");
         let business_field = match name {
             "read" | "write" | "edit" => "path",
-            "find" | "grep" => "pattern",
+            "ask_user_question" => "questions",
+            "present" => "files",
             "bash" => "command",
-            "todo_write" => "todos",
+            "tool_search" => "query",
             "codemode" => "code",
-            "fleet_create" => "operation_id",
             _ => unreachable!(),
         };
         assert!(
@@ -714,7 +714,7 @@ mod tests {
         assert_rejected("short-small", 0, &removed);
 
         let mut missing_read_path = good.clone();
-        missing_read_path["tools"][0]["function"]["parameters"]
+        missing_read_path["tools"][1]["function"]["parameters"]
             .as_object_mut()
             .unwrap()
             .remove("required");

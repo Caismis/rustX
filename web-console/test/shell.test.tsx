@@ -24,6 +24,7 @@ it('collapse, rail expansion and Settings appearance gestures emit no native ope
   fireEvent.click(screen.getByRole('button', { name: 'Home' }));
   expect(document.querySelector('#home-sidebar')?.hasAttribute('hidden')).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'General' }));
   const theme = (option: string) => {
     fireEvent.click(screen.getByRole('button', { name: option }));
   };
@@ -38,14 +39,14 @@ it('collapse, rail expansion and Settings appearance gestures emit no native ope
     route: { kind: 'new-conversation', workspaceId: 'workspace-a' },
   });
 });
-it('Extensions remain reachable through Settings without a sidebar shortcut', async () => {
+it('Tools remain inspectable without a separate Extensions page', async () => {
   await server.connect();
   await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost} />); });
   expect(screen.queryByRole('button', { name: 'Extensions' })).toBeNull();
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Settings' })));
-  expect(screen.getByRole('tab', { name: 'General' }).getAttribute('aria-selected')).toBe('true');
-  await act(async () => fireEvent.click(screen.getByRole('tab', { name: 'Extensions' })));
-  expect(screen.getByRole('heading', { name: 'Extensions' })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'Agent' }).getAttribute('aria-selected')).toBe('true');
+  await act(async () => fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' })));
+  expect(screen.getByRole('heading', { name: 'Tools & Permissions' })).toBeTruthy();
 });
 
 it('waiting interactions outrank running; queued input alone is not a waiting interaction', async () => {

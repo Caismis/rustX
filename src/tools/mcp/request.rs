@@ -33,8 +33,8 @@ impl McpServerRuntime {
         let _call_gate = self.call_gate.read().await;
         if ownership.progress_of.is_some() && !context.authorize_call() {
             return McpPhysicalOutcome::Refused {
-                result: Box::new(failed_mcp("MCP hook authorization changed", started)),
-                detail: "MCP hook authorization changed".into(),
+                result: Box::new(failed_mcp("MCP authorization changed", started)),
+                detail: "MCP authorization changed".into(),
             };
         }
         if let Some(violation) = self.poisoned_protocol_violation().await {
@@ -81,12 +81,21 @@ impl McpServerRuntime {
                 {
                     return std::task::Poll::Ready(None);
                 }
-                enqueue.as_mut().poll(cx).map(Some)
+                super::catalog_store::poll_dispatch(
+                    self.catalog_publication.is_some() && ownership.progress_of.is_some(),
+                    || {
+                        if ownership.progress_of.is_some() && self.activation_revoked() {
+                            authorization_changed = true;
+                            return std::task::Poll::Ready(None);
+                        }
+                        enqueue.as_mut().poll(cx).map(Some)
+                    },
+                )
             }) => enqueued,
         };
         let Some(enqueued) = enqueued else {
             let detail = if authorization_changed {
-                "MCP hook authorization changed"
+                "MCP authorization changed"
             } else {
                 "MCP catalog changed before tools/call dispatch; refresh and adopt the validated catalog"
             };

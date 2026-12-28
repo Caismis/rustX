@@ -5,7 +5,7 @@ import { WorkspaceHostError, type ClientDirectory, type ProductHostWorkspaces } 
 
 const scope = { authorityId: 'host', endpoint: 'ws://localhost/' };
 const home = '/client';
-const listing = (path: string): ClientDirectory => ({ path, home, breadcrumbs: path === '/' ? ['/'] : ['/', path], entries: [], hidden_count: 0 });
+const listing = (path: string): ClientDirectory => ({ path, home, breadcrumbs: path === '/' ? ['/'] : ['/', path], entries: [], identity: { device: '3', inode: '4' }, hidden_count: 0 });
 const error = (kind: string, uncertain = false) => new WorkspaceHostError('Native diagnostic', kind, uncertain);
 
 function mount(list = vi.fn<NonNullable<ProductHostWorkspaces['listClientDirectory']>>(async (_scope, path) => listing(path))) {

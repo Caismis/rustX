@@ -1,9 +1,8 @@
-import { chooseOption } from './settings-harness';
 import {showSettings,openResourceModule,newSubagent} from './settings-harness';
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { Model, Request1, SourceSettings } from '../../protocol/app-server/v104';
+import type { Model, Request1, SourceSettings } from '../../protocol/app-server/v106';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
 import { waitForSettingsRevision, openResourceRow, enableWorkspaceCustomization, SettingsSurface } from './settings-harness';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
@@ -46,9 +45,6 @@ async function assertRepairIsTheOnlyConfigMutation(s: ReturnType<typeof cfg3Clie
     }
     expect(screen.queryByRole('button', { name: /^(Add|Edit|Override|Author|Use global default|Remove) |^Save (?!Repair invalid source$|instructions$)/ })).toBeNull();
   }
-  open('Extensions');
-  expect(screen.getByText(/Fix the configuration file to edit these settings/)).toBeTruthy();
-  expect(forms()).toEqual([]);
   open('Advanced');
   expect(writes(s)).toHaveLength(0);
   const repair = screen.getByRole('form', { name: 'Repair invalid source' });
@@ -71,14 +67,14 @@ it.each(['user', 'workspace'] as const)('DA-02 a malformed %s rustx.toml exposes
   await assertRepairIsTheOnlyConfigMutation(s, `${scope}-1`);
   await waitForSettingsRevision('saved-2');
   expect(screen.queryByRole('form', { name: 'Repair invalid source' })).toBeNull();
-  open('Tools & Permissions');
+  open('Advanced');
   if (scope === 'workspace') enableWorkspaceCustomization();
-  const tools = within(screen.getByRole('form', { name: 'Built-in tools' }));
-  await chooseOption('Exposure for read', 'Direct', tools);
+  const tools = within(screen.getByRole('form', { name: 'Context' }));
+  fireEvent.click(tools.getByRole('switch', { name: 'Time contributor' }));
   expect(writes(s)).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(2));
-  expect(writes(s)[1].params).toMatchObject({ expected_revision: 'saved-2', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'direct' } } } });
+  expect(writes(s)[1].params).toMatchObject({ expected_revision: 'saved-2', mutation: { kind: 'config', mutation: { unit: 'time', authored: { enabled: true } } } });
   expect(sourcesReads(s).length).toBeGreaterThanOrEqual(2);
 });
 
@@ -87,7 +83,7 @@ it('DA-03 a malformed rustx.toml leaves the independent MCP and named Agent docu
   malformed(s.source, 'user');
   render(<SettingsSurface client={s.client} target={userSettingsTarget} />);
   await waitForSettingsRevision('user-1');
-  open('Extensions');
+  open('Advanced');
   await openResourceModule('mcp');
   expect(screen.queryByRole('form', { name: 'Repair invalid source' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '＋ New MCP server' }));
@@ -99,11 +95,12 @@ it('DA-03 a malformed rustx.toml leaves the independent MCP and named Agent docu
   expect(writes(s)[0].params).toMatchObject({ expected_revision: 'mcp-1', mutation: { kind: 'mcp', id: 'probe' } });
   // Named Agent: a whole resource document of its own.
   await screen.findByRole('button', {name:'＋ New MCP server'});
-  open('Extensions');
+  open('Advanced');
   await openResourceModule('subagents');
   expect(screen.queryByRole('form', { name: 'Repair invalid source' })).toBeNull();
   await newSubagent('helper');
   const agent = within(screen.getByRole('form', { name: 'New subagent' }));
+  fireEvent.change(agent.getByLabelText('Instructions'), { target: { value: 'Review changes.' } });
   fireEvent.change(agent.getByLabelText('When to use'), { target: { value: 'independent' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(2));
@@ -116,15 +113,15 @@ it('DA-04 a malformed MCP document admits no MCP mutation and leaves rustx.toml 
   s.source.user_mcp = { path: '/home/user/rustx/.agents/mcp.toml', revision: 'mcp-1', authored: null, diagnostic: 'invalid MCP document' };
   render(<SettingsSurface client={s.client} target={userSettingsTarget} />);
   await waitForSettingsRevision('user-1');
-  open('Extensions');
+  open('Advanced');
   await openResourceModule('mcp');
   expect(screen.getByText('invalid MCP document')).toBeTruthy();
   expect(screen.getByRole('button',{name:'＋ New MCP server'})).toHaveProperty('disabled',true);
   expect(screen.queryByLabelText('New MCP identity')).toBeNull();
   expect(forms()).toEqual([]);
-  open('Tools & Permissions');
-  const tools = within(screen.getByRole('form', { name: 'Built-in tools' }));
-  await chooseOption('Exposure for read', 'Direct', tools);
+  open('Advanced');
+  const tools = within(screen.getByRole('form', { name: 'Context' }));
+  fireEvent.click(tools.getByRole('switch', { name: 'Time contributor' }));
   expect(writes(s)).toHaveLength(0);
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
@@ -145,16 +142,17 @@ async function reachableModels() {
   open('Models');
   const catalog = providerModels().queryAllByRole('listitem').map(row => row.getAttribute('aria-label')!);
   fireEvent.click(screen.getByRole('button', { name: 'Model Settings' }));
+  open('Agent');
   const root = options(screen.getByRole('form', { name: 'Default model' }), /Model$/);
-  open('Extensions');
-  open('Extensions');
+  open('Advanced');
+  open('Advanced');
   await openResourceModule('subagents');
   await newSubagent('helper');
   const agent = screen.getByRole('form', { name: 'New subagent' });
-  const named = options(agent, /Model$/);
+  expect(within(agent).queryByRole('combobox', { name: /Model$/ })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   const selectable = (list: string[]) => list.filter(option => option !== 'Select model' && option !== 'Inherit default');
-  return { catalog, root: selectable(root), named: selectable(named) };
+  return { catalog, root: selectable(root) };
 }
 
 it('ID-03 Workspace-authored models stay reachable in every selector when a malformed User document leaves resolution unavailable', async () => {
@@ -166,13 +164,12 @@ it('ID-03 Workspace-authored models stay reachable in every selector when a malf
   s.source.prospective_diagnostic = 'Source cannot be resolved; repair the diagnosed authored document.';
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
-  expect(await reachableModels()).toEqual({ catalog: ['workspace-model'], root: ['workspace-model'], named: ['workspace-model'] });
-  open('Models');
-  const defaultToggle = screen.queryByRole('button', { name: 'Default model for new Sessions', expanded: false });
-  if (defaultToggle) fireEvent.click(defaultToggle);
+  expect(await reachableModels()).toEqual({ catalog: ['workspace-model'], root: ['workspace-model'] });
+  open('Agent');
   const rootForm = within(screen.getByRole('form', { name: 'Default model' }));
   expect(screen.getByRole('form', { name: 'Default model' }).getAttribute('data-effective')).toBe('invalid');
   expect(rootForm.queryByText(/Native effective value available/)).toBeNull();
+  open('Models');
   providerModels();
   await openResourceRow('workspace-model');
   expect(screen.getByRole('form', { name: 'Model workspace-model' }).dataset.authored).toBe('present');
@@ -188,11 +185,11 @@ it('ID-04 a resolved Workspace reaches inherited effective models in every selec
   const view = render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
   expect(await reachableModels()).toEqual({
-    catalog: ['user-model', 'workspace-model'], root: ['user-model', 'workspace-model'], named: ['user-model', 'workspace-model'],
+    catalog: ['user-model', 'workspace-model'], root: ['user-model', 'workspace-model'],
   });
   view.unmount();
   render(<SettingsSurface client={s.client} target={userSettingsTarget} />);
   await waitForSettingsRevision('user-1');
-  expect(await reachableModels()).toEqual({ catalog: ['user-model'], root: ['user-model'], named: ['user-model'] });
+  expect(await reachableModels()).toEqual({ catalog: ['user-model'], root: ['user-model'] });
   expect(writes(s)).toHaveLength(0);
 });

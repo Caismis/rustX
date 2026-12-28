@@ -1,29 +1,21 @@
-import { ToolCatalogReads } from '../src/client/tool-catalog';
-import {AvailabilityDetail} from '../src/app/resources/shared/AvailabilityDetail';
-import {ResourceAvailability} from '../src/app/resources/shared/ResourceAvailability';
 import { changeJson, readJson, jsonValidity } from './json-editor-helpers';
 import { sourceReceipt } from './fixture';
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, expect, it } from 'vitest';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { cfg3Client } from './cfg3-fixture';
 import { userSettingsTarget } from '../src/app/settings/projection';
 import { ModelsPage } from '../src/app/settings/models/ModelsPage';
 import { AgentPage } from '../src/app/settings/agent/AgentPage';
 import { previewRoute } from '../src/app/settings/tools/ToolFields';
 import { ToolsPage } from '../src/app/settings/tools/ToolsPage';
-import { ChildToolFields } from '../src/app/settings/tools/ChildToolFields';
 import { EffectiveTools } from '../src/app/settings/tools/EffectiveTools';
-import { AgentResources } from '../src/app/resources/subagents/AgentResources';
-import { Server } from '../src/app/resources/subagents/GrantServer';
 import { AgentEditor } from '../src/app/resources/subagents/AgentEditor';
 import { cfg3Effective, cfg3Source } from './cfg3-data';
-import type { AgentInspection, ModelLayer, RuntimeLayer, SourceScope, SourceSettings } from '../../protocol/app-server/v104';
+import type { AgentInspection, RuntimeLayer, SourceScope, SourceSettings } from '../../protocol/app-server/v106';
 import { chooseOption, confirmAction, renderEditor, sameRevision } from './settings-harness';
 import type { WriteOutcome } from '../src/app/settings/machines/port';
 import { act } from '@testing-library/react';
-import { localeController } from '../src/locale/controller';
-import { translator } from '../src/locale/translation';
 afterEach(cleanup);
 
 const noop = () => {};
@@ -43,9 +35,9 @@ function catalogSource(scope: SourceScope, document: Record<string, unknown>) {
   return source;
 }
 const modelDetail = (source: SourceSettings, scope: SourceScope, revision: string, id: string) =>
-  <ModelsPage {...modelProbeFixture} source={source} scope={scope} revision={revision} models={[]} profiles={{}} focus={{ kind: 'model', id }} onFocus={noop} onRefresh={noop} />;
-const toolsPage = (source: SourceSettings, document: RuntimeLayer, scope: SourceScope, revision: string) =>
-  <ToolsPage source={source} document={document} scope={scope} revision={revision} />;
+  <ModelsPage {...modelProbeFixture} source={source} scope={scope} revision={revision} focus={{ kind: 'model', id }} onFocus={noop} onRefresh={noop} />;
+const toolsPage = (source: SourceSettings, _document: RuntimeLayer, _scope: SourceScope, _revision: string) =>
+  <ToolsPage source={source} bodyDisabled={false} />;
 
 it('configures a complete reasoning draft, preserves invalid JSON, and clears only the order', async () => {
   const original = cfg3Effective().document.models!.main;
@@ -127,7 +119,7 @@ it('preserves source-authored protocol overrides when editing unrelated Model fi
   fireEvent.click(screen.getByRole('button', { name: 'Save Model main' }));
   await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'model', id: 'main', authored: { ...model, id: 'new-wire' } } }, 'exact'));
   rerender(<ModelsPage {...modelProbeFixture} source={source} scope="workspace" revision="exact"
-    models={['main']} profiles={{}} focus={{ kind: 'provider', id: 'transport' }} onFocus={noop} onRefresh={noop} />);
+    focus={{ kind: 'provider', id: 'transport' }} onFocus={noop} onRefresh={noop} />);
   await confirmAction('Use global default Model main', within(screen.getByRole('listitem', { name: 'main' })));
   await waitFor(() => expect((screen.getAllByRole('button', { name: 'Save' }).pop()! as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
@@ -204,17 +196,9 @@ it('authors general Model Profiles as complete presets, moving model parameters 
   expect(write.mock.calls[1][0]).toMatchObject({ mutation: { authored: { default_profile: 'creative', profiles: { creative: { request_params: { temperature: 1.3 } } } } } });
 });
 
-it.each(['all', 'none', 'exact'] as const)('changes one Skill from native %s membership without changing the others', async mode => {
- const source=workspaceSource();
- source.workspace!.authored={agent:{skills:mode==='all'?'all':mode==='none'?[]:['existing']}};
- const {writes}=await renderEditor(<ResourceAvailability source={source} scope="workspace" revision="s1" family="skill" name="review" valid={true}
-  skillNames={['review','existing']} skillEnabledByDefault/>,{source,context:source});
- fireEvent.click(screen.getByRole('switch'));
- await waitFor(()=>expect(writes).toHaveBeenCalledWith({kind:'config',mutation:{unit:'skills',authored:mode==='all'?['existing']:mode==='none'?['review']:['existing','review']}},'s1'));
-});
 
 it('keeps automatically composed Agent controls out of settings', async () => {
-  const controls = ['subagent', 'list_agents', 'send_message', 'wait_agent', 'interrupt_agent'];
+  const controls = ['agent__spawn', 'agent__list', 'agent__send', 'agent__answer', 'agent__stop'];
   const source = workspaceSource();
   await renderEditor(toolsPage(source, {}, 'workspace', 'c1'), { source, context: source });
   expect(screen.queryByRole('checkbox')).toBeNull();
@@ -229,7 +213,7 @@ it('keeps automatically composed Agent controls out of settings', async () => {
   composed.prospective_resources = {
     definitions: [], resource_diagnostics: [], agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [],
     main: {
-      identity: { kind: 'main' }, tools: [], tool_selection: {}, routes: { native: {}, registered: {}, sources: {} }, skills: [], agents: ['reviewer'], workflows: [], plugins: [], diagnostics: [],
+      identity: { kind: 'main' }, tools: [], tool_selection: {}, terminal: 'background', routes: { native: {}, registered: {}, sources: {} }, skills: [], agents: ['reviewer'], workflows: [], plugins: [], diagnostics: [],
       agent_controls: controls.map(name => ({ id: `tool-${name}`, name, origin: 'builtin' as const })),
     },
   };
@@ -239,52 +223,11 @@ it('keeps automatically composed Agent controls out of settings', async () => {
 
 it('does not expose obsolete native or MCP execution-policy authoring', async () => {
   const context = workspaceSource();
-  await renderEditor(<>{toolsPage(context, {}, 'workspace', 'p1')}<AvailabilityDetail source={context} scope="workspace" revision="p1" family="mcp" name="search"/></>, { source: context, context });
+  await renderEditor(<>{toolsPage(context, {}, 'workspace', 'p1')}</>, { source: context, context });
   expect(screen.queryByRole('button', { name: 'Advanced Tool policies' })).toBeNull();
   expect(screen.queryByRole('form', { name: 'bash policy' })).toBeNull();
   expect(screen.queryByRole('form', { name: 'MCP policy search' })).toBeNull();
-  expect(screen.getByRole('combobox', { name: 'Root Agent exposure for search' })).toBeTruthy();
-});
-
-it.each([
-  ['Tool mode', 'Code Only', { unit: 'mode', authored: 'code_only' }],
-  ['Exposure for read', 'Code Mode', { unit: 'native_tools', authored: { read: 'code_mode', bash: 'disabled' } }],
-  ['Exposure for todo', 'Direct', { unit: 'native_tools', authored: { read: 'direct', bash: 'disabled', todo: 'direct' } }],
-] as const)('edits only the selected tool setting for %s', async (label, option, mutation) => {
-  const document: RuntimeLayer = { agent: { tools: { native: { read: 'direct', bash: 'disabled' } } } };
-  const source = cfg3Source();
-  source.user.authored = document;
-  const { writes } = await renderEditor(toolsPage(source, document, 'user', 'user-1'), { source, context: source });
-  await chooseOption(label, option);
-  expect(writes).not.toHaveBeenCalled();
-  fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0]);
-  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation }, 'user-1'));
-});
-
-it('disables Scheduler as one group and warns that schedules keep running', async () => {
-  const source = cfg3Source();
-  source.user.authored = { agent: { tools: { native: { scheduler: 'direct' } } } };
-  const { writes } = await renderEditor(toolsPage(source, source.user.authored!, 'user', 'user-1'), { source, context: source });
-  await chooseOption('Exposure for scheduler', 'Disabled');
-  expect(screen.getByText(/Existing schedules keep running/)).toBeTruthy();
-  expect(writes).not.toHaveBeenCalled();
-  fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0]);
-  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation: {
-    unit: 'native_tools', authored: { scheduler: 'disabled' },
-  } }, 'user-1'));
-});
-
-it.each(['search', 'plugin:cad:tools'])('clears an exact raw tool override on %s without broadening the selection', async id => {
-  const source = cfg3Source();
-  source.user.authored = { agent: { tools: { sources: { [id]: {
-    exposure: 'code_mode', selection: ['A.b', 'a.b'], tool_exposure: { 'A.b': 'direct', 'a.b': 'disabled' },
-  } } } } };
-  const { writes } = await renderEditor(<AvailabilityDetail source={source} scope="user" revision="user-1" family="mcp" name={id} />, { source, context: source });
-  fireEvent.click(screen.getByRole('button', { name: `Tool selection for ${id}` }));
-  await chooseOption('Exposure for A.b', 'Inherit (Code Mode)');
-  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'source_tools', id,
-    authored: { exposure: 'code_mode', selection: ['A.b', 'a.b'], tool_exposure: { 'a.b': 'disabled' } },
-  } }, 'user-1'));
+  expect(screen.queryByRole('combobox', { name: /Exposure/ })).toBeNull();
 });
 
 function rootInspection(): AgentInspection {
@@ -292,24 +235,9 @@ function rootInspection(): AgentInspection {
     identity: { kind: 'main' }, tools: [], agent_controls: [], skills: [], agents: [], workflows: [], plugins: [], diagnostics: [],
     tool_selection: { mode: 'code_only', native: { read: 'direct', todo: 'code_mode', scheduler: 'direct', goal: 'direct' },
       sources: { search: { exposure: 'code_mode', selection: 'all', tool_exposure: { find: 'direct' } } } },
-    routes: { native: {}, registered: {}, sources: {} },
+    terminal: 'background', routes: { native: {}, registered: {}, sources: {} },
   };
 }
-
-it('copies child-supported selections once and keeps the wrapper independent of presets', async () => {
-  const main = rootInspection();
-  const change = vi.fn();
-  await renderEditor(<ChildToolFields resources={{ agents: {}, main: main.tool_selection }} value={{ mode: 'code_only' }} change={change} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Copy tools' }));
-  expect(change).toHaveBeenCalledWith({ ...main.tool_selection, native: { read: 'direct', todo: 'code_mode' } });
-  expect(change.mock.calls[0][0].sources).not.toBe(main.tool_selection.sources);
-  expect(screen.queryByRole('combobox', { name: 'Agent controls' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Read-only builtins' }));
-  expect(change).toHaveBeenLastCalledWith({ mode: 'code_only', sources: {},
-    native: { read: 'direct', grep: 'direct', find: 'direct', ls: 'direct' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Clear tools' }));
-  expect(change).toHaveBeenLastCalledWith({ mode: 'code_only', sources: {}, native: {} });
-});
 
 it('shows native pending sources, helper exceptions and mode-specific permission origins', async () => {
   const inspection = rootInspection();
@@ -331,78 +259,6 @@ it('shows native pending sources, helper exceptions and mode-specific permission
   expect(section.textContent).toContain('Full Access · Allow (Mode default)');
 });
 
-it('round-trips an independent Agent profile with guidance and model', async () => {
-  const source = cfg3Source();
-  const authored = { description: 'Review', instructions: 'Inspect', model: { model: 'main', profile: 'deep', max_output_tokens: { mode: 'catalog_default' as const }, auxiliary: { mode: 'session' as const }, request_params: { temperature: .5, nested: [null] } }, tools: { native: { read: 'code_mode' as const }, mode: 'code_only' as const, sources: { 'python:analysis': { exposure: 'direct' as const, selection: 'all' as const }, search: { exposure: 'disabled' as const, selection: ['lookup'] as [string] } } }, skills: 'all' as const, agents_md: { inherit: false }, timeout_seconds: '30', context: { time: { enabled: false } } };
-  source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/workspace/.agents/agents/reviewer.toml', revision: 'agent-r1', authored } }];
-  const { writes: write } = await renderEditor(<AgentEditor source={source} target={{ kind: "workspace", id: "A", displayName: "A" }} onClose={() => {}} models={['main']} profiles={{}} name="reviewer" />, { source, context: source });
-  expect((screen.getAllByRole('button', { name: 'Save' }).pop()! as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.change(screen.getByLabelText('When to use'), { target: { value: 'Review draft' } });
-  fireEvent.change(screen.getByLabelText('When to use'), { target: { value: 'Review' } });
-  fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
-  await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'agent', name: 'reviewer', authored }, 'agent-r1'));
-});
-
-it.each(['search', 'python:analysis'])('Re-enables %s with the saved exact selection', async id => {
-  const source = cfg3Source();
-  const document: RuntimeLayer = { agent: { tools: { sources: { [id]: { exposure: 'disabled', selection: ['inspect'] } } } } };
-  source.user.authored = document;
-  const editor = id === 'search'
-    ? <AvailabilityDetail source={source} scope="user" revision="tools-r1" family="mcp" name="search"/>
-    : toolsPage(source, document, 'user', 'tools-r1');
-  const { writes: write } = await renderEditor(editor, { source, context: source });
-  await chooseOption(`Root Agent exposure for ${id}`, 'Code Mode');
-  if (id.startsWith('python:')) fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0]);
-  await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'source_tools', id,
-    authored: { exposure: 'code_mode', selection: ['inspect'] } } }, 'tools-r1'));
-});
-
-it.each([false, true])('keeps independent resource reads when clearing the last exact tool (missing: %s)', async missing => {
-  const source = cfg3Source();
-  const id = 'plugin:cad:tools';
-  source.user_mcp.authored = { search: { definition: { type: 'stdio', command: 'search' }, retained_env: [], retained_headers: [] } };
-  source.prospective_resources = { ...cfg3Effective().resources, definitions: [
-    { family: 'mcp', name: id, valid: true, location: { scope: 'user', path: '/plugins/cad/mcp.toml' } },
-  ] };
-  source.agents = [{ name: 'reviewer', scope: 'user', source: { path: '/user/.agents/agents/reviewer.toml', revision: 'agent-r1',
-    authored: { tools: { sources: { [id]: { exposure: 'code_mode', selection: ['measure'], ...(missing && { resources: true }) } } } } } }];
-  const load = vi.fn(async () => ({ sources: [{ source_id: id, kind: 'mcp' as const, scope: 'user' as const, state: 'listed' as const,
-    tools: [{ name: missing ? 'other' : 'measure', description: 'Measure a drawing', input_schema: { type: 'object' }, result: { type: 'text' as const } }] }] }));
-  const reads = new ToolCatalogReads();
-  const catalog = reads.scope('user', load);
-  const mount = () => renderEditor(<AgentEditor source={source} target={userSettingsTarget} onClose={noop}
-    models={[]} profiles={{}} name="reviewer" mcpCatalog={(_, name, owner) => catalog.source(name, owner)} />, { source, context: source });
-  const { writes: write, view } = await mount();
-  fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
-  const card = within(screen.getByRole('region', { name: id }));
-  expect(load).not.toHaveBeenCalled();
-  fireEvent.click(card.getByRole('button', { name: id }));
-  expect(load).not.toHaveBeenCalled();
-  fireEvent.click(card.getByRole('button', { name: 'Load tool catalog' }));
-  await waitFor(() => expect(load).toHaveBeenCalledExactlyOnceWith(id, undefined, 'user', expect.any(AbortSignal), undefined));
-  if (missing) fireEvent.click(await card.findByRole('button', { name: `Remove ${id} · measure on save` }));
-  else fireEvent.click(await card.findByRole('switch', { name: `${id} · measure` }));
-  fireEvent.click(screen.getAllByRole('button', { name: /^Save$/ }).find(button => button.closest('[data-settings-footer]'))!);
-  await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'agent', name: 'reviewer', authored: { tools: { sources: {
-    [id]: missing
-      ? { exposure: 'code_mode', resources: true, selection: ['measure'], tool_exposure: { measure: 'disabled' } }
-      : { exposure: 'disabled', resume_code_mode: true, selection: ['measure'] },
-  } } } }, 'agent-r1'));
-  if (missing) {
-    const saved = write.mock.calls[0][0];
-    if (saved.kind !== 'agent' || !saved.authored) throw new Error('Expected saved agent');
-    view.unmount();
-    source.agents[0].source.authored = saved.authored;
-    await mount();
-    fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
-    const reopened = within(screen.getByRole('region', { name: id }));
-    fireEvent.click(reopened.getByRole('button', { name: id }));
-    expect(reopened.getByRole('switch', { name: 'Read resources' }).getAttribute('aria-checked')).toBe('true');
-    expect(reopened.queryByText('measure')).toBeNull();
-    expect(reopened.queryByRole('button', { name: /Remove .*measure/ })).toBeNull();
-  }
-});
-
 it('replaces default model intent on the Models page', async () => {
   const auxiliary = { mode: 'explicit' as const, model: 'summary' };
   const main = cfg3Effective().document.models!.main;
@@ -415,8 +271,8 @@ it('replaces default model intent on the Models page', async () => {
     } },
   });
   const { writes: write } = await renderEditor(
-    <ModelsPage {...modelProbeFixture} source={source} scope="workspace" revision="root-r1" models={['main', 'other', 'plain']}
-      profiles={{ main: ['deep', 'quick'], other: ['quick', 'high'] }} onFocus={noop} onRefresh={noop} />,
+    <AgentPage source={source} scope="workspace" config={{ document: source.workspace!.authored!, path: source.workspace!.path, revision: 'root-r1' }} models={['main', 'other', 'plain']}
+      profiles={{ main: ['deep', 'quick'], other: ['quick', 'high'] }} />,
     { source, context: source });
   const model = within(screen.getByRole('form', { name: 'Default model' }));
   for (const label of ['Output limit', 'Request parameter overrides']) {
@@ -454,108 +310,19 @@ it('replaces default model intent on the Models page', async () => {
   } }, 'root-r1'));
 });
 
-it('saves the automatic project guidance switch', async () => {
-  const { writes: write } = await renderEditor(<AgentPage config={{ document: {}, revision: 'root-r1' }} />);
-  const guidance = within(screen.getByRole('form', { name: 'Project guidance' }));
-  const automatic = guidance.getByRole('switch', { name: 'Automatically load project guidance' });
-  expect(automatic.getAttribute('aria-checked')).toBe('true');
-  expect(guidance.queryByRole('button', { name: 'Advanced options' })).toBeNull();
-  fireEvent.click(automatic);
+it('previews personal instructions before the workspace draft and saves only the workspace revision', async () => {
+  const source = workspaceSource();
+  source.global_guidance = { path: '/user/.agents/AGENTS.md', revision: 'user', authored: 'Review carefully.' };
+  source.workspace_guidance = { path: '/workspace/AGENTS.md', revision: 'project', authored: 'Run tests.' };
+  const { writes } = await renderEditor(<AgentPage source={source} scope="workspace" models={[]} profiles={{}} />, { source, context: source });
+  const personal = screen.getByText('Review carefully.');
+  const project = screen.getByRole('textbox', { name: 'Workspace instructions' });
+  expect(personal.compareDocumentPosition(project) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole('textbox', { name: 'Global instructions' })).toBeNull();
+  fireEvent.change(project, { target: { value: 'Run integration tests.' } });
   fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
-  await waitFor(() => expect(write).toHaveBeenLastCalledWith({ kind: 'config', mutation: { unit: 'project_guidance', authored: { inherit: false } } }, 'root-r1'));
-});
-
-it('a named Agent preserves and edits the complete explicit Auxiliary Model independently', async () => {
-  const summary = { mode: 'explicit' as const, model: 'summary-a', profile: { mode: 'explicit' as const, id: 'deep' }, max_output_tokens: { mode: 'limit' as const, tokens: 2048 }, request_params: { temperature: .2 } };
-  const model = { model: 'main', profile: 'fast', request_params: { temperature: .7 }, auxiliary: summary };
-  const models = ['main', 'summary-a', 'summary-b'];
-  const profiles = { main: ['fast'], 'summary-a': ['deep'], 'summary-b': ['deep', 'quick'] };
-  const source = cfg3Source();
-  source.target = { kind: 'workspace', directory: '/workspace/A' };
-  source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/agent.toml', revision: 'r1', authored: { model } } }];
-  const { writes: write } = await renderEditor(<AgentEditor source={source} target={{ kind: "workspace", id: "A", displayName: "A" }} onClose={() => {}} models={models} profiles={profiles} name="reviewer" />, { source, context: source });
-  fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
-  const commit = async (expected: ModelLayer) => {
-    const before = write.mock.calls.length;
-    const form = screen.getByRole('form', { name: 'Agent reviewer' }) as HTMLFormElement;
-    expect(form.checkValidity()).toBe(true);
-    fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
-    await waitFor(() => expect(write).toHaveBeenCalledTimes(before + 1));
-    expect(write.mock.calls.at(-1)).toEqual([{ kind: 'agent', name: 'reviewer', authored: { model: expected } }, 'r1']);
-  };
-  await chooseOption('Auxiliary model', 'summary-b');
-  await commit({ ...model, auxiliary: { ...summary, model: 'summary-b' } });
-  const nested = within(screen.getByRole('group', { name: 'Auxiliary model settings' }));
-  await chooseOption('Auxiliary reasoning profile', 'Explicit profile');
-  await chooseOption('Auxiliary profile', 'quick');
-  fireEvent.change(nested.getByLabelText('Output limit (Auxiliary)'), { target: { value: '1024' } });
-  changeJson(nested.getByLabelText('Request parameter overrides (Auxiliary)'), '{"temperature": 0.4, "seed": null}');
-  await commit({ ...model, auxiliary: { ...summary, model: 'summary-b', profile: { mode: 'explicit', id: 'quick' }, max_output_tokens: { mode: 'limit', tokens: 1024 }, request_params: { temperature: .4, seed: null } } });
-  await chooseOption('Auxiliary reasoning profile', 'Model default');
-  fireEvent.change(nested.getByLabelText('Output limit (Auxiliary)'), { target: { value: '' } });
-  const { profile: _, ...withoutProfile } = summary;
-  await commit({ ...model, auxiliary: { ...withoutProfile, model: 'summary-b', profile: { mode: 'model_default' }, max_output_tokens: { mode: 'catalog_default' }, request_params: { temperature: .4, seed: null } } });
-  await chooseOption('Auxiliary model', 'Follow selected model');
-  await commit({ ...model, auxiliary: { mode: 'session', profile: { mode: 'lowest' } } });
-  await chooseOption('Auxiliary model', 'summary-a');
-  await commit({ ...model, auxiliary: { mode: 'explicit', model: 'summary-a', profile: { mode: 'lowest' } } });
-}, 30000);
-
-it('the explicit Auxiliary Model variant owns complete labels in each locale without changing native payloads', async () => {
-  const summary = { mode: 'explicit' as const, model: 'summary-a', profile: { mode: 'explicit' as const, id: 'deep' }, max_output_tokens: { mode: 'limit' as const, tokens: 2048 }, request_params: { temperature: .2 } };
-  const model = { model: 'main', profile: 'main-profile', max_output_tokens: { mode: 'limit' as const, tokens: 4096 }, request_params: { temperature: .7 }, auxiliary: summary };
-  const source = cfg3Source();
-  source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/agent.toml', revision: 'r1', authored: { model } } }];
-  const { writes: write, context } = await renderEditor(<AgentEditor source={source} target={{ kind: "workspace", id: "A", displayName: "A" }} onClose={() => {}} models={['main', 'summary-a']} profiles={{ main: ['main-profile'], 'summary-a': ['deep', 'quick'] }} name="reviewer" />, { source, context: source });
-  fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
-  const labels = (locale: 'en' | 'zh') => {
-    const tx = translator(locale);
-    const group = screen.getByRole('group', { name: tx('settings:models-page.auxiliary-model-settings') });
-    const nested = within(group);
-    return {
-      group,
-      profile: screen.getByRole('combobox', { name: (name: string) => name.endsWith(tx('settings:models-page.auxiliary-profile')) }),
-      limit: nested.getByLabelText(tx('settings:models-page.output-limit-auxiliary')) as HTMLInputElement,
-      params: nested.getByLabelText(tx('settings:models-page.request-parameter-overrides-auxiliary')) as HTMLElement,
-      outer: screen.getByLabelText(tx('settings:models-page.request-parameter-overrides')) as HTMLElement,
-    };
-  };
-  const english = labels('en');
-  expect([english.limit.value, readJson(english.params), readJson(english.outer)]).toEqual(['2048', '{\n  "temperature": 0.2\n}', '{\n  "temperature": 0.7\n}']);
-  expect(english.profile.textContent).toContain('deep');
-  expect(screen.getByLabelText('Output limit (Auxiliary)')).toBe(english.limit);
-  const snapshot = context();
-
-  act(() => localeController.setLocale('zh'));
-  const chinese = labels('zh');
-  expect([chinese.limit, chinese.params, chinese.outer]).toEqual([english.limit, english.params, english.outer]);
-  expect(screen.getByLabelText('输出上限（辅助）')).toBe(english.limit);
-  expect(screen.getByLabelText('请求参数覆盖（辅助）')).toBe(english.params);
-  expect(screen.getByRole('combobox', { name: /辅助配置档$/ })).toBe(chinese.profile);
-  expect(within(chinese.group).queryAllByRole('button', { name: /Summary|Auxiliary/ })).toEqual([]);
-  expect(chinese.group.textContent).not.toMatch(/Summary|Profile|Output limit|Request parameter/);
-  expect(write).not.toHaveBeenCalled();
-  expect(context()).toBe(snapshot);
-
-  fireEvent.change(chinese.limit, { target: { value: '1024' } });
-  changeJson(chinese.params, '{"temperature": 0.4}');
-  const zh = translator('zh');
-  fireEvent.click(screen.getAllByRole('button', { name: zh('settings:bridge.save') }).pop()!);
-  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
-  expect(write.mock.calls[0]).toEqual([{ kind: 'agent', name: 'reviewer', authored: { model: {
-    ...model, auxiliary: { ...summary, max_output_tokens: { mode: 'limit', tokens: 1024 }, request_params: { temperature: .4 } },
-  } } }, 'r1']);
-});
-
-it.each([{}, { description: 'Review' }, { instructions: 'Inspect' }])('saves an Agent with optional profile text omitted: %j', async authored => {
-  const source = cfg3Source();
-  source.agents = [{ name: 'optional', scope: 'workspace', source: { path: '/agent.toml', revision: 'optional-r1', authored } }];
-  const { writes: write } = await renderEditor(<AgentEditor source={source} target={{ kind: "workspace", id: "A", displayName: "A" }} onClose={() => {}} models={[]} profiles={{}} name="optional" />, { source, context: source });
-  fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
-  fireEvent.click(screen.getByRole('switch', { name: 'read' }));
-  expect((screen.getByRole('form', { name: 'Agent optional' }) as HTMLFormElement).checkValidity()).toBe(true);
-  fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
-  await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'agent', name: 'optional', authored: { ...authored, tools: { native: { read: 'direct' } } } }, 'optional-r1'));
+  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'workspace_guidance', document: 'Run integration tests.' }, 'project'));
+  expect(writes).toHaveBeenCalledTimes(1);
 });
 
 async function requestParameters() {
@@ -818,11 +585,13 @@ it.each([
 
 it('distinguishes actual declarations, pending routes and missing session evidence', async () => {
   const inspection = rootInspection();
+  inspection.terminal = 'foreground';
   inspection.declared_direct = ['read'];
   for (const name of ['read', 'write', 'edit']) inspection.routes.native[name] = {
     owner: 'builtin', origin: 'configured', configured: 'direct', direct: 'allowed', script: name === 'edit' ? 'code_mode_off' : 'allowed',
   };
   await renderEditor(<EffectiveTools context="instance" inspection={inspection} />);
+  expect(screen.getByText(/Foreground only/)).toBeTruthy();
   expect(screen.getByText(/^Available through Code Mode now/)).toBeTruthy();
   expect(screen.getByText(/^Direct calls start/)).toBeTruthy();
   expect(screen.getByText('Direct calls available')).toBeTruthy();
@@ -831,165 +600,30 @@ it('distinguishes actual declarations, pending routes and missing session eviden
 });
 
 
-it('resets a single Workspace group to Global and preserves unrelated overrides through filtering', async () => {
+it.each([
+  { before: undefined, actions: ['Inherit capabilities'], expected: [] },
+  { before: [], actions: ['Inherit capabilities'], expected: undefined },
+  { before: [], actions: ['Run terminal commands'], expected: ['terminal'] },
+  { before: [], actions: ['Run terminal commands', 'Allow background jobs'], expected: ['terminal', 'background'] },
+  { before: ['terminal', 'background'], actions: ['Run terminal commands'], expected: [] },
+  { before: ['terminal'], actions: ['Use read-only preset'], expected: ['read'] },
+  { before: ['read'], actions: ['Use inherited extensions'], expected: ['read', 'extensions'] },
+] as const)('saves the authored capability set $expected after $actions', async ({ before, actions, expected }) => {
   const source = cfg3Source();
-  source.user.authored = { agent: { tools: { native: { scheduler: 'code_mode', read: 'direct' } } } };
-  const document: RuntimeLayer = { agent: { tools: { native: { scheduler: 'disabled', write: 'direct' } } } };
-  source.workspace!.authored = document;
-  const { writes } = await renderEditor(toolsPage(source, document, 'workspace', 'workspace-1'), { source, context: source });
-  const search = screen.getByRole('searchbox');
-  fireEvent.change(search, { target: { value: 'schedule_view' } });
-  expect(screen.queryByRole('combobox', { name: 'Exposure for read' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Reset scheduler to Code Mode' }));
-  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Reset' }));
-  expect(screen.getByRole('combobox', { name: 'Exposure for scheduler' }).getAttribute('data-value')).toBe('code_mode');
-  fireEvent.change(search, { target: { value: 'no-such-member' } });
-  expect(screen.getByText(/No matching tools/)).toBeTruthy();
-  fireEvent.change(search, { target: { value: '' } });
-  expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
-  expect(writes).not.toHaveBeenCalled();
-  fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0]);
-  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'native_tools', authored: { write: 'direct' } } }, 'workspace-1'));
-});
-
-it('compares saved and draft routes when mode and inherited tool exposures change together', async () => {
-  const source = cfg3Source();
-  source.user.authored = { agent: { tools: { mode: 'hybrid', native: { todo: 'disabled' } } } };
-  const document: RuntimeLayer = { agent: { tools: { sources: {
-    search: { exposure: 'direct', selection: ['lookup'], tool_exposure: { lookup: 'code_mode' } },
-  } } } };
-  source.workspace!.authored = document;
-  const { writes } = await renderEditor(toolsPage(source, document, 'workspace', 'r1'), { source, context: source });
-  await chooseOption('Tool mode', 'Direct');
-  await chooseOption('Exposure for todo', 'Direct');
-  expect(within(window.document.getElementById('tool-todo')!).getByText('Disabled → Direct only')).toBeTruthy();
-  await chooseOption('Root Agent exposure for search', 'Disabled');
-  const search = window.document.getElementById('tool-search')!;
-  expect(search.textContent).toContain('Direct and through Code Mode → Disabled');
-  expect(search.textContent).toContain('lookup · Through Code Mode only → Disabled');
-  expect(writes).not.toHaveBeenCalled();
-});
-
-it('stages exceptions, removes missing grants and snapshots only the group switched to independent', async () => {
-  const source = workspaceSource();
-  source.agent_resources = {
-    hooks: [{ id: 'user:audit', workspace: false, enabled: true }, { id: 'workspace:check', workspace: true, enabled: false }],
-    plugins: [{ binding: 'docs', workspace: false, enabled: true, mcp: ['repository'], skills: ['review'], hooks: ['check'] }],
-    skills: [],
-  };
-  const inherit = { native: true, mcp: true, skills: true, plugins: true, hooks: true };
-  source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/agent.toml', revision: 'r1',
-    authored: { inherit, exceptions: { plugins: { stale: 'disabled' }, hooks: { 'workspace:check': true } } } } }];
-  const { writes } = await renderEditor(<AgentEditor source={source} target={{ kind: 'workspace', id: 'A', displayName: 'A' }}
-    onClose={noop} models={[]} profiles={{}} name="reviewer" />, { source, context: source });
-  fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
-  expect(screen.queryByText('0 exceptions')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Remove stale on save' }));
-  fireEvent.click(screen.getByRole('switch', { name: 'Hooks inherit from main agent' }));
-  for (const name of ['audit', 'check']) expect(screen.getByRole('switch', { name }).getAttribute('aria-checked')).toBe('true');
-  fireEvent.click(screen.getByRole('button', { name: 'Add Plugins exception' }));
-  const dialog = within(await screen.findByRole('dialog', { name: 'Plugins exceptions' }));
-  fireEvent.change(dialog.getByRole('searchbox'), { target: { value: 'repository' } });
-  fireEvent.click(dialog.getByRole('button', { name: /docs/ }));
-  expect(dialog.getByText('review')).toBeTruthy();
-  expect(dialog.queryAllByRole('switch')).toHaveLength(0);
-  await chooseOption('docs', 'Always off', dialog);
-  fireEvent.click(dialog.getByRole('button', { name: 'Done' }));
-  expect(writes).not.toHaveBeenCalled();
-  fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
-  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'agent', name: 'reviewer', authored: {
-    inherit: { ...inherit, hooks: false }, hooks: ['user:audit', 'workspace:check'], exceptions: { plugins: { docs: 'disabled' } },
-  } }, 'r1'));
-});
-
-it('keeps unavailable independent choices reversible until Save, including disabled exact MCP policies', async () => {
-  const source = workspaceSource();
-  source.agent_resources = { hooks: [], plugins: [], skills: [] };
-  const tools = { sources: {
-    'plugin:cad:docs': { exposure: 'direct' as const, selection: 'all' as const },
-    retired: { exposure: 'disabled' as const, selection: ['run'] as [string], tool_exposure: { run: 'code_mode' as const } } } };
-  source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/agent.toml', revision: 'r1',
-    authored: { hooks: ['user:gone'], tools } } }];
-  const { writes } = await renderEditor(<AgentEditor source={source} target={{ kind: 'workspace', id: 'A', displayName: 'A' }}
-    onClose={noop} models={[]} profiles={{}} name="reviewer" />, { source, context: source });
-  fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
-  const toggle = (name: string) => screen.getByRole('switch', { name });
-  for (const name of ['retired', 'plugin:cad:docs', 'user:gone']) {
-    expect(toggle(name).getAttribute('aria-checked')).toBe('true');
-    fireEvent.click(toggle(name));
-    expect(toggle(name).getAttribute('aria-checked')).toBe('false');
-    expect(screen.getByText('Removed on save')).toBeTruthy();
-    fireEvent.click(toggle(name));
-    expect(screen.queryByText('Removed on save')).toBeNull();
+  const profile = { description: 'Review changes', instructions: 'Inspect files.' };
+  source.agents = [{ name: 'reviewer', scope: 'user', source: { path: '/user/.agents/agents/reviewer.md', revision: 'r1',
+    authored: { ...profile, capabilities: before && [...before] } } }];
+  const { writes } = await renderEditor(<AgentEditor source={source} target={userSettingsTarget} onClose={noop} name="reviewer" />, { source, context: source });
+  const capabilities = screen.getByRole('button', { name: 'Capabilities', expanded: false });
+  fireEvent.click(capabilities);
+  for (const name of actions) {
+    const role = name === 'Inherit capabilities' ? 'switch' : name === 'Use read-only preset' ? 'button' : 'checkbox';
+    fireEvent.click(await screen.findByRole(role, { name }));
   }
-  fireEvent.click(toggle('user:gone'));
-  fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
-  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'agent', name: 'reviewer', authored: { hooks: [], tools } }, 'r1'));
-});
-
-it('can re-enable a native tool saved as disabled', () => {
-  const value = { tools: { native: { read: 'disabled' } } } as const;
-  const change = vi.fn();
-  render(<AgentResources source={cfg3Source()} scope="user" active={false} disabled={false}
-    initialDraft={value} value={value} change={change} />);
-  fireEvent.click(screen.getByRole('switch', { name: 'read' }));
-  expect(change).toHaveBeenCalledWith({ tools: { native: { read: 'direct' } } });
-});
-
-it('keeps only the selected MCP tool’s exposure when leaving all tools', async () => {
-  const value = { tools: { sources: { docs: { exposure: 'direct', selection: 'all',
-    tool_exposure: { old: 'disabled', inspect: 'code_mode' } } } } } as const;
-  const change = vi.fn();
-  render(<Server item={{ id: 'docs', root: true }} panel={{ source: cfg3Source(), scope: 'user',
-    active: false, disabled: false, value, change }} query="" setRules={noop} />);
-  fireEvent.click(screen.getByRole('button', { name: 'docs' }));
-  await chooseOption('Selection', 'Selected tools');
-  fireEvent.change(screen.getByLabelText('Tool name'), { target: { value: 'inspect' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Add tool' }));
-  expect(change).toHaveBeenCalledWith({ tools: { sources: { docs: {
-    exposure: 'direct', resources: true, selection: ['inspect'], tool_exposure: { inspect: 'code_mode' },
-  } } } });
-});
-
-it('restores a missing MCP tool selected by an exception after detaching', async () => {
-  const source = workspaceSource();
-  source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/agent.toml', revision: 'r1',
-    authored: { inherit: { mcp: true }, exceptions: { mcp_tools: { gone: { log: 'direct' } } } } } }];
-  const { writes } = await renderEditor(<AgentEditor source={source} target={{ kind: 'workspace', id: 'A', displayName: 'A' }}
-    onClose={noop} models={[]} profiles={{}} name="reviewer" />, { source, context: source });
-  fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
-  fireEvent.click(screen.getByRole('switch', { name: /MCP.*inherit/ }));
-  const gone = screen.getByRole('switch', { name: 'gone' });
-  fireEvent.click(gone);
-  fireEvent.click(gone);
-  fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
-  await waitFor(() => expect(writes).toHaveBeenCalledWith(expect.objectContaining({
-    authored: expect.objectContaining({ tools: { sources: { gone: { exposure: 'direct', selection: ['log'] } } } }),
-  }), 'r1'));
-});
-
-it('removes a single managed Python grant without clearing other sources', () => {
-  const policy = { exposure: 'direct', selection: 'all' } as const;
-  const value = { tools: { sources: { 'python:plot': policy, 'python:math': policy, docs: policy } } };
-  const change = vi.fn();
-  render(<AgentResources source={cfg3Source()} scope="user" active={false} disabled={false} value={value} change={change} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Remove python:plot on save' }));
-  expect(change).toHaveBeenCalledWith({ tools: { sources: { 'python:math': policy, docs: policy } } });
-});
-
-it('keeps resource reads and restores a script-only tool after reopening a subagent', () => {
-  const change = vi.fn();
-  const initial = { exposure: 'direct' as const, selection: ['write'] as [string], resources: true,
-    tool_exposure: { write: 'code_mode' as const } };
-  const click = (policy: typeof initial) => {
-    const view = render(<Server item={{ id: 'docs', root: false }} panel={{ source: cfg3Source(), scope: 'user',
-      active: false, disabled: false, value: { tools: { sources: { docs: policy } } }, change }} query="" setRules={noop} />);
-    fireEvent.click(screen.getByRole('button', { name: 'docs' }));
-    fireEvent.click(screen.getByRole('switch', { name: 'docs · write' }));
-    view.unmount();
-    return JSON.parse(JSON.stringify(change.mock.calls.at(-1)?.[0])).tools.sources.docs;
-  };
-  const paused = click(initial);
-  expect(paused).toMatchObject({ exposure: 'direct', resources: true, tool_exposure: { write: 'disabled' } });
-  expect(click(paused)).toEqual(initial);
+  expect(capabilities.textContent?.includes('Read-only')).toBe(expected?.length === 1 && expected[0] === 'read');
+  if (!expected?.some(id => id === 'terminal')) expect(screen.queryByRole('checkbox', { name: 'Allow background jobs' })).toBeNull();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).at(-1)!);
+  await waitFor(() => expect(writes).toHaveBeenCalledTimes(1));
+  expect(JSON.parse(JSON.stringify(writes.mock.calls[0][0]))).toEqual({ kind: 'agent', name: 'reviewer',
+    authored: { ...profile, ...(expected && { capabilities: expected }) } });
 });

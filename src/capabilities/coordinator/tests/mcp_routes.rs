@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use rustx_code_mode_protocol::Discovery;
 use serde_json::{Value, json};
 
 use super::{
@@ -237,7 +236,12 @@ async fn check_tools(
                 "mutate" => matches!(label, "direct" | "mixed" | "lazy"),
                 _ => false,
             };
-        let path = [format!("mcp__{id}"), raw.replace('-', "_")];
+        let namespace = if plugin {
+            format!("mcp__plugin_{label}_tools")
+        } else {
+            format!("mcp__{id}")
+        };
+        let path = [namespace, raw.replace('-', "_")];
         let resolved = directory.resolve(&path, &cancellation).await;
         if !script {
             assert_eq!(
@@ -413,13 +417,14 @@ async fn mixed_sources(mode: CodeMode, plugin: bool) {
         mode != CodeMode::Direct
     );
     let listed = directory
-        .discover(Discovery::AllTools, vec![], &cancellation)
+        .search(&json!({"query":"echo"}), &cancellation)
         .await
-        .unwrap();
+        .unwrap()["tools"]
+        .clone();
     if mode == CodeMode::Direct {
         assert_eq!(listed, json!([]));
     } else if mode == CodeMode::CodeOnly {
-        assert_eq!(registry.names(), ["codemode"]);
+        assert_eq!(registry.names(), ["tool_search", "codemode"]);
     }
     for (label, id, fixture) in peers {
         let eager = matches!(label, "direct" | "mixed" | "exact");
@@ -567,13 +572,17 @@ async fn check_permissions(
         for review in [Review::ModeCleared, Review::HumanApproved] {
             let before = peer.calls().len();
             let status = script_call(runtime, entry, json!({}), mode, review).await;
-            let blocked =
-                permission == Deny || (permission == Ask && review == Review::ModeCleared);
+            let needs_plan_approval =
+                mode == ApprovalMode::Plan && permission == ResourcePermissionValue::Default;
+            let blocked = permission == Deny
+                || (review == Review::ModeCleared && (permission == Ask || needs_plan_approval));
             if blocked {
                 let ToolExecutionStatus::Denied { reason } = status else {
                     panic!("{mode:?} {review:?} {permission:?} should block dispatch: {status:?}");
                 };
-                assert!(reason.contains(if permission == Ask {
+                assert!(reason.contains(if needs_plan_approval {
+                    "elevation_reason"
+                } else if permission == Ask {
                     "Human approval"
                 } else {
                     "denied"
@@ -588,21 +597,12 @@ async fn check_permissions(
     }
 }
 
-#[tokio::test]
-async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_reset() {
+fn permission_matrix() -> (
+    ResourcePermissionSet,
+    ResourcePermissionSet,
+    ResourcePermissionSet,
+) {
     use ResourcePermissionValue::{Allow, Ask, Deny};
-    let standalone = PeerServer::start(RAW_TOOL).await;
-    let plugin = PeerServer::start(RAW_TOOL).await;
-    let native_id = McpServerId::new("standalone");
-    let (plugin_id, binding) = plugin_binding("cad", &plugin.endpoint);
-    let dir = tempfile::tempdir().unwrap();
-    let (owner, mut inputs, _) = build_coordinator(
-        &dir,
-        &[
-            (native_id.clone(), native_binding(&standalone.endpoint)),
-            (plugin_id.clone(), binding),
-        ],
-    );
     let native_policy = ResourcePermissionSet {
         plan: Deny,
         automatic: Ask,
@@ -618,6 +618,25 @@ async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_res
         automatic: Allow,
         full_access: Deny,
     };
+    (native_policy, plugin_policy, exact_policy)
+}
+
+#[tokio::test]
+async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_reset() {
+    use ResourcePermissionValue::Deny;
+    let standalone = PeerServer::start(RAW_TOOL).await;
+    let plugin = PeerServer::start(RAW_TOOL).await;
+    let native_id = McpServerId::new("standalone");
+    let (plugin_id, binding) = plugin_binding("cad", &plugin.endpoint);
+    let dir = tempfile::tempdir().unwrap();
+    let (owner, mut inputs, _) = build_coordinator(
+        &dir,
+        &[
+            (native_id.clone(), native_binding(&standalone.endpoint)),
+            (plugin_id.clone(), binding),
+        ],
+    );
+    let (native_policy, plugin_policy, exact_policy) = permission_matrix();
     let peers = [
         (&native_id, &standalone, native_policy),
         (&plugin_id, &plugin, plugin_policy),
@@ -658,10 +677,36 @@ async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_res
                 )
                 .await
                 .unwrap();
-            let snapshot = candidate.configuration_snapshot(&owner.current_snapshot());
-            let directory = owner.build_code_directory(&snapshot);
+            let mut snapshot = candidate.configuration_snapshot(&owner.current_snapshot());
             for ((id, peer, inherited), exact) in peers.into_iter().zip(overrides) {
-                let path = [format!("mcp__{id}"), RAW_TOOL.into()];
+                let policy = exact.unwrap_or(inherited);
+                let namespace = if id == &plugin_id {
+                    "mcp__plugin_cad_tools".to_owned()
+                } else {
+                    format!("mcp__{id}")
+                };
+                let path = [namespace, RAW_TOOL.into()];
+                if let Some(mode) = [
+                    ApprovalMode::Plan,
+                    ApprovalMode::Automatic,
+                    ApprovalMode::FullAccess,
+                ]
+                .into_iter()
+                .find(|mode| policy.for_mode(*mode) == Deny)
+                {
+                    Arc::make_mut(&mut snapshot).permission_mode = mode;
+                    let denied = owner.build_code_directory(&snapshot);
+                    assert_eq!(
+                        denied.resolve(&path, &cancellation).await.unwrap_err().code,
+                        "tool_unavailable"
+                    );
+                }
+                Arc::make_mut(&mut snapshot).permission_mode = if policy.automatic == Deny {
+                    ApprovalMode::Plan
+                } else {
+                    ApprovalMode::Automatic
+                };
+                let directory = owner.build_code_directory(&snapshot);
                 let (entry, _) = directory.resolve(&path, &cancellation).await.unwrap();
                 assert_eq!(entry.definition.id, ToolId::new(mcp_tool_id(id, RAW_TOOL)));
                 check_permissions(
@@ -669,12 +714,51 @@ async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_res
                     snapshot.tool_registry(),
                     &entry,
                     peer,
-                    exact.unwrap_or(inherited),
+                    policy,
                     lazy,
                 )
                 .await;
             }
             candidate.retire_uncommitted().await;
         }
+    }
+}
+
+#[tokio::test]
+async fn a_denied_sole_source_removes_both_code_mode_tools_at_admission() {
+    let server = PeerServer::start(RAW_TOOL).await;
+    let id = McpServerId::new("standalone");
+    let mut binding = native_binding(&server.endpoint);
+    binding.resources = false;
+    binding.permissions = Some(permission_matrix().0);
+    let dir = tempfile::tempdir().unwrap();
+    let (owner, mut inputs, _) = build_coordinator(&dir, &[(id, binding)]);
+    for exposure in [SourceExposure::CodeMode, SourceExposure::Direct] {
+        for policy in inputs.agent_activation.profile.tools.sources.values_mut() {
+            policy.exposure = exposure;
+        }
+        select(&mut inputs, CodeMode::Hybrid);
+        let candidate = owner
+            .prepare_captured_inputs(
+                inputs.clone(),
+                empty_discovery(),
+                &CancellationSignal::new(),
+            )
+            .await
+            .unwrap();
+        let base = candidate.configuration_snapshot(&owner.current_snapshot());
+        for mode in [ApprovalMode::Plan, ApprovalMode::FullAccess] {
+            let mut snapshot = base.as_ref().clone();
+            snapshot.permission_mode = mode;
+            snapshot.restrict_code_mode();
+            for wrapper in ["codemode", "tool_search"] {
+                assert_eq!(
+                    snapshot.tool_registry().names().contains(&wrapper),
+                    mode == ApprovalMode::FullAccess,
+                    "{exposure:?} {mode:?}"
+                );
+            }
+        }
+        candidate.retire_uncommitted().await;
     }
 }

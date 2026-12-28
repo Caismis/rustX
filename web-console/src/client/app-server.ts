@@ -1,6 +1,8 @@
+import { readFreshCut } from './trace-content';
+import { retainJobProgress } from './job-observation';
 import { RecoveryBackoff } from './recovery';
 import {newerThreadStatus, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status';
-import type {ThreadStatusEntry} from '../../../protocol/app-server/v104';
+import type {ThreadStatusEntry} from '../../../protocol/app-server/v106';
 import {credentialSubprotocol} from '../../../protocol/app-server/auth';
 import {randomUuid} from '../../../protocol/app-server/random';
 import { ServerCallbacks, type HostToolHandler } from '../../../protocol/app-server/callbacks';
@@ -33,7 +35,7 @@ import type {
   TraceToolLocator, PendingInboundRef, AttachmentTarget, GoalMutation, GoalRef, InteractionRef, InteractionResponse, MethodResult, Notification,
   Request1, Response, RuntimeClientSnapshot, RuntimeClientEvent,
   UserInputBlock, UploadReceipt, UploadedFile, SessionModelConfig, RuntimeClientInteractionHeader,
-} from '../../../protocol/app-server/v104';
+} from '../../../protocol/app-server/v106';
 import { transferUpload } from '../../../protocol/app-server/upload';
 import { refreshTranscript, replaceTranscript, type TurnSelection } from './transcript';
 import { RequestPipeline } from './request-pipeline';
@@ -115,7 +117,7 @@ export class AppServerClient {
   private resubscribe = new Set<string>();
   private observationChains = new Map<string, ObservationChain<RuntimeClientEvent>>();
   private retryJournalFrontiers = new WeakMap<ObservationChain<RuntimeClientEvent>, bigint>();
-  private resumeSeeds = new Map<string,{target:AttachmentTarget;snapshot:RuntimeClientSnapshot;checkpoint:import('../../../protocol/app-server/v104').RuntimeClientCheckpoint;bytes:number}>();
+  private resumeSeeds = new Map<string,{target:AttachmentTarget;snapshot:RuntimeClientSnapshot;checkpoint:import('../../../protocol/app-server/v106').RuntimeClientCheckpoint;bytes:number}>();
   /** A disconnect or a retired claim can leave the native runtime resident.
    * Keep each view's last contiguous applied observation so a later attach
    * can resume it instead of paying a fresh cold checkpoint read; the
@@ -208,8 +210,20 @@ export class AppServerClient {
     this.state = { ...this.state, ...patch };
     for (const listener of this.listeners) listener();
   }
+  observeJobRows(id: string, rows: NonNullable<RuntimeClientSnapshot['jobs']>, current: () => boolean) {
+    const known = this.state.views[id]?.jobPreview;
+    if (!known || !current()) return;
+    const jobPreview = retainJobProgress(known, rows);
+    if (jobPreview !== known) this.setSession(id, { jobPreview });
+  }
   private setSession(id: string, patch: Partial<Omit<SessionView, keyof LifecycleFacts | 'lifecycle'>> & { error?: string }) {
     const view = this.state.views[id] ?? { id, summary: this.state.sessions.find(row => row.id === id), ...emptyFacts };
+    if ('snapshot' in patch) {
+      const rows = patch.snapshot?.jobs;
+      const known = view.jobPreview;
+      patch.jobPreview = rows && known && patch.snapshot?.conversation_id === view.snapshot?.conversation_id
+        ? retainJobProgress(rows, known) : rows;
+    }
     const snapshot = patch.snapshot;
     const compactionNotices = snapshot && (snapshot.conversation_id !== view.snapshot?.conversation_id || snapshot.context !== view.snapshot?.context)
       ? observeCompactionNotices(view.compactionNotices, snapshot.conversation_id, snapshot.context ?? undefined) : view.compactionNotices;
@@ -238,10 +252,10 @@ export class AppServerClient {
         turnOutline: view.turnOutline && { ...view.turnOutline, loading: false },
         turnNavigation: view.turnNavigation && { intent: view.turnNavigation.intent },
       } : {}),
-      ...(changedNode ? { threadStatus: undefined, snapshot: undefined, cursor: undefined, history: undefined, trace: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
+      ...(changedNode ? { threadStatus: undefined, snapshot: undefined, jobPreview: undefined, cursor: undefined, history: undefined, trace: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
       ...(opening ? { modelIntent: undefined, cancellation: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
       ...(facts.attachmentIntent === 'released' ? { modelIntent: undefined, cancellation: undefined } : {}),
-      ...(attached && result ? { threadStatus: undefined, snapshot: undefined, cursor: undefined, observationState: 'attached' as const, preview: undefined, tracePreview: undefined,
+      ...(attached && result ? { threadStatus: undefined, snapshot: undefined, jobPreview: undefined, cursor: undefined, observationState: 'attached' as const, preview: undefined, tracePreview: undefined,
         statisticsPreview: !changedNode && view.statisticsPreview?.conversationId === result.target.conversation_id ? view.statisticsPreview : undefined,
         history: readingHistory ? { ...readingHistory, loading: false, initialLoading: false, error: undefined } : undefined,
         turnOutline: undefined, turnNavigation: undefined } : {}),
@@ -313,13 +327,13 @@ export class AppServerClient {
         this.resumeSeeds.delete(id);
         const resumable=previous&&previous.target.conversation_id===result.target.conversation_id
           &&previous.target.runtime_incarnation===result.target.runtime_incarnation;
-        let checkpoint:import('../../../protocol/app-server/v104').RuntimeClientCheckpoint;
+        let checkpoint:import('../../../protocol/app-server/v106').RuntimeClientCheckpoint;
         let observed:RuntimeClientSnapshot;
         if(resumable){checkpoint=previous.checkpoint;observed=previous.snapshot;}
         else {
           this.setSession(id,{observationState:'checkpointLoading'});
           try {
-            checkpoint=(await this.request({method:'session/checkpoint',params:{target:result.target,trace_records:[]}},'checkpoint',undefined,current)).checkpoint;
+            checkpoint = (await readFreshCut(current, () => this.request({ method: 'session/checkpoint', params: { target: result.target, trace_records: [] } }, 'checkpoint', undefined, current))).checkpoint;
           } catch (error) {
             if (current() && error instanceof RpcFailure && error.error.data?.kind === 'observation_unavailable') this.observationUnavailable(id);
             throw error;
@@ -455,7 +469,7 @@ export class AppServerClient {
     this.publish({ configuration: {}, configurationObservation: {}, sourceRepairs: {}, endpoint: url.href, dialOrigin: new URL(dial ?? url.href).origin, connection: transition === 'reconnect' ? 'reconnecting' : 'connecting', capabilities: undefined, error: undefined });
     committed?.();
     try {
-      const socket = this.socketFactory(dial ?? url.href, ['rustx.app-server.v104', credentialSubprotocol(token)]);
+      const socket = this.socketFactory(dial ?? url.href, ['rustx.app-server.v106', credentialSubprotocol(token)]);
       this.socket = socket;
       this.interrupted = interrupted;
       await new Promise<void>((resolve, reject) => {
@@ -479,12 +493,12 @@ export class AppServerClient {
         };
       });
       const hello = await this.request({ method: 'initialize', params: {
-        protocol_version: 104, client: { name: 'rustx-web-console', version: '0.1.0' },
+        protocol_version: 106, client: { name: 'rustx-web-console', version: '0.1.0' },
         presentation: { images: true, questionnaires: true, reviews: true },
       } }, 'initialized');
       if (!this.current(generation)) return;
-      if (!hello.authority_id || hello.protocol_version !== 104 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
-        throw new Error('Incompatible App Server protocol or capabilities. Protocol v104 with native multi-Session, headless interactions, and shared writable admission is required.');
+      if (!hello.authority_id || hello.protocol_version !== 106 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
+        throw new Error('Incompatible App Server protocol or capabilities. Protocol v106 with native multi-Session, headless interactions, and shared writable admission is required.');
       }
       if (this.state.authorityId && this.state.authorityId !== hello.authority_id) {
         try { this.admitAuthorityReplacement(); }
@@ -1040,7 +1054,7 @@ export class AppServerClient {
         recoveringChain.beginCheckpointLoading();
         this.observationChains.set(id, recoveringChain);
         this.setSession(id, { observationState: 'checkpointLoading' });
-        const { checkpoint } = await this.request({ method: 'session/checkpoint', params: { target, trace_records: traceInterests(this.state.views[id]?.trace) } }, 'checkpoint', undefined, current);
+        const { checkpoint } = await readFreshCut(current, () => this.request({ method: 'session/checkpoint', params: { target, trace_records: traceInterests(this.state.views[id]?.trace) } }, 'checkpoint', undefined, current));
         if (!current()) return;
         validateRootCheckpoint(target, checkpoint, recoveringChain.applied);
         const chain = this.observationChains.get(id) ?? new ObservationChain<RuntimeClientEvent>();

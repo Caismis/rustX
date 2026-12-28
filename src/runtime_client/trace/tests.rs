@@ -1713,6 +1713,7 @@ fn workflow_runs_join_exact_native_identity_not_definition_name() {
         append(
             &store,
             E::WorkflowStarted {
+                deadline: None,
                 tool_call_id: Some(ToolCallId::new("same-call")),
                 workflow_id: id.clone(),
                 run_id: run.clone(),
@@ -1737,6 +1738,65 @@ fn workflow_runs_join_exact_native_identity_not_definition_name() {
         records[1].native_id.as_deref(),
         Some(serde_json::to_string(&runs[1]).unwrap().as_str())
     );
+}
+
+#[test]
+fn script_workflow_runs_project_the_exact_parent_and_child_after_reverse_completion() {
+    use rustx_types::runtime::workflow::{
+        WorkflowDeadline, WorkflowDeadlineSource, WorkflowId, WorkflowRunId, WorkflowRunOrigin,
+    };
+    let store = store("conv_141ff882-0973-7251-89c7-6389cfe2e736");
+    let id = WorkflowId::parse("review").unwrap();
+    let parent = ToolCallOccurrenceRef::new(MessageId::new("assistant"), ContentBlockIndex::new(2));
+    let runs = [1_u32, 2].map(|child_sequence| WorkflowRunId {
+        conversation_id: store.conversation_id().clone(),
+        origin: WorkflowRunOrigin::Programmatic {
+            attempt_id: AttemptId::new("attempt-a"),
+            parent: parent.clone(),
+            child_sequence,
+        },
+        invocation: u64::from(child_sequence),
+    });
+    for run in &runs {
+        append(
+            &store,
+            E::WorkflowStarted {
+                deadline: Some(WorkflowDeadline {
+                    started_at_millis: timestamp(0).timestamp_millis().unsigned_abs(),
+                    effective_millis: 15_001,
+                    source: WorkflowDeadlineSource::Ancestor,
+                    settled_at_millis: None,
+                }),
+                tool_call_id: None,
+                workflow_id: id.clone(),
+                run_id: run.clone(),
+            },
+            0,
+        );
+    }
+    for (run, at) in [(&runs[1], 7), (&runs[0], 12)] {
+        append(
+            &store,
+            E::WorkflowCompleted {
+                workflow_id: id.clone(),
+                run_id: run.clone(),
+            },
+            at,
+        );
+    }
+    let records = page(&store).records;
+    assert_eq!(records.len(), 2);
+    for ((record, run), at) in records.iter().zip(&runs).zip([12, 7]) {
+        assert_eq!(record.workflow_run_id.as_ref(), Some(run));
+        assert!(record.originating_tool_call_id.is_none());
+        assert_eq!(record.state, TraceState::Completed);
+        let deadline = record.workflow_deadline.unwrap();
+        assert_eq!(deadline.source, WorkflowDeadlineSource::Ancestor);
+        assert_eq!(
+            deadline.settled_at_millis,
+            Some(timestamp(at).timestamp_millis().unsigned_abs())
+        );
+    }
 }
 
 #[test]
@@ -2736,6 +2796,7 @@ fn older_records_are_repaired_and_settle_by_identity() {
     append(
         &store,
         E::WorkflowStarted {
+            deadline: None,
             tool_call_id: Some(ToolCallId::new("workflow-call")),
             workflow_id: workflow.clone(),
             run_id: run.clone(),
@@ -2779,6 +2840,7 @@ fn older_records_are_repaired_and_settle_by_identity() {
         result: None,
     });
     snapshot.workflows.runs.push(WorkflowRunView {
+        deadline: None,
         id: run.clone(),
         workflow_id: workflow.clone(),
         program_digest: "digest".into(),
@@ -3958,6 +4020,7 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
             child_agent_id: crate::runtime::identity::AgentId::new("agent-child"),
             child_conversation_id: ConversationId::new("conv_1d5e2a90-7b41-7c38-8a02-64f0be93c175"),
             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-subagent"),
                 },
@@ -3966,6 +4029,7 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
             definition_digest: "digest".into(),
             profile_digest: "profile".into(),
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             parent_agent_id: crate::runtime::identity::AgentId::new("agent-parent"),
             ownership: crate::events::types::SubagentOwnershipKind::Normal,
             workspace: std::path::PathBuf::from("/workspace"),
@@ -3981,6 +4045,7 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
     append(
         &store,
         E::WorkflowStarted {
+            deadline: None,
             tool_call_id: Some(ToolCallId::new("call-workflow")),
             workflow_id: crate::runtime::workflow::WorkflowId::parse("shared").unwrap(),
             run_id: crate::runtime::workflow::WorkflowRunId {
@@ -4002,6 +4067,7 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
     {
         *subagent_id = next_activation.clone();
         *origin = crate::runtime::subagent::AgentActivationOrigin::MessageTool {
+            delivery: None,
             invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-message"),
             },
@@ -5549,6 +5615,7 @@ fn workflow_node_frontiers_refresh_at_the_original_tool_step_without_reading_bod
     append(
         &store,
         E::WorkflowStarted {
+            deadline: None,
             tool_call_id: Some(ToolCallId::new("workflow-call")),
             workflow_id: crate::runtime::workflow::WorkflowId::parse("test_flow").unwrap(),
             run_id: instance.block.run.clone(),

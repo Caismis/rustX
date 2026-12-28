@@ -1,7 +1,6 @@
 //! Mount package-owned resources from the same immutable cut as Skills and MCP.
 use super::{
     agent_resources::{self, selection::ResourceContext},
-    config::CurrentRuntimeConfig,
     plugin_resources::{EffectivePlugin, PluginBindingSet, PluginCatalogs},
     workflow_resources,
 };
@@ -109,7 +108,6 @@ impl PluginBindingSet {
     pub(super) fn mount_workflows(
         &self,
         catalogs: &PluginCatalogs,
-        config: &mut CurrentRuntimeConfig,
         workflows: &mut WorkflowCatalog,
     ) -> Result<(), String> {
         for Mounted {
@@ -118,19 +116,13 @@ impl PluginBindingSet {
             location,
         } in self.mounted(catalogs, PluginResourceKind::Workflow)
         {
-            if !package.root.enabled {
-                continue;
-            }
             let id = WorkflowId::parse(&resource.identity).map_err(|e| e.to_string())?;
             if workflows.locations.contains_key(&id) {
                 return Err(format!("Plugin workflow conflicts with {id}"));
             }
             let bytes = resource.contents.as_bytes();
-            let mut doc = workflow_resources::parse_source(&id, &location.path, bytes)
+            let doc = workflow_resources::parse_source(&id, &location.path, bytes)
                 .map_err(|e| e.to_string())?;
-            if package.root.code_mode {
-                doc.exposure = Some(crate::capabilities::selection::ToolExposure::CodeMode);
-            }
             let program = workflow_resources::compile_document(
                 &id,
                 &location.path,
@@ -140,7 +132,6 @@ impl PluginBindingSet {
             )
             .map_err(|e| e.to_string())?;
             workflows.insert_plugin(program, location, package.provenance.clone());
-            config.agent.workflows.push(id);
         }
         Ok(())
     }
@@ -151,8 +142,7 @@ impl PluginBindingSet {
         context: &ResourceContext<'_>,
         agents: &mut AgentCatalog,
         definitions: &mut Vec<ResourceDefinition>,
-    ) -> Result<Vec<SubagentName>, String> {
-        let mut names = Vec::new();
+    ) -> Result<(), String> {
         for Mounted {
             package,
             resource,
@@ -185,10 +175,7 @@ impl PluginBindingSet {
                 location,
                 valid,
             });
-            if package.root.enabled && valid && !context.config.agent.agents.contains(&name) {
-                names.push(name);
-            }
         }
-        Ok(names)
+        Ok(())
     }
 }

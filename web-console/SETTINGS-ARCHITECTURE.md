@@ -521,8 +521,6 @@ malformed rustx.toml
   config-backed pages (Models, Agent, Tools & Permissions, Advanced editors)
       → no structured editor, no add/override/remove action
       → "Repair malformed source" (`repair_config`), fenced on the exact revision
-  Extensions → Configure tools and each resource’s root availability
-      → closed on the same terms (they are rustx.toml units)
   Advanced diagnostics and rescan
       → always available: a document that does not parse is when they matter
   independent documents (MCP, named Agent resources, resource inventories)
@@ -541,7 +539,7 @@ previous file, so an invalid one stays editable.
 `unitProvenancePath` maps every semantic unit to the exact dotted key native
 records, derived from `RuntimeLayer::overlay`: `replace` records a whole-unit
 path, `named` records `<container>.<identity>`, and `replace_origin` drops that
-path's descendants. So `providers.a`, `models.a`, `agent.tools.sources.a`,
+path's descendants. So `providers.a`, `models.a`, `agent.context.time`,
 `environment.A` and `mcp_servers.a`
 each resolve independently; a sibling identity's name, length or insertion order
 cannot change the answer. `unitProvenance` then takes the exact key, else the
@@ -579,7 +577,7 @@ the product could not.
 The machine also owns **target capability**: a Settings target can never enter a
 navigation state it does not authorize. `settingsPages(target)` and
 `admitsFocus(target, page, focus)` are the whole capability matrix — Models
-focuses a Provider or Model, Extensions an extension resource, Advanced
+focuses a Provider or Model, Advanced
 Connection only for the User target, and General, Agent and Tools & Permissions
 nothing. `PageFocus` types each focus by the page that owns it. `SELECT` and
 `FOCUS` are guarded by exactly those functions, so an illegal request is refused,
@@ -588,7 +586,7 @@ target lands on that target's landing page with no focus. Whether Advanced shows
 the Connection entry is that same capability, never the presence of a
 `ConnectionController` — `App` supplies one for every target, and Workspace
 Settings still cannot expose or enter Connection. Focus is kept per page, so leaving a
-Provider detail for Extensions and returning restores that Provider; a new
+Provider detail for Tools & Permissions and returning restores that Provider; a new
 target starts with no focus, and Connection (`{ kind: 'connection' }` on
 Advanced) retargets to the global client without carrying a Workspace's focus.
 Each of those re-enters `idle`, which **stops** the owning-Workspace lookup
@@ -772,10 +770,8 @@ document that does not parse admits no MCP editing at all.
 
 ## Identity discovery
 
-Enumerating an identity is a native fact, not an authored one. One rule,
-`catalogIdentities`, serves every surface that lists or selects a catalog
-identity — the Providers & Models catalog, the Root model selector and a named
-Agent's explicit-model selector — so they can never disagree:
+The Providers & Models catalog and Root model selector use the same
+`catalogIdentities` rule. Subagents inherit the parent's model.
 
 ```text
 User       identities = exactly the User-authored identities
@@ -894,7 +890,7 @@ with shared controls. Presentation has no protocol imports or persistence.
 asynchronous configuration semantics at all: it attaches to the Settings
 authority actor of its exact target, selects presentation state from that
 actor's snapshot, and sends user intent. It composes the seven product sections
-(`general/`, `models/`, `agent/`, `tools/`, `mcp/`, `extensions/`, `advanced/`).
+(`general/`, `models/`, `agent/`, `tools/`, `mcp/`, `advanced/`).
 `forms/bridge.tsx` holds `useUnitEditing`, `UnitShell`, `UnitForm` and
 `TypedUnitForm`. `UnitForm` presents one
 native mutation's editable intent, reading that unit's transaction actor and
@@ -907,8 +903,9 @@ adopted authoritative projection, so a save that completes after its editor
 unmounts still retires exactly its own submitted intent and never a newer draft.
 Actor identity is endpoint, client authority and the exact Settings target
 (`user` or `workspace:<id>`), not source revision or focused Session. Base
-revision is independent. Workspace A drafts never become Workspace B or User
-drafts. No draft, credential, configuration or runtime
+revision is independent. Changing scope in a new role form discards the source
+transaction and binds the carried fields to the destination revision. Existing
+roles stay with their owner. No draft, credential, configuration or runtime
 snapshot goes into browser storage. Clean forms follow authoritative source
 updates; dirty forms require review.
 
@@ -917,17 +914,13 @@ is a union of names for input assistance, never a browser overlay or claim of
 availability. Adding a new identity is offered only for one the catalog does not
 already reach, so an inherited identity is overridden rather than re-created. Provider/Model editors are separate detail views. Model replacement
 preserves the generated capabilities, Model Profiles, request params and
-compatibility fields. Named Agents write complete independent profiles, including
-delegation fields; Rust validates scope applicability. Description and instructions
-remain optional, including when replacing another part of an existing profile.
-Native definition construction accepts their schema defaults and enforces their
-existing byte bounds; the Web does not invent validation rules. Native source
-projections and serialization omit empty text defaults, so an independent profile
-edit does not materialize description/instructions in the outgoing mutation.
-Root and named-Agent model controls share the native independent explicit Summary
-selection (model, profile, output limit and request params). Changing its
-identity preserves the other authored fields; choosing Session deliberately replaces
-it with `{ mode: "session" }`. Rendering never materializes native defaults.
+compatibility fields. The Subagents catalog displays native built-ins separately.
+Only custom roles have an editor. The filename sets the identity in the selected
+scope. The Markdown body and routing description are required. Display name and
+capabilities are optional. Omission inherits the delegated tool set, while an
+empty list requests no tools. Native policy limits every role and the parent
+supplies the model. Workflow Agent nodes select the same roles and preserve an
+omitted profile when editing another field.
 
 ## Mutation and recovery
 
@@ -1043,12 +1036,11 @@ available. Settings renders native per-unit state without inferring field impact
 
 ## Coverage and native limits
 
-Agent edits guidance and the optional time and timezone context.
-Tools & Permissions edits approval, tool mode, native exposure and source grants.
-Extensions links to the same editor in the current scope. The Workspace native
-map contains only explicit entries. Reset drops an entry and exposes its Global
-value. Disabling a tool records an explicit denial. The automatic dependencies
-are read-only. A Session inspection reads the adopted effective configuration
+Agent opens first for User and Workspace. It edits the default model, permission
+mode and the selected AGENTS.md file. Workspace shows personal instructions
+above its own editor. Each file has a distinct revision and mutation. Restoring
+a workspace value removes only that override. Advanced holds time and timezone.
+Tools & Permissions shows the native inspection for the next admission. A Session inspection reads the adopted effective configuration
 for the Root and uses checkpoint evidence for a child. Missing declarations
 stay unknown.
 
@@ -1134,12 +1126,10 @@ moved into the six pages; no route alias or dual renderer remains.
 ```text
 Settings.tsx               header (target, lifecycle, Reload configuration) + one page
 general/GeneralPage.tsx    client-owned Appearance
-models/ModelsPage.tsx      default model; Provider list → Provider detail → Model detail
-agent/AgentPage.tsx        Root identity, description, instructions, project guidance
-tools/ToolsPage.tsx        approval, tool mode, native exposure, source grants
-extensions/                inventory.ts (facts), ExtensionsPage (list/filter/search),
-                           ExtensionDetail (definition + root availability), NativeExtensions
-advanced/AdvancedPage.tsx  runtime limits, environment, process policy, diagnostics, rescan
+models/ModelsPage.tsx      Provider list → Provider detail → Model detail
+agent/AgentPage.tsx        default model, permission mode and scoped instructions
+tools/ToolsPage.tsx        effective tools and session inspection
+advanced/AdvancedPage.tsx  time, runtime limits, environment, process policy, diagnostics, rescan
 capability.ts              the one resource capability matrix
 primitives/aria.tsx        bounded React Aria wrappers used several times across pages
 forms/bridge.tsx           useUnitEditing, UnitShell, UnitForm, TypedUnitForm
@@ -1149,19 +1139,15 @@ forms/controls.tsx         plain value controls (identity rows, selections, chec
 
 **Capability matrix.** `capability.ts` records, per resource family, whether
 native offers an inventory, which source mutation authors a definition
-(`mcp`, `agent` or none), which root-selection unit governs it (`source_tools`,
-`skills`, `agents`, `workflows` or none), and whether native reports preparation.
-Skills, Workflows and Managed Python have no authoring mutation, so no Add,
-Edit, Save or Delete is rendered for their definitions; their root selection is
-edited through its real unit.
+(`mcp`, `agent` or none), which root-selection unit governs it (`mcp`,
+`agents`, `workflows` or none), and whether native reports preparation.
+Native discovery supplies skills by scope. Skills manages their display and
+availability independently of the root configuration document.
 
-**Definition and selection are independent.** A resource detail renders its
-definition form and its root-availability form as two units with two
-transactions and two outcomes. The availability form is the *same* unit (same
-transaction identity) as the Tools & Permissions control, so there is one draft
-and one CAS base. Saving one never submits the other; the target's single
-outcome slot reports whichever submission happened last, and a rejected or
-uncertain definition stays dirty and unsaved after a selection save.
+MCP access belongs to the server definition in `.agents/mcp.toml`. The
+catalog switch pauses a service without changing its method selection or
+resource access. A workspace restriction can narrow inherited access.
+Connection, access and approval edits share the same revision and draft.
 
 **TanStack Form is field mechanics only.** `TypedUnitForm` creates a form whose
 default values are the unit's displayed value (the actor-owned draft when one

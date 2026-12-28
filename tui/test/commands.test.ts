@@ -92,7 +92,7 @@ it('streams selected binary content to a new file and removes partial exports on
   const { tmpdir } = await import('node:os');
   const dir = await mkdtemp(`${tmpdir()}/original-`);
   const h = await harness();
-  const ref: import('../../protocol/app-server/v104.ts').ContentRef = {
+  const ref: import('../../protocol/app-server/v106.ts').ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: 'canonical_message_block', component: 'payload', locator:{type:'by_message_id',message_id:'binary-source'}, block_index: 0 },
     representation: 'binary_bytes', content_revision: 1, readable_end: 65537,
@@ -123,7 +123,7 @@ it('streams selected binary content to a new file and removes partial exports on
 
 it("T19 bounded binary content remains exact bytes with an explicit Base64 view", async () => {
   const h = await harness();
-  const ref: import("../../protocol/app-server/v104.ts").ContentRef = {
+  const ref: import("../../protocol/app-server/v106.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"binary-source"}, block_index: 0 },
     representation: "binary_bytes", content_revision: 1, readable_end: 3,
@@ -296,7 +296,7 @@ describe("command registry", () => {
         "/show-reasoning",
         "/expand",
         "/cancel",
-        "/live", "/observation", "/observation-value", "/agents", "/agent-read", "/send-message", "/wait-agent", "/interrupt-agent",
+        "/live", "/observation", "/observation-value", "/agents", "/agent-answer", "/agent-read", "/send-message", "/wait-agent", "/interrupt-agent",
         "/jobs", "/job-output", "/job-kill", "/job-status", "/job-wait", "/job-cancel",
         "/files",
         "/quit",
@@ -1541,12 +1541,12 @@ describe("CommandDispatcher", () => {
     const read = await nextRequest(h, "configuration/sourcesRead");
     h.transport.respond(read.id, { type: "source_settings", projection:boundedSettings({
       target: { kind: "user" }, provenance: {}, process_policy_impacts: {}, absent_resource_revision: "absent", resource_revisions: {}, user: { path: "/user", revision: "u" }, workspace: { path: "/workspace", revision: "w" },
-      user_resource_root: "/ur", workspace_resource_root: "/wr", runtime_root: "/r", user_mcp: { path: "/um", revision: "um" }, workspace_mcp: { path: "/wm", revision: "wm" }, agents: [], repair_sequence: "0",
+      user_resource_root: "/ur", workspace_resource_root: "/wr", runtime_root: "/r", user_mcp: { path: "/um", revision: "um" }, workspace_mcp: { path: "/wm", revision: "wm" }, agents: [], builtin_agents: [], repair_sequence: "0",
     }) });
     const reconcile = await nextRequest(h, "configuration/reconcile");
     h.transport.respond(reconcile.id, {type:'configuration_receipt',scope:({ scope: h.session.sessionId, sources: [{ kind: "user" }], version: "2", desired: { input_revision: "u", attempt: "1" }, units: { execution_policy: { status: "applied"} } })?.scope??'configuration',version:({ scope: h.session.sessionId, sources: [{ kind: "user" }], version: "2", desired: { input_revision: "u", attempt: "1" }, units: { execution_policy: { status: "applied"} } })?.version??'0'});
     const reread = await nextRequest(h, "configuration/sourcesRead", 1);
-    h.transport.respond(reread.id, { type: "source_settings", projection:boundedSettings({ target: { kind: "user" }, provenance: {}, process_policy_impacts: {}, absent_resource_revision: "absent", resource_revisions: {}, user: { path: "/user", revision: "u" }, user_resource_root: "/ur", runtime_root: "/r", user_mcp: { path: "/um", revision: "um" }, agents: [], repair_sequence: "0" }) });
+    h.transport.respond(reread.id, { type: "source_settings", projection:boundedSettings({ target: { kind: "user" }, provenance: {}, process_policy_impacts: {}, absent_resource_revision: "absent", resource_revisions: {}, user: { path: "/user", revision: "u" }, user_resource_root: "/ur", runtime_root: "/r", user_mcp: { path: "/um", revision: "um" }, agents: [], builtin_agents: [], repair_sequence: "0" }) });
     assert.equal((await operation).kind, "inspect");
   });
 

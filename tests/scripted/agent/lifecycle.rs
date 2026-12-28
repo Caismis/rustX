@@ -2030,6 +2030,11 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                 "conv_393d0148-e012-70f2-88f3-59c22ab51ae1",
             ));
             if name == "bash" {
+                for job in crate::tools::native::jobs::registrations(tool_runtime.background()) {
+                    tools
+                        .register_registration(job.into_tool_registration())
+                        .unwrap();
+                }
                 tool_runtime
                     .background()
                     .bind_job_owner(

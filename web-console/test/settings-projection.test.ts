@@ -1,7 +1,7 @@
 import { translator } from '../src/locale/translation';
 // @vitest-environment node
 import { expect, it } from 'vitest';
-import type { Model, Origin, RuntimeLayer, SourceMutation, SourceSettings } from '../../protocol/app-server/v104';
+import type { Model, Origin, RuntimeLayer, SourceMutation, SourceSettings } from '../../protocol/app-server/v106';
 import {
   applicationOwners, applicationScope, authoredUnit, catalogEntries, catalogIdentities, changeBehavior, changeBehaviorLabel, configAuthoring, documentAuthoring,
   effectiveStateLabel, inheritedResources, observedResult, observedResultLabel, openOwnerLabel, provenanceLabel,
@@ -10,7 +10,7 @@ import {
 } from '../src/app/settings/projection';
 import { cfg3Application, cfg3Source, cfg3SourceApplication } from './cfg3-data';
 
-const tools: SourceMutation = { kind: 'config', mutation: { unit: 'native_tools', authored: {} } };
+const time: SourceMutation = { kind: 'config', mutation: { unit: 'time', authored: {} } };
 const user: Origin = { kind: 'user', document: '/bound/rustx.toml', base: '/bound' };
 const workspace: Origin = { kind: 'workspace', document: '/workspace/rustx.toml', base: '/workspace' };
 function resolvedSource(resolved: RuntimeLayer = {}, provenance: Record<string, Origin> = {}): SourceSettings {
@@ -21,25 +21,25 @@ function resolvedSource(resolved: RuntimeLayer = {}, provenance: Record<string, 
 }
 
 it('S1-03 absent, false, empty list, empty object and explicit values are distinct authored facts', () => {
-  expect(unitFacts(cfg3Source(), 'workspace', tools).authored.state).toBe('absent');
-  for (const authored of [[], false, {}, { read: 'direct' }]) {
+  expect(unitFacts(cfg3Source(), 'workspace', time).authored.state).toBe('absent');
+  for (const authored of [[], false, {}, { enabled: true }]) {
     const source = cfg3Source();
-    source.workspace!.authored = { agent: { tools: { native: authored as never } } };
-    const facts = unitFacts(source, 'workspace', tools);
+    source.workspace!.authored = { agent: { context: { time: authored as never } } };
+    const facts = unitFacts(source, 'workspace', time);
     expect(facts.authored.state).toBe('present');
     expect(facts.authored.value).toEqual(authored);
   }
   const omitted = cfg3Source();
-  omitted.workspace!.authored = { agent: { tools: {} } };
-  expect(unitFacts(omitted, 'workspace', tools).authored.state).toBe('absent');
-  expect(unitFacts(omitted, 'workspace', tools).authored.value).toBeUndefined();
+  omitted.workspace!.authored = { agent: { context: {} } };
+  expect(unitFacts(omitted, 'workspace', time).authored.state).toBe('absent');
+  expect(unitFacts(omitted, 'workspace', time).authored.value).toBeUndefined();
 });
 
 it('S1-03 native effective value and provenance are projected, never recomputed in TypeScript', () => {
-  const source = resolvedSource({ agent: { tools: { native: { read: 'direct', find: 'direct' } } } }, { 'agent.tools.native': user });
-  const facts = unitFacts(source, 'workspace', tools);
+  const source = resolvedSource({ agent: { context: { time: { enabled: true, timezone: 'UTC' } } } }, { 'agent.context.time': user });
+  const facts = unitFacts(source, 'workspace', time);
   expect(facts.authored.state).toBe('absent');
-  expect(facts.effective).toEqual({ state: 'available', value: { read: 'direct', find: 'direct' } });
+  expect(facts.effective).toEqual({ state: 'available', value: { enabled: true, timezone: 'UTC' } });
   expect(provenanceLabel(translator('en'), facts.origin)).toBe('Inherited from User');
   expect(provenanceLabel(translator('en'), { state: 'known', origin: { kind: 'builtin' } })).toBe('Native default');
   expect(provenanceLabel(translator('en'), { state: 'known', origin: workspace })).toBe('Workspace override');
@@ -51,13 +51,13 @@ it('S1-03 native effective value and provenance are projected, never recomputed 
 it('S1-03 invalid and unavailable authored state is neither absent nor empty', () => {
   const invalid = cfg3Source();
   invalid.workspace = { path: '/workspace/rustx.toml', revision: 'workspace-1', authored: null, diagnostic: 'invalid rustx.toml' };
-  const facts = unitFacts(invalid, 'workspace', tools);
+  const facts = unitFacts(invalid, 'workspace', time);
   expect(facts.authored).toEqual({ state: 'invalid', diagnostic: 'invalid rustx.toml' });
   expect(facts.authored.value).toBeUndefined();
-  expect(unitFacts(undefined, 'workspace', tools).authored.state).toBe('unavailable');
+  expect(unitFacts(undefined, 'workspace', time).authored.state).toBe('unavailable');
   const userOnly = cfg3Source();
   userOnly.workspace = null;
-  expect(unitFacts(userOnly, 'workspace', tools).authored.state).toBe('unavailable');
+  expect(unitFacts(userOnly, 'workspace', time).authored.state).toBe('unavailable');
 });
 
 it('S1-13 Case A a valid Workspace source that authors nothing still reports an unavailable effective value when resolution failed', () => {
@@ -65,49 +65,48 @@ it('S1-13 Case A a valid Workspace source that authors nothing still reports an 
   source.resolved = null;
   source.prospective_diagnostic = 'Source cannot be resolved; repair the diagnosed authored document.';
   source.user = { path: '/bound/rustx.toml', revision: 'user-1', authored: null, diagnostic: 'invalid rustx.toml; source was not loaded' };
-  const facts = unitFacts(source, 'workspace', tools);
+  const facts = unitFacts(source, 'workspace', time);
   expect(facts.authored.state).toBe('absent');
   expect(facts.effective).toEqual({ state: 'invalid', diagnostic: 'Source cannot be resolved; repair the diagnosed authored document.' });
   expect(facts.effective.value).toBeUndefined();
   expect(effectiveStateLabel(translator('en'), facts.effective)).toBe('Native effective value unavailable — resolution failed');
-  expect(unitFacts(source, 'user', tools).authored.state).toBe('invalid');
+  expect(unitFacts(source, 'user', time).authored.state).toBe('invalid');
 });
 
 it('S1-13 Case B documents that parse but do not resolve report an invalid effective value and keep the authored unit inspectable', () => {
   const source = cfg3Source();
-  source.resolved = { agent: { tools: { native: { read: 'direct' } } } } as never;
+  source.resolved = { agent: { context: { time: { enabled: true } } } } as never;
   source.prospective_diagnostic = 'context budgets cannot fit the selected models';
-  source.workspace!.authored = { agent: { tools: { native: { bash: 'direct' } } } };
-  const facts = unitFacts(source, 'workspace', tools);
-  expect(facts.authored).toEqual({ state: 'present', value: { bash: 'direct' } });
+  source.workspace!.authored = { agent: { context: { time: { enabled: false } } } };
+  const facts = unitFacts(source, 'workspace', time);
+  expect(facts.authored).toEqual({ state: 'present', value: { enabled: false } });
   expect(facts.effective.state).toBe('invalid');
   expect(facts.effective.diagnostic).toBe('context budgets cannot fit the selected models');
   expect(facts.effective.value).toBeUndefined();
 });
 
 it('S1-13 Case C valid inherited configuration reports an absent override with an available effective value and its origin', () => {
-  const source = resolvedSource({ agent: { tools: { native: { read: 'direct' } } } }, { 'agent.tools.native': user });
-  const facts = unitFacts(source, 'workspace', tools);
+  const source = resolvedSource({ agent: { context: { time: { enabled: true } } } }, { 'agent.context.time': user });
+  const facts = unitFacts(source, 'workspace', time);
   expect(facts.authored.state).toBe('absent');
-  expect(facts.effective).toEqual({ state: 'available', value: { read: 'direct' } });
+  expect(facts.effective).toEqual({ state: 'available', value: { enabled: true } });
   expect(facts.origin).toEqual({ state: 'known', origin: user });
-  const unset = resolvedSource({}, { 'agent.tools': { kind: 'builtin' } });
-  expect(unitFacts(unset, 'workspace', tools).effective).toEqual({ state: 'unset' });
-  expect(unitFacts(unset, 'workspace', tools).origin).toEqual({ state: 'known', origin: { kind: 'builtin' } });
+  const unset = resolvedSource({}, { 'agent.context': { kind: 'builtin' } });
+  expect(unitFacts(unset, 'workspace', time).effective).toEqual({ state: 'unset' });
+  expect(unitFacts(unset, 'workspace', time).origin).toEqual({ state: 'known', origin: { kind: 'builtin' } });
 });
 
 it('S1-13 an unavailable source is not an unset effective value', () => {
   const source = cfg3Source();
   source.resolved = null;
   source.prospective_diagnostic = null;
-  expect(unitFacts(source, 'workspace', tools).effective).toEqual({ state: 'unavailable' });
-  expect(unitFacts(undefined, 'workspace', tools).effective).toEqual({ state: 'unavailable' });
+  expect(unitFacts(source, 'workspace', time).effective).toEqual({ state: 'unavailable' });
+  expect(unitFacts(undefined, 'workspace', time).effective).toEqual({ state: 'unavailable' });
 });
 
 const identities: readonly { unit: string; mutation: SourceMutation; path: string; sibling: string }[] = [
   { unit: 'provider', mutation: { kind: 'config', mutation: { unit: 'provider', id: 'a', authored: null } }, path: 'providers.a', sibling: 'providers.some-long-workspace-provider' },
   { unit: 'model', mutation: { kind: 'config', mutation: { unit: 'model', id: 'a', authored: null } }, path: 'models.a', sibling: 'models.some-long-workspace-model' },
-  { unit: 'source_tools', mutation: { kind: 'config', mutation: { unit: 'source_tools', id: 'a', authored: null } }, path: 'agent.tools.sources.a', sibling: 'agent.tools.sources.some-long-workspace-source' },
   { unit: 'environment', mutation: { kind: 'config', mutation: { unit: 'environment', name: 'A', authored: null } }, path: 'environment.A', sibling: 'environment.SOME_LONG_WORKSPACE_VARIABLE' },
   { unit: 'mcp', mutation: { kind: 'mcp', id: 'a', authored: null }, path: 'mcp_servers.a', sibling: 'mcp_servers.some-long-workspace-server' },
 ];
@@ -123,15 +122,9 @@ it.each(identities)('S1-14 $unit resolves its own exact provenance key, unaffect
 it('S1-14 whole-unit semantic units use their exact whole-unit native paths', () => {
   const paths: readonly [SourceMutation, string | undefined][] = [
     [{ kind: 'config', mutation: { unit: 'root_model', authored: null } }, 'agent.model'],
-    [{ kind: 'config', mutation: { unit: 'native_tools', authored: null } }, 'agent.tools.native'],
-    [{ kind: 'config', mutation: { unit: 'mode', authored: null } }, 'agent.tools.mode'],
-    [{ kind: 'config', mutation: { unit: 'skills', authored: null } }, 'agent.skills'],
     [{ kind: 'config', mutation: { unit: 'time', authored: null } }, 'agent.context.time'],
-    [{ kind: 'config', mutation: { unit: 'agents', authored: null } }, 'agent.agents'],
-    [{ kind: 'config', mutation: { unit: 'workflow_enabled', id: 'nightly', enabled: true } }, 'agent.workflows'],
     [{ kind: 'config', mutation: { unit: 'agent_identity', authored: null } }, 'agent_id'],
     [{ kind: 'config', mutation: { unit: 'description', authored: null } }, 'agent.description'],
-    [{ kind: 'config', mutation: { unit: 'project_guidance', authored: null } }, 'agent.agents_md'],
     [{ kind: 'config', mutation: { unit: 'approval', authored: null } }, 'approval_mode'],
     [{ kind: 'config', mutation: { unit: 'model_timeout', authored: null } }, 'model_timeout_policy'],
     [{ kind: 'config', mutation: { unit: 'tool_deadline', authored: null } }, 'tool_deadline_policy'],
@@ -142,7 +135,7 @@ it('S1-14 whole-unit semantic units use their exact whole-unit native paths', ()
   ];
   for (const [mutation, path] of paths) expect(unitProvenancePath(mutation)).toBe(path);
   expect(unitProvenance(resolvedSource({}, { 'agent.model': workspace }), paths[0][0])).toEqual({ state: 'known', origin: workspace });
-  expect(unitProvenance(resolvedSource({}, { 'providers.a': user }), paths[16][0])).toEqual({ state: 'unavailable' });
+  expect(unitProvenance(resolvedSource({}, { 'providers.a': user }), { kind: 'repair_config', document: '' })).toEqual({ state: 'unavailable' });
 });
 
 it('S1-14 a member omitted from a replaced object belongs to that winning object, never a shadowed lower field', () => {
@@ -166,7 +159,7 @@ it('S1-01/S1-02 entry ownership is named by the exact target, never by a selecto
   expect(settingsTargetKey(workspaceSettingsTarget('a', 'A'))).toBe('workspace:a');
   expect(applicationScope({ kind: 'user' })).toBe('source:user');
   expect(applicationScope({ kind: 'workspace', directory: '/w' })).toBe('source:workspace:/w');
-  expect(authoredUnit({ agent: { tools: { native: { read: 'direct', find: 'direct' } } } }, { kind: 'config', mutation: { unit: 'native_tools', authored: null } })).toEqual({ read: 'direct', find: 'direct' });
+  expect(authoredUnit({ agent: { context: { time: { enabled: true, timezone: 'UTC' } } } }, { kind: 'config', mutation: { unit: 'time', authored: null } })).toEqual({ enabled: true, timezone: 'UTC' });
 });
 
 it('S1-15 owner navigation reads the native source owners, never the application scope key', () => {
@@ -209,7 +202,7 @@ it('S1-07 connecting, loading, ready, stale and failed are distinct lifecycle st
 it('S1-14 a revision selector names the settling native document without any authored payload', () => {
   const literal: SourceMutation = { kind: 'config', mutation: { unit: 'provider', id: 'secret', authored: { protocol: 'openai_responses', base_url: 'https://native.invalid', credential: { kind: 'literal', value: 'SECRET_SENTINEL' } } } };
   const mcp: SourceMutation = { kind: 'mcp', id: 'search', authored: { definition: { type: 'stdio', command: 'search', env: { TOKEN: 'SECRET_SENTINEL' } } } };
-  const agent: SourceMutation = { kind: 'agent', name: 'reviewer', authored: { instructions: 'Inspect' } };
+  const agent: SourceMutation = { kind: 'agent', name: 'reviewer', authored: { description: 'Review', instructions: 'Inspect' } };
   const repair: SourceMutation = { kind: 'repair_config', document: '[agent]\n' };
   expect(revisionSelector(literal)).toEqual({ kind: 'config', unit: 'provider', entry: 'secret' });
   expect(revisionSelector(repair)).toEqual({ kind: 'config' });
@@ -218,7 +211,7 @@ it('S1-14 a revision selector names the settling native document without any aut
   for (const mutation of [literal, mcp, agent]) expect(JSON.stringify(revisionSelector(mutation))).not.toContain('SECRET_SENTINEL');
   const source = cfg3Source();
   source.target = { kind: 'workspace', directory: '/workspace/A' };
-  source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/workspace/.agents/agents/reviewer.toml', revision: 'agent-7', authored: {} } }];
+  source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/workspace/.agents/agents/reviewer.md', revision: 'agent-7', authored: { description: 'Review', instructions: 'Inspect' } } }];
   expect(selectedRevision(source, revisionSelector(literal))).toBe('workspace-1');
   expect(selectedRevision(source, revisionSelector(mcp))).toBe('mcp-2');
   expect(selectedRevision(source, revisionSelector(agent))).toBe('agent-7');
@@ -253,7 +246,7 @@ it('S1-15 inherited whole-file resources come from the native inventory and only
   source.prospective_resources = { definitions: [
     { family: 'mcp', name: 'search', valid: true, location: { scope: 'user', path: '/user/mcp.toml' } },
     { family: 'mcp', name: 'shadowed', valid: false, location: { scope: 'workspace', path: '/workspace/mcp.toml', shadowed: '/user/mcp.toml' } },
-    { family: 'agent', name: 'reviewer', valid: true, location: { scope: 'user', path: '/user/reviewer.toml' } },
+    { family: 'agent', name: 'reviewer', valid: true, location: { scope: 'user', path: '/user/reviewer.md' } },
   ], resource_diagnostics: [], agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [] } as never;
   expect(inheritedResources(source, 'workspace', 'mcp', []).map(entry => entry.name)).toEqual(['search']);
   expect(inheritedResources(source, 'workspace', 'agent', []).map(entry => entry.name)).toEqual(['reviewer']);

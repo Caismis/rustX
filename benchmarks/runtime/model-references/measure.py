@@ -40,18 +40,28 @@ def check(record, candidate):
         if calls[key]['name'] == 'read':
             assert all(f'línea {i:05d} 漢字 🙂 payload' in text for i in range(3998, 4001))
             continue
+        if calls[key]['name'] == 'codemode':
+            header, separator, text = text.partition('\nOutput:\n')
+            assert separator and 'Script completed\n' in header, (key, header[:160])
         receipt = json.JSONDecoder().raw_decode(text)[0]
         assert 'error' not in receipt, str(receipt)[:200]
         receipts[key] = receipt
+
     def parent(n):
         return receipts[f'call_parent_{n:02d}']
+
+    def check_resume(first, observed, resumed):
+        for field in ('agent_id', 'instance_id', 'child_conversation_id'):
+            assert first[field] == observed[field] == resumed[field]
+        for field in ('activation_id', 'native_activation_id'):
+            assert first[field] == observed[field] != resumed[field]
+        assert resumed['activation_started'] and resumed['status'] == 'completed'
+
     scenario = record['scenario']
     if scenario == 'agents':
         agent = parent(1)['agent_id']
-        assert parent(2)['agents'][0]['agent_id'] == parent(3)['agent_id'] == agent
-        assert parent(4)['activation_started'] and parent(4)['agent_id'] == parent(5)['agent_id'] == agent
-        assert parent(3)['activation_id'] != parent(5)['activation_id'] == parent(4)['activation_id']
-        assert parent(3)['status'] == parent(5)['status'] == 'completed'
+        check_resume(parent(1), parent(2)['agents'][0], parent(3))
+        assert parent(1)['status'] == 'completed' and parent(1)['message_id'] != parent(3)['message_id']
     elif scenario == 'jobs':
         job = parent(1)['job_id']
         assert job == parent(2)['jobs'][0]['id'] == parent(3)['job']['id'] == parent(4)['job']['id']
@@ -64,23 +74,32 @@ def check(record, candidate):
     else:
         assert scenario == 'compaction' and record['labels'].count('summary') == 1
         agent = parent(1)['agent_id']
-        assert agent != parent(2)['agent_id'] == parent(3)['agent_id']
+        stopped, resumed = parent(3), parent(7)
+        assert agent != parent(2)['agent_id'] and parent(2)['status'] == 'completed'
+        assert stopped['outcome'] == 'stopped'
+        assert {row['agent_id'] for row in parent(4)['agents']} == {agent, parent(2)['agent_id']}
         job = receipts['call_worker_a_01']['job_id']
-        assert [job] == parent(4)['background_job_ids']
-        assert job == parent(6)['job']['id'] == parent(7)['job']['id']
-        assert parent(6)['job']['owner_agent_id'] == agent and parent(7)['outcome'] == 'stopped'
-        assert parent(8)['activation_started'] and parent(9)['agent_id'] == agent
-        assert parent(9)['status'] == 'completed'
+        assert [job] == stopped['background_job_ids']
+        assert job == parent(5)['job']['id'] == parent(6)['job']['id']
+        assert parent(5)['job']['owner_agent_id'] == agent and parent(6)['outcome'] == 'stopped'
+        check_resume(parent(1), stopped, resumed)
     bodies = [compact(r['body']) for r in requests]
     if candidate:
+        bindings = {compact({key: row[key]})[1:-1]
+                    for receipt in receipts.values()
+                    for row in receipt.get('agents', [receipt]) if 'agent_id' in row
+                    for key in ('instance_id', 'child_conversation_id', 'native_activation_id', 'message_id')
+                    if key in row}
         for body in bodies:
+            for binding in bindings:
+                body = body.replace(compact(binding)[1:-1], '')
             leak = re.search(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|rustx-(?:bash|save)-', body)
             assert leak is None, (scenario, leak.group() if leak else None)
         for receipt in receipts.values():
             if path := receipt.get('full_output_path'):
                 assert re.search(r'/rx-[a-f0-9]{16}/e-[a-f0-9]{16}\.output$', path), path
         if scenario in ('agents', 'compaction'):
-            assert agent == 'explore_1'
+            assert agent == ('explore_1' if scenario == 'agents' else 'general_purpose_1')
         if scenario in ('jobs', 'compaction'):
             assert job == '1000'
     return {'requests': len(bodies), 'input': size(bodies),

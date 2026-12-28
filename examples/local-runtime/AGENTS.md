@@ -1,6 +1,5 @@
-# Local-runtime workspace
+# Project instructions
 
-These are the project instructions inherited by the main Agent. Subagents
-receive this chain only when their `agents_md.inherit` policy enables it; their
-explicit `.agents/agents/<name>/AGENTS.md` files are resolved and frozen by
-the parent runtime.
+Use the workspace examples to explain configuration and workflow behavior.
+Cite the files you inspect. Each delegated role receives its own Markdown
+instructions alongside the project guidance.

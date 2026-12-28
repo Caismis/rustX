@@ -41,6 +41,7 @@ pub struct CapabilityInspection {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct AgentInspection {
+    pub terminal: crate::tools::types::TerminalPolicy,
     pub identity: AgentIdentity,
     pub source: Option<std::path::PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,6 +101,7 @@ pub struct ExtensionInspection {
 #[derive(schemars::JsonSchema)]
 pub enum WorkflowInspection {
     Enabled,
+    Unprepared(Vec<WorkflowAdmissionDiagnostic>),
     Disabled(Vec<WorkflowAdmissionDiagnostic>),
 }
 
@@ -139,6 +141,7 @@ pub struct ResourceDefinition {
 impl AgentInspection {
     pub(crate) fn from_resolved(profile: &ResolvedAgentProfile, skills: &SkillSnapshot) -> Self {
         Self {
+            terminal: profile.terminal,
             declared_direct: None,
             tool_selection: profile.tool_selection.clone(),
             routes: (&profile.routes).into(),
@@ -192,32 +195,6 @@ impl AgentInspection {
                 .map(AgentProfileDiagnostic::redacted)
                 .collect(),
         }
-    }
-
-    pub(crate) fn set_root_agents(&mut self, agents: impl IntoIterator<Item = SubagentName>) {
-        use crate::capabilities::selection::RouteStatus;
-        use crate::runtime::agent_profile::{AgentScope, supervision_routes};
-
-        let agents = agents
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>();
-        let bash = self.routes.native.get("bash").is_some_and(|route| {
-            route.direct == RouteStatus::Allowed || route.script == RouteStatus::Allowed
-        });
-        let (controls, jobs) = supervision_routes(
-            bash,
-            &self.tool_selection,
-            AgentScope::Root,
-            !agents.is_empty(),
-        );
-        for name in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
-            self.routes.native.insert(name.into(), (&controls).into());
-        }
-        for name in crate::tools::native::jobs::NAMES {
-            self.routes.native.insert(name.into(), (&jobs).into());
-        }
-        self.agent_controls = Self::controls_for(|_| controls.reachable());
-        self.agents = agents.into_iter().collect();
     }
 
     fn controls_for(allowed: impl Fn(&str) -> bool) -> Vec<ToolInspection> {
@@ -406,7 +383,7 @@ impl CapabilityInspection {
                 .map(|(name, profile, source)| {
                     let mut projection = AgentInspection::from_resolved(profile, skills);
                     projection.identity = AgentIdentity::Named(name.clone());
-                    projection.source = Some(source.to_path_buf());
+                    projection.source = (!name.is_builtin()).then(|| source.to_path_buf());
                     (name.clone(), projection)
                 })
                 .collect(),
@@ -418,6 +395,14 @@ impl CapabilityInspection {
                         id.clone(),
                         match &entry.admission {
                             WorkflowAdmission::Enabled(_) => WorkflowInspection::Enabled,
+                            WorkflowAdmission::Unprepared(reasons) => {
+                                WorkflowInspection::Unprepared(
+                                    reasons
+                                        .iter()
+                                        .map(WorkflowAdmissionDiagnostic::redacted)
+                                        .collect(),
+                                )
+                            }
                             WorkflowAdmission::Disabled(reasons) => WorkflowInspection::Disabled(
                                 reasons
                                     .iter()
@@ -552,19 +537,18 @@ mod tests {
         use crate::capabilities::selection::{RouteStatus, SourceExposure};
         use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
         let source = ToolSourceId::Mcp(McpServerId::new("optional"));
-        let document = crate::toml_authoring::parse::<
-            crate::local_runtime::config::NamedAgentProfileDocument,
-        >(
-            br#"description = "Inspect"
-instructions = "Review the input"
-[tools.sources.optional]
+        let document = crate::local_runtime::config::AgentProfileDocument {
+            tools: toml::from_str(
+                r#"[sources.optional]
 exposure = "code_mode"
 selection = ["inspect", "raw.name"]
-[tools.sources.optional.tool_exposure]
+[sources.optional.tool_exposure]
 "raw.name" = "disabled"
 "#,
-        )
-        .unwrap();
+            )
+            .unwrap(),
+            ..Default::default()
+        };
         let availability =
             CapabilityAvailability::from([(source.clone(), CapabilitySourceState::Unprepared)]);
         let skills = SkillSnapshot::new(Vec::new());
@@ -628,9 +612,15 @@ selection = ["inspect", "raw.name"]
     #[test]
     fn cfg275_online_reason_and_redaction_are_owned_before_inspection() {
         let source = ToolSourceId::Mcp(McpServerId::new("optional"));
-        let document = crate::toml_authoring::parse::<crate::local_runtime::config::NamedAgentProfileDocument>(
-            b"description = 'SECRET_DESCRIPTION'\ninstructions = 'SECRET_INSTRUCTIONS'\n[tools.sources.optional]\nexposure = 'direct'\nselection = ['inspect']\n",
-        ).unwrap();
+        let document = crate::local_runtime::config::AgentProfileDocument {
+            description: "SECRET_DESCRIPTION".into(),
+            instructions: "SECRET_INSTRUCTIONS".into(),
+            tools: toml::from_str(
+                "[sources.optional]\nexposure = 'direct'\nselection = ['inspect']\n",
+            )
+            .unwrap(),
+            ..Default::default()
+        };
         let profile = document.lower().unwrap();
         let tools = crate::capabilities::AvailableToolCatalog::metadata([]);
         let skills = SkillSnapshot::new(Vec::new());

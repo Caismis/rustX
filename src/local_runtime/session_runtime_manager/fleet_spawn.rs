@@ -146,7 +146,7 @@ fn interrupt_spawn(phase: &str) {
 }
 
 impl FleetManager {
-    fn driver(&self) -> Result<Arc<SessionRuntimeManager>, String> {
+    pub(super) fn driver(&self) -> Result<Arc<SessionRuntimeManager>, String> {
         self.fleet_delivery
             .driver
             .get()
@@ -297,6 +297,7 @@ impl FleetManager {
         let destination = if let Some(revision) = proposal.template_revision {
             manager
                 .create_managed_workspace(
+                    None,
                     format!("fleet:{}", grant.membership),
                     id,
                     Some(proposal.source.id),
@@ -460,7 +461,7 @@ impl SessionRuntimeManager {
                 self.inspect_workspace_template(source.id)
                     .await
                     .map_err(|e| e.to_string())?
-                    .1,
+                    .digest,
             )
         } else {
             None

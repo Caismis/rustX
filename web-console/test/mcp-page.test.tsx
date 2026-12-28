@@ -1,4 +1,4 @@
-import {openResourceModule, openResourceRow} from './settings-harness';
+import {renderEditor, openResourceModule, openResourceRow} from './settings-harness';
 import { changeJson, readJson } from './json-editor-helpers';
 // @vitest-environment jsdom
 import {afterEach,expect,it} from 'vitest';
@@ -27,7 +27,7 @@ it('MCP has its own navigation and saves a new HTTP server before returning to t
  expect(screen.getByLabelText('Description (optional)')).toHaveProperty('value','Search the web');
  expect((screen.getByLabelText('URL') as HTMLInputElement).value).toBe('https://mcp.example.com/mcp');
  expect(writes(s)[0]).toMatchObject({target:{kind:'user'},expected_revision:'mcp-1',mutation:{kind:'mcp',id:'exa',authored:{definition:{type:'http',url:'https://mcp.example.com/mcp'}}}});
- await openSettingsPage('Extensions');
+ await openSettingsPage('Tools & Permissions');
  expect(screen.queryByRole('listitem',{name:'exa'})).toBeNull();
 });
 it('JSON import requires a supported configuration and saves only the selected identity',async()=>{
@@ -280,7 +280,7 @@ it('MCP cards only list definitions belonging to their authored scope',async()=>
  const {vi}=await import('vitest');
  const onFocus=vi.fn();
  const props={source:s.source,scope:'workspace' as const,onFocus,query:'',view:'cards' as const};
- const ui=render(<McpPage {...props}/>);
+ const ui=await renderEditor(<McpPage {...props}/>, { source:s.source,context:s.source });
  expect(screen.getByText('No MCP servers installed')).toBeTruthy();
  expect(screen.queryByRole('listitem',{name:'exa'})).toBeNull();
  expect(screen.queryByText('Inherited from user')).toBeNull();
@@ -327,6 +327,17 @@ it('JSON presents a named definition without transaction metadata and accepts bo
  expect(parseMcpJson(text).docs.definition).toEqual(value.definition);
  expect(parseMcpJson(JSON.stringify({mcpServers:{docs:value.definition}})).docs.definition).toEqual(value.definition);
  expect(text).not.toContain('retained_env');
+});
+
+it('round-trips native MCP service defaults and tool selection in the JSON editor',()=>{
+ for (const definition of [
+  {inherit:false,resources:false,paused:false,type:'stdio' as const,command:'docs',args:[],selection:['read']},
+  {inherit:false,resources:true,paused:true,type:'http' as const,url:'https://example.com/mcp',selection:[]},
+ ]) {
+  expect(parseMcpJson(formatMcpJson('docs',{definition})).docs.definition).toEqual(definition);
+ }
+ expect(()=>parseMcpJson('{"inherit":"false","command":"server"}')).toThrow('Expected a boolean');
+ expect(()=>parseMcpJson('{"inherit":true,"command":"server"}')).toThrow('Unsupported field');
 });
 
 it('JSON round-trips native permission defaults, mixed overrides, and optional tool permissions',()=>{

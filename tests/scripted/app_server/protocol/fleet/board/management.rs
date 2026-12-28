@@ -21,7 +21,7 @@ fn tool_result(f: &Fixture, id: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fleet_create_joins_the_root_and_waits_for_native_activation() {
+async fn only_user_creation_joins_the_root_and_preserves_receipts() {
     bounded(async {
         let f = Fixture::with_tool(Some("fleet")).await;
         let client = AppServerConnection::new(f.host.clone());
@@ -35,8 +35,22 @@ async fn fleet_create_joins_the_root_and_waits_for_native_activation() {
         assert!(matches!(created.outcome, NativeAttemptOutcome::Completed));
         let initial: Value = serde_json::from_str(&f.provider.request_bodies()[0]).unwrap();
         for name in NAMES {
-            assert_eq!(offers(&initial, name), name == "fleet_create", "{name}");
+            assert!(!offers(&initial, name));
         }
+        assert!(!offers(&initial, "fleet_create"));
+        assert_eq!(f.manager.fleet_list().await.unwrap().len(), 0);
+        let create = || {
+            f.manager.fleet_create(
+                &target.session_id,
+                &target.conversation_id,
+                "new-team",
+                fleet::FleetCreation {
+                    name: "Flight".into(),
+                    max_active_members: 3,
+                },
+            )
+        };
+        let outcome = create().await.unwrap();
         let fleet = team(&f).await;
         assert_eq!(fleet.name, "Flight");
         assert_eq!(fleet.max_active_members, 3);
@@ -46,38 +60,23 @@ async fn fleet_create_joins_the_root_and_waits_for_native_activation() {
         };
         assert_eq!(member.session_id, target.session_id);
         assert_eq!(member.conversation_id, target.conversation_id);
-        let mut result: Value =
-            serde_json::from_str(&tool_result(&f, "fleet_create-call")).unwrap();
-        let activation = result
-            .as_object_mut()
-            .unwrap()
-            .remove("activation")
-            .unwrap();
-        let instructions = activation.as_str().unwrap().to_lowercase();
-        assert!(instructions.contains("user") && instructions.contains("start"));
-        let outcome: FleetOutcome = serde_json::from_value(result).unwrap();
         assert_eq!(outcome.fleet_id, fleet.fleet_id);
         assert_eq!(outcome.membership_id.as_ref(), Some(&member.membership_id));
         assert_eq!(outcome.run_id, None);
 
         turn(&client, &target, &format!("fleet_create {args}")).await;
         let replay = runtime.attempt_settlement(created.ordinal).await;
-        let recovered: Value = serde_json::from_str(&tool_result(&f, "fleet_create-call")).unwrap();
-        assert_eq!(recovered["fleet_id"], fleet.fleet_id);
-        assert_eq!(recovered["membership_id"], member.membership_id);
-        let changed = json!({"operation_id":"new-team","name":"Other","max_active_members":3});
-        turn(&client, &target, &format!("fleet_create {changed}")).await;
-        let rejected = runtime.attempt_settlement(replay.ordinal).await;
-        assert!(tool_result(&f, "fleet_create-call").contains("different action"));
+        assert!(!tool_result(&f, "fleet_create-call").contains(&fleet.fleet_id));
+        assert_eq!(create().await.unwrap(), outcome);
         let next = f.provider.request_bodies().len();
         let start = json!({"operation_id":"model-start","expected_revision":fleet.revision,
             "action":{"kind":"start"}});
         turn(&client, &target, &format!("fleet_manage {start}")).await;
-        let stopped = runtime.attempt_settlement(rejected.ordinal).await;
+        let stopped = runtime.attempt_settlement(replay.ordinal).await;
         assert!(matches!(stopped.outcome, NativeAttemptOutcome::Completed));
         let request: Value = serde_json::from_str(&f.provider.request_bodies()[next]).unwrap();
         for name in NAMES {
-            assert_eq!(offers(&request, name), name == "fleet_create", "{name}");
+            assert!(!offers(&request, name));
         }
         assert_eq!(team(&f).await, fleet);
         let started = command(
@@ -186,6 +185,27 @@ async fn propose(mode: ApprovalMode, action: Action, decision: Decision) {
         json!({"operation_id":"change","expected_revision":fleet.revision,"action":change});
     f.gates[0].release();
     turn(&client, &target, &format!("fleet_manage {args}")).await;
+    let approve_script = || async {
+        if mode == ApprovalMode::Automatic {
+            owner.pending_published.notified().await;
+            let pending = owner.pending_snapshot().remove(0);
+            assert!(
+                matches!(pending.kind, InteractionKind::Approval { tool_name, .. } if tool_name == "codemode")
+            );
+            owner
+                .respond_async(
+                    &pending.id,
+                    InteractionResponse::Approval {
+                        decision: ApprovalDecision::Allow,
+                    },
+                )
+                .await
+                .unwrap();
+            return Some(pending.id);
+        }
+        None
+    };
+    let script_id = approve_script().await;
     tokio::select! {
         () = owner.pending_published.notified() => {}
         settlement = runtime.attempt_settlement(0) => panic!("{mode:?} {action:?} settled without approval: {settlement:?}"),
@@ -193,6 +213,7 @@ async fn propose(mode: ApprovalMode, action: Action, decision: Decision) {
     let pending = owner.pending_snapshot().remove(0);
     let InteractionKind::Approval {
         tool_name,
+        invocation_id,
         approval_mode,
         arguments,
         ..
@@ -201,6 +222,10 @@ async fn propose(mode: ApprovalMode, action: Action, decision: Decision) {
         panic!("management approval")
     };
     assert_eq!(tool_name, "fleet_manage");
+    assert!(
+        matches!(invocation_id, crate::tools::types::ToolInvocationId::Programmatic { attempt_id, .. }
+        if Some(&attempt_id) == pending.execution.attempt_id())
+    );
     assert_eq!(approval_mode, mode);
     let affected = matches!(action, Action::SetEdge).then_some(&edge);
     args["review"] = json!({"fleet_id":fleet.fleet_id,"run_id":fleet.run_id,"name":"Flight",
@@ -229,13 +254,19 @@ async fn propose(mode: ApprovalMode, action: Action, decision: Decision) {
         },
     )
     .await;
-    let ServerMessage::Request(request) = client.next_server_message().await.unwrap() else {
-        panic!("approval request")
+    let request = loop {
+        let ServerMessage::Request(request) = client.next_server_message().await.unwrap() else {
+            continue;
+        };
+        let ServerRequestMethod::Interaction { interaction, .. } = &request.call else {
+            panic!("interaction")
+        };
+        if Some(&interaction.request_id) == script_id.as_ref() {
+            continue;
+        }
+        assert_eq!(interaction.request_id, pending.id);
+        break request;
     };
-    let ServerRequestMethod::Interaction { interaction, .. } = request.call else {
-        panic!("interaction")
-    };
-    assert_eq!(interaction.request_id, pending.id);
     let mut expected = fleet.clone();
     if matches!(decision, Decision::RestartThenAllow) {
         command(
@@ -307,8 +338,14 @@ async fn propose(mode: ApprovalMode, action: Action, decision: Decision) {
                 settlement.outcome,
                 NativeAttemptOutcome::Completed
             ));
-            let outcome: FleetOutcome =
-                serde_json::from_str(&tool_result(&f, "fleet_manage-call")).unwrap();
+            let outcome: FleetOutcome = serde_json::from_str(
+                tool_result(&f, "fleet_manage-call")
+                    .split_once("Output:")
+                    .unwrap()
+                    .1
+                    .trim(),
+            )
+            .unwrap();
             assert_eq!(outcome.fleet_id, fleet.fleet_id);
             assert_ne!(current.revision, fleet.revision);
             if !matches!(action, Action::Stop) {
@@ -335,10 +372,17 @@ async fn propose(mode: ApprovalMode, action: Action, decision: Decision) {
                     assert_eq!(current.edges, [edge]);
                     args.as_object_mut().unwrap().remove("review");
                     turn(&client, &target, &format!("fleet_manage {args}")).await;
+                    let _ = approve_script().await;
                     let retry = runtime.attempt_settlement(settlement.ordinal).await;
                     assert!(matches!(retry.outcome, NativeAttemptOutcome::Completed));
-                    let replay: FleetOutcome =
-                        serde_json::from_str(&tool_result(&f, "fleet_manage-call")).unwrap();
+                    let replay: FleetOutcome = serde_json::from_str(
+                        tool_result(&f, "fleet_manage-call")
+                            .split_once("Output:")
+                            .unwrap()
+                            .1
+                            .trim(),
+                    )
+                    .unwrap();
                     assert_eq!(replay, outcome);
                     assert_eq!(team(&f).await, current);
                 }
@@ -409,4 +453,62 @@ async fn fleet_manage_approval_cannot_cross_a_restart() {
     for mode in MODES {
         bounded(propose(mode, Action::SetEdge, Decision::RestartThenAllow)).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_spawn_reviews_elevation_and_extra_edges_before_rechecking_revision() {
+    bounded(async {
+        let f = Fixture::with_tool(Some("fleet")).await;
+        let client = AppServerConnection::new(f.host.clone());
+        initialize(&client).await;
+        let fleet = running(&f, &client).await;
+        let stop = CancellationToken::new();
+        let _guard = stop.clone().drop_guard();
+        let manager = f.manager.clone();
+        let cancellation = stop.clone();
+        let driver = tokio::spawn(async move { manager.run_fleet_driver(cancellation).await });
+        while f.manager.fleet_delivery.driver.get().is_none() {
+            tokio::task::yield_now().await;
+        }
+        let target = attach(&client, &f, 0).await;
+        let runtime = f.manager.configuration_runtime(&target.session_id).unwrap();
+        let owner = runtime.interaction_test_owner();
+        let peer = fleet.members.iter().find(|m| m.session_id != target.session_id).unwrap();
+        let args = json!({
+            "operation_id":"recruit",
+            "expected_revision":fleet.revision,
+            "name":"Inspector",
+            "brief":"Inspect the manifest",
+            "approval_mode":"full_access",
+            "outgoing":[peer.membership_id]
+        });
+        f.gates[0].release();
+        turn(&client, &target, &format!("fleet_spawn {args}")).await;
+        tokio::select! {
+            () = owner.pending_published.notified() => {}
+            settled = runtime.attempt_settlement(0) => panic!("missing spawn approval {settled:?}: {}",tool_result(&f,"fleet_spawn-call")),
+        }
+        let pending = owner.pending_snapshot().remove(0);
+        let InteractionKind::Approval { invocation_id, tool_name, arguments, .. } = pending.kind else {panic!("expected approval")};
+        assert_eq!(tool_name,"fleet_spawn");
+        assert!(matches!(invocation_id, crate::tools::types::ToolInvocationId::Programmatic { .. }));
+        assert_eq!(arguments["review"]["target_mode"],"full_access");
+        assert_eq!(arguments["review"]["outgoing"],args["outgoing"]);
+        assert_eq!(team(&f).await,fleet);
+        command(&client,"change-limit",FleetAction::SetLimit {
+            fleet_id:fleet.fleet_id.clone(),
+            expected_revision:fleet.revision.clone(),
+            max_active_members:5,
+        }).await;
+        let changed = team(&f).await;
+        owner.respond_async(&pending.id, InteractionResponse::Approval { decision: ApprovalDecision::Allow }).await.unwrap();
+        runtime.attempt_settlement(0).await;
+        assert_eq!(team(&f).await,changed);
+        let result = tool_result(&f,"fleet_spawn-call");
+        assert!(result.contains("Fleet changed"), "{result}");
+        stop.cancel();
+        driver.await.unwrap();
+        drop(runtime);
+        f.close().await;
+    }).await;
 }

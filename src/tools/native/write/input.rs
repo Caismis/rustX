@@ -5,8 +5,7 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(in crate::tools::native) struct WriteInput<'a> {
-    /// A relative path resolved against the execution cwd, or an absolute
-    /// path on the Client filesystem.
+    /// Client path, absolute or relative to the execution cwd.
     pub path: &'a str,
     /// Complete UTF-8 text or a sealed text artifact from this conversation.
     #[serde(borrow)]

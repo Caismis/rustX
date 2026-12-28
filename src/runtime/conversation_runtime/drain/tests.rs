@@ -34,6 +34,9 @@ async fn sibling_mcp_settlement_failures_aggregate_through_one_runtime_drain() {
             },
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         }
@@ -1799,6 +1802,7 @@ async fn abandoned_subagent_publication_cannot_hide_unproven_physical_settlement
                     task: "unproven child with abandoned publication".into(),
                     context: None,
                     origin: AgentActivationOrigin::CreationTool {
+                        delivery: None,
                         invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                             call_id: ToolCallId::new("unproven-abandoned-create"),
                         },
@@ -1913,6 +1917,7 @@ async fn runtime_shutdown_rejects_unproven_child_physical_settlement() {
                     task: "Exercise failed physical settlement".into(),
                     context: None,
                     origin: AgentActivationOrigin::CreationTool {
+                        delivery: None,
                         invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                             call_id: ToolCallId::new("unproven-create"),
                         },
@@ -2097,8 +2102,6 @@ fn foreground_bash_script(command: &str) -> Vec<FakeStep> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runtime_shutdown_waits_for_foreground_process_terminality() {
     use crate::runtime::types::ConversationLifecycleState;
-    use crate::tools::native::{register_subagent_child_tools, subagent_child_definition};
-    use crate::tools::types::ToolInvocationPolicy;
     use std::io::Write as _;
     use tokio::io::unix::AsyncFd;
 
@@ -2111,16 +2114,13 @@ async fn runtime_shutdown_waits_for_foreground_process_terminality() {
     let mut release = open_bash_test_fifo(&workspace.join("release"));
     let command = "trap 'printf T > events; read -r _ < release; exit 0' TERM; \
                    printf '%s\\n' \"$$\" > bash.pid; printf R > events; while :; do sleep 30; done";
-    let definition =
-        subagent_child_definition("bash", ToolInvocationPolicy::default()).expect("native Bash");
-    let mut registry = ToolRegistry::new();
-    register_subagent_child_tools(&mut registry, &[definition]).expect("native Bash registration");
     let (runtime, _model) = headless_runtime_with_options(
         &dir,
         vec![foreground_bash_script(command), one_turn_script()],
-        Some(registry),
+        None,
         None,
         HeadlessRuntimeOptions {
+            with_native_bash: true,
             execution_scope: Some(execution.scope.clone()),
             ..HeadlessRuntimeOptions::default()
         },
@@ -2670,6 +2670,7 @@ async fn shutdown_waits_for_reserved_resume_physical_and_durable_rollback() {
             task: "initial".into(),
             context: None,
             origin: AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("initial"),
                 },

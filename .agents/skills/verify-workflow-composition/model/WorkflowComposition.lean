@@ -1,5 +1,15 @@
 namespace WorkflowComposition
 
+def ready (checked total : Nat) (missing : Bool) :=
+  decide (checked = total) && !missing
+
+theorem whole_graph (checked total : Nat) (missing : Bool)
+    (h : ready checked total missing = true) :
+    checked = total ∧ missing = false := by
+  simpa [ready] using h
+
+#print axioms whole_graph
+
 def admit (steps agents maxSteps maxAgents : Nat) (agent : Bool) :=
   if steps < maxSteps ∧ (agent = false ∨ agents < maxAgents) then
     (steps + 1, if agent then agents + 1 else agents)

@@ -117,6 +117,7 @@ struct Fixture {
     shutdown: tokio_util::sync::CancellationToken,
     _temp: tempfile::TempDir,
     tools: ConversationToolRuntime,
+    invocation: ToolInvocationId,
     app_resources: Option<crate::runtime::permission::ResourcePermissionValue>,
 }
 
@@ -163,6 +164,9 @@ impl Fixture {
         )
         .unwrap();
         Self {
+            invocation: ToolInvocationId::Agent {
+                call_id: ToolCallId::new("catalog-call"),
+            },
             app_resources: None,
             peer,
             binding: McpServerBinding {
@@ -173,6 +177,9 @@ impl Fixture {
                 },
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             },
@@ -247,6 +254,10 @@ impl Fixture {
         );
         let (definition, executor) = &entries[0];
         let mut context = self.context(signal);
+        let output = crate::tools::invocation::ProgrammaticOutput::new();
+        if matches!(self.invocation, ToolInvocationId::Programmatic { .. }) {
+            context.programmatic_output = Some(&output);
+        }
         if let Some(permission) = self.app_resources {
             let binding = crate::tools::mcp::McpResourceBinding::new(generation.binding())
                 .with_permissions(
@@ -272,9 +283,7 @@ impl Fixture {
         let result = executor
             .start(
                 ToolInvocation {
-                    id: ToolInvocationId::Agent {
-                        call_id: ToolCallId::new("catalog-call"),
-                    },
+                    id: self.invocation.clone(),
                     tool_id: definition.id.clone(),
                     tool_name: definition.name.clone(),
                     mode: ToolInvocationMode::Foreground,
@@ -518,6 +527,57 @@ async fn acquired_catalog_waiters_share_one_complete_live_discovery() {
     assert_eq!(*fixture.peer.lists.borrow(), 1);
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 0);
     assert_eq!(connection.close().await, [] as [std::string::String; 0]);
+}
+
+fn script_invocation() -> ToolInvocationId {
+    use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use crate::runtime::identity::{AttemptId, MessageId};
+    ToolInvocationId::Programmatic {
+        attempt_id: AttemptId::new("attempt"),
+        parent: ToolCallOccurrenceRef::new(MessageId::new("script"), ContentBlockIndex::new(0)),
+        child_sequence: 1,
+    }
+}
+
+#[tokio::test]
+async fn revocation_and_regrant_before_enqueue_refuses_old_owner() {
+    for invocation in [
+        ToolInvocationId::Agent {
+            call_id: ToolCallId::new("catalog-call"),
+        },
+        script_invocation(),
+        ToolInvocationId::Workflow {
+            node: Box::new(crate::runtime::workflow::test_instance("review", "inspect")),
+            retry: 0,
+        },
+    ] {
+        let mut fixture = Fixture::new().await;
+        fixture.invocation = invocation;
+        let connection = fixture.connection();
+        let expected = connection.discover_catalog().await.unwrap().remove(0);
+        let pause = Arc::new(crate::tools::mcp::test_sync::ConnectOwnershipPause::default());
+        *connection.catalog.validated_pause.lock().unwrap() = Some(pause.clone());
+        let execution = fixture.execute(connection.clone(), expected);
+        tokio::pin!(execution);
+        tokio::select! {
+            _ = &mut execution => panic!("validation checkpoint is held"),
+            () = pause.wait_entered() => {},
+        }
+        {
+            let _commit = connection.reconnect.as_ref().unwrap().invalidation.lock();
+            connection.retire_activation();
+        }
+        let replacement = fixture.connection();
+        let fresh = replacement.discover_catalog().await.unwrap().remove(0);
+        pause.release();
+        assert!(matches!(
+            execution.await.status,
+            crate::tools::types::ToolExecutionStatus::Failed { .. }
+        ));
+        assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 0);
+        fixture.execute(replacement, fresh).await;
+        assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[tokio::test]
@@ -1039,6 +1099,7 @@ async fn hook_mcp_leases_exact_contract_and_preserves_the_full_structured_reply(
 async fn app_view_is_bound_to_the_declared_tool_and_resource_grant() {
     use crate::runtime::permission::ResourcePermissionValue::{Allow, Ask, Default, Deny};
     let mut fixture = Fixture::new().await;
+    fixture.invocation = script_invocation();
     let mut meta = rmcp::model::MetaObject::new();
     meta.0.insert(
         "ui".into(),

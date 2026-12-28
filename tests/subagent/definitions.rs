@@ -2,17 +2,15 @@ use crate::launch_fixture::LaunchFixture;
 use rustx::durable::{CanonicalStore, JournalStore};
 use std::sync::Arc;
 
-use rustx::capabilities::{CapabilitySourceState, ToolSourceId};
 use rustx::local_runtime::composition::{LocalConversationRuntime, LocalRuntimeDependencies};
 use rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
 use rustx::model::invocation::ModelBindingRegistry;
 use rustx::model::session::SessionModelConfig;
 use rustx::runtime::RuntimeResourceSnapshot;
 use rustx::runtime::subagent::{
-    NamedAgentDefinitionDigest, ResolvedSubagentSpec, ResolvedSubagentTool, SubagentName,
-    SubagentResolution, SubagentResolutionError, SubagentResolver,
+    ResolvedSubagentSpec, ResolvedSubagentTool, SubagentName, SubagentResolution,
+    SubagentResolutionError, SubagentResolver,
 };
-use rustx::runtime_client::settings::EffectivePlugins;
 
 const KEY_ENV: &str = "RUSTX_ISSUE144_KEY";
 
@@ -79,8 +77,6 @@ fn resolve(
         agent: name,
         attempt_model,
         models,
-
-        invocation: None,
     })
 }
 
@@ -97,30 +93,17 @@ impl Lab {
         let lab = Self {
             dir: tempfile::tempdir().expect("lab directory"),
         };
-        for profile in ["explore", "research", "pinned", "isolated"] {
-            std::fs::create_dir_all(lab.workspace().join(format!(".agents/agents/{profile}")))
-                .expect("subagent resources");
-        }
-        std::fs::write(
-            lab.subagent_file("explore", "instructions.md"),
-            "Explore the shared workspace read-only.\n",
-        )
-        .expect("explore instructions");
+        std::fs::create_dir_all(lab.workspace()).unwrap();
         std::fs::write(
             lab.workspace().join("AGENTS.md"),
             "workspace instructions\n",
         )
-        .expect("AGENTS.md");
+        .unwrap();
         std::fs::write(
-            lab.subagent_file("explore", "AGENTS.md"),
-            "explicit agent instructions\n",
+            lab.root().join("rustx.toml"),
+            format!("[agent.model]\nmodel = 'local/model-a'\n{MODELS}"),
         )
-        .expect("agent AGENTS.md");
-        std::fs::write(
-            lab.subagent_file("explore", "EXTRA.md"),
-            "second explicit file\n",
-        )
-        .expect("second agent AGENTS.md");
+        .unwrap();
         lab
     }
 
@@ -132,50 +115,18 @@ impl Lab {
         self.root().join("workspace")
     }
 
-    fn subagent_file(&self, profile: &str, file: &str) -> std::path::PathBuf {
-        if file == "instructions.md" {
-            self.workspace()
-                .join(".agents/agents")
-                .join(format!("{profile}.toml"))
-        } else {
-            self.workspace()
-                .join(".agents/agents")
-                .join(profile)
-                .join(file)
-        }
-    }
-
-    fn write_config(&self, subagents: &serde_json::Value) {
-        self.write_config_with_tools(subagents, &["read"]);
-    }
-
-    fn write_config_with_tools(&self, subagents: &serde_json::Value, builtin_tools: &[&str]) {
-        let mut subagents = subagents.clone();
-        let definition_names = subagents
-            .get("roles")
-            .and_then(serde_json::Value::as_object)
-            .map_or_default(|definitions| {
-                definitions
-                    .keys()
-                    .map(|name| serde_json::Value::String(name.clone()))
-                    .collect::<Vec<_>>()
-            });
-        if let Some(document) = subagents.as_object_mut() {
-            document
-                .entry("agents".to_owned())
-                .or_insert_with(|| serde_json::Value::Array(definition_names));
-        }
-        let root_agents = subagents.as_object_mut().unwrap().remove("agents").unwrap();
-        crate::launch_fixture::write_roles(&self.workspace(), &mut subagents);
-        let document = serde_json::json!({"agent_id": "agent-issue144", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "tools": {"mode":"direct", "native": builtin_tools.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}, "skills": "all", "agents": root_agents}});
+    fn role(&self, name: &str, capabilities: &str) -> std::path::PathBuf {
+        let directory = self.workspace().join(".agents/agents");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(format!("{name}.md"));
         std::fs::write(
-            self.root().join("rustx.toml"),
+            &path,
             format!(
-                "{}\n{MODELS}",
-                toml::to_string_pretty(&document).expect("config document")
+                "---\ndescription: Review\ncapabilities: {capabilities}\n---\nReview the task."
             ),
         )
-        .expect("rustx.toml");
+        .unwrap();
+        path
     }
 
     fn write_skill(&self, name: &str, description: &str) {
@@ -206,46 +157,50 @@ impl Lab {
 }
 
 #[tokio::test]
-async fn an_empty_named_agent_catalog_exposes_no_subagent_tool() {
+async fn clean_workspace_has_two_immutable_roles_without_creating_files() {
     let lab = Lab::new();
-    lab.write_config(&serde_json::json!({
-        "max_concurrent": 4,
-        "roles": {},
-    }));
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
-    let capability = resources.capability();
-
-    assert!(
-        capability
-            .available_tools()
-            .definitions()
-            .iter()
-            .all(|definition| definition.name != "subagent"),
-        "an unsatisfiable intrinsic is absent from availability, not merely inactive"
+    assert_eq!(resources.delegatable_agents().len(), 2);
+    assert!(!lab.workspace().join(".agents/agents").exists());
+    let read = resolve(
+        &resources,
+        &agent("explore"),
+        &inherited_model(),
+        &model_registry(),
+    )
+    .unwrap();
+    let mut names = read.tool_names();
+    names.sort_unstable();
+    assert_eq!(names, ["find", "grep", "ls", "read"]);
+    assert!(read.materialization.is_empty());
+    assert!(read.resource_sources.is_empty());
+    assert_eq!(
+        read.skills,
+        [] as [rustx::runtime::subagent::ResolvedSubagentSkill; 0]
     );
-    assert!(
-        capability
-            .tool_registry()
-            .definitions()
-            .iter()
-            .all(|definition| definition.name != "subagent"),
-        "the frozen model-facing registry cannot advertise an invocation that always fails"
+    assert!(read.selection.hooks.is_empty());
+    for name in ["write", "edit", "bash", "present", "ask_user_question"] {
+        assert!(!read.selection.routes.native[name].reachable());
+    }
+    let inherited = SessionModelConfig::of(ModelRef::parse("local/model-b").unwrap());
+    let general = resolve(
+        &resources,
+        &SubagentName::general_purpose(),
+        &inherited,
+        &model_registry(),
+    )
+    .unwrap();
+    assert_eq!(general.model.configured, inherited);
+    assert!(general.tool_names().contains(&"bash"));
+    assert!(!general.tool_names().contains(&"grep"));
+    assert_ne!(general.definition_digest, read.definition_digest);
+    assert_eq!(
+        read,
+        serde_json::from_slice::<ResolvedSubagentSpec>(&serde_json::to_vec(&read).unwrap())
+            .unwrap()
     );
-}
-
-fn explore(builtin: &[&str]) -> serde_json::Value {
-    serde_json::json!({
-        "max_concurrent": 4,
-        "roles": {
-            "explore": {
-                "description": "Read-only repository exploration.",
-
-                "tools": {"native": builtin.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()},
-            }
-        },
-        "agents": ["explore"]
-    })
+    product.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -254,26 +209,26 @@ async fn profile_edits_and_removal_affect_only_new_admissions() {
     let admit = |resources: &RuntimeResourceSnapshot| {
         resolve(
             resources,
-            &agent("explore"),
+            &agent("reviewer"),
             &inherited_model(),
             &model_registry(),
         )
     };
-    lab.write_config(&explore(&["read"]));
+    lab.role("reviewer", "[read]");
     let first = lab.compose().await;
     let initial = first.runtime().runtime_resources();
     let retained = admit(&initial).unwrap();
-    assert_eq!(retained.tool_names(), ["read"]);
-    lab.write_config(&explore(&["ls"]));
+    assert!(retained.tool_names().contains(&"read"));
+    let path = lab.role("reviewer", "[]");
     let mut paths = lab.paths();
     paths.runtime_root = lab.root().join("edited-runtime");
     let edited = paths.compose(&dependencies()).await.unwrap();
     let next = edited.runtime().runtime_resources();
     let fresh = admit(&next).unwrap();
-    assert_eq!(fresh.tool_names(), ["ls"]);
+    assert_eq!(fresh.tool_names(), [] as [&str; 0]);
     assert_ne!(fresh.profile_digest(), retained.profile_digest());
-    lab.write_config(&serde_json::json!({"max_concurrent": 4, "roles": {}}));
-    assert!(!lab.subagent_file("explore", "instructions.md").exists());
+    assert_ne!(fresh.definition_digest, retained.definition_digest);
+    std::fs::remove_file(path).unwrap();
     paths.runtime_root = lab.root().join("removed-runtime");
     let removed = paths.compose(&dependencies()).await.unwrap();
     assert!(matches!(
@@ -285,445 +240,6 @@ async fn profile_edits_and_removal_affect_only_new_admissions() {
     removed.shutdown().await.unwrap();
     edited.shutdown().await.unwrap();
     first.shutdown().await.unwrap();
-}
-
-fn digest_of(resources: &RuntimeResourceSnapshot, name: &str) -> NamedAgentDefinitionDigest {
-    resources
-        .subagents()
-        .get(&agent(name))
-        .expect("the generation admits the agent")
-        .digest()
-        .clone()
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn only_named_catalog_definitions_are_admitted() {
-    let lab = Lab::new();
-    std::fs::write(
-        lab.workspace().join(".agents/agents/research.toml"),
-        "Research broadly.\n",
-    )
-    .expect("research instructions");
-    lab.write_config(&serde_json::json!({
-        "max_concurrent": 2,
-        "roles": {
-            "research": {
-                "description": "Deep research.",
-
-            },
-            "explore": {
-                "description": "Read-only repository exploration.",
-
-                "tools": {"native": {"read": "direct", "grep": "direct"}},
-            }
-        }
-    }));
-    let product = lab.compose().await;
-    let resources = product.runtime().runtime_resources();
-    let catalog = resources.subagents();
-
-    assert_eq!(
-        catalog
-            .names()
-            .into_iter()
-            .map(SubagentName::as_str)
-            .collect::<Vec<_>>(),
-        vec!["explore", "research"],
-        "the catalog is keyed by canonical name, in canonical order"
-    );
-    let explore = catalog.get(&agent("explore")).expect("explore is admitted");
-    assert_eq!(
-        explore.instructions(),
-        "Explore the shared workspace read-only.\n"
-    );
-    assert!(
-        explore.digest().as_str().starts_with("sha256:"),
-        "every admitted definition carries a deterministic digest"
-    );
-    assert!(
-        catalog.get(&agent("nonexistent")).is_none(),
-        "nothing but an admitted definition is reachable"
-    );
-
-    let description = product
-        .runtime()
-        .runtime_resources()
-        .capability()
-        .tool_registry()
-        .definitions()
-        .into_iter()
-        .find(|definition| definition.name == "subagent")
-        .expect("the subagent intrinsic is active")
-        .description;
-    assert!(description.contains("- explore: Read-only repository exploration."));
-    assert!(description.contains("- research: Deep research."));
-    assert!(
-        !description.contains("profile"),
-        "no hard-coded profile prose survives: {description}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_child_may_select_a_capability_that_is_available_but_inactive_for_the_parent() {
-    let lab = Lab::new();
-    lab.write_config_with_tools(&explore(&["grep", "find"]), &["read"]);
-    let product = lab.compose().await;
-    let resources = product.runtime().runtime_resources();
-
-    let mut active = resources
-        .capability()
-        .tool_registry()
-        .names()
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    active.sort();
-    let available = resources
-        .capability()
-        .available_tools()
-        .definitions()
-        .into_iter()
-        .map(|definition| definition.name)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        active,
-        [
-            "interrupt_agent",
-            "job_kill",
-            "job_list",
-            "job_output",
-            "list_agents",
-            "read",
-            "send_message",
-            "subagent",
-            "wait_agent",
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-        "the parent's active ordinary projection is deliberately narrow"
-    );
-    assert!(
-        !available.iter().any(|name| name == "todo_write"),
-        "and the extension Tool is not an ordinary available capability, which is why \
-         no selection surface can name it"
-    );
-    assert!(available.contains(&"grep".to_owned()) && available.contains(&"find".to_owned()));
-
-    let resolved = resolve(
-        &resources,
-        &agent("explore"),
-        &inherited_model(),
-        &model_registry(),
-    )
-    .expect("an inactive-but-available capability is legal for a named child");
-    let mut names = resolved.tool_names();
-    names.sort_unstable();
-    assert_eq!(names, vec!["find", "grep"]);
-    assert!(
-        !names.contains(&"read"),
-        "a definition narrows authority; it never inherits the parent's active set"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn statically_invalid_child_references_fail_admission_closed() {
-    let lab = Lab::new();
-    lab.write_config(&explore(&["not_a_builtin"]));
-    let error = lab.paths().try_resolve().unwrap_err();
-    assert!(error.contains("not_a_builtin"), "{error}");
-    for (subagents, expected) in [
-        (
-            serde_json::json!({
-                "max_concurrent": 4,
-                "roles": {"explore": {
-                    "description": "d",
-
-                    "tools": {"sources": {"unconfigured": {"exposure":"direct","selection":["anything"]}}},
-                }}
-            }),
-            "source:unconfigured/anything",
-        ),
-        (
-            serde_json::json!({
-                "max_concurrent": 4,
-                "roles": {"explore": {
-                    "description": "d",
-
-                    // A managed Python package (Issue #174) crosses as its
-                    // synthesized MCP server (`python:<folder>`); one that
-                    // does not exist is statically invalid.
-                    "tools": {"sources": {"python:symbols": {"exposure":"direct","selection":["not_a_real_tool"]}}},
-                }}
-            }),
-            "source:python:symbols/not_a_real_tool",
-        ),
-        (
-            serde_json::json!({
-                "max_concurrent": 4,
-                "roles": {"explore": {
-                    "description": "d",
-
-                    "model": {"model": "local/model-missing"},
-                }}
-            }),
-            "local/model-missing",
-        ),
-        (
-            serde_json::json!({
-                "max_concurrent": 4,
-                "roles": {"explore": {
-                    "description": "d",
-
-                    "skills": ["no-such-skill"],
-                }}
-            }),
-            "no-such-skill",
-        ),
-    ] {
-        let lab = Lab::new();
-        lab.write_config(&subagents);
-        let product = lab.paths().compose(&dependencies()).await.unwrap();
-        let resources = product.runtime().runtime_resources();
-        if expected == "local/model-missing" {
-            assert!(
-                resources.delegatable_agents().is_empty(),
-                "the missing model makes the role unavailable for delegation"
-            );
-        }
-        let result = resolve(
-            &resources,
-            &agent("explore"),
-            &inherited_model(),
-            &model_registry(),
-        );
-        assert!(
-            result.is_err(),
-            "selected invalid child reference fails at admission: {expected}"
-        );
-        product.shutdown().await.unwrap();
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn recursive_and_execution_selections_are_rejected_at_admission() {
-    {
-        let capability = "subagent";
-        let lab = Lab::new();
-        lab.write_config(&explore(&[capability]));
-        let error = lab.paths().try_resolve().unwrap_err();
-        assert!(
-            error.contains(capability),
-            "the refusal names {capability}: {error}"
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_explicit_ask_user_selection_is_admitted_for_a_child() {
-    let lab = Lab::new();
-    lab.write_config(&explore(&["ask_user_question"]));
-    (lab.paths())
-        .compose(&dependencies())
-        .await
-        .expect("ask_user_question is a routed child capability when explicitly selected");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_named_agent_only_source_remains_unprepared_until_child_admission() {
-    let lab = Lab::new();
-    let mut document = serde_json::json!({"agent_id": "agent-issue144", "mcp_servers": {
-            "offline": {"type": "stdio", "command": "missing-rustx-issue144-mcp"}
-        }, "subagents": {"max_concurrent": 4, "roles": {"explore": {"description": "Read-only repository exploration.", "tools": {"sources": {"offline": {"exposure":"direct","selection":["get_issue"]}}}}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"native": {"read": "direct"}}, "agents": ["explore"]}});
-    if let Some(mcp) = document.as_object_mut().unwrap().remove("mcp_servers") {
-        crate::launch_fixture::write_mcp(&lab.workspace(), &mcp);
-    }
-    crate::launch_fixture::write_roles(&lab.workspace(), &mut document["subagents"]);
-    std::fs::write(
-        lab.root().join("rustx.toml"),
-        format!("{}\n{MODELS}", toml::to_string_pretty(&document).unwrap()),
-    )
-    .expect("rustx.toml");
-
-    let product = lab.compose().await;
-    let resources = product.runtime().runtime_resources();
-    assert!(
-        matches!(
-            resources.capability_availability().get(&ToolSourceId::Mcp(
-                rustx::runtime::identity::McpServerId::new("offline")
-            )),
-            Some(CapabilitySourceState::Unprepared)
-        ),
-        "the source remains inert: {:?}",
-        resources.capability_availability()
-    );
-    assert!(resources.subagents().get(&agent("explore")).is_some());
-
-    let error = resolve(
-        &resources,
-        &agent("explore"),
-        &inherited_model(),
-        &model_registry(),
-    )
-    .expect_err("an inert catalog cannot manufacture prepared child capabilities");
-    assert!(matches!(
-        error,
-        rustx::runtime::subagent::SubagentResolutionError::InvalidProfile {
-            diagnostic: rustx::runtime::agent_profile::AgentProfileDiagnostic::Tool(
-                rustx::capabilities::selection::ToolSelectionError::SourceUnavailable {
-                    reason: rustx::capabilities::selection::SourceResolutionFailure::Unprepared,
-                    ..
-                }
-            )
-        }
-    ));
-    product.shutdown().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn model_semantics_inherit_the_invoking_attempt_or_freeze_the_explicit_selection() {
-    let lab = Lab::new();
-    std::fs::write(
-        lab.workspace().join(".agents/agents/pinned.toml"),
-        "Run on the pinned model.\n",
-    )
-    .expect("pinned instructions");
-    lab.write_config(&serde_json::json!({
-        "max_concurrent": 4,
-        "roles": {
-            "explore": {
-                "description": "Inherits the invoking attempt's model.",
-
-            },
-            "pinned": {
-                "description": "Runs on its own model.",
-
-                "model": {"model": "local/model-b"},
-            }
-        }
-    }));
-    let product = lab.compose().await;
-    let resources = product.runtime().runtime_resources();
-    let registry = model_registry();
-
-    let attempt_model =
-        SessionModelConfig::of(ModelRef::parse("local/model-b").expect("model reference"));
-    let inheriting = resolve(&resources, &agent("explore"), &attempt_model, &registry)
-        .expect("the inheriting agent resolves");
-    assert_eq!(
-        inheriting.model.primary.model.to_string(),
-        "local/model-b",
-        "a default child model is the invoking attempt's frozen model"
-    );
-    assert_eq!(
-        inheriting.model.configured.model.to_string(),
-        "local/model-b"
-    );
-
-    let pinned = resolve(
-        &resources,
-        &agent("pinned"),
-        &SessionModelConfig::of(ModelRef::parse("local/model-a").expect("model reference")),
-        &registry,
-    )
-    .expect("the pinned agent resolves");
-    assert_eq!(pinned.model.primary.model.to_string(), "local/model-b");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_skill_allowlist_is_exact_and_preserves_progressive_disclosure() {
-    let lab = Lab::new();
-    lab.write_skill("alpha", "the first skill");
-    lab.write_skill("beta", "the second skill");
-    lab.write_config(&serde_json::json!({
-        "max_concurrent": 4,
-        "roles": {"explore": {
-            "description": "Read-only repository exploration.",
-
-            "skills": ["alpha"],
-        }}
-    }));
-    let product = lab.compose().await;
-    let resources = product.runtime().runtime_resources();
-
-    let parent_catalog = resources.skill_catalog().expect("the parent Skill catalog");
-    assert!(parent_catalog.contains("alpha") && parent_catalog.contains("beta"));
-
-    let resolved = resolve(
-        &resources,
-        &agent("explore"),
-        &inherited_model(),
-        &model_registry(),
-    )
-    .expect("the allowlist resolves");
-    assert_eq!(
-        resolved
-            .skills
-            .iter()
-            .map(|skill| skill.catalog_entry.name.clone())
-            .collect::<Vec<_>>(),
-        vec!["alpha".to_owned()],
-        "an unselected Skill is absent from the child-visible catalog"
-    );
-    let entry = &resolved.skills[0].catalog_entry;
-    assert_eq!(entry.description, "the first skill");
-    assert!(
-        entry.location.ends_with("SKILL.md"),
-        "the child receives the Skill's host location, not its body"
-    );
-    assert!(
-        !serde_json::to_string(&resolved.skills)
-            .expect("serialize the frozen catalog")
-            .contains("alpha body"),
-        "no SKILL.md body is preloaded into the frozen specification"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_frozen_specification_preserves_exact_builtin_identity_through_serialization() {
-    let lab = Lab::new();
-    let mut config = explore(&["read", "grep"]);
-    config["roles"]["explore"]["timeout_seconds"] = serde_json::json!(30);
-    lab.write_config(&config);
-    let product = lab.compose().await;
-    let resources = product.runtime().runtime_resources();
-    let resolved = resolve(
-        &resources,
-        &agent("explore"),
-        &inherited_model(),
-        &model_registry(),
-    )
-    .expect("the definition resolves");
-    assert_eq!(
-        resolved
-            .execution_deadline
-            .expect("resolved deadline")
-            .as_millis(),
-        30_000,
-        "resolution freezes the admitted definition deadline"
-    );
-
-    for tool in &resolved.tools {
-        let ResolvedSubagentTool::Builtin {
-            tool_id,
-            name,
-            definition,
-        } = tool
-        else {
-            panic!("a builtin selector freezes a builtin identity: {tool:?}");
-        };
-        assert_eq!(tool_id, &definition.id);
-        assert_eq!(name, &definition.name);
-        assert_eq!(definition.origin, rustx::tools::types::ToolOrigin::Builtin);
-    }
-    assert!(
-        resolved.materialization.is_empty(),
-        "a Builtin-only agent needs no externally sourced materialization plane"
-    );
-
-    let encoded = serde_json::to_vec(&resolved).expect("encode the frozen specification");
-    let decoded: rustx::runtime::subagent::ResolvedSubagentSpec =
-        serde_json::from_slice(&encoded).expect("decode the frozen specification");
-    assert_eq!(decoded, resolved);
 }
 
 #[test]
@@ -768,12 +284,14 @@ fn the_committed_identity_survives_a_durable_round_trip() {
             ),
             parent_agent_id: rustx::runtime::identity::AgentId::new("agent-parent"),
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             subagent_id: subagent_id.clone(),
             child_agent_id: AgentId::new(format!("agent-{subagent_id}")),
             child_conversation_id: crate::common::identity::child_conversation_id(
                 subagent_id.as_str(),
             ),
             origin: rustx::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-sub"),
                 },
@@ -832,6 +350,7 @@ fn the_runtime_client_projection_carries_the_named_identity() {
         child_agent_id: AgentId::new("agent-child"),
         child_conversation_id: ConversationId::new("conv_57d68983-5497-771e-8aaa-5f1356061697"),
         origin: rustx::runtime::subagent::AgentActivationOrigin::CreationTool {
+            delivery: None,
             invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-1"),
             },
@@ -849,6 +368,7 @@ fn the_runtime_client_projection_carries_the_named_identity() {
         started_at: chrono::Utc::now(),
     };
     let view = RuntimeClientAgent {
+        once: false,
         deferred_fields: Vec::new(),
         title: "Explore task".to_owned(),
         activation_id: snapshot.subagent_id.clone(),
@@ -938,7 +458,6 @@ async fn a_frozen_child_model_never_observes_a_later_rustx_toml_edit() {
     use rustx::model::types::ModelProtocol;
 
     let lab = Lab::new();
-    lab.write_config(&explore(&["read"]));
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -1043,26 +562,13 @@ async fn a_product_default_builtin_policy_survives_child_materialization_exactly
     use rustx::tools::types::ToolExecutionPolicy;
 
     let lab = Lab::new();
-    let mut document = serde_json::json!({"agent_id": "agent-issue144", "subagents": explore(&["bash"]), "agent": {"model": {"model": "local/model-a"}, "tools": {"native": {"read": "direct"}}}});
-    document["agent"]["agents"] = document["subagents"]
-        .as_object_mut()
-        .unwrap()
-        .remove("agents")
-        .unwrap();
-    if let Some(mcp) = document.as_object_mut().unwrap().remove("mcp_servers") {
-        crate::launch_fixture::write_mcp(&lab.workspace(), &mcp);
-    }
-    crate::launch_fixture::write_roles(&lab.workspace(), &mut document["subagents"]);
-    crate::launch_fixture::write_document(
-        &lab.root().join("rustx.toml"),
-        &format!("{}\n{MODELS}", toml::to_string_pretty(&document).unwrap()),
-    );
+    lab.role("reviewer", "[terminal]");
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
     let resolved = resolve(
         &resources,
-        &agent("explore"),
+        &agent("reviewer"),
         &inherited_model(),
         &model_registry(),
     )
@@ -1087,8 +593,12 @@ async fn a_product_default_builtin_policy_survives_child_materialization_exactly
         .map(|tool| tool.definition().clone())
         .collect();
     let mut registry = ToolRegistry::new();
-    register_subagent_child_tools(&mut registry, &wire_definitions)
-        .expect("the child materializes the frozen definitions");
+    register_subagent_child_tools(
+        &mut registry,
+        &wire_definitions,
+        over_the_wire.selection.terminal,
+    )
+    .expect("the child materializes the frozen definitions");
 
     let child_definition = registry
         .definitions()
@@ -1102,60 +612,11 @@ async fn a_product_default_builtin_policy_survives_child_materialization_exactly
     );
 }
 
-/// Blocker 3: an unavailable optional source may block one invocation, but
-/// it must never stop admission from validating the rest of a definition's
-/// selectors. The offline MCP selector sorts first in canonical order, so a
-/// short-circuiting validator would never reach the invalid one naming a
-/// server that does not exist (a `python:<folder>` id without any managed
-/// package, Issue #174).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_unavailable_source_cannot_hide_a_later_invalid_selector() {
-    let lab = Lab::new();
-    let mut document = serde_json::json!({"agent_id": "agent-issue144", "mcp_servers": {
-            "offline": {"type": "stdio", "command": "missing-rustx-issue144-mcp"}
-        }, "subagents": {"max_concurrent": 4, "roles": {"explore": {"description": "Read-only repository exploration.", "tools": {
-                        // `offline` sorts before `python:ghost` in canonical
-                        // selector order, so the unavailable source is
-                        // inspected first.
-                        "sources": {"offline": {"exposure":"direct","selection":["get_issue"]}, "python:ghost": {"exposure":"direct","selection":["duplicate", "duplicate"]}},
-                    }}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"native": {"read": "direct"}}, "agents": ["explore"]}});
-    if let Some(mcp) = document.as_object_mut().unwrap().remove("mcp_servers") {
-        crate::launch_fixture::write_mcp(&lab.workspace(), &mcp);
-    }
-    crate::launch_fixture::write_roles(&lab.workspace(), &mut document["subagents"]);
-    std::fs::write(
-        lab.root().join("rustx.toml"),
-        format!(
-            "{}\n{MODELS}",
-            toml::to_string_pretty(&document).expect("config document")
-        ),
-    )
-    .expect("rustx.toml");
-
-    let error = lab
-        .paths()
-        .try_resolve()
-        .expect_err("a statically invalid selector rejects shared launch analysis");
-    let rendered = error;
-    assert!(
-        rendered.contains("duplicate"),
-        "the selector after the unavailable source is still validated: {rendered}"
-    );
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn skill_version_identity_is_frozen_across_the_boundary() {
     let lab = Lab::new();
     lab.write_skill("alpha", "the first skill");
-    lab.write_skill("beta", "the second skill");
-    lab.write_config(&serde_json::json!({
-        "max_concurrent": 4,
-        "roles": {"explore": {
-            "description": "Read-only repository exploration.",
-
-            "skills": ["alpha"],
-        }}
-    }));
+    lab.role("reviewer", "[extensions]");
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -1170,7 +631,7 @@ async fn skill_version_identity_is_frozen_across_the_boundary() {
 
     let resolved = resolve(
         &resources,
-        &agent("explore"),
+        &agent("reviewer"),
         &inherited_model(),
         &model_registry(),
     )
@@ -1246,175 +707,4 @@ async fn skill_version_identity_is_frozen_across_the_boundary() {
         over_the_wire.skills[0].catalog_entry.description, "the first skill",
         "and its frozen metadata is not reinterpreted either"
     );
-}
-
-fn write_config_with_root_extensions(
-    lab: &Lab,
-    subagents: &serde_json::Value,
-    root_extensions: &serde_json::Value,
-) {
-    let mut subagents = subagents.clone();
-    let definition_names = subagents
-        .get("roles")
-        .and_then(serde_json::Value::as_object)
-        .map_or_default(|definitions| {
-            definitions
-                .keys()
-                .map(|name| serde_json::Value::String(name.clone()))
-                .collect::<Vec<_>>()
-        });
-    if let Some(document) = subagents.as_object_mut() {
-        document
-            .entry("agents".to_owned())
-            .or_insert_with(|| serde_json::Value::Array(definition_names));
-    }
-    let root_agents = subagents.as_object_mut().unwrap().remove("agents").unwrap();
-    crate::launch_fixture::write_roles(&lab.workspace(), &mut subagents);
-    let document = serde_json::json!({"agent_id": "agent-issue256", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "context": root_extensions.clone(), "tools": {"native": {"read": "direct"}}, "agents": root_agents}});
-    std::fs::write(
-        lab.root().join("rustx.toml"),
-        format!(
-            "{}\n{MODELS}",
-            toml::to_string_pretty(&document).expect("config document")
-        ),
-    )
-    .expect("rustx.toml");
-}
-
-fn frozen_extensions(
-    resources: &RuntimeResourceSnapshot,
-    name: &str,
-) -> rustx::extensions::NativeAgentExtensions {
-    resolve(
-        resources,
-        &agent(name),
-        &inherited_model(),
-        &model_registry(),
-    )
-    .expect("the generation resolves the role")
-    .extensions
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn ext256_named_role_inherits_time_unless_explicitly_overridden() {
-    let lab = Lab::new();
-    write_config_with_root_extensions(
-        &lab,
-        &serde_json::json!({"roles": {
-            "explore": {
-                "description": "Declares its own composition.",
-                "tools": {"native": {"read": "direct"}},
-                "context": {"time": {"enabled": false}},
-            },
-            "research": {
-                "description": "Declares no composition at all.",
-                "tools": {"native": {"read": "direct"}},
-            },
-        }}),
-        &serde_json::json!({"time":{"enabled":true,"timezone":"America/New_York"}}),
-    );
-    let product = lab.compose().await;
-    let runtime = product.runtime();
-    let resources = runtime.runtime_resources();
-
-    let root = runtime
-        .context_config()
-        .status_engine
-        .as_ref()
-        .expect("the root composes its declared Agent Status extension")
-        .config()
-        .clone();
-    assert_eq!(root.time.timezone, Some(chrono_tz::America::New_York));
-    assert!(root.background.enabled);
-
-    let declared = frozen_extensions(&resources, "explore");
-    let declared = declared
-        .agent_status()
-        .expect("the role declares Agent Status");
-    assert!(!declared.time.enabled, "the role's own Time decision wins");
-    assert_eq!(
-        declared.time.timezone, None,
-        "the root's timezone never reaches the child"
-    );
-    assert!(
-        declared.background.enabled,
-        "the root's disabled Background never narrows the child either"
-    );
-
-    let inherited = frozen_extensions(&resources, "research");
-    assert_eq!(inherited.agent_status().unwrap().time, root.time);
-    let projected = EffectivePlugins::project(&inherited);
-    assert_eq!(
-        projected.agent_status.unwrap().time.timezone,
-        Some(chrono_tz::America::New_York)
-    );
-    let explicit = EffectivePlugins::project(&frozen_extensions(&resources, "explore"));
-    assert_eq!(explicit.agent_status.unwrap().time.timezone, None);
-
-    product.shutdown().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn ext256_extension_settings_are_part_of_a_role_identity() {
-    let lab = Lab::new();
-    lab.write_config(&serde_json::json!({"roles": {
-        "explore": {
-            "description": "Same in every respect but its extensions.",
-            "tools": {"native": {"read": "direct"}},
-            "context": {"time": {"timezone": "Asia/Shanghai"}},
-        },
-        "research": {
-            "description": "Same in every respect but its extensions.",
-            "tools": {"native": {"read": "direct"}},
-            "context": {},
-        },
-        "pinned": {
-            "description": "Same in every respect but its extensions.",
-            "tools": {"native": {"read": "direct"}},
-            "context": {"time": {"timezone": "America/New_York"}},
-        },
-    }}));
-    let product = lab.compose().await;
-    let resources = product.runtime().runtime_resources();
-
-    let shanghai = frozen_extensions(&resources, "explore");
-    let absent = frozen_extensions(&resources, "research");
-    let new_york = frozen_extensions(&resources, "pinned");
-    assert_eq!(
-        shanghai
-            .agent_status()
-            .expect("composed")
-            .time
-            .timezone
-            .map(|zone| zone.name().to_owned()),
-        Some("Asia/Shanghai".to_owned())
-    );
-    assert!(!absent.agent_status().unwrap().time.enabled);
-    assert!(shanghai.todo().is_none() && new_york.todo().is_none());
-    assert_eq!(
-        new_york
-            .agent_status()
-            .expect("composed")
-            .time
-            .timezone
-            .map(|zone| zone.name().to_owned()),
-        Some("America/New_York".to_owned())
-    );
-    assert_ne!(shanghai, absent);
-    assert_ne!(shanghai, new_york);
-
-    let mut digests = vec![
-        digest_of(&resources, "explore"),
-        digest_of(&resources, "research"),
-        digest_of(&resources, "pinned"),
-    ];
-    digests.sort();
-    digests.dedup();
-    assert_eq!(
-        digests.len(),
-        3,
-        "an extension-only difference is a semantic difference"
-    );
-
-    product.shutdown().await.unwrap();
 }

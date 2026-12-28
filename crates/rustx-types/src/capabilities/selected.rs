@@ -29,6 +29,7 @@ pub struct SelectedSourceTool {
 /// The complete selected-only materialization plan of one child.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SelectedCapabilityPlan {
+    pub terminal: crate::tools::types::TerminalPolicy,
     /// Exactly the source Tools to expose, in the frozen canonical order.
     pub source_tools: Vec<SelectedSourceTool>,
     /// Source-wide Resources authority, frozen independently of ordinary Tools.

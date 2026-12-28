@@ -31,9 +31,11 @@ pub mod activity;
 pub mod catalog;
 mod input;
 pub use input::{ActivationContext, ActivationTask, ActivationText};
-pub mod invocation;
 mod registry;
+#[cfg(test)]
+pub(crate) use registry::AgentWaitEvent;
 pub mod resolver;
+mod resume;
 
 pub(crate) mod anchors;
 
@@ -116,13 +118,8 @@ pub use activity::{
     SubagentWaitReason,
 };
 pub use catalog::{
-    AgentCatalog, MAX_SUBAGENT_EXECUTION_DEADLINE, NamedAgentDefinition,
-    NamedAgentDefinitionDigest, NamedAgentDefinitionError, SUBAGENT_DEFINITION_DIGEST_VERSION,
-    SubagentAdmissionError, SubagentExecutionDeadline, SubagentExecutionDeadlineError,
-    SubagentName, SubagentNameError,
-};
-pub use invocation::{
-    MAX_OVERRIDE_SKILLS, MAX_OVERRIDE_TOOLS, SubagentInvocationOverride, SubagentOverrideError,
+    AgentCatalog, NamedAgentDefinition, NamedAgentDefinitionDigest, NamedAgentDefinitionError,
+    SUBAGENT_DEFINITION_DIGEST_VERSION, SubagentAdmissionError, SubagentName, SubagentNameError,
 };
 pub use process::SubagentSpawnPlan;
 pub use registry::{
@@ -135,7 +132,7 @@ pub use registry::{
     SubagentTerminalMode,
 };
 pub(crate) use registry::{
-    AgentObservationValue, AgentOperation, AgentWaitEvent, BoundAgentTarget, ChildPendingHeadProof,
+    AgentObservationValue, AgentOperation, BoundAgentTarget, ChildPendingHeadProof,
     InteractionPublicationAuthority,
 };
 #[cfg(test)]
@@ -206,6 +203,7 @@ pub use rustx_types::runtime::subagent::InheritedExecutionPolicy;
 
 /// Per-Activation policy, independent of the Agent's frozen source grants.
 pub struct ActivationPermissions {
+    resources: Option<Arc<crate::runtime::resources::RuntimeResourceSnapshot>>,
     approval_mode: ApprovalMode,
     report_reader: crate::capabilities::selection::SourceExposure,
     sources: std::collections::BTreeMap<crate::runtime::identity::McpServerId, SourcePermissions>,
@@ -219,9 +217,11 @@ struct SourcePermissions {
 impl ActivationPermissions {
     pub(crate) fn capture(
         approval_mode: ApprovalMode,
-        capability: &crate::capabilities::CapabilitySnapshot,
+        resources: &Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
     ) -> Self {
+        let capability = resources.capability();
         Self {
+            resources: Some(resources.clone()),
             report_reader: capability.native_route("read"),
             ..Self::new(approval_mode, capability.mcp_servers())
         }
@@ -246,9 +246,50 @@ impl ActivationPermissions {
             .collect();
         Self {
             approval_mode,
+            resources: None,
             report_reader: crate::capabilities::selection::SourceExposure::Disabled,
             sources,
         }
+    }
+
+    fn permits(&self, original: &ResolvedSubagentSpec) -> bool {
+        use crate::tools::types::TerminalPolicy::{Background, Foreground, Off};
+        let Some(resources) = self.resources.as_ref() else {
+            return true;
+        };
+        let Some(current) = resources
+            .resolved_agent(&original.agent)
+            .filter(|_| resources.delegatable_agents().contains(&original.agent))
+        else {
+            return false;
+        };
+        let terminal = matches!(
+            (original.selection.terminal, current.terminal),
+            (Off, _) | (Foreground, Foreground | Background) | (Background, Background)
+        );
+        terminal
+            && original
+                .resource_sources
+                .is_subset(&current.resource_sources)
+            && original.tools.iter().all(|tool| {
+                current.tools.iter().any(|allowed| {
+                    allowed.id == tool.definition().id && allowed.origin == tool.definition().origin
+                })
+            })
+    }
+
+    fn restrict_resume(&self, spec: &mut ResolvedSubagentSpec) -> bool {
+        if let Some(resources) = &self.resources {
+            let Some(current) = resources
+                .resolved_agent(&spec.agent)
+                .filter(|_| resources.delegatable_agents().contains(&spec.agent))
+            else {
+                return false;
+            };
+            resume::intersect(spec, current);
+        }
+        self.apply(spec);
+        true
     }
 
     fn apply(&self, spec: &mut ResolvedSubagentSpec) {
@@ -264,6 +305,7 @@ impl ActivationPermissions {
     }
 }
 
+#[derive(Clone)]
 struct NativeExecutionContextInner {
     capability: crate::capabilities::CapabilityCoordinator,
     origin: crate::runtime::workflow::WorkflowRunOrigin,
@@ -423,11 +465,32 @@ impl NativeExecutionContext {
     pub(crate) fn origin(&self) -> &crate::runtime::workflow::WorkflowRunOrigin {
         &self.inner.origin
     }
-    pub(crate) fn prepare_schedule_workflow(
+    pub(crate) async fn prepare_workflow(
+        &mut self,
+        id: &crate::runtime::workflow::WorkflowId,
+        signal: &crate::runtime::CancellationSignal,
+    ) -> Result<
+        crate::runtime::workflow::InvocationResources,
+        crate::runtime::workflow::WorkflowRunError,
+    > {
+        let prepared = crate::runtime::workflow::InvocationResources::prepare(
+            &self.inner.capability,
+            self.resources(),
+            id,
+            self.approval_mode(),
+            signal,
+        )
+        .await?;
+        Arc::make_mut(&mut self.inner).resources = prepared.snapshot.clone();
+        Ok(prepared)
+    }
+
+    pub(crate) async fn prepare_schedule_workflow(
         &self,
         binding: crate::scheduler::ScheduleBinding,
         id: &crate::runtime::workflow::WorkflowId,
         args: &serde_json::Value,
+        signal: &crate::runtime::CancellationSignal,
     ) -> Result<crate::runtime::workflow::scheduled::PinnedScheduledWorkflow, String> {
         let preparation = crate::runtime::workflow::scheduled::ScheduledWorkflowPreparation::new(
             binding,
@@ -435,7 +498,10 @@ impl NativeExecutionContext {
             self.inner.model.clone(),
         )
         .map_err(|e| e.to_string())?
-        .with_approval_mode(self.inner.approval_mode);
+        .with_approval_mode(self.inner.approval_mode)
+        .admit(&self.inner.capability, id, signal)
+        .await
+        .map_err(|e| e.to_string())?;
         preparation
             .prepare(id, args)
             .map(|prepared| prepared.contract().clone())
@@ -497,22 +563,18 @@ impl NativeExecutionContext {
     pub fn resolve(
         &self,
         agent: &SubagentName,
-        invocation: Option<&SubagentInvocationOverride>,
     ) -> Result<ResolvedSubagentSpec, SubagentResolutionError> {
         SubagentResolver::resolve(&SubagentResolution {
             resources: &self.inner.resources,
             agent,
             attempt_model: &self.inner.model,
             models: &self.inner.models,
-
-            invocation,
         })
     }
 
     pub(crate) async fn resolve_admitted(
         &self,
         agent: &SubagentName,
-        invocation: Option<&SubagentInvocationOverride>,
         cancellation: &crate::runtime::cancellation::CancellationSignal,
     ) -> Result<ResolvedSubagentSpec, SubagentResolutionError> {
         let resources = &self.inner.resources;
@@ -528,16 +590,7 @@ impl NativeExecutionContext {
                     .map(ToString::to_string)
                     .collect(),
             })?;
-        let invocation_default = SubagentInvocationOverride::default();
-        let intent = invocation.unwrap_or(&invocation_default);
-        intent
-            .validate_spelling()
-            .map_err(|error| SubagentResolutionError::InvalidOverride { error })?;
-        let sources = intent
-            .effective_tools(definition)
-            .preparation_sources()
-            .cloned()
-            .collect();
+        let sources = definition.tools().preparation_sources().cloned().collect();
         let candidate = self
             .inner
             .capability
@@ -555,7 +608,6 @@ impl NativeExecutionContext {
             agent,
             attempt_model: &self.inner.model,
             models: &self.inner.models,
-            invocation,
         });
         candidate.retire_uncommitted().await;
         resolved
@@ -592,17 +644,6 @@ impl NativeExecutionContext {
             workflow_model: self.workflow_model.clone(),
             agent_registry: self.agent_registry.clone(),
         }
-    }
-
-    #[must_use]
-    pub(crate) fn routing_description(&self) -> String {
-        let catalog = self
-            .inner
-            .resources
-            .subagents()
-            .admitted(self.inner.resources.delegatable_agents())
-            .unwrap_or_else(|_| AgentCatalog::empty());
-        resolver::render_agent_routing(&catalog)
     }
 }
 

@@ -25,6 +25,71 @@ pub struct McpDocument {
     pub mcp_servers: BTreeMap<McpServerId, McpAuthoring>,
 }
 
+pub(crate) fn root_sources(
+    servers: &crate::tools::mcp::McpServerBindings,
+) -> BTreeMap<crate::capabilities::ToolSourceId, crate::capabilities::selection::SourcePolicyDocument>
+{
+    use crate::capabilities::{
+        ToolSourceId,
+        selection::{SourcePolicyDocument, SourceToolSelection},
+    };
+    servers
+        .iter()
+        .filter_map(|(id, binding)| {
+            if binding.paused {
+                return None;
+            }
+            let selection = match &binding.selection {
+                Some(names) => SourceToolSelection::exact(names.iter().cloned().collect()).ok()?,
+                None => SourceToolSelection::All,
+            };
+            let mut policy = SourcePolicyDocument::direct(selection);
+            policy.resources = Some(binding.resources);
+            policy.restrict_to_code();
+            Some((ToolSourceId::Mcp(id.clone()), policy))
+        })
+        .collect()
+}
+
+impl McpAuthoring {
+    fn restrict(&mut self, restriction: &Self) {
+        self.paused |= restriction.paused;
+        self.resources &= restriction.resources;
+        if let Some(names) = &restriction.selection {
+            self.selection = Some(match &self.selection {
+                Some(current) => current.intersection(names).cloned().collect(),
+                None => names.clone(),
+            });
+        }
+    }
+
+    pub(super) fn validate(&self, id: &McpServerId) -> Result<(), String> {
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|names| names.iter().any(|name| name.trim().is_empty()))
+        {
+            return Err("MCP selection requires nonblank raw names".into());
+        }
+        if self.inherit {
+            let restriction = Self {
+                inherit: true,
+                paused: self.paused,
+                selection: self.selection.clone(),
+                resources: self.resources,
+                ..Default::default()
+            };
+            if *self != restriction || id.as_str().is_empty() {
+                return Err("inherited MCP definitions may only restrict access".into());
+            }
+        } else {
+            super::config::resolve_mcp_entry(id, &self.clone().resolve())
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
 fn parse_entries(
     path: &Path,
     bytes: &[u8],
@@ -51,12 +116,9 @@ fn parse_entries(
                         .at(path, format!("mcp_servers.{id}"))
                 })
                 .and_then(|definition| {
-                    super::config::resolve_mcp_entry(&id, &definition.clone().resolve()).map_err(
-                        |e| {
-                            RuntimeResourceLoadError::new(e.to_string())
-                                .at(path, format!("mcp_servers.{id}"))
-                        },
-                    )?;
+                    definition.validate(&id).map_err(|e| {
+                        RuntimeResourceLoadError::new(e).at(path, format!("mcp_servers.{id}"))
+                    })?;
                     Ok(definition)
                 });
             (id, result)
@@ -183,26 +245,21 @@ pub(super) fn load_with_workspace(
             Ok(entries) => entries,
             Err(error) => {
                 if !user {
-                    for entry in catalog.definitions.values_mut() {
-                        *entry = Err(error.clone());
-                    }
-                    for origin in catalog.origins.values_mut() {
-                        *origin = Origin::Workspace {
-                            document: path.clone(),
-                            base: path.parent().unwrap().to_path_buf(),
-                        };
-                    }
-                    for location in catalog.locations.values_mut() {
-                        location.shadowed = Some(location.path.clone());
-                        location.path.clone_from(&path);
-                        location.scope = crate::runtime::resources::SourceScope::Workspace;
-                    }
+                    catalog.invalidate_workspace(&path, &error);
                 }
                 catalog.invalid_scopes.push(error);
                 continue;
             }
         };
         for (id, definition) in entries {
+            if let Ok(restriction) = &definition
+                && restriction.inherit
+                && !user
+                && let Some(Ok(personal)) = catalog.definitions.get_mut(&id)
+            {
+                personal.restrict(restriction);
+                continue;
+            }
             let shadowed = catalog.locations.remove(&id).map(|lower| lower.path);
             if shadowed.is_some() && !user {
                 tracing::warn!(server = %id, "Workspace MCP definition overrides User definition");
@@ -232,6 +289,12 @@ pub(super) fn load_with_workspace(
                 }
             };
             let definition = definition.and_then(|mut definition| {
+                if definition.inherit {
+                    return Err(RuntimeResourceLoadError::new(
+                        "missing inherited personal MCP service",
+                    )
+                    .at(&path, format!("mcp_servers.{id}")));
+                }
                 let client_workspace = if user { None } else { workspace };
                 resolve_stdio_paths(&mut definition, &base, client_workspace).map_err(
                     |detail| {
@@ -248,6 +311,23 @@ pub(super) fn load_with_workspace(
 }
 
 impl McpCatalog {
+    fn invalidate_workspace(&mut self, path: &Path, error: &RuntimeResourceLoadError) {
+        for entry in self.definitions.values_mut() {
+            *entry = Err(error.clone());
+        }
+        for origin in self.origins.values_mut() {
+            *origin = Origin::Workspace {
+                document: path.to_path_buf(),
+                base: path.parent().unwrap().to_path_buf(),
+            };
+        }
+        for location in self.locations.values_mut() {
+            location.shadowed = Some(location.path.clone());
+            location.path = path.to_path_buf();
+            location.scope = crate::runtime::resources::SourceScope::Workspace;
+        }
+    }
+
     pub(super) fn apply_session(
         &mut self,
         authored: &super::session_inputs::SessionResources,
@@ -540,6 +620,58 @@ args = ["--require", "dotenv/config", "/bin/server.js", "--model=gpt-4.1-mini", 
         let expected = node.args.clone();
         resolve_stdio_paths(&mut node, Path::new("/unrelated/user"), None).unwrap();
         assert_eq!(node.args, expected);
+    }
+
+    #[test]
+    fn workspace_can_restrict_pause_and_restore_an_inherited_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        let root = dir.path().join("workspace");
+        let path = root.join(WORKSPACE_DOCUMENT);
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            user.join("mcp.toml"),
+            "[mcp_servers.docs]\nurl='https://user.example/mcp'\nselection=['read','write']\nresources=true",
+        ).unwrap();
+        let id = McpServerId::new("docs");
+        let source = crate::capabilities::ToolSourceId::Mcp(id.clone());
+        let capture = || {
+            let catalog = load(&user, Some(&root));
+            assert!(matches!(catalog.origins[&id], Origin::User { .. }));
+            let docs = [(
+                id.clone(),
+                catalog.definitions[&id].clone().unwrap().resolve(),
+            )]
+            .into();
+            let bindings = super::super::config::resolve_mcp_bindings(&docs).unwrap();
+            root_sources(&bindings).remove(&source)
+        };
+        let overlay = |settings: &str| {
+            std::fs::write(
+                &path,
+                format!("[mcp_servers.docs]\ninherit=true\n{settings}"),
+            )
+            .unwrap();
+        };
+        let original = capture().unwrap();
+        assert!(original.allows_resources());
+        overlay("selection=['read','extra']");
+        let limited = capture().unwrap();
+        assert!(limited.selection.contains("read"));
+        assert!(!limited.selection.contains("write"));
+        assert!(!limited.selection.contains("extra"));
+        assert!(!limited.allows_resources());
+        overlay("selection=[]\nresources=true");
+        let resources = capture().unwrap();
+        assert!(!resources.selection.contains("read"));
+        assert!(resources.allows_resources());
+        overlay("paused=true");
+        assert!(capture().is_none());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(capture().unwrap(), original);
+        overlay("url='https://other.example/mcp'");
+        assert!(load(&user, Some(&root)).definitions[&id].is_err());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import { Braces, HardDrive } from 'lucide-react';
-import type { PythonAction, PythonOutcome, SourceScope } from '../../../../../protocol/app-server/v104';
+import type { PythonAction, PythonOutcome, SourceScope } from '../../../../../protocol/app-server/v106';
 import type { ProductHostWorkspaces } from '../../../../shared/workspaces/host';
 import { sameEndpoint } from '../../../../shared/workspaces/endpoint';
 import type { AppServerClient } from '../../../client/app-server';
@@ -16,7 +16,6 @@ import { CatalogAlert } from '../../../presentation/catalog/CatalogFeedback';
 import { catalogCss as css } from '../../../presentation/catalog/catalogCss';
 import { CardMenu } from '../../../presentation/catalog/CardMenu';
 import { CatalogListSkeleton } from '../../../presentation/primitives/Skeleton';
-import { EnumSelect } from '../../../presentation/primitives/EnumSelect';
 import { SettingsBackButton } from '../../../presentation/settings/SettingsPageShell';
 import { SettingsActorContext, useSettingsTarget } from '../../settings/machines/react';
 import { configAuthoring, userSettingsTarget, workspaceSettingsTarget } from '../../settings/projection';
@@ -24,7 +23,6 @@ import { SourceContext } from '../../settings/source-context';
 import { useReadSnapshot } from '../../useReadSnapshot';
 import { standaloneEntries } from '../shared/inventory';
 import { ResourceScopeControls } from '../shared/ResourceScopeControls';
-import { AvailabilityDetail } from '../shared/AvailabilityDetail';
 import { PythonDetail, NameDialog } from './PythonDetail';
 import { EnvironmentManager } from './Environment';
 
@@ -74,7 +72,6 @@ export default function PythonPage({ visible, client, host, authority, associati
   const workspaceError = useSelector(workspaceActor, state => state.context.readError);
   const [query, setQuery] = useState('');
   const [view, setView] = useState<CatalogView>('cards');
-  const [filter, setFilter] = useState('all');
   const [focus, setFocus] = useState<Focus>();
   const [create, setCreate] = useState(false);
   const [manage, setManage] = useState(false);
@@ -252,12 +249,6 @@ export default function PythonPage({ visible, client, host, authority, associati
                   pick={pick}
                 />
                 <div className={css.controlsRight}>
-                  <EnumSelect
-                    label={tx('resources:python.filter')}
-                    value={filter}
-                    onChange={setFilter}
-                    options={(['all', 'enabled', 'disabled'] as const).map(value => ({ value, label: tx(`resources:python.${value}`) }))}
-                  />
                   <CatalogViewSwitch view={view} onChange={setView} />
                 </div>
               </div>
@@ -270,11 +261,8 @@ export default function PythonPage({ visible, client, host, authority, associati
                 <div role="tabpanel" aria-label={tx(`resources:scope.${tab}`)}>
                   {groups.map(group => {
                     const rows = entries.filter(entry => {
-                      const policy = source.resolved?.agent?.tools?.sources?.['python:' + entry.name];
-                      const enabled = !!policy && policy.exposure !== 'disabled';
                       return (
                         entry.owner === group &&
-                        (filter === 'all' || enabled === (filter === 'enabled')) &&
                         (entry.name + ' ' + entry.path).toLowerCase().includes(query.trim().toLowerCase())
                       );
                     });
@@ -287,7 +275,7 @@ export default function PythonPage({ visible, client, host, authority, associati
                         view={view}
                         empty={tx('resources:python.empty')}
                       >
-                        {rows.map(({ name, owner, path, valid, diagnostics }) => (
+                        {rows.map(({ name, owner, path, diagnostics }) => (
                           <CatalogItem
                             key={name}
                             name={name}
@@ -298,15 +286,6 @@ export default function PythonPage({ visible, client, host, authority, associati
                             disabled={disabled}
                             controls={
                               <>
-                                <AvailabilityDetail
-                                  family="managed_python"
-                                  source={source}
-                                  name={name}
-                                  scope={scope}
-                                  definitionOwner={owner}
-                                  revision={revision}
-                                  quick={{ open: false, close: () => {}, valid }}
-                                />
                                 <CardMenu
                                   label={tx('resources:python.more', { p0: name })}
                                   items={(['trial', 'environment', 'permissions', 'delete'] as const).map(id => ({

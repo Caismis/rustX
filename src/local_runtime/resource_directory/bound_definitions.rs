@@ -23,6 +23,7 @@ struct CapturedCollection {
 #[derive(PartialEq, Eq, serde::Serialize)]
 enum Observation {
     Missing,
+    Unreadable,
     Invalid {
         entry: EntryStamp,
         reason: &'static str,
@@ -50,14 +51,14 @@ impl<'a> BoundDefinitions<'a> {
     ) -> Result<Self, RuntimeResourceLoadError> {
         Self::capture_selected(
             endpoint,
-            &[(".agents/agents", "toml"), (".agents/workflows", "yaml")],
+            &[(".agents/agents", "md"), (".agents/workflows", "yaml")],
         )
     }
 
     pub(in crate::local_runtime) fn capture_agents(
         endpoint: &'a LocalExecutionEndpoint,
     ) -> Result<Self, RuntimeResourceLoadError> {
-        Self::capture_selected(endpoint, &[(".agents/agents", "toml")])
+        Self::capture_selected(endpoint, &[(".agents/agents", "md")])
     }
 
     pub(in crate::local_runtime) fn capture_workflows(
@@ -103,6 +104,9 @@ impl<'a> BoundDefinitions<'a> {
             .map(|collection| &collection.observation)
         {
             Some(Observation::Directory(collection)) => Ok(collection.entries.clone()),
+            Some(Observation::Unreadable) => {
+                Err(failure(root, "Cannot enumerate the resource directory"))
+            }
             Some(Observation::Invalid { reason, .. }) => Err(failure(root, reason)),
             Some(Observation::Missing) => Ok(PathIndex::default()),
             None => Err(failure(
@@ -218,6 +222,9 @@ fn list(
             });
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Observation::Missing),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            return Ok(Observation::Unreadable);
+        }
         Err(error) => return Err(io_failure(root, error)),
     };
     let mut entries = PathIndex::default();
@@ -228,13 +235,18 @@ fn list(
         let page = endpoint.read_workspace_source(root, deadline, |connection, relative| {
             connection.resource_directory_page_until(
                 relative,
-                Some(extension),
+                (extension != "md").then_some(extension),
                 previous.as_deref(),
                 Some(&directory.stamp.revision),
                 deadline,
             )
         });
-        let page = page.map_err(|error| io_failure(root, error))?;
+        let page = match page {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                return Ok(Observation::Unreadable);
+            }
+            result => result.map_err(|error| io_failure(root, error))?,
+        };
         let complete = page.entries.len() < MAX_DIRECTORY_PAGE_ENTRIES;
         for entry in page.entries {
             if previous.as_ref().is_some_and(|name| name >= &entry.name) {
@@ -248,10 +260,7 @@ fn list(
                 continue;
             }
 
-            if Path::new(&entry.name)
-                .extension()
-                .is_some_and(|value| value == extension)
-            {
+            if super::matches_definition(Path::new(&entry.name), extension) {
                 let bytes = serde_json::to_vec(&entry).map_err(|error| failure(root, error))?;
                 digest.update(&bytes);
                 entries

@@ -244,17 +244,13 @@ def configure(root, url, policy, mode):
     (agents / "mcp.toml").write_text("\n".join(
         f"[mcp_servers.{source}]\nurl = {json.dumps(f'{url}/mcp/{source}')}\n"
         for source in ("fixture", "spare")))
-    if policy == "base":
-        tools = "builtin = []"
-        selection = '"all"'
-    else:
-        tool_mode = "code_only" if mode == "code_mode" else "direct"
-        tools = f'native = {{}}\nmode = "{tool_mode}"'
-        selection = f'{{exposure="{mode}", selection="all"}}'
-    (workspace / "rustx.toml").write_text(f"approval_mode='full_access'\n[agent.tools.sources]\nfixture={selection}\nspare={selection}\n")
-    (root / "rustx.toml").write_text(f'''[agent.model]
+    legacy = policy == "base"
+    settings = "\n[agent.tools.sources]\nfixture='all'\nspare='all'\n" if legacy else ""
+    (workspace / "rustx.toml").write_text(f"approval_mode='full_access'\n{settings}")
+    tools = "[agent.tools]\nbuiltin = []" if legacy else ""
+    (root / "rustx.toml").write_text(f'''approval_mode = 'full_access'
+[agent.model]
 model = "bench/{MODEL}"
-[agent.tools]
 {tools}
 [providers.bench]
 protocol = "openai_chat_completions"
@@ -470,7 +466,7 @@ async def main(args):
     if args.new:
         binary = args.new.resolve()
         identities["new"] = identity(binary, args.new_source)
-        sides.extend([("new", "direct", binary), ("new", "code_mode", binary)])
+        sides.append(("new", "code_mode", binary))
     output = args.output.resolve()
     toolchain = {name: subprocess.check_output([name, "-Vv"], text=True, timeout=10).strip()
                  for name in ("rustc", "cargo")}

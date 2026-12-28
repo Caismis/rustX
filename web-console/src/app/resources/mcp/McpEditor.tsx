@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import type { McpWrite, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v104';
+import type { McpWrite, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v106';
 import { useTranslation } from '../../../locale/react';
 import { mcpTransport } from '../../../bindings/mcp';
 import { Button } from '@/components/ui/button';
@@ -42,7 +42,8 @@ function Editor({ scope, focus, modeSlot, active = true, onCreated, close, docum
   const [pendingImport, setPendingImport] = useState<{ value: McpWrite; revision: string }>();
   const [jsonEdit, setJsonEdit] = useState<{ text: string; revision: string; startedClean: boolean }>();
   const [formReset, setFormReset] = useState(0);
-  const authored = Object.hasOwn(document.document, name) ? document.document[name] : undefined;
+  const entry = Object.hasOwn(document.document, name) ? document.document[name] : undefined;
+  const authored = scope === 'workspace' && entry?.definition.inherit ? undefined : entry;
   const unit = useUnitEditing<McpWrite>({ draftKey: focus.name ? undefined : JSON.stringify(['create-mcp', name]),
     authored, revision: document.revision,
     onSaved: () => {
@@ -171,10 +172,13 @@ function Editor({ scope, focus, modeSlot, active = true, onCreated, close, docum
     unit.review();
     if (draft && authored) {
       const sameTransport = mcpTransport(draft.definition) === mcpTransport(authored.definition);
-      const { permissions: _permissions, tools: _tools, ...connection } = draft.definition;
+      const { permissions: _permissions, tools: _tools, selection: _selection, resources: _resources, paused: _paused, ...connection } = draft.definition;
       unit.edit({
         definition: {
           ...connection,
+          selection: authored.definition.selection,
+          resources: authored.definition.resources,
+          paused: authored.definition.paused,
           ...(authored.definition.permissions !== undefined ? { permissions: authored.definition.permissions } : {}),
           ...(authored.definition.tools !== undefined ? { tools: authored.definition.tools } : {}),
         },

@@ -7,11 +7,9 @@ use crate::tools::native::input::decode;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EditInput {
-    /// A relative path resolved against the execution cwd, or an absolute
-    /// path on the Client filesystem.
+    /// Client path, absolute or relative to the execution cwd.
     pub path: String,
-    /// Replacements matched against one original file snapshot and committed
-    /// together as one change.
+    /// Disjoint replacements against the original file.
     #[schemars(length(min = 1))]
     pub edits: Vec<EditReplacement>,
 }
@@ -20,14 +18,11 @@ pub(super) struct EditInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EditReplacement {
-    /// The source text to replace. Exact matching is preferred; when exact
-    /// matching fails, the executor applies its documented NFKC-based fuzzy
-    /// normalization without guessing between ambiguous candidates.
+    /// Unique match. Exact first, then Unicode and trailing whitespace normalization.
     #[serde(rename = "oldText")]
     #[schemars(rename = "oldText", length(min = 1))]
     pub old_text: String,
-    /// The replacement text — validated here, planned and applied by the
-    /// admitted Execution Client from the invocation arguments.
+    /// Replacement. Empty text deletes the match.
     #[serde(rename = "newText")]
     #[schemars(rename = "newText")]
     #[allow(dead_code)]

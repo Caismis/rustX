@@ -2,7 +2,7 @@ import { test, expect, type Locator, type Page, type TestInfo } from '@playwrigh
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
-import { choose, connectRemote, openEmptySession } from './shell-actions';
+import { connectRemote, openEmptySession } from './shell-actions';
 import { routeWorkspaceHost } from './workspace-host';
 import { captureEvidence } from './screenshot';
 import { rootBlock } from '../workflow-root';
@@ -62,7 +62,7 @@ test('shows each native node in the Dify-style card and grouped settings panel',
     for (const [id, x, y] of positions) document = setNodePresentation(document, [], id, { title: id, description: id === 'model' ? 'Configure model here.\nWrite a concise response.' : `Configure ${id} here.`, position: { x, y } });
     const directory = join(fixture.workspaceA, '.agents/workflows'); mkdirSync(directory, { recursive: true });
     mkdirSync(join(fixture.workspaceA, '.agents/agents'), { recursive: true });
-    writeFileSync(join(fixture.workspaceA, '.agents/agents/reviewer.toml'), 'description = "Reviewer"\ninstructions = "Review carefully."\n');
+    writeFileSync(join(fixture.workspaceA, '.agents/agents/reviewer.md'), '---\ndescription: Reviewer\n---\n\nReview carefully.\n');
     writeFileSync(join(directory, 'node_surfaces.yaml'), JSON.stringify(document).replace('"timeout_seconds":"3600"', '"timeout_seconds":3600'));
     await routeWorkspaceHost(page, fixture); await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token); await openEmptySession(page, fixture, 'Workspace A');
@@ -74,7 +74,7 @@ test('shows each native node in the Dify-style card and grouped settings panel',
     await checkCardHeight(page, start, 'start', info);
     await captureEvidence(page, 'start-panel', info);
     const cases: { id: string; kind: NodeKind; row: string; section: string }[] = [
-      { id: 'agent', kind: 'agent', row: 'reviewer', section: 'Agent configuration' },
+      { id: 'agent', kind: 'agent', row: 'reviewer', section: 'Role' },
       { id: 'model', kind: 'model', row: 'Follow Attempt model', section: 'Output variables' },
       { id: 'tool', kind: 'tool', row: 'path', section: 'Input variables' },
       { id: 'done', kind: 'return', row: 'text', section: 'Output variables' },
@@ -100,23 +100,14 @@ test('shows each native node in the Dify-style card and grouped settings panel',
       if (id === 'agent') {
         await inspector(page).getByRole('button', { name: 'Agent profile', exact: true }).click();
         await expect(page.getByRole('menuitemradio', { name: 'reviewer', exact: true })).toHaveAttribute('aria-checked', 'true');
-        await page.keyboard.press('Escape');
-        const panel = inspector(page);
-        await panel.getByText('Available tools · Context', { exact: true }).click();
-        const replace = (dimension: string) => panel.getByRole('switch', { name: 'Replace profile ' + dimension, exact: true });
-        for (const dimension of ['tools', 'skills', 'context']) await expect(replace(dimension)).not.toBeChecked();
-        await replace('tools').check();
-        await panel.getByRole('button', { name: 'Read-only builtins' }).click();
-        await choose(panel, 'Tool mode', 'Code Only');
-        await expect(panel.getByRole('combobox', { name: 'Exposure for read', exact: true })).toHaveAttribute('data-value', 'direct');
-        await replace('context').check();
-        await panel.getByRole('switch', { name: 'Time contributor', exact: true }).check();
-        await expect(panel.getByRole('switch', { name: /Goal|Scheduler/ })).toHaveCount(0);
-        await replace('tools').uncheck();
-        await expect(panel.getByRole('combobox', { name: 'Tool mode', exact: true })).toHaveCount(0);
-        await expect(panel.getByRole('switch', { name: 'Time contributor', exact: true })).toBeChecked();
-        await expect(replace('skills')).not.toBeChecked();
-        await replace('context').uncheck();
+        const select = inspector(page).getByRole('button', { name: 'Agent profile', exact: true });
+        await captureEvidence(page, 'agent-role-picker');
+        for (const name of ['Explore', 'general-purpose', 'Default · general-purpose', 'reviewer']) {
+          await page.getByRole('menuitemradio', { name, exact: true }).click();
+          await expect(select).toHaveText(name);
+          if (name !== 'reviewer') await select.click();
+        }
+        await expect(inspector(page).getByRole('switch', { name: /Replace profile/ })).toHaveCount(0);
         const height = () => card.evaluate(element => (element as HTMLElement).offsetHeight);
         const before = await height(), task = inspector(page).getByRole('textbox', { name: 'Task', exact: true });
         await task.fill(''); await task.blur();

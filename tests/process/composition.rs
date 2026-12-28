@@ -36,9 +36,6 @@ RUSTX_FIXTURE = "1"
 
 
 [agent]
-[agent.tools]
-mode = "direct"
-native = {read = 'direct', write = 'direct', edit = 'direct', find = 'direct', grep = 'direct', bash = 'direct'}
 [agent.model]
 model = "local/composed-model"
 "#;
@@ -163,22 +160,21 @@ async fn composition_owns_one_conversation_domain() {
     })
     .await;
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
-    for expected in [
-        "job_list",
-        "job_output",
-        "job_kill",
-        "read",
-        "write",
-        "edit",
-        "find",
-        "grep",
-        "bash",
-    ] {
-        assert!(
-            names.contains(&expected),
-            "the native tool {expected} must be composed: {names:?}"
-        );
-    }
+    let mut direct = names;
+    direct.sort_unstable();
+    assert_eq!(
+        direct,
+        [
+            "ask_user_question",
+            "bash",
+            "codemode",
+            "edit",
+            "present",
+            "read",
+            "tool_search",
+            "write"
+        ]
+    );
 
     let bash = tools
         .iter()
@@ -189,14 +185,11 @@ async fn composition_owns_one_conversation_domain() {
         rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
         "the session's native tool policy is honoured"
     );
-    let background = tools
-        .iter()
-        .find(|tool| tool.name == "job_output")
-        .expect("Job output is registered");
-    assert_eq!(
-        background.execution_policy,
-        rustx::tools::types::ToolExecutionPolicy::ForegroundOnly
-    );
+    let capabilities = runtime.capability().current_snapshot();
+    let script = capabilities.script_registry().names();
+    for name in ["job_list", "job_output", "job_kill"] {
+        assert!(script.contains(&name));
+    }
 
     assert!(
         runtime

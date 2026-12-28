@@ -206,6 +206,8 @@ pub struct BrowseEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseDirectory {
+    /// Physical folder selected for a new managed workspace.
+    pub identity: DirectoryIdentity,
     /// The absolute requested path.
     pub path: PathBuf,
     /// The Client's explicit HOME.
@@ -256,18 +258,22 @@ pub enum WorkspaceOperation {
     Inspect { source: ResolvedDirectory },
     /// Populate a private sibling of a reserved destination.
     Stage {
+        parent: Option<ResolvedDirectory>,
         id: String,
         source: Option<ResolvedDirectory>,
         digest: String,
     },
     /// Atomically expose a previously staged directory.
     Publish {
+        parent: Option<ResolvedDirectory>,
+        source: Option<ResolvedDirectory>,
         id: String,
         identity: DirectoryIdentity,
         digest: String,
     },
     /// Remove only a selected, physically verified managed instance.
     Delete {
+        parent: PathBuf,
         id: String,
         identity: DirectoryIdentity,
     },
@@ -277,6 +283,10 @@ pub enum WorkspaceOperation {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceResult {
+    /// Existing User sources, without their contents.
+    pub user_sources: Vec<String>,
+    /// Excluded Python tool directories.
+    pub python_omitted: bool,
     /// Inspected, staged or published location.
     pub directory: Option<ResolvedDirectory>,
     /// Relative paths included in the reviewed manifest.

@@ -245,6 +245,9 @@ impl RuntimeInner {
         availability: crate::capabilities::CapabilityAvailability,
     ) {
         let resources = &state.config.resources;
+        if let Some(subagents) = &self.subagents {
+            subagents.publish_terminal_grants(resources, state.config.effective_approval_mode);
+        }
         let model = state
             .config
             .model
@@ -386,16 +389,10 @@ impl RuntimeInner {
                 committed.availability,
             )
         } else {
-            match self.capability.try_publish_context(
-                &self.capability_publication,
-                prepared.preview.capability(),
-                &prepared
-                    .preview
-                    .configuration()
-                    .expect("context configuration")
-                    .config
-                    .agent,
-            ) {
+            match self
+                .capability
+                .try_publish_context(&self.capability_publication, prepared.preview.capability())
+            {
                 Ok(()) => {}
                 Err(crate::capabilities::CapabilityCommitError::Busy) => {
                     state.config.configuration_commit_waiting = true;
@@ -778,9 +775,6 @@ impl ConversationRuntime {
             .carry(binding.configuration.models.clone(), selection)
             .map_err(|error| error.to_string())?;
         validate_model_context(&model).map_err(|error| error.message)?;
-        if let Some(capability) = &mut candidate.capability {
-            capability.set_context_profile(&binding.configuration.config.agent);
-        }
         if let Some(resources) = &mut candidate.resources {
             resources.set_context_binding(binding);
         }

@@ -17,12 +17,58 @@ use crate::tools::background::{
 use crate::tools::managed_output::ManagedToolOutput;
 use crate::tools::workspace::Workspace;
 
+pub(super) struct TerminalGrants {
+    pub(super) approval: crate::runtime::types::ApprovalMode,
+    pub(super) roles: std::collections::BTreeSet<crate::runtime::subagent::SubagentName>,
+}
+
 pub(super) struct JobSupervision {
     lifecycle: ConversationLifecycle,
     sink: Arc<dyn BackgroundDurabilityFailureSink>,
 }
 
 impl SubagentRegistry {
+    pub(crate) fn publish_terminal_grants(
+        &self,
+        resources: &crate::runtime::RuntimeResourceSnapshot,
+        approval: crate::runtime::types::ApprovalMode,
+    ) {
+        let roles = resources
+            .subagents()
+            .definitions()
+            .filter_map(|definition| {
+                let profile = resources.resolved_agent(definition.name())?;
+                (profile.terminal == crate::tools::types::TerminalPolicy::Background)
+                    .then(|| definition.name().clone())
+            })
+            .collect();
+        *self
+            .terminal_grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(TerminalGrants { approval, roles });
+    }
+
+    pub(crate) fn background_authority(
+        &self,
+        spec: &crate::runtime::subagent::ipc::SubagentChildSpec,
+    ) -> crate::tools::invocation::JobAuthority {
+        let grants = self.terminal_grants.clone();
+        let role = spec.resolved.agent.clone();
+        let approval = spec.approval_mode;
+        let background =
+            spec.resolved.selection.terminal == crate::tools::types::TerminalPolicy::Background;
+        Arc::new(move || {
+            background
+                && grants
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|current| {
+                        current.approval == approval && current.roles.contains(&role)
+                    })
+        })
+    }
+
     pub(crate) fn install_job_supervision(
         &self,
         lifecycle: ConversationLifecycle,
@@ -129,6 +175,53 @@ impl SubagentRegistry {
             .entry(conversation.clone())
             .or_insert(owner)
             .clone())
+    }
+
+    pub(super) fn validate_workflow_job_result(
+        &self,
+        conversation: &ConversationId,
+        content: &str,
+    ) -> Result<(), String> {
+        let Some(owner) = self.job_owner(conversation) else {
+            return Ok(());
+        };
+        let value = match serde_json::from_str(content) {
+            Ok(serde_json::Value::Number(_)) | Err(_) => {
+                serde_json::Value::String(content.trim().to_owned())
+            }
+            Ok(value) => value,
+        };
+        owner.validate_workflow_job_value(&value)
+    }
+
+    pub(super) fn cancel_workflow_jobs(
+        &self,
+        conversation: &ConversationId,
+        reason: CancellationReason,
+    ) -> Option<ConversationBackgroundRegistry> {
+        let owner = self.job_owner(conversation)?;
+        for job in owner.unsettled_snapshot() {
+            owner.cancel_with_reason(&job.execution_id, reason);
+        }
+        Some(owner)
+    }
+
+    pub(crate) async fn drain_workflow_jobs(&self, conversation: &ConversationId) -> bool {
+        let Some(owner) =
+            self.cancel_workflow_jobs(conversation, CancellationReason::ParentCancelled)
+        else {
+            return true;
+        };
+        let mut settled = true;
+        for job in owner.active_snapshot() {
+            settled &= owner.wait_job(&job.execution_id).await.is_ok();
+        }
+        settled
+            && owner.job_list().is_ok_and(|jobs| {
+                jobs.jobs
+                    .iter()
+                    .all(|job| job.status != crate::tools::background::JobStatus::OutcomeUnknown)
+            })
     }
 
     pub(crate) fn cancel_child_jobs(&self) {

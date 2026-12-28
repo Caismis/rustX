@@ -65,6 +65,7 @@ async fn cold_bound_load_rechecks_user_revision_at_retained_publication() {
                     .config
                     .tool_deadline_policy
                     .hard_deadline_seconds
+                    .unwrap()
                     .as_millis(),
                 23_456
             );
@@ -396,7 +397,7 @@ async fn issue402_workspace_session_models_are_the_created_session_catalog() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn deleting_a_model_releases_creation_when_a_named_agent_depends_on_it() {
+async fn discovered_roles_follow_new_session_models_after_catalog_deletion() {
     use crate::local_runtime::configuration::settings::{SessionModelsView, SourceTarget};
     use crate::runtime::subagent::SubagentName;
     Box::pin(bounded(async {
@@ -410,22 +411,21 @@ async fn deleting_a_model_releases_creation_when_a_named_agent_depends_on_it() {
         let agent_directory = directory.join(".agents/agents");
         std::fs::create_dir_all(&agent_directory).unwrap();
         std::fs::write(
-            agent_directory.join("reviewer.toml"),
-            "instructions = 'Review changes'\n[model]\nmodel = 'local/a'\n",
+            agent_directory.join("reviewer.md"),
+            "---\ndescription: Review\n---\nReview changes",
         )
         .unwrap();
         std::fs::write(
-            agent_directory.join("stable.toml"),
-            "instructions = 'Review changes'\n[model]\nmodel = 'local/b'\n",
+            agent_directory.join("stable.md"),
+            "---\ndescription: Review\n---\nReview changes",
         )
         .unwrap();
-        let settings = directory.join("rustx.toml");
-        let before = std::fs::read_to_string(&settings).unwrap();
-        std::fs::write(
-            &settings,
-            format!("{before}\n[agent]\nagents = ['reviewer', 'stable']\n"),
-        )
-        .unwrap();
+        let expected = [
+            SubagentName::parse("explore").unwrap(),
+            SubagentName::general_purpose(),
+            agent.clone(),
+            stable.clone(),
+        ];
 
         let create = || {
             fixture.manager.create_session(SessionPersistentState {
@@ -444,10 +444,7 @@ async fn deleting_a_model_releases_creation_when_a_named_agent_depends_on_it() {
             .lock()
             .unwrap()[&old]
             .clone();
-        assert_eq!(
-            old_binding.config.agent.agents,
-            [agent.clone(), stable.clone()]
-        );
+        assert_eq!(old_binding.config.agent.agents, expected);
         assert!(fixture.manager.configuration_runtime(&old).is_none());
 
         let original_model = issue459_authored_a(&fixture).await;
@@ -495,7 +492,7 @@ async fn deleting_a_model_releases_creation_when_a_named_agent_depends_on_it() {
             .lock()
             .unwrap()[&created]
             .clone();
-        assert_eq!(binding.config.agent.agents, std::slice::from_ref(&stable));
+        assert_eq!(binding.config.agent.agents, expected);
         assert!(binding.subagents.get(&agent).is_some());
         assert_eq!(old_binding.session_model().model.as_str(), "local/a");
 
@@ -546,12 +543,9 @@ async fn deleting_a_model_releases_creation_when_a_named_agent_depends_on_it() {
             .unwrap()[&restored]
             .clone();
         assert_eq!(restored.session_model().model.as_str(), "local/a");
-        assert_eq!(
-            restored.config.agent.agents,
-            [agent.clone(), stable.clone()]
-        );
+        assert_eq!(restored.config.agent.agents, expected);
         let main = restored.inspection.main.as_ref().unwrap();
-        assert_eq!(main.agents, [agent, stable]);
+        assert_eq!(main.agents, expected);
         assert_ne!(
             main.agent_controls,
             [] as [crate::runtime::capability_inspection::ToolInspection; 0]
@@ -700,15 +694,11 @@ async fn hidden_default_models_and_providers_recover_creation_without_reselectin
             let agents = directory.join(".agents/agents");
             std::fs::create_dir_all(&agents).unwrap();
             std::fs::write(
-                agents.join("reviewer.toml"),
-                "instructions = 'Review'\n[model]\nmodel = 'local/a'\nprofile = 'missing'\n",
+                agents.join("reviewer.md"),
+                "---\ndescription: Review\nmodel: local/a\n---\nReview",
             )
             .unwrap();
-            std::fs::write(
-                directory.join("rustx.toml"),
-                "[agent]\nagents = ['reviewer']\n",
-            )
-            .unwrap();
+            std::fs::write(directory.join("rustx.toml"), "[agent]\n").unwrap();
             write(&fixture, 0, toggle(false)).await;
             let restored = fixture.manager.source_settings(&target).await.unwrap();
             let Some(SessionModelsView::Available {
@@ -733,9 +723,17 @@ async fn hidden_default_models_and_providers_recover_creation_without_reselectin
                     .unwrap();
                 assert_eq!(
                     bindings[&restored].config.agent.agents,
-                    [] as [rustx_types::runtime::subagent::SubagentName; 0]
+                    [
+                        rustx_types::runtime::subagent::SubagentName::parse("explore").unwrap(),
+                        rustx_types::runtime::subagent::SubagentName::general_purpose()
+                    ]
                 );
-                assert!(bindings[&restored].subagents.is_empty());
+                assert!(
+                    bindings[&restored]
+                        .subagents
+                        .get(&rustx_types::runtime::subagent::SubagentName::general_purpose())
+                        .is_some()
+                );
             }
             fixture.manager.load(&restored, None).await.unwrap();
             assert_eq!(
@@ -1449,11 +1447,7 @@ async fn disabled_workflow_missing_agent_does_not_block_session_creation() {
             "review":{"type":"agent","profile":"missing","task":[{"type":"literal","value":"Review"}],"output":{"type":"json_schema","schema":schema}},
             "done":{"type":"return","outputs":[]}},"edges":[{"from":"start","to":"review"},{"from":"review","to":"done"}]}
     })).unwrap()).unwrap();
-    std::fs::write(
-        directory.join("rustx.toml"),
-        "[agent]\nworkflows=['review']\n",
-    )
-    .unwrap();
+    std::fs::write(directory.join("rustx.toml"), "").unwrap();
     let session = fixture
         .manager
         .create_session(SessionPersistentState {
@@ -1479,13 +1473,14 @@ async fn disabled_workflow_missing_agent_does_not_block_session_creation() {
                 crate::runtime::agent_profile::AgentProfileDiagnostic::AgentUnavailable { .. })) )));
     assert_eq!(
         std::fs::read_to_string(directory.join("rustx.toml")).unwrap(),
-        "[agent]\nworkflows=['review']\n"
+        ""
     );
     fixture.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn disabled_workflow_external_sources_do_not_block_session_creation_or_reload() {
+async fn unresolved_workflow_external_sources_do_not_block_session_creation_or_reload() {
+    use crate::runtime::workflow::WorkflowAdmission;
     for case in ["missing", "failed_mcp", "failed_python", "missing_agent"] {
         let fixture = Fixture::with_session_count(None, 0).await;
         let directory = fixture.workspaces[0].clone();
@@ -1527,7 +1522,7 @@ async fn disabled_workflow_external_sources_do_not_block_session_creation_or_rel
         std::fs::write(agents.join("workflows/inspect.yaml"), serde_json::to_string(&serde_json::json!({
             "description":"Optional external inspection", "block":{"input":schema,"nodes":nodes,"edges":edges}
         })).unwrap()).unwrap();
-        let configuration = "[agent]\nworkflows=['inspect']\n";
+        let configuration = "";
         std::fs::write(directory.join("rustx.toml"), configuration).unwrap();
         let created = fixture
             .manager
@@ -1558,11 +1553,17 @@ async fn disabled_workflow_external_sources_do_not_block_session_creation_or_rel
                 "{case}, reload={reload}"
             );
             let id = crate::runtime::workflow::WorkflowId::parse("inspect").unwrap();
-            assert!(
-                matches!(&resources.workflows().entries()[&id].admission,
-                crate::runtime::workflow::WorkflowAdmission::Disabled(diagnostics) if !diagnostics.is_empty()),
-                "{case}, reload={reload}"
-            );
+            let admission = &resources.workflows().entries()[&id].admission;
+            match case {
+                "failed_mcp" | "failed_python" => assert!(
+                    matches!(admission, WorkflowAdmission::Unprepared(diagnostics) if !diagnostics.is_empty()),
+                    "{case}, reload={reload}: {admission:?}"
+                ),
+                _ => assert!(
+                    matches!(admission, WorkflowAdmission::Disabled(diagnostics) if !diagnostics.is_empty()),
+                    "{case}, reload={reload}: {admission:?}"
+                ),
+            }
             assert_eq!(
                 std::fs::read_to_string(directory.join("rustx.toml")).unwrap(),
                 configuration
@@ -1808,7 +1809,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         let write_config = |millis| {
             let deadline = rustx_execution_protocol::Seconds::from_millis(millis);
             std::fs::write(&document, format!(
-                "[agent]\nagents=['reviewer']\nworkflows=['client-resource']\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
+                "[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
             )).unwrap();
         };
         write_config(23_456);
@@ -1816,10 +1817,10 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         let workflow_dir = physical.join(".agents/workflows");
         std::fs::create_dir_all(&agent_dir).unwrap();
         std::fs::create_dir_all(&workflow_dir).unwrap();
-        let role = agent_dir.join("reviewer.toml");
+        let role = agent_dir.join("reviewer.md");
         let workflow = workflow_dir.join("client-resource.yaml");
         let write_agent = |instructions| {
-            std::fs::write(&role, format!("description='Review'\ninstructions='{instructions}'\nskills=[]\n")).unwrap();
+            std::fs::write(&role, format!("---\ndescription: Review\ncapabilities: []\n---\n{instructions}")).unwrap();
         };
         let write_workflow = |description| {
             std::fs::write(&workflow, format!(
@@ -1840,7 +1841,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         fixture.load(0).await.unwrap().unwrap();
         let retained = || {
             fixture.manager.sessions.configuration_bindings.lock().unwrap()[&fixture.sessions[0].id]
-                .config.tool_deadline_policy.hard_deadline_seconds.as_millis()
+                .config.tool_deadline_policy.hard_deadline_seconds.unwrap().as_millis()
         };
         assert_eq!(retained(), 23_456);
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
@@ -1928,7 +1929,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         assert_instructions("Reconciled instructions");
         assert_definitions("Reconciled Agent", "Reconciled Workflow");
         let effective = crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(&runtime).unwrap();
-        assert_eq!(effective.tool_deadline.hard_deadline_seconds.as_millis(), 34_567);
+        assert_eq!(effective.tool_deadline.hard_deadline_seconds.unwrap().as_millis(), 34_567);
 
         std::fs::create_dir(workspace).unwrap();
         let decoy = workspace.join("rustx.toml");
@@ -2004,7 +2005,7 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         let write_policy = |millis| {
             let deadline = rustx_execution_protocol::Seconds::from_millis(millis);
             std::fs::write(&document, format!(
-                "[agent]\nagents=['reviewer']\nskills=[]\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
+                "[agent]\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
             )).unwrap();
         };
         write_policy(23_456);
@@ -2013,7 +2014,7 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         let server_decoy = workspace.join(".agents/agents");
         let write_role = |root: &std::path::Path, label| {
             std::fs::create_dir_all(root).unwrap();
-            std::fs::write(root.join("reviewer.toml"), format!("description='Review'\ninstructions='{label}'\nskills=[]\n")).unwrap();
+            std::fs::write(root.join("reviewer.md"), format!("---\ndescription: Review\ncapabilities: []\n---\n{label}")).unwrap();
         };
         write_role(&user_agents, "User reviewer");
         write_role(&workspace_agents, "Workspace reviewer");
@@ -2042,7 +2043,7 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
             let application = applied(&fixture, 0).await;
             assert_eq!(application.units[&ApplyUnit::ExecutionPolicy], UnitApplication::Applied);
             assert_eq!(application.units[&ApplyUnit::Capabilities], UnitApplication::Applied);
-            assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_seconds.as_millis(), deadline);
+            assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_seconds.unwrap().as_millis(), deadline);
             assert_eq!(instructions(), label);
         }
 
@@ -2064,7 +2065,7 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         assert!(matches!(&application.units[&ApplyUnit::Capabilities],
             UnitApplication::Failed { diagnostic } if diagnostic.contains("AgentUnavailable") && diagnostic.contains("reviewer")
         ), "{application:?}");
-        assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_seconds.as_millis(), 56_789);
+        assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_seconds.unwrap().as_millis(), 56_789);
         assert_eq!(instructions(), "Client reviewer with a replacement Server Workspace");
 
         exchange_collection();
@@ -2103,7 +2104,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         let workflows = workspace.join(".agents/workflows");
         std::fs::create_dir_all(&workflows).unwrap();
         std::fs::write(workflows.join("review.yaml"), workflow_document("Workspace review")).unwrap();
-        std::fs::write(workspace.join("rustx.toml"), "[agent]\nworkflows=['review']\n").unwrap();
+        std::fs::write(workspace.join("rustx.toml"), "").unwrap();
 
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
@@ -2117,7 +2118,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
 
         let (revision, _) = fixture.manager.sessions.read_settings(&id).await.unwrap();
         let inputs = SessionResources {
-            agents: BTreeMap::from([(helper.clone(), "description='Review'\ninstructions='session-only sentinel'\nskills=[]\n".into())]),
+            agents: BTreeMap::from([(helper.clone(), "---\ndescription: Review\ncapabilities: []\n---\nsession-only sentinel".into())]),
             workflows: BTreeMap::from([(review.clone(), workflow_document("Session review"))]),
             ..SessionResources::default()
         };
@@ -2135,15 +2136,15 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         assert_eq!(first, revision + 1);
         let _ = applied(&fixture, 0).await;
         assert_eq!(description(), "Session review");
-        assert!(!ready(), "the Session Workflow cannot inherit its lower definition's grant");
+        assert!(ready(), "explicit Session resources grant their own definition");
 
-        let config = SessionConfigContent("[agent]\nagents=['reviewer']\nworkflows=['review']\n[tool_deadline_policy]\nhard_deadline_seconds=23.456\n".into());
+        let config = SessionConfigContent("[tool_deadline_policy]\nhard_deadline_seconds=23.456\n".into());
         let MethodResult::SessionInputsWritten { revision: second } = call(
             &connection, 31, request(first, Some(SessionInputChange::Replace(config.clone())), None),
         ).await else { panic!("saved Session config"); };
         assert_eq!(second, first + 1);
         let _ = applied(&fixture, 0).await;
-        assert!(ready(), "the Session now grants the selected Workflow definition");
+        assert!(ready(), "the Session grant survives unrelated policy changes");
         assert_eq!(catalog().subagents().get(&helper).unwrap().instructions(), "session-only sentinel");
         let result = call(&connection, 32, Method::SettingsRead { session_id: id.clone() }).await;
         let MethodResult::Settings { projection } = &result else { panic!("Session settings"); };
@@ -2227,7 +2228,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let admitted = runtime.configuration_cut().admitted_attempt.unwrap();
-        let session_config = SessionConfigContent("[agent]\nworkflows=['review']\n".into());
+        let session_config = SessionConfigContent("[agent]\ndescription='Session'\n".into());
         let session_resources = SessionResources {
             workflows: BTreeMap::from([(review.clone(), workflow_document("Replacement review"))]),
             ..SessionResources::default()
@@ -2263,11 +2264,15 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         settlement.wait().await;
         let requests = fixture.provider.request_bodies();
         assert_eq!(requests.len(), 2);
-        for (request, expected) in requests.iter().zip(["Workspace review", "Replacement review"]) {
+        let current = catalog();
+        for ((request, resources), expected) in requests.iter().zip([&frozen, &current]).zip(["Workspace review", "Replacement review"]) {
             let body: serde_json::Value = serde_json::from_str(request).unwrap();
-            let offered = body["tools"].as_array().unwrap().iter()
-                .find(|tool| tool["function"]["name"] == "review").expect("review tool");
-            assert_eq!(offered["function"]["description"], expected);
+            let tools = body["tools"].as_array().unwrap();
+            assert!(tools.iter().any(|tool| tool["function"]["name"] == "codemode"));
+            assert!(tools.iter().all(|tool| tool["function"]["name"] != "review"));
+            let offered = resources.capability().script_definitions()
+                .find(|tool| tool.name == "review").expect("scripted review");
+            assert_eq!(offered.description, expected);
         }
         fixture.close().await;
     })).await;
@@ -2627,7 +2632,7 @@ async fn bound_skill_watch_keeps_the_failed_target_observable() {
         let mount = tempfile::tempdir().unwrap();
         let physical = mount.path().join("physical");
         std::fs::rename(workspace, &physical).unwrap();
-        std::fs::write(physical.join("rustx.toml"), "[agent]\nskills = ['foo']\n").unwrap();
+        std::fs::write(physical.join("rustx.toml"), "").unwrap();
         let collection = physical.join(".agents/skills");
         std::fs::create_dir_all(&collection).unwrap();
         let original = physical.join("targets/a");
@@ -2735,7 +2740,7 @@ async fn isolate_bound_skill_workspace(
     let mount = tempfile::tempdir().unwrap();
     let physical = mount.path().join("physical");
     std::fs::rename(&fixture.workspaces[0], &physical).unwrap();
-    std::fs::write(physical.join("rustx.toml"), "[agent]\nskills = ['foo']\n").unwrap();
+    std::fs::write(physical.join("rustx.toml"), "").unwrap();
     let collection = physical.join(".agents/skills");
     std::fs::create_dir_all(&collection).unwrap();
     for target in ["a", "b"] {
@@ -3620,10 +3625,7 @@ async fn bound_workspace_http_uses_scoped_client_environment() {
             "[mcp_servers.inventory]\nurl = '{origin}/mcp'\nheaders = {{ Authorization = 'Bearer $RUSTX_612_CLIENT_TOKEN' }}\n"
         );
         std::fs::write(overlay.join(".agents/mcp.toml"), &source_document).unwrap();
-        let config_path = overlay.join("rustx.toml");
-        let mut config = std::fs::read_to_string(&config_path).unwrap();
-        config.push_str("\n[agent.tools.sources.inventory]\nexposure = 'direct'\nselection = 'all'\n");
-        std::fs::write(config_path, config).unwrap();
+        crate::launch_fixture::require_mcp_leaf(&overlay,"inspect_inventory","inventory", &control.echo());
         let host_mcp = fixture.manager.configuration.source_bindings().home_directory.join("rustx/.agents/mcp.toml");
         std::fs::create_dir_all(host_mcp.parent().unwrap()).unwrap();
         std::fs::write(host_mcp, "[mcp_servers.inventory]\nurl = 'http://127.0.0.1:9/mcp'\nsensitive_headers = { Authorization = '$RUSTX_612_HOST_TOKEN' }\n").unwrap();
@@ -3679,8 +3681,8 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
         assert_eq!(catalog.sources[0].tools.len(), 5);
         fixture.load(0).await.unwrap().unwrap();
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
-        let tools = runtime.runtime_resources().capability().tool_registry().definitions();
-        let tool = tools.iter().find(|tool| matches!(&tool.origin,
+        let resources = runtime.runtime_resources();
+        let tool = resources.capability().script_definitions().find(|tool| matches!(&tool.origin,
             crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), .. }
                 if server_id.as_str() == "inventory" && source == "workspace")).unwrap();
         let encoded = serde_json::to_string(tool).unwrap();
@@ -3691,7 +3693,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
             Arc::clone(runtime.runtime_resources().capability()), runtime.capability().availability(),
         );
         exported.prepare();
-        assert!(exported.header().tools.iter().any(|tool| matches!(&tool.origin,
+        assert!(exported.header().available_tools.iter().any(|tool| matches!(&tool.origin,
             crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), .. }
                 if server_id.as_str() == "inventory" && source == "workspace")));
 

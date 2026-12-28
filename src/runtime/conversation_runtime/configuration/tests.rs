@@ -61,7 +61,7 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
     let adapter: Arc<dyn ModelAdapter> = model.clone();
     runtime_config.model = scripted_session_model(adapter);
     let config = crate::local_runtime::config::CurrentRuntimeConfig::from_toml_slice(
-        b"agent_id='agent-a'\n[agent]\nskills='all'\n[agent.model]\nmodel='scripted/scripted'\n",
+        b"agent_id='agent-a'\n[agent.model]\nmodel='scripted/scripted'\n",
     )
     .expect("valid root configuration");
     runtime_config.resources = Arc::new(runtime_config.resources.as_ref().clone().with_configuration(
@@ -104,6 +104,7 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
                             task: "hold the committed configuration".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                                delivery: None,
                                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                                     call_id: ToolCallId::new("call-busy-subagent"),
                                 },

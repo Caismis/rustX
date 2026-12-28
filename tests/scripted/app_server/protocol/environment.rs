@@ -2190,6 +2190,8 @@ async fn read_page_in_session(
         subagent: None,
         native: None,
         canonical_occurrence: None,
+        canonical_call_id: None,
+        directory: None,
         code_mode: None,
         programmatic_output: None,
         bash_route: crate::capabilities::selection::SourceExposure::Disabled,

@@ -9,6 +9,8 @@ pub(crate) fn group(definition: &ToolDefinition) -> &'static str {
         "agent"
     } else if native::GOAL_TOOL_NAMES.contains(&name) {
         "goal"
+    } else if native::session::NAMES.contains(&name) {
+        "session"
     } else if native::fleet::NAMES.contains(&name) {
         "fleet"
     } else if native::SCHEDULE_TOOL_NAMES.contains(&name) {
@@ -25,9 +27,11 @@ pub(crate) fn group(definition: &ToolDefinition) -> &'static str {
 pub(crate) fn group_description(group: &str) -> Option<&'static str> {
     Some(match group {
         "jobs" => "Inspect and control background jobs.",
-        "agent" => "Delegate work to named agents and coordinate their progress.",
+        "agent" => "Delegate work. Reports arrive automatically unless waiting. Do not poll.",
+        "workflow" => "Await the matching workflow once. Do not repeat its internal steps.",
         "goal" => "Manage the active conversation goal.",
-        "fleet" => "Create a stopped Fleet or collaborate with peers during an active Run.",
+        "session" => "Find local sessions, send messages or read recent final answers.",
+        "fleet" => "Collaborate with peers in this active Run.",
         "scheduler" => "Manage scheduled tasks.",
         "todo" => "Track the current task list.",
         "mcp_resources" => "Browse and read MCP resources.",
@@ -151,25 +155,11 @@ impl<'a> Catalog<'a> {
     }
 
     pub(super) fn missing_tool(&self, name: &str) -> HostError {
-        use std::fmt::Write as _;
-        let mut message = format!("Tool {name:?} is unavailable in this directory.");
-        if let Ok(Some(namespace)) = self.namespace(name) {
-            let _ = write!(
-                message,
-                " This is a namespace. Use return await api({namespace:?}) to list its tools."
-            );
+        let message = if let Ok(Some(namespace)) = self.namespace(name) {
+            format!("Use tool_search with namespace {namespace:?} at the top level.")
         } else {
-            let query = name.rsplit("__").next().unwrap_or(name);
-            let suggestions = self
-                .rank(query, None, 5)
-                .into_iter()
-                .map(|tool| format!("tools.{}", tool.id))
-                .collect::<Vec<_>>();
-            if !suggestions.is_empty() {
-                let _ = write!(message, " Related tools: {}.", suggestions.join(", "));
-            }
-            message.push_str(" Use return await api() to inspect admitted tools.");
-        }
+            "Unknown method. Check the signature with top-level tool_search.".into()
+        };
         diagnostic("tool_unavailable", message)
     }
 
@@ -186,6 +176,19 @@ impl<'a> Catalog<'a> {
         if name.is_empty() {
             return Ok(None);
         }
+        if let Some(tool) = self.tools.iter().find(|tool| tool.id == name) {
+            return Ok(Some(Lookup::Known(tool)));
+        }
+        let mut prefixes = self.namespaces.keys().filter_map(|&key| {
+            let local = name.strip_prefix(&identifier(key))?.strip_prefix("__")?;
+            (!local.is_empty()).then_some((key, local))
+        });
+        if let Some((key, local)) = prefixes.next() {
+            if let Some((other, _)) = prefixes.next() {
+                return Err(ambiguous(&name, key, other));
+            }
+            return self.qualified(key, local, true);
+        }
         for (split, _) in name.rmatch_indices("__") {
             let local = &name[split + 2..];
             if local.is_empty() {
@@ -194,39 +197,7 @@ impl<'a> Catalog<'a> {
             let Some(key) = self.namespace(&name[..split])? else {
                 continue;
             };
-            if let Some(source) = self.namespaces[key].pending {
-                let binding = &source.grant.binding;
-                let permissions =
-                    if let SourceToolSelection::Exact(names) = &source.grant.policy.selection {
-                        let eligible = names.as_slice().iter().filter(|name| {
-                            source.grant.policy.exposure_for(name) != SourceExposure::Disabled
-                        });
-                        let Some(raw) = unique(
-                            local,
-                            eligible.map(|name| (name, name.as_str(), name.as_str())),
-                        )?
-                        else {
-                            return Ok(None);
-                        };
-                        binding.tool_permissions.get(raw).copied()
-                    } else {
-                        binding.tool_permissions.get(local).copied()
-                    };
-                return Ok(Some(Lookup::Pending(
-                    source,
-                    permissions.or(binding.permissions),
-                )));
-            }
-            let matching = self
-                .tools
-                .iter()
-                .copied()
-                .filter(|tool| tool.namespace == key);
-            return unique(
-                local,
-                matching.map(|tool| (tool, tool.local(), tool.name.as_str())),
-            )
-            .map(|tool| tool.map(Lookup::Known));
+            return self.qualified(key, local, false);
         }
         let tools = self.tools.iter().copied();
         if let Some(tool) = unique(
@@ -243,6 +214,50 @@ impl<'a> Catalog<'a> {
                 let (_, local) = tool.name.rsplit_once("__")?;
                 Some((tool, local, tool.name.as_str()))
             }),
+        )
+        .map(|tool| tool.map(Lookup::Known))
+    }
+
+    fn qualified(
+        &self,
+        key: &str,
+        local: &str,
+        canonical: bool,
+    ) -> Result<Option<Lookup<'a>>, HostError> {
+        if let Some(source) = self.namespaces[key].pending {
+            let binding = &source.grant.binding;
+            let permissions =
+                if let SourceToolSelection::Exact(names) = &source.grant.policy.selection {
+                    let eligible = names.as_slice().iter().filter(|name| {
+                        (!canonical || name.as_str() == local || identifier(name) == local)
+                            && source.grant.policy.exposure_for(name) != SourceExposure::Disabled
+                    });
+                    let Some(raw) = unique(
+                        local,
+                        eligible.map(|name| (name, name.as_str(), name.as_str())),
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    binding.tool_permissions.get(raw).copied()
+                } else {
+                    if source.grant.policy.exposure_for(local) == SourceExposure::Disabled {
+                        return Ok(None);
+                    }
+                    binding.tool_permissions.get(local).copied()
+                };
+            return Ok(Some(Lookup::Pending(
+                source,
+                permissions.or(binding.permissions),
+            )));
+        }
+        let matching = self.tools.iter().copied().filter(|tool| {
+            tool.namespace == key
+                && (!canonical || tool.local() == local || identifier(tool.local()) == local)
+        });
+        unique(
+            local,
+            matching.map(|tool| (tool, tool.local(), tool.name.as_str())),
         )
         .map(|tool| tool.map(Lookup::Known))
     }

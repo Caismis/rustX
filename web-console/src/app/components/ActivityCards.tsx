@@ -1,4 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Child composer frame adapted from ui-subagent; native observation/control ownership is rustX. See PROVENANCE.md. */
+import { Button } from '@/components/ui/button';
 import { useWorkflowContent } from '../agent/useWorkflowContent';
 import { JournalSourceProvider } from '../agent/ObservationSource';
 import { ChildObservation } from '../../../../protocol/app-server/child-observation';
@@ -9,7 +10,7 @@ import { displayText } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { AgentStatistics, RuntimeClientAgent, MethodResult } from '../../../../protocol/app-server/v104';
+import type { AgentStatistics, RuntimeClientAgent, MethodResult } from '../../../../protocol/app-server/v106';
 import type { Observation } from '../../client/session-lifecycle/port';
 import { AppServerClient } from '../../client/app-server';
 import { ArtifactContext } from './Artifact';
@@ -105,6 +106,11 @@ export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible
     : undefined;
   const workflows = useWorkflowContent(client, childWorkflowView, visible && mode === 'chat' && conversation?.activationId === agent.activation_id, agent.agent_id);
   const unavailable = agent.state === 'unavailable';
+  const singleTask = oneShot || agent.once;
+  const stop = () => void interruptRequest.run(async (client, target, current) => {
+    const result = await client.request({ method: 'agent/interrupt', params: { target, agent_id: agent.agent_id } }, 'agent_interruption_accepted', undefined, current);
+    if (result.agent_id !== agent.agent_id) throw new Error('Agent interruption receipt named another native owner.');
+  }, false);
   const acceptsMessage = agent.state === 'active' || agent.state === 'inactive';
   const observationError = transcriptError?.owner === viewOwner ? transcriptError : undefined;
   const childSnapshot = conversation?.activationId === agent.activation_id ? conversation.snapshot : undefined;
@@ -144,8 +150,11 @@ export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible
       {observationError && <SubagentObservationNotice error={observationError.cause} loading={transcriptLoading}
         disabled={!client || !sessionId || !client.isAttachmentObservationCurrent(sessionId, admission)} retry={() => refreshTranscript(value => value + 1)}/>}
       {!client && <div role="status"><StateDot state={agentDot(agent)}/>{agentStatus(agent, tx)}</div>}
-      {(oneShot || unavailable) && <div className={'flex items-center justify-center flex-wrap gap-[8px] min-h-[54px] mt-0 mx-[var(--dsh-composer-side-clearance)] mb-[20px] px-[16px] py-[10px] [border:1px_solid_var(--input)] rounded-lg text-muted-foreground bg-card text-[13px] leading-[20px] [&_strong]:text-foreground [&_strong]:font-medium'} role="status"><strong>{tx(oneShot ? 'common:subagents.one-shot-title' : 'common:subagents.read-only-title')}</strong><span>{tx(oneShot ? 'common:subagents.one-shot' : 'common:subagents.read-only')}</span></div>}
-      {client && sessionId && !oneShot && <div hidden={unavailable}><AgentComposer separateStop
+      {(singleTask || unavailable) && <div className={'flex items-center justify-center flex-wrap gap-[8px] min-h-[54px] mt-0 mx-[var(--dsh-composer-side-clearance)] mb-[20px] px-[16px] py-[10px] [border:1px_solid_var(--input)] rounded-lg text-muted-foreground bg-card text-[13px] leading-[20px] [&_strong]:text-foreground [&_strong]:font-medium'} role="status"><strong>{tx(singleTask ? 'common:subagents.one-shot-title' : 'common:subagents.read-only-title')}</strong><span>{tx(singleTask ? 'common:subagents.one-shot' : 'common:subagents.read-only')}</span>
+        {!oneShot && agent.once && agent.state === 'active' && client && sessionId &&
+          <Button type="button" size="sm" variant="outline" disabled={interruptRequest.disabled} onClick={stop}>{tx('agent:submission.stop')}</Button>}
+      </div>}
+      {client && sessionId && !singleTask && <div hidden={unavailable}><AgentComposer separateStop
         permission={childSnapshot && <PermissionSelect value={childSnapshot.effective_approval_mode} disabled choose={() => {}}/>}
         messageLabel={tx('common:activity.message-label', { name: agent.title })} busyEnterBehavior="steer" binding={`${sessionId}:${agent.agent_id}`}
         disabled={request.disabled && !request.pending || !acceptsMessage} busy={request.pending} active={agentRunning(agent)}
@@ -158,7 +167,7 @@ export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible
         })}
         cancellationAvailable={!interruptRequest.disabled && !unavailable && agent.state !== 'inactive'}
         cancellationScope={admission ? { authority: admission, identity: `${agent.agent_id}:${agent.current_activation ?? agent.activation_id}` } : undefined}
-        onCancel={() => void interruptRequest.run(async (client, target, current) => { const result = await client.request({ method: 'agent/interrupt', params: { target, agent_id: agent.agent_id } }, 'agent_interruption_accepted', undefined, current); if (result.agent_id !== agent.agent_id) throw new Error('Agent interruption receipt named another native owner.'); }, false)}
+        onCancel={stop}
       /></div>}
       <JournalSourceProvider content={conversation?.content} messages={conversation?.snapshot?.messages} transcript={conversation?.snapshot?.transcript} source={client&&admission&&conversation?.checkpoint ? {
         client,target:admission.target,agentId:agent.agent_id,cut:()=>conversation.checkpoint?.read_cut,owned:ownsContent,

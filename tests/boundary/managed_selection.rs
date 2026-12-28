@@ -93,8 +93,6 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
             false,
         ),
     ] {
-        let source_wide =
-            source_selection.is_enabled() && source_selection.selection == SourceToolSelection::All;
         let mut selection = AgentActivation::default();
         selection.profile.tools.mode = rustx::capabilities::selection::CodeMode::Direct;
         selection.profile.tools.sources.insert(
@@ -214,11 +212,7 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
         let expected = snapshot.tool_registry().model_definitions();
         assert_eq!(
             snapshot.resolved_profile().unwrap().resource_sources,
-            if source_wide {
-                [ToolSourceId::ManagedPython("healthy".into())].into()
-            } else {
-                std::collections::BTreeSet::new()
-            }
+            std::collections::BTreeSet::new()
         );
         if admitted {
             let definition = available.iter().find(|tool| tool.name == "ping").unwrap();
@@ -230,22 +224,12 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
                 )
                 .unwrap()
             );
-            let expected_names = if source_wide {
-                vec![
-                    "ping",
-                    "list_mcp_resources",
-                    "list_mcp_resource_templates",
-                    "read_mcp_resource",
-                ]
-            } else {
-                vec!["ping"]
-            };
             assert_eq!(
                 expected
                     .iter()
                     .map(|tool| tool.name.as_str())
                     .collect::<Vec<_>>(),
-                expected_names
+                ["ping"]
             );
         } else {
             assert_eq!(

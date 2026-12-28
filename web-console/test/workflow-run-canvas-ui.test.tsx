@@ -18,7 +18,7 @@ import type {
   WorkflowRunId,
   WorkflowRunView,
   WorkflowTraceNode,
-} from '../../protocol/app-server/v104';
+} from '../../protocol/app-server/v106';
 import { METHOD_POLICY } from '../../protocol/app-server/method-policy';
 import type { WorkflowSource } from '../../protocol/app-server/workflow-documents';
 import type { Observation } from '../src/client/session-lifecycle/port';
@@ -240,7 +240,10 @@ describe('WorkflowRunCanvas UI and integration', () => {
       resource_revision: '1',
       tool_call_id: 'call-1',
       state: { type: 'waiting', reason: 'review' },
-      instances: [makeVisitInstance(runId, 1), makeVisitInstance(runId, 2)],
+      instances: [
+        makeVisitInstance(runId, 1, 0, { kind: 'tool', bash_deadline: { source: 'command', effective_millis: '7200001' } }),
+        makeVisitInstance(runId, 2, 0, { kind: 'tool', bash_deadline: { source: 'host', effective_millis: '60000' } }),
+      ],
       omitted_instances: 0,
       steps_consumed: 2,
       steps_max: 10,
@@ -273,11 +276,13 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(document.body.querySelector(`[data-run-visit-key="${CSS.escape(visit2Key)}"]`)?.getAttribute('aria-selected')).toBe('true');
 
     const selected = screen.getByRole('option', { selected: true });
+    expect(screen.getByText('Host limit · 60 s')).toBeTruthy();
     expect(selected.tabIndex).toBe(0);
     const other = screen.getByRole('option', { selected: false });
     expect(other.tabIndex).toBe(-1);
     fireEvent.keyDown(selected, { key: selected === visitButtons[0] ? 'ArrowDown' : 'ArrowUp' });
     expect(document.activeElement).toBe(other);
+    expect(screen.getByText('Command timeout · 7200.001 s')).toBeTruthy();
     expect(other.getAttribute('aria-selected')).toBe('true');
     fireEvent.keyDown(other, { key: selected === visitButtons[0] ? 'Home' : 'End' });
     expect(document.activeElement).toBe(selected);
@@ -1217,7 +1222,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const authorPort: WorkflowScopePort = {
       endpoint: 'ws://127.0.0.1:1/',
       scope: USER_SCOPE,
-      enable: async () => { throw Error('Unexpected authoring enable'); },
       analyze: async () => { throw Error('Unexpected authoring analysis'); },
       toolCatalog: async () => ({ sources: [] }),
       modelChoices: async () => ({ type: 'models', revision: 'catalog-1', models: [], next_offset: null }),
@@ -1376,7 +1380,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
     let reads = 0, writes = 0;
     const port: WorkflowScopePort = {
       endpoint: 'ws://127.0.0.1:1/', scope: USER_SCOPE,
-      enable: async () => { throw Error('Unexpected enable'); }, analyze: async () => { throw Error('Unexpected analysis'); },
+ analyze: async () => { throw Error('Unexpected analysis'); },
       toolCatalog: async () => ({ sources: [] }), modelChoices: async () => ({ type: 'models', revision: '1', models: [], next_offset: null }),
       list: async () => ({ target: { kind: 'user' }, directory: '/fixture', absent_revision: 'missing', diagnostic: null, files: [] }),
       read: async () => { reads++; return structuredClone(source); },

@@ -1,5 +1,5 @@
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { AssistantContentBlock, InFlightBlock, MessageBlock, RuntimeClientTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v104';
+import type { AssistantContentBlock, InFlightBlock, MessageBlock, RuntimeClientTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v106';
 import type { StepActivity, StepCounts } from '../presentation/agent/StepGroup';
 
 /** One member of a step group: an Assistant message's listed blocks, or a whole bodied entry. */
@@ -38,7 +38,7 @@ export function stepActivity(name: string): StepActivity {
   if (name === 'bash' || name.startsWith('job_')) return 'commands';
   if (name === 'web_search') return 'webSearch';
   if (name === 'web_fetch') return 'webFetch';
-  if (['subagent', 'list_agents', 'send_message', 'wait_agent', 'interrupt_agent'].includes(name)) return 'subagents';
+  if (['agent__spawn', 'agent__send', 'agent__answer', 'agent__stop', 'agent__list'].includes(name)) return 'subagents';
   if (['todo_write', 'create_goal', 'update_goal', 'get_goal'].includes(name)) return 'plan';
   if (name === 'ask_user_question') return 'questions';
   return 'tools';

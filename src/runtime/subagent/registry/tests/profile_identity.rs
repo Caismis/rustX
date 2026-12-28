@@ -112,12 +112,14 @@ async fn sub258_recovery_restores_the_committed_profile_identity_without_recompu
     let committed_profile = format!("sha256:{}", "a".repeat(64));
     let committed_definition = format!("sha256:{}", "b".repeat(64));
     let evidence = crate::runtime::recovery::SubagentEvidence {
+        expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
         subagent_id: subagent_id.clone(),
         child_agent_id: crate::runtime::identity::AgentId::new("agent-recovered"),
         child_conversation_id: crate::runtime::identity::ConversationId::new(
             "conv_5c5feea1-e5d8-7965-8253-00af9a91ea8c",
         ),
         origin: AgentActivationOrigin::CreationTool {
+            delivery: None,
             invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-recovered"),
             },

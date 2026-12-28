@@ -177,11 +177,41 @@ pub struct ModelStartCommit {
     pub admission: Option<ModelAdmissionCommit>,
 }
 
+/// Child usage is the difference between the durable logical step sequence
+/// and its value at ownership commit. Retries never advance that sequence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivationBudget {
+    pub activation: rustx_types::runtime::identity::SubagentId,
+    pub expires_at: DateTime<Utc>,
+    pub calls: u64,
+}
+
+impl ActivationBudget {
+    pub const CALL_LIMIT: u64 = 100;
+
+    #[must_use]
+    pub fn exhausted(&self) -> bool {
+        self.calls >= Self::CALL_LIMIT
+    }
+
+    #[must_use]
+    pub fn report_only(&self) -> bool {
+        self.calls == Self::CALL_LIMIT - 1
+    }
+}
+
 /// The immutable Request Snapshot domain of the conversation Store: the atomic
 /// model-turn start, its frozen request evidence, contribution emissions, and
 /// the attempt terminal that replaces pending carryover.
 #[allow(clippy::missing_errors_doc)]
 pub trait RequestStore: Send + Sync + 'static {
+    /// A root conversation has no activation budget.
+    fn activation_budget(&self) -> Result<Option<ActivationBudget>, ConversationStoreError>;
+
+    /// A Workflow Agent owns a private conversation for its entire visit.
+    /// Only the first premature final answer can claim a corrective turn.
+    fn consume_workflow_correction(&self) -> Result<bool, ConversationStoreError>;
+
     /// Current context only. A fork owns its own request starts and directory.
     fn code_mode_state(&self) -> Result<Option<crate::CodeModeState>, ConversationStoreError>;
 

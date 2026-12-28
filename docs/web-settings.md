@@ -26,15 +26,14 @@ a Session focus change never retargets an open editor, and a revoked or
 unregistered Workspace is fenced (its draft and error are retained) rather than
 redirected to User or another Workspace.
 
-Settings is organized by product task into six sections:
+Settings has five sections.
 
 | Page | What it holds |
 | --- | --- |
-| **General** | Browser-owned preferences: Appearance (theme) and Language (English / 中文). Explicit User Settings opens here; the primary Settings item resumes its previous section. |
-| **Models** | Provider list → Provider detail (icon, Base URL, shared API format, API Key and its Models; credential source under Connection options) → one Model dialog (identity, limits, then capabilities and Model Profiles under Advanced). All Models and the default model for new Sessions follow the Provider panel. |
-| **Agent** | Direct editing of global `AGENTS.md` and the project-guidance switch. Root identity, description and inline instructions are not WebUI settings. |
-| **Tools & Permissions** | Approval mode, Code Mode, builtin exposure, derived dependencies, external sources, and Effective Tools |
-| **Extensions** | Managed Python sources and links to Todo, Goal and Scheduler in Tools & Permissions |
+| **Agent** | Default model and profile for new sessions, permission mode and the selected instruction file. Workspace settings also show personal instructions and any permission limit. |
+| **General** | Browser appearance and language (English / 中文) |
+| **Models** | Providers, API settings, credentials, model limits, capabilities and profiles |
+| **Tools & Permissions** | Read-only inspection of prospective tools and the tools admitted to running sessions |
 | **Advanced** | Context limits, timeouts, concurrent subagent limits, environment variables and **Rescan configuration files**. **Auto Repair** appears for a repair receipt, a malformed document or an explicit inspection request. **Connection** is a sub-surface of Advanced, not a separate Settings section. |
 
 MCP, Skills, Subagents and Workflows have independent modules with Global and
@@ -84,39 +83,29 @@ while the section menu is open, the menu closes and the Settings page keeps
 the keyboard. Escape closes a section menu or transient confirmation; the
 Settings page has no backdrop, close control or Escape-close behavior.
 Resource pages are list → detail at every width; a detail replaces its list and
-keeps **← Models** / **← Extensions** pinned at the top of the pane. A unit card
+keeps **← Models** pinned at the top of the pane. A unit card
 with a draft keeps its **Save** / **Discard** row pinned at the bottom of the pane
 while its fields scroll, and long identities, endpoints, paths and native
 diagnostics wrap instead of widening the page.
 
 Workspace Settings is a constrained surface of the same pages without General
 (everything on General is client-owned) and without
-Connection; it lands on Models. These are navigation capabilities of
+Connection. Open **Agent** to edit the Workspace defaults. These are navigation capabilities of
 the target, so no Workspace detail, page or action can reach them. There is no Overview page and no alias
 for any earlier section route. Each primary page and each detail inside it is a
 navigation fact of the one Settings navigation machine, so returning to a page
 restores the detail the user left, and a new target starts with none.
 
-Provider and Model edits address independent identities. In Tools & Permissions,
-choose Direct, Hybrid, or Code Only. Search by group, member or source.
-Set a native group to Direct, Code Mode, or Disabled. Reset a Workspace entry
-to inherit the User value. Check the route preview before saving. Automatic
-dependencies are read-only. **Effective Tools** shows admitted routes and
-policy origins without opening pending connections. Check the active Session
-for committed Direct declarations. Configure time and timezone in Context.
+Use **Agent** for the permission mode and **Tools & Permissions** to inspect
+the effective policy. Root has a fixed menu. A session shows its adopted
+configuration, which can differ from the next admission.
 
-Standalone and plugin MCP share the server editor. Check the binding, scope,
-version, and parent availability before selecting All or exact names. Per raw
-tool, Inherit restores the source exposure. Each permission mode has its own
-server default and exact tool override. Clearing a Workspace source restores
-the complete inherited policy. Resources follow the server grant. See
-[tool source policies](tool-source-selection.md) and [Profile editor actions](agent-profiles.md#profile-editors).
-
-Freezing dynamic all-Skill visibility into an exact list requires complete,
-successful native discovery, including every page. Loading or failed discovery
-disables only that conversion; it never supplies an empty list. Existing exact
-selections, explicit All/None and restoring Workspace inheritance remain
-independent of discovery availability.
+Open **MCP servers** in the primary rail. Use the server switch to pause
+all access. In the access dialog, choose the permitted tools and set resource
+reads independently. An empty selection still allows separately authorized
+fixed workflow calls. Remove a Workspace override to restore the User
+definition. See [tool discovery](tool-source-selection.md) and
+[profile editor actions](agent-profiles.md#profile-editors).
 
 The Model capability editor contains one **Structured output** checkbox
 (`json_schema_output`), defaulting to false. Its declaration means native API schema
@@ -165,33 +154,16 @@ focus change never retargets it. Waiting for current work never cancels it.
 Advanced offers configuration rescan. Uncertain writes and commits are repaired by rereading authority, never replayed. Reconnect rereads native
 state.
 
-Extensions lists names, descriptions, kind and agent access, grouped by scope.
-Details retain scope relationships and actionable configuration errors without
-healthy validity, preparation or admission badges. Unknown observations do not
-become negative statuses. Opening the page probes and connects nothing.
+Use the primary rail for MCP servers, Skills, plugins, Subagents and
+[Workflows](workflow-authoring.md#file-authoring-app-server-and-web).
+Native inspection reports each definition's scope and diagnostics.
+Opening Settings performs no service preparation or business calls.
 
-What a resource kind supports comes from a single native capability matrix
-(`app/settings/capability.ts`). MCP definitions and named-Agent profiles have
-structured editors. Skills and Managed Python have no authoring operation on
-this protocol, so their details show inventory, diagnostics and the supported
-root selection with no Edit, Save or Delete for the definition itself. Workflow
-files are authored in the **Workflows** destination of the primary rail (see
-[Workflow authoring](workflow-authoring.md#file-authoring-app-server-and-web));
-Settings keeps their inventory and root selection only. Skill-package and
-Python-source editing are outside this Settings scope.
-
-The Skills module exposes root-agent access separately from read-only skill
-definitions. Its policy distinguishes dynamic `all` (including future discovery),
-an exact list, explicit none (`[]`), and Workspace inheritance. Card toggles
-author exact lists. Choosing the global policy in a Workspace removes its
-authored override with `authored: null`; selecting all writes `all` explicitly.
-
-A resource's definition and its root availability are two native mutations with
-two outcomes. The resource detail edits the root selection through the same
-semantic unit — one draft, one CAS base — as Tools & Permissions, and saves it
-separately from the definition: saving one never submits the other, a rejected
-or uncertain definition never produces an aggregate success, and nothing is
-submitted automatically after an uncertain outcome.
+Skills follow discovery. A Workspace definition shadows the personal copy
+even when the local marker is invalid. Pause or resume the reviewed skill
+from its inventory card. Restoring the inherited version removes only
+the selected Workspace override. The separate named-Agent editor retains
+its own skill grants.
 
 Removal is confirmed in a modal dialog that states the actual native
 consequence, and cancelling it writes nothing and returns focus to the button
@@ -218,7 +190,7 @@ These archived captures come from the real App Server/provider-emulator acceptan
 
 [Settings architecture](../web-console/SETTINGS-ARCHITECTURE.md) describes the one
 Harness shell, the product sections, Provider/Model drill-down, structured
-exact-identity rows, the Extensions inventory and target-scoped unsaved drafts. A pure presentation
+exact-identity rows and target-scoped unsaved drafts. A pure presentation
 projection (`app/settings/projection.ts`) maps native facts into display state
 without becoming authority: it never recomputes inheritance and never materializes
 a native default into a draft.
@@ -396,10 +368,10 @@ commit, even when the post-write authoritative reread fails and the transaction
 stays unsettled across an editor unmount or a page change.
 
 Provenance is looked up by the exact native key a semantic unit owns
-(`providers.<id>`, `models.<id>`, `agent.tools.sources.<id>`,
+(`providers.<id>`, `models.<id>`,
 `environment.<name>`,
 `mcp_servers.<id>`, and whole-unit paths such as `agent.model`,
-`agent.tools.native` or `context`). Sibling identities are independent: one
+or `context`). Sibling identities are independent. One
 Provider resolving to User never depends on another Provider's name or length. A
 container whose members genuinely disagree reports mixed origins instead of
 electing one. Process settings are User-only and consume native hot/restart
@@ -424,7 +396,6 @@ asserted together with the interaction, geometry, overflow and axe checks in
 | `settings-provider-detail-light` | Provider detail | 1440 × 1000 | light |
 | `settings-agent-light` | Agent | 1440 × 1000 | light |
 | `settings-tools-light` | Tools & Permissions | 1440 × 1000 | light |
-| `settings-extensions-light` | Extensions inventory with a native diagnostic | 1440 × 1000 | light |
 | `settings-workspace-inherited-light` | Workspace, inherited unit | 1440 × 1000 | light |
 | `settings-workspace-override-light` | Workspace, overridden unit with a draft | 1440 × 1000 | light |
 | `settings-delete-confirm-light` | Destructive removal confirmation | 1440 × 1000 | light |

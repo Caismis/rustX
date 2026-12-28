@@ -106,6 +106,17 @@ impl ClientInner {
         Ok(RuntimeClientResult::AgentStatistics { metrics })
     }
 
+    pub(crate) async fn agent_answer(
+        &self,
+        id: &crate::runtime::identity::AgentId,
+        activation: &crate::runtime::identity::SubagentId,
+    ) -> Result<RuntimeClientResult, RuntimeClientError> {
+        let receipt = crate::tools::native::agents::answer(self.agent_registry()?, id, activation)
+            .await
+            .map_err(|message| RuntimeClientError::InvalidState { message })?;
+        Ok(RuntimeClientResult::AgentAnswer { receipt })
+    }
+
     pub(crate) fn agent_status(
         &self,
         id: &crate::runtime::identity::AgentId,
@@ -160,10 +171,8 @@ impl ClientInner {
                 message: "Agent registry unavailable".into(),
             })?
             .runtime_resources();
-        let permissions = crate::runtime::subagent::ActivationPermissions::capture(
-            approval_mode,
-            resources.capability(),
-        );
+        let permissions =
+            crate::runtime::subagent::ActivationPermissions::capture(approval_mode, &resources);
         let accepted = self
             .agent_registry()?
             .send_message_with_attachments(

@@ -143,7 +143,9 @@ pub fn message_task_kind(
     }
     Ok(match message.source {
         UserSource::Human => Some(TaskProvenanceKind::Human),
-        UserSource::Agent { .. } => Some(TaskProvenanceKind::Delegated),
+        UserSource::Agent { .. } | UserSource::Session { .. } => {
+            Some(TaskProvenanceKind::Delegated)
+        }
         UserSource::Fleet if verified_fleet(&message.id)? => Some(TaskProvenanceKind::Delegated),
         _ => None,
     })
@@ -546,6 +548,7 @@ impl RecoveryFrontier {
             }
             RuntimeEvent::SubagentOwnershipCommitted {
                 admitted_authority: _,
+                expires_at,
                 task_name: _,
                 parent_agent_id: _,
                 subagent_id,
@@ -573,6 +576,7 @@ impl RecoveryFrontier {
                         profile_digest: profile_digest.clone(),
                         ownership: *ownership,
                         started_at: envelope.timestamp,
+                        expires_at: *expires_at,
                         workspace: workspace.clone(),
                     },
                 );
@@ -794,6 +798,8 @@ pub struct SubagentEvidence {
     /// The ownership event timestamp, retained as the immutable start time
     /// of the recovered registry projection.
     pub started_at: DateTime<Utc>,
+    /// Immutable native expiry including earlier ancestor deadlines.
+    pub expires_at: DateTime<Utc>,
     /// The Session execution binding frozen before ownership committed.
     pub workspace: std::path::PathBuf,
 }

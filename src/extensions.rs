@@ -434,15 +434,9 @@ impl NativeAgentExtensions {
     /// which is derived from the extension owners that runtime actually
     /// materialized.
     ///
-    /// ```text
-    /// ordinary selected Tool capabilities      agent.tools / named tools
-    /// + explicitly enabled Plugin Tools        tools.native groups
-    /// + already-admitted domain protocols      Workflow output, ...
-    /// ```
-    ///
-    /// An empty ordinary Tool selection does not disable an explicitly enabled
-    /// Plugin. Naming a Plugin Tool in the ordinary whitelist cannot enable it.
-    /// Root and named-Agent Plugins default off.
+    /// Root enables the Todo, Goal and scheduler groups together. Named
+    /// profiles select groups within their scope. The tool plane projects
+    /// the resulting registrations onto direct or script routes.
     ///
     /// The answer is deliberately a list of **names**, not registrations: a
     /// prospective description must not be able to put an executable Tool

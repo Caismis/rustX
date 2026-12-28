@@ -1,5 +1,5 @@
 import { positiveSeconds } from '../../../../../protocol/app-server/seconds';
-import type { WorkflowEditorMetadata } from '../../../../../protocol/app-server/v104';
+import type { WorkflowEditorMetadata } from '../../../../../protocol/app-server/v106';
 import { readJson } from '../../../../shared/json-numbers';
 import { boundedDocument, CommandRejected, freshNodeId, validLocalKey, validNodeId } from './commands';
 import { blockAt, deepNodeCount, edgesOf, sameBlockPath, sameDocument, updateBlock, type Block, type BlockPath, type NodeDefinition, type WorkflowDocument } from './model';
@@ -131,7 +131,7 @@ function node(input: unknown): void {
         for (const path of array(group.variables)) array(path).forEach(text);
       } return;
     case 'agent':
-      keys(record, ['type', 'profile', 'task', 'output', 'routes', 'on_error']); text(record.profile); array(record.task).forEach(value); output(record.output); valueStrategy(record.on_error);
+      keys(record, ['type', 'profile', 'task', 'output', 'routes', 'on_error']); if ('profile' in record) text(record.profile); array(record.task).forEach(value); output(record.output); valueStrategy(record.on_error);
       if (record.routes !== undefined) {
         const ids = new Set<string>();
         for (const item of array(record.routes)) {

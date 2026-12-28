@@ -1,6 +1,6 @@
 //! The child owns its durable hook claims. Only the parent resolves handlers,
 //! credentials and grants, through its live Session policy.
-use super::{Client, Service, descriptor, receive, send};
+use super::{Client, RelayDeadline, Service, descriptor, receive, send};
 use crate::durable::hooks::FrozenHook;
 use crate::runtime::{
     cancellation::CancellationSignal,
@@ -40,37 +40,10 @@ pub(super) struct Selection {
     budgets: BTreeMap<HookPhase, Seconds>,
 }
 
-// Both ends of this Unix socket use the host monotonic clock. Sample in
-// opposite orders so translating the Instant never extends its budget.
-#[derive(Serialize, Deserialize)]
-pub(super) struct HookDeadline(Duration);
-
-impl HookDeadline {
-    fn now() -> Duration {
-        rustix::time::clock_gettime(rustix::time::ClockId::Monotonic)
-            .try_into()
-            .expect("nonnegative monotonic clock")
-    }
-
-    fn capture(deadline: Instant) -> Self {
-        let now = Self::now();
-        Self(now.saturating_add(deadline.saturating_duration_since(Instant::now())))
-    }
-
-    fn local(&self, limit: Duration) -> Instant {
-        let now = Instant::now();
-        now + self
-            .0
-            .saturating_sub(Self::now())
-            .min(limit)
-            .min(Duration::from_secs(3600))
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
-    Freeze(String, HookDeadline),
-    Dispatch(Box<FrozenHook>, HookDeadline),
+    Freeze(String, RelayDeadline),
+    Dispatch(Box<FrozenHook>, RelayDeadline),
 }
 
 pub(super) struct Authority {
@@ -188,7 +161,11 @@ impl Authority {
         }) {
             return Ok(());
         }
-        let deadline = budget.local(rule.deadline_seconds.duration());
+        let deadline = budget.local(
+            rule.deadline_seconds
+                .duration()
+                .min(Duration::from_secs(3600)),
+        );
         if Instant::now() >= deadline {
             match request {
                 Request::Freeze(..) => {
@@ -256,7 +233,7 @@ impl Client {
     }
 
     pub(crate) async fn freeze_hook(&self, id: String, deadline: Instant) -> Option<Value> {
-        let request = Request::Freeze(id, HookDeadline::capture(deadline));
+        let request = Request::Freeze(id, RelayDeadline::capture(deadline));
         let response = async {
             let mut caller = self.hook_request(request).await?;
             receive::<Option<Value>>(&mut caller).await
@@ -274,7 +251,7 @@ impl Client {
         deadline: Instant,
         cancel: CancellationSignal,
     ) -> HookResult {
-        let request = Request::Dispatch(Box::new(rule.clone()), HookDeadline::capture(deadline));
+        let request = Request::Dispatch(Box::new(rule.clone()), RelayDeadline::capture(deadline));
         let mut caller = tokio::select! {
             biased;
             () = tokio::time::sleep_until(deadline.into()) => return HookOutcome::TimedOut.into(),

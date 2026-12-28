@@ -18,7 +18,7 @@ afterEach(()=>{cleanup();vi.unstubAllGlobals();localStorage.clear();});
 async function open() {
   const document=dataNodesDocument();document.block.nodes.left={type:'template',variables:{arg1:{type:'reference',path:['args','query']}},template:'{{ arg1 }} / {{ arg1 }}'};
   const source={...statusSource(),document};
-  const port:WorkflowScopePort={endpoint:'ws://127.0.0.1:1/',scope:{kind:'user'},enable:()=>new Promise(()=>{}),toolCatalog:async()=>({sources:[]}),modelChoices:()=>new Promise(()=>{}),analyze:()=>new Promise(()=>{}),list:()=>new Promise(()=>{}),check:()=>new Promise(()=>{}),read:async id=>({...source,id,revision:'sha256:base'}),write:()=>new Promise(()=>{})};
+  const port:WorkflowScopePort={endpoint:'ws://127.0.0.1:1/',scope:{kind:'user'},toolCatalog:async()=>({sources:[]}),modelChoices:()=>new Promise(()=>{}),analyze:()=>new Promise(()=>{}),list:()=>new Promise(()=>{}),check:()=>new Promise(()=>{}),read:async id=>({...source,id,revision:'sha256:base'}),write:()=>new Promise(()=>{})};
   const surface=createActor(workflowSurfaceMachine,{input:{ports:()=>port}}).start(),editor=createActor(workflowEditorMachine,{input:{port,target:{endpoint:port.endpoint,scope:port.scope,id:'flow'}}}).start();
   await act(async()=>{await Promise.resolve();});render(<WorkflowEditor surface={surface} editor={editor} scopeLabel="Global"/>);
   const card=window.document.querySelector<HTMLElement>(`.react-flow__node[data-id='${viewId([],'node','left')}']`)!;act(()=>card.focus());fireEvent.keyDown(card,{key:'Enter'});

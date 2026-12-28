@@ -1,25 +1,12 @@
 use super::*;
 
-fn admit_reviewer_without_workflows(fixture: &Fixture) {
-    issue459_write_reviewer(fixture, "runtime catalog reviewer", None);
-    let path = fixture.workspaces[0].join("rustx.toml");
-    let mut document: toml::Value =
-        toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let agent = document
-        .as_table_mut()
-        .unwrap()
-        .entry("agent")
-        .or_insert_with(|| toml::Value::Table(toml::Table::default()))
-        .as_table_mut()
-        .unwrap();
-    agent.insert("agents".into(), vec![toml::Value::from("reviewer")].into());
-    agent.insert("workflows".into(), Vec::<toml::Value>::new().into());
-    std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
+fn admit_reviewer(fixture: &Fixture) {
+    issue459_write_reviewer(fixture, "runtime catalog reviewer");
 }
 
 fn assert_agent_controls(resources: &crate::runtime::resources::RuntimeResourceSnapshot) {
     let capability = resources.capability();
-    let definitions = capability.tool_registry().definitions();
+    let definitions = capability.script_registry().definitions();
     for name in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
         assert!(
             definitions.iter().any(|tool| tool.name == name),
@@ -34,7 +21,6 @@ fn assert_agent_controls(resources: &crate::runtime::resources::RuntimeResourceS
             "Agent control {name} entered the ordinary selectable catalog"
         );
     }
-    assert!(resources.workflows().is_empty());
 }
 
 fn tool_names(resources: &crate::runtime::resources::RuntimeResourceSnapshot) -> Vec<String> {
@@ -45,7 +31,6 @@ fn tool_names(resources: &crate::runtime::resources::RuntimeResourceSnapshot) ->
         .into_iter()
         .map(|tool| tool.name)
         .collect::<Vec<_>>();
-    names.push("fleet_create".into());
     names.sort();
     names
 }
@@ -55,8 +40,8 @@ fn assert_request_controls(body: &str, expected: &[String]) {
     let tools = request["tools"].as_array().unwrap();
     for name in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
         assert!(
-            tools.iter().any(|tool| tool["function"]["name"] == name),
-            "provider request lost profile-composed Agent control {name}"
+            tools.iter().all(|tool| tool["function"]["name"] != name),
+            "provider request exposed profile-composed Agent control {name}"
         );
     }
     let mut names = tools
@@ -72,12 +57,12 @@ fn assert_request_controls(body: &str, expected: &[String]) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unchanged_catalog_keeps_named_agent_controls_without_a_workflow() {
+async fn unchanged_catalog_keeps_named_agent_controls_in_code_mode() {
     bounded(async {
         let mcp = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
         configure(&fixture, &[("late", &mcp)]);
-        admit_reviewer_without_workflows(&fixture);
+        admit_reviewer(&fixture);
         let session = create(&fixture).await;
         fixture.sessions.push(session.clone());
         fixture.manager.load(&session.id, None).await.unwrap();
@@ -140,7 +125,7 @@ async fn unchanged_catalog_keeps_named_agent_controls_without_a_workflow() {
         let requests = fixture.provider.request_bodies();
         assert_eq!(requests.len(), 1);
         assert_request_controls(&requests[0], &expected);
-        assert_eq!(tool_schema(&requests[0]).as_deref(), Some("string"));
+        assert_script_contract(&runtime, &requests[0], "string");
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         fixture.gates[1].release();
         settlement.wait().await;
@@ -158,7 +143,7 @@ async fn active_attempt_keeps_agent_controls_and_next_attempt_gets_live_schema()
         let mcp = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(Some("read"), 0).await;
         configure(&fixture, &[("late", &mcp)]);
-        admit_reviewer_without_workflows(&fixture);
+        admit_reviewer(&fixture);
         let session = create(&fixture).await;
         fixture.sessions.push(session.clone());
         fixture.manager.load(&session.id, None).await.unwrap();
@@ -203,7 +188,7 @@ async fn active_attempt_keeps_agent_controls_and_next_attempt_gets_live_schema()
         assert_eq!(requests.len(), 2, "one whole two-step Attempt");
         for request in &requests {
             assert_request_controls(request, &expected);
-            assert_eq!(tool_schema(request).as_deref(), Some("string"));
+            assert_script_entry(request);
         }
         assert_agent_controls(&runtime.runtime_resources());
         runtime
@@ -214,7 +199,7 @@ async fn active_attempt_keeps_agent_controls_and_next_attempt_gets_live_schema()
         let requests = fixture.provider.request_bodies();
         assert_eq!(requests.len(), 3);
         assert_request_controls(&requests[2], &expected);
-        assert_eq!(tool_schema(&requests[2]).as_deref(), Some("integer"));
+        assert_script_contract(&runtime, &requests[2], "integer");
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         fixture.gates[1].release();
         settlement.wait().await;

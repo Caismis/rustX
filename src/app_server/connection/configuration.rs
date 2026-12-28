@@ -995,6 +995,9 @@ impl AppServerConnection {
                     _ if execution_session.is_some() => {
                         return Err(domain(ErrorData::InvalidParams));
                     }
+                    SourceMutation::WorkspaceGuidance { document } => {
+                        SourceMutation::WorkspaceGuidance { document }
+                    }
                     SourceMutation::GlobalGuidance { document } => {
                         SourceMutation::GlobalGuidance { document }
                     }
@@ -1015,6 +1018,9 @@ impl AppServerConnection {
                         authored,
                         upload,
                     },
+                    SourceMutation::SkillPaused { name, paused } => {
+                        SourceMutation::SkillPaused { name, paused }
+                    }
                     SourceMutation::SkillDelete { name } => SourceMutation::SkillDelete { name },
                     SourceMutation::ResourceTransfer {
                         from,

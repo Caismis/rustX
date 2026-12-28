@@ -1,4 +1,5 @@
 use super::{SqliteConversationStore, decode, encode, journal, storage};
+use crate::wait::{AgentAnswer, DeliveryState};
 use crate::{
     ConversationStoreError as Error, TranscriptCursor, process_death,
     records::tasks,
@@ -8,7 +9,8 @@ use crate::{
     },
 };
 use chrono::{TimeDelta, Utc};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
+use rustx_types::runtime::identity::SubagentId;
 use rustx_types::{
     events::{
         interaction::InteractionSubject,
@@ -71,7 +73,184 @@ fn claims(conn: &Connection, id: &ConversationId) -> Result<ObservationClaims, E
     )
 }
 
+fn delegation_key(
+    origin: &rustx_types::runtime::subagent::AgentActivationOrigin,
+) -> Result<Option<String>, Error> {
+    let Some(route) = origin.delivery() else {
+        return Ok(None);
+    };
+    key(&WaitOwner {
+        attempt: route.attempt.clone(),
+        invocation: origin.invocation_id().ok_or_else(mismatch)?.clone(),
+        direct: route.direct.clone(),
+    })
+    .map(Some)
+}
+
+pub(super) fn admit_delegation(
+    tx: &Connection,
+    id: &ConversationId,
+    event: &RuntimeEvent,
+) -> Result<(), Error> {
+    let RuntimeEvent::SubagentOwnershipCommitted {
+        origin,
+        subagent_id,
+        ..
+    } = event
+    else {
+        return Ok(());
+    };
+    let Some(key) = delegation_key(origin)? else {
+        return Ok(());
+    };
+    let waiting = origin
+        .delivery()
+        .is_some_and(|d| d.mode != rustx_types::runtime::subagent::ReportMode::Inbox);
+    let timeout_seconds = rustx_types::Seconds::from_secs(30);
+    let deadline =
+        Utc::now() + TimeDelta::from_std(timeout_seconds.duration()).map_err(|_| mismatch())?;
+    let wait = ObservationWait {
+        subject: Observation::Delegation {
+            activation: subagent_id.clone(),
+            delivery: if waiting {
+                DeliveryState::Waiting
+            } else {
+                DeliveryState::Dispatched
+            },
+        },
+        timeout_seconds,
+        deadline,
+        result: None,
+    };
+    tasks::create_task(
+        tx,
+        id,
+        KIND,
+        &key,
+        if waiting {
+            tasks::WAITING
+        } else {
+            tasks::TERMINAL
+        },
+        waiting.then(|| tasks::instant(deadline)).as_deref(),
+        &wait,
+    )
+}
+
+fn finish_delegation(
+    tx: &Connection,
+    id: &ConversationId,
+    key: &str,
+    reason: DeliveryState,
+) -> Result<(), Error> {
+    let task = tasks::read_task(tx, id, KIND, key)?.ok_or_else(mismatch)?;
+    let mut wait: ObservationWait = decode(&task.record, KIND)?;
+    let Observation::Delegation {
+        delivery,
+        activation,
+    } = &mut wait.subject
+    else {
+        return Err(mismatch());
+    };
+    if *delivery != DeliveryState::Waiting {
+        return Ok(());
+    }
+    *delivery = if wait.deadline <= Utc::now() {
+        DeliveryState::Expired
+    } else {
+        reason
+    };
+    if *delivery == DeliveryState::Collected
+        && !super::inbox::mark_producer_delivery_done(
+            tx,
+            &crate::subagent_facts::terminal_correlation(activation),
+        )?
+    {
+        return Err(mismatch());
+    }
+    tasks::put_task(tx, id, KIND, key, tasks::TERMINAL, None, &wait)
+}
+
+pub(super) fn collect_delegation(
+    tx: &Connection,
+    id: &ConversationId,
+    event: &RuntimeEvent,
+) -> Result<(), Error> {
+    let RuntimeEvent::SubagentTerminalPublished { subagent_id, .. } = event else {
+        return Err(mismatch());
+    };
+    let owner = journal::find_event_by_id(
+        tx,
+        &crate::subagent_facts::subagent_ownership_event_id(subagent_id),
+    )?
+    .ok_or_else(mismatch)?;
+    let RuntimeEvent::SubagentOwnershipCommitted { origin, .. } = owner.event else {
+        return Err(mismatch());
+    };
+    if let Some(key) = delegation_key(&origin)? {
+        finish_delegation(tx, id, &key, DeliveryState::Collected)?;
+    }
+    Ok(())
+}
+
 impl NativeWaitStore for SqliteConversationStore {
+    fn detach_delegation(&self, owner: &WaitOwner, reason: DeliveryState) -> Result<(), Error> {
+        if !matches!(reason, DeliveryState::UserInput | DeliveryState::Expired) {
+            return Err(mismatch());
+        }
+        let key = key(owner)?;
+        let id = self.conversation_id.clone();
+        self.write_batch(move |tx| finish_delegation(tx, &id, &key, reason))
+    }
+
+    fn agent_answer(&self, activation: &SubagentId) -> Result<Option<AgentAnswer>, Error> {
+        use rustx_types::message::types::UserContentBlock::{RuntimeArchive, Text};
+        self.read_transaction(|tx| {
+            let Some(event) = journal::find_event_by_id(
+                tx,
+                &crate::subagent_facts::terminal_event_id(activation),
+            )?
+            else {
+                return Ok(None);
+            };
+            let RuntimeEvent::SubagentTerminalPublished {
+                report, message_id, ..
+            } = event.event
+            else {
+                return Err(mismatch());
+            };
+            let collected: Option<String> = tx
+                .query_row(
+                    "SELECT record FROM submissions WHERE conversation_id=rustx_conversation_row()
+                 AND channel='inbound' AND status='done' AND correlation=?1",
+                    [crate::subagent_facts::terminal_correlation(activation)],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| crate::records::sql_error("read inline activation answer", &e))?;
+            let message = match collected {
+                Some(row) => decode(&row, "inline agent report")?,
+                None => journal::load_user_notification_tx(tx, &message_id, "agent")?,
+            };
+            if message.id != message_id {
+                return Err(mismatch());
+            }
+            let [Text(text), rest @ ..] = message.content.as_slice() else {
+                return Err(mismatch());
+            };
+            let archive = match rest {
+                [] => None,
+                [RuntimeArchive(guidance)] => Some(guidance.text.clone()),
+                _ => return Err(mismatch()),
+            };
+            Ok(Some(AgentAnswer {
+                text: text.text.clone(),
+                report,
+                archive,
+            }))
+        })
+    }
+
     fn pending_agent_report(
         &self,
         activation: &rustx_types::runtime::identity::SubagentId,

@@ -20,6 +20,7 @@ fn stage(
     Ok(run(
         root,
         WorkspaceOperation::Stage {
+            parent: None,
             id: ID.into(),
             source,
             digest: digest.into(),
@@ -38,7 +39,10 @@ fn template_files() -> [(&'static str, &'static str); 9] {
             "---\ndescription: test\n---",
         ),
         (".agents/skills/g/test/scripts/run", "#!/bin/sh"),
-        (".agents/agents/test.toml", "description='review'"),
+        (
+            ".agents/agents/test.md",
+            "---\ndescription: Review\ncapabilities: [read]\n---\nInspect.",
+        ),
         (".agents/hooks/run.toml", "command='test'"),
         (".agents/workflows/test.yaml", "# /example\nversion: 1"),
         (".agents/plugins/cad/plugin.json", "{}"),
@@ -87,6 +91,8 @@ fn reviewed_copy_publishes_once_and_removes_only_selected_identity() {
         run(
             &root,
             WorkspaceOperation::Publish {
+                parent: None,
+                source: Some(src.clone()),
                 id: ID.into(),
                 identity: lost.identity,
                 digest: digest.clone()
@@ -94,14 +100,17 @@ fn reviewed_copy_publishes_once_and_removes_only_selected_identity() {
         )
         .is_err()
     );
-    let staged = stage(&root, Some(src), &digest).unwrap();
-    fs::remove_dir_all(project).unwrap();
+    let staged = stage(&root, Some(src.clone()), &digest).unwrap();
+
     let publish = WorkspaceOperation::Publish {
+        parent: None,
+        source: Some(src.clone()),
         id: ID.into(),
         identity: staged.identity,
         digest,
     };
     let result = run(&root, publish.clone()).unwrap();
+    fs::remove_dir_all(project).unwrap();
     assert_eq!(result, run(&root, publish).unwrap());
     let published = result.directory.unwrap();
     assert_eq!(fs::read(published.path.join(asset)).unwrap(), binary);
@@ -122,6 +131,7 @@ fn reviewed_copy_publishes_once_and_removes_only_selected_identity() {
     fs::write(&outside, "ok").unwrap();
     symlink(&outside, published.path.join("link")).unwrap();
     let delete = WorkspaceOperation::Delete {
+        parent: root.join("workspaces"),
         id: ID.into(),
         identity: published.identity,
     };
@@ -129,6 +139,7 @@ fn reviewed_copy_publishes_once_and_removes_only_selected_identity() {
     fs::create_dir(&published.path).unwrap();
     assert!(run(&root, delete.clone()).is_err());
     let replacement = WorkspaceOperation::Delete {
+        parent: root.join("workspaces"),
         id: ID.into(),
         identity: source(&published.path).identity,
     };
@@ -245,4 +256,197 @@ fn reject_encoded_escaping_declarations_and_linked_files() {
     fs::write(dir.join("private"), "private").unwrap();
     fs::hard_link(dir.join("private"), dir.join("AGENTS.md")).unwrap();
     assert!(inspect(&user, &src).is_err());
+}
+
+#[test]
+fn role_templates_preserve_markdown_and_reject_obsolete_or_reserved_definitions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let user = dir.join("user");
+    let project = dir.join("project");
+    let roles = project.join(".agents/agents");
+    fs::create_dir_all(&roles).unwrap();
+    let src = source(&project);
+    for file in ["general-purpose.md", "explore.md", "reviewer.toml"] {
+        fs::write(roles.join(file), "---\ndescription: Review\n---\nReview.").unwrap();
+        assert!(inspect(&user, &src).is_err(), "{file}");
+        fs::remove_file(roles.join(file)).unwrap();
+    }
+    for capabilities in [
+        "",
+        "capabilities: []\n",
+        "capabilities: [read]\n",
+        "capabilities: [terminal]\n",
+        "capabilities: [terminal, background]\n",
+    ] {
+        let document = format!("---\ndescription: Review\n{capabilities}---\nReview.");
+        fs::write(roles.join("reviewer.md"), &document).unwrap();
+        let snapshot = inspect(&user, &src).unwrap();
+        assert_eq!(
+            snapshot.files[".agents/agents/reviewer.md"].1,
+            document.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn selected_parent_rejects_partial_stale_and_conflicting_copies() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let root = home.join("rustx");
+    let project = home.join("source");
+    let folder = home.join("copies");
+    fs::create_dir_all(root.join(".agents/skills")).unwrap();
+    fs::create_dir_all(root.join(".agents/tools/example")).unwrap();
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("existing"), "unchanged").unwrap();
+    for (path, contents) in template_files().into_iter().chain([
+        (".agents/skills/g/test/.env", "SECRET=private"),
+        (".agents/skills/g/test/credentials.json", "private"),
+        (".agents/tools/python.py", "private"),
+        (".agents/schedules/run.toml", "private"),
+        (".agents/trust.json", "private"),
+        (".agents/pauses.json", "private"),
+        (".agents/execution-history.json", "private"),
+        ("credentials.json", "private"),
+        (".agents/plugins/cad/authorization.json", "private"),
+    ]) {
+        let file = project.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, contents).unwrap();
+    }
+    let src = source(&project);
+    let review = run(
+        &root,
+        WorkspaceOperation::Inspect {
+            source: src.clone(),
+        },
+    )
+    .unwrap();
+    let mut expected = template_files().map(|(file, _)| file);
+    expected.sort_unstable();
+    assert_eq!(review.files, expected);
+    assert_eq!(review.user_sources, [".agents/skills", ".agents/tools"]);
+    assert!(review.python_omitted);
+    let parent = source(&folder);
+    let copy = WorkspaceOperation::Stage {
+        id: ID.into(),
+        parent: Some(parent.clone()),
+        source: Some(src.clone()),
+        digest: review.digest.clone(),
+    };
+    let mut count = 0;
+    let interrupted = run_with_writer(&root, copy.clone(), |dir, path, executable, bytes| {
+        count += 1;
+        if count == 4 {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        write_new(dir, path, executable, bytes)
+    });
+    assert_eq!(interrupted.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    assert_eq!(count, 4);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    let publish = |identity| WorkspaceOperation::Publish {
+        id: ID.into(),
+        parent: Some(parent.clone()),
+        source: Some(src.clone()),
+        digest: review.digest.clone(),
+        identity,
+    };
+    let staged = run(&root, copy.clone()).unwrap().directory.unwrap();
+    fs::write(project.join("AGENTS.md"), "changed").unwrap();
+    assert!(run(&root, publish(staged.identity)).is_err());
+    assert!(!staged.path.exists() && !folder.join(ID).exists());
+    fs::write(project.join("AGENTS.md"), "review").unwrap();
+    let staged = run(&root, copy.clone()).unwrap().directory.unwrap();
+    fs::write(folder.join(ID), "conflict").unwrap();
+    assert!(run(&root, publish(staged.identity)).is_err());
+    assert_eq!(fs::read_to_string(folder.join(ID)).unwrap(), "conflict");
+    assert_eq!(
+        fs::read_to_string(folder.join("existing")).unwrap(),
+        "unchanged"
+    );
+    fs::rename(&folder, home.join("moved")).unwrap();
+    fs::create_dir(&folder).unwrap();
+    assert!(run(&root, copy).is_err());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+#[test]
+fn private_skill_assets_stay_out_of_review_and_publication() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let user = dir.join("user");
+    let bundle = ".agents/skills/example";
+    let private = [
+        ".aws/credentials",
+        ".ssh/config",
+        "nested/Credentials.json",
+        "id_ecdsa",
+        ".env",
+        "private.PEM",
+        "token.json",
+        "nested/.config/gcloud/application_default_credentials.json",
+    ];
+    for asset in private {
+        let path = dir.join(bundle).join(asset);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "fixture").unwrap();
+    }
+    fs::write(dir.join(bundle).join("SKILL.md"), "review").unwrap();
+    let src = source(&dir);
+    let review = preview(&user, &src).unwrap();
+    let staged = stage(&user, Some(src.clone()), &review.digest).unwrap();
+    let published = run(
+        &user,
+        WorkspaceOperation::Publish {
+            parent: None,
+            source: Some(src),
+            id: ID.into(),
+            identity: staged.identity,
+            digest: review.digest,
+        },
+    )
+    .unwrap()
+    .directory
+    .unwrap();
+    assert_eq!(review.files, [".agents/skills/example/SKILL.md"]);
+    for asset in private {
+        assert!(
+            !published.path.join(bundle).join(asset).exists(),
+            "published {asset}"
+        );
+    }
+}
+
+#[test]
+fn changing_omitted_python_tools_invalidates_review_before_publish() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let user = dir.join("user");
+    let project = dir.join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("AGENTS.md"), "instructions").unwrap();
+    let src = source(&project);
+    let review = preview(&user, &src).unwrap();
+    let staged = stage(&user, Some(src.clone()), &review.digest).unwrap();
+    fs::create_dir_all(project.join(".agents/tools/example")).unwrap();
+    fs::write(project.join(".agents/tools/example/tool.py"), "# example").unwrap();
+    let updated = preview(&user, &src).unwrap();
+    assert!(!review.python_omitted && updated.python_omitted);
+    assert_ne!(review.digest, updated.digest);
+    assert_eq!(updated.digest.len(), 64);
+    let published = run(
+        &user,
+        WorkspaceOperation::Publish {
+            parent: None,
+            source: Some(src),
+            id: ID.into(),
+            identity: staged.identity,
+            digest: review.digest,
+        },
+    );
+    assert!(published.is_err());
+    assert!(!user.join("workspaces").join(ID).exists());
+    assert!(!staged.path.exists());
 }

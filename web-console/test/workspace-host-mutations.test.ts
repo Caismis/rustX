@@ -120,7 +120,7 @@ it('streams escaped workspace mutations to the picker and keeps ordinary HTTP co
   });
   try {
     const browser = new HttpWorkspaceHost(), endpoint = f.config.endpoint;
-    const mutation = { kind: 'agent' as const, name: 'boundary', authored: { instructions: '\u0001'.repeat(65_536) } };
+    const mutation = { kind: 'agent' as const, name: 'boundary', authored: { description: 'Large edit', instructions: '\u0001'.repeat(65_536) } };
     const operation = { kind: 'write' as const, expected_revision: 'before', mutation };
     await expect(browser.configureWorkspace('a', endpoint, operation)).resolves.toMatchObject({
       kind: 'write', commit: { acknowledgement: { revision: 'committed' }, reread: { status: 'observed' } },
@@ -284,6 +284,7 @@ it.each([
 it('keeps creation identity across Host restarts and restricts mutations to the captured authority', async () => {
   const f = fixture();
   const operationId = randomUUID(), revision = 'reviewed';
+  const parent = { path: '/client/workspaces', identity: { device: '2', inode: '99' } };
   const browser = new HttpWorkspaceHost();
   const created: ClientWorkspace = {
     id: 'copy', display_name: 'Copy', path: '/client/workspaces/copy', identity: { device: '1', inode: '4' },
@@ -301,7 +302,7 @@ it('keeps creation identity across Host restarts and restricts mutations to the 
         created.template_eligible = true;
         return null;
       case 'create-managed-workspace':
-        expect(request).toMatchObject({ operation_id: operationId, source_workspace_id: 'a', display_name: 'Copy', revision });
+        expect(request).toMatchObject({ parent, operation_id: operationId, source_workspace_id: 'a', display_name: 'Copy', revision });
         caller = request.caller;
         rows.push(created);
         throw new WorkspaceHostError('Reply lost', 'unavailable', true);
@@ -326,7 +327,7 @@ it('keeps creation identity across Host restarts and restricts mutations to the 
   try {
     const before = await browser.listWorkspaces();
     expect(await browser.inspectTemplate(before, 'a')).toEqual({ files: ['AGENTS.md'], revision });
-    await expect(browser.createManagedWorkspace(before, { operationId, sourceId: 'a', displayName: 'Copy', revision }))
+    await expect(browser.createManagedWorkspace(before, { parent, operationId, sourceId: 'a', displayName: 'Copy', revision }))
       .rejects.toMatchObject({ uncertain: true });
     expect(caller).toBeTypeOf('string');
     await host.close();

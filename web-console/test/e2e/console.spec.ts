@@ -1,7 +1,6 @@
 import { savePage } from './shell-actions';
 import { selectedSessionId, selectedTarget, selectedCheckpoint } from './shell-actions';
 import { openQuestionnaire } from './source-reading';
-import { expandModelAuthoring } from './shell-actions';
 import { createBoundSession, openEmptySession, openExistingSession } from './shell-actions';
 import { connectRemote } from './shell-actions';
 import { closeSessionView } from './shell-actions';
@@ -67,22 +66,17 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     expect(await selectedSettingsPage(page)).toBe('General');
     await returnHome(page);
     await openWorkspaceSettings(page, 'Workspace A');
-    const followGlobal = settings.getByRole('switch', { name: 'Follow global settings', exact: true });
-    await expect(followGlobal).toBeChecked();
-    await followGlobal.click();
-    await expandModelAuthoring(page);
+    await openSettingsPage(page, 'Agent');
     const defaultModel = settings.getByRole('form', { name: 'Default model', exact: true });
     await choose(defaultModel, 'Model', 'fixture/second-model');
     await savePage(settings);
     await openSettingsPage(page, 'Advanced');
     await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
     await expect(settings.getByRole('button', { name: /Adopt/ })).toHaveCount(0);
-    await openSettingsPage(page, 'Models');
-    await followGlobal.click();
-    await settings.getByRole('button', { name: 'Clear workspace overrides', exact: true }).click();
-    await expect(settings.getByText('This workspace uses the global values below. Turn off to customize them.', { exact: true })).toBeVisible();
-    await expect(followGlobal).toBeEnabled();
-    await expect(followGlobal).toBeChecked();
+    await openSettingsPage(page, 'Agent');
+    await defaultModel.getByRole('button', { name: 'Use global default Default model' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Use global default Default model' }).click();
+    await expect(defaultModel).toHaveAttribute('data-authored', 'absent');
     await returnHome(page); await page.getByRole('tab', { name: 'Chat', exact: true }).click();
 
     await openSession(idB); await send('Use B while A runs');

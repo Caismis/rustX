@@ -20,6 +20,7 @@ use crate::runtime::inbound::{FreshInboundTurn, InitialTurnTrigger};
 use crate::runtime::types::RuntimeError;
 
 pub(super) struct LogicalStep {
+    pub(super) activation: Option<crate::durable::store::request::ActivationBudget>,
     pub(super) compaction_budget: Option<crate::context::compaction_budget::CompactionBudget>,
     pub(super) deferred_compaction: Option<crate::runtime::identity::CompactionOperationId>,
     pub(super) frozen_workflow_feedback: Option<String>,
@@ -32,9 +33,26 @@ pub(super) struct LogicalStep {
 }
 
 impl LogicalStep {
+    pub(super) fn report_only(&self) -> bool {
+        self.activation
+            .as_ref()
+            .is_some_and(crate::durable::store::request::ActivationBudget::report_only)
+    }
+
+    pub(super) fn expired(&self) -> Option<Terminal> {
+        self.activation
+            .as_ref()
+            .filter(|budget| chrono::Utc::now() >= budget.expires_at)
+            .map(|_| Terminal::Cancelled {
+                reason:
+                    crate::runtime::types::CancellationReason::SubagentExecutionDeadlineExceeded,
+            })
+    }
+
     pub(super) fn begin(frozen_workflow_feedback: Option<String>) -> Self {
         Self {
             frozen_workflow_feedback,
+            activation: None,
             compaction_budget: None,
             deferred_compaction: None,
             semantic_recovery: SemanticGenerationRecovery::default(),
@@ -228,6 +246,25 @@ impl<'a> AgentExecution<'a> {
         }
     }
 
+    fn check_activation_budget(&mut self) -> Result<(), Terminal> {
+        self.logical_step.activation = self
+            .store
+            .activation_budget()
+            .map_err(|error| self.durable_failure_terminal("read activation budget", &error))?;
+        if let Some(terminal) = self.logical_step.expired() {
+            return Err(terminal);
+        }
+        if self
+            .logical_step
+            .activation
+            .as_ref()
+            .is_some_and(crate::durable::store::request::ActivationBudget::exhausted)
+        {
+            return Err(Terminal::ActivationExhausted);
+        }
+        Ok(())
+    }
+
     async fn run_turn(&mut self, attempt: Option<RuntimeEventEnvelope>) -> Option<Terminal> {
         let terminal = Box::pin(self.run_turn_body(attempt)).await;
         if !self.publication_settlement_failed
@@ -271,6 +308,9 @@ impl<'a> AgentExecution<'a> {
             });
         }
 
+        if let Err(terminal) = self.check_activation_budget() {
+            return Some(terminal);
+        }
         let mut next_request_ordinal = 0_u32;
         let mut transient_retries = 0_u32;
         let mut overflow_retries = 0_u32;
@@ -517,12 +557,24 @@ impl<'a> AgentExecution<'a> {
             .as_mut()
             .expect("completed request owns publication")
             .provider_completion = Some(completion);
-        if self.workflow_output.is_some()
+        let forbidden_action = self.logical_step.report_only()
+            && !turn_assembly.tool_calls.is_empty()
+            && !(self.workflow_output.is_some()
+                && turn_assembly.tool_calls.len() == 1
+                && turn_assembly.tool_calls[0].name
+                    == crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME);
+        if (self.workflow_output.is_some() || forbidden_action)
             && let Err(error) = self.commit_publication_terminal()
         {
             return Some(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             });
+        }
+        if let Some(terminal) = self.logical_step.expired() {
+            return Some(terminal);
+        }
+        if forbidden_action {
+            return Some(Terminal::ActivationExhausted);
         }
         if let Some(usage) = &reported_usage {
             self.record_provider_observation(usage);
@@ -607,6 +659,30 @@ impl<'a> AgentExecution<'a> {
                 }
             }
             if !has_tool_calls {
+                if self.cancellation.is_cancelled() {
+                    let reason = self.cancellation.reason();
+                    let _ = workflow_output.cancel(reason);
+                    return Some(Terminal::Cancelled { reason });
+                }
+                if let Err(terminal) = self.check_activation_budget() {
+                    return Some(terminal);
+                }
+                match self.store.consume_workflow_correction() {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return Some(Terminal::Failed {
+                            failure: AttemptFailure::Runtime {
+                                error: RuntimeError::MissingWorkflowOutput,
+                            },
+                        });
+                    }
+                    Err(error) => {
+                        return Some(self.durable_failure_terminal(
+                            "consume workflow output correction",
+                            &error,
+                        ));
+                    }
+                }
                 self.malformed_tool_batches = 0;
                 self.reject_workflow_output_turn(
                     "Workflow Agent execution must terminate with workflow_output(value), not ordinary Assistant text",
@@ -615,14 +691,15 @@ impl<'a> AgentExecution<'a> {
                 return None;
             }
         }
-        let preflight = match self.preflight_tool_calls(&turn_assembly.tool_calls, &finish_reason) {
-            Ok(outcomes) => outcomes,
-            Err(error) => {
-                return Some(Terminal::Failed {
-                    failure: AttemptFailure::Runtime { error },
-                });
-            }
-        };
+        let preflight =
+            match self.preflight_tool_calls(&turn_assembly.tool_calls, None, &finish_reason) {
+                Ok(outcomes) => outcomes,
+                Err(error) => {
+                    return Some(Terminal::Failed {
+                        failure: AttemptFailure::Runtime { error },
+                    });
+                }
+            };
         let malformed_batch = has_tool_calls
             && (finish_reason == crate::model::finish::ModelFinishReason::Length
                 || turn_assembly
@@ -659,6 +736,9 @@ impl<'a> AgentExecution<'a> {
         let hooks = self
             .freeze_tool_hooks(&assistant_message_id, &preflight)
             .await;
+        if let Some(terminal) = self.logical_step.expired() {
+            return Some(terminal);
+        }
         let mut slots = Self::tool_slots(turn_assembly.tool_calls, preflight);
         let start_tools = self.admit_auto_tools(&mut slots, &hooks);
         let stop = if has_tool_calls {
@@ -729,6 +809,9 @@ impl<'a> AgentExecution<'a> {
     ) -> Option<Terminal> {
         use crate::message::types::MessageBlock;
         use crate::runtime::recovery::RecoveredToolPhase;
+        if let Err(terminal) = self.check_activation_budget() {
+            return Some(terminal);
+        }
         let owner = batch.assistant;
         let turn = batch.turn;
         let (completed, post) = match batch.phase {
@@ -777,9 +860,11 @@ impl<'a> AgentExecution<'a> {
                 failure: AttemptFailure::Runtime { error },
             });
         }
-        let preflight = match self
-            .preflight_tool_calls(&calls, &crate::model::finish::ModelFinishReason::ToolCalls)
-        {
+        let preflight = match self.preflight_tool_calls(
+            &calls,
+            Some(&occurrences),
+            &crate::model::finish::ModelFinishReason::ToolCalls,
+        ) {
             Ok(outcomes) => outcomes,
             Err(error) => {
                 return Some(Terminal::Failed {

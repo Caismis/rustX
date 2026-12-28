@@ -6627,9 +6627,6 @@ output_modalities = ["text"]
 [agent.model]
 model = "local/a"
 
-[agent.tools.sources.selected]
-exposure = 'direct'
-selection = "all"
 "#,
         )
         .unwrap();
@@ -6794,6 +6791,9 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             },
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         }

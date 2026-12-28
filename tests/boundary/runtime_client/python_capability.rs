@@ -51,9 +51,10 @@ async fn capability_projection_covers_native_python_and_skills() {
                 ),
             ]
             .into();
-            profile.skills = Some(rustx::runtime::agent_profile::AgentSkillSelection::Exact(
-                vec!["skill-readme".into()],
-            ));
+            profile.admitted_skills =
+                Some(rustx::runtime::agent_profile::AgentSkillSelection::Exact(
+                    vec!["skill-readme".into()],
+                ));
             profile
         },
         ..rustx::capabilities::AgentActivation::default()
@@ -86,27 +87,12 @@ async fn capability_projection_covers_native_python_and_skills() {
     // The candidate activated a new revision (Skill + Python package content).
     assert!(capabilities.revision.get() >= 1);
 
-    // Deterministic ordering: base registry order, then the managed Python
-    // package's ordinary Tools, then the one native Resource helper group:
-    // this fixture selects the FastMCP source with source-wide trust, and the
-    // peer advertises Resources even without any registered resource. Two
-    // reads of the same generation remain identical.
     let names: Vec<&str> = capabilities
         .tools
         .iter()
         .map(|tool| tool.name.as_str())
         .collect();
-    assert_eq!(
-        names,
-        vec![
-            "read",
-            "ls",
-            "py_echo",
-            "list_mcp_resources",
-            "list_mcp_resource_templates",
-            "read_mcp_resource",
-        ]
-    );
+    assert_eq!(names, ["read", "ls", "py_echo"]);
     let second_view = complete_capabilities(&attachment, &cut);
     assert_eq!(second_view, capabilities, "deterministic ordering");
 
@@ -114,7 +100,7 @@ async fn capability_projection_covers_native_python_and_skills() {
     // surfaces with its canonical Managed Python package provenance.
     assert_eq!(capabilities.tools[0].origin, ToolOrigin::Builtin);
     assert!(
-        capabilities.tools[3..]
+        capabilities.tools[..2]
             .iter()
             .all(|tool| tool.origin == ToolOrigin::Builtin)
     );

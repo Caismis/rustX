@@ -38,17 +38,19 @@ pub enum BuiltinToolKind {
     GoalStatusUpdate,
     /// Root collaboration within an authorized running Fleet.
     FleetCollaboration,
+    /// Local delivery between eligible ordinary Roots.
+    SessionCommunication,
     /// `schedule_view`, `schedule_list`.
     ScheduleRead,
     /// `schedule_create`, `schedule_edit`.
     ScheduleMutation,
     /// `job_list`, `job_output`.
     JobObserve,
-    /// `job_kill`, `interrupt_agent`.
+    /// `job_kill`, `agent__stop`.
     JobControl,
-    /// `list_agents`, `wait_agent`.
+    /// `agent__list`, `agent__answer`.
     AgentObserve,
-    /// `subagent`, `send_message`, Workflow invocation, MCP / Managed Python /
+    /// `agent__spawn`, `agent__send`, Workflow invocation, MCP / Managed Python /
     /// Hosted calls, and MCP resource wrappers — resource policy with these
     /// mode defaults when the resource omits permissions.
     ExternalOrDelegated,
@@ -65,7 +67,7 @@ pub const fn builtin_action_for(
         AgentObserve, BashOther, BashReadonly, ExternalOrDelegated, FleetCollaboration,
         GoalMutation, GoalRead, GoalStatusUpdate, Interaction, JobControl, JobObserve, NativeRead,
         OtherFileMutation, PlanFileMutation, ProgrammaticOrchestration, ScheduleMutation,
-        ScheduleRead, Todo,
+        ScheduleRead, SessionCommunication, Todo,
     };
     use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
 
@@ -75,7 +77,8 @@ pub const fn builtin_action_for(
             Plan | FullAccess => Allow,
         },
         NativeRead | PlanFileMutation | BashReadonly | Interaction | Todo | GoalRead
-        | GoalStatusUpdate | FleetCollaboration | ScheduleRead | JobObserve | AgentObserve => Allow,
+        | GoalStatusUpdate | FleetCollaboration | SessionCommunication | ScheduleRead
+        | JobObserve | AgentObserve => Allow,
         OtherFileMutation | BashOther | GoalMutation | ScheduleMutation | JobControl
         | ExternalOrDelegated => match mode {
             Plan => Elevate,

@@ -791,6 +791,7 @@ fn claim_child(
             child,
             Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("duplicate-call"),
                 },

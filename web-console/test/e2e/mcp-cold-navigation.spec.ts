@@ -1,7 +1,8 @@
+import { join } from 'node:path';
 import { test, expect } from '@playwright/test';
 import { AppServerHost } from '../../../tui/src/app-server/host';
-import { startupWait } from '../../../tui/test/support/mcp-startup-gate';
-import { startupToolSchema, mcpHttpStartupGate } from './http-mcp-startup-gate';
+import { rootToolNames, startupWait } from '../../../tui/test/support/mcp-startup-gate';
+import { mcpHttpStartupGate } from './http-mcp-startup-gate';
 import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, connectionAction, returnHome } from './shell-actions';
@@ -16,7 +17,7 @@ for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] a
   let native: AppServerHost | undefined;
   let passed = false;
   try {
-    gate = await mcpHttpStartupGate(fixture.workspaceA, cancellation.signal);
+    gate = await mcpHttpStartupGate(join(fixture.fixtureHome, 'rustx'), cancellation.signal, fixture.workspaceB);
     native = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     const source = (await native.createSession({ cwd: fixture.workspaceB })).session;
     const target = (await native.createSession({ cwd: fixture.workspaceA })).session;
@@ -79,8 +80,7 @@ for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] a
     await fixture.gate('startup-request');
     const requests = (await fixture.control('requests')).requests;
     expect(requests).toHaveLength(1);
-    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo', 'fleet_create']);
-    expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
+    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort()).toEqual(rootToolNames);
     expect(JSON.stringify(requests[0].body)).not.toContain('This unsent draft belongs to A');
     expect(JSON.stringify(requests[0].body)).not.toContain('A-owned.txt');
     const sent = wire.requests.filter(row => row.method === 'turn/start');
@@ -122,7 +122,7 @@ for (const sendDuringRecovery of [false, true]) test(sendDuringRecovery
   let native: AppServerHost | undefined;
   let passed = false;
   try {
-    gate = await mcpHttpStartupGate(fixture.workspaceA, cancellation.signal);
+    gate = await mcpHttpStartupGate(join(fixture.fixtureHome, 'rustx'), cancellation.signal, fixture.workspaceB);
     native = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     const source = (await native.createSession({ cwd: fixture.workspaceB })).session;
     const target = (await native.createSession({ cwd: fixture.workspaceA })).session;
@@ -181,8 +181,7 @@ for (const sendDuringRecovery of [false, true]) test(sendDuringRecovery
       const provider = (await fixture.control('requests')).requests;
       expect(provider).toHaveLength(1);
       expect(JSON.stringify(provider[0].body)).toContain(text);
-      expect(provider[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo', 'fleet_create']);
-      expect(provider[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
+      expect(provider[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort()).toEqual(rootToolNames);
       const inputs = wire.requests.filter(row => row.method === 'turn/start');
       expect(inputs).toHaveLength(1); expect(inputs[0].params.target).toEqual(targetClaim);
       const uploads = wire.requests.filter(row => row.method === 'session/uploadPrepare');

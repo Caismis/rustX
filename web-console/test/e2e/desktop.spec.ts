@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { choose } from './shell-actions';
+import { choose, openSettingsPage } from './shell-actions';
 const fixtureOrigin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
 test('workspace primary/menu actions, keyboard, failure, retry and localization fit narrow headers', async ({ page }, testInfo) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
@@ -40,6 +40,7 @@ test('workspace primary/menu actions, keyboard, failure, retry and localization 
   await page.keyboard.press('Escape'); await expect(menu).toBeFocused();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const settings = page.getByRole('region', { name: 'Settings', exact: true });
+  await openSettingsPage(page, 'General');
   await choose(settings, 'Language', '中文');
   await page.getByRole('button', { name: '主页', exact: true }).click();
   await expect(page.getByRole('button', { name: '打开工作区', exact: true })).toBeVisible();

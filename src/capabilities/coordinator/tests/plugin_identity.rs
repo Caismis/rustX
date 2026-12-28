@@ -198,7 +198,10 @@ fn plugin_binding(plugin: &str, endpoint: &str) -> (McpServerId, McpServerBindin
             url: endpoint.to_owned(),
             headers: BTreeMap::new(),
         },
-        &crate::local_runtime::plugin_resources::PluginMcpPolicy::default(),
+        &crate::local_runtime::plugin_resources::PluginMcpPolicy {
+            resources: true,
+            ..Default::default()
+        },
     );
     (id, binding)
 }
@@ -212,6 +215,9 @@ fn native_binding(endpoint: &str) -> McpServerBinding {
         },
         policy: crate::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: BTreeMap::new(),
         plugin: None,
     }
@@ -515,6 +521,7 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
     );
     let frozen_alias = "mcp__cad__tools__search__0123456789".to_owned();
     let plan = SelectedCapabilityPlan {
+        terminal: crate::tools::types::TerminalPolicy::Off,
         resource_sources: std::collections::BTreeSet::new(),
         routes: crate::capabilities::selection::ToolRouteProjection::default(),
         source_tools: vec![SelectedSourceTool {

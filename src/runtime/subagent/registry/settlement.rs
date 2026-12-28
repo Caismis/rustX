@@ -244,16 +244,7 @@ impl SubagentRegistry {
         )
         .map_err(|error| error.to_string())?;
         let artifact_id = report::seal(&store, &answer)?;
-        let client_path = match &self.execution_scope {
-            Some(scope) => crate::tools::managed_import::Writer::publish_report(
-                scope,
-                &self.config.conversation_id,
-                &answer,
-            )
-            .await
-            .ok(),
-            None => None,
-        };
+        let client_path = self.report_file(&artifact_id).await;
         let report = ChildReport {
             source,
             archive: Some(rustx_types::runtime::subagent::ReportArchive {
@@ -282,7 +273,21 @@ impl SubagentRegistry {
             nested,
             runtime_root_cleanup_error,
         } = settlement;
+        let workflow = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state
+                .index
+                .get(subagent_id)
+                .map(|index| &state.records[*index])
+                .filter(|record| record.ownership == SubagentOwnershipKind::Workflow)
+                .map(|record| record.child_conversation_id.clone())
+        };
+        let jobs_unproven = match &workflow {
+            Some(conversation) => !self.drain_workflow_jobs(conversation).await,
+            None => false,
+        };
         let settlement_diagnostic = [
+            jobs_unproven.then(|| "Workflow Agent Job settlement is unconfirmed".to_owned()),
             nested.unproven_diagnostic(),
             runtime_root_cleanup_error
                 .as_ref()
@@ -295,6 +300,7 @@ impl SubagentRegistry {
             (!settlement_diagnostic.is_empty()).then_some(settlement_diagnostic.join("; "));
         let physical_settlement_unproven =
             matches!(&outcome, PhysicalOutcome::ControlFailure { .. })
+                || jobs_unproven
                 || !nested.unproven.is_empty()
                 || runtime_root_cleanup_error.is_some();
         let mut delivery = None;
@@ -302,7 +308,18 @@ impl SubagentRegistry {
             && let PhysicalOutcome::Completed(frame) = &mut outcome
             && frame.status == ChildResultStatus::Succeeded
         {
-            match self.prepare_report(subagent_id, frame, reader).await {
+            let report = self
+                .prepare_report(subagent_id, frame, reader)
+                .await
+                .and_then(|report| {
+                    if let (Some(conversation), Some(content)) =
+                        (&workflow, frame.content.as_deref())
+                    {
+                        self.validate_workflow_job_result(conversation, content)?;
+                    }
+                    Ok(report)
+                });
+            match report {
                 Ok(report) => delivery = report,
                 Err(error) => {
                     frame.status = ChildResultStatus::Failed;

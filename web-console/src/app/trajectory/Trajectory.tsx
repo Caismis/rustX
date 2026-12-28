@@ -12,7 +12,7 @@ import { TrajectoryTimeline } from './TrajectoryTimeline';
 import { projectTrajectory, trajectoryItems, matchingCalls, matchedRecordIds, visibleItems, displayUniverse, preferredItem, selectionOf, ledgerRows, withHistoryGaps, completeHistoryThrough, rowOwnsKey, isInspectable, isBetweenTurnsItem, type InspectableDisplayItem, type StructuralDisplayItem, type TrajectoryFacet, type TrajectorySelection } from './layout';
 import { searchItems } from './search';
 import { searchRecords, useTraceSearch, type TraceSearch } from './useTraceSearch';
-import type { InFlightAssistantMessage } from '../../../../protocol/app-server/v104';
+import type { InFlightAssistantMessage } from '../../../../protocol/app-server/v106';
 import { type TraceLiveReader, withPartialAssistant, useTraceLive } from './useTraceLive';
 import { timelineFocus, timelineProjectionRevision, trajectoryTimeline, type TrajectoryTimeRange } from './timeline';
 import { useTrajectoryDurationMode } from './preferences';
@@ -92,7 +92,8 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
   }, [context.lineageRecords, context.records, search?.records, flight]);
   const historyCursor = search ? search.before : cache.lineageCursor === undefined ? cache.page.next_cursor : cache.page.next_cursor ?? cache.lineageCursor;
   const loadingEarlier = search?.loading ?? cache.loading === true;
-  const projection = useMemo(() => projectTrajectory(tx, records), [tx, records]);
+  const workflowMap = useMemo(() => workflowCalls(records), [records]);
+  const projection = useMemo(() => projectTrajectory(tx, records, workflowMap), [tx, records, workflowMap]);
   const allItems = useMemo(() => trajectoryItems(tx, projection, historyCursor), [tx, projection, historyCursor]);
   const matches = useMemo(() => {
     const local = searchItems(projection, query);
@@ -102,7 +103,6 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
       && (item.type !== 'ContextRow' || item.record.kind === 'context')).map(item => item.display_key)]);
   }, [projection, query, search?.records, allItems]);
   const visible = useMemo(() => visibleItems(tx, allItems, records, calls, matches), [tx, allItems, records, calls, matches]);
-  const workflowMap = useMemo(() => workflowCalls(records), [records]);
   const workflowRoots = useMemo(() => [...new Map([...workflowMap.values()].map(root => [root.id, root])).values()], [workflowMap]);
   const { nodes: workflowNodes, retry: retryWorkflowNodes } = useWorkflowNodes(cache, workflowRoots, openedWorkflows);
   const rows = useMemo(() => withHistoryGaps(withWorkflowNodes(ledgerRows(tx, projection, visible, collapsedTurns, matches !== null), workflowMap, openedWorkflows, workflowNodes), records, cache.gaps), [tx, projection, visible, collapsedTurns, matches, workflowMap, openedWorkflows, workflowNodes, records, cache.gaps]);
@@ -231,7 +231,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
       sourceMode: 'history',
     }, trigger);
   }, [runCanvas, records, cache.readCuts, cache.fields, completeWorkflowNodes]);
-  const openRootCanvas = useCallback((root: import('../../../../protocol/app-server/v104').TraceRecord, trigger: HTMLElement | null) => {
+  const openRootCanvas = useCallback((root: import('../../../../protocol/app-server/v106').TraceRecord, trigger: HTMLElement | null) => {
     const loaded = workflowNodes.get(root.id);
     const cacheCut = cache.readCuts?.[root.id];
     const completeLoaded = completeWorkflowNodes(loaded, root.id);

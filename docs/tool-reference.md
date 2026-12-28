@@ -1,7 +1,7 @@
 # Tool reference
 
-rustX has 29 fixed business tools. Each Agent gets the subset allowed by its
-[profile](agent-profiles.md), dependencies, and [tool settings](tool-source-selection.md).
+Each Agent gets the operations allowed by its [profile](agent-profiles.md),
+dependencies and [permissions](permission-modes.md).
 MCP, Managed Python, Hosted, and Workflow registrations add their own tools.
 Runtime protocols such as `workflow_output` belong to their callers and stay
 outside this catalog. See the [acceptance tests and measurements](tool-acceptance.md)
@@ -35,6 +35,8 @@ exit or MCP `isError` remains inspectable.
 
 ## Files and search
 
+Root uses Bash for listing, filtering and locating files. The standalone
+search tools below are available to eligible children.
 | Tool | Fields | Result |
 | --- | --- | --- |
 | `read` | `path, offset?, limit?` | Text string or `{type:"image",data,mimeType,note}` |
@@ -99,8 +101,12 @@ failure does not undo the operation.
 Bash runs once. `description` is a nonblank display label of 1 to 160 Unicode
 characters. `timeout_seconds` sets the foreground wait in seconds, default 120.
 Use a positive number with millisecond precision, such as `0.001`, `0.5` or `30`.
-If the wait expires, the same running process becomes a Job.
-`run_in_background: true` requests immediate handoff and ignores the wait.
+Only a direct call with background access can hand off the same running
+process on expiry. Foreground-only roles and scripts stop the command and
+its descendants instead. With background access, a direct call or script
+can request immediate handoff with `run_in_background: true`, ignoring the
+wait. A foreground-only caller cannot supply any of the three Job fields.
+Fixed workflow Bash requires `timeout_seconds` and always runs in the foreground.
 Background Bash has no default deadline. Set `job_intent` to `continue`
 (the default), `failure_only` or `record_only`. The choice applies to either
 kind of handoff. A successful `failure_only` Job remains available for explicit reads
@@ -176,52 +182,48 @@ RRULEs, pinned versions, and delivery across Sessions.
 
 ## Agents
 
-| Tool | Fields | Result |
+An eligible parent with a live registry can call these methods in Code Mode.
+Omit `profile` for `general-purpose`. Use `explore` for authorized read and
+search operations, or the filename stem of an installed [role](agent-profiles.md).
+
+| Method | Inputs | Result |
 | --- | --- | --- |
-| `subagent` | `agent, prompt, task_name?, context?, description?` | `{agent_id,status}` at admission |
-| `list_agents` | `{}` | `{running,agents: AgentSnapshot[]}` |
-| `send_message` | `agent_id, message` | `{agent_id,activation_id?,activation_started}` |
-| `interrupt_agent` | `agent_id` | `{agent_id,activation_id?,outcome,background_job_ids?}` |
-| `wait_agent` | `agent_id?, timeout_seconds?` | A wakeup with `reason` and the corresponding details below |
+| `agent__spawn` | `task, profile?, wait?, once?` | A new conversation and activation receipt |
+| `agent__send` | `agent_id, message, activation_id?, wait?` | Ordered guidance or a new activation in the same conversation |
+| `agent__answer` | `agent_id, activation_id?` | State and any recorded answer for that activation |
+| `agent__list` | `archived?, cursor?` | `agents` and an optional `next_cursor` |
+| `agent__stop` | `agent_id, activation_id` | Settlement outcome and remaining `background_job_ids` |
 
-`agent` names an admitted Profile. `task_name` requests a unique child name
-under the caller. Use lowercase ASCII letters, digits and underscores. An
-explicit duplicate fails. Omit the name to get one such as `explore_1`.
-Use the returned `agent_id` or the full path, such as `/root/explore_1`,
-for follow-ups. An `activation_id` such as `a2` identifies one run in a
-report. Controls accept only the Agent address as their target.
-An `AgentSnapshot` contains `agent_id`, `agent`, `description?`, `status`,
-`error?` (`code`, `message`), `activation_id?`, `last_result?`, and
-`background_job_ids?`. Only `running` counts toward `running`. Other states are
-`admitting`, `stopping`, `inactive`, and `unavailable`. A committed `last_result`
-contains `activation_id`, `status`, and optional `summary` and `result_path`.
+```js
+const first = await tools.agent__spawn({profile: "explore", task: "Locate the loader.", wait: true})
+if (first.status !== "completed") return first
+return await tools.agent__send({
+  agent_id: first.agent_id, activation_id: first.activation_id,
+  message: "Which tests cover the loader?", wait: true
+})
+```
 
-`send_message` steers a running Activation or starts one on a resumable instance.
-The receipt confirms delivery. `interrupt_agent` settles the captured Activation
-and reports `stopped`, `already_inactive`, or `no_activation`. The activation ID
-can be null. Transferred Jobs remain under their Conversation owner.
+Supply nonblank task text or a sealed text reference. The registry assigns
+`agent_id` and `activation_id`. Each receipt identifies the profile, `once`
+and status. Check `status` before using `report`. A successful method call
+can describe a failed, cancelled or unfinished activation.
 
-With an ID, `wait_agent` captures the current or latest Activation. A later
-Activation cannot change that target. Without an ID it waits for new inbox
-input or completion. Both waits default to 30 seconds. Positive timeouts affect
-only the waiter. A completed wait collects the pending `report` once. If the
-encoded result would exceed the model limit, the summary says that the full
-report remains in the inbox for the next request. Archived results expose
-runtime-authored access instructions in `runtime_archive`. The child preview
-stays in the inbox.
+By default the parent receives one terminal notice. `wait: true` returns the
+answer inline. `once: true` waits and retires the child after cleanup. Choose
+at most one. If user input or the wait deadline ends observation, the receipt
+includes `reason` (`user_input` or `wait_expired`) and work continues. The
+answer then goes to the inbox. Avoid polling.
 
-| `reason` | Details |
-| --- | --- |
-| `agent_completed` | `agent_id`, `activation_id`, terminal `status` (`completed`, `cancelled`, `timed_out`, `limit_exceeded`, or `failed`), optional `summary`, `report` and `runtime_archive` |
-| `message` | Short summary and available `agent_id` and `message_id` |
-| `user_input` or `timed_out` | Targeted waits include `agent_id`, `activation_id`, and observed `state`. User input can end either wait early |
-| `no_activation` | The specified `agent_id` has no waitable Activation |
+Active tasks accept guidance without waiting. A resumed task returns
+`activation_started: true` and a fresh activation ID. One-shots reject
+follow-ups. Include `archived: true` to list retired tasks. Read a previous
+answer by passing both IDs. Repeated reads leave pending notices untouched.
+Large results include the native prefix and archive guidance when available.
 
 ## Fleet
 
-`fleet_create` takes `operation_id`, `name` and a positive `max_active_members`.
-An independent Root creates a stopped team and joins in place. The result
-includes `fleet_id`, `membership_id` and instructions for user activation.
+Users create and activate a Fleet in **Fleets**. Only active member Roots
+can call the seven collaboration methods in Code Mode.
 
 During a Run, use [the collaboration tools](fleets.md#delegate-work-between-root-sessions)
 to read `fleet_info.revision`, find membership IDs and update your own supplemental
@@ -261,7 +263,7 @@ permission or domain authority.
 committing a [delivery](file-delivery.md). A large download can lack a preview.
 Later script failure does not revoke a committed delivery.
 
-Each Resource call names one server with an admitted All grant. Pass a returned
+Each Resource call names one server with an explicit resource grant. Pass a returned
 cursor unchanged to the same server. An unsupported peer reports an error.
 Scripts receive native JSON. Binary results use readable paths in model output.
 
@@ -269,16 +271,14 @@ Scripts receive native JSON. Binary results use readable paths in model output.
 
 | Tool | Fields | Result |
 | --- | --- | --- |
-| `codemode` | `code, elevation_reason?` | Script outcome, elapsed time, emitted text and images, grouped console output, and any error. Failures retain prior output |
+| `tool_search` | `query?`, `namespace?`, `limit?`, `offset?` | Signatures, pending or unavailable sources and a continuation offset. Supply a query or namespace |
+| `codemode` | `code, elevation_reason?` | Output, errors and committed native receipts |
 
 `code` is an async JavaScript function body. See the [script API and examples](tool-source-selection.md#code-mode-script-api)
 for discovery, tool calls, state, output, and cancellation.
 
-Start with `return await api()`. Request several signatures in one script with
-`return await api("read", "jobs")`. The overview lists pending namespaces
-without connecting their servers. A named lookup can resolve one server.
-Use `return await describeNamespace("mcp__docs")` for its full instructions.
-Server instructions describe usage and grant no permissions.
+Call `tool_search` with a namespace to inspect its methods. A global query
+leaves pending servers disconnected. Use a known signature immediately.
 
 `ToolDefinition.output_schema` describes the value a script receives. Hosted
 tools can declare it as `outputSchema`. The provider receives only the input
@@ -301,7 +301,7 @@ use these revisions.
 | Source | rustX decisions |
 | --- | --- |
 | [Pi coding-agent tools](https://github.com/earendil-works/pi/tree/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/src/core/tools) | In-process search, Client paths, document decoding, and a single batch form for edits. No legacy argument coercion. |
-| [Pi Code Mode](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/docs/codemode.md) and [MCP exposure](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/docs/mcp.md#control-tool-exposure) | JSON input carries a sibling approval reason. Discovery stays inside the script. Exposure uses exact raw names. No `models` helper. |
+| [Pi Code Mode](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/docs/codemode.md) and [MCP exposure](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/docs/mcp.md#control-tool-exposure) | JSON input carries a sibling approval reason. Discovery uses the top-level tool_search entry. Exposure uses exact raw names. No `models` helper. |
 | [Pi background Bash extension](https://github.com/librola/pi-extensions-shuyuan/blob/b2e8c4c05bd965d4866a17be150f8d8e1c0fad8e/pi-background-bash/src/index.ts) | The wait can end while the process continues. No extra launch modes, default background deadline, or termination based on log size. |
 | [DeepSeek Harness tools](https://github.com/deepseek-ai/deepseek-harness/tree/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages) | Repeatable Job logs, confirmed stops, revision checks, exact Activation waits, and committed delivery snapshots. Agents use independent Profiles in a shared Workspace. |
 | [rustX tool baseline](https://github.com/Caismis/rustX/tree/8e07ae251f4c391cd4b4bbfa6f21dbe781f523ed) | The model uses flat arguments, Client paths, and logical lines. Internal transport chunks and historical records remain private to their owners. |

@@ -252,6 +252,9 @@ impl Harness {
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         };
@@ -480,6 +483,9 @@ async fn workspace_http_mrtr_questionnaire_uses_the_registered_tool_origin() {
         },
         policy: ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: std::collections::BTreeMap::new(),
         plugin: None,
     };

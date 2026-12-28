@@ -91,7 +91,7 @@ fn command_id(
 
 struct ScheduleExecutor(usize);
 impl ScheduleExecutor {
-    fn execute(
+    async fn execute(
         &self,
         invocation: ToolInvocation,
         context: &ToolExecutionContext<'_>,
@@ -139,12 +139,16 @@ impl ScheduleExecutor {
             command_id: command_id(&binding.conversation_id, occurrence, &invocation.id)?,
             mutation,
         };
-        match control.control.command(
-            control.grant,
-            &command,
-            context.subagent_context(),
-            &context.cancellation,
-        )? {
+        match control
+            .control
+            .command(
+                control.grant,
+                &command,
+                context.subagent_context(),
+                &context.cancellation,
+            )
+            .await?
+        {
             ScheduleCommandResult::Applied { receipt } => {
                 serde_json::to_value(receipt).map_err(|e| e.to_string())
             }
@@ -168,7 +172,7 @@ impl ToolExecutor for ScheduleExecutor {
             Box::pin(async move {
                 let publish =
                     self.0 == 2 && matches!(invocation.id, ToolInvocationId::Agent { .. });
-                match self.execute(invocation, &context) {
+                match self.execute(invocation, &context).await {
                     Ok(list) if publish => super::support::render_list(
                         list,
                         crate::tools::managed_import::BufferedImport::new(&context),

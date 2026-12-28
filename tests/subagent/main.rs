@@ -5,9 +5,9 @@ mod common;
 #[path = "../common/launch.rs"]
 mod launch_fixture;
 
+mod capabilities;
 mod definitions;
 mod end_to_end;
-mod overrides;
 mod parent;
 mod process_conformance;
 

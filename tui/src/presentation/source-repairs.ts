@@ -74,13 +74,6 @@ export function repairNotice(receipts: readonly ConfigRepairReceipt[]): { level:
   return { level: "info", text: `Config: Auto-repaired ${counts.join(" and ")} rustx.toml. Run /settings repairs for details.` };
 }
 
-const REMOVAL_REASONS: Record<Extract<ConfigRepairChange, { kind: "removed_native_tool" }>["reason"], string> = {
-  unknown: "unknown Native Tool",
-  derived: "derived from another capability",
-  agent_control: "Agent control composed automatically",
-  plugin_owned: "provided by an Extension",
-};
-
 /** One redacted `+`/`-`/`~` line per change; never an authored key, identity
  * or value — receipts carry schema paths (`*` for an identity), positions and
  * native Tool names only. */
@@ -90,10 +83,6 @@ export function renderRepairChange(change: ConfigRepairChange): string {
       return change.object_path === ""
         ? "- unknown top-level field"
         : `- unknown field in ${sanitizeField(change.object_path, false)}`;
-    case "removed_native_tool": {
-      const name = change.name == null ? "" : ` ${JSON.stringify(sanitizeField(change.name, false))}`;
-      return `- agent.tools.native[${change.position}]${name} (${REMOVAL_REASONS[change.reason]})`;
-    }
   }
 }
 

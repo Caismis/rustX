@@ -6,7 +6,7 @@ import { workflowTraceFixture } from '../workflow-trace-fixture';
 import { workflowTraceRefreshFixture } from './workflow-trace-refresh';
 import { completeTraceDetail, prependTrace, refreshTrace, replaceTrace, selectTrace } from '../../src/client/trace';
 import { stepLessRecords, manyStepRecords, orderedStepRecords, semanticLedgerRecords, structuralSearchRecords, traceRecord, traceTool, requestDetail, toolDetail } from '../trace-fixture';
-import type { TraceRecord, TraceSystemPromptState, TraceToolCatalogState } from '../../../protocol/app-server/v104';
+import type { TraceRecord, TraceSystemPromptState, TraceToolCatalogState } from '../../../protocol/app-server/v106';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/typography.css';
@@ -43,7 +43,7 @@ const params = new URLSearchParams(location.search);
 const workflowRefresh = params.has('workflow-refresh') ? workflowTraceRefreshFixture() : undefined;
 if (workflowRefresh) window.workflowTraceRefresh = workflowRefresh.controls;
 const agentInteractions = params.has('agent-interactions');
-const agentCall = traceTool(30, { tool: { ...traceTool(30).tool!, name: 'subagent', tool_id: 'tool-subagent', arguments: text('{"agent":"explore","prompt":"Review the parser"}') }, preview: text('Started background agent parser-review') });
+const agentCall = traceTool(30, { tool: { ...traceTool(30).tool!, name: 'agent__spawn', tool_id: 'tool-agent__spawn', arguments: text('{"profile":"explore","task":"Review the parser"}') }, preview: text('Started background agent parser-review') });
 const agentRecords = [
   records[0]!, agentCall,
   ...['running', 'completed', 'cancelled', 'failed'].map((state, n) => traceRecord(n + 31, {

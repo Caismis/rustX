@@ -217,7 +217,7 @@ describe("the native observed task list", () => {
     assert.equal(renderTodoPanel(selectTodos(state), { columns: 80 }), "");
     assert.match(
       renderTodoInspection(selectTodos(state), isTodoComposed(state)),
-      /Todo Extension is off/,
+      /Todo is unavailable/,
     );
     assert.ok(
       state.transcript.some(
@@ -539,5 +539,5 @@ it('T11 T15 empty loaded Todo prefix remains distinct from native empty and abse
   assert.equal(renderTodoPanel(undefined, { columns: 80, deferredTasks: '1000' }), '');
   assert.match(renderTodoInspection(empty, true, '1000'), /content deferred/);
   assert.doesNotMatch(renderTodoInspection(empty, true, '1000'), /No tasks yet/);
-  assert.match(renderTodoInspection(undefined, false, '1000'), /Extension is off/);
+  assert.match(renderTodoInspection(undefined, false, '1000'), /Todo is unavailable/);
 });

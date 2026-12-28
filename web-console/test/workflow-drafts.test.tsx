@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { createActor } from 'xstate';
 import { statusSource } from './workflow-fixtures';
-import type { WorkflowFileDocument } from '../../protocol/app-server/v104';
+import type { WorkflowFileDocument } from '../../protocol/app-server/v106';
 import type { WorkflowEdit, WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowCommit } from '../shared/workspaces/host';
 import { blockAt } from '../src/app/workflows/document/model';
@@ -17,7 +17,7 @@ import { collidingFields } from './workflow-colliding-document';
 const writes: { expected: string; edit: WorkflowEdit }[] = [];
 function portFor(source: WorkflowSource): WorkflowScopePort {
   return {
-    endpoint: 'ws://127.0.0.1:1/', scope: { kind: 'user' }, enable: () => new Promise(() => {}),
+    endpoint: 'ws://127.0.0.1:1/', scope: { kind: 'user' },
     analyze: () => new Promise(() => {}), toolCatalog: async () => ({ sources: [] }), modelChoices: () => new Promise(() => {}), list: () => new Promise(() => {}),
     read: async id => ({ ...source, id, revision: 'sha256:base' }),
     check: () => new Promise(() => {}),

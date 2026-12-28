@@ -36,6 +36,31 @@ pub(crate) fn reported_in_last_batch(
         let MessageBlock::Tool(tool) = message else {
             break;
         };
+        if crate::tools::code_mode::is_wrapper_id(&tool.tool_id)
+            && let Some(rows) = crate::tools::code_mode::native_receipts(&tool.result.content)
+        {
+            for row in rows.values() {
+                let result = &row["result"];
+                let value =
+                    match row["tool_id"].as_str() {
+                        Some("tool-job_list") => {
+                            if let Some(ids) = result["job_ids"].as_array() {
+                                observed.extend(ids.iter().filter_map(|id| {
+                                    serde_json::from_value::<JobId>(id.clone()).ok()
+                                }));
+                            }
+                            continue;
+                        }
+                        Some("tool-bash") => &result["job_id"],
+                        Some("tool-job_output" | "tool-job_kill") => &result["id"],
+                        _ => continue,
+                    };
+                if let Ok(id) = serde_json::from_value::<JobId>(value.clone()) {
+                    observed.insert(id);
+                }
+            }
+            continue;
+        }
         if tool.result.status != ToolExecutionStatus::Success {
             continue;
         }

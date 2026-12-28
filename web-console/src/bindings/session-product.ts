@@ -1,6 +1,6 @@
 import type { Translate } from '../locale/translation';
 import type { ClientView, SessionView } from '../client/contracts';
-import type { ThreadActiveFlag } from '../../../protocol/app-server/v104';
+import type { ThreadActiveFlag } from '../../../protocol/app-server/v106';
 
 export type SessionRecovery = 'connect' | 'connection-settings' | 'open' | 'refresh';
 /** `edit` is an edited-message send: a lineage handoff that must read as quiet
@@ -47,7 +47,7 @@ export function deriveSessionProductState(tx: Translate, state: Pick<ClientView,
     : view.attachment !== 'attached' ? { action: 'refresh', label: tx('common:session-product.refresh-observation') } : undefined;
   const uncertain = state.uncertain.some(item => sessionId !== undefined && item.sessionId === sessionId)
     || view?.cancellation?.status === 'uncertain' || view?.modelMutation?.status === 'uncertain'
-    || view?.snapshot?.jobs?.some(tool => tool.state === 'outcome_unknown')
+    || (view?.jobPreview ?? view?.snapshot?.jobs)?.some(tool => tool.state === 'outcome_unknown')
     || view?.snapshot?.workflows?.runs.some(run => run.state.type === 'settled' && run.state.outcome === 'outcome_unknown');
   if (uncertain) return { status: 'uncertain', label: tx('common:session-product.needs-verification'), severity: 'warning', recovery,
     detail: tx('common:copy.an-operation-may-have-taken-effect-check-the-conversation-and-affected-work-before-trying-', { p0: view?.snapshot?.durability_failure ? tx('common:copy.storage-also-reported-a-failure-changes-may-not-be-saved') : '' }) };

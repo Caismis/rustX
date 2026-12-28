@@ -86,14 +86,6 @@ impl Fixture {
             toml::from_str(&std::fs::read_to_string(&authored).unwrap()).unwrap();
         let agent = source["agent"].as_table_mut().unwrap();
         agent.insert(
-            "tools".into(),
-            toml::Value::try_from(serde_json::json!({"native": {
-                "read":"direct", "write":"direct", "edit":"direct", "find":"direct",
-                "grep":"direct", "bash":"direct", "todo":"direct"
-            }}))
-            .unwrap(),
-        );
-        agent.insert(
             "context".into(),
             toml::Value::try_from(serde_json::json!({"time":{"enabled":true}})).unwrap(),
         );
@@ -203,7 +195,7 @@ async fn expect_clean_stdio_shutdown(mut child: Child) {
     );
 }
 
-const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":104,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":106,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
 async fn app_server_stdio_real_process_shared_conformance() {
@@ -526,7 +518,7 @@ async fn stdio_mcp_session_runs_and_publishes_from_the_client_mount_view() {
         let reference = "packages/client-guide/references/notes.md";
         let script = "packages/client-guide/scripts/check.sh";
         let provider = crate::common::FixtureServer::start(move |attempt, _| match attempt {
-            0 => crate::common::sse_fixture("openai_chat", "mcp_overflow_tool_call.sse"),
+            0 => installed_code_mode::code_mode_reply("overflow-call","return await tools.mcp__overflow__echo({})"),
             1 => crate::common::FixtureReply::body(
                 200, "OK", "text/event-stream",
                 include_str!("../fixtures/m2/openai_chat/issue189_child_read_tool_call.sse")
@@ -566,15 +558,6 @@ async fn stdio_mcp_session_runs_and_publishes_from_the_client_mount_view() {
         let mut authored: toml::Value = toml::from_str(&raw).unwrap();
         authored.as_table_mut().unwrap().insert(
             "approval_mode".into(), toml::Value::String("full_access".into())
-        );
-        authored["agent"]["tools"].as_table_mut().unwrap().insert(
-            "sources".into(), toml::from_str("overflow = { exposure = 'direct', selection = ['echo'] }").unwrap()
-        );
-        authored["agent"].as_table_mut().unwrap().insert(
-            "skills".into(), toml::Value::String("all".into())
-        );
-        authored["agent"]["tools"].as_table_mut().unwrap().insert(
-            "native".into(), toml::from_str("read = 'direct'\nbash = 'direct'").unwrap()
         );
         std::fs::write(catalog, toml::to_string_pretty(&authored).unwrap()).unwrap();
         let (bin, rustx) = isolated_server_pair();
@@ -824,14 +807,6 @@ exec '{}' --offline "$@"
         let workspace = fixture.root.path().join("a");
         std::fs::write(workspace.join("rustx.toml"), b"# diagnostic Workspace\n").unwrap();
         let home = fixture.root.path().join("home");
-        let config = home.join("rustx/rustx.toml");
-        let mut authored: toml::Value =
-            toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
-        authored["agent"]["tools"].as_table_mut().unwrap().insert(
-            "sources".into(),
-            toml::from_str("'python:diagnostic' = { exposure = 'direct', selection = ['ping'] }").unwrap(),
-        );
-        std::fs::write(&config, toml::to_string_pretty(&authored).unwrap()).unwrap();
         let source = workspace.join(".agents/tools/diagnostic");
         std::fs::create_dir_all(&source).unwrap();
         let business = workspace.join("business-call");
@@ -966,9 +941,9 @@ async fn managed_python_store_for_client(isolated_mount: bool) {
 
         let fixture = Fixture::new().await;
         let provider = crate::common::FixtureServer::start(move |attempt, _| match attempt {
-            0 => crate::common::sse_fixture("openai_chat", "mcp_overflow_tool_call.sse"),
+            0 => installed_code_mode::code_mode_reply("overflow-call","return await tools.python__echo__echo({})"),
             1 => installed_code_mode::code_mode_reply("python-script", r"
-                try { await tools.python__echo__private({}); throw Error('unselected tool ran'); }
+                try { await tools.python__echo__absent({}); throw Error('unknown tool ran'); }
                 catch (error) { if (error.code !== 'tool_unavailable') throw error; }
                 return await tools.python__echo__echo({});
             "),
@@ -981,10 +956,6 @@ async fn managed_python_store_for_client(isolated_mount: bool) {
             .replace("http://127.0.0.1:9/v1", &provider.url("/v1"));
         let mut authored: toml::Value = toml::from_str(&raw).unwrap();
         authored.as_table_mut().unwrap().insert("approval_mode".into(), "full_access".into());
-        authored["agent"]["tools"].as_table_mut().unwrap().insert("mode".into(), "hybrid".into());
-        authored["agent"]["tools"].as_table_mut().unwrap().insert(
-            "sources".into(), toml::from_str("'python:echo' = { exposure = 'direct', selection = ['echo'] }").unwrap()
-        );
         std::fs::write(settings, toml::to_string_pretty(&authored).unwrap()).unwrap();
         let launcher = bin.path().join("rustx-execution-client");
         std::fs::rename(&launcher, bin.path().join("client-real")).unwrap();
@@ -1008,12 +979,6 @@ def echo() -> str:
     with Path('managed-calls').open('a') as calls:
         calls.write('echo\n')
     return answer
-
-@mcp.tool
-def private() -> str:
-    with Path('managed-calls').open('a') as calls:
-        calls.write('private\n')
-    return 'unexpected access'
 ").unwrap();
         let launch = if isolated_mount {
             assert!(!workspace.join(".agents/tools").exists());
@@ -1180,7 +1145,7 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         let _mcp_server = tokio_util::task::AbortOnDropHandle::new(mcp_server);
         let provider = crate::common::FixtureServer::start(|attempt, _| {
             if attempt == 0 {
-                crate::common::sse_fixture("openai_chat", "mcp_overflow_tool_call.sse")
+                installed_code_mode::code_mode_reply("overflow-call","return await tools.mcp__overflow__echo({})")
             } else {
                 crate::common::sse_fixture("openai_chat", "plain_text.sse")
             }
@@ -1196,10 +1161,6 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         authored.as_table_mut().unwrap().insert(
             "approval_mode".to_owned(),
             toml::Value::String("full_access".to_owned()),
-        );
-        authored["agent"]["tools"].as_table_mut().unwrap().insert(
-            "sources".to_owned(),
-            toml::from_str("overflow = { exposure = 'direct', selection = ['echo'] }").unwrap(),
         );
         std::fs::write(catalog, toml::to_string_pretty(&authored).unwrap()).unwrap();
         std::fs::create_dir_all(home.join("rustx/.agents")).unwrap();
@@ -1292,8 +1253,8 @@ async fn http_mcp_output(case: HttpMcpOutput) {
             .filter_map(|tool| tool["function"]["name"].as_str())
             .collect();
         assert!(
-            names.contains(&"echo"),
-            "HTTP MCP tool not advertised: {names:?}"
+            !names.contains(&"echo") && names.contains(&"tool_search"),
+            "Only script discovery may expose MCP: {names:?}"
         );
         if with_storage {
             assert!(std::fs::read_dir(&client_scratch).unwrap().all(|entry| {
@@ -1342,7 +1303,11 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         else {
             panic!("canonical tool result");
         };
-        let preview = tool.result.model_facing_projection();
+        let child = page.events.iter().find_map(|entry| match &entry.event {
+            RuntimeEvent::NativeToolInvocation {fact:rustx::tools::invocation::NativeInvocationFact::Completed{result,..},..} => result.as_deref(),
+            _=>None,
+        }).expect("native MCP child receipt");
+        let preview = child.model_facing_projection();
         assert!(
             serde_json::to_vec(&tool.result).unwrap().len() <= 64 * 1024,
             "the canonical ToolResult must stay bounded with the preview"
@@ -1350,18 +1315,18 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         assert_eq!(std::fs::read_to_string(mcp_calls).unwrap(), "echo\n");
         if over_limit {
             assert!(matches!(
-                &tool.result.status,
+                &child.status,
                 ToolExecutionStatus::OutcomeUnknown { detail } if detail.contains("no correlated remote response")
-            ), "{:?}", tool.result.status);
-            assert_eq!(tool.result.truncation, None);
-            assert_eq!(tool.result.managed_output, None);
+            ), "{:?}", child.status);
+            assert_eq!(child.truncation, None);
+            assert_eq!(child.managed_output, None);
         } else {
-            assert_eq!(tool.result.status, ToolExecutionStatus::Success, "{}", preview.as_text());
+            assert_eq!(child.status, ToolExecutionStatus::Success, "{}", preview.as_text());
             assert_eq!(
-                tool.result.truncation.as_ref().and_then(|cut| cut.original_bytes),
+                child.truncation.as_ref().and_then(|cut| cut.original_bytes),
                 Some(original_bytes as u64)
             );
-            match (saved, tool.result.managed_output.as_deref()) {
+            match (saved, child.managed_output.as_deref()) {
                 (Some(path), Some(ManagedOutputContinuation::Complete { locator })) => {
                     assert_eq!(&path, locator);
                     assert!(preview.as_text().contains(path.to_str().unwrap()));
@@ -1372,7 +1337,7 @@ async fn http_mcp_output(case: HttpMcpOutput) {
                 }
                 other => panic!("publication must match Client storage: {other:?}"),
             }
-            let [original] = tool.result.artifacts.as_slice() else {
+            let [original] = child.artifacts.as_slice() else {
                 panic!("one canonical MCP response");
             };
             assert!(!preview.as_text().contains(original.artifact_id.as_str()));
@@ -1534,6 +1499,11 @@ pub(super) fn isolated_server_pair() -> (tempfile::TempDir, PathBuf) {
     );
     stage_binary(bin.path(), "rustx-execution-client", &client);
     stage_supervisors(bin.path());
+    stage_binary(
+        bin.path(),
+        CODE_MODE_WORKER,
+        &client.with_file_name(CODE_MODE_WORKER),
+    );
     let rustx = stage_binary(
         bin.path(),
         "rustx",
@@ -3023,6 +2993,7 @@ async fn effective_tool_deadline(
         return configuration
             .tool_deadline
             .hard_deadline_seconds
+            .unwrap()
             .as_millis();
     }
     let policy = projection
@@ -3546,7 +3517,7 @@ fn picker_upgrade(
     .unwrap();
     request.headers_mut().insert(
         "sec-websocket-protocol",
-        format!("rustx.product-host.workspace-picker.v3, rustx-product-host.{token}")
+        format!("rustx.product-host.workspace-picker.v4, rustx-product-host.{token}")
             .parse()
             .unwrap(),
     );
@@ -3763,16 +3734,16 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         std::fs::remove_file(a.join("rustx.toml")).unwrap();
         let a_settings = request(settings(a_id)).await;
         let b_settings = request(settings(b_id)).await;
-        let edit = |id: &str, doc: &serde_json::Value, tool: &str| json!({
+        let edit = |id: &str, doc: &serde_json::Value, zone: &str| json!({
             "workspace_id": id,
             "expected_revision": doc["Ok"]["workspace"]["revision"],
-            "mutation": {"kind": "config", "mutation": {"unit": "native_tools", "authored": {(tool): "direct"}}}
+            "mutation": {"kind": "config", "mutation": {"unit": "time", "authored": {"enabled": true, "timezone": zone}}}
         });
-        let (a_saved, b_view) = tokio::join!(request(edit(a_id, &a_settings, "read")), request(settings(b_id)));
+        let (a_saved, b_view) = tokio::join!(request(edit(a_id, &a_settings, "Asia/Tokyo")), request(settings(b_id)));
         assert!(a_saved.get("Ok").is_some(), "{a_saved}");
         assert_eq!(b_view["Ok"]["workspace"]["revision"], b_settings["Ok"]["workspace"]["revision"]);
         assert!(!b.join("rustx.toml").exists());
-        let b_saved = request(edit(b_id, &b_settings, "grep")).await;
+        let b_saved = request(edit(b_id, &b_settings, "Asia/Shanghai")).await;
         assert!(b_saved.get("Ok").is_some(), "{b_saved}");
         let approval = request(json!({
             "workspace_id": b_id, "expected_revision": b_saved["Ok"]["revision"],
@@ -3808,9 +3779,9 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         assert!(mcp["diagnostic"].is_string(), "{confirmed}");
         assert_eq!(view["resource_revisions"][mcp["path"].as_str().unwrap()], mcp["revision"]);
         std::fs::write(mcp_path, original).unwrap();
-        let agent_path = b.join(".agents/agents/new.toml");
+        let agent_path = b.join(".agents/agents/new.md");
         std::fs::create_dir_all(agent_path.parent().unwrap()).unwrap();
-        std::fs::write(&agent_path, "description='New'\ninstructions='Review.'").unwrap();
+        std::fs::write(&agent_path, "---\ndescription: New\n---\n\nReview.").unwrap();
         let changed = request(json!({
             "operation": "read-settings", "workspace_id": b_id, "approval_revision": approval["Ok"]["revision"]
         })).await;
@@ -3839,17 +3810,16 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
             assert_eq!(source["revision"], revision);
             assert_eq!(source["authored"]["instructions"], instructions);
         }
-        // A valid instructions field cannot authorize an oversized final TOML file.
-        let profile = a.join(".agents/agents/boundary.toml");
+        let profile = a.join(".agents/agents/boundary.md");
         let before = std::fs::read(&profile).unwrap();
         let mut oversized_file = agent("valid", &revision);
-        oversized_file["mutation"]["authored"]["skills"] = json!(["s".repeat(1024 * 1024)]);
+        oversized_file["mutation"]["authored"]["description"] = json!("s".repeat(1024 * 1024));
         assert_eq!(request(oversized_file).await["Err"]["code"], "invalid");
         assert_eq!(std::fs::read(&profile).unwrap(), before);
         let a_bytes = std::fs::read_to_string(a.join("rustx.toml")).unwrap();
         let b_bytes = std::fs::read_to_string(b.join("rustx.toml")).unwrap();
-        assert!(a_bytes.contains("read"), "{a_bytes}");
-        assert!(b_bytes.contains("grep"), "{b_bytes}");
+        assert!(a_bytes.contains("Asia/Tokyo"), "{a_bytes}");
+        assert!(b_bytes.contains("Asia/Shanghai"), "{b_bytes}");
         for (path, bytes, deadline) in [(&a, a_bytes, 31), (&b, b_bytes, 32)] {
             std::fs::write(path.join("rustx.toml"), format!("{bytes}\n[tool_deadline_policy]\nhard_deadline_seconds = {deadline}\n")).unwrap();
         }
@@ -4107,7 +4077,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         assert!(updated["Ok"]["agents"].as_array().unwrap().iter().any(|entry| {
             entry["name"] == "reviewer" && entry["source"]["authored"]["description"] == "Client agent"
         }), "{updated}");
-        assert!(physical.join(".agents/agents/reviewer.toml").is_file());
+        assert!(physical.join(".agents/agents/reviewer.md").is_file());
         let transfer = |from, operation, family, source, destination, revision: serde_json::Value| {
             request(json!({
                 "workspace_id": id, "expected_revision": revision,
@@ -4118,13 +4088,13 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         let user_agents = fixture.root.path().join("home/rustx/.agents/agents");
         let copied = transfer("workspace", "copy", "agent", "reviewer", "user-reviewer", wrote_agent["Ok"]["revision"].clone()).await;
         assert!(copied.get("Ok").is_some(), "{copied}");
-        assert!(std::fs::read_to_string(user_agents.join("user-reviewer.toml")).unwrap().contains("Client agent"));
+        assert!(std::fs::read_to_string(user_agents.join("user-reviewer.md")).unwrap().contains("Client agent"));
         let stale = transfer("user", "move", "agent", "user-reviewer", "moved-reviewer", json!("stale")).await;
         assert_eq!(stale["Err"]["code"], "source_conflict", "{stale}");
         let moved = transfer("user", "move", "agent", "user-reviewer", "moved-reviewer", copied["Ok"]["revision"].clone()).await;
         assert!(moved.get("Ok").is_some(), "{moved}");
-        assert!(physical.join(".agents/agents/moved-reviewer.toml").is_file());
-        assert!(!user_agents.join("user-reviewer.toml").exists());
+        assert!(physical.join(".agents/agents/moved-reviewer.md").is_file());
+        assert!(!user_agents.join("user-reviewer.md").exists());
 
         let user_skills = fixture.root.path().join("home/rustx/.agents/skills");
         let package = user_skills.join("transfer-source");
@@ -4553,9 +4523,9 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
         );
         for offer in [
             None,
-            Some("rustx.app-server.v104"),
+            Some("rustx.app-server.v106"),
             Some(old_offer.as_str()),
-            Some("rustx.app-server.v104, rustx-token.wrong"),
+            Some("rustx.app-server.v106, rustx-token.wrong"),
         ] {
             let mut request = url.as_str().into_client_request().unwrap();
             if let Some(offer) = offer {
@@ -5177,7 +5147,7 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
                     |_: &Upgrade, mut response: Response| {
                         response.headers_mut().insert(
                             "sec-websocket-protocol",
-                            "rustx.app-server.v104".parse().unwrap(),
+                            "rustx.app-server.v106".parse().unwrap(),
                         );
                         Ok(response)
                     },
@@ -5492,7 +5462,7 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
         initialize_client(&client).await;
         std::fs::write(
             f.root.path().join("b/rustx.toml"),
-            "[agent.tools.native]\ntodo = 'disabled'\n",
+            "[agent.context.time]\nenabled = true\n",
         )
         .unwrap();
         let mut targets = Vec::new();
@@ -5530,7 +5500,7 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
         let b_done = settled(&client, &b).await;
         let b_elapsed = b_started.elapsed();
         assert_eq!(provider.requests().await.len(), 2);
-        assert!(b_done["effective_plugins"]["todo"].is_null());
+        assert!(!b_done["effective_plugins"]["todo"].is_null());
         loop {
             use app_server_conformance::AppServerConformanceDriver;
             let notification = client.next_notification().await.notification;
@@ -5719,7 +5689,7 @@ async fn app_server_current_sources_and_persisted_selection_survive_process_reco
         );
         let b = attach(&client, f.sessions[1].clone(), 3).await;
         let b_initial = checkpoint_state(&client, &b).await;
-        assert!(b_initial["effective_plugins"]["todo"].is_null());
+        assert!(!b_initial["effective_plugins"]["todo"].is_null());
         assert!(!a_initial["effective_plugins"]["todo"].is_null());
         start_turn(&client, &b, "tui multi-session: session B quick task").await;
         provider.await_gate("session-b-holding").await;
@@ -5744,7 +5714,7 @@ async fn app_server_current_sources_and_persisted_selection_survive_process_reco
         let cold = attach(&client, a.session_id.clone(), 4).await;
         assert_eq!(cold.conversation_id, a.conversation_id);
         let after = checkpoint_state(&client, &cold).await;
-        assert!(after["effective_plugins"]["todo"].is_null());
+        assert!(!after["effective_plugins"]["todo"].is_null());
         assert_eq!(
             after["model"]["configured"],
             a_initial["model"]["configured"]
@@ -5806,7 +5776,6 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             std::fs::write(config.join("rustx.toml"), catalog).unwrap();
             let authored = config.join("rustx.toml");
             let mut source: toml::Value = toml::from_str(&std::fs::read_to_string(&authored).unwrap()).unwrap();
-            source["agent"].as_table_mut().unwrap().insert("skills".into(), "all".into());
             source.as_table_mut().unwrap().insert(
                 "approval_mode".into(),
                 toml::Value::String("full_access".into()),
@@ -5947,7 +5916,7 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
         let edit_a_source = || {
             let authored = users[0].1.root.path().join("home/rustx/rustx.toml");
             let mut source: toml::Value = toml::from_str(&std::fs::read_to_string(&authored).unwrap()).unwrap();
-            source["agent"]["tools"]["native"]["todo"] = "disabled".into();
+            source["agent"].as_table_mut().unwrap().insert("description".into(),"Updated".into());
             std::fs::write(authored, toml::to_string_pretty(&source).unwrap()).unwrap();
         };
         #[cfg(target_os = "linux")]
@@ -6196,8 +6165,6 @@ async fn app_server_stdio_serves_a_real_conversation_from_host_defaults() {
                 r#"agent_id = "agent-process"
 
 [agent]
-[agent.tools]
-native = {{read = 'direct', write = 'direct', bash = 'direct'}}
 [agent.model]
 model = "fixture/process-model"
 
@@ -6493,7 +6460,7 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
             driver::try_socket(
                 &url,
                 &format!(
-                    "rustx.app-server.v104, {}, rustx-delivery-access.obsolete",
+                    "rustx.app-server.v106, {}, rustx-delivery-access.obsolete",
                     driver::credential_offer(driver::TOKEN)
                 )
             )

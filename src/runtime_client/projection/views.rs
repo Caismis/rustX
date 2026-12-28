@@ -214,6 +214,7 @@ pub(crate) fn agent_source_view(
         deferred_fields.push(vec!["observation".into()]);
     }
     super::super::snapshot::RuntimeClientAgent {
+        once: value.once,
         deferred_fields,
         title: value.title.chars().take(256).collect(),
         parent_agent_id: value.parent_agent_id.clone(),
@@ -278,6 +279,7 @@ pub(crate) fn activation_view(
     title: &str,
 ) -> super::super::snapshot::RuntimeClientAgent {
     super::super::snapshot::RuntimeClientAgent {
+        once: snapshot.origin.once(),
         deferred_fields: {
             let mut fields = Vec::new();
             if title.len() > 256 {

@@ -3,93 +3,28 @@ use super::{
     AdmittedSessionConfig, BTreeMap, CurrentRuntimeConfig, IndependentPolicy, Origin,
     ProspectiveSessionConfig, SessionLocations, application,
 };
-use crate::runtime::capability_inspection::{
-    ResourceDiagnostic, ResourceDiagnosticSubject, ResourceFamily,
-};
-
-const AGENT_MODEL_UNAVAILABLE: &str = "selected Agent model is unavailable";
-
-pub(super) fn omit_agents_without_models(
-    config: &mut CurrentRuntimeConfig,
-    subagents: &crate::runtime::subagent::AgentCatalog,
-    models: &crate::model::catalog::ModelCatalog,
-) -> Vec<ResourceDiagnostic> {
-    let mut diagnostics = Vec::new();
-    config.agent.agents.retain(|name| {
-        let Some(definition) = subagents.get(name) else {
-            return true;
-        };
-        let Some(selection) = definition.model() else {
-            return true;
-        };
-        let Some(field) = missing_agent_model_field(models, selection) else {
-            return true;
-        };
-        diagnostics.push(ResourceDiagnostic::resource(
-            ResourceFamily::Agent,
-            name,
-            &crate::runtime::resources::RuntimeResourceLoadError::new(AGENT_MODEL_UNAVAILABLE)
-                .at(definition.instructions_source(), field)
-                .because(AGENT_MODEL_UNAVAILABLE),
-        ));
-        false
-    });
-    diagnostics
-}
-
-fn missing_agent_model_field(
-    models: &crate::model::catalog::ModelCatalog,
-    selection: &crate::model::session::SessionModelConfig,
-) -> Option<&'static str> {
-    if models.model(&selection.model).is_err() {
-        Some("model.model")
-    } else {
-        match crate::model::session::auxiliary_selection(models, selection) {
-            Ok(_) => None,
-            Err(_) => Some("model.auxiliary"),
-        }
-    }
-}
-
-fn agent_model_can_bind(
-    models: &crate::model::catalog::ModelCatalog,
-    model: &crate::model::session::SessionModelConfig,
-) -> bool {
-    use crate::model::invocation::{RequestParamsLayer, analyze_selection};
-    let valid = |selection: crate::model::ModelSelection, layer| {
-        models
-            .model(&selection.model)
-            .is_ok_and(|definition| analyze_selection(definition, &selection, layer).is_ok())
-    };
-    valid(model.selection(), RequestParamsLayer::SessionOverrides)
-        && crate::model::session::auxiliary_selection(models, model)
-            .is_ok_and(|selection| valid(selection, RequestParamsLayer::AuxiliaryOverrides))
-}
-
 impl ProspectiveSessionConfig {
     pub(in crate::local_runtime) fn admitted_agent_dependencies(
         &self,
     ) -> std::collections::BTreeSet<crate::runtime::subagent::SubagentName> {
         let mut names: std::collections::BTreeSet<_> =
             self.config.agent.agents.iter().cloned().collect();
-        for id in &self.config.agent.workflows {
-            if let Some(entry) = self.workflows.entries().get(id) {
-                if entry
+        for entry in self.workflows.entries().values() {
+            if entry
+                .source
+                .agent_nodes()
+                .iter()
+                .any(|node| self.subagents.get(&node.profile).is_none())
+            {
+                continue;
+            }
+            names.extend(
+                entry
                     .source
                     .agent_nodes()
                     .iter()
-                    .any(|node| self.subagents.get(&node.profile).is_none())
-                {
-                    continue;
-                }
-                names.extend(
-                    entry
-                        .source
-                        .agent_nodes()
-                        .iter()
-                        .map(|node| node.profile.clone()),
-                );
-            }
+                    .map(|node| node.profile.clone()),
+            );
         }
         names
     }
@@ -107,13 +42,8 @@ impl ProspectiveSessionConfig {
         config.mcp_startup_policy = super::super::config::McpStartupPolicyDocument::default();
         config.subagents = super::super::config::SubagentsDocument::default();
         config.agent.model = None;
-        config.agent.agents_md = super::super::config::AgentProjectInstructionsDocument::default();
-        let demand = super::super::composition::admitted_source_demand(
-            &config,
-            &self.subagents,
-            &self.workflows,
-            self.managed_python.clone(),
-        );
+        let demand =
+            super::super::composition::admitted_source_demand(&config, self.managed_python.clone());
         config.plugin_packages.clear();
         config.hooks.clear();
         config.hook_grants.clear();
@@ -136,14 +66,8 @@ impl ProspectiveSessionConfig {
                 include(&agent.profile().tools);
             }
         }
-        for id in &config.agent.workflows {
-            if let Some(entry) = self.workflows.entries().get(id) {
-                for node in entry.source.agent_nodes() {
-                    if let Some(agent) = self.subagents.get(&node.profile) {
-                        include(&node.selection.effective_tools(agent));
-                    }
-                }
-            }
+        for entry in self.workflows.entries().values() {
+            selected.extend(entry.source.required_sources().cloned());
         }
         config.mcp_servers.retain(|id, _| {
             let id = crate::capabilities::ToolSourceId::Mcp(id.clone());
@@ -171,17 +95,24 @@ impl ProspectiveSessionConfig {
         {
             return false;
         }
-        if a.agent.workflows.iter().any(|id| {
-            let view = |source: &Self| {
-                source.workflows.entries().get(id).map(|entry| {
-                    (
-                        entry.source.tool_identity(),
-                        entry.source.run_snapshot().source_revision.clone(),
-                    )
-                })
-            };
-            view(self) != view(other)
-        }) {
+        if self.workflows.locations != other.workflows.locations
+            || self
+                .workflows
+                .entries()
+                .keys()
+                .ne(other.workflows.entries().keys())
+            || self.workflows.entries().keys().any(|id| {
+                let view = |source: &Self| {
+                    source.workflows.entries().get(id).map(|entry| {
+                        (
+                            entry.source.tool_identity(),
+                            entry.source.run_snapshot().source_revision.clone(),
+                        )
+                    })
+                };
+                view(self) != view(other)
+            })
+        {
             return false;
         }
         if self.managed_python != other.managed_python {
@@ -216,8 +147,7 @@ impl ProspectiveSessionConfig {
     }
 
     pub(crate) fn same_context(&self, other: &Self) -> bool {
-        self.config.agent.agents_md == other.config.agent.agents_md
-            && self.project_context_files == other.project_context_files
+        self.project_context_files == other.project_context_files
     }
 
     pub(crate) fn same_skill_catalog(&self, other: &Self) -> bool {
@@ -225,9 +155,7 @@ impl ProspectiveSessionConfig {
     }
 
     pub(crate) fn same_provider(&self, other: &Self) -> bool {
-        self.same_session_model(other)
-            && self.same_agent_models(other)
-            && self.same_workflow_models(other)
+        self.same_session_model(other) && self.same_workflow_models(other)
     }
 
     fn same_workflow_models(&self, other: &Self) -> bool {
@@ -252,41 +180,12 @@ impl ProspectiveSessionConfig {
         self.same_model(self.session_model(), other, other.session_model())
     }
 
-    fn same_agent_models(&self, other: &Self) -> bool {
-        let agents = self.admitted_agent_dependencies();
-        agents == other.admitted_agent_dependencies()
-            && agents.iter().all(|name| {
-                let model = |source: &Self| {
-                    source
-                        .subagents
-                        .get(name)
-                        .and_then(|definition| definition.profile().model.clone())
-                };
-                match (model(self), model(other)) {
-                    (None, None) => true,
-                    (Some(left), Some(right)) => self.same_named_model(&left, other, &right),
-                    _ => false,
-                }
-            })
-    }
-
     pub(crate) fn preserves_adopted_models(
         &self,
         adopted: &Self,
         allows_unbound: impl Fn(&crate::model::catalog::ModelRef) -> bool,
     ) -> bool {
-        adopted.admitted_agent_dependencies().iter().all(|name| {
-            adopted
-                .subagents
-                .get(name)
-                .and_then(|definition| definition.model())
-                .is_none_or(|model| {
-                    allows_unbound(&model.model)
-                        || crate::model::session::auxiliary_selection(&adopted.models, model)
-                            .is_ok_and(|auxiliary| allows_unbound(&auxiliary.model))
-                        || adopted.same_named_model(model, self, model)
-                })
-        }) && adopted
+        adopted
             .workflow_model_selections()
             .values()
             .all(|selection| {
@@ -306,11 +205,9 @@ impl ProspectiveSessionConfig {
         (crate::runtime::workflow::WorkflowId, String),
         crate::model::ModelSelection,
     > {
-        self.config
-            .agent
-            .workflows
+        self.workflows
+            .entries()
             .iter()
-            .filter_map(|id| Some((id, self.workflows.entries().get(id)?)))
             .flat_map(|(id, entry)| {
                 entry
                     .source
@@ -329,32 +226,6 @@ impl ProspectiveSessionConfig {
         right: &crate::model::session::SessionModelConfig,
     ) -> bool {
         crate::model::session::same_session_invocation(&self.models, left, &other.models, right)
-    }
-
-    fn same_named_model(
-        &self,
-        left: &crate::model::session::SessionModelConfig,
-        other: &Self,
-        right: &crate::model::session::SessionModelConfig,
-    ) -> bool {
-        use crate::model::invocation::RequestParamsLayer;
-        self.models.same_invocation(
-            &left.selection(),
-            &other.models,
-            &right.selection(),
-            RequestParamsLayer::SessionOverrides,
-        ) && match (
-            crate::model::session::auxiliary_selection(&self.models, left),
-            crate::model::session::auxiliary_selection(&other.models, right),
-        ) {
-            (Ok(left), Ok(right)) => self.models.same_invocation(
-                &left,
-                &other.models,
-                &right,
-                RequestParamsLayer::AuxiliaryOverrides,
-            ),
-            _ => false,
-        }
     }
 
     pub(crate) fn selection_unavailable(&self) -> Option<String> {
@@ -419,55 +290,12 @@ impl ProspectiveSessionConfig {
     }
 
     pub(super) fn with_creation_catalog(self, published: &Self) -> Self {
-        let mut candidate = self.with_published_catalog(published);
-        let config = std::sync::Arc::make_mut(&mut candidate.config);
-        config.agent.agents = candidate
-            .root_agent_grants
-            .iter()
-            .filter(|name| {
-                config.agent.agents.contains(name)
-                    || candidate
-                        .subagents
-                        .get(name)
-                        .and_then(|definition| definition.model())
-                        .is_some_and(|model| agent_model_can_bind(&candidate.models, model))
-            })
-            .cloned()
-            .collect();
-        let omitted = omit_agents_without_models(config, &candidate.subagents, &candidate.models);
-        if let Some(main) = &mut candidate.inspection.main {
-            main.set_root_agents(config.agent.agents.iter().cloned());
-        }
-        let diagnostics = &mut candidate.inspection.resource_diagnostics;
-        diagnostics.retain(|diagnostic| {
-            diagnostic.reason != AGENT_MODEL_UNAVAILABLE
-                || !matches!(
-                    &diagnostic.subject,
-                    ResourceDiagnosticSubject::Resource { family: ResourceFamily::Agent, name }
-                        if config.agent.agents.iter().any(|agent| agent.as_str() == name)
-                )
-        });
-        diagnostics.extend(omitted);
-        diagnostics.sort();
-        diagnostics.dedup();
-        diagnostics.truncate(256);
-        candidate
+        self.with_published_catalog(published)
     }
 
     pub(crate) fn retaining_context_from(mut self, adopted: &Self) -> Self {
-        let config = std::sync::Arc::make_mut(&mut self.config);
-        config
-            .agent
-            .agents_md
-            .clone_from(&adopted.config.agent.agents_md);
         self.project_context_files
             .clone_from(&adopted.project_context_files);
-        let context = self.effective.agent.get_or_insert_with(Default::default);
-        context.agents_md = adopted
-            .effective
-            .agent
-            .as_ref()
-            .and_then(|agent| agent.agents_md.clone());
         copy_unit_provenance(
             &mut self.provenance,
             &adopted.provenance,

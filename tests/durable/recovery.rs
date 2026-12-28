@@ -3044,12 +3044,14 @@ fn commit_subagent_ownership(store: &SqliteConversationStore, subagent: &Subagen
             ),
             parent_agent_id: rustx::runtime::identity::AgentId::new("agent-parent"),
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             subagent_id: subagent.clone(),
             child_agent_id: AgentId::new(format!("agent-{subagent}")),
             child_conversation_id: crate::identity_fixture::child_conversation_id(
                 subagent.as_str(),
             ),
             origin: rustx::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-sub"),
                 },
@@ -3077,6 +3079,7 @@ fn commit_workflow_ownership(store: &SqliteConversationStore, subagent: &Subagen
                 task_name: None,
                 parent_agent_id: rustx::runtime::identity::AgentId::new("agent-parent"),
                 admitted_authority: None,
+                expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
                 subagent_id: subagent.clone(),
                 child_agent_id: AgentId::new(format!("agent-{subagent}")),
                 child_conversation_id: crate::identity_fixture::child_conversation_id(

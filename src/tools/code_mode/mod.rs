@@ -29,6 +29,8 @@ mod plan;
 mod process;
 mod projection;
 mod replay;
+mod search;
+pub(crate) use search::{SEARCH_ID, search_registration};
 pub(crate) mod store;
 pub(crate) use plan::inspect;
 
@@ -38,6 +40,15 @@ use directory::diagnostic;
 
 pub(crate) const NAME: &str = "codemode";
 pub(crate) use rustx_types::tools::types::CODE_MODE_TOOL_ID as TOOL_ID;
+
+pub(crate) fn native_receipts(
+    content: &[ToolResultContent],
+) -> Option<&serde_json::Map<String, Value>> {
+    let ToolResultContent::Json { value } = content.first()? else {
+        return None;
+    };
+    value.get("native_receipts")?.as_object()
+}
 
 pub(crate) fn is_wrapper(definition: &ToolDefinition) -> bool {
     definition.id.as_str() == TOOL_ID && definition.origin == ToolOrigin::Builtin
@@ -70,10 +81,10 @@ pub(crate) fn registration() -> ToolRegistration {
             id: ToolId::new(TOOL_ID),
             name: NAME.into(),
             output_schema: None,
-            description: "Run an isolated async JavaScript body. Use return await api('namespace') for docs or return await searchTools('query') for matches. ALL_TOOLS is an array. Call await tools.name({...}). Output via return, text(value), image(value) or console.log. No emit(). store(key,value) and load(key) share JSON after success. exit() stops. Optional first line // @options: {\"max_output_tokens\":10000,\"timeout_seconds\":60}. Timeout includes owned calls. Only outer elevation_reason requests whole-script approval. External actions persist. Check completed calls before retrying.".into(),
+            description: "Run isolated async JavaScript without Node or browser APIs. Use return, text() or image(). Calls can reject. Check committed effects before retrying. Never replay uncertain effects.".into(),
             input_schema: json!({
                 "type":"object",
-                "properties":{"code":{"type":"string"}},
+                "properties":{"code":{"type":"string","description":"Function body without fences."}},
                 "required":["code"],
                 "additionalProperties":false
             }).into(),
@@ -153,6 +164,8 @@ impl ToolExecutor for Executor {
                     }
                     return *result;
                 }
+                let program =
+                    program.with_script_deadline(bridge::Controller::deadline(&controller));
                 let controller = &controller;
                 let program = &program;
                 let control = &control_failure;
@@ -213,7 +226,12 @@ async fn finish_script(
         let _ = authority.control_failure.set(reason.to_owned());
     };
     let mut overlay = None;
+    let user_input = matches!(terminal, Stop::UserInput);
     let status = match terminal {
+        Stop::UserInput => {
+            overlay = Some(rustx_code_mode_protocol::StoreChanges::default());
+            ToolExecutionStatus::Success
+        }
         Stop::Finished(changes) => {
             overlay = Some(changes);
             ToolExecutionStatus::Success
@@ -240,7 +258,9 @@ async fn finish_script(
     {
         result.status = ToolExecutionStatus::Failed { error };
     }
-    let header = if result.status == ToolExecutionStatus::Success {
+    let header = if user_input {
+        "Script stopped for user input. Pending waits detached.\n".to_owned()
+    } else if result.status == ToolExecutionStatus::Success {
         String::new()
     } else {
         let summary = match controller.summary() {
@@ -262,6 +282,7 @@ async fn finish_script(
             ),
         }),
     );
+    controller.attach_effects(&mut result);
     if authority.control_failure.get().is_none()
         && let Err(Stop::Control(reason)) = controller.candidate(&result, overlay)
     {
@@ -320,69 +341,59 @@ async fn handle_request(
 ) -> Response {
     let cancellation = program.cancellation();
     let directory = authority.directory;
-    let reply = match request {
-        Request::Discover { method, arguments } => {
-            directory.discover(method, arguments, cancellation).await
-        }
-        Request::Call { path, arguments } => {
-            let (registration, display) = match directory.resolve(&path, cancellation).await {
-                Ok(resolved) => resolved,
-                Err(error) => return reject(error),
-            };
-            let emit = |id: &ToolInvocationId, tool_id: &ToolId, fact| {
-                let fact = match fact {
-                    NativeInvocationFact::Prepared {
-                        arguments_digest,
-                        arguments,
-                        ..
-                    } => NativeInvocationFact::Prepared {
-                        tool_name: registration.definition.source_local_name().to_owned(),
-                        arguments_digest,
-                        arguments,
-                        display: Some(Box::new(display.clone())),
-                    },
-                    other => other,
-                };
-                if controller.reattaching(sequence)
-                    && matches!(
-                        fact,
-                        NativeInvocationFact::Started | NativeInvocationFact::Prepared { .. }
-                    )
-                {
-                    return Ok(());
-                }
-                controller.native(sequence, &registration.definition.name, &fact)?;
-                (authority.emit)(id, tool_id, fact)
-            };
-            let arguments = Value::Object(arguments);
-            let result = program
-                .invoke_leaf(
-                    sequence,
-                    std::slice::from_ref(&registration),
-                    &registration.definition,
-                    &arguments,
-                    emit,
-                    control_failure,
-                )
-                .await;
-            match result {
-                Ok(result) => return project_call_result(result),
-                Err(LeafInvocationError::Control(
-                    InvocationControlFailure::Authority(reason)
-                    | InvocationControlFailure::TerminalityUnproven(reason),
-                )) => return Response::Stop(Stop::Control(reason)),
-                Err(LeafInvocationError::Unavailable(reason)) => {
-                    Err(diagnostic("source_unavailable", reason))
-                }
-                Err(LeafInvocationError::Rejected(reason)) => {
-                    Err(diagnostic("invalid_arguments", reason))
-                }
-            }
-        }
+    let Request::Call { path, arguments } = request;
+    let (registration, display) = match directory.resolve(&path, cancellation).await {
+        Ok(resolved) => resolved,
+        Err(error) => return reject(error),
     };
-    match reply {
-        Ok(value) => Response::Reply(Reply::Fulfilled { value }),
-        Err(error) => reject(error),
+    let emit = |id: &ToolInvocationId, tool_id: &ToolId, fact| {
+        let fact = match fact {
+            NativeInvocationFact::Prepared {
+                arguments_digest,
+                arguments,
+                ..
+            } => NativeInvocationFact::Prepared {
+                tool_name: registration.definition.source_local_name().to_owned(),
+                arguments_digest,
+                arguments,
+                display: Some(Box::new(display.clone())),
+            },
+            other => other,
+        };
+        if controller.reattaching(sequence)
+            && matches!(
+                fact,
+                NativeInvocationFact::Started | NativeInvocationFact::Prepared { .. }
+            )
+        {
+            return Ok(());
+        }
+        controller.native(sequence, &registration.definition, &fact)?;
+        (authority.emit)(id, tool_id, fact)
+    };
+    let arguments = Value::Object(arguments);
+    let result = program
+        .invoke_leaf(
+            sequence,
+            std::slice::from_ref(&registration),
+            &registration.definition,
+            &arguments,
+            emit,
+            control_failure,
+        )
+        .await;
+    match result {
+        Ok(result) => project_call_result(result),
+        Err(LeafInvocationError::Control(
+            InvocationControlFailure::Authority(reason)
+            | InvocationControlFailure::TerminalityUnproven(reason),
+        )) => Response::Stop(Stop::Control(reason)),
+        Err(LeafInvocationError::Unavailable(reason)) => {
+            reject(diagnostic("source_unavailable", reason))
+        }
+        Err(LeafInvocationError::Rejected(reason)) => {
+            reject(diagnostic("invalid_arguments", reason))
+        }
     }
 }
 

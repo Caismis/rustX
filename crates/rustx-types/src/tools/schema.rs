@@ -18,8 +18,8 @@ use serde_json::Value;
 pub const ELEVATION_REASON_FIELD: &str = "elevation_reason";
 
 /// Model-facing description of [`ELEVATION_REASON_FIELD`].
-pub const ELEVATION_REASON_DESCRIPTION: &str = "Optional reason requesting human approval for \
-    this exact call under Plan or Automatic permission modes. A reason does not grant approval.";
+pub const ELEVATION_REASON_DESCRIPTION: &str =
+    "Request human approval for this call. Does not grant it.";
 
 /// A schema compilation or invocation contract failure.
 #[derive(Debug, Clone, PartialEq, Eq)]

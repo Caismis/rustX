@@ -566,6 +566,8 @@ pub struct RuntimeClientJob {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct RuntimeClientAgent {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred_fields: Vec<Vec<String>>,
     pub title: String,

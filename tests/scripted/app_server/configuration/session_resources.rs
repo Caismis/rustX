@@ -88,7 +88,7 @@ async fn session_resources_publication_rejects_incomplete_or_invalid_input() {
     invalid(&rpc(&connection, "session/inputsWrite", write(&mismatched)).await);
     for document in [
         r#"{"plugins":{"demo":{"kind":"disabled"},"demo":{"kind":"disabled"}}}"#,
-        r#"{"agents":{"agent":"invalid TOML"}}"#,
+        r#"{"agents":{"agent":"missing role frontmatter"}}"#,
     ] {
         let bad = upload(&connection, document).await;
         invalid(&rpc(&connection, "session/inputsWrite", write(&bad)).await);
@@ -115,7 +115,7 @@ async fn session_resources_publication_survives_reopen() {
             (
                 format!("agent-{i}"),
                 json!(format!(
-                    "description='Review'\ninstructions='{}'\nskills=[]\n",
+                    "---\ndescription: Review\ncapabilities: []\n---\n{}\n",
                     "a".repeat(4096)
                 )),
             )
@@ -143,7 +143,7 @@ async fn session_resources_publication_survives_reopen() {
     );
     let stale = upload(&other, &document).await;
     resources["agents"]["agent-256"] =
-        json!("description='New'\ninstructions='Replacement'\nskills=[]\n");
+        json!("---\ndescription: New\n---\nReplacement\n");
     let write = |upload: Value| json!({"session_id":id,"expected_revision":revision,"resource_upload":upload});
     let replacement = upload(&connection, &resources.to_string()).await;
     let saved = rpc(&connection, "session/inputsWrite", write(replacement)).await;

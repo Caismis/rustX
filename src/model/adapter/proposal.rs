@@ -117,7 +117,7 @@ fn parse_tool_call_arguments(
     // Inspect the original decimal before serde_json can round it to a valid timeout.
     if matches!(
         tool.map(ToolId::as_str),
-        Some("tool-bash" | "tool-wait_agent" | "tool-job_output")
+        Some("tool-bash" | "tool-job_output")
     ) {
         #[derive(serde::Deserialize)]
         struct TimeoutLiteral<'a> {
@@ -231,7 +231,7 @@ mod tests {
         let mut start =
             resolve_tool_identity(Some("call_1"), Some("write_file"), &tools()).unwrap();
         let raw = r#"{"timeout_seconds":1.00000000000000001}"#;
-        for tool in ["tool-bash", "tool-wait_agent", "tool-job_output"] {
+        for tool in ["tool-bash", "tool-job_output"] {
             start.tool_id = ToolId::new(tool);
             assert!(
                 accept_tool_call_arguments(&start, raw)

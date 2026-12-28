@@ -1,7 +1,7 @@
 import { messageDescriptors } from './message-descriptors.ts';
 import { CODE_MODE_TOOL_ID } from '../../../protocol/app-server/code-mode.ts';
 import { sameToolOccurrence } from '../../../protocol/app-server/projection.ts';
-import type { ContentRef, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v104.ts';
+import type { ContentRef, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v106.ts';
 /**
  * The presentation join between committed tool facts and live execution.
  *
@@ -113,6 +113,7 @@ export interface CorrelatedTool {
   /** Exact canonical metadata authority when its result body is deferred. */
   resultMetadataRef?: ContentRef;
   workflow?: import("../protocol/app-server.ts").WorkflowRunView;
+  scriptWorkflows?: import("../protocol/app-server.ts").WorkflowRunView[];
   /** The stable runtime identity this entity is keyed by. */
   callId: ToolCallId;
   toolId: ToolId;
@@ -144,6 +145,7 @@ export interface CorrelatedTool {
 export interface ToolCorrelation {
   /** Every known logical call, by its runtime identity. */
   byCallId: ReadonlyMap<ToolCallId, CorrelatedTool>;
+  scriptRuns: (messageId: string, blockIndex: number) => CorrelatedTool["scriptWorkflows"];
   /**
    * Calls whose assistant `tool_call` block is in the transcript.
    *
@@ -261,10 +263,37 @@ export function correlateTools(state: PresentationState): ToolCorrelation {
     });
   }
 
+  const children = new Map<string, NonNullable<CorrelatedTool["scriptWorkflows"]>>();
+  const parentKey = (messageId: string, index: number) => JSON.stringify([messageId, index]);
+  const scriptRuns = (messageId: string, index: number) => children.get(parentKey(messageId, index));
   for (const run of state.workflows.runs) {
+    const origin = run.id.origin;
+    if (origin.type === "programmatic") {
+      const parent = origin.parent;
+      const key = parentKey(parent.assistant_message_id, parent.block_index);
+      const runs = children.get(key) ?? [];
+      runs.push(run);
+      children.set(key, runs);
+      continue;
+    }
     if (run.tool_call_id == null) continue;
     const tool = byCallId.get(run.tool_call_id);
     if (tool !== undefined) byCallId.set(run.tool_call_id, { ...tool, workflow: run });
+  }
+  function attachChildren(callId: ToolCallId | null | undefined, messageId: string | null | undefined, index: number) {
+    const tool = callId && byCallId.get(callId);
+    if (tool && tool.toolId === CODE_MODE_TOOL_ID && messageId != null) {
+      tool.scriptWorkflows = scriptRuns(messageId, index);
+    }
+  }
+  if (children.size) {
+    for (const entry of state.transcript) {
+      if (entry.kind === "committed" || entry.kind === "streaming") {
+        const id = entry.kind === "committed" ? entry.message.id : entry.messageId;
+        callIdByBlock(entry).forEach((call, index) => attachChildren(call, id, index));
+      }
+    }
+    for (const slot of nativeSlots) attachChildren(slot.call_id, slot.message_id, slot.block_index);
   }
   const orphans=(state.attempt?.foreground??[]).filter(execution=>!state.transcript.some(entry=>{
     if(entry.kind==='committed')return (entry.toolCalls??[]).some(slot=>sameToolOccurrence(slot,execution))
@@ -286,7 +315,7 @@ export function correlateTools(state: PresentationState): ToolCorrelation {
       }
     }
   }
-  return { byCallId, anchoredCalls, anchoredResults, foldedResults, orphans };
+  return { byCallId, scriptRuns, anchoredCalls, anchoredResults, foldedResults, orphans };
 }
 
 /**

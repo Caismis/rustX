@@ -1,4 +1,3 @@
-import { WorkflowMembership } from './membership';
 import { assign, enqueueActions, setup, stopChild, type ActorRefFrom, type SnapshotFrom } from 'xstate';
 import { USER_SCOPE, type WorkflowScope, type WorkflowScopePort } from '../port';
 import { isDirty, workflowEditorMachine, type WorkflowEditorActor } from './editor';
@@ -54,11 +53,10 @@ export const workflowSurfaceMachine = setup({
 }).createMachine({
   id: 'workflowSurface',
   context: ({ input, spawn }) => {
-    const membership = new WorkflowMembership();
     return {
       ports: input.ports,
-      library: spawn('library', { id: 'library', input: { membership, ports: input.ports, scope: input.scope ?? USER_SCOPE } }),
-      globalLibrary: spawn('library', { id: 'globalLibrary', input: { membership, ports: input.ports, scope: USER_SCOPE } }),
+      library: spawn('library', { id: 'library', input: { ports: input.ports, scope: input.scope ?? USER_SCOPE } }),
+      globalLibrary: spawn('library', { id: 'globalLibrary', input: { ports: input.ports, scope: USER_SCOPE } }),
     };
   },
   initial: 'library',

@@ -75,6 +75,7 @@ pub(super) fn bounded_outcome(outcome: &RuntimeClientOutcome) -> RuntimeClientOu
                     Error::Unsupported { message } => Error::Unsupported {
                         message: bounded_diagnostic(message),
                     },
+                    Error::MissingWorkflowOutput => Error::MissingWorkflowOutput,
                     Error::MalformedToolCallLimit { batches } => {
                         Error::MalformedToolCallLimit { batches: *batches }
                     }

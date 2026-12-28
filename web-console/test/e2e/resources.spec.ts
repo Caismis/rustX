@@ -33,11 +33,12 @@ test('Workspace subagents save 64 KiB UTF-8 prompts through the configuration ca
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
     const surface = await openResourceModule(page, 'subagents', 'Workspace A');
-    await newSubagent(surface, 'boundary');
+    const form = await newSubagent(surface, 'boundary');
+    await form.getByLabel('When to use').fill('Check a long document.');
     const prompt = surface.getByRole('textbox', { name: 'Instructions', exact: true });
     const edit = surface.getByRole('listitem', { name: 'boundary', exact: true }).getByRole('button', { name: 'boundary', exact: true });
     await page.context().grantPermissions(['clipboard-write', 'clipboard-read']);
-    for (const value of ['a'.repeat(65_536), '🦀"\\\n\t'.repeat(8192)]) {
+    for (const value of ['a'.repeat(65_536), '🦀\n\t"\\'.repeat(8192)]) {
       expect(Buffer.byteLength(value)).toBe(65_536);
       sizes.length = 0;
       await page.evaluate(text => navigator.clipboard.writeText(text), value);
@@ -50,74 +51,6 @@ test('Workspace subagents save 64 KiB UTF-8 prompts through the configuration ca
       expect(sizes[0]).toBe(65_536);
       expect(sizes.length).toBeGreaterThan(1);
     }
-  } finally { await fixture.stop(false); }
-});
-
-test('subagent icons reuse the offline picker and persist to the owning Workspace', async ({ page }) => {
-  const fixture = await startDogfood();
-  const errors: string[] = [];
-  const remoteIconRequests: string[] = [];
-  page.on('pageerror', error => errors.push(error.message));
-  page.on('request', request => {
-    if (new URL(request.url()).hostname.includes('iconify')) remoteIconRequests.push(request.url());
-  });
-  const workspaceProfiles = join(fixture.workspaceA, '.agents/agents');
-  const workspaceProfile = join(workspaceProfiles, 'icon-reviewer.toml');
-  const globalProfile = join(fixture.directory, 'home/rustx/.agents/agents/icon-reviewer.toml');
-  try {
-    await routeWorkspaceHost(page, fixture);
-    await page.goto('/');
-    await connectRemote(page, fixture.endpoint, fixture.token);
-    await expect(page).toHaveTitle(/rustX/);
-    const surface = await openResourceModule(page, 'subagents', 'Workspace A');
-    const create = await newSubagent(surface, 'icon-reviewer');
-    const picker = surface.getByRole('button', { name: 'Choose subagent icon', exact: true });
-    const search = surface.getByRole('searchbox');
-    const save = surface.getByRole('button', { name: 'Save', exact: true });
-    await picker.click();
-    await expect(search).toBeFocused();
-    await search.fill('shield-check');
-    await search.press('Enter');
-    await expect(create).toBeVisible();
-    expect(existsSync(workspaceProfile)).toBe(false);
-    await captureEvidence(page, 'subagent-icon-picker-desktop');
-    await surface.getByRole('option', { name: 'shield-check', exact: true }).click();
-    await expect(picker).toBeFocused();
-    await expect(picker.locator('svg.iconify--lucide')).toBeVisible();
-    await save.click();
-    const card = surface.getByRole('listitem', { name: 'icon-reviewer', exact: true });
-    await expect(card.locator('svg.iconify--lucide')).toBeVisible();
-    expect(readFileSync(workspaceProfile, 'utf8')).toMatch(/^icon = ["']lucide:shield-check["']/m);
-    expect(existsSync(globalProfile)).toBe(false);
-
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.emulateMedia({ colorScheme: 'dark' });
-    await surface.getByRole('button', { name: 'List view', exact: true }).click();
-    const row = surface.getByRole('listitem', { name: 'icon-reviewer', exact: true });
-    await expect(row.locator('svg.iconify--lucide')).toBeVisible();
-    await row.getByRole('button', { name: 'icon-reviewer', exact: true }).click();
-    await picker.click();
-    await search.fill('shield-check');
-    await expect(surface.getByRole('option', { name: 'shield-check', exact: true })).toHaveAttribute('aria-selected', 'true');
-    await expect.poll(() => search.evaluate(element => {
-      const bounds = element.getBoundingClientRect();
-      const clip = element.closest('[data-resource-module]')!.getBoundingClientRect();
-      return bounds.left >= clip.left && bounds.right <= Math.min(clip.right, innerWidth)
-        && element === document.elementFromPoint(bounds.left + 4, bounds.top + bounds.height / 2);
-    }), { timeout: 10_000 }).toBe(true);
-    await captureEvidence(page, 'subagent-icon-picker-mobile');
-    await search.press('Escape');
-    await expect(picker).toBeFocused();
-    await picker.click();
-    await surface.getByRole('button', { name: 'Reset icon' }).click();
-    await expect(picker).toBeFocused();
-    await expect(picker.locator('svg.iconify--lucide')).toHaveCount(0);
-    await save.click();
-    await expect(row.getByRole('button', { name: 'icon-reviewer', exact: true })).toBeVisible();
-    await expect(row.locator('svg.iconify--lucide')).toHaveCount(0);
-    expect(readFileSync(workspaceProfile, 'utf8')).not.toMatch(/^icon\s*=/m);
-    expect(remoteIconRequests).toEqual([]);
-    expect(errors).toEqual([]);
   } finally { await fixture.stop(false); }
 });
 
@@ -158,6 +91,7 @@ test('skill cards render, edit and upload package display information from the w
     await expect(pdf.locator('img')).toHaveAttribute('src', /^data:image\/svg\+xml;base64,/);
     await expect.poll(() => pdf.locator('img').evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     await skills.getByRole('searchbox').clear();
+    await skills.getByRole('tab', { name: 'Global', exact: true }).click();
     const backToList = skills.getByRole('button', {name: 'Skills', exact: true});
     const save = async (editor: Locator) => {
       const saveButton = editor.getByRole('button', {name: 'Save', exact: true});
@@ -242,6 +176,7 @@ test('skill cards render, edit and upload package display information from the w
     expect(readdirSync(globalAssets)).toEqual(savedGlobalAssets);
 
     await page.setViewportSize({width: 390, height: 844});
+    await skills.getByRole('tab', { name: 'Workspace', exact: true }).click();
     const workspaceEditor = await edit('review-guide');
     await workspaceEditor.getByLabel('Display name').fill('Review Toolkit');
     await workspaceEditor.getByLabel('Short description').fill('Review workspace changes');
@@ -298,9 +233,6 @@ test('skill cards render, edit and upload package display information from the w
 test('skill directories copy, move and delete from their exact scopes', async ({page}) => {
   const fixture = await startDogfood();
   const errors: string[] = [];
-  const wire = await wireProbe(page);
-  let deletingGlobal = false;
-  let catalogBeforeSourceRefresh: Set<string | number> | undefined;
   page.on('pageerror', error => errors.push(error.message));
   try {
     const user = join(fixture.directory, 'home/rustx/.agents/skills');
@@ -323,15 +255,7 @@ test('skill directories copy, move and delete from their exact scopes', async ({
     const localOriginal = seed(local, 'local-guide', 'Original workspace guide');
     const globalShadow = seed(user, 'shadow-guide', 'Global shadow definition');
     const localShadow = seed(local, 'shadow-guide', 'Workspace shadow definition');
-    writeFileSync(fixture.settings, readFileSync(fixture.settings, 'utf8') + '\n[agent]\nskills = "all"\n');
-
-    await routeWorkspaceHost(page, fixture, undefined, request => {
-      if (!deletingGlobal || catalogBeforeSourceRefresh || !request.url().endsWith('/configuration')) return;
-      const body = request.postDataJSON();
-      if (body.operation?.expected_directory === fixture.workspaceA && body.operation.kind === 'read') {
-        catalogBeforeSourceRefresh = new Set(wire.requests.filter(row => row.method === 'skills/list').map(row => row.id));
-      }
-    });
+    await routeWorkspaceHost(page, fixture);
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
     await expect(page).toHaveTitle(/rustX/);
@@ -407,7 +331,7 @@ test('skill directories copy, move and delete from their exact scopes', async ({
     const globalCopy = card(global, 'local-guide-copy');
     await expect(globalCopy.getByRole('switch')).not.toBeChecked();
     checkPackage(localOriginal, join(user, 'local-guide-copy'));
-    expect(readFileSync(fixture.settings, 'utf8')).toContain('skills = "all"');
+    expect(readFileSync(fixture.settings, 'utf8')).not.toContain('skills =');
 
     const moveToWorkspace = await transfer(globalGuide, 'Move to Workspace', 'Move');
     const globalMarker = join(globalOriginal, 'SKILL.md');
@@ -460,21 +384,18 @@ test('skill directories copy, move and delete from their exact scopes', async ({
 
     await page.setViewportSize({width: 390, height: 850});
     const deleteDialog = page.getByRole('dialog', {name: 'Delete skill?', exact: true});
-    await action(card(global, 'shadow-guide'), 'Delete');
+    await expect(card(global, 'shadow-guide')).toHaveCount(0);
+    await skills.getByRole('tab', { name: 'Global', exact: true }).click();
+    const originalShadow = card(skills, 'shadow-guide');
+    await action(originalShadow, 'Delete');
     await expect(deleteDialog).toContainText(globalShadow);
     await captureEvidence(deleteDialog, 'skill-delete-global-mobile');
     await deleteDialog.getByRole('button', {name: 'Cancel', exact: true}).click();
     expect(existsSync(globalShadow)).toBe(true);
-    await action(card(global, 'shadow-guide'), 'Delete');
-    deletingGlobal = true;
+    await action(originalShadow, 'Delete');
     await deleteDialog.getByRole('button', {name: 'Delete', exact: true}).click();
-    await expect(card(global, 'shadow-guide')).toHaveCount(0);
-    await expect.poll(() => wire.responses.some(reply => {
-      const request = wire.requests.find(row => row.id === reply.id);
-      return catalogBeforeSourceRefresh && !catalogBeforeSourceRefresh.has(reply.id)
-        && request?.method === 'skills/list' && request.params.target.kind === 'workspace'
-        && request.params.target.directory === fixture.workspaceA && reply.result?.type === 'skills';
-    })).toBe(true);
+    await expect(originalShadow).toHaveCount(0);
+    await skills.getByRole('tab', { name: 'Workspace', exact: true }).click();
     expect(existsSync(globalShadow)).toBe(false);
     expect(existsSync(localShadow)).toBe(true);
     await action(workspaceCopy, 'Delete');
@@ -512,7 +433,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
    mkdirSync(join(root,'agents'),{recursive:true});mkdirSync(skill,{recursive:true});
    mkdirSync(join(root,'workflows'),{recursive:true});
    writeFileSync(join(root,'workflows',`${prefix}_flow.yaml`),workflow);
-   writeFileSync(join(root,'agents',`${prefix}-reviewer.toml`),`description = "${prefix} reviewer"\ninstructions = "Review carefully."\n`);
+   writeFileSync(join(root,'agents',`${prefix}-reviewer.md`),`---\ndescription: ${prefix} reviewer\n---\n\nReview carefully.\n`);
    const skillFile=join(skill,'SKILL.md');
    writeFileSync(skillFile,`---\nname: ${prefix}-guide\ndescription: A ${prefix} skill for reviewing changes.\n---\n# ${prefix} guide\n${prefix} guide instructions.\n`);
    const url = prefix === 'global' ? globalMcpUrl : localMcpUrl;
@@ -533,7 +454,6 @@ for(const width of [1440,390]) test(`independent resources have exact global and
    mkdirSync(directory,{recursive:true});
    writeFileSync(join(directory,'SKILL.md'),`---\nname: ${name}\ndescription: Catalog entry ${index}.\n---\n# ${name}\nInstructions.\n`);
   }
-  writeFileSync(f.settings,readFileSync(f.settings,'utf8')+'\n[agent]\nskills = ["global-guide"]\nagents = ["global-reviewer"]\n');
   await page.setViewportSize({width,height:1000});await page.emulateMedia({colorScheme:width === 390 ? 'dark' : 'light',reducedMotion:'reduce'});
   await routeWorkspaceHost(page,f);await page.goto('/');await connectRemote(page,f.endpoint,f.token);
   const draft=page.getByRole('textbox',{name:'Message',exact:true});await draft.fill('Keep my conversation draft');
@@ -580,219 +500,92 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await page.keyboard.press('Escape');
   const workspaceSettings=join(f.workspaceA,'rustx.toml');
   const workspaceDocument=()=>existsSync(workspaceSettings)?readFileSync(workspaceSettings,'utf8'):'';
-  await expect.poll(workspaceDocument).toContain('skills = []');
+  expect(workspaceDocument()).not.toContain('skills =');
   await expect(inheritedSkill.getByRole('switch')).not.toBeChecked();
   const localSkill=skills.getByRole('listitem',{name:'local-guide',exact:true});
   await expect(localSkill.getByRole('switch')).toBeEnabled();await localSkill.getByRole('switch').click();
-  await expect.poll(workspaceDocument).toContain('skills = ["local-guide"]');
-  expect(readFileSync(f.settings,'utf8')).toContain('skills = ["global-guide"]');
+  await expect(localSkill.getByRole('switch')).not.toBeChecked();
+  expect(workspaceDocument()).not.toContain('skills =');
+  expect(readFileSync(f.settings,'utf8')).not.toContain('skills =');
   await expect(localSkill.getByRole('switch')).toBeEnabled();
   await checkCatalogView(skills, localSkill);
   await captureEvidence(skills,`workspace-skills-${width}`);
   await skills.getByRole('tab',{name:'Global',exact:true}).click();
   await expect(globalSkill.getByRole('switch')).toBeChecked();
 
-  const chooseSkillAccess = async (option: string) => {
-    const policy = skills.getByRole('combobox', { name: /Skill access$/ });
-    await expect(policy).toBeEnabled();
-    await policy.click();
-    await page.getByRole('option', { name: option, exact: true }).click();
-    await expect(policy).toBeEnabled();
-  };
   await skills.getByRole('tab', { name: 'Workspace', exact: true }).click();
-  await chooseSkillAccess('Use global settings');
-  await expect.poll(workspaceDocument).not.toContain('skills =');
-  await expect(inheritedSkill.getByRole('switch')).toBeChecked();
-  await skills.getByRole('tab', { name: 'Global', exact: true }).click();
-  await chooseSkillAccess('None');
-  await expect.poll(() => readFileSync(f.settings, 'utf8')).toContain('skills = []');
-  await skills.getByRole('tab', { name: 'Workspace', exact: true }).click();
-  await expect(skills.getByRole('combobox', { name: /Skill access$/ })).toContainText('Use global settings');
   await expect(inheritedSkill.getByRole('switch')).not.toBeChecked();
-  await chooseSkillAccess('None');
-  await expect.poll(workspaceDocument).toContain('skills = []');
-  await chooseSkillAccess('Use global settings');
-  await expect.poll(workspaceDocument).not.toContain('skills =');
+  await inheritedSkill.getByRole('switch').click();
+  await expect(inheritedSkill.getByRole('switch')).toBeChecked();
+  expect(workspaceDocument()).not.toContain('skills =');
   await skills.getByRole('tab', { name: 'Global', exact: true }).click();
-  await chooseSkillAccess('All skills, including newly discovered');
-  await expect.poll(() => readFileSync(f.settings, 'utf8')).toContain('skills = "all"');
   const newSkill = join(userRoot, 'skills', 'new-guide');
   mkdirSync(newSkill);
   writeFileSync(join(newSkill, 'SKILL.md'), '---\nname: new-guide\ndescription: Newly discovered skill.\n---\nUse this new skill.\n');
   await skills.getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect(skills.getByRole('listitem', { name: 'new-guide', exact: true }).getByRole('switch')).toBeChecked();
-  await captureEvidence(skills, `skill-selection-policy-${width}`);
+  await captureEvidence(skills, `skill-discovery-${width}`);
 
   await page.getByRole('button',{name:'Manage subagents',exact:true}).click();
   const agents=page.getByRole('region',{name:'Subagents',exact:true});
   await agents.getByRole('tab',{name:'Global',exact:true}).click();
   const globalAgent=agents.getByRole('listitem',{name:'global-reviewer',exact:true});
-  await expect(globalAgent.getByRole('switch')).toBeChecked();await globalAgent.getByRole('switch').click();
-  await expect.poll(()=>readFileSync(f.settings,'utf8')).toContain('agents = []');
+  await expect(globalAgent).toBeVisible();
   const naming = await newSubagent(agents, 'Invalid Name');
   const saveNew = agents.getByRole('button', { name: 'Save', exact: true });
   await expect(naming.getByText('Start with a lowercase letter')).toBeVisible();
-  await naming.getByLabel('Name', { exact: true }).fill('global-reviewer');
+  await naming.getByLabel('File name without .md', { exact: true }).fill('global-reviewer');
   await expect(naming.getByText('This name already exists.')).toBeVisible();
-  await naming.getByLabel('Name', { exact: true }).fill('auditor');
+  await naming.getByLabel('File name without .md', { exact: true }).fill('auditor');
   await expect(saveNew).toBeInViewport({ ratio: 1 });
   await naming.getByLabel('When to use', { exact: true }).fill('Reviews code');
   await naming.getByLabel('Instructions', { exact: true }).fill('Check the changes carefully.');
   await captureEvidence(agents, `subagent-profile-${width}`);
   await agents.getByRole('button', { name: 'Configuration scope', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Workspace A', exact: true }).click();
-  await expect(naming.getByLabel('Name', { exact: true })).toHaveValue('auditor');
+  await expect(agents.getByRole('button', { name: 'Configuration scope' })).toHaveText('Workspace A');
+  await expect(saveNew).toBeEnabled();
+  await expect(naming.getByLabel('File name without .md', { exact: true })).toHaveValue('auditor');
   await expect(naming.getByLabel('Instructions', { exact: true })).toHaveValue('Check the changes carefully.');
-  const resources = naming.getByRole('button', { name: 'Resources', exact: true });
-  const back = agents.getByRole('button', { name: 'New subagent', exact: true });
-  const toggle = (name: string) => naming.getByRole('switch', { name, exact: true });
-  await expect(resources).toBeEnabled();
-  await resources.focus();
-  await expect(resources).toBeFocused();
+  await naming.getByRole('button', { name: 'Capabilities' }).click();
+  await naming.getByRole('button', { name: 'Use read-only preset' }).click();
+  await expect(naming.getByRole('checkbox', { name: 'Read and search files' })).toBeChecked();
   expect(catalogReads).toEqual([]);
-  await resources.press('Enter');
-  await expect(agents.getByRole('heading', { name: 'Resources', exact: true })).toBeVisible();
-  const addException = naming.getByRole('button', { name: 'Add Built-in tools exception' });
-  const exceptions = page.getByRole('dialog', { name: 'Built-in tools exceptions' });
-  await addException.click();
-  await exceptions.getByRole('searchbox').fill('read');
-  await choose(exceptions, 'read', 'Always on');
-  await exceptions.getByRole('button', { name: 'Done' }).click();
-  await expect(addException).toBeFocused();
-  const restore = naming.getByRole('button', { name: 'Restore inheritance for read' });
-  await expect(restore).toBeVisible();
-  await addException.click();
-  await choose(exceptions, 'read', 'Always off');
-  await exceptions.getByRole('button', { name: 'Cancel' }).click();
-  await expect(naming.getByRole('button', { name: 'read On', exact: true })).toBeVisible();
-  await restore.click();
-  await expect(restore).toHaveCount(0);
-  for (const name of ['Built-in tools', 'MCP servers', 'Skills']) {
-    const inherit = toggle(name + ' inherit from main agent');
-    await expect(inherit).toBeChecked();
-    await inherit.click();
-  }
-  if (!await toggle('read').isChecked()) await toggle('read').click();
-  await expect(naming.getByRole('group', { name: 'Workflows', exact: true })).toHaveCount(0);
-  expect(catalogReads).toEqual([]);
-  const serverCard = naming.getByRole('region', { name: 'local-server', exact: true });
-  await serverCard.getByRole('button', { name: 'local-server', exact: true }).click();
-  await serverCard.getByRole('button', { name: 'Load tool catalog' }).click();
-  await selectCossOption(serverCard.getByRole('combobox', { name: 'Selection', exact: true }), 'exact');
-  await toggle('local-server · render_image').click();
-  expect(catalogReads).toEqual(['local-server']);
-  const description = serverCard.getByText(/^Describe the image and its context/);
-  await expect(description).toBeVisible();
-  await expect(toggle('local-server · describe_image')).not.toBeChecked();
-  await expect(toggle('local-server · render_image')).toBeChecked();
-  await choose(serverCard, 'Selection', 'All tools');
-  await expect(toggle('local-server · describe_image')).toBeChecked();
-  await selectCossOption(serverCard.getByRole('combobox', { name: 'Selection', exact: true }), 'exact');
-  await toggle('local-server · render_image').click();
-  await choose(serverCard, 'Exposure for local-server', 'Code Mode');
-  await toggle('local-server').click();
-  await expect(toggle('local-server · render_image')).toBeChecked();
-  const offline = naming.getByRole('region', { name: 'offline-server', exact: true });
-  await offline.getByRole('button', { name: 'offline-server', exact: true }).click();
-  await offline.getByRole('button', { name: 'Load tool catalog' }).click();
-  await expect(offline.getByRole('status')).toHaveText('Could not discover tools.');
-  await expect(offline.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
-  await captureEvidence(serverCard, `subagent-mcp-${width}`);
-  await expect(toggle('catalog-33')).toBeVisible();
-  if (!await toggle('local-guide').isChecked()) await toggle('local-guide').click();
-  await expect(toggle('manual-guide')).toHaveCount(0);
   await agents.getByRole('button', { name: 'Configuration scope', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Global', exact: true }).click();
-  await expect(naming.getByLabel('When to use', { exact: true })).toHaveValue('Reviews code');
-  await resources.click();
-  await expect(toggle('read')).toBeChecked();
-  for (const name of ['local-guide', 'local-server']) {
-    await expect(toggle(name)).toBeChecked();
-    await toggle(name).click();
-    await expect(toggle(name)).not.toBeChecked();
-  }
-  await expect(naming.getByText('Removed on save', { exact: true })).toHaveCount(2);
-  const globalServer = naming.getByRole('region', { name: 'global-server', exact: true });
-  await globalServer.getByRole('button', { name: 'global-server', exact: true }).click();
-  await globalServer.getByRole('button', { name: 'Load tool catalog' }).click();
-  await selectCossOption(globalServer.getByRole('combobox', { name: 'Selection', exact: true }), 'exact');
-  await toggle('global-server · render_image').click();
-  await selectCossOption(globalServer.getByRole('combobox', { name: 'Exposure for global-server', exact: true }), 'code_mode');
-  await choose(globalServer, 'Exposure for render_image', 'Direct');
-  if (!await toggle('global-guide').isChecked()) await toggle('global-guide').click();
-  await expect(toggle('global-guide')).toBeChecked();
-  await expect(saveNew).toBeInViewport({ ratio: 1 });
-  await back.click();
-  await expect(resources).toBeFocused();
-  await naming.getByRole('button', { name: 'Advanced', exact: true }).click();
-  await expect(agents.getByRole('heading', { name: 'Advanced', exact: true })).toBeVisible();
-  const timeout = naming.getByLabel('Task timeout (seconds)');
-  await timeout.fill('0');
-  await back.click();
-  await saveNew.click();
-  await expect(timeout).toBeVisible();
-  expect(existsSync(join(userRoot, 'agents/auditor.toml'))).toBe(false);
-  await timeout.fill('1.001');
-  const guidance = naming.getByRole('switch', { name: 'Include AGENTS.md' });
-  await expect(guidance).toBeChecked();
-  await guidance.click();
-  await expect(guidance).not.toBeChecked();
+  await expect(agents.getByRole('button', { name: 'Configuration scope' })).toHaveText('Global');
+  await expect(saveNew).toBeEnabled();
+  await expect(naming.getByRole('button', { name: 'Capabilities' })).toContainText('Read-only');
   expect(await naming.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await captureEvidence(agents, `new-subagent-${width}`);
   await saveNew.click();
   await expect(agents.getByRole('button', { name: 'auditor', exact: true })).toBeVisible();
-  const savedAgent=readFileSync(join(userRoot,'agents/auditor.toml'),'utf8');
-  expect(savedAgent).toMatch(/timeout_seconds\s*=\s*1\.001\b/);
+  const savedAgent=readFileSync(join(userRoot,'agents/auditor.md'),'utf8');
+  expect(savedAgent).toContain('capabilities:');
   expect(savedAgent).toContain('Check the changes carefully.');
-  expect(savedAgent).toContain('[tools.native]');
-  expect(savedAgent).toContain('read = "direct"');
-  expect(savedAgent).toContain('[tools.sources.global-server]');
-  expect(savedAgent).toContain('exposure = "code_mode"');
-  expect(savedAgent).toContain('selection = ["render_image"]');
-  expect(savedAgent).toContain('[tools.sources.global-server.tool_exposure]');
-  expect(savedAgent).toContain('render_image = "direct"');
-  expect(savedAgent).not.toContain('workflows =');
-  expect(savedAgent).not.toContain('global_flow');
-  expect(savedAgent).toContain('"global-guide"');
-  expect(savedAgent).not.toContain('local-guide');
-  expect(savedAgent).toContain("inherit = false");
-  expect(savedAgent).not.toContain('local-server');
-  expect(savedAgent).not.toContain('local_flow');
   await agents.getByRole('button', { name: 'auditor', exact: true }).click();
   const editor = agents.getByRole('form', { name: 'Agent auditor', exact: true });
-  await expect(editor.getByLabel('Name', { exact: true })).toHaveAttribute('readonly', '');
+  await expect(editor.getByLabel('File name without .md', { exact: true })).toHaveAttribute('readonly', '');
   await editor.getByLabel('When to use', { exact: true }).fill('Unsaved description');
   await agents.getByRole('button', { name: 'Cancel', exact: true }).click();
   await agents.getByRole('button', { name: 'Subagents', exact: true }).click();
   await agents.getByRole('button', { name: 'auditor', exact: true }).click();
   await expect(editor.getByLabel('When to use', { exact: true })).toHaveValue('Reviews code');
-  await editor.getByRole('button', { name: 'Resources', exact: true }).click();
-  await editor.getByRole('button', { name: 'global-server', exact: true }).click();
-  await expect(editor.getByRole('combobox', { name: 'Exposure for global-server' })).toHaveText('Code Mode');
-  await expect(editor.getByRole('combobox', { name: 'Exposure for render_image' })).toHaveText('Direct');
-  await expect(editor.getByRole('switch', { name: 'global-server · render_image' })).toBeChecked();
-  await expect(editor.getByRole('switch', { name: 'global-guide', exact: true })).toBeChecked();
+  await expect(editor.getByRole('button', { name: 'Capabilities' })).toContainText('Read-only');
   await captureEvidence(agents, `edit-subagent-${width}`);
-  await agents.getByRole('button', { name: 'auditor', exact: true }).click();
   await agents.getByRole('button', { name: 'Subagents', exact: true }).click();
   await agents.getByRole('button', { name: 'New subagent', exact: true }).click();
-  await expect(naming.getByLabel('Name', { exact: true })).toHaveValue('');
+  await expect(naming.getByLabel('File name without .md', { exact: true })).toHaveValue('');
   await agents.getByRole('button', { name: 'Subagents', exact: true }).click();
-  await agents.getByRole('listitem',{name:'auditor',exact:true}).getByRole('switch').click();
-  await expect.poll(()=>readFileSync(f.settings,'utf8')).toContain('agents = ["auditor"]');
   await workspace(page,agents);
-  await agents.getByRole('listitem',{name:'global-reviewer',exact:true}).getByRole('switch').click();
-  await expect.poll(workspaceDocument).toContain('global-reviewer');
-  expect(readFileSync(f.settings,'utf8')).toContain('agents = ["auditor"]');
-  await expect(agents.getByRole('listitem',{name:'global-reviewer',exact:true}).getByRole('switch')).toBeEnabled();
   const inheritedRow = agents.getByRole('listitem', { name: 'global-reviewer', exact: true });
-  await expect(inheritedRow.getByRole('switch')).toBeChecked();
+  await expect(inheritedRow.getByRole('switch')).toHaveCount(0);
   await expect(inheritedRow.getByText('Inherit default', { exact: true })).toHaveCount(0);
   expect(await agents.locator(':scope > div').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await captureEvidence(agents, `workspace-subagents-${width}`);
   await inheritedRow.getByRole('button', { name: 'global-reviewer', exact: true }).click();
   await expect(agents.getByRole('form', { name: 'Agent global-reviewer' })).toBeVisible();
-  await expect(agents.getByRole('combobox', { name: 'Model', exact: true })).toContainText('Inherit default');
+  await expect(agents.getByText('Inherits the parent model')).toBeVisible();
   await agents.getByRole('button', { name: 'Subagents', exact: true }).click();
 
   await page.getByRole('button',{name:'MCP servers',exact:true}).click();
@@ -800,25 +593,29 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await mcp.getByRole('tab',{name:'Global',exact:true}).click();
   const server=mcp.getByRole('listitem',{name:'global-server',exact:true});
   await server.getByRole('button', { name: 'Actions for global-server' }).click();
-  await page.getByRole('menuitem',{name:'Root Agent tool availability'}).click();
+  await page.getByRole('menuitem',{name:'Tool access'}).click();
   const policy = page.getByRole('dialog',{name:'global-server'});
-  const exposure = 'Root Agent exposure for global-server';
-  await expect(policy.getByRole('combobox', { name: exposure })).toHaveText('Disabled');
-  await selectCossOption(policy.getByRole('combobox', { name: exposure, exact: true }), 'code_mode');
-  await expect.poll(() => readFileSync(f.settings, 'utf8')).toContain('[agent.tools.sources.global-server]');
+  await expect(policy.getByRole('combobox', { name: 'Tool selection' })).toHaveText('All tools');
   await page.keyboard.press('Escape');
   await workspace(page,mcp);
   const inheritedServer=mcp.getByRole('listitem',{name:'global-server',exact:true});
+  const activation = inheritedServer.getByRole('switch');
+  await activation.click();
+  await expect.poll(() => readFileSync(localMcp, 'utf8')).toContain('paused = true');
+  await expect(activation).not.toBeChecked();
+  await activation.click();
+  await expect(activation).toBeEnabled();
   await inheritedServer.getByRole('button', { name: 'Actions for global-server' }).click();
-  await page.getByRole('menuitem',{name:'Root Agent tool availability'}).click();
-  await expect(policy.getByText('Follows Global policy', { exact: false })).toBeVisible();
-  await expect(policy.getByRole('combobox', { name: exposure })).toHaveText('Code Mode');
-  await selectCossOption(policy.getByRole('combobox', { name: exposure, exact: true }), 'disabled');
-  await expect.poll(workspaceDocument).toContain('exposure = "disabled"');
+  await page.getByRole('menuitem',{name:'Tool access'}).click();
+  await selectCossOption(policy.getByRole('combobox', { name: 'Tool selection' }), 'exact');
+  await expect.poll(() => readFileSync(localMcp, 'utf8')).toContain('selection = []');
+  await policy.getByLabel('Raw tool name').fill('render_image');
+  await policy.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect.poll(() => readFileSync(localMcp, 'utf8')).toContain('render_image');
   await policy.getByRole('button', { name: 'Use Global policy' }).click();
-  await expect.poll(workspaceDocument).not.toContain('[agent.tools.sources.global-server]');
-  await expect(policy.getByRole('combobox', { name: exposure })).toHaveText('Code Mode');
-  expect(readFileSync(f.settings,'utf8')).toContain('exposure = "code_mode"');
+  await expect.poll(() => readFileSync(localMcp, 'utf8')).not.toContain('global-server');
+  await expect(policy.getByText('Follows Global policy')).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await checkCatalogView(mcp, inheritedServer);
   await captureEvidence(mcp,`workspace-mcp-${width}`);
@@ -870,11 +667,10 @@ test('Workspace cards edit Global resources and transfer definitions in both dir
     });
     writeFileSync(join(user, 'workflows/shared-flow.yaml'), flow);
     writeFileSync(join(local, 'workflows/local-flow.yaml'), flow);
-    writeFileSync(join(user, 'agents/shared-agent.toml'), 'description = "Global profile"\ninstructions = "Review changes."\n');
-    writeFileSync(join(local, 'agents/local-agent.toml'), 'description = "Workspace profile"\ninstructions = "Review changes."\n');
+    writeFileSync(join(user, 'agents/shared-agent.md'), '---\ndescription: Global profile\n---\n\nReview changes.\n');
+    writeFileSync(join(local, 'agents/local-agent.md'), '---\ndescription: Workspace profile\n---\n\nReview changes.\n');
     writeFileSync(join(user, 'mcp.toml'), '[mcp_servers.shared-mcp]\ntype = "http"\nurl = "http://127.0.0.1:9/mcp"\n');
     writeFileSync(join(local, 'mcp.toml'), '[mcp_servers.local-mcp]\ntype = "http"\nurl = "http://127.0.0.1:9/mcp"\n');
-    writeFileSync(fixture.settings, readFileSync(fixture.settings, 'utf8') + '\n[agent]\nworkflows = ["shared-flow"]\nagents = ["shared-agent"]\n[agent.tools.sources.shared-mcp]\nexposure = "direct"\nselection = "all"\n');
     await routeWorkspaceHost(page, fixture);
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
@@ -902,7 +698,7 @@ test('Workspace cards edit Global resources and transfer definitions in both dir
     const globalFlows = workflows.getByRole('region', { name: 'Available from Global', exact: true });
     const workflowCard = (scope: Locator, name: string) => scope.getByRole('listitem').filter({ has: page.getByRole('button', { name, exact: true }) });
     const sharedFlow = workflowCard(globalFlows, 'shared-flow');
-    await expect(sharedFlow.getByRole('switch')).toBeChecked();
+    await expect(sharedFlow.getByRole('switch')).toHaveCount(0);
     await sharedFlow.getByRole('button', { name: 'shared-flow', exact: true }).click();
     await expect(page.getByRole('region', { name: 'Workflow canvas' })).toBeVisible();
     await page.getByRole('button', { name: 'Back to Workflows', exact: true }).first().click();
@@ -930,10 +726,10 @@ test('Workspace cards edit Global resources and transfer definitions in both dir
     await page.keyboard.press('Escape');
     await transfer(sharedFlow, 'Copy to Workspace', 'shared-flow-copy', 'Copy');
     const copiedFlow = workflows.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Actions for shared-flow-copy.yaml', exact: true }) });
-    await expect(copiedFlow.getByRole('switch')).not.toBeChecked();
+    await expect(copiedFlow.getByRole('switch')).toHaveCount(0);
     expect(readFileSync(join(local, 'workflows/shared-flow-copy.yaml'), 'utf8')).toBe(savedFlow);
     await transfer(workflowCard(workflows, 'local-flow'), 'Copy to Global', 'local-flow-copy', 'Copy');
-    await expect(workflowCard(globalFlows, 'local-flow-copy').getByRole('switch')).not.toBeChecked();
+    await expect(workflowCard(globalFlows, 'local-flow-copy').getByRole('switch')).toHaveCount(0);
     await transfer(workflowCard(workflows, 'local-flow'), 'Move to Global', 'local-flow', 'Move');
     await expect(workflowCard(globalFlows, 'local-flow')).toBeVisible();
     expect(existsSync(join(local, 'workflows/local-flow.yaml'))).toBe(false);
@@ -946,18 +742,18 @@ test('Workspace cards edit Global resources and transfer definitions in both dir
     await editor.getByLabel('When to use', { exact: true }).fill('Updated Global profile');
     await agents.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(sharedAgent).toContainText('Updated Global profile');
-    expect(readFileSync(join(user, 'agents/shared-agent.toml'), 'utf8')).toContain('Updated Global profile');
+    expect(readFileSync(join(user, 'agents/shared-agent.md'), 'utf8')).toContain('Updated Global profile');
     await transfer(sharedAgent, 'Copy to Workspace', 'shared-agent-copy', 'Copy');
-    await expect(agents.getByRole('listitem', { name: 'shared-agent-copy', exact: true }).getByRole('switch')).not.toBeChecked();
+    await expect(agents.getByRole('listitem', { name: 'shared-agent-copy', exact: true })).toBeVisible();
     await transfer(sharedAgent, 'Move to Workspace', 'shared-agent', 'Move');
     await expect(globalAgents.getByRole('listitem', { name: 'shared-agent', exact: true })).toHaveCount(0);
-    expect(readFileSync(join(local, 'agents/shared-agent.toml'), 'utf8')).toContain('Updated Global profile');
+    expect(readFileSync(join(local, 'agents/shared-agent.md'), 'utf8')).toContain('Updated Global profile');
 
     const mcp = await openResourceModule(page, 'mcp', 'Workspace A');
     const globalMcp = mcp.getByRole('group', { name: 'Available from Global', exact: true });
     const sharedMcp = globalMcp.getByRole('listitem', { name: 'shared-mcp', exact: true });
     await transfer(sharedMcp, 'Copy to Workspace', 'shared-mcp-copy', 'Copy');
-    await expect(mcp.getByRole('listitem', { name: 'shared-mcp-copy', exact: true }).getByRole('switch')).not.toBeChecked();
+    await expect(mcp.getByRole('listitem', { name: 'shared-mcp-copy', exact: true }).getByRole('switch')).toBeChecked();
     await transfer(mcp.getByRole('listitem', { name: 'local-mcp', exact: true }), 'Move to Global', 'local-mcp', 'Move');
     await expect(globalMcp.getByRole('listitem', { name: 'local-mcp', exact: true })).toBeVisible();
     expect(readFileSync(join(local, 'mcp.toml'), 'utf8')).not.toContain('[mcp_servers.local-mcp]');
@@ -1028,7 +824,7 @@ test('skill preview keeps long instructions scrollable and copies the full path 
   } finally { await fixture.stop(false); }
 });
 
-test('an open standalone skill reloads a changed body after the catalog refreshes', async ({page}) => {
+test('an open standalone skill requires a fresh decision after its body changes', async ({page}) => {
   const fixture = await startDogfood();
   try {
     const root = join(fixture.directory, 'home/rustx/.agents/skills');
@@ -1045,8 +841,13 @@ test('an open standalone skill reloads a changed body after the catalog refreshe
     await expect(preview).toContainText('First instructions.');
     writeFileSync(file, header + 'Fresh instructions.');
     await preview.getByRole('switch').click();
+    await expect(preview.getByRole('alert')).toContainText('Skill changed');
+    await expect(preview.getByRole('switch')).toBeDisabled();
+    await preview.getByRole('button', { name: 'Refresh' }).click();
     await expect(preview).toContainText('Fresh instructions.', {timeout: 5000});
     await expect(preview).not.toContainText('First instructions.');
+    await expect(preview.getByRole('switch')).toBeChecked();
+    await preview.getByRole('switch').click();
     await expect(preview.getByRole('switch')).not.toBeChecked();
   } finally { await fixture.stop(false); }
 });

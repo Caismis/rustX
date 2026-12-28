@@ -1,13 +1,15 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from ui-jobs JobsSection.tsx; see PROVENANCE.md. */
+import { readFreshCut } from '../../client/trace-content';
+import { retainJobProgress } from '../../client/job-observation';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import type { RuntimeClientJob, RuntimeClientJobPage, TraceRecord } from '../../../../protocol/app-server/v104';
+import type { RuntimeClientJob, RuntimeClientJobPage, TraceRecord } from '../../../../protocol/app-server/v106';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
 import { useTranslation } from '../../locale/react';
 import { IconChevronDownOutline14, IconChevronUpOutline14 } from '../../presentation/primitives/icons';
 import { HoverCardGroup } from '../../presentation/primitives/HoverCard';
 import { BackgroundJobItem } from './BackgroundJobItem';
-import { useJobsSessionStore, type JobGroup } from './jobs-store';
+import { useJobsSessionStore, type JobGroup, type PendingStops } from './jobs-store';
 import { jobActive } from './job-state';
 import { toggleElementId } from './session-panel-state';
 import { backgroundJobsCss } from './backgroundJobsCss';
@@ -26,7 +28,7 @@ export function JobsRunningIndicator({ client, sessionId, panelShown }: {
   const running = useClientSelector(
     client,
     state => client.isAttachmentControlCurrent(sessionId, state.views[sessionId]?.attachmentObservation)
-      ? (state.views[sessionId]?.snapshot?.jobs ?? NO_JOBS).filter(jobActive).length : 0,
+      ? (state.views[sessionId]?.jobPreview ?? NO_JOBS).filter(jobActive).length : 0,
   );
   if (panelShown || running === 0) return null;
   return (
@@ -40,7 +42,7 @@ export function JobsRunningIndicator({ client, sessionId, panelShown }: {
 
 /** Background jobs section mounted inside SessionPanel while the panel shows. */
 export function BackgroundJobs({ client, sessionId }: { client: AppServerClient; sessionId: string }) {
-  const jobs = useClientSelector(client, state => state.views[sessionId]?.snapshot?.jobs) ?? NO_JOBS;
+  const jobs = useClientSelector(client, state => state.views[sessionId]?.jobPreview) ?? NO_JOBS;
   const target = useClientSelector(client, state => state.views[sessionId]?.target);
   const total = useClientSelector(client, state => state.views[sessionId]?.checkpoint?.read_cut.collection_cuts.jobs?.total);
   const generation = useClientSelector(client, state => state.generation);
@@ -75,10 +77,13 @@ function JobBrowser({ client, sessionId, storeKey, preview, total, records }: {
     setPending(true);
     setError(undefined);
     try {
-      const { page } = await client.request({ method: 'job/list', params: {
-        target: client.target(sessionId), active_only: activeOnly, ...(cursor ? { cursor } : {}),
-      } }, 'job_page', undefined, current);
-      if (current()) setListing({ page, activeOnly });
+      const { page } = await readFreshCut(current, retry => client.request({ method: 'job/list', params: {
+        target: client.target(sessionId), active_only: activeOnly, ...(cursor && !retry ? { cursor } : {}),
+      } }, 'job_page', undefined, current));
+      client.observeJobRows(sessionId, page.jobs, current);
+      if (current()) setListing(previous => ({
+        page: previous ? { ...page, jobs: retainJobProgress(page.jobs, previous.page.jobs) } : page, activeOnly,
+      }));
     } catch (cause) {
       if (current()) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -89,10 +94,7 @@ function JobBrowser({ client, sessionId, storeKey, preview, total, records }: {
   if (!listing && !preview.length && !total) return null;
   const disabled = pending || !current();
   const page = listing?.page;
-  const jobs = page ? page.jobs.map(job => {
-    const updated = preview.find(row => row.job_id === job.job_id);
-    return updated && !jobActive(updated) && jobActive(job) ? updated : job;
-  }) : preview;
+  const jobs = page ? retainJobProgress(page.jobs, preview) : preview;
   return <>
     {listing && page && <p role="status" className={backgroundJobsCss.notice}>
       {tx(listing.activeOnly ? 'common:activity.jobs-active-page' : 'common:activity.jobs-page', { count: page.returned, total: page.matched })}
@@ -125,13 +127,14 @@ export function BackgroundJobsSection({ jobs, following = true, paged = false, r
   const [localEndedOpen, setLocalEndedOpen] = useState<boolean>();
   const [localUnfolded, setLocalUnfolded] = useState<Record<JobGroup, boolean>>({ live: false, settled: false });
   const [localCleared, setLocalCleared] = useState<ReadonlySet<string>>(new Set());
-  const [localAcceptedStop, setLocalAcceptedStop] = useState<{ key: string; current: () => boolean }>();
+  const [localStops, setLocalStops] = useState<PendingStops>(new Map());
   const store = useJobsSessionStore(client, storeKey);
   const persisted = !!(client && storeKey);
   const endedOpen = persisted ? store.state.settledOpen : localEndedOpen;
   const unfolded = persisted ? store.state.unfolded : localUnfolded;
   const cleared = persisted ? store.state.cleared : localCleared;
-  const acceptedStop = persisted ? store.state.acceptedStop : localAcceptedStop;
+  const pendingStops = persisted ? store.state.pendingStops : localStops;
+  const setPendingStops = persisted ? store.setPendingStops : setLocalStops;
 
   const setEndedOpen = (value: boolean) => { if (persisted) store.setSettledOpen(value); else setLocalEndedOpen(value); };
   const setUnfolded = (group: JobGroup, value: boolean) => { if (persisted) store.setUnfolded(group, value); else setLocalUnfolded(prev => ({ ...prev, [group]: value })); };
@@ -139,11 +142,6 @@ export function BackgroundJobsSection({ jobs, following = true, paged = false, r
     if (persisted) store.clearSettled(ids);
     else { setLocalCleared(prev => new Set([...prev, ...ids])); setLocalUnfolded(prev => ({ ...prev, settled: false })); }
   };
-  const setAcceptedStop = (value: { key: string; current: () => boolean } | undefined) => {
-    if (persisted) store.setAcceptedStop(value);
-    else setLocalAcceptedStop(value);
-  };
-
   const [expandedKey, setExpandedKey] = useState<string>();
   const [armedKey, setArmedKey] = useState<string>();
   const [now, setNow] = useState(() => following ? Date.now() : undefined);
@@ -161,7 +159,7 @@ export function BackgroundJobsSection({ jobs, following = true, paged = false, r
 
   const live = ordered.filter(jobActive);
   const ended = ordered.filter(job => !jobActive(job) && !cleared.has(job.job_id));
-  const endedExpanded = endedOpen ?? live.length === 0;
+  const endedExpanded = endedOpen ?? (live.length === 0 || ended.some(job => job.job_id === expandedKey));
   const liveFoldable = live.length > FOLD_LIMIT + 1;
   const shownLive = liveFoldable && !unfolded.live ? live.slice(0, FOLD_LIMIT) : live;
   const endedFoldable = ended.length > FOLD_LIMIT + 1;
@@ -206,8 +204,15 @@ export function BackgroundJobsSection({ jobs, following = true, paged = false, r
       onToggle={() => setExpandedKey(current => current === job.job_id ? undefined : job.job_id)}
       armed={armedKey === job.job_id}
       onArm={() => setArmedKey(current => current === job.job_id ? undefined : job.job_id)}
-      stopping={acceptedStop?.key === job.job_id && acceptedStop.current()}
-      onStopped={current => setAcceptedStop({ key: job.job_id, current })}
+      stopping={!!pendingStops.get(job.job_id)?.()}
+      onStopped={current => setPendingStops(previous => {
+        const stops = new Map(previous);
+        for (const [id, owned] of stops) if (!owned()) stops.delete(id);
+        for (const row of jobs) if (!jobActive(row)) stops.delete(row.job_id);
+        if (current()) stops.set(job.job_id, current);
+        else stops.delete(job.job_id);
+        return stops;
+      })}
       client={client}
       sessionId={sessionId}
     />
@@ -249,10 +254,11 @@ export function BackgroundJobsSection({ jobs, following = true, paged = false, r
   return (
     <HoverCardGroup>
       <ul className={backgroundJobsCss.list} data-jobs-section="" aria-label={tx('common:activity.background-jobs')}>
-        {shownLive.map(item)}
-        {liveFoldable && fold('live', live.length - FOLD_LIMIT)}
-        {ended.length > 0 && (
-          <li className={backgroundJobsCss.sectionHeader}>
+        {/* One keyed list keeps the expanded output mounted when a Job settles. */}
+        {[
+          ...shownLive.map(item),
+          liveFoldable && fold('live', live.length - FOLD_LIMIT),
+          ended.length > 0 && <li key="finished-header" className={backgroundJobsCss.sectionHeader}>
             <button
               type="button"
               className={backgroundJobsCss.sectionToggle}
@@ -279,10 +285,10 @@ export function BackgroundJobsSection({ jobs, following = true, paged = false, r
             >
               {tx('common:activity.clear-jobs')}
             </button>
-          </li>
-        )}
-        {shownEnded.map(item)}
-        {endedExpanded && endedFoldable && fold('settled', ended.length - FOLD_LIMIT)}
+          </li>,
+          ...shownEnded.map(item),
+          endedExpanded && endedFoldable && fold('settled', ended.length - FOLD_LIMIT),
+        ]}
       </ul>
     </HoverCardGroup>
   );

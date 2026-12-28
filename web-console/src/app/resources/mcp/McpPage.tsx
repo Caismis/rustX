@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { CableIcon, MoreHorizontalIcon, SlidersHorizontalIcon, ShieldIcon } from 'lucide-react';
-import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v104';
+import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v106';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -41,8 +41,8 @@ export function McpActions({ disabled, onFocus }: { disabled: boolean; onFocus: 
   </div>;
 }
 
-export function McpDetail({ source, scope, revision, focus, scopeControl, bodyDisabled = false, onCreated, onClose, mcpCatalog, listingAuthority, listingAvailable }: {
-  source: SourceSettings; scope: SourceScope; revision?: string; focus: McpFocus;
+export function McpDetail({ source, scope, focus, scopeControl, bodyDisabled = false, onCreated, onClose, mcpCatalog, listingAuthority, listingAvailable }: {
+  source: SourceSettings; scope: SourceScope; focus: McpFocus;
   scopeControl: ReactNode; bodyDisabled?: boolean; onCreated: (name: string) => void; onClose: () => void;
   mcpCatalog: McpCatalog; listingAuthority: string; listingAvailable: boolean;
 }) {
@@ -55,7 +55,7 @@ export function McpDetail({ source, scope, revision, focus, scopeControl, bodyDi
     toolbar={<Badge variant="outline" size="sm">{scopeControl}</Badge>} footer={<PageTransactionFooter cancelAlwaysEnabled={!focus.name} />}>
     {entry?.diagnostics.map((message, index) => <p role="alert" className={mcpCss.error} key={index}>{message}</p>)}
     <div className={mcpCss.page}>
-      {focus.name ? <McpServerDetail key={`${scope}:${focus.name}`} source={source} scope={scope} revision={revision}
+      {focus.name ? <McpServerDetail key={`${scope}:${focus.name}`} source={source} scope={scope}
         focus={{ ...focus, name: focus.name }} onClose={onClose}
         mcpCatalog={mcpCatalog} listingAuthority={listingAuthority} listingAvailable={listingAvailable} />
         : <McpEditor key={`${scope}:${focus.name ?? ''}:${focus.mode ?? 'form'}`} source={source} scope={scope} focus={focus}
@@ -64,10 +64,10 @@ export function McpDetail({ source, scope, revision, focus, scopeControl, bodyDi
   </SettingsPageShell>;
 }
 
-export function McpPage({ source, workspaceDocument, scope, revision, onFocus, query, view, group, probeStates = {}, testConnection, probeAvailable = false, onTransfer, transferDisabled, workspaceAvailability, canOverride, onOverride, mcpCatalog, listingAuthority }: {
+export function McpPage({ source, workspaceDocument, scope, onFocus, query, view, group, probeStates = {}, testConnection, probeAvailable = false, onTransfer, transferDisabled, workspaceAvailability, canOverride, onOverride, mcpCatalog, listingAuthority }: {
   probeStates?: Record<string, ProbeState>;
   testConnection?: (id: string) => void; probeAvailable?: boolean;
-  source?: SourceSettings; workspaceDocument?: SourceSettings['user_mcp']; scope: SourceScope; revision?: string;
+  source?: SourceSettings; workspaceDocument?: SourceSettings['user_mcp']; scope: SourceScope;
   onFocus?: (focus: McpFocus) => void; query: string; view: CatalogView; group?: string;
   onTransfer?: (scope: SourceScope, name: string, revision: string, operation: TransferOperation) => void;
   canOverride?: (name: string) => boolean; onOverride?: (name: string) => void;
@@ -81,7 +81,7 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
   const viewDocument = workspaceDocument ?? sourceDocument;
   const document = documentAuthoring(viewDocument);
   const entries: readonly ExtensionEntry[] = workspaceDocument
-    ? Object.keys(workspaceDocument.authored ?? {}).map<ExtensionEntry>(name => ({
+    ? Object.keys(workspaceDocument.authored ?? {}).filter(name => !workspaceDocument.authored?.[name].definition.inherit).map<ExtensionEntry>(name => ({
       family: 'mcp', name, path: workspaceDocument.path, owner: 'workspace',
       relationship: 'authored', diagnostics: [], capability: resourceCapability('mcp'),
     }))
@@ -95,19 +95,20 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
   }).filter(entry => `${entry.name} ${entry.description} ${entry.endpoint} ${entry.path}`.toLocaleLowerCase().includes(needle));
   const renderCard = (entry: typeof matches[number]) => {
     const quick = { open: policyName === entry.name, close: () => setPolicyName(undefined), valid: entry.valid };
-    const details = workspaceAvailability?.(entry.name, entry.valid, quick) ?? (source && revision && <AvailabilityDetail
-      quick={quick} key={JSON.stringify([listingAuthority, viewDocument?.revision])} family="mcp" name={entry.name} definitionOwner={entry.owner}
-      source={source} scope={scope} revision={revision}
+    const details = group ? workspaceAvailability?.(entry.name, entry.valid, quick) : (source && <AvailabilityDetail
+      quick={quick} key={listingAuthority} name={entry.name} definitionOwner={entry.owner}
+      source={source} scope={scope}
       mcpCatalog={entry.valid === false ? undefined : mcpCatalog} />);
     return <CatalogItem key={entry.name}
       name={entry.name} label={tx('settings:extension-detail.mcp-value',{p0:entry.name})} icon={<McpStatusIcon entry={entry} probe={probeStates[entry.name]} scope={scope} mcpCatalog={mcpCatalog} />}
+      subtitle={entry.shadowed ? tx('settings:catalog.overrides', { p0: entry.shadowed }) : undefined}
       description={entry.description} diagnostic={entry.diagnostics[0]} onOpen={onFocus ? () => onFocus({kind:'mcp', name:entry.name}) : undefined}
       controls={<>
         {details}
         {(onFocus || (testConnection && probeAvailable)) && <CardMenu label={tx('resources:card.actions', { p0: entry.name })}
           items={[
             ...(onFocus ? [
-              { id: 'edit', label: tx('workflows:library.edit'), icon: <IconEditOutline16 /> },
+              { id: 'edit', label: tx(group ? 'settings:catalog.edit-original' : 'workflows:library.edit'), icon: <IconEditOutline16 /> },
               { id: 'permissions', label: tx('resources:mcp.permissions'), icon: <ShieldIcon /> },
             ] : []),
             ...(details ? [{ id: 'availability', label: tx('resources:mcp.availability'), icon: <SlidersHorizontalIcon /> }] : []),

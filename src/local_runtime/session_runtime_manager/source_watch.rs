@@ -629,7 +629,7 @@ fn watch_plan(sources: &KnownSources) -> WatchPlan {
         let signal = crate::runtime::CancellationSignal::new();
         let _ = visit_from(root, &signal, &Native, &mut |event| {
             match event {
-                Discovery::File(_) => {}
+                Discovery::File(_) | Discovery::Inaccessible(_) => {}
                 Discovery::Directory(directory, package) => {
                     if let Ok(path) = std::fs::canonicalize(directory) {
                         plan.skill_directories
@@ -1381,14 +1381,14 @@ mod tests {
         let aliases = |_: &Path, _: &Path| true;
         assert_eq!(
             owners(
-                Path::new("/home/u/RustX/.agents/agents/reviewer.toml"),
+                Path::new("/home/u/RustX/.agents/agents/reviewer.md"),
                 &user,
                 &workspaces,
                 &aliases
             ),
             [(
                 SourceTarget::User,
-                PathBuf::from("/home/u/rustx/.agents/agents/reviewer.toml")
+                PathBuf::from("/home/u/rustx/.agents/agents/reviewer.md")
             )]
         );
         assert_eq!(

@@ -9,10 +9,10 @@ use crate::capabilities::selection::{
 use crate::capabilities::{AvailableToolCatalog, CapabilityAvailability};
 use crate::extensions::NativeAgentExtensions;
 use crate::model::session::SessionModelConfig;
-use crate::runtime::subagent::{SubagentExecutionDeadline, SubagentName};
+use crate::runtime::subagent::SubagentName;
 use crate::runtime::workflow::WorkflowId;
 use crate::skills::SkillSnapshot;
-use crate::tools::types::{ToolDefinition, ToolOrigin};
+use crate::tools::types::{TerminalPolicy, ToolDefinition, ToolOrigin};
 
 /// Prompt visibility within a frozen Skill catalog; never filesystem authority.
 #[derive(
@@ -66,11 +66,9 @@ pub struct AgentProfile {
     pub description: String,
     pub instructions: String,
     pub model: Option<SessionModelConfig>,
-    pub execution_deadline: Option<SubagentExecutionDeadline>,
     pub tools: ToolSelectionDocument,
     pub skills: AgentSkillSelection,
     pub extensions: NativeAgentExtensions,
-    pub workflows: BTreeSet<WorkflowId>,
     pub hooks: BTreeMap<String, String>,
     pub inherit_project_instructions: bool,
     /// Source-default three-mode permission object for Agent control tools.
@@ -110,9 +108,6 @@ pub enum AgentProfileDiagnostic {
     AgentUnavailable {
         name: SubagentName,
     },
-    WorkflowUnavailable {
-        id: WorkflowId,
-    },
     ScopeUnsupported {
         capability: ScopeCapability,
     },
@@ -122,7 +117,6 @@ pub enum AgentProfileDiagnostic {
 #[serde(tag = "kind", content = "identity", rename_all = "snake_case")]
 #[derive(schemars::JsonSchema)]
 pub enum ScopeCapability {
-    Workflow(WorkflowId),
     Goal,
     Scheduler,
     BuiltinTool(crate::runtime::identity::ToolId),
@@ -130,7 +124,6 @@ pub enum ScopeCapability {
 impl ScopeCapability {
     fn key(&self) -> String {
         match self {
-            Self::Workflow(id) => format!("workflow:{id}"),
             Self::Goal => "extension:goal".into(),
             Self::Scheduler => "extension:scheduler".into(),
             Self::BuiltinTool(id) => format!("builtin:{id}"),
@@ -138,6 +131,10 @@ impl ScopeCapability {
     }
 }
 impl AgentProfileDiagnostic {
+    pub(crate) const fn blocks_delegation(&self) -> bool {
+        !matches!(self, Self::Tool(_) | Self::HostToolSuppressed { .. })
+    }
+
     pub(crate) fn redacted(&self) -> Self {
         match self {
             Self::Tool(reason) => Self::Tool(reason.redacted()),
@@ -156,7 +153,6 @@ impl AgentProfileDiagnostic {
             }
             Self::SkillUnavailable { name } => (3, name.clone()),
             Self::AgentUnavailable { name } => (5, name.to_string()),
-            Self::WorkflowUnavailable { id } => (6, id.to_string()),
             Self::ScopeUnsupported { capability } => (7, capability.key()),
         }
     }
@@ -166,10 +162,10 @@ impl AgentProfileDiagnostic {
 /// child model invocation remain owned by `ResolvedSubagentSpec`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedAgentProfile {
+    pub terminal: TerminalPolicy,
     pub description: String,
     pub instructions: String,
     pub model: Option<SessionModelConfig>,
-    pub execution_deadline: Option<SubagentExecutionDeadline>,
     pub tools: Vec<ToolDefinition>,
     /// Source-wide Resources authority intersected with validated capability
     /// facts. Exact Tool selection never grants this independent authority.
@@ -191,6 +187,7 @@ pub struct ResolvedAgentProfile {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FrozenAgentSelection {
+    pub terminal: TerminalPolicy,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hooks: BTreeMap<String, String>,
     pub tools: ToolSelectionDocument,
@@ -240,6 +237,7 @@ impl ResolvedAgentProfile {
 
     pub(crate) fn frozen_selection(&self) -> FrozenAgentSelection {
         FrozenAgentSelection {
+            terminal: self.terminal,
             hooks: self.hooks.clone(),
             tools: self.tool_selection.clone(),
             routes: self.routes.clone(),
@@ -296,8 +294,33 @@ fn select_skills(
     skills
 }
 
+fn terminal_policy(
+    routes: &ToolRouteProjection,
+    tools: &ToolSelectionDocument,
+    scope: AgentScope,
+) -> TerminalPolicy {
+    if !routes
+        .native
+        .get("bash")
+        .is_some_and(|route| route.reachable())
+    {
+        return TerminalPolicy::Off;
+    }
+    let background = match tools.native.get("background") {
+        None => scope == AgentScope::Root,
+        Some(_) => tools
+            .native_route("background", ToolOwner::Jobs)
+            .reachable(),
+    };
+    if background {
+        TerminalPolicy::Background
+    } else {
+        TerminalPolicy::Foreground
+    }
+}
+
 pub(crate) fn supervision_routes(
-    bash: bool,
+    background: bool,
     tools: &ToolSelectionDocument,
     scope: AgentScope,
     agents: bool,
@@ -319,7 +342,7 @@ pub(crate) fn supervision_routes(
     } else {
         ToolRoute::blocked(ToolOwner::Agents, None, RouteStatus::OutOfScope)
     };
-    let supervision = group(ToolOwner::Jobs, bash || controls.reachable());
+    let supervision = group(ToolOwner::Jobs, background || controls.reachable());
     (controls, supervision)
 }
 
@@ -330,11 +353,8 @@ fn compose_supervision(
     agents: bool,
 ) {
     use crate::tools::native::{AGENT_CONTROL_TOOL_NAMES, jobs};
-    let bash = routes
-        .native
-        .get("bash")
-        .is_some_and(|route| route.reachable());
-    let (controls, supervision) = supervision_routes(bash, tools, scope, agents);
+    let background = terminal_policy(routes, tools, scope) == TerminalPolicy::Background;
+    let (controls, supervision) = supervision_routes(background, tools, scope, agents);
     for name in jobs::NAMES {
         routes.native.insert(name.into(), supervision);
     }
@@ -401,6 +421,17 @@ fn project_tools(
     let mode = selection.mode;
     for name in BUILTIN_TOOL_NAMES {
         let mut route = selection.native_route(name, ToolOwner::Builtin);
+        if matches!(name, "ask_user_question" | "present") {
+            if name == "ask_user_question" && authority.scope == AgentScope::OneShotChild {
+                route = ToolRoute::blocked(
+                    ToolOwner::Builtin,
+                    route.configured,
+                    RouteStatus::OutOfScope,
+                );
+            } else if route.script == RouteStatus::Allowed {
+                route.script = RouteStatus::OutOfScope;
+            }
+        }
         if route.reachable()
             && !authority.tools.definition_refs().any(|tool| {
                 tool.origin == ToolOrigin::Builtin
@@ -427,7 +458,12 @@ fn project_tools(
         .filter(|tool| matches!(tool.origin, ToolOrigin::Host { .. }))
     {
         let route = if authority.scope == AgentScope::Root {
-            ToolRoute::project(ToolOwner::Hosted, None, SourceExposure::Direct, mode)
+            ToolRoute::project(
+                ToolOwner::Hosted,
+                None,
+                selection::automatic(mode).into(),
+                mode,
+            )
         } else {
             ToolRoute::blocked(ToolOwner::Hosted, None, RouteStatus::OutOfScope)
         };
@@ -458,6 +494,7 @@ pub fn resolve_agent_profile(
 ) -> ResolvedAgentProfile {
     let mut diagnostics = Vec::new();
     let mut routes = project_tools(profile, authority, &mut diagnostics);
+    let terminal = terminal_policy(&routes, &profile.tools, authority.scope);
     let tools: BTreeMap<_, _> = authority
         .tools
         .definition_refs()
@@ -465,31 +502,33 @@ pub fn resolve_agent_profile(
             !is_profile_composed(tool)
                 && selection::definition_route(&routes, tool).is_some_and(|route| route.reachable())
         })
-        .map(|tool| (tool.id.clone(), tool.clone()))
+        .map(|tool| {
+            let mut definition = tool.clone();
+            if definition.origin == ToolOrigin::Builtin && definition.name == "bash" {
+                crate::tools::native::project_bash_definition(&mut definition, terminal, false);
+            }
+            (tool.id.clone(), definition)
+        })
         .collect();
     let skills = select_skills(&profile.skills, authority.skills, &mut diagnostics);
     let mut workflows = BTreeSet::new();
-    for id in &profile.workflows {
-        let route = if authority.scope == AgentScope::OneShotChild {
-            diagnostics.push(AgentProfileDiagnostic::ScopeUnsupported {
-                capability: ScopeCapability::Workflow(id.clone()),
-            });
-            ToolRoute::blocked(ToolOwner::Workflow, None, RouteStatus::OutOfScope)
-        } else if let Some(&exposure) = authority.workflows.get(id) {
+    if authority.scope == AgentScope::Root {
+        for (id, &exposure) in authority.workflows {
             workflows.insert(id.clone());
-            ToolRoute::project(
+            let route = ToolRoute::project(
                 ToolOwner::Workflow,
                 Some(exposure.into()),
-                exposure.into(),
+                if profile.tools.mode == selection::CodeMode::Direct {
+                    exposure.into()
+                } else {
+                    SourceExposure::CodeMode
+                },
                 profile.tools.mode,
-            )
-        } else {
-            diagnostics.push(AgentProfileDiagnostic::WorkflowUnavailable { id: id.clone() });
-            ToolRoute::blocked(ToolOwner::Workflow, None, RouteStatus::Unresolved)
-        };
-        routes
-            .registered
-            .insert(crate::tools::native::workflow_tool_id(id), route);
+            );
+            routes
+                .registered
+                .insert(crate::tools::native::workflow_tool_id(id), route);
+        }
     }
     let mut extensions = profile.extensions.clone();
     if authority.scope == AgentScope::OneShotChild {
@@ -508,10 +547,10 @@ pub fn resolve_agent_profile(
     diagnostics.sort_by_key(AgentProfileDiagnostic::key);
     diagnostics.dedup();
     ResolvedAgentProfile {
+        terminal,
         description: profile.description.clone(),
         instructions: profile.instructions.clone(),
         model: profile.model.clone(),
-        execution_deadline: profile.execution_deadline,
         tools: tools.into_values().collect(),
         resource_sources: routes
             .sources
@@ -538,7 +577,7 @@ mod tests {
         CodeMode, SourcePolicyDocument, SourceResolutionFailure, SourceToolSelection,
     };
     use crate::capabilities::{CapabilitySourceState, ToolSourceId};
-    use crate::local_runtime::config::{AgentProfileDocument, NamedAgentProfileDocument};
+    use crate::local_runtime::config::AgentProfileDocument;
     use crate::runtime::identity::{McpServerId, ToolId};
 
     #[test]
@@ -649,18 +688,16 @@ mod tests {
         )
     }
     fn profile(names: &[&str]) -> AgentProfile {
-        (NamedAgentProfileDocument {
-            tools: crate::local_runtime::authoring::ToolsLayer {
-                native: Some(
-                    names
-                        .iter()
-                        .map(|name| ((*name).into(), SourceExposure::Direct))
-                        .collect(),
-                ),
+        AgentProfileDocument {
+            tools: ToolSelectionDocument {
+                native: names
+                    .iter()
+                    .map(|name| ((*name).into(), SourceExposure::Direct))
+                    .collect(),
                 ..Default::default()
             },
             ..Default::default()
-        })
+        }
         .lower()
         .unwrap()
     }
@@ -681,6 +718,48 @@ mod tests {
             },
         )
     }
+    #[test]
+    fn terminal_policy_tracks_role_and_never_infers_admission_from_retained_controls() {
+        use crate::tools::types::TerminalPolicy::{Background, Foreground, Off};
+        let tools = available();
+        for (scope, names, expected) in [
+            (AgentScope::Root, &["bash"][..], Background),
+            (AgentScope::OneShotChild, &["read"], Off),
+            (AgentScope::OneShotChild, &["bash"], Foreground),
+            (
+                AgentScope::OneShotChild,
+                &["bash", "background"],
+                Background,
+            ),
+        ] {
+            let resolved = resolve(
+                &profile(names),
+                &tools,
+                &CapabilityAvailability::default(),
+                scope,
+            );
+            assert_eq!(resolved.terminal, expected);
+            assert_eq!(resolved.frozen_selection().terminal, expected);
+            for job in crate::tools::native::jobs::NAMES {
+                assert_eq!(
+                    resolved.routes.native[job].reachable(),
+                    expected == Background
+                );
+            }
+            let bash = resolved.tools.iter().find(|tool| tool.name == "bash");
+            assert_eq!(bash.is_some(), expected != Off);
+            if let Some(bash) = bash {
+                for key in crate::tools::native::BACKGROUND_FIELDS {
+                    assert_eq!(
+                        bash.input_schema["properties"].get(key).is_some(),
+                        expected == Background
+                    );
+                }
+            }
+            assert_eq!(resolved.retain_supervision(true, false).terminal, expected);
+        }
+    }
+
     #[test]
     fn cfg273_root_and_named_share_tools_skills_extensions_and_keep_independent_authority() {
         let tools = available();
@@ -721,7 +800,7 @@ mod tests {
         assert_eq!(named.tools, same_as_root.tools);
         assert_eq!(named.extensions, same_as_root.extensions);
         assert_eq!(
-            named.routes.native["subagent"].direct,
+            named.routes.native[crate::tools::native::AGENT_CONTROL_TOOL_NAMES[0]].direct,
             RouteStatus::OutOfScope
         );
         assert!(
@@ -750,9 +829,6 @@ mod tests {
         );
         profile.skills = AgentSkillSelection::Exact(vec!["zeta".into(), "alpha".into()]);
         let agents = ["zeta", "alpha"].map(|name| SubagentName::parse(name).unwrap());
-        profile.workflows = ["zeta", "alpha"]
-            .map(|name| WorkflowId::parse(name).unwrap())
-            .into();
         let first = resolve(
             &profile,
             &only_read,
@@ -770,7 +846,7 @@ mod tests {
         .with_root_agents(&agents, &BTreeSet::new());
         assert_eq!(first, second);
         assert_eq!(first.tools.len(), 1);
-        assert_eq!(first.diagnostics.len(), 7);
+        assert_eq!(first.diagnostics.len(), 5);
         assert!(matches!(
             first.diagnostics[0],
             AgentProfileDiagnostic::Tool(ToolSelectionError::UnknownCapability { .. })
@@ -851,15 +927,15 @@ mod tests {
             );
             let jobs = resolved.clone().retain_supervision(true, false);
             assert!(jobs.routes.native["job_kill"].reachable());
-            assert!(!jobs.routes.native["interrupt_agent"].reachable());
+            assert!(!jobs.routes.native["agent__stop"].reachable());
             let active = resolved.retain_supervision(false, true);
             for name in [
                 "job_list",
                 "job_output",
                 "job_kill",
-                "list_agents",
-                "wait_agent",
-                "interrupt_agent",
+                "agent__list",
+                "agent__answer",
+                "agent__stop",
             ] {
                 let route = active.routes.native[name];
                 assert_eq!(
@@ -871,14 +947,14 @@ mod tests {
                     mode != CodeMode::Direct
                 );
             }
-            for name in ["bash", "subagent", "send_message"] {
+            for name in ["bash", "agent__spawn", "agent__send"] {
                 assert!(!active.routes.native[name].reachable());
             }
         }
     }
 
     #[test]
-    fn direct_launchers_share_automatic_supervision() {
+    fn direct_root_supervises_jobs_while_bash_alone_on_a_child_is_foreground() {
         let agent = SubagentName::parse("reviewer").unwrap();
         let mut root = profile(&["read", "bash"]);
         root.tools.mode = CodeMode::Direct;
@@ -892,7 +968,7 @@ mod tests {
             .with_root_agents(std::slice::from_ref(&agent), &[agent.clone()].into())
         };
         let automatic = project(&root);
-        for name in ["bash", "job_list", "subagent"] {
+        for name in ["bash", "job_list", "agent__spawn"] {
             assert_eq!(automatic.routes.native[name].direct, RouteStatus::Allowed);
         }
         let child = resolve(
@@ -901,9 +977,13 @@ mod tests {
             &CapabilityAvailability::new(),
             AgentScope::OneShotChild,
         );
-        assert_eq!(child.routes.native["job_list"].direct, RouteStatus::Allowed);
+        assert_eq!(child.terminal, TerminalPolicy::Foreground);
         assert_eq!(
-            child.routes.native["subagent"].direct,
+            child.routes.native["job_list"].direct,
+            RouteStatus::MissingDependency
+        );
+        assert_eq!(
+            child.routes.native["agent__spawn"].direct,
             RouteStatus::OutOfScope
         );
     }
@@ -957,7 +1037,7 @@ mod tests {
                     .values()
                     .filter(|route| route.script == RouteStatus::Allowed)
                     .count(),
-                28
+                26
             );
             assert_eq!(
                 native[crate::tools::code_mode::NAME].script,
@@ -1074,11 +1154,12 @@ mod composition_tests {
     #[test]
     fn agent_controls_cannot_be_authored_in_root_or_named_profiles() {
         for control in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
-            let error = crate::local_runtime::agent_resources::parse(&format!(
-                "description = 'd'\ninstructions = 'i'\n[tools]\nnative = {{read = 'direct', '{control}' = 'direct'}}"
-            ))
-            .expect_err("an authored Agent control is invalid");
-            assert!(error.contains("automatic"), "{control}: {error}");
+            assert!(
+                crate::local_runtime::agent_resources::parse(&format!(
+                    "---\ndescription: Review\ncapabilities: [{control}]\n---\nReview code"
+                ))
+                .is_err()
+            );
             let mut document = crate::local_runtime::config::AgentProfileDocument::default();
             document.tools.native = [
                 ("read".into(), SourceExposure::Direct),
@@ -1095,12 +1176,15 @@ mod composition_tests {
     #[test]
     fn cfg273_delegation_composes_dispatcher_without_granting_child_tools() {
         let reviewer = SubagentName::parse("reviewer").unwrap();
-        let named = crate::local_runtime::agent_resources::parse("description = 'Review'\ninstructions = 'Review code'\n[tools]\nnative = {read = 'direct', grep = 'direct'}").unwrap();
+        let named = crate::local_runtime::agent_resources::parse(
+            "---\ndescription: Review\ncapabilities: [read]\n---\nReview code",
+        )
+        .unwrap();
         let catalog = crate::runtime::subagent::AgentCatalog::new([
             crate::runtime::subagent::NamedAgentDefinition::new(
                 reviewer.clone(),
                 named.lower().unwrap(),
-                "reviewer.toml".into(),
+                "reviewer.md".into(),
             )
             .unwrap(),
         ])
@@ -1112,31 +1196,37 @@ mod composition_tests {
         .into_iter()
         .map(|(definition, _)| definition)
         .collect::<Vec<_>>();
-        let root: AgentProfileDocument = toml::from_str(
-            "agents = ['reviewer']\n[tools]\nmode = 'direct'\nnative = {read = 'direct'}",
-        )
-        .unwrap();
-        let selected = crate::capabilities::select_definitions(
-            &definitions.iter().collect::<Vec<_>>(),
-            &crate::capabilities::AgentActivation {
-                profile: root,
-                admitted_agents: [reviewer].into(),
-                ..Default::default()
-            },
-            &SkillSnapshot::new(Vec::new()),
-            &CapabilityAvailability::new(),
-        )
-        .unwrap();
+        let root = AgentProfileDocument {
+            agents: vec![reviewer.clone()],
+            ..crate::local_runtime::config::builtin_root_profile()
+        };
+        let activation = crate::capabilities::AgentActivation {
+            profile: root,
+            admitted_agents: [reviewer].into(),
+            ..Default::default()
+        };
+        let skills = SkillSnapshot::new(Vec::new());
+        let state = CapabilityAvailability::new();
+        let available = definitions.iter().collect::<Vec<_>>();
+        let selected =
+            crate::capabilities::select_definitions(&available, &activation, &skills, &state)
+                .unwrap();
+        let resolved =
+            crate::capabilities::inspect_profile(&available, &activation, &skills, &state).unwrap();
         for name in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
             assert_eq!(
                 selected.iter().filter(|tool| tool.name == name).count(),
-                1,
+                0,
                 "{name}"
+            );
+            assert_eq!(
+                resolved.routes.native[name].script,
+                crate::capabilities::selection::RouteStatus::Allowed
             );
         }
         assert!(selected.iter().any(|tool| tool.name == "read"));
         assert!(!selected.iter().any(|tool| tool.name == "grep"));
-        assert_eq!(selected.len(), 9);
+        assert_eq!(selected.len(), 6);
         let mut root_registry = crate::tools::executor::ToolRegistry::new();
         crate::tools::native::register_subagent_child_tools(
             &mut root_registry,
@@ -1145,6 +1235,7 @@ mod composition_tests {
                 .filter(|tool| tool.name == "read")
                 .map(|tool| (*tool).clone())
                 .collect::<Vec<_>>(),
+            rustx_types::tools::types::TerminalPolicy::Background,
         )
         .unwrap();
         assert!(matches!(
@@ -1175,11 +1266,8 @@ mod composition_tests {
             })
             .discover();
         let skills = SkillSnapshot::from_discovery(discovered);
-        let document = crate::local_runtime::agent_resources::parse(
-            "skills = ['review', 'missing']\n[tools]\nnative = {read = 'direct'}",
-        )
-        .unwrap();
-        let profile = document.lower().unwrap();
+        let mut profile = AgentProfileDocument::default().lower().unwrap();
+        profile.skills = AgentSkillSelection::Exact(vec!["review".into(), "missing".into()]);
         let tools = AvailableToolCatalog::metadata(
             crate::tools::native::definitions(
                 crate::tools::native::NativeToolPolicies::default(),
@@ -1274,7 +1362,7 @@ mod composition_tests {
             scope: AgentScope::Root,
         };
         let root_document = crate::local_runtime::config::AgentProfileDocument {
-            skills: Some(AgentSkillSelection::Exact(vec![
+            admitted_skills: Some(AgentSkillSelection::Exact(vec![
                 "backend-conventions".into(),
                 "rust-review".into(),
             ])),
@@ -1287,16 +1375,10 @@ mod composition_tests {
             [] as [crate::runtime::agent_profile::AgentProfileDiagnostic; 0]
         );
 
-        let named = resolve_agent_profile(
-            &crate::local_runtime::agent_resources::parse(
-                "description = 'r'\ninstructions = 'i'\n\
-                     skills = ['legacy-java', 'backend-conventions']",
-            )
-            .unwrap()
-            .lower()
-            .unwrap(),
-            &authority,
-        );
+        let mut selected = AgentProfileDocument::default().lower().unwrap();
+        selected.skills =
+            AgentSkillSelection::Exact(vec!["legacy-java".into(), "backend-conventions".into()]);
+        let named = resolve_agent_profile(&selected, &authority);
         assert_eq!(named.skills, ["backend-conventions", "legacy-java"]);
         assert_eq!(
             named.diagnostics,
@@ -1310,15 +1392,8 @@ mod composition_tests {
             "Root selection must never delete a Skill from the generation catalog"
         );
 
-        let ineligible = resolve_agent_profile(
-            &crate::local_runtime::agent_resources::parse(
-                "description = 'r'\ninstructions = 'i'\nskills = ['internal-only']",
-            )
-            .unwrap()
-            .lower()
-            .unwrap(),
-            &authority,
-        );
+        selected.skills = AgentSkillSelection::Exact(vec!["internal-only".into()]);
+        let ineligible = resolve_agent_profile(&selected, &authority);
         assert_eq!(ineligible.skills, [] as [std::string::String; 0]);
         assert_eq!(
             ineligible.diagnostics,
@@ -1366,7 +1441,7 @@ mod composition_tests {
         let resolve = |names: &[&str]| {
             resolve_agent_profile(
                 &(crate::local_runtime::config::AgentProfileDocument {
-                    skills: Some(AgentSkillSelection::Exact(
+                    admitted_skills: Some(AgentSkillSelection::Exact(
                         names.iter().map(|name| (*name).to_owned()).collect(),
                     )),
                     ..crate::local_runtime::config::builtin_root_profile()
@@ -1381,10 +1456,11 @@ mod composition_tests {
     }
     #[test]
     fn cfg273_known_builtin_unavailable_in_generation_is_suppressed() {
-        let document =
-            crate::local_runtime::agent_resources::parse("[tools]\nnative = {read = 'direct'}")
-                .unwrap();
-        let profile = document.lower().unwrap();
+        let mut profile = AgentProfileDocument::default().lower().unwrap();
+        profile
+            .tools
+            .native
+            .insert("read".into(), SourceExposure::Direct);
         let resolved = resolve_agent_profile(
             &profile,
             &AgentProfileAuthority {

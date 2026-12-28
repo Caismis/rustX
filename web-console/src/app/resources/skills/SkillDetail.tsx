@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode, type ChangeEvent } 
 import { Modal } from '../../../presentation/primitives/Modal';
 import { useCopyFeedback } from '../../../presentation/primitives/use-copy-feedback';
 import { CheckIcon, CopyIcon, FileTextIcon, XIcon, Trash2Icon } from 'lucide-react';
-import type { PluginProvenance, SkillDescriptor, SkillDisplay, SkillDisplayWrite, SkillIconMediaType, SkillIconUpload, SourceScope, SourceTarget } from '../../../../../protocol/app-server/v104';
+import type { PluginProvenance, SkillDescriptor, SkillDisplay, SkillDisplayWrite, SkillIconMediaType, SkillIconUpload, SourceScope, SourceTarget } from '../../../../../protocol/app-server/v106';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
@@ -59,7 +59,7 @@ type CatalogObservation = readonly SkillDescriptor[];
 function useSkillContent({ client, target, executionSession, name }: SkillRead, expected?: string, observation?: CatalogObservation) {
   const tx = useTranslation();
   const [changed, setChanged] = useState(false);
-  const [content, setContent] = useState<{ observation?: CatalogObservation; text: string; path: string; description: string; owner: SourceScope; plugin?: PluginProvenance | null }>();
+  const [content, setContent] = useState<{ expected?: string; observation?: CatalogObservation; text: string; path: string; description: string; owner: SourceScope; plugin?: PluginProvenance | null }>();
   const [error, setError] = useState('');
   const directory = target.kind === 'workspace' ? target.directory : undefined;
   useEffect(() => {
@@ -83,7 +83,7 @@ function useSkillContent({ client, target, executionSession, name }: SkillRead, 
         revision = content.revision;
         if (content.next_offset == null) {
           const { location, description } = content.skill.catalog;
-          setContent({ observation, text: splitFrontmatter(text)?.body ?? text, path: location, description, owner: content.skill.provenance.source, plugin: content.skill.provenance.plugin });
+          setContent({ expected, observation, text: splitFrontmatter(text)?.body ?? text, path: location, description, owner: content.skill.provenance.source, plugin: content.skill.provenance.plugin });
           return;
         }
         offset = content.next_offset;
@@ -92,11 +92,11 @@ function useSkillContent({ client, target, executionSession, name }: SkillRead, 
     return () => { alive = false; };
   }, [client, directory, executionSession, name, expected, observation]);
 
-  return { content: content?.observation === observation ? content : undefined, error: changed ? tx('resources:skills.preview-changed') : error };
+  return { content: content?.expected === expected && content?.observation === observation ? content : undefined, error: changed ? tx('resources:skills.preview-changed') : error };
 }
 
-export function SkillPreview({ identity, observation, title, scope, display, controls, close, ...read }: SkillRead & {
-  identity: string; observation?: CatalogObservation; title: string; scope: string; display?: SkillDisplay | null; controls: ReactNode; close: () => void;
+export function SkillPreview({ identity, observation, title, scope, display, controls, close, references, ...read }: SkillRead & {
+  references: string[]; identity: string; observation?: CatalogObservation; title: string; scope: string; display?: SkillDisplay | null; controls: ReactNode; close: () => void;
 }) {
   const tx = useTranslation();
   const { content, error } = useSkillContent(read, identity, observation);
@@ -117,6 +117,9 @@ export function SkillPreview({ identity, observation, title, scope, display, con
         <h2 className="m-0 text-xl font-semibold">{title}</h2>
         <span className="text-sm text-muted-foreground">{scope}</span>
       </div>
+      {content && references.length > 0 && <p className="mt-2 mb-0 text-sm text-muted-foreground">
+        {tx('resources:skills.references', { p0: references.join(', ') })}
+      </p>}
       {content?.description && <p className="mt-2 mb-0 text-sm leading-6 text-muted-foreground">{content.description}</p>}
       {error ? <p role="alert">{error}</p> : content ?
         <div className="mt-4 max-h-[min(310px,45dvh)] overflow-auto rounded-xl border border-border bg-muted/50 p-4 text-sm">
@@ -136,9 +139,9 @@ export function SkillPreview({ identity, observation, title, scope, display, con
 /** In-page skill detail: native instructions are read-only, while the display
  * metadata (name, short description, icon) stages into the page transaction
  * and commits through the shared page footer. */
-export function SkillDetail({ client, target, executionSession, name, display, owner, write, onDelete, close, bodyDisabled = false, provenance, openPlugin }: {
+export function SkillDetail({ identity, client, target, executionSession, name, display, owner, write, onDelete, close, bodyDisabled = false, provenance, openPlugin }: {
   client: AppServerClient; target: SourceTarget; executionSession?: string; name: string;
-  display?: SkillDisplay | null; owner: SourceScope;
+  identity: string; display?: SkillDisplay | null; owner: SourceScope;
   write?: SkillDisplayWriter;
   onDelete?: () => void; close: () => void; bodyDisabled?: boolean;
   provenance?: PluginProvenance | null; openPlugin?: (focus: PluginFocus) => void;
@@ -147,7 +150,7 @@ export function SkillDetail({ client, target, executionSession, name, display, o
   const guard = useNavigationGuard();
   const page = usePageTransaction();
   const setLocal = page?.setLocal;
-  const { content, error } = useSkillContent({ client, target, executionSession, name });
+  const { content, error } = useSkillContent({ client, target, executionSession, name }, identity);
   const [base, setBase] = useState<SkillDisplay | null | undefined>(display);
   const [pending, setPending] = useState<{ catalog: SkillDisplay; uploaded: boolean }>();
   const [edits, setEdits] = useState<SkillDisplayWrite>({});
@@ -214,7 +217,7 @@ export function SkillDetail({ client, target, executionSession, name, display, o
   useEffect(() => {
     const expected_revision = base?.revision;
     const editable = !!write && !!display?.revision && !!expected_revision;
-    return setLocal?.(editable && changed,
+    return setLocal?.(changed,
       editable ? async () => {
         if (!changed || saving || reading) return;
         setSaving(true);
@@ -241,19 +244,20 @@ export function SkillDetail({ client, target, executionSession, name, display, o
         } catch (error) { setFailure(String(error)); }
         finally { setSaving(false); }
       } : undefined,
-      editable ? () => {
+      () => {
         if (display !== pending?.catalog) { setBase(display); setPending(undefined); }
         setEdits({}); setSelectedImage(undefined); setFailure('');
-      } : undefined);
+      });
   }, [setLocal, base, pending, edits, selectedImage, display, changed, write, saving, reading, client, target, name, tx]);
 
   const title = display?.authored.display_name ?? name;
   const plugin = provenance ?? content?.plugin;
   const editable = !plugin && !!write && !!display?.revision;
+  const retainDraft = changed && !editable;
   return <SettingsPageShell title={title} className={`${settingsContentCss.settings} ${settingsContentCss.page} min-w-0`}
     bodyDisabled={bodyDisabled}
     breadcrumb={<SettingsBackButton label={tx('resources:skills.title')} current={title} onClick={() => guard.guard(close)} />}
-    footer={editable ? <PageTransactionFooter /> : null}>
+    footer={editable || retainDraft ? <PageTransactionFooter /> : null}>
     <div className="flex flex-wrap items-center gap-3.5 min-w-0">
       <SkillIcon icon={preview ?? display?.icon} size={48} />
       <div className="flex-1 min-w-0 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -266,7 +270,8 @@ export function SkillDetail({ client, target, executionSession, name, display, o
       </Button>}
     </div>
     {plugin && <PluginProvenanceLink provenance={plugin} open={openPlugin} />}
-    {editable && <SettingsGroup title={tx('resources:skills.edit-display')}>
+    {retainDraft && <p role="alert">{tx('settings:unsaved.save-conflict')}</p>}
+    {(editable || retainDraft) && <SettingsGroup title={tx('resources:skills.edit-display')}>
       <SettingsRow label={tx('resources:skills.display-name')} vertical>
         <Input value={draft.display_name ?? ''} maxLength={128} aria-label={tx('resources:skills.display-name')} disabled={saving}
           onChange={event => update('display_name', event.target.value)} />

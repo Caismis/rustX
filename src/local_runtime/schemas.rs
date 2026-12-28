@@ -13,10 +13,8 @@ pub fn generate() -> BTreeMap<&'static str, Value> {
     let mut schemas = BTreeMap::from([
         (
             "agent.schema.json",
-            serde_json::to_value(crate::toml_authoring::source_schema::<
-                super::config::NamedAgentProfileDocument,
-            >())
-            .expect("schema serializes"),
+            serde_json::to_value(schemars::schema_for!(super::agent_resources::Frontmatter))
+                .expect("schema serializes"),
         ),
         (
             "rustx.schema.json",
@@ -47,7 +45,7 @@ pub fn generate() -> BTreeMap<&'static str, Value> {
     for (name, schema) in &mut schemas {
         if matches!(
             *name,
-            "rustx.schema.json" | "mcp.schema.json" | "agent.schema.json" | "hook.schema.json"
+            "rustx.schema.json" | "mcp.schema.json" | "hook.schema.json"
         ) {
             toml_domain(schema);
         }
@@ -174,40 +172,20 @@ mod tests {
     }
 
     #[test]
-    fn source_policy_authoring_schema_requires_a_complete_policy() {
+    fn agent_frontmatter_allows_capabilities_and_refuses_source_policy() {
         let schemas = super::generate();
-        for (name, root) in [("rustx.schema.json", true), ("agent.schema.json", false)] {
-            let validator = jsonschema::validator_for(&schemas[name]).unwrap();
-            let document = |policy| {
-                let tools = json!({"sources": {"docs": policy}});
-                if root {
-                    json!({"agent": {"tools": tools}})
-                } else {
-                    json!({"description": "Review", "instructions": "Review code", "tools": tools})
-                }
-            };
-            for exposure in ["direct", "code_mode", "disabled"] {
-                for selection in [json!("all"), json!(["exact / Tool*?"])] {
-                    let valid = document(json!({"exposure": exposure, "selection": selection}));
-                    assert!(validator.is_valid(&valid), "{name}: {valid}");
-                }
-            }
-            for policy in [
-                json!("all"),
-                json!(["fetch"]),
-                json!({"selection": "all"}),
-                json!({"exposure": "disabled"}),
-                json!({"exposure": "both", "selection": "all"}),
-                json!({"exposure": "direct", "selection": "*"}),
-                json!({"exposure": "direct", "selection": []}),
-                json!({"exposure": "direct", "selection": [""]}),
-                json!({"exposure": "direct", "selection": ["fetch", "fetch"]}),
-                json!({"exposure": "direct", "selection": "all", "enabled": false}),
-            ] {
-                let invalid = document(policy);
-                assert!(!validator.is_valid(&invalid), "{name}: {invalid}");
-            }
-        }
+        let validator = jsonschema::validator_for(&schemas["agent.schema.json"]).unwrap();
+        assert!(validator.is_valid(&json!({"description": "Review"})));
+        assert!(!validator.is_valid(&json!({"description": "Review", "name": null})));
+        assert!(!validator.is_valid(&json!({"description": "Review", "capabilities": null})));
+        assert!(validator.is_valid(&json!({"description": "Review", "capabilities": ["read"]})));
+        assert!(
+            !validator.is_valid(&json!({"description": "Review", "capabilities": ["unknown"]}))
+        );
+        let tools = json!({"sources":{"docs":{"exposure":"direct","selection":"all"}}});
+        assert!(!validator.is_valid(&json!({"description": "Review", "tools":tools})));
+        let root = jsonschema::validator_for(&schemas["rustx.schema.json"]).unwrap();
+        assert!(!root.is_valid(&json!({"agent":{"tools":tools}})));
     }
 
     #[test]
@@ -223,6 +201,10 @@ mod tests {
             assert!(!text.contains("request_params_json"));
             assert!(!text.contains("\"reasoning_profile\""));
             assert!(!text.contains("\"RequestParams\""), "{name}");
+            if name == "agent.schema.json" {
+                assert!(!text.contains("RequestParamsJson"));
+                continue;
+            }
             let parameter_schema =
                 json!({"$ref":"#/$defs/RequestParamsJson", "$defs":schema["$defs"]});
             let validator = jsonschema::validator_for(&parameter_schema).unwrap();

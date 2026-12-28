@@ -21,6 +21,7 @@ it('switches the complete active shell and General through Language, preserving 
   const composer = screen.getByRole('textbox', { name: 'Message' });
   fireEvent.change(composer, { target: { value: 'User authored ENGLISH 中文 /path' } });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Settings' })));
+  fireEvent.click(screen.getByRole('tab', { name: 'General' }));
   const before = [...server.requests];
   fireEvent.click(screen.getByRole('combobox', { name: /Language$/ }));
   const zh = screen.getByRole('option', { name: '中文' });

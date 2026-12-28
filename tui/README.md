@@ -229,8 +229,15 @@ complete declarations, including every selected name for Exact. Failure or expir
 rejects initialization before the model request. Native commits successful
 catalog and authored configuration changes at the Session's safe boundary.
 
-Root Tool/Skill/Plugin/Agent/Workflow capability selection is authored in
-`rustx.toml`; named Agents own independent complete profiles. `/settings` shows
+Custom Agent roles live in `.agents/agents/<id>.md`. Use
+`/settings workspace tools agent` to list built-ins and installed roles. Append
+an ID to inspect a role. Append `readonly`,
+`clear`, `inherit` or `capabilities read extensions` to draft a selection,
+then append `save` or `discard` to the same target. An empty selection grants
+no business tools. Inheritance removes the field. Background requires terminal.
+Built-in roles are read-only. A workflow Agent takes a role through
+`/settings workspace tools workflow <id> <node-number> profile <role>`.
+Use `inherit` to restore general-purpose. `/settings` shows
 native authored sources independently of Session existence. `/model` changes only
 Session intent. `/session settings` inspects native application. Source commits
 transfer application to the native coordinator, which commits a prepared Session
@@ -468,6 +475,8 @@ does not implement a parallel Session system.
 
 - `/cancel` — request cancellation of the current primary attempt.
 - `/agents` — list durable Agent identities, state and current activation.
+- `/agent-answer <agent-id> <activation-id>` — inspect one activation’s result.
+  Expanded Code Mode receipts keep this command for earlier activations after a follow-up.
 - `/send-message <agent-id> <message>` — use one owner operation for both active
   delivery and inactive resume. The client never checks status to choose a path.
 - `/wait-agent <agent-id>` — wait for the activation captured by the runtime;

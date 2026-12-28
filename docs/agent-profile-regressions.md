@@ -7,14 +7,11 @@ The complete profile contract is in [configuration](configuration.md) and
 | --- | --- |
 | Complete Provider/Model and per-dimension semantic replacement | `src/local_runtime/authoring_cfg3_tests.rs`, `tests/cfg3_catalog.rs` |
 | Whole Agent resource shadow, including invalid Workspace duplicates | `tests/cfg3_catalog.rs` |
-| Independent child Tool/Skill/Plugin profile, no Root ceiling | `src/runtime/subagent/resolver.rs` CFG332 tests; `tests/subagent/definitions.rs`, `tests/subagent/overrides.rs` |
-| Explicit delegation does not grant direct use of child Tools | `src/runtime/agent_profile.rs` delegation and registry tests |
-| Default-off closed Plugins and child scope validation | `src/extensions.rs`, `tests/scripted/extensions/mod.rs`, subagent overrides |
-| Child model inherits the invoking frozen Attempt | subagent definitions `a_frozen_child_model_never_observes_a_later_rustx_toml_edit`; `tests/subagent/process_conformance.rs` |
-| Named-Agent-only MCP remains inert | `tests/cfg3_catalog.rs` `an_uninvoked_named_agent_does_not_connect_its_mcp_source` |
-| Admitted child retains its generation | subagent definitions and overrides R1/R2 publication tests; `tests/boundary/subagent/conformance.rs` gated live-child tests |
-| Invocation policy survives materialization | subagent definitions `a_non_default_builtin_policy_survives_child_materialization_exactly` |
-| Skills disclose metadata and roots before ordinary reads | `tests/tools/skills.rs`, subagent definitions Skill tests, `tests/subagent/process_conformance.rs` |
+| Markdown round trips and reserved filenames | `src/local_runtime/agent_resources.rs` |
+| Catalog defaults, edits, model inheritance and Skill identity | `tests/subagent/definitions.rs` |
+| Source revisions and role capability writes | `tests/cfg3_catalog.rs` |
+| Child tool routes under Root policy | `src/runtime/agent_profile.rs` |
+| Live source publication and frozen admissions | `tests/scripted/app_server/configuration/catalog_agents.rs` |
 
 The native configuration coordinator owns preparation and publication decisions.
 Complete capability closures commit under source and Session fences. Independent

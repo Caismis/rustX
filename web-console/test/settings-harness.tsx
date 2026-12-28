@@ -4,7 +4,7 @@ import { createActor } from 'xstate';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { AppServerClient } from '../src/client/app-server';
 import { ConnectionController } from '../src/connection/controller';
-import type { SourceMutation, SourceSettings } from '../../protocol/app-server/v104';
+import type { SourceMutation, SourceSettings } from '../../protocol/app-server/v106';
 import { mutationOutcome, settingsTargetMachine, type SettingsTargetContext } from '../src/app/settings/machines/settings-target';
 import type { ConfigurationPort, WriteOutcome } from '../src/app/settings/machines/port';
 import { SettingsActorContext } from '../src/app/settings/machines/react';
@@ -119,19 +119,13 @@ export async function openSettingsPage(name: string) {
   await act(async()=>resourceNavigation?.(undefined));
   fireEvent.click(screen.getByRole('tab', { name }));
   await screen.findByRole('tab', { name, selected: true });
-  if (name === 'Models') {
-    for (const title of ['Default model for new Sessions']) {
-      const trigger = screen.queryByRole('button', { name: title, expanded: false });
-      if (trigger) fireEvent.click(trigger);
-    }
-  }
 }
 
 export function showSettings() { act(()=>resourceNavigation?.(undefined)); }
 export async function newSubagent(name: string) {
  fireEvent.click(screen.getByRole('button', { name: 'New subagent' }));
  const form = await screen.findByRole('form', { name: 'New subagent' });
- fireEvent.change(within(form).getByLabelText('Name'), { target: { value: name } });
+ fireEvent.change(within(form).getByLabelText('File name without .md'), { target: { value: name } });
 }
 
 export async function openResourceModule(module:ResourceModule, lifecycle: 'ready' | 'failed' = 'ready') {
@@ -143,7 +137,7 @@ export async function openResourceRow(name: string) {
   const card = screen.queryByRole('listitem', { name });
   if (resourceModule === 'mcp' && card) {
     fireEvent.click(within(card).getByRole('button', { name: `Actions for ${name}` }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit info' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Edit (info|original)$/ }));
     return;
   }
   const provider = screen.queryByRole('button', { name: `${name} →` });

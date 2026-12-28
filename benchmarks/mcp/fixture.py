@@ -76,10 +76,6 @@ def script(task):
         return (f'const keys = {encode(PARALLEL_KEYS).decode()};'
                 'const result = await Promise.all(keys.map(key => tools.mcp__fixture__lookup({key})));'
                 'return {answer:result.map(r => r.structuredContent.rows.find(row => row.keep).value)};')
-    if task == "sources":
-        return 'return {discovery:await api()};'
-    if task == "api":
-        return 'return {discovery:await api("mcp__fixture__lookup")};'
     raise ValueError(task)
 
 
@@ -87,19 +83,12 @@ def code_result(message, task):
     content = message["content"]
     if isinstance(content, list):
         content = "\n".join(block.get("text", "") for block in content)
-    field = "discovery" if task in ("sources", "api") else "answer"
-    match = re.search(r'\{\s*"' + field + r'"\s*:', content)
-    require(match, f"missing Code Mode {field}: {content[:400]!r}")
+    if task in ("sources", "api"):
+        return json.loads(content)
+    match = re.search(r'\{\s*"answer"\s*:', content)
+    require(match, f"missing Code Mode answer: {content[:400]!r}")
     decoded, _ = json.JSONDecoder().raw_decode(content[match.start():])
-    if task == "sources":
-        overview = decoded[field]
-        require("// Pending namespaces not searched: mcp__fixture, mcp__spare." in overview,
-                f"wrong cold api() overview: {overview}")
-    if task == "api":
-        signature = ("tools.mcp__fixture__lookup(args: { key: string }): "
-                     "Promise<{ content: unknown[]; isError?: boolean; structuredContent?: unknown }>;")
-        require(signature in decoded[field], f"wrong api() declaration: {decoded[field]}")
-    return decoded[field]
+    return decoded["answer"]
 
 
 def model_reply(task, mode, results):
@@ -108,6 +97,11 @@ def model_reply(task, mode, results):
         return [], "unused"
     if mode == "code_mode":
         if not results:
+            if task in ("sources", "api"):
+                args = {"query": "lookup"}
+                if task == "api":
+                    args["namespace"] = "mcp__fixture"
+                return [("tool_search", args)], None
             return [("codemode", {"code": script(task)})], None
         require(len(results) == 1, f"expected one outer Code Mode result: {len(results)}")
         return [], code_result(results[0], task)
@@ -257,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
         functions = {entry["function"]["name"]: entry["function"] for entry in schema}
         names = list(functions)
         if mode == "code_mode":
-            require(names == ["codemode"], f"wrong Code Mode schema {names}")
+            require(set(names) == {"read", "write", "edit", "bash", "ask_user_question", "present", "tool_search", "codemode"}, f"wrong Code Mode schema {names}")
         else:
             authorized = {"lookup", "spare_lookup", *(f"unused_{i:02}" for i in range(self.server.catalog_tools - 1))}
             require("codemode" not in names and authorized <= set(names), f"incomplete Direct schema {names}")
@@ -271,6 +265,12 @@ class Handler(BaseHTTPRequestHandler):
         calls, answer = model_reply(task, mode, results)
         require(all(name in names for name, _ in calls), f"provider selected absent tool: {names}")
         if not calls:
+            if task == "sources":
+                require(set(answer["pending"]) == {"mcp__fixture", "mcp__spare"}, f"wrong cold sources: {answer}")
+            if task == "api":
+                match = answer["tools"][0]
+                require(match["name"] == "mcp__fixture__lookup" and "key: string" in match["signature"],
+                        f"wrong lookup declaration: {match}")
             if task in ("sources", "api"):
                 journal.record("model_discovery_result", decoded=answer, decoded_bytes=len(encode(answer)))
                 answer = task
@@ -283,7 +283,10 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.historical_base:
                     args = {"arguments": args}
                 parameters = functions[name]["parameters"]
-                require(set(parameters["required"]) == set(args) <= parameters["properties"].keys(),
+                required = set(parameters.get("required", []))
+                alternatives = parameters.get("anyOf", [{}])
+                require(required <= set(args) <= parameters["properties"].keys()
+                        and any(set(branch.get("required", [])) <= set(args) for branch in alternatives),
                         f"wrong {name} input schema: {parameters}")
                 wire_calls.append({"index": i, "id": f"call_{label}_{prior_calls+i}", "type": "function",
                                    "function": {"name": name, "arguments": encode(args).decode()}})

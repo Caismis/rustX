@@ -1,5 +1,5 @@
-import type { CheckpointReadCut, TraceRecord, WorkflowTraceNode } from '../../../../protocol/app-server/v104';
-export type { WorkflowTraceNode } from '../../../../protocol/app-server/v104';
+import type { CheckpointReadCut, TraceRecord, WorkflowTraceNode } from '../../../../protocol/app-server/v106';
+export type { WorkflowTraceNode } from '../../../../protocol/app-server/v106';
 import { sameTraceStep } from '../../../../protocol/app-server/trace-identity';
 import type { TraceFieldReader } from '../../client/trace';
 import type { TraceReadErrorKind } from '../../client/trace-errors';
@@ -15,11 +15,12 @@ export const workflowCollection = (root: TraceRecord) => root.collections.find(v
 export function workflowCalls(records: readonly TraceRecord[]): Map<string, TraceRecord> {
   const result = new Map<string, TraceRecord>();
   for (const call of records.filter(isWorkflowCall)) {
-    const matches = records.filter(root => root.kind === 'workflow' && root.originating_tool_call_id != null
+    const matches = records.filter(root => root.kind === 'workflow' && root.workflow_run_id?.origin.type !== 'programmatic' && root.originating_tool_call_id != null
       && root.originating_tool_call_id === call.tool?.call_id && sameTraceStep(root.location, call.location));
     if (matches.length === 1) result.set(call.id, matches[0]!);
   }
-  for (const root of records) if (root.kind === 'workflow' && root.originating_tool_call_id == null && workflowCollection(root)) result.set(root.id, root);
+  const merged = new Set([...result.values()].map(root => root.id));
+  for (const root of records) if (root.kind === 'workflow' && !merged.has(root.id) && workflowCollection(root)) result.set(root.id, root);
   return result;
 }
 

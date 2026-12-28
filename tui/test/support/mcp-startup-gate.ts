@@ -90,8 +90,7 @@ export async function mcpStartupGate(workspace: string, signal: AbortSignal, too
     if (typeof address !== 'object' || address === null) throw new Error('Missing MCP startup address');
     mkdirSync(join(workspace, '.agents'), { recursive: true });
     const script = fileURLToPath(new URL('./gated-mcp.py', import.meta.url));
-    writeFileSync(join(workspace, '.agents/mcp.toml'), `[mcp_servers.startup]\ntype = "stdio"\ncommand = "python3"\nargs = [${JSON.stringify(script)}, "${address.port}", ${JSON.stringify(toolName)}]\n`);
-    writeFileSync(join(workspace, 'rustx.toml'), '[agent.tools]\nmode = "direct"\nnative = {}\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
+    writeFileSync(join(workspace, '.agents/mcp.toml'), `[mcp_servers.startup]\nselection = [${JSON.stringify(toolName)}]\ntype = "stdio"\ncommand = "python3"\nargs = [${JSON.stringify(script)}, "${address.port}", ${JSON.stringify(toolName)}]\n`);
   } catch (error) {
     await close(error);
     throw error;
@@ -115,14 +114,14 @@ export async function mcpStartupGate(workspace: string, signal: AbortSignal, too
   };
 }
 
-export const startupToolSchema = {
-  type: 'object',
-  properties: {
-    message: { type: 'string' },
-    elevation_reason: {
-      type: 'string',
-      description: 'Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval.',
-    },
-  },
-  required: ['message'],
-};
+export const rootToolNames = ['ask_user_question', 'bash', 'codemode', 'edit', 'present', 'read', 'tool_search', 'write'];
+
+export function requireStartupHook(userRoot: string) {
+  const hooks = join(userRoot, '.agents/hooks');
+  mkdirSync(hooks, { recursive: true });
+  writeFileSync(join(hooks, 'startup.toml'), `phase = "pre_tool_use"
+tool_id = "fixture_unused"
+deadline_seconds = 1
+handler = { type="mcp_tool", server="startup", tool="startup_echo", arguments={} }
+`);
+}

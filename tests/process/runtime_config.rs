@@ -75,14 +75,8 @@ fn dependencies() -> LocalRuntimeDependencies {
     }
 }
 
-fn config_json(
-    model: &str,
-    timezone: &str,
-    environment_value: &str,
-    builtin_tools: &[&str],
-    _include_old_mcp: bool,
-) -> String {
-    let profile = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-issue96", "environment": {"ISSUE96_CURRENT": environment_value}, "agent": {"skills": "all", "model": {"model": model}, "context":{"time":{"enabled":true,"timezone":timezone}}, "tools":{"native":builtin_tools.iter().chain([&"todo"]).map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}}}))
+fn config_json(model: &str, timezone: &str, environment_value: &str) -> String {
+    let profile = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-issue96", "environment": {"ISSUE96_CURRENT": environment_value}, "agent": {"model": {"model": model}, "context":{"time":{"enabled":true,"timezone":timezone}}}}))
     .unwrap();
     format!("{profile}\n{MODELS}")
 }
@@ -158,11 +152,7 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
     let config_path = root.path().join("rustx.toml");
     let skills_root = root.path().join("workspace/.agents/skills");
     write_skill(&skills_root, "old-skill", "Old current resource");
-    std::fs::write(
-        &config_path,
-        config_json("local/model-a", "UTC", "v1", &["read"], true),
-    )
-    .expect("config v1");
+    std::fs::write(&config_path, config_json("local/model-a", "UTC", "v1")).expect("config v1");
     let startup = paths(root.path(), &config_path);
     std::fs::write(
         startup.workspace.join("AGENTS.md"),
@@ -217,7 +207,7 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
     .expect("new project instructions");
     std::fs::write(
         &config_path,
-        config_json("local/model-c", "Asia/Shanghai", "v2", &[], false),
+        config_json("local/model-c", "Asia/Shanghai", "v2"),
     )
     .expect("config v2");
 
@@ -280,10 +270,22 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
             .collect::<Vec<_>>(),
         vec!["new-skill"]
     );
+    let mut direct = snapshot.tool_registry().names();
+    direct.sort_unstable();
     assert_eq!(
-        snapshot.tool_registry().names(),
-        vec!["todo_write", "codemode"]
+        direct,
+        [
+            "ask_user_question",
+            "bash",
+            "codemode",
+            "edit",
+            "present",
+            "read",
+            "tool_search",
+            "write"
+        ]
     );
+    assert!(snapshot.script_registry().names().contains(&"todo_write"));
     assert!(
         !snapshot
             .available_tools()
@@ -293,7 +295,7 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
         "and it is not an ordinary available capability, so no selector can name it"
     );
     let prompt = snapshot.skill_catalog().unwrap();
-    assert!(prompt.contains("Use api() in codemode"));
+    assert!(prompt.contains("Use the read tool"));
     assert!(prompt.contains("<name>new-skill</name>"));
     assert_ne!(snapshot.available_tools().tools(), []);
 
@@ -335,14 +337,8 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
     else {
         panic!("bounded capability error: {:?}", capability_view.error);
     };
-    let capabilities: rustx::observation::capability_source::CapabilityView =
-        crate::common::native_domain_single(RuntimeClientResult::DomainPage {
-            page: capability_page.clone(),
-        });
-    assert_eq!(
-        capabilities.revision,
-        initialized_snapshot.capabilities.revision
-    );
+    assert_eq!(capability_page.total, 1);
+    assert_eq!(capability_page.read_cut, initialized_checkpoint.read_cut);
     let tools = capability_tools(&resumed_endpoint, &capability_page, "tools");
     let available_tools = capability_tools(&resumed_endpoint, &capability_page, "available_tools");
     assert_eq!(
@@ -350,7 +346,7 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
             .iter()
             .map(|tool| tool.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["todo_write", "codemode"]
+        snapshot.tool_registry().names()
     );
     assert_ne!(
         available_tools,
@@ -395,11 +391,7 @@ async fn invalid_current_config_is_rejected_even_when_a_catalog_exists() {
     let config_path = root.path().join("rustx.toml");
     let skills_root = root.path().join("workspace/.agents/skills");
     std::fs::create_dir_all(&skills_root).expect("Skill root");
-    std::fs::write(
-        &config_path,
-        config_json("local/model-a", "UTC", "v1", &["read"], false),
-    )
-    .expect("valid config");
+    std::fs::write(&config_path, config_json("local/model-a", "UTC", "v1")).expect("valid config");
     let startup = paths(root.path(), &config_path);
     let product = (startup)
         .compose(&dependencies())
@@ -429,7 +421,7 @@ async fn invalid_first_boot_model_does_not_publish_a_poisoned_session() {
 
     std::fs::write(
         &config_path,
-        config_json("local/missing", "UTC", "invalid-first-boot", &[], false),
+        config_json("local/missing", "UTC", "invalid-first-boot"),
     )
     .expect("invalid first config");
     assert!(
@@ -445,7 +437,7 @@ async fn invalid_first_boot_model_does_not_publish_a_poisoned_session() {
 
     std::fs::write(
         &config_path,
-        config_json("local/model-a", "UTC", "corrected", &[], false),
+        config_json("local/model-a", "UTC", "corrected"),
     )
     .expect("corrected config");
     let product = (startup)
@@ -473,7 +465,7 @@ async fn commented_configuration_documents_compose_a_runtime() {
     let config_path = root.path().join("rustx.toml");
     let source = format!(
         "# Authored runtime and Provider/Model definitions share one document.\n{}",
-        config_json("local/model-a", "UTC", "comments", &["read"], false)
+        config_json("local/model-a", "UTC", "comments")
     );
     std::fs::write(&config_path, source).unwrap();
     let startup = paths(root.path(), &config_path);
@@ -533,7 +525,9 @@ fn projected_extensions(
 
 fn composed(time: bool, timezone: Option<chrono_tz::Tz>, background: bool) -> EffectivePlugins {
     EffectivePlugins {
-        goal: None,
+        goal: Some(rustx::extensions::GoalExtensionConfig {
+            exposure: Some(rustx::extensions::ToolExposure::CodeMode),
+        }),
         agent_status: Some(EffectiveAgentStatusExtension {
             time: EffectiveTimeStatus {
                 enabled: time,
@@ -561,7 +555,7 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
     let config_path = root.path().join("rustx.toml");
     std::fs::write(
         &config_path,
-        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-ext256", "agent": {"model": {"model": "local/model-a"}, "context":{"time":{"enabled":true,"timezone":"Asia/Shanghai"}}, "tools":{"native":{"read":"direct","todo":"direct"}}}})).unwrap(),
+        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-ext256", "agent": {"model": {"model": "local/model-a"}, "context":{"time":{"enabled":true,"timezone":"Asia/Shanghai"}}}})).unwrap(),
     )
     .expect("config v1");
     let source = std::fs::read_to_string(&config_path).unwrap();
@@ -603,7 +597,7 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
 
     std::fs::write(
         &config_path,
-        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-ext256", "agent": {"model": {"model": "local/model-a"}, "tools": {"native": {"read": "direct", "todo":"direct"}}}}))
+        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-ext256", "agent": {"model": {"model": "local/model-a"}}}))
         .unwrap(),
     )
     .expect("config v2");

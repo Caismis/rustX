@@ -416,11 +416,7 @@ async fn accepted_inbound_before_attempt_admission_prevents_idle_claim() {
 #[tokio::test]
 async fn inactive_goal_can_idle_unload_and_policy_is_user_only() {
     let (f, clock) = policy(2, 2).await;
-    std::fs::write(
-        f.workspaces[0].join("rustx.toml"),
-        "[agent.tools.native]\ngoal = 'direct'\n",
-    )
-    .unwrap();
+    std::fs::write(f.workspaces[0].join("rustx.toml"), "[agent]\n").unwrap();
     let id = f.id(0).await;
     let probe = f.manager.probe(&id);
     probe.status_before_wait.arm();
@@ -513,11 +509,7 @@ async fn goal_fixture() -> (
     ConversationRuntime,
 ) {
     let (f, clock) = policy(2, 2).await;
-    std::fs::write(
-        f.workspaces[0].join("rustx.toml"),
-        "[agent.tools.native]\ngoal = 'direct'\n",
-    )
-    .unwrap();
+    std::fs::write(f.workspaces[0].join("rustx.toml"), "[agent]\n").unwrap();
     let a = f.load(0).await.unwrap().unwrap();
     let native = a.inspect_runtime().unwrap();
     while native.idle_epoch().is_err() {

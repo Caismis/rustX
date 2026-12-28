@@ -159,7 +159,6 @@ fn spec_with_extensions(
                 crate::runtime::subagent::NamedAgentDefinitionDigest,
             >(serde_json::json!("sha256:frozen"))
             .expect("digest"),
-            execution_deadline: None,
             instructions: "frozen child instructions".to_owned(),
             model: crate::model::frozen::test_frozen_model_spec(
                 serde_json::from_value(serde_json::json!("local/model-a")).expect("model ref"),
@@ -179,11 +178,11 @@ fn spec_with_extensions(
         incarnation: "incarnation-test".to_owned(),
         terminal: crate::runtime::subagent::ipc::ChildTerminalMode::Normal,
     };
-    freeze_selection(&mut child, CodeMode::Direct);
+    freeze_selection(&mut child, CodeMode::Direct, false);
     child
 }
 
-fn freeze_selection(child: &mut SubagentChildSpec, mode: CodeMode) {
+fn freeze_selection(child: &mut SubagentChildSpec, mode: CodeMode, background: bool) {
     use crate::capabilities::{AvailableToolCatalog, CapabilitySourceState};
     use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
     let resolved = &mut child.resolved;
@@ -198,6 +197,12 @@ fn freeze_selection(child: &mut SubagentChildSpec, mode: CodeMode) {
         );
     }
     profile.tools.mode = mode;
+    if background {
+        profile
+            .tools
+            .native
+            .insert("background".into(), SourceExposure::Direct);
+    }
     let mut exact = std::collections::BTreeMap::<_, Vec<String>>::new();
     for tool in &resolved.tools {
         match tool {
@@ -254,6 +259,50 @@ fn freeze_selection(child: &mut SubagentChildSpec, mode: CodeMode) {
 }
 
 #[tokio::test]
+async fn foreground_child_has_identical_limits_in_direct_and_script_registries() {
+    use crate::tools::types::TerminalPolicy;
+    let dir = lab();
+    let mut shell = builtin("bash");
+    let ResolvedSubagentTool::Builtin { definition, .. } = &mut shell else {
+        unreachable!()
+    };
+    crate::tools::native::project_bash_definition(definition, TerminalPolicy::Foreground, false);
+    let mut child = spec(dir.path(), vec![shell], Vec::new(), Vec::new());
+    freeze_selection(&mut child, CodeMode::Hybrid, false);
+    let core = LocalConversationCore::compose_subagent_child(
+        &child,
+        &dependencies(),
+        &ChildPreparation::detached(),
+    )
+    .await
+    .unwrap();
+    let lease = core.capability().acquire_attempt_lease();
+    assert!(!lease.background_authority()());
+    let snapshot = lease.snapshot();
+    assert_eq!(
+        snapshot.resolved_profile().unwrap().terminal,
+        TerminalPolicy::Foreground
+    );
+    for registry in [snapshot.tool_registry(), snapshot.script_registry()] {
+        let bash = registry
+            .definition_refs()
+            .find(|tool| tool.name == "bash")
+            .unwrap();
+        assert!(
+            bash.input_schema["properties"]
+                .get("timeout_seconds")
+                .is_some()
+        );
+        for key in crate::tools::native::BACKGROUND_FIELDS {
+            assert!(bash.input_schema["properties"].get(key).is_none());
+        }
+        for name in crate::tools::native::jobs::NAMES {
+            assert!(!registry.names().contains(&name));
+        }
+    }
+}
+
+#[tokio::test]
 async fn only_child_routes_bash_jobs_and_todo_without_parent_controls_or_recursion() {
     let dir = lab();
     let mut child = spec_with_extensions(
@@ -263,7 +312,7 @@ async fn only_child_routes_bash_jobs_and_todo_without_parent_controls_or_recursi
         Vec::new(),
         crate::extensions::NativeAgentExtensions::with_todo(),
     );
-    freeze_selection(&mut child, CodeMode::CodeOnly);
+    freeze_selection(&mut child, CodeMode::CodeOnly, true);
     let core = LocalConversationCore::compose_subagent_child(
         &child,
         &dependencies(),
@@ -274,8 +323,12 @@ async fn only_child_routes_bash_jobs_and_todo_without_parent_controls_or_recursi
     let snapshot = core.capability().current_snapshot();
     assert_eq!(
         snapshot.tool_registry().names(),
-        [crate::tools::code_mode::NAME]
+        ["tool_search", crate::tools::code_mode::NAME]
     );
+    assert!(core
+        .capability()
+        .acquire_attempt_lease()
+        .background_authority()());
     let mut script = snapshot.script_registry().names();
     script.sort_unstable();
     assert_eq!(
@@ -851,7 +904,7 @@ async fn the_final_report_rule_is_runtime_owned_and_terminal_mode_aware() {
 
     drop(normal);
     let mut workflow_spec = spec(dir.path(), vec![builtin("read")], Vec::new(), Vec::new());
-    freeze_selection(&mut workflow_spec, CodeMode::CodeOnly);
+    freeze_selection(&mut workflow_spec, CodeMode::CodeOnly, false);
     workflow_spec.terminal = crate::runtime::subagent::ipc::ChildTerminalMode::WorkflowOutput {
         output_schema: Some(serde_json::json!({"type": "object"})),
     };
@@ -870,7 +923,7 @@ async fn the_final_report_rule_is_runtime_owned_and_terminal_mode_aware() {
     let snapshot = workflow.capability().current_snapshot();
     assert_eq!(
         snapshot.tool_registry().names(),
-        [crate::tools::code_mode::NAME]
+        ["tool_search", crate::tools::code_mode::NAME]
     );
     assert_eq!(snapshot.script_registry().names(), ["read"]);
     assert!(
@@ -1276,6 +1329,9 @@ fn fixture_binding(test_name: &str, prefix: &str) -> crate::tools::mcp::McpServe
         },
         policy: ToolInvocationPolicy::default(),
         permissions: None,
+        selection: None,
+        resources: true,
+        paused: false,
         tool_permissions: std::collections::BTreeMap::new(),
         plugin: None,
     }
@@ -1544,6 +1600,9 @@ async fn an_unreachable_required_mcp_server_fails_child_composition() {
             },
             policy: ToolInvocationPolicy::default(),
             permissions: None,
+            selection: None,
+            resources: true,
+            paused: false,
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         },

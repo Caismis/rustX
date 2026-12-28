@@ -22,6 +22,8 @@ pub(super) fn eligible(definition: &ToolDefinition) -> bool {
             .starts_with(super::WORKFLOW_TOOL_ID_PREFIX)
         && !(definition.origin == crate::tools::types::ToolOrigin::Builtin
             && (crate::tools::native::is_agent_control(&definition.name)
+                || crate::tools::native::session::NAMES.contains(&definition.name.as_str())
+                || crate::tools::native::fleet::NAMES.contains(&definition.name.as_str())
                 || crate::tools::native::is_domain_control(&definition.name)))
 }
 
@@ -43,7 +45,10 @@ pub struct WorkflowToolChoice {
 
 #[derive(Debug, Clone)]
 pub enum WorkflowToolArguments {
-    Value(super::WorkflowValue),
+    Value {
+        value: super::WorkflowValue,
+        schema: std::sync::Arc<Value>,
+    },
     Code {
         language: super::WorkflowCodeLanguage,
         variables: super::BTreeMap<String, super::WorkflowValue>,
@@ -58,7 +63,7 @@ impl WorkflowToolArguments {
         values: &execution::Variables,
     ) -> Result<FixedLeafArguments, WorkflowRunError> {
         match self {
-            Self::Value(value) => {
+            Self::Value { value, .. } => {
                 super::evaluate_value(value, input, values).map(FixedLeafArguments::Native)
             }
             Self::Code {
@@ -219,10 +224,6 @@ fn read_code_stdout(
 /// The builtin Tools a Workflow Tool node can select at all, in the native
 /// order. Authoring presents these as choices; admission against the
 /// adopted generation remains the only authority.
-///
-/// # Panics
-///
-/// Panics if the built-in Bash schema omits its command timeout property.
 #[must_use]
 pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
     crate::tools::native::definitions(
@@ -238,15 +239,8 @@ pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
     })
     .map(|(mut definition, _)| {
         let result = if definition.name == crate::tools::native::BASH_TOOL_NAME {
-            let properties = std::sync::Arc::make_mut(&mut definition.input_schema)["properties"]
-                .as_object_mut()
-                .expect("native Bash has a property schema");
-            properties.remove("run_in_background");
-            properties.remove("job_intent");
-            properties.remove("job_kind");
-            properties.get_mut("timeout_seconds").expect("Bash timeout schema")["description"] =
-                serde_json::json!("Optional command timeout in seconds. The configured tool hard deadline also applies.");
-            definition.description = "Run one non-interactive Bash command in the workspace and wait for it to finish.".into();
+            definition.input_schema = std::sync::Arc::new(crate::tools::native::fixed_bash_input_schema());
+            definition.description = "Run one foreground Bash command until it exits or the earliest command, host or ancestor deadline stops it.".into();
             tool_result_declared(Some(&crate::tools::native::bash_workflow_output_schema()))
         } else {
             WorkflowToolResult::Text {}
@@ -272,6 +266,7 @@ impl WorkflowRuntime {
         node: &WorkflowNodeInstance,
         selector: &ExactToolSelector,
         arguments: &FixedLeafArguments,
+        command_timeout: Option<std::time::Duration>,
         stdout: Option<crate::tools::output::BoundedStdoutCapture>,
         id: &ToolInvocationId,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
@@ -282,6 +277,7 @@ impl WorkflowRuntime {
             )
         })?;
         self.read_model.node(node, |view| {
+            view.bash_deadline = None;
             view.invocation = Some(id.clone());
             view.tool_id = Some(definition.id.clone());
         });
@@ -310,6 +306,15 @@ impl WorkflowRuntime {
                             })?;
                     }
                     if started {
+                        if let Some(requested) = command_timeout {
+                            let limit = super::fixed_bash::deadline(
+                                context.native.leaf_policy,
+                                requested,
+                                context.ancestor_remaining(cancellation),
+                            );
+                            self.read_model
+                                .node(node, |view| view.bash_deadline = Some(limit));
+                        }
                         waiting(if definition.name == crate::tools::ASK_USER_TOOL_NAME {
                             WorkflowWait::Questionnaire
                         } else {
@@ -339,9 +344,7 @@ impl WorkflowRuntime {
                 }
                 Ok((settled.result, confirmed))
             }
-            Err(LeafInvocationError::Rejected(error)) => {
-                Ok((terminal(ToolExecutionStatus::Failed { error }), true))
-            }
+            Err(LeafInvocationError::Rejected(error)) => Err(WorkflowRunError::InvalidValue(error)),
             Err(LeafInvocationError::Unavailable(error)) => {
                 Err(WorkflowRunError::IdentityChanged(error))
             }
@@ -490,6 +493,25 @@ pub(super) fn tool_result_schema(result: &WorkflowToolResult) -> Value {
     }
 }
 
+pub(super) fn validate_provider_output(
+    definition: &ToolDefinition,
+    result: &ToolExecutionResult,
+) -> Result<(), WorkflowRunError> {
+    let Some(schema) = crate::tools::mcp::structured_output(definition) else {
+        return Ok(());
+    };
+    let mut parts = result.content.iter().filter_map(|part| match part {
+        ToolResultContent::Json { value } => Some(value),
+        _ => None,
+    });
+    let (Some(value), None) = (parts.next(), parts.next()) else {
+        return Err(WorkflowRunError::InvalidValue(
+            "Expected one structured result from the provider".into(),
+        ));
+    };
+    execution::validate_commit(schema, value)
+}
+
 pub(super) fn tool_result_project(
     result: &WorkflowToolResult,
     execution: &crate::tools::types::ToolExecutionResult,
@@ -521,6 +543,16 @@ pub(super) fn tool_result_project(
         }
         WorkflowToolResult::Text {} => {
             let mut text = String::new();
+            if execution.deliveries.is_empty()
+                && !execution
+                    .content
+                    .iter()
+                    .any(|part| matches!(part, ToolResultContent::Text(_)))
+            {
+                return Err(WorkflowRunError::InvalidValue(
+                    "Tool result has no text part".into(),
+                ));
+            }
             for part in &execution.content {
                 if let ToolResultContent::Text(block) = part {
                     if !text.is_empty() {

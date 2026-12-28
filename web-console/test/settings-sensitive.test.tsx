@@ -87,6 +87,7 @@ it('S1-15 a Provider credential is never read back from a shadowed definition', 
   const s = cfg3Client(); redactedSources(s);
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'Workspace A')} host={cfg3Host(s)} />);
   await settingsReady();
+  await openSettingsPage('Models');
   enableWorkspaceCustomization();
   await openResourceRow('transport');
   const dialog = screen.getByRole('region', { name: 'Settings' });
@@ -118,7 +119,7 @@ it('S1-15 an MCP literal environment value is never projected back into its edit
   const s = cfg3Client(); redactedSources(s);
   render(<SettingsSurface client={s.client} target={userSettingsTarget} host={cfg3Host(s)} />);
   await settingsReady();
-  await openSettingsPage('Extensions');
+  await openSettingsPage('Tools & Permissions');
   await openResourceModule('mcp');
   await openResourceRow('search');
   expect(screen.queryByRole('group', { name: 'Literal environment' })).toBeNull();

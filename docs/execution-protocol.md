@@ -7,7 +7,7 @@ recovery, Client-owned storage and stdio MCP, and streamed Hosted reception.
 See [the installation guide](installation.md) for
 package contents and startup commands.
 
-## Machine admission in v25
+## Machine admission in v26
 
 Revision 25 adds managed Workspace operations to the machine lane. Upgrade both sides together.
 
@@ -49,27 +49,30 @@ independently of data delivery.
 `ListDirectory` and `CreateDirectory` take absolute paths in the authenticated
 Client's filesystem and require only the machine pair. Listings contain up to
 1,000 directories total. Sorted visible matches come first, and sorted hidden
-matches fill the remaining slots. Listings include HOME, breadcrumbs, the full
+matches fill the remaining slots. Listings include device and inode, HOME, breadcrumbs, the full
 number of hidden matches, and a flag indicating whether the count or byte limit
 shortened the result. Filtering runs across the full scan. Directory paths and
 entry names use the protocol's UTF-8 JSON strings. Existing Session enrollment
 opens its initial context during App Server admission. The Product Host management socket uses
-`rustx.product-host.workspace-picker.v3`. The Server persists workspace
+`rustx.product-host.workspace-picker.v4`. The Server persists workspace
 registrations by environment and resolves settings and catalog requests on a
 shared Client context, including before Session creation. `rustx.toml`,
 `AGENTS.md`, and `.agents` remain Client files. Workspace instruction
 capture resolves contained links on the Client and watches their dependencies.
 Machine enrollment, workspace registration, and Session admission are independent. See the [machine Client ADR](execution-client-machine-model.md).
 
-Execution protocol revision 25 adds `MachineRequest::Workspace` on the
+Execution protocol revision 26 uses `MachineRequest::Workspace` on the
 authenticated machine lane. `Inspect` returns the authored relative paths,
-a SHA-256 digest covering paths, executable bits and bytes, and the Workspace
-configuration for private native validation. The Product Host receives only
-the paths and digest. `Stage` writes reviewed files under an owner-only
-`workspaces` directory in the Client's User root. It checks the original
-directory identity, the review digest and the staged files. Blank creation
-uses an empty digest and no source. `Publish` verifies the staged device and
-inode and atomically renames the directory to its reserved UUIDv7 name
+a SHA-256 digest covering the Python omission flag, paths, executable bits and bytes, and the Workspace
+configuration for private native validation. The Product Host receives the
+paths and digest, existing User source paths and setup warnings. Only plugin
+manifests travel with a template. Managed Python tools stay behind.
+`Stage` writes reviewed files into a private directory in the selected parent
+or the default `workspaces` directory under the Client's User root. It checks
+the selected parent's device and inode, the source identity, the review digest
+and the staged files. Blank creation uses an empty digest and no source.
+`Publish` rechecks the parent, template revision and staged identity before
+atomically renaming the directory to its reserved UUIDv7 name
 without replacement. A retry verifies the same published identity and digest.
 `Delete` moves the selected directory to a private name and verifies its
 identity again before recursive removal. A retry can finish that removal.
@@ -1401,7 +1404,7 @@ never reopens.
 
 ### Host chunked results
 
-App Server v104 includes `uploadScope` on each delivered `item/tool/call`.
+App Server v106 includes `uploadScope` on each delivered `item/tool/call`.
 A Host combines that scope with the callback request ID, thread, turn, tool
 call and its own `UploadId` to address a candidate. Scope is specific to the
 receiving connection and subscription. Resubscription produces a new scope

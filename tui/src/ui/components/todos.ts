@@ -76,7 +76,7 @@ export function renderTodoInspection(
   deferredTasks?: string,
 ): string {
   if (!composed) {
-    return "The Todo Extension is off for this generation. Set agent.tools.native.todo to direct or code_mode for the next admission.";
+    return "Todo is unavailable for this generation.";
   }
   if (deferredTasks && snapshot !== undefined && visibleTasks(snapshot).length === 0) {
     return deferredTodoNotice(deferredTasks);
@@ -113,7 +113,7 @@ export function renderTodoInspection(
 }
 
 export function deferredTodoRecords(
-  frontiers: readonly import("../../../../protocol/app-server/v104.ts").CollectionFrontier[] | undefined,
+  frontiers: readonly import("../../../../protocol/app-server/v106.ts").CollectionFrontier[] | undefined,
 ): string | undefined {
   const field = frontiers?.find(value => value.domain === "todos.todos");
   return field && BigInt(field.total) > BigInt(field.loaded) ? field.total : undefined;

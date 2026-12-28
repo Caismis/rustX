@@ -1,7 +1,7 @@
 # Fixed keyed parallel checks
 
 Copy `.agents/workflows/parallel_checks.yaml` and
-`.agents/agents/reviewer.toml` into your Workspace. Select your model as
+`.agents/agents/reviewer.md` into your Workspace. Select your model as
 described in [the setup guide](README.md).
 
 Minimum project configuration:
@@ -9,9 +9,6 @@ Minimum project configuration:
 ```toml
 [subagents]
 max_concurrent = 2
-
-[agent]
-workflows = ["parallel_checks"]
 ```
 
 `rustx workflow explain parallel_checks` shows the real Start, two sibling

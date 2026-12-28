@@ -1,6 +1,6 @@
 use super::authoring::RuntimeLayer;
 use super::configuration::{
-    Origin, UserConfigManager,
+    UserConfigManager,
     application::{ApplicationIdentity, UnitApplication},
     capture::parse_layer,
     settings::{SettingsError, SourceTarget},
@@ -12,16 +12,12 @@ use super::plugin_resources::{
 use super::session::SessionPersistentState;
 use super::session_inputs::SessionPluginOverride;
 use super::session_runtime_manager::LocalExecutionEndpoint;
-use crate::capabilities::{
-    CapabilitySourceState, ToolSourceId,
-    selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection},
-};
+use crate::capabilities::{CapabilitySourceState, ToolSourceId};
 use crate::plugins::{
     PluginBindingKey, PluginBoundary, PluginDescriptor, PluginDiagnostic, PluginMcpTransport,
     PluginProvenance, PluginRef,
 };
 use crate::runtime::{
-    agent_profile::AgentSkillSelection,
     configuration_commit::ConfigurationCut,
     identity::{McpServerId, SessionId},
 };
@@ -124,8 +120,6 @@ pub struct PluginInventoryPage {
     pub document_revision: Option<String>,
     pub directory_revision: Option<String>,
     pub session: Option<PluginSessionApplication>,
-    /// Merged root Agent Skill selector at this scope. Null means unavailable.
-    pub skill_selection_mode: Option<PluginSelectionMode>,
     pub diagnostics: Vec<PluginDiagnostic>,
     pub data: Vec<PluginInventoryItem>,
     pub next_cursor: Option<String>,
@@ -151,8 +145,6 @@ pub struct PluginInventoryEntry {
     pub relationship: PluginRelationship,
     pub shadowed_scopes: Vec<PluginBindingScope>,
     pub desired_enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub root: Option<super::plugin_resources::PluginRootPolicy>,
     pub effective_ref: Option<PluginRef>,
     pub authored: Option<PluginPackageLayer>,
     pub local_override: Option<SessionPluginOverride>,
@@ -222,15 +214,6 @@ pub enum PluginApplicationState {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum PluginSelectionMode {
-    Absent,
-    Disabled,
-    All,
-    Exact,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginComponent {
@@ -257,8 +240,9 @@ pub enum PluginComponent {
         raw_server: String,
         transport: PluginTransport,
         runs_on: PluginMachine,
-        selection: Option<Box<SourcePolicyDocument>>,
-        selection_mode: Option<PluginSelectionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection: Option<std::collections::BTreeSet<String>>,
+        resources: bool,
         preparation: PluginPreparation,
         preparation_diagnostic: Option<String>,
         tool_count: usize,
@@ -306,7 +290,7 @@ struct AdoptedPluginObservation {
 
 #[derive(Clone, PartialEq)]
 enum AdoptedPlugin {
-    Enabled(PluginRef, super::plugin_resources::PluginRootPolicy),
+    Enabled(PluginRef),
     Disabled,
 }
 
@@ -339,10 +323,9 @@ impl AdoptedPlugins {
 
 fn adopted_plugin(binding: &PluginBinding) -> Option<AdoptedPlugin> {
     match &binding.state {
-        PluginBindingState::Enabled(plugin) => Some(AdoptedPlugin::Enabled(
-            plugin.provenance.reference.clone(),
-            plugin.root,
-        )),
+        PluginBindingState::Enabled(plugin) => {
+            Some(AdoptedPlugin::Enabled(plugin.provenance.reference.clone()))
+        }
         PluginBindingState::Disabled => Some(AdoptedPlugin::Disabled),
         _ => None,
     }
@@ -369,7 +352,6 @@ pub(crate) struct PluginInventory {
     pub document: Option<PluginDocument>,
     authority: PluginObservation,
     scope: PluginBindingScope,
-    agent: Option<super::authoring::AgentProfileLayer>,
     session: Option<PluginSessionCut>,
     local_authoring: BTreeMap<PluginBindingKey, PluginPackageLayer>,
     pub revision: String,
@@ -522,36 +504,6 @@ impl UserConfigManager {
         } else {
             PluginBindingSet::resolve(&catalogs, &user_packages, &workspace_packages, overrides)
         };
-        let mut merged = user.layer.clone();
-        if let Some(doc) = &workspace {
-            let base = target
-                .workspace()
-                .expect("workspace document scope")
-                .to_path_buf();
-            merged.overlay(
-                doc.layer.clone(),
-                &Origin::Workspace {
-                    document: base.join("rustx.toml"),
-                    base,
-                },
-                &mut BTreeMap::new(),
-            );
-        }
-        if let Some(session) = &session
-            && let Some(config) = &session.settings.session_config
-        {
-            let document = PathBuf::from(super::session_inputs::CONFIG_DOCUMENT);
-            if let Ok(layer) = parse_layer(&document, config.0.as_bytes(), true) {
-                merged.overlay(
-                    layer,
-                    &Origin::Session {
-                        document,
-                        base: session.settings.cwd.clone(),
-                    },
-                    &mut BTreeMap::new(),
-                );
-            }
-        }
         let user_revision = user.revision.clone();
         let workspace_revision = workspace.as_ref().map(|doc| doc.revision.clone());
         let document = match scope {
@@ -606,13 +558,12 @@ impl UserConfigManager {
             document,
             authority,
             scope,
-            agent: (!unavailable).then_some(merged.agent).flatten(),
             session,
             local_authoring,
             revision,
+            refresh_revision,
             directory_revision,
             installation_revisions,
-            refresh_revision,
         })
     }
 }
@@ -765,13 +716,6 @@ impl PluginInventory {
             data.push(item);
             bytes += size;
         }
-        let skill_selection_mode = self.selection_observed().then(|| {
-            match self.agent.as_ref().and_then(|agent| agent.skills.as_ref()) {
-                None => PluginSelectionMode::Absent,
-                Some(AgentSkillSelection::All) => PluginSelectionMode::All,
-                Some(AgentSkillSelection::Exact(_)) => PluginSelectionMode::Exact,
-            }
-        });
         Ok(PluginInventoryPage {
             target: request.target,
             authority: self.authority,
@@ -779,7 +723,6 @@ impl PluginInventory {
             document_revision: self.document.map(|doc| doc.revision),
             directory_revision: self.directory_revision,
             session: self.session.map(|session| session.view),
-            skill_selection_mode,
             diagnostics: self
                 .catalogs
                 .user
@@ -871,7 +814,7 @@ impl PluginInventory {
             .map(|_| PluginBindingScope::Session)
             .or_else(|| binding.map(|binding| binding.candidate.scope()));
         let effective_ref = binding.and_then(|binding| match adopted_plugin(binding) {
-            Some(AdoptedPlugin::Enabled(reference, _)) => Some(reference),
+            Some(AdoptedPlugin::Enabled(reference)) => Some(reference),
             _ => None,
         });
         let relationship = match binding.map(|binding| &binding.state) {
@@ -911,16 +854,11 @@ impl PluginInventory {
             },
             |choice| matches!(choice, SessionPluginOverride::Bind(_)),
         );
-        let root = binding.and_then(|b| match &b.state {
-            PluginBindingState::Enabled(p) => Some(p.root),
-            _ => None,
-        });
         PluginInventoryEntry {
-            root,
             binding: key.clone(),
             owner,
             relationship,
-            desired_enabled: desired_enabled && root.is_none_or(|policy| policy.enabled),
+            desired_enabled,
             effective_ref,
             local_override,
             authored: self.local_authoring.get(key).cloned(),
@@ -1019,7 +957,6 @@ impl PluginInventory {
             .session
             .as_ref()
             .and_then(|session| session.adopted.as_ref());
-        let authored = self.agent.as_ref();
         if skills {
             return descriptor
                 .skills
@@ -1040,10 +977,7 @@ impl PluginInventory {
                     } else if !self.selection_observed() {
                         None
                     } else {
-                        Some(match authored.and_then(|agent| agent.skills.as_ref()) {
-                            None | Some(AgentSkillSelection::All) => true,
-                            Some(AgentSkillSelection::Exact(names)) => names.contains(&name),
-                        })
+                        Some(true)
                     };
                     PluginComponent::Skill {
                         description: preview(&skill.frontmatter.description),
@@ -1125,31 +1059,23 @@ impl PluginInventory {
                             })
                     })
                     .collect::<Vec<_>>();
-                let selection = authored
-                    .and_then(|agent| agent.tools.as_ref())
-                    .and_then(|tools| tools.sources.as_ref()?.get(&source));
-                let selection_mode = self.selection_observed().then_some(match selection {
-                    None => PluginSelectionMode::Absent,
-                    Some(SourcePolicyDocument {
-                        exposure: SourceExposure::Disabled,
-                        ..
-                    }) => PluginSelectionMode::Disabled,
-                    Some(SourcePolicyDocument {
-                        selection: SourceToolSelection::All,
-                        ..
-                    }) => PluginSelectionMode::All,
-                    Some(SourcePolicyDocument {
-                        selection: SourceToolSelection::Exact(_),
-                        ..
-                    }) => PluginSelectionMode::Exact,
-                });
+                let policy =
+                    self.bindings
+                        .bindings
+                        .get(key)
+                        .and_then(|binding| match &binding.state {
+                            PluginBindingState::Enabled(plugin) => {
+                                plugin.mcp.get(&server.raw_server)
+                            }
+                            _ => None,
+                        });
                 std::iter::once(PluginComponent::Mcp {
                     id,
                     raw_server: server.raw_server.clone(),
                     transport,
                     runs_on,
-                    selection: selection.cloned().map(Box::new),
-                    selection_mode,
+                    selection: policy.and_then(|policy| policy.selection.clone()),
+                    resources: policy.is_some_and(|policy| policy.resources),
                     preparation,
                     preparation_diagnostic,
                     tool_count: tools.len(),
@@ -1182,7 +1108,7 @@ fn adopted_reference<'a>(
     key: &PluginBindingKey,
 ) -> Option<&'a PluginRef> {
     match &adopted_plugin_observation(cut, key)?.binding {
-        AdoptedPlugin::Enabled(reference, _) => Some(reference),
+        AdoptedPlugin::Enabled(reference) => Some(reference),
         AdoptedPlugin::Disabled => None,
     }
 }

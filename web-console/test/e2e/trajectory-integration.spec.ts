@@ -1,4 +1,3 @@
-import { choose } from './shell-actions';
 import { savePage } from './shell-actions';
 import{domainOriginalValue}from '../../../protocol/app-server/domain-observation';
 import { followRoot, readApplication, readEffective, readSource } from './source-reading';
@@ -12,7 +11,7 @@ import { returnHome, connectRemote, openSettingsPage } from './shell-actions';
 import { wireProbe } from './wire-probe';
 import { diagnosticCut } from './wire-diagnostics';
 import { captureEvidence } from './screenshot';
-import type { AttachmentTarget, TraceRequestDetail } from '../../../protocol/app-server/v104';
+import type { AttachmentTarget, TraceRequestDetail } from '../../../protocol/app-server/v106';
 
 function immutable(request: TraceRequestDetail) {
   const { usage: _usage, failure: _failure, generation: _generation, ...input } = request;
@@ -40,7 +39,7 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     const trace = async () => (await remote.client.call('session/trace', { target: attachedA.target, limit: 32 }, 'trace')).page;
     const detail = async (record_id: string) => {
       const { page } = await remote.client.call('session/traceHistoryDetail', { session_id: attachedA.target.session_id, node_id: null, record_id }, 'session_trace_history_detail');
-      const value = await domainOriginalValue<import('../../../protocol/app-server/v104').TraceDetail>(page, {
+      const value = await domainOriginalValue<import('../../../protocol/app-server/v106').TraceDetail>(page, {
         current: () => !remote.client.closed,
         page: async (previous, offset) => (await remote.client.call('session/tracePage', { session_id: attachedA.target.session_id, node_id: null, cut: previous.read_cut, domain: previous.domain, offset, limit: 32 }, 'checkpoint_page')).page,
         value: async (previous, item, offset) => (await remote.client.call('session/traceValueRead', { session_id: attachedA.target.session_id, node_id: null, cut: previous.read_cut, domain: previous.domain, item_offset: Number(item.offset), path: [], offset, max_bytes: 65536 }, 'checkpoint_value_chunk')).chunk,
@@ -60,13 +59,9 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     await openSettingsPage(page, 'Agent');
     await settings.getByRole('textbox', { name: 'Global instructions', exact: true }).fill('TRACE_NEW_INSTRUCTIONS');
     await savePage(settings);
-    await openSettingsPage(page, 'Tools & Permissions');
-    await choose(settings, 'Exposure for read', 'Disabled');
-    await savePage(settings);
     const source = await readSource(remote,{kind:'user'});
     expect(source.global_guidance?.authored).toBe('TRACE_NEW_INSTRUCTIONS');
     expect(readFileSync(source.global_guidance!.path, 'utf8')).toBe('TRACE_NEW_INSTRUCTIONS');
-    expect(source.user.authored?.agent?.tools?.native).toHaveProperty('read', 'disabled');
     const application = (id: string) => readApplication(remote, id);
     const waiting = async (id: string) => Object.values((await application(id)).units).some(unit => unit?.status === 'ready');
     await expect.poll(() => waiting(a)).toBe(true);
@@ -76,16 +71,10 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     await expect.poll(() => waiting(a)).toBe(false);
     await expect.poll(async () => (await trace()).records.filter(record => record.kind === 'configuration').length).toBe(1);
     const committed = (await trace()).records.find(record => record.kind === 'configuration')!;
-    expect(committed.configuration).toMatchObject({ reason: 'source', domains: expect.arrayContaining(['instructions', 'tools']), tools: { removed: { names: ['read'], total: 1 } } });
+    expect(committed.configuration).toMatchObject({ reason: 'source', domains: expect.arrayContaining(['instructions']) });
     const { chunk: instructions } = await remote.client.call('conversation/contentRead', { target: attachedA.target, agent_id: null, content_ref: committed.configuration_instructions!, offset: 0, max_bytes: 65_536 }, 'content_chunk');
     expect(instructions.complete).toBe(true);
     expect(Buffer.from(instructions.data_base64, 'base64').toString('utf8')).toContain('TRACE_NEW_INSTRUCTIONS');
-    const { chunk: catalog } = await remote.client.call('conversation/contentRead', { target: attachedA.target, agent_id: null, content_ref: committed.configuration_catalog!, offset: 0, max_bytes: 65_536 }, 'content_chunk');
-    expect(catalog.complete).toBe(true);
-    const affected = JSON.parse(Buffer.from(catalog.data_base64, 'base64').toString('utf8'));
-    expect(affected.skills).toEqual([]);
-    expect(affected.tools).toHaveLength(1);
-    expect(affected.tools[0]).toMatchObject({ name: 'read', change: 'removed', after: null, before: { definition: { name: 'read' } } });
     expect(immutable(await detail(oldRecord.id))).toEqual(before);
     const afterB = await readEffective(remote, attachedB.target);
     expect(afterB.adopted_binding).toBe(bindingB);
@@ -100,35 +89,26 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     const current = (await trace()).records.filter(record => record.kind === 'request').at(-1)!;
     expect(current.request!.request_id).not.toBe(before.request_id);
     expect(current.request!.predecessor).toEqual({ availability: 'available', request_id: before.request_id, request_id_source: null });
-    expect(current.request!.system_prompt.state).toBe('changed'); expect(current.request!.tool_catalog).toBe('changed');
+    expect(current.request!.system_prompt.state).toBe('changed'); expect(current.request!.tool_catalog).toBe('unchanged');
     const after = await detail(current.id);
     expect(after.effective_system_prompt.text).toContain('TRACE_NEW_INSTRUCTIONS');
-    expect(after.tools.some(tool => tool.name === 'read')).toBe(false);
+    expect(after.tools.some(tool => tool.name === 'read')).toBe(true);
     expect(after.previous_system_prompt).toEqual(before.effective_system_prompt);
     expect(immutable(await detail(oldRecord.id))).toEqual(before);
     expect((await f.control('requests')).requests).toHaveLength(2);
     expect(wire.requests.filter(request => request.method === 'configuration/sourceWrite').map(request => request.params.mutation.kind))
-      .toEqual(['global_guidance', 'config']);
+      .toEqual(['global_guidance']);
     expect(wire.requests.filter(request => request.method === 'turn/start')).toHaveLength(0);
     await returnHome(page);
     await remote.client.call('session/detach', { target: attachedA.target }, 'detached');
     await page.locator(`button[data-session-id="${a}"]`).click();
     await page.getByRole('tab', { name: 'Chat', exact: true }).click();
-    const change = page.locator('[data-configuration-change]');
-    await expect(change).toHaveCount(1);
-    await expect(change).toContainText('Tool removed: read');
-    await expect(page.locator('[data-system-change]')).toHaveCount(0);
-    await expect(page.getByText('TRACE_NEW_INSTRUCTIONS')).toHaveCount(0);
-    const turnInput = await page.getByText('After automatic commit', { exact: true }).elementHandle();
-    expect(await change.evaluate((node, input) => !!input && !!(node.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING), turnInput)).toBe(true);
-    await page.screenshot({ path: '/tmp/rustx-configuration-chat-desktop.png' });
-    await page.setViewportSize({ width: 390, height: 844 });
-    await change.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: '/tmp/rustx-configuration-chat-mobile.png' });
-    await page.setViewportSize({ width: 1440, height: 1000 });
+    await expect(page.getByText('After automatic commit', { exact: true })).toBeVisible();
+    await expect(page.locator('[data-configuration-change], [data-system-change]')).toHaveCount(0);
+    await expect(page.getByLabel('Canonical conversation', { exact: true })).not.toContainText('TRACE_NEW_INSTRUCTIONS');
     await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();
     const boundary = page.locator(`[data-display-type="SystemPromptCell"][data-owner="${current.id}"]`);
-    await expect(boundary).toContainText('System Prompt and Tools Updated');
+    await expect(boundary).toContainText('System Prompt Updated');
     await expect(page.locator(`[data-owner="${committed.id}"], [data-timeline-span="configuration"]`)).toHaveCount(0);
     await boundary.click();
     await page.getByRole('tab', { name: 'Diff', exact: true }).click();
@@ -136,8 +116,6 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     await expect(inspector.getByRole('combobox', { name: 'Request options JSON' })).toHaveCount(0);
     await expect(inspector.getByRole('button', { name: 'Read original value', exact: true })).toHaveCount(0);
     await expect(page.getByRole('complementary', { name: 'Event details' }).getByRole('tabpanel')).toContainText('TRACE_NEW_INSTRUCTIONS');
-    await expect(inspector.getByRole('heading', { name: 'Tools', exact: true })).toBeVisible();
-    await expect(inspector.getByRole('tabpanel')).toContainText('-    "name": "read"');
     await captureEvidence(page, 'request-configuration-diff-desktop');
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(inspector.getByRole('tabpanel')).toContainText('TRACE_NEW_INSTRUCTIONS');

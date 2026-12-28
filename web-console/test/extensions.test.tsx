@@ -8,14 +8,13 @@ import {AvailabilityDetail} from '../src/app/resources/shared/AvailabilityDetail
 import {McpPermissionDetail} from '../src/app/resources/shared/McpPermissionDetail';
 import {chooseOption,renderEditor} from './settings-harness';
 import {cfg3Source} from './cfg3-data';
-import type {SourceScope,SourceSettings,WorkflowToolChoice} from '../../protocol/app-server/v104';
+import type {SourceScope,SourceSettings,WorkflowToolChoice} from '../../protocol/app-server/v106';
 afterEach(cleanup);
 const toolChoice = (name: string, description: string): WorkflowToolChoice =>
   ({ name, description, input_schema: {}, result: { type: 'text' } });
 const noop=()=>{};
 const mcpDetail=(source:SourceSettings,scope:SourceScope,name:string)=><>
  <McpEditor source={source} scope={scope} focus={{kind:'mcp',name}} close={noop}/>
- <AvailabilityDetail source={source} scope={scope} revision="cfg-1" family="mcp" name={name}/>
 </>;
 it('MCP authoring is independent of root permissions and keeps its pinned source revision',async()=>{
  const source=cfg3Source();
@@ -27,7 +26,6 @@ it('MCP authoring is independent of root permissions and keeps its pinned source
  const fresh=structuredClone(source);fresh.workspace_mcp!.revision='external';rerender(mcpDetail(fresh,'workspace','search'));
  expect(screen.getByLabelText('Command')).toHaveProperty('value','edited-server');
  expect(writes.mock.calls.every(([mutation])=>mutation.kind==='mcp')).toBe(true);
- expect(screen.getByRole('combobox',{name:'Root Agent exposure for search'})).toBeTruthy();
 });
 it('an open MCP removal confirmation cannot submit after its draft becomes stale', async () => {
  const source = cfg3Source();
@@ -144,23 +142,19 @@ it('authored Workspace MCP tool and permission cards do not show inherited crede
  const workspaceAuthored = { definition: { type: 'stdio' as const, command: 'workspace-server' }, retained_env: [], retained_headers: [] };
  source.workspace_mcp!.authored = { search: workspaceAuthored };
  await renderEditor(<>
-  <McpPermissionDetail source={source} scope="workspace" revision="workspace-1" name="search" />
+  <McpPermissionDetail source={source} scope="workspace" name="search" />
   <ul><McpToolCard tool={{ ...toolChoice('read_note', 'Read note'), annotations: { readOnlyHint: true, openWorldHint: false } }} server="search" authored={workspaceAuthored} revision="mcp-2" /></ul>
  </>, { source, context: source });
  expect(screen.queryByText(/Re-enter these credentials/)).toBeNull();
  expect(screen.getByText('Server hints — Read-only · Closed world')).toBeTruthy();
 });
-it('does not submit an empty exact MCP draft', async () => {
+it('an empty selection keeps resource access and retained credentials', async () => {
   const source = cfg3Source();
-  const tools = [toolChoice('read_note', 'Read note'), toolChoice('search_notes', 'Search notes')];
-  const { writes } = await renderEditor(<AvailabilityDetail source={source} scope="user" revision="user-1" family="mcp" name="notes" tools={tools} />, {
-    source, context: source,
-  });
-  fireEvent.click(screen.getByRole('button', { name: 'Tool selection for notes' }));
-  await chooseOption('Selection', 'Selected tools');
-  expect(screen.getByRole('checkbox', { name: 'read_note' }).getAttribute('aria-checked')).toBe('false');
-  expect(writes).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'read_note' }));
-  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'source_tools', id: 'notes',
-    authored: { exposure: 'disabled', resources: true, selection: ['read_note'] } } }, 'user-1'));
+  const server = { definition: { command: 'notes', resources: true }, retained_env: ['TOKEN'], retained_headers: [] };
+  source.user_mcp.authored = { notes: server };
+  const { writes } = await renderEditor(<AvailabilityDetail source={source} scope="user" name="notes"
+    quick={{ open: true, close: noop }} />, { source, context: source });
+  await chooseOption('Tool selection', 'Selected tools only');
+  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'mcp', id: 'notes',
+    authored: { ...server, definition: { ...server.definition, selection: [] } } }, source.user_mcp.revision));
 });

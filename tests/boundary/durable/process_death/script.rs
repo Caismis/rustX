@@ -86,13 +86,8 @@ async fn script_receipts_survive_process_death() {
 
 fn kill_script(emulator: &ProviderEmulator, gate: &str) -> Lab {
     let lab = Lab::new();
-    let mut doc: toml::Value = toml::from_str(&runtime_json(false, false)).unwrap();
+    let mut doc: toml::Value = toml::from_str(&runtime_json(false)).unwrap();
     doc["providers"]["fixture"]["base_url"] = emulator.openai_base_url().into();
-    doc["agent"]["tools"] = toml::Value::try_from(
-        serde_json::json!({"mode":"code_only","native":{"write":"code_mode"}}),
-    )
-    .unwrap();
-    doc["agent"]["agents"] = toml::Value::Array(vec![]);
     crate::launch_fixture::write_document(
         &lab.root().join("rustx.toml"),
         &toml::to_string_pretty(&doc).unwrap(),
@@ -101,24 +96,17 @@ fn kill_script(emulator: &ProviderEmulator, gate: &str) -> Lab {
         gate,
         "after:script_candidate" | "after:append_canonical_batch"
     ) {
-        use std::io::Write as _;
-        let mut config = std::fs::OpenOptions::new()
-            .append(true)
-            .open(lab.root().join("rustx.toml"))
-            .unwrap();
-        config.write_all(br#"
-[[hooks]]
-id = "admit"
-phase = "pre_tool_use"
+        let hooks = lab.root().join(".test-host/rustx/.agents/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("admit.toml"),br#"phase = "pre_tool_use"
 deadline_seconds = 10
-[hooks.handler]
+[handler]
 type = "command"
 argv = ["/bin/sh", "-c", """cat >/dev/null && echo pre >> hook-count && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"""]
-[[hooks]]
-id = "observe"
-phase = "post_tool_use"
+"#).unwrap();
+        std::fs::write(hooks.join("observe.toml"),br#"phase = "post_tool_use"
 deadline_seconds = 10
-[hooks.handler]
+[handler]
 type = "command"
 argv = ["/bin/sh", "-c", """cat >/dev/null && echo post >> hook-count && printf '%s' '{"version":1,"result":{"decision":"observe"}}'"""]
 "#).unwrap();

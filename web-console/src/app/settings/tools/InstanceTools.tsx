@@ -2,7 +2,7 @@ import { useState, useSyncExternalStore } from 'react';
 import { useReadSnapshot } from '../../useReadSnapshot';
 import { domainItems, domainValue } from '../../../../../protocol/app-server/domain-observation';
 import { checkpointReadCutKey } from '../../../../../protocol/app-server/content-identity';
-import type { AgentInspection, ExecutionPermissionMode, RuntimeClientAgent } from '../../../../../protocol/app-server/v104';
+import type { AgentInspection, ExecutionPermissionMode, RuntimeClientAgent } from '../../../../../protocol/app-server/v106';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
@@ -11,7 +11,7 @@ import { EffectiveTools } from './EffectiveTools';
 
 /** Source settings are prospective. A separate explicit selection reads the
  * attached Session's adopted configuration or child's checkpoint, never the saved Profile. */
-export function InstanceTools({ client, profile, directory }: { client: AppServerClient; profile?: string; directory?: string }) {
+export function InstanceTools({ client, directory }: { client: AppServerClient; directory?: string }) {
   const tx = useTranslation();
   const views = useSyncExternalStore(client.subscribe, () => client.getSnapshot().views);
   const [session, setSession] = useState('');
@@ -24,15 +24,15 @@ export function InstanceTools({ client, profile, directory }: { client: AppServe
     <Choice label={tx('settings:tools-page.session')} value={selected?.id ?? ''} onChange={setSession}
       options={[['', tx('settings:tools-page.select-session')], ...choices.map(view => [view.id, view.summary?.name || view.id] as const)]} />
     {proof && <Button type="button" className="justify-self-start" size="sm" variant="outline" onClick={() => refresh(value => value + 1)}>{tx('resources:refresh')}</Button>}
-    {proof && <AttachedTools key={JSON.stringify([session, proof.generation, proof.target.attachment_id, profile, revision])}
-      client={client} session={session} profile={profile} />}
+    {proof && <AttachedTools key={JSON.stringify([session, proof.generation, proof.target.attachment_id, revision])}
+      client={client} session={session} />}
   </div>;
 }
 
-function AttachedTools({ client, session, profile }: { client: AppServerClient; session: string; profile?: string }) {
+function AttachedTools({ client, session }: { client: AppServerClient; session: string }) {
   const tx = useTranslation();
   const [agentId, setAgent] = useState('');
-  const [children, setChildren] = useState(!!profile);
+  const [children, setChildren] = useState(false);
   const proof = client.getSnapshot().views[session]?.attachmentObservation;
   const listing = children && !agentId;
   const list = useReadSnapshot<{ agents: RuntimeClientAgent[]; failed: boolean }>((signal, publish, previous) => {
@@ -46,7 +46,7 @@ function AttachedTools({ client, session, profile }: { client: AppServerClient; 
       const agents: RuntimeClientAgent[] = [];
       for (;;) {
         const items = await domainItems<RuntimeClientAgent>(page, reader);
-        agents.push(...items.filter(item => !profile || item.agent === profile));
+        agents.push(...items);
         if (page.next_offset == null) break;
         const next = await reader.page(page, Number(page.next_offset));
         if (checkpointReadCutKey(next.read_cut) !== checkpointReadCutKey(page.read_cut) || next.domain !== page.domain
@@ -55,7 +55,7 @@ function AttachedTools({ client, session, profile }: { client: AppServerClient; 
       }
       if (current()) publish({ agents, failed: !agents.length });
     })().catch(() => { if (current()) publish({ agents: previous?.agents ?? [], failed: true }); });
-  }, [client, session, profile, proof], listing);
+  }, [client, session, proof], listing);
   const result = useReadSnapshot<{ inspection: AgentInspection | null; mode: ExecutionPermissionMode; activation?: string } | null>((signal, publish) => {
     if (!proof) return;
     const current = () => !signal.aborted && client.isAttachmentObservationCurrent(session, proof);
@@ -80,12 +80,12 @@ function AttachedTools({ client, session, profile }: { client: AppServerClient; 
       const inspection = await domainValue<AgentInspection | null>(page, client.reads.domainReader(target, current, agentId));
       if (current()) publish({ inspection, mode: checkpoint.snapshot.effective_approval_mode, activation });
     })().catch(() => { if (current()) publish(null); });
-  }, [client, session, profile, proof, agentId, children], !listing);
+  }, [client, session, proof, agentId, children], !listing);
   const failed = listing ? list?.failed : result === null;
   return <>
-    {!profile && <Choice label={tx('settings:tools-page.principal')} value={children ? 'child' : 'root'}
+    <Choice label={tx('settings:tools-page.principal')} value={children ? 'child' : 'root'}
       options={[['root', tx('resources:source-policy.root')], ['child', tx('settings:tools-page.instance')]]}
-      onChange={next => { setChildren(next === 'child'); setAgent(''); }} />}
+      onChange={next => { setChildren(next === 'child'); setAgent(''); }} />
     {children && <Choice label={tx('settings:tools-page.instance')} value={agentId} onChange={setAgent}
       options={[['', tx('settings:tools-page.select-instance')], ...(list?.agents ?? []).map(agent => [agent.agent_id, `${agent.agent} · ${agent.title} · ${agent.agent_id}`] as const)]} />}
     {failed && <p role="status" className="text-xs">{tx('settings:tools-page.no-inspection')}</p>}

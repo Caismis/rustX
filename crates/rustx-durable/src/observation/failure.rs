@@ -56,6 +56,7 @@ pub fn finite_attempt_failure(
                 E::Unsupported { message } => E::Unsupported {
                     message: text(message, &mut deferred),
                 },
+                E::MissingWorkflowOutput => E::MissingWorkflowOutput,
                 E::MalformedToolCallLimit { batches } => {
                     E::MalformedToolCallLimit { batches: *batches }
                 }

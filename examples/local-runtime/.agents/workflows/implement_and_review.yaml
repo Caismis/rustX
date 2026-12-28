@@ -172,6 +172,7 @@ block:
             arguments:
               type: literal
               value:
+                timeout_seconds: 120
                 command: "python3 -I -B - <<'PY'\n\"\"\"Fixed checker. Exit zero means checks ran, not\
                   \ that business checks passed.\"\"\"\nimport contextlib\nimport runpy\nimport sys\n\
                   from pathlib import Path\n\nsource = Path(\"greeting.py\")\nif source.stat().st_size\

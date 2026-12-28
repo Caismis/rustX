@@ -201,7 +201,8 @@ impl ResourceNode<'_> {
             Self::ShadowedSkill(_) | Self::SourceEntry(_) | Self::SourceIdentity(_) => 2,
             Self::Workflow(v) => match v {
                 crate::runtime::capability_inspection::WorkflowInspection::Enabled => 1,
-                crate::runtime::capability_inspection::WorkflowInspection::Disabled(_) => 2,
+                crate::runtime::capability_inspection::WorkflowInspection::Unprepared(_)
+                | crate::runtime::capability_inspection::WorkflowInspection::Disabled(_) => 2,
             },
             Self::WorkflowDiagnostics(v) => v.len(),
             Self::ToolOrigin(v) => match v {
@@ -604,11 +605,15 @@ fn metadata_child<'a>(
             (crate::runtime::capability_inspection::WorkflowInspection::Enabled, 0) => {
                 Some((Some("status"), Node::Text("enabled")))
             }
+            (crate::runtime::capability_inspection::WorkflowInspection::Unprepared(_), 0) => {
+                Some((Some("status"), Node::Text("unprepared")))
+            }
             (crate::runtime::capability_inspection::WorkflowInspection::Disabled(_), 0) => {
                 Some((Some("status"), Node::Text("disabled")))
             }
             (
-                crate::runtime::capability_inspection::WorkflowInspection::Disabled(diagnostics),
+                crate::runtime::capability_inspection::WorkflowInspection::Unprepared(diagnostics)
+                | crate::runtime::capability_inspection::WorkflowInspection::Disabled(diagnostics),
                 1,
             ) => Some((Some("diagnostics"), Node::WorkflowDiagnostics(diagnostics))),
             _ => None,

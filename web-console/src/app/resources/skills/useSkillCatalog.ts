@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import type {SkillDescriptor,SourceScope,SourceSettings,SourceTarget,WorkspaceCatalogAuthority} from '../../../../../protocol/app-server/v104';
+import type {SkillDescriptor,SkillDiagnostic,SourceScope,SourceSettings,SourceTarget,WorkspaceCatalogAuthority} from '../../../../../protocol/app-server/v106';
 import type {AppServerClient} from '../../../client/app-server';
 import {RpcFailure} from '../../../client/errors';
 
@@ -8,7 +8,7 @@ export function useSkillCatalog(client:AppServerClient|undefined,source:SourceSe
  const directory=scope==='workspace'&&target?.kind==='workspace'?target.directory:undefined;
  const session=scope==='workspace'?executionSession:undefined;
  const generation=client?.getSnapshot().generation;
- const [result,setResult]=useState<{source?:SourceSettings;scope:SourceScope;directory?:string;session?:string;generation:number;refresh:number;skills:SkillDescriptor[];authority?:WorkspaceCatalogAuthority;clientAuthority?:boolean;error?:string}>();
+ const [result,setResult]=useState<{source?:SourceSettings;scope:SourceScope;directory?:string;session?:string;generation:number;refresh:number;skills:SkillDescriptor[];diagnostics?:SkillDiagnostic[];authority?:WorkspaceCatalogAuthority;clientAuthority?:boolean;error?:string}>();
  useEffect(()=>{
   if(!enabled||!client||(scope==='workspace'&&!directory))return;
   let alive=true;
@@ -18,17 +18,19 @@ export function useSkillCatalog(client:AppServerClient|undefined,source:SourceSe
   let authority:WorkspaceCatalogAuthority|undefined;
   void (async()=>{
    const skills:SkillDescriptor[]=[];
+   let diagnostics:SkillDiagnostic[]=[];
    let offset=0,revision:string|undefined;
    do {
     const {page,authority:pageAuthority}=await client.request({method:'skills/list',params:{target,execution_session:session,offset,limit:32,expected_revision:revision}},'skills',undefined,current);
     if(!current())return;
     if(authority&&authority!==pageAuthority)throw new Error('Workspace catalog authority changed during pagination');
     authority=pageAuthority;
+    diagnostics=page.diagnostics;
     revision=page.revision;skills.push(...page.data);
     if(page.next_offset==null)break;
     offset=page.next_offset;
    } while(current());
-   if(current())setResult({source,scope,directory,session,generation,refresh,skills,authority});
+   if(current())setResult({source,scope,directory,session,generation,refresh,skills,diagnostics,authority});
   })().catch(error=>{
     if (!current()) return;
     setResult(previous => {

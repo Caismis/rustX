@@ -13,7 +13,7 @@ import { traceTool, toolDetail } from './trace-fixture';
 afterEach(cleanup);
 const tx = translator('en');
 it('covers every fixed native registration, optional Todo and the discovered Workflow family', () => {
-  const names = new Set(['ask_user_question', 'present', 'subagent', 'todo_write']);
+  const names = new Set(['ask_user_question', 'present', 'agent__spawn', 'todo_write']);
   for (const module of ['read', 'write', 'edit', 'find', 'ls', 'grep', 'bash']) {
     const source = readFileSync(resolve(process.cwd(), `../src/tools/native/${module}${['find', 'ls'].includes(module) ? '' : '/mod'}.rs`), 'utf8');
     const name = source.match(/const NAME: &str = "([^"]+)"/u)?.[1];
@@ -98,4 +98,11 @@ it('Trace overview shows the same Job output; Result retains the original JSON w
   ui.rerender(<TrajectoryInspector {...props} facet="output"/>);
   expect(ui.getByRole('tree', { name: 'Result JSON' })).toBeTruthy();
   expect(ui.container.querySelector('[data-tool-details]')).toBeNull();
+});
+
+it('separates a successful output read from a nonzero command exit', () => {
+  const details = recordedToolDetails('tool-job_output', [{ type: 'json', value: {
+    ...jobResult, job: { ...jobResult.job, status: 'failed', exit_code: 7 },
+  } }], tx);
+  expect(details?.items?.[0].badge).toMatchObject({ label: 'failed · Exit 7', tone: 'error' });
 });

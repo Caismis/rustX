@@ -2,21 +2,21 @@ import { expect, test } from '@playwright/test';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppServerHost } from '../../../tui/src/app-server/host';
-import { startupWait } from '../../../tui/test/support/mcp-startup-gate';
-import { startupToolSchema, mcpHttpStartupGate, startHttpMcpPeer } from './http-mcp-startup-gate';
+import { rootToolNames, startupWait } from '../../../tui/test/support/mcp-startup-gate';
+import { mcpHttpStartupGate, startHttpMcpPeer } from './http-mcp-startup-gate';
 import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { chooseWorkspace, connectRemote, connectionAction, newSubagent, openResourceModule } from './shell-actions';
 import { wireProbe } from './wire-probe';
 
-test('first Send acknowledges creation during Session-owned MCP discovery and sends the exact tools', async ({ page }) => {
+test('first Send acknowledges creation during required Hook MCP discovery and sends the exact tools', async ({ page }) => {
   const fixture = await startDogfood('mcp_startup');
   const cancellation = new AbortController();
   page.once('close', () => cancellation.abort(new Error('Browser test retired')));
   let ownedGate: Awaited<ReturnType<typeof mcpHttpStartupGate>> | undefined;
   let passed = false;
   try {
-    const gate = await mcpHttpStartupGate(fixture.workspaceA, cancellation.signal);
+    const gate = await mcpHttpStartupGate(join(fixture.fixtureHome, 'rustx'), cancellation.signal);
     ownedGate = gate;
     const wire = await wireProbe(page);
     wire.holdNext('thread/start');
@@ -55,8 +55,7 @@ test('first Send acknowledges creation during Session-owned MCP discovery and se
     await fixture.gate('startup-request');
     const requests = (await fixture.control('requests')).requests;
     expect(requests).toHaveLength(1);
-    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo', 'fleet_create']);
-    expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
+    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort()).toEqual(rootToolNames);
     expect(gate.calls).toBe(1);
     expect(wire.requests.filter(row => row.method === 'thread/start')).toHaveLength(1);
     expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(1);
@@ -79,7 +78,7 @@ test('MCP and Agent catalogs open without a Session or discovery until a source 
   let peer: Awaited<ReturnType<typeof mcpHttpStartupGate>> | undefined;
   let passed = false;
   try {
-    const gate = await mcpHttpStartupGate(fixture.workspaceA, cancellation.signal);
+    const gate = await mcpHttpStartupGate(join(fixture.fixtureHome, 'rustx'), cancellation.signal);
     peer = gate;
     const wire = await wireProbe(page);
     await routeWorkspaceHost(page, fixture);
@@ -89,19 +88,11 @@ test('MCP and Agent catalogs open without a Session or discovery until a source 
     await expect(mcp.getByRole('listitem', { name: 'startup', exact: true })).toBeVisible();
     const agents = await openResourceModule(page, 'subagents', 'Workspace A');
     const form = await newSubagent(agents, 'catalog-reader');
-    await form.getByRole('button', { name: 'Resources' }).click();
-    await form.getByRole('switch', { name: 'MCP servers inherit from main agent' }).click();
-    const load = form.getByRole('button', { name: 'startup', exact: true });
-    await expect(load).toBeVisible();
+    await form.getByRole('button', { name: 'Capabilities' }).click();
+    await form.getByRole('switch', { name: 'Inherit capabilities' }).click();
+    await expect(form.getByRole('checkbox', { name: 'Use inherited extensions' })).toBeVisible();
+    await expect(form.getByRole('button', { name: 'Load tool catalog' })).toHaveCount(0);
     expect(gate.counts).toMatchObject({ sessions: 0, initializations: 0, lists: 0 });
-    expect(wire.requests.filter(row => row.method === 'thread/start')).toHaveLength(0);
-
-    await load.click();
-    await form.getByRole('button', { name: 'Load tool catalog' }).click();
-    await startupWait(() => gate.reached, cancellation.signal);
-    gate.release();
-    await expect(form.getByRole('switch', { name: 'startup · startup_echo', exact: true })).toBeVisible();
-    expect(gate.counts).toMatchObject({ initializations: 1, lists: 1 });
     expect(wire.requests.filter(row => row.method === 'thread/start')).toHaveLength(0);
     expect((await fixture.control('requests')).requests).toEqual([]);
     passed = true;
@@ -120,7 +111,7 @@ test('Workspace revocation after the first-Send receipt preserves creation and r
   let native: AppServerHost | undefined;
   let passed = false;
   try {
-    const gate = await mcpHttpStartupGate(fixture.workspaceA, cancellation.signal);
+    const gate = await mcpHttpStartupGate(join(fixture.fixtureHome, 'rustx'), cancellation.signal);
     ownedGate = gate;
     const wire = await wireProbe(page);
     wire.holdNext('thread/start');
@@ -161,19 +152,17 @@ test('Workspace revocation after the first-Send receipt preserves creation and r
 });
 
 for (const destination of ['existing', 'new'] as const) test(destination === 'existing'
-  ? 'Direct Exact timeout rejects an existing Conversation through six cold attachment waits and recovers on retry'
+  ? 'Required Hook MCP timeout releases only the submitted Conversation through six cold attachment waits'
   : 'first Send to a new Conversation reaches Native through six cold attachment waits', async ({ page }, testInfo) => {
   const fixture = await startDogfood('mcp_startup');
   const cancellation = new AbortController();
   page.once('close', () => cancellation.abort(new Error('Browser test retired')));
-  const gates: Awaited<ReturnType<typeof mcpHttpStartupGate>>[] = [];
+  let ownedGate: Awaited<ReturnType<typeof mcpHttpStartupGate>> | undefined;
   let native: AppServerHost | undefined;
   let passed = false;
   try {
-    const coldGate = await mcpHttpStartupGate(fixture.workspaceA, cancellation.signal);
-    gates.push(coldGate);
-    const submissionGate = destination === 'new' ? await mcpHttpStartupGate(fixture.workspaceB, cancellation.signal) : coldGate;
-    if (submissionGate !== coldGate) gates.push(submissionGate);
+    const coldGate = await mcpHttpStartupGate(join(fixture.fixtureHome, 'rustx'), cancellation.signal);
+    ownedGate = coldGate;
     if (destination === 'existing') appendFileSync(join(fixture.workspaceA, 'rustx.toml'), '\n[mcp_startup_policy]\nwait_timeout_seconds = 1\n');
     const activeNative = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     native = activeNative;
@@ -199,9 +188,12 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
     for (const [index, session] of sessions.slice(1).entries()) {
       await page.locator(`button[data-session-id="${session.id}"]`).click();
       await expect.poll(resumes).toEqual(threadIds.slice(0, index + 2));
+      await expect.poll(() => coldGate.pendingLists).toEqual(threadIds.slice(0, index + 2).map(() => 1));
     }
     await expect.poll(async () => (await activeNative.client.call('server/diagnostics', {}, 'diagnostics')).snapshot.loading).toBe(6);
-    expect(coldGate.counts).toMatchObject({ sessions: 1, initializations: 1, lists: 1, completedLists: 0 });
+    await expect.poll(() => coldGate.counts).toMatchObject({
+      sessions: sessions.length, initializations: sessions.length, lists: sessions.length, completedLists: 0,
+    });
     expect(wire.responses.filter(row => row.method === 'thread/resume')).toHaveLength(0);
     expect(wire.requests.filter(row => row.method === 'session/submissionIntent')).toHaveLength(0);
     expect((await fixture.control('requests')).requests).toHaveLength(0);
@@ -230,56 +222,29 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
       expect(wire.requests.find(row => row.method === 'thread/start')!.params.submission).toBeTruthy();
     }
     if (destination === 'new') {
-      await startupWait(() => submissionGate.reached, cancellation.signal);
-      expect(submissionGate.counts).toMatchObject({ sessions: 1, lists: 1, completedLists: 0 });
+      await expect.poll(() => coldGate.pendingLists).toEqual([...sessions.map(() => 1), 1]);
       expect((await fixture.control('requests')).requests).toEqual([]);
-      submissionGate.release();
+      coldGate.releaseSession(sessions.length);
     }
     const intentMethod = destination === 'new' ? 'thread/start' : 'session/submissionIntent';
     const acknowledged = () => wire.responses.findIndex(row => row.method === intentMethod && row.result);
     await expect.poll(acknowledged).toBeGreaterThanOrEqual(0);
     const intent = acknowledged();
     if (destination === 'existing') {
-      await expect(wire.attachedTarget(selected.id)).rejects.toThrow(/startup.*first-submission wait deadline/);
-      const refused = wire.requests.find(row => row.method === 'thread/resume' && row.params.threadId === selected.active_conversation_id)!;
-      const responses = wire.responses.filter(row => row.method === 'thread/resume');
-      expect(responses).toHaveLength(1);
-      expect(responses[0]).toMatchObject({ id: refused.id, result: undefined });
-      expect(intent).toBeLessThan(wire.responses.indexOf(responses[0]!));
-      expect(wire.requests.filter(row => row.method === 'turn/start')).toEqual([]);
-      const requestsAtRefusal = (await fixture.control('requests')).requests;
-      expect(requestsAtRefusal).toEqual([]);
-      await testInfo.attach('provider-requests-at-timeout', { body: JSON.stringify(requestsAtRefusal), contentType: 'application/json' });
+      const target = await wire.attachedTarget(selected.id);
+      expect(target.conversation_id).toBe(selected.active_conversation_id);
+      await expect.poll(() => coldGate.pendingLists).toEqual([...sessions.slice(1).map(() => 1), 0]);
     }
-    expect(coldGate.counts).toMatchObject({ sessions: 1, lists: 1, completedLists: 0 });
-    expect(coldGate.events.map(event => event.kind)).toEqual(['D', 'I', 'L']);
-    if (destination === 'existing') {
-      coldGate.release();
-      await wire.attachedTarget(sessions[0].id);
-      expect(coldGate.counts).toMatchObject({ sessions: 1, lists: 1, completedLists: 1 });
-      expect((await fixture.control('requests')).requests).toEqual([]);
-      await page.getByRole('button', { name: 'Open Session', exact: true }).click();
-      await expect.poll(() => wire.requests.filter(row => row.method === 'thread/resume'
-        && row.params.threadId === selected.active_conversation_id).length).toBe(2);
-      const recovered = await wire.attachedTarget(selected.id);
-      expect(recovered.conversation_id).toBe(selected.active_conversation_id);
-      expect(wire.requests.filter(row => row.method === 'turn/start')).toEqual([]);
-      expect((await fixture.control('requests')).requests).toEqual([]);
-      await page.getByRole('button', { name: 'Discard first-submission draft', exact: true }).click();
-      await page.getByRole('textbox', { name: 'Message', exact: true }).fill('mcp startup after explicit recovery');
-      await page.getByRole('button', { name: 'Send', exact: true }).click();
-    }
+    if (destination === 'new') await expect.poll(() => coldGate.pendingLists).toEqual([...sessions.map(() => 1), 0]);
     await fixture.gate('startup-request');
     const requests = (await fixture.control('requests')).requests;
     expect(requests).toHaveLength(1);
-    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo', 'fleet_create']);
-    expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
-    expect(submissionGate.counts).toMatchObject({ lists: 1, completedLists: 1 });
-    if (destination === 'existing') {
-      expect(JSON.stringify(requests[0].body)).toContain('mcp startup after explicit recovery');
-      expect(JSON.stringify(requests[0].body)).not.toContain('mcp startup under saturated attachments');
-    }
-    if (destination === 'new') {
+    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort()).toEqual(rootToolNames);
+    expect(coldGate.counts).toMatchObject(destination === 'existing'
+      ? { lists: sessions.length, completedLists: 0 }
+      : { lists: sessions.length + 1, completedLists: 1 });
+    expect(JSON.stringify(requests[0].body)).toContain('mcp startup under saturated attachments');
+    {
       const resumeResponses = wire.responses.filter(row => row.method === 'thread/resume');
       expect(resumeResponses).toHaveLength(1);
       expect(resumeResponses[0]!.result.target).toMatchObject({ session_id: selected.id, conversation_id: selected.active_conversation_id });
@@ -295,7 +260,7 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
     throw error;
   } finally {
     cancellation.abort(new Error('Browser test settled'));
-    try { await Promise.all(gates.map(gate => gate.close())); }
+    try { await ownedGate?.close(); }
     finally {
       try { await page.close(); await native?.shutdown(); }
       finally { await fixture.stop(passed); }
@@ -315,9 +280,10 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     ownedGate = gate;
     const userAgents = join(fixture.fixtureHome, 'rustx/.agents');
     mkdirSync(userAgents, { recursive: true });
-    writeFileSync(join(userAgents, 'mcp.toml'), `[mcp_servers.startup]\nurl = "${gate.url}"\n`);
-    writeFileSync(join(fixture.workspaceA, 'rustx.toml'), '[agent.tools]\nmode = "direct"\nnative = {}\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
-    appendFileSync(fixture.settings, '\n[app_server]\nidle_grace_seconds = 0.001\n\n[[hooks]]\nid = "observe-echo"\nphase = "post_tool_use"\ndeadline_seconds = 1\nhandler = { type = "mcp_tool", server = "startup", tool = "startup_echo", arguments = {} }\n');
+    writeFileSync(join(userAgents, 'mcp.toml'), `[mcp_servers.startup]\nselection = ["startup_echo"]\nurl = "${gate.url}"\n`);
+    appendFileSync(fixture.settings, '\n[app_server]\nidle_grace_seconds = 0.001\n');
+    mkdirSync(join(userAgents, 'hooks'), { recursive: true });
+    writeFileSync(join(userAgents, 'hooks/observe-echo.toml'), 'phase = "post_tool_use"\ndeadline_seconds = 1\nhandler = { type = "mcp_tool", server = "startup", tool = "startup_echo", arguments = {} }\n');
     const activeNative = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     native = activeNative;
     // Use the native residency signal to observe physical idle eviction.
@@ -363,8 +329,7 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     await fixture.gate('startup-request');
     const requests = (await fixture.control('requests')).requests;
     expect(requests).toHaveLength(1);
-    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo', 'fleet_create']);
-    expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
+    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort()).toEqual(rootToolNames);
     expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(1);
     const nextTarget = wire.responses.filter(row => row.method === 'thread/resume')[1]!.result.target;
     expect(nextTarget.conversation_id).toBe(firstTarget.conversation_id);

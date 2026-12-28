@@ -19,6 +19,7 @@ mod hosted;
 mod model_catalog;
 mod projection;
 mod schedule;
+mod session_methods;
 mod status;
 mod upload;
 mod workflows;

@@ -95,7 +95,7 @@ struct AskUserQuestionInput {
         skip_serializing_if = "Option::is_none"
     )]
     header: Option<String>,
-    /// Optional choices with distinct labels. Omit for free text. Custom input is always available.
+    /// Distinct choices. Custom input remains available.
     #[serde(
         default,
         deserialize_with = "non_null",
@@ -214,7 +214,7 @@ pub(super) fn definition() -> ToolDefinition {
         }}},"required":["answers"]}).into()),
         id: crate::runtime::identity::ToolId::new("tool-ask-user"),
         name: ASK_USER_NAME.to_owned(),
-        description: "Ask the user for missing information or a choice and wait for their response. Use a unique id for each question. Omit options for free text. Answers contain id, selected labels and optional custom text. An empty selection without custom text means the user skipped the question. Do not treat a skip as approval or insist on asking again.".to_owned(),
+        description: "Ask for missing input. Omit options for free text. Mark a suggested choice with (Recommended). Answers preserve labels. No selection or custom text means skipped, never approval.".to_owned(),
         input_schema: input_schema::<AskUserInput>(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,

@@ -1,9 +1,10 @@
+import { ContextFields } from '../tools/ContextFields';
 import { useTranslation } from '../../../locale/react';
 import { useCallback, useState, type ReactNode } from 'react';
 import type {
   RuntimeLayer, SourceMutation, SourceScope, SourceSettings, SubagentsLayer,
   TimeoutLayer, ToolDeadlineLayer,
-} from '../../../../../protocol/app-server/v104';
+} from '../../../../../protocol/app-server/v106';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageTransactionFooter, UnitForm, usePageTransaction } from '../forms/bridge';
@@ -122,14 +123,16 @@ function AdvancedEditors({ source, scope, document, revision }: {
     setOpenedEnvironments(current => current.includes(name) ? current : [...current, name]);
   };
   const resolved = source.resolved;
+  const time = document.agent?.context?.time;
 
   const hasWorkspaceOverrides = scope === 'workspace' && (
-    document.model_timeout_policy != null
+    time != null || document.model_timeout_policy != null
     || document.tool_deadline_policy != null
     || document.subagents != null
     || (document.environment?.length ?? 0) > 0
   );
   const workspaceRemovals: SourceMutation[] = scope === 'workspace' ? [
+    ...(time != null ? [{ kind: 'config', mutation: { unit: 'time', authored: null } } as const] : []),
     ...(document.model_timeout_policy != null ? [{ kind: 'config', mutation: { unit: 'model_timeout', authored: null } } as const] : []),
     ...(document.tool_deadline_policy != null ? [{ kind: 'config', mutation: { unit: 'tool_deadline', authored: null } } as const] : []),
     ...(document.subagents != null ? [{ kind: 'config', mutation: { unit: 'capacity', authored: null } } as const] : []),
@@ -137,8 +140,14 @@ function AdvancedEditors({ source, scope, document, revision }: {
   ] : [];
 
   return (
-    <WorkspaceFollowGlobal scope={scope} hasOverrides={hasWorkspaceOverrides} authoredRemovals={workspaceRemovals} units={['model_timeout', 'tool_deadline', 'capacity', 'environment']}>
+    <WorkspaceFollowGlobal scope={scope} hasOverrides={hasWorkspaceOverrides} authoredRemovals={workspaceRemovals} units={['time', 'model_timeout', 'tool_deadline', 'capacity', 'environment']}>
 
+      <SettingsGroup title={tx('settings:tools-page.context')}>
+        <UnitForm<NonNullable<typeof time>> title={tx('settings:tools-page.context')} legendHidden authored={time ?? undefined}
+          blank={{}} revision={revision} mutation={authored => ({ kind: 'config', mutation: { unit: 'time', authored } })}>
+          {(value, change) => <ContextFields value={{ time: value }} change={next => change(next.time ?? {})} />}
+        </UnitForm>
+      </SettingsGroup>
       <SettingsGroup ref={validateLimits} title={tx('settings:advanced-page.context-and-runtime-limits')}>
         <UnitForm<TimeoutLayer>
           title={tx('settings:advanced-page.model-timeout')}

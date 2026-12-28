@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use rustx_code_mode_protocol::{Discovery, HostError};
+use rustx_code_mode_protocol::HostError;
 use rustx_types::tools::invocation::{McpIcon, ProgrammaticToolDisplay};
 use serde_json::Value;
 use tokio::sync::Semaphore;
@@ -29,10 +29,9 @@ use names::{Lookup, identifier};
 
 pub(crate) struct Directory {
     prepared: Vec<Tool>,
-    instructions: BTreeMap<String, Arc<str>>,
     sources: Vec<Source>,
     slots: Arc<Semaphore>,
-    fleet: Option<Arc<crate::tools::native::fleet::FleetTools>>,
+    collaboration: Option<crate::capabilities::Collaboration>,
     agent_store: Option<Arc<SqliteConversationStore>>,
 }
 
@@ -46,7 +45,6 @@ struct Source {
     grant: Arc<Grant>,
     binding_gate: Semaphore,
     bound: OnceLock<Bound>,
-    prefetch_failed: OnceLock<()>,
 }
 
 struct Grant {
@@ -86,11 +84,25 @@ struct Catalog<'a> {
 #[derive(Default)]
 struct Namespace<'a> {
     description: Option<&'a str>,
-    instructions: Option<&'a str>,
     pending: Option<&'a Source>,
 }
 
-fn source_namespace(id: &ToolSourceId) -> String {
+fn plugin_namespace(plugin: &str, service: &str, python: bool) -> String {
+    if python {
+        format!("python__plugin_{plugin}__{service}")
+    } else {
+        format!("mcp__plugin_{plugin}_{service}")
+    }
+}
+
+fn source_namespace(id: &ToolSourceId, binding: &McpServerBinding) -> String {
+    if let Some(plugin) = &binding.plugin {
+        return plugin_namespace(
+            &plugin.provenance.reference.name,
+            &plugin.raw_server,
+            matches!(binding.transport, mcp::McpTransportConfig::PluginPython),
+        );
+    }
     match id {
         ToolSourceId::Mcp(server) => format!("mcp__{server}"),
         ToolSourceId::ManagedPython(package) => format!("python__{package}"),
@@ -106,10 +118,58 @@ type SourceGrant = (
 
 type GrantRef<'a> = (
     &'a ToolSourceId,
-    &'a SourcePolicyDocument,
+    SourcePolicyDocument,
     &'a McpServerBinding,
     McpRuntimeBinding,
 );
+
+fn permitted_policy(
+    policy: &SourcePolicyDocument,
+    binding: &McpServerBinding,
+    mode: crate::runtime::ApprovalMode,
+) -> Option<SourcePolicyDocument> {
+    use crate::runtime::permission::ResourcePermissionValue::Deny;
+    if binding.paused {
+        return None;
+    }
+    let mut allowed = policy.clone();
+    let denied = |name: &str| {
+        binding
+            .tool_permissions
+            .get(name)
+            .copied()
+            .or(binding.permissions)
+            .is_some_and(|set| set.for_mode(mode) == Deny)
+    };
+    let exact = match &policy.selection {
+        SourceToolSelection::Exact(names) => Some(names.as_slice().to_vec()),
+        SourceToolSelection::All
+            if binding
+                .permissions
+                .is_some_and(|set| set.for_mode(mode) == Deny) =>
+        {
+            Some(binding.tool_permissions.keys().cloned().collect())
+        }
+        SourceToolSelection::All => None,
+    };
+    if let Some(mut names) = exact {
+        names.retain(|name| !denied(name) && policy.exposure_for(name) != SourceExposure::Disabled);
+        if names.is_empty() {
+            return None;
+        }
+        allowed.selection = SourceToolSelection::exact(names).ok()?;
+        allowed
+            .tool_exposure
+            .retain(|name, _| allowed.selection.contains(name));
+    } else {
+        for name in binding.tool_permissions.keys().filter(|name| denied(name)) {
+            allowed
+                .tool_exposure
+                .insert(name.clone(), SourceExposure::Disabled);
+        }
+    }
+    Some(allowed)
+}
 
 fn pending_grants(
     snapshot: &crate::capabilities::CapabilitySnapshot,
@@ -128,58 +188,24 @@ fn pending_grants(
                         return None;
                     }
                     let server = crate::tools::mcp::source_server_id(source);
-                    Some((
-                        source,
+                    let binding = snapshot.mcp_servers().get(&server)?;
+                    let policy = permitted_policy(
                         profile.tool_selection.sources.get(source)?,
-                        snapshot.mcp_servers().get(&server)?,
-                        snapshot.hook_mcp_binding(&server)?,
-                    ))
+                        binding,
+                        snapshot.permission_mode,
+                    )?;
+                    Some((source, policy, binding, snapshot.hook_mcp_binding(&server)?))
                 })
         })
         .filter(|(_, policy, _, _)| policy.demands(SourceExposure::CodeMode))
 }
 
 impl Directory {
-    // Children own their directory across attempts. Use the same binding gate
-    // and durable first-catalog rule as a named lookup, including on resume.
-    pub(crate) fn prefetch_child(self: &Arc<Self>) {
-        for (index, source) in self.sources.iter().enumerate() {
-            let Some((lease, cancellation)) = source.grant.runtime.begin_prefetch() else {
-                continue;
-            };
-            let directory = Arc::clone(self);
-            tokio::spawn(async move {
-                let _lease = lease;
-                let source = &directory.sources[index];
-                if let Err(error) = directory.bind(source, &cancellation).await
-                    && !cancellation.is_cancelled()
-                {
-                    source.prefetch_failed.get_or_init(|| ());
-                    tracing::debug!(source = %source.grant.id, code = %error.code, "Background child MCP discovery failed");
-                }
-            });
-        }
-    }
-
-    pub(crate) fn prefetch(
-        snapshot: &crate::capabilities::CapabilitySnapshot,
-        slots: &Arc<Semaphore>,
-    ) {
-        for (id, _, _, runtime) in pending_grants(snapshot) {
-            let Some((lease, cancellation)) = runtime.begin_prefetch() else {
-                continue;
-            };
-            let slots = slots.clone();
-            let id = id.clone();
-            tokio::spawn(async move {
-                let _lease = lease;
-                if let Err(error) = Self::acquire_catalog(&slots, &runtime, &cancellation).await
-                    && !cancellation.is_cancelled()
-                {
-                    tracing::debug!(source = %id, code = %error.code, "Background MCP discovery failed");
-                }
-            });
-        }
+    pub(crate) fn has_methods(snapshot: &crate::capabilities::CapabilitySnapshot) -> bool {
+        snapshot
+            .script_definitions()
+            .any(|tool| Tool::prepared_names(tool).is_some())
+            || pending_grants(snapshot).next().is_some()
     }
 
     pub(crate) fn from_snapshot(
@@ -189,11 +215,11 @@ impl Directory {
         Self::new(
             snapshot.script_registrations(),
             pending_grants(snapshot).map(|(id, policy, binding, runtime)| {
-                (id.clone(), policy.clone(), binding.clone(), runtime)
+                (id.clone(), policy, binding.clone(), runtime)
             }),
             slots,
         )
-        .with_instructions(snapshot)
+        .with_collaboration(snapshot)
     }
 
     fn new(
@@ -208,7 +234,7 @@ impl Directory {
         let sources = grants
             .into_iter()
             .map(|(id, policy, binding, runtime)| Source {
-                namespace: source_namespace(&id),
+                namespace: source_namespace(&id, &binding),
                 grant: Arc::new(Grant {
                     id,
                     policy,
@@ -217,33 +243,19 @@ impl Directory {
                 }),
                 binding_gate: Semaphore::new(1),
                 bound: OnceLock::new(),
-                prefetch_failed: OnceLock::new(),
             })
             .collect();
         Self {
             prepared,
-            instructions: BTreeMap::new(),
             sources,
             slots,
-            fleet: None,
+            collaboration: None,
             agent_store: None,
         }
     }
 
-    fn with_instructions(mut self, snapshot: &crate::capabilities::CapabilitySnapshot) -> Self {
-        self.fleet.clone_from(&snapshot.fleet);
-        for tool in &self.prepared {
-            if self.instructions.contains_key(&tool.namespace) {
-                continue;
-            }
-            if let Some(source) = tool.registration().definition.origin.source()
-                && let Some(binding) = snapshot.hook_mcp_binding(&source_server_id(&source))
-                && let Some(instructions) = binding.instructions
-            {
-                self.instructions
-                    .insert(tool.namespace.clone(), instructions);
-            }
-        }
+    fn with_collaboration(mut self, snapshot: &crate::capabilities::CapabilitySnapshot) -> Self {
+        self.collaboration.clone_from(&snapshot.collaboration);
         self
     }
 
@@ -252,10 +264,13 @@ impl Directory {
     }
 
     fn visible_tools(&self) -> impl Iterator<Item = &Tool> {
-        let expired = self.fleet.as_ref().is_some_and(|grant| !grant.current());
+        let expired = self
+            .collaboration
+            .as_ref()
+            .and_then(crate::capabilities::Collaboration::expired_namespace);
         self.prepared
             .iter()
-            .filter(move |tool| !expired || tool.namespace != "fleet")
+            .filter(move |tool| expired != Some(tool.namespace.as_str()))
     }
 
     fn catalog(&self) -> Catalog<'_> {
@@ -267,7 +282,6 @@ impl Directory {
                     .entry(tool.namespace.as_str())
                     .or_insert_with(|| Namespace {
                         description: names::group_description(&tool.namespace),
-                        instructions: self.instructions.get(&tool.namespace).map(AsRef::as_ref),
                         pending: None,
                     });
             }
@@ -286,14 +300,12 @@ impl Directory {
                 Some(bound) => {
                     tools.extend(&bound.tools);
                     Namespace {
-                        description: bound.snapshot.discovery.server.title.as_deref(),
-                        instructions: bound.snapshot.discovery.instructions.as_deref(),
+                        description: None,
                         pending: None,
                     }
                 }
                 None => Namespace {
                     description: None,
-                    instructions: None,
                     pending: Some(source),
                 },
             };
@@ -303,6 +315,14 @@ impl Directory {
     }
 
     pub(crate) fn review_capabilities(&self) -> serde_json::Value {
+        self.capabilities(|_| true)
+    }
+
+    pub(crate) fn resumable_capabilities(&self) -> serde_json::Value {
+        self.capabilities(|tool| tool.namespace != "session")
+    }
+
+    fn capabilities(&self, include: impl Fn(&Tool) -> bool) -> serde_json::Value {
         let catalog = self.catalog();
         let pending: BTreeMap<_, _> = catalog
             .namespaces
@@ -314,7 +334,7 @@ impl Directory {
             })
             .collect();
         serde_json::json!({
-            "tools": catalog.tools.into_iter().map(|tool| &tool.id).collect::<Vec<_>>(),
+            "tools": catalog.tools.into_iter().filter(|tool| include(tool)).map(|tool| &tool.id).collect::<Vec<_>>(),
             "pending_mcp": pending,
         })
     }
@@ -350,27 +370,6 @@ impl Directory {
             return Err(cancelled());
         }
         Ok((tool.registration().clone(), tool.display()))
-    }
-
-    pub(crate) async fn discover(
-        &self,
-        method: Discovery,
-        arguments: Vec<Value>,
-        cancellation: &ExecutionCancellation,
-    ) -> Result<Value, HostError> {
-        let query = discovery::Query::parse(method, &arguments)?;
-        let catalog = self.catalog();
-        let pending = catalog.demand(&query)?;
-        if cancellation.is_cancelled() {
-            return Err(cancelled());
-        }
-        if pending.is_empty() {
-            return catalog.answer(query);
-        }
-        for source in pending {
-            self.bind(source, cancellation).await?;
-        }
-        self.catalog().answer(query)
     }
 
     async fn bind(
@@ -546,8 +545,21 @@ impl Tool {
     fn prepared_names(
         definition: &crate::tools::types::ToolDefinition,
     ) -> Option<(String, String)> {
-        if super::is_wrapper(definition) || definition.name == WORKFLOW_OUTPUT_TOOL_NAME {
+        if super::is_wrapper(definition)
+            || definition.name == WORKFLOW_OUTPUT_TOOL_NAME
+            || matches!(
+                definition.name.as_str(),
+                "ask_user_question" | "present" | "tool_search" | "fleet_create"
+            )
+        {
             return None;
+        }
+        if definition
+            .id
+            .as_str()
+            .starts_with(crate::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX)
+        {
+            return Some(("workflow".into(), format!("workflow__{}", definition.name)));
         }
         let local = definition.source_local_name();
         Some(match &definition.origin {
@@ -560,6 +572,18 @@ impl Tool {
                 namespace: None,
                 name,
             } => (String::new(), name.clone()),
+            ToolOrigin::Mcp {
+                plugin: Some(plugin),
+                ..
+            } => {
+                let group = plugin_namespace(
+                    &plugin.provenance.reference.name,
+                    &plugin.raw_server,
+                    plugin.managed_python,
+                );
+                let name = format!("{group}__{local}");
+                (group, name)
+            }
             ToolOrigin::Mcp { server_id, .. } => (
                 format!("mcp__{server_id}"),
                 format!("mcp__{server_id}__{local}"),
@@ -604,22 +628,10 @@ impl Tool {
         match &self.target {
             Target::Prepared(registration) => {
                 let definition = &registration.definition;
-                let guidance = match (&definition.origin, definition.name.as_str()) {
-                    (ToolOrigin::Builtin, "read") => "Use read to examine files.",
-                    (ToolOrigin::Builtin, "write") => {
-                        "Use write only for new files or complete rewrites."
-                    }
-                    (ToolOrigin::Builtin, "edit") => {
-                        "Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping."
-                    }
-                    _ => "",
-                };
-                let description = if guidance.is_empty() {
-                    Cow::Borrowed(definition.description.as_str())
-                } else {
-                    Cow::Owned(format!("{}\n\n- {guidance}", definition.description.trim()))
-                };
-                (description, &definition.input_schema)
+                (
+                    Cow::Borrowed(&definition.description),
+                    &definition.input_schema,
+                )
             }
             Target::Lazy {
                 snapshot, index, ..

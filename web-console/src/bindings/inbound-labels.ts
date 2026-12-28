@@ -1,4 +1,4 @@
-import type { ProducerTrigger, UserMessageBlock } from '../../../protocol/app-server/v104';
+import type { ProducerTrigger, UserMessageBlock } from '../../../protocol/app-server/v106';
 import type { Translate } from '../locale/translation';
 import { backgroundNotice } from './jobs';
 
@@ -16,6 +16,7 @@ export function sourceLabel(tx: Translate, message: Pick<UserMessageBlock, 'sour
     if (job) return tx('common:activity.job-label', { name: job.jobId });
   }
   if (typeof source === 'string') return tx(`agent:source.${source}`);
+  if ('session' in source) return tx('inbound:session', { name: source.session.name });
   if ('agent' in source) return tx('agent:copy.agent-value', { p0: source.agent.agent_id });
   return source.extension.contributor;
 }

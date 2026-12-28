@@ -19,6 +19,7 @@ from fake_provider.scenario import (
     Step,
     Stream,
     ToolCall,
+    script_call,
     Text,
     Usage,
 )
@@ -276,20 +277,19 @@ def app_server_lifecycle() -> Scenario:
 
 
 def tui_subagent_inspection() -> Scenario:
-    question = json.dumps({"questions": [{"id": "inspection", "question": "Inspection checkpoint?", "header": "Inspect", "options": [{"label": "Continue", "description": "Continue inspection"}, {"label": "Stop", "description": "Stop inspection"}]}]})
     return Scenario("tui_subagent_inspection",
-        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("subagent",)),
-             Stream(ToolCall("spawn-child", "subagent", json.dumps({
-                 "agent": "researcher",
-                 "description": "Research canonical history",
-                 "prompt": "Inspect canonical child history",
-                 "elevation_reason": "integration fixture escalates subagent under Plan mode",
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("codemode",)),
+             Stream(script_call("spawn-child", "agent__spawn", json.dumps({
+                 "profile": "researcher",
+                 "task": "Inspect canonical child history",
+                 "wait": True,
              }, separators=(",", ":"))), Finish("tool_calls"))),
-        *(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("ask_user_question",)),
-               Stream(Gate(f"inspection-request-{index}"), ToolCall(f"inspection-question-{index}", "ask_user_question", question), Finish("tool_calls"), Usage(10, 2))) for index in range(2)),
-        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("ask_user_question",)),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("read",)),
+             Stream(Gate("inspection-request"), ToolCall("inspection-read", "read", '{"path":"notes.md"}'), Finish("tool_calls"), Usage(10, 2))),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("read",),
+                    body_contains=("Canonical file content",)),
              Stream(Gate("child-completion"), Text("Canonical child answer"), Finish("stop"), Usage(100, 20))),
-        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("subagent",)),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("codemode",)),
              Stream(Text("Parent inspected child"), Finish("stop"))),
     )
 
@@ -337,10 +337,10 @@ def tui_present_delivery() -> Scenario:
 
 
 def mcp_startup() -> Scenario:
-    """Both native clients wait for selected live discovery before first request."""
+    """Both native clients wait for fixed workflow discovery before first request."""
     return Scenario("mcp_startup", Step(
         Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL,
-               body_contains=("mcp startup",), tools_include=("startup_echo",)),
+               body_contains=("mcp startup",), tools_include=("codemode", "tool_search")),
         Stream(Gate("startup-request"), Text("Ready tools received."), Finish("stop")),
     ))
 
@@ -387,12 +387,10 @@ def tui_agent_interrupt() -> Scenario:
     """Native interruption followed by one activation under the same Agent."""
     return Scenario("tui_agent_interrupt",
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL,
-                    body_contains=("TUI_AGENT_PARENT",), tools_include=("subagent",)),
-             Stream(ToolCall("tui-agent-create", "subagent", json.dumps({
-                 "agent": "reviewer",
-                 "description": "Review workspace",
-                 "prompt": "TUI_AGENT_CHILD: inspect the workspace",
-                 "elevation_reason": "integration fixture escalates subagent under Plan mode",
+                    body_contains=("TUI_AGENT_PARENT",), tools_include=("codemode",)),
+             Stream(script_call("tui-agent-create", "agent__spawn", json.dumps({
+                 "profile": "reviewer",
+                 "task": "TUI_AGENT_CHILD: inspect the workspace",
              }, separators=(",", ":"))), Finish("tool_calls"))),
         *(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL),
                Stream(Gate(f"interrupt-initial-{index}"), Text("Initial request complete."), Finish()),

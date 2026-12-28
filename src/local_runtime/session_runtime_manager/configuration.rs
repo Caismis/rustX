@@ -1013,21 +1013,6 @@ impl SessionRuntimeManager {
             });
             let mut capture = if let Some(updated) = updated {
                 Ok(updated)
-            } else if matches!(mode, BoundObservationMode::Membership) {
-                let previous = self
-                    .sessions
-                    .configuration_bindings
-                    .lock()
-                    .expect("Session configuration bindings")
-                    .get(&session)
-                    .cloned();
-                self.configuration.capture_session_membership(
-                    &input,
-                    &self.credentials,
-                    &endpoint,
-                    previous.as_deref(),
-                    &mut reads,
-                )
             } else {
                 self.configuration.capture_session_application_with_python(
                     &input,
@@ -1081,6 +1066,15 @@ impl SessionRuntimeManager {
                 context.input.model.clone_from(&retained.input.model);
             }
             drop(binding);
+            if let Ok(capture) = &capture
+                && let Ok(context) = &capture.context
+                && let Some(runtime) = self.configuration_runtime(&session)
+            {
+                let observed =
+                    super::super::composition::session_mcp_bindings(context, &self.credentials)
+                        .unwrap_or_default();
+                runtime.capability().revoke_changed_mcp_bindings(&observed);
+            }
             let creation_capture = (endpoint.workspace_registration_id().is_some()
                 && input.authoring.is_empty())
             .then(|| capture.clone());
@@ -1185,6 +1179,72 @@ impl SessionRuntimeManager {
         context.endpoint().map(Some).map_err(SettingsError::Io)
     }
 
+    pub(crate) async fn template_workflow_setup(
+        &self,
+        id: uuid::Uuid,
+        files: &[String],
+    ) -> Vec<String> {
+        use super::super::configuration::{SessionConfigInput, settings::SettingsError};
+        use crate::runtime::agent_profile::AgentProfileDiagnostic;
+        use crate::runtime::workflow::{WorkflowAdmission, WorkflowDependencyFailure, WorkflowId};
+        let names: Vec<_> = files
+            .iter()
+            .filter_map(|file| {
+                file.strip_prefix(".agents/workflows/")?
+                    .strip_suffix(".yaml")
+                    .map(str::to_owned)
+            })
+            .collect();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let unavailable = || vec!["Workflow dependency inspection unavailable".to_owned()];
+        let Ok(observation) = self.workspace_observation(id).await else {
+            return unavailable();
+        };
+        let Ok(endpoint) = observation.endpoint() else {
+            return unavailable();
+        };
+        let owner = self.clone();
+        Self::blocking(move || {
+            let input = SessionConfigInput::new(endpoint.workspace().to_owned());
+            let context = owner
+                .configuration
+                .capture_workspace_application(&input, &endpoint)
+                .and_then(|capture| capture.context)
+                .map_err(|_| SettingsError::Invalid)?;
+            let mut missing = Vec::new();
+            for name in names {
+                let Some(entry) = WorkflowId::parse(&name)
+                    .ok()
+                    .and_then(|id| context.workflows.entries().get(&id))
+                else {
+                    missing.push(format!("{name} · check the workflow definition"));
+                    continue;
+                };
+                let WorkflowAdmission::Disabled(diagnostics) = &entry.admission else {
+                    continue;
+                };
+                for diagnostic in diagnostics.iter().filter(|item| !item.is_unprepared()) {
+                    let diagnostic = diagnostic.redacted();
+                    let reason = match diagnostic.reason {
+                        WorkflowDependencyFailure::Agent(
+                            AgentProfileDiagnostic::AgentUnavailable { name },
+                        ) => format!("Missing agent {name}"),
+                        WorkflowDependencyFailure::Tool(error) => error.to_string(),
+                        WorkflowDependencyFailure::Model { reason } => reason,
+                        WorkflowDependencyFailure::Agent(_) => "Check agent configuration".into(),
+                        _ => "Check tool availability and permissions".into(),
+                    };
+                    missing.push(format!("{name} · {} · {reason}", diagnostic.path));
+                }
+            }
+            Ok(missing)
+        })
+        .await
+        .unwrap_or_else(|_| unavailable())
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(crate) async fn read_registered_workspace_settings(
         &self,
@@ -1237,14 +1297,20 @@ impl SessionRuntimeManager {
                 result.user_repair,
                 result.workspace_repair,
             ) = owner.configuration.repairs().snapshot(&target);
-            result.global_guidance = None;
+            result.workspace_guidance = Some(
+                super::super::configuration::UserConfigManager::guidance_view(
+                    directory.join("AGENTS.md"),
+                    endpoint
+                        .workspace_document(std::path::Path::new("AGENTS.md"))
+                        .map(|snapshot| snapshot.document.map(|(bytes, _)| bytes)),
+                ),
+            );
             result.process_bindings = Some(owner.process_policy());
             result.application = owner.applications.lock().view(&target.application_scope());
             result.resolved = None;
             result.provenance.clear();
             result.prospective_approval_mode = None;
             result.prospective_resources = None;
-            result.agent_resources = None;
             let credentials = &owner.credentials;
             let input = super::super::configuration::SessionConfigInput::new(directory);
             let confirmed = approval_revision.as_deref().and_then(|revision| {
@@ -1327,11 +1393,6 @@ impl SessionRuntimeManager {
                     result.resolved = Some(settings::redact(capture.effective));
                     result.provenance = capture.provenance;
                     result.prospective_approval_mode = Some(capture.config.approval_mode);
-                    result.agent_resources = Some(settings::AgentResourceChoices::collect(
-                        &capture.config,
-                        &capture.plugin_bindings,
-                        &capture.inspection,
-                    ));
                     result.prospective_resources = Some(capture.inspection);
                     result.prospective_diagnostic = None;
                     result.resource_revisions.extend(capture.source_revisions);
@@ -1437,6 +1498,21 @@ impl SessionRuntimeManager {
                     }
                 });
             }
+            if let SourceMutation::SkillPaused { name, paused } = mutation {
+                let result = owner.configuration.set_skill_paused(
+                    &target,
+                    Some(&endpoint),
+                    &name,
+                    &expected,
+                    paused,
+                );
+                return owner.finish_source_transaction(
+                    &target,
+                    true,
+                    owner.applications.lock(),
+                    result,
+                );
+            }
             if let SourceMutation::SkillDelete { name } = mutation {
                 let result = super::super::skill_management::delete_bound_skill(
                     &owner.configuration,
@@ -1456,9 +1532,13 @@ impl SessionRuntimeManager {
                 SourceMutation::Config { .. } | SourceMutation::RepairConfig { .. } => {
                     Path::new("rustx.toml")
                 }
+                SourceMutation::WorkspaceGuidance { .. } => Path::new("AGENTS.md"),
                 SourceMutation::Mcp { .. } => Path::new(".agents/mcp.toml"),
+                SourceMutation::Agent { name, .. } if name.is_builtin() => {
+                    return Err(SettingsError::Invalid);
+                }
                 SourceMutation::Agent { name, .. } => {
-                    resource_file = std::path::PathBuf::from(format!(".agents/agents/{name}.toml"));
+                    resource_file = std::path::PathBuf::from(format!(".agents/agents/{name}.md"));
                     &resource_file
                 }
                 SourceMutation::Workflow { id, .. } => {
@@ -1488,7 +1568,6 @@ impl SessionRuntimeManager {
                     mutation: ConfigMutation::Approval { .. }
                 }
             );
-            let membership = membership::is_membership(&mutation);
             let publish_catalog = creation_catalog_change(&mutation);
             let authors_config = file == Path::new("rustx.toml");
             let mcp_id = match &mutation {
@@ -1504,20 +1583,7 @@ impl SessionRuntimeManager {
                         .map_err(|_| SettingsError::Invalid)?;
                     super::super::configuration::semantics::source_semantics(&layer)
                         .map_err(|_| SettingsError::Invalid)?;
-                    let inherited = owner
-                        .configuration
-                        .plugin_document(&SourceTarget::User, None)?
-                        .layer
-                        .agent;
-                    if !settings::apply(&mut layer, mutation, inherited.as_ref())? {
-                        if membership {
-                            return Ok(owner.publish_membership(
-                                &mut owner.applications.lock(),
-                                &target,
-                                current.clone(),
-                                current,
-                            ));
-                        }
+                    if !settings::apply(&mut layer, mutation)? {
                         return owner.finish_source_transaction(
                             &target,
                             true,
@@ -1527,6 +1593,7 @@ impl SessionRuntimeManager {
                     }
                     Some(settings::encode(layer)?)
                 }
+                SourceMutation::WorkspaceGuidance { document } => document.map(String::into_bytes),
                 SourceMutation::RepairConfig { document } => {
                     Some(settings::repair_candidate(&path, bytes, &document, true)?)
                 }
@@ -1547,7 +1614,7 @@ impl SessionRuntimeManager {
                 }
                 SourceMutation::Agent { name, authored } => authored
                     .as_ref()
-                    .map(|profile| settings::agent_candidate(name, &path, profile))
+                    .map(|profile| settings::agent_candidate(&name, &path, profile))
                     .transpose()?,
                 SourceMutation::Workflow { id, edit } => {
                     super::super::workflow_authoring::candidate_from_source(
@@ -1582,7 +1649,6 @@ impl SessionRuntimeManager {
                 .map(|(_, stamp)| stamp.revision.as_str());
             #[cfg(test)]
             owner.configuration.test_hooks.reach("before_publication");
-            let membership_lock = membership.then(|| owner.applications.lock());
             let write = match (candidate.as_deref(), original) {
                 (Some(bytes), _) => endpoint
                     .write_workspace_document(&path, bytes, original)
@@ -1606,15 +1672,7 @@ impl SessionRuntimeManager {
                 }
                 Err(directory::source_io(error))
             });
-            let mut application = membership_lock.unwrap_or_else(|| owner.applications.lock());
-            if membership && let Ok(revision) = &write {
-                return Ok(owner.publish_membership(
-                    &mut application,
-                    &target,
-                    revision.clone(),
-                    revision.clone(),
-                ));
-            }
+            let mut application = owner.applications.lock();
             if write.is_ok() || matches!(write, Err(SettingsError::Committed)) {
                 if let Some(id) = &mcp_id
                     && candidate.as_deref() != bytes
@@ -1929,7 +1987,6 @@ impl SessionRuntimeManager {
                 .prepare_skill_content(&target, &expected, &mutation)
                 .map_err(SourceSettingsError::Source)?;
             let mut application = owner.applications.lock();
-            let membership = membership::is_membership(&mutation);
             let display_only = matches!(&mutation, SourceMutation::SkillDisplay { .. });
             let transfer = match &mutation {
                 SourceMutation::ResourceTransfer {
@@ -1945,14 +2002,6 @@ impl SessionRuntimeManager {
                     .configuration
                     .write_source_settings(&target, &expected, mutation)
             };
-            if membership && let Ok(revision) = &result {
-                return Ok(owner.publish_membership(
-                    &mut application,
-                    &target,
-                    revision.clone(),
-                    revision.clone(),
-                ));
-            }
             let bound = if !display_only
                 && (result.is_ok()
                     || matches!(

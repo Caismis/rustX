@@ -173,6 +173,9 @@ impl HttpFixture {
                 },
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             },
@@ -564,10 +567,7 @@ fn assert_timed_out_batch(
     assert_eq!(candidate.available_tools().tools(), []);
     assert!(candidate.mcp_runtimes.is_empty());
     let snapshot = coordinator.commit(candidate).unwrap();
-    assert_eq!(
-        snapshot.tool_registry().names(),
-        [crate::tools::code_mode::NAME]
-    );
+    assert_eq!(snapshot.tool_registry().names(), [] as [&str; 0]);
     assert!(snapshot.script_registrations().next().is_none());
     assert_eq!(
         *coordinator
@@ -810,13 +810,13 @@ async fn rotation_with_identical_http_declarations_keeps_old_lease_and_fences_ne
         run(current, "new").await.status,
         ToolExecutionStatus::Success
     );
-    assert_eq!(
+    assert!(matches!(
         run(frozen.clone(), "old").await.status,
-        ToolExecutionStatus::Success
-    );
+        ToolExecutionStatus::Failed { .. }
+    ));
     assert_eq!(
         *fixture.peer.calls.lock().unwrap(),
-        [ObservedCredential::Rotated, ObservedCredential::Old]
+        [ObservedCredential::Rotated]
     );
     assert_eq!(fixture.peer.discoveries.load(Ordering::SeqCst), 2);
     assert_eq!(fixture.peer.lists.load(Ordering::SeqCst), 2);
@@ -828,6 +828,6 @@ async fn rotation_with_identical_http_declarations_keeps_old_lease_and_fences_ne
         run(frozen, "retired").await.status,
         ToolExecutionStatus::Failed { .. }
     ));
-    assert_eq!(fixture.peer.calls.lock().unwrap().len(), 2);
+    assert_eq!(fixture.peer.calls.lock().unwrap().len(), 1);
     coordinator.drain_conversation_owned().await.unwrap();
 }

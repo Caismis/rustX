@@ -157,7 +157,9 @@ fn helper_hint(
         Expression::Identifier(id) if semantic.is_unresolved_reference(id.node_id()) => {
             match id.name.as_str() {
                 "emit" if !dynamic_emit => "emit() is undefined. Use text(value) or return value.",
-                "ALL_TOOLS" => "ALL_TOOLS is an array. Use return ALL_TOOLS without parentheses.",
+                "api" | "ALL_TOOLS" | "searchTools" | "describeTool" | "describeNamespace" => {
+                    "Use top-level tool_search outside codemode."
+                }
                 _ => return None,
             }
         }
@@ -176,18 +178,7 @@ fn helper_hint(
             if id.name != "api" || !semantic.is_unresolved_reference(id.node_id()) {
                 return None;
             }
-            let property = member.static_property_name()?;
-            match property.as_str().unwrap_or_default() {
-                "searchTools" => {
-                    "api() resolves to documentation text. Use const hits = await searchTools(query); return hits; Avoid naming the result tools because it hides the global tools object."
-                }
-                "ALL_TOOLS" => {
-                    "ALL_TOOLS is a global array. Use return ALL_TOOLS or return await api() for the overview."
-                }
-                "describeTool" => "Use return await describeTool(name) directly.",
-                "describeNamespace" => "Use return await describeNamespace(name) directly.",
-                _ => return None,
-            }
+            "Use top-level tool_search outside codemode."
         }
     })
 }
@@ -321,8 +312,8 @@ mod tests {
         let error = parse("// @options: {}\nconst tools = await api().searchTools('web');\nconst all = await api().ALL_TOOLS();\nemit(all);").unwrap_err();
         for hint in [
             "codemode.js:2:21",
-            "await searchTools(query)",
-            "return ALL_TOOLS",
+            "top-level tool_search",
+            "outside codemode",
             "text(value)",
             "No tool calls were made",
         ] {
@@ -356,11 +347,7 @@ mod tests {
             "await tools.write({}); api()['searchTools']('web')",
             "await tools.write({}); (await api()).searchTools('web')",
         ] {
-            assert!(
-                parse(code)
-                    .unwrap_err()
-                    .contains("await searchTools(query)")
-            );
+            assert!(parse(code).unwrap_err().contains("top-level tool_search"));
         }
         for newline in ["\r", "\r\n", "\u{2028}", "\u{2029}"] {
             assert!(

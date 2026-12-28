@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import type { AttachmentTarget } from '../../../protocol/app-server/v104';
+import type { AttachmentTarget } from '../../../protocol/app-server/v106';
 import type { wireProbe } from './wire-probe';
 
 export function settledSave(scope: Page | Locator, title?: string) {
@@ -76,25 +76,26 @@ export async function openConnectionSettings(page: Page) {
   }
   await expect(settings.getByRole('region', { name: 'Connection Settings', exact: true })).toBeVisible();
 }
-export function settingsSectionMenu(page: Page) {
-  return page.getByRole('region', { name: 'Settings', exact: true }).getByRole('button', { name: /^Settings page: / });
+export function settingsSectionMenu(page: Page, locale: 'en' | 'zh' = 'en') {
+  return page.getByRole('region', { name: locale === 'en' ? 'Settings' : '设置', exact: true }).getByRole('button', { name: locale === 'en' ? /^Settings page: / : /^设置页面：/ });
 }
 export async function selectedSettingsPage(page: Page): Promise<string> {
   const menu = settingsSectionMenu(page);
   if (await menu.isVisible()) return (await menu.getAttribute('aria-label'))!.replace(/^Settings page: /, '');
   return page.getByRole('tablist', { name: 'Settings pages', exact: true }).getByRole('tab', { selected: true }).innerText();
 }
-export async function openSettingsPage(page: Page, name: string) {
-  if (!await page.getByRole('region',{name:'Settings',exact:true}).isVisible()) await page.getByRole('button',{name:'Settings',exact:true}).click();
-  const menu = settingsSectionMenu(page);
+export async function openSettingsPage(page: Page, name: string, locale: 'en' | 'zh' = 'en') {
+  const settings = { name: locale === 'en' ? 'Settings' : '设置', exact: true };
+  if (!await page.getByRole('region', settings).isVisible()) await page.getByRole('button', settings).click();
+  const menu = settingsSectionMenu(page, locale);
   if (await menu.isVisible()) {
     await menu.click();
     await page.getByRole('menu').getByRole('menuitem', { name, exact: true }).click();
-    await expect(menu).toHaveAccessibleName(`Settings page: ${name}`);
+    await expect(menu).toHaveAccessibleName(locale === 'en' ? `Settings page: ${name}` : `设置页面：${name}`);
     await expect(page.getByRole('menu')).toHaveCount(0);
     return;
   }
-  const tab = page.getByRole('tablist', { name: 'Settings pages', exact: true }).getByRole('tab', { name, exact: true });
+  const tab = page.getByRole('tablist', { name: locale === 'en' ? 'Settings pages' : '设置页面', exact: true }).getByRole('tab', { name, exact: true });
   await tab.click();
   await expect(tab).toHaveAttribute('aria-selected', 'true');
 }
@@ -162,23 +163,22 @@ async function createEmptySession(fixture: { endpoint: string; token: string; au
   try {
     const id = (await remote.createSession(await fixture.workspaceHost.host.resolveWorkspace(workspace.id, fixture.endpoint))).session.id;
     if (!fixture.automaticTitles) await remote.renameSession(id, 'New session');
-    return id;
+    return { id, workspace };
   }
   finally { await remote.shutdown(); }
 }
 
 export async function openEmptySession(page: Page, fixture: Parameters<typeof createEmptySession>[0], label: string) {
-  const id = await createEmptySession(fixture, label);
+  const { id } = await createEmptySession(fixture, label);
   await openExistingSession(page, id);
   return id;
 }
 
 export async function createBoundSession(fixture: Parameters<typeof createEmptySession>[0] & {
-  workspaceA: string;
   bindExecution(sessionId: string, workspace: string): Promise<void>;
-}) {
-  const id = await createEmptySession(fixture, 'Workspace A');
-  await fixture.bindExecution(id, fixture.workspaceA);
+}, label = 'Workspace A') {
+  const { id, workspace } = await createEmptySession(fixture, label);
+  await fixture.bindExecution(id, workspace.displayPath);
   return id;
 }
 
@@ -201,13 +201,6 @@ export async function openExistingSession(page: Page, id: string) {
   await expect(page.getByLabel('Message', { exact: true })).toBeEnabled();
   await expect(page.getByLabel('Session location', { exact: true })).toHaveCount(0);
   if (wasCollapsed) await page.getByRole('button', { name: 'Collapse Sidebar', exact: true }).click();
-}
-
-export async function expandModelAuthoring(page: Page) {
-  for (const name of ['Default model for new Sessions']) {
-    const toggle = page.getByRole('button', { name, exact: true, expanded: false });
-    if (await toggle.isVisible()) await toggle.click();
-  }
 }
 
 export async function enableWorkspaceCustomization(page: Page) {
@@ -238,11 +231,11 @@ export async function openResourceModule(page:Page,module:'mcp'|'subagents'|'ski
 export async function newSubagent(surface: Locator, name: string) {
   await surface.getByRole('button', { name: 'New subagent', exact: true }).click();
   const form = surface.getByRole('form', { name: 'New subagent', exact: true });
-  await form.getByLabel('Name', { exact: true }).fill(name);
+  await form.getByLabel('File name without .md', { exact: true }).fill(name);
   return form;
 }
 
 export async function editMcpConnection(surface: Locator, name: string) {
   await surface.getByRole('button', { name: `Actions for ${name}`, exact: true }).click();
-  await surface.page().getByRole('menuitem', { name: 'Edit info', exact: true }).click();
+  await surface.page().getByRole('menuitem', { name: /^Edit (info|original)$/ }).click();
 }

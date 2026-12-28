@@ -34,7 +34,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   {
     name: "/settings",
     description: "Read, rescan, and edit User/Workspace configuration, or inspect its automatic repairs.",
-    argumentHint: "[repairs | user … | workspace …] [tools help | source-policy …]",
+    argumentHint: "[repairs | user … | workspace …] [tools help]",
   },
   { name: "/content", description: "List deferred content and read one bounded byte range.", argumentHint: "[range-number] [byte-offset]" },
   { name: "/help", description: "List the available commands." },
@@ -129,6 +129,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "/observation", description: "Inspect a bounded native domain or finite Trace head.", argumentHint: "[domain [page-offset] | trace <native-record-id>]" },
   { name: "/observation-value", description: "Read one byte range from a selected native domain value." },
   { name: "/agents", description: "Read one bounded Child Agent page; follow its displayed continuation." },
+  { name: "/agent-answer", description: "Inspect the report for one exact Agent activation.", argumentHint: "<agent-id> <activation-id>" },
   { name: "/agent-read", description: "Observe one Child Agent by its exact id, including older Agent pages." },
   { name: "/send-message", description: "Send to an Agent; the runtime delivers or resumes atomically.", argumentHint: "<agent-id> <message>" },
   { name: "/wait-agent", description: "Wait for the Agent activation observed by the runtime.", argumentHint: "<agent-id>" },

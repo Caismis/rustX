@@ -217,7 +217,7 @@ fn scratch_bytes(
     };
     match node {
         WorkflowNodeProgram::Tool {
-            arguments: super::tool::WorkflowToolArguments::Value(value),
+            arguments: super::tool::WorkflowToolArguments::Value { value, .. },
             ..
         } => size(value),
         WorkflowNodeProgram::Tool { .. } => Ok(MAX_VALUE_BYTES),
@@ -1190,6 +1190,7 @@ impl WorkflowRuntime {
                     on_error,
                 } => {
                     let arguments = arguments.evaluate(input, &values)?;
+                    let command_timeout = super::fixed_bash::requested(selector, &arguments, &node_instance)?;
                     begin_effect()?;
                     let mut delivery = None;
                     let mut retries = 0;
@@ -1200,10 +1201,11 @@ impl WorkflowRuntime {
                             retry: retries,
                         };
                         let (native, settled) = self
-                            .invoke_tool(run, context, &node_instance, selector, &arguments, stdout.clone(), &invocation, cancellation)
+                            .invoke_tool(run, context, &node_instance, selector, &arguments, command_timeout, stdout.clone(), &invocation, cancellation)
                             .await?;
                         let projected = async {
                             let value = result.project(&native, &node_instance, stdout.as_ref(), context, cancellation).await?;
+                            super::tool::validate_provider_output(&run.tools[selector], &native)?;
                             context.authorize_content(&result.schema(), &value, cancellation).await?;
                             Ok::<_, WorkflowRunError>(value)
                         }.await;
@@ -1220,7 +1222,9 @@ impl WorkflowRuntime {
                             }
                             break Ok(value);
                         }
-                        if let Some(retry) = retry && retries < retry.max_retries
+                        let command_expired = command_timeout.is_some()
+                            && native.status == crate::tools::types::ToolExecutionStatus::TimedOut;
+                        if let Some(retry) = retry && retries < retry.max_retries && !command_expired
                             && (!output_error || matches!(result, super::tool::WorkflowToolProjection::Code { .. })) {
                             retries += 1;
                             tokio::select! {

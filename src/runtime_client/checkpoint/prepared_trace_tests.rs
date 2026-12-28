@@ -8,6 +8,8 @@ use crate::observation::trace::{
 
 fn record() -> TraceRecord {
     TraceRecord {
+        workflow_deadline: None,
+        workflow_run_id: None,
         fields: vec![TraceFieldSource::Value {
             field: TraceFieldKind::Name,
             domain: "journal.7".into(),

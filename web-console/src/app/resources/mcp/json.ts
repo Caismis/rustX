@@ -1,5 +1,5 @@
 import { validAuth, validReference } from './form-values';
-import type { McpWrite } from '../../../../../protocol/app-server/v104';
+import type { McpWrite } from '../../../../../protocol/app-server/v106';
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const PERMISSION_VALUES = new Set(['default', 'allow', 'ask', 'deny']);
 
@@ -29,8 +29,15 @@ export function parseMcpJson(text: string): Record<string, McpWrite> {
     const definition = record(input.definition) ? input.definition : input;
     for (const key of ['env', 'headers']) if (definition[key] != null && (!record(definition[key]) || Object.keys(definition[key]).length)) throw new Error('Literal credentials are not supported; use environment references');
     if (definition.description != null && typeof definition.description !== 'string') throw new Error('description must be a string');
-    const keys = ['auth','description','type','url','command','args','cwd','env','headers','sensitive_env','sensitive_headers','permissions','tools'];
+    const keys = ['inherit','auth','description','type','url','command','args','cwd','env','headers','sensitive_env','sensitive_headers','permissions','tools','selection','resources','paused'];
     for (const key of Object.keys(definition)) if (!keys.includes(key)) throw new Error('Unsupported field');
+    for (const key of ['inherit', 'paused', 'resources']) {
+      if (definition[key] !== undefined && typeof definition[key] !== 'boolean') throw new Error('Expected a boolean');
+    }
+    if (definition.inherit) throw new Error('Unsupported field');
+    const selection = definition.selection;
+    if (selection !== undefined && (!Array.isArray(selection) || !selection.every(name => typeof name === 'string' && name.trim())
+      || new Set(selection).size !== selection.length)) throw new Error('Expected distinct tool names');
     if (definition.permissions != null) parseResourcePermissions(definition.permissions, 'permissions');
     if (definition.tools != null) {
       if (!record(definition.tools)) throw new Error('tools must be an object');

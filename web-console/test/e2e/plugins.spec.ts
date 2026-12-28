@@ -13,7 +13,7 @@ function writePackage(directory: string, identity: string, url?: string) {
   mkdirSync(skill, { recursive: true });
   writeFileSync(join(skill, 'SKILL.md'), '---\nname: check\ndescription: Check a drawing\n---\nCheck the fixture drawing.\n');
   for (const folder of ['agents','workflows','hooks']) mkdirSync(join(directory, folder));
-  writeFileSync(join(directory, 'agents/reviewer.toml'), "description='Review drawings'\ninstructions='Review the latest changes'\n");
+  writeFileSync(join(directory, 'agents/reviewer.md'), "---\ndescription: Review drawings\n---\n\nReview the latest changes\n");
   writeFileSync(join(directory, 'hooks/ready.toml'), "phase='stop'\nenabled=false\ndeadline_seconds=1\n[handler]\ntype='command'\nargv=['check']\n");
   writeFileSync(join(directory, 'workflows/release.yaml'), `description: Release drawings
 block:
@@ -133,20 +133,11 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await expect(plugins.getByText('Component errors', { exact: true })).toBeVisible();
     await button(plugins, 'drawing').click();
     await expect(plugins.getByRole('listitem', { name: 'drawing', exact: true }).getByText('MCP not prepared', { exact: true })).toBeVisible();
-    const exposure = 'Root Agent exposure for plugin:cad:drawing';
-    await choose(plugins, exposure, 'Code Mode');
-    await expect(plugins.getByRole('combobox', { name: exposure })).toHaveAttribute('data-value', 'code_mode');
-    await choose(plugins, exposure, 'Direct');
-    await expect(plugins.getByRole('combobox', { name: exposure })).toHaveAttribute('data-value', 'direct');
-    const selection = button(plugins, 'Tool selection for plugin:cad:drawing');
-    await selection.click();
-    await choose(plugins, 'Selection', 'Selected tools');
+    await choose(plugins, 'Tool selection', 'Selected tools only');
     await plugins.getByLabel('Raw tool name', { exact: true }).fill('measure');
-    await button(plugins, 'Select tool').click();
-    await expect(selection).toContainText('1 selected');
-    await choose(plugins, 'Exposure for measure', 'Code Mode');
-    const measure = plugins.getByRole('combobox', { name: 'Exposure for measure', exact: true });
-    await expect(measure).toHaveAttribute('data-value', 'code_mode');
+    await button(plugins, 'Add').click();
+    const measure = plugins.getByRole('checkbox', { name: 'measure', exact: true });
+    await expect(measure).toBeChecked();
     const memberRules = plugins.locator('span:text-is("measure") + details');
     await memberRules.locator('summary').click();
     await choose(memberRules, 'Plan', 'Deny');
@@ -166,13 +157,9 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await button(plugins, 'cad').click();
     await expect(heading(plugins, 'cad')).toBeVisible();
     await button(plugins, 'drawing').click();
-    await selection.click();
-    await expect(measure).toHaveAttribute('data-value', 'code_mode');
+    await expect(measure).toBeChecked();
     await memberRules.locator('summary').click();
     await expect(memberRules.getByRole('combobox', { name: 'Plan' })).toHaveAttribute('data-value', 'deny');
-    await expect(plugins.getByRole('combobox', { name: exposure })).toHaveAttribute('data-value', 'direct');
-    await choose(plugins, 'Exposure for measure', 'Inherit (Direct)');
-    await expect(measure).toContainText('Inherit (Direct)');
     await button(plugins, 'Plugins').click();
     const mcpServers = await openResourceModule(page, 'mcp', 'Global');
     const serverCard = mcpServers.getByRole('listitem', { name: 'plugin:cad:drawing', exact: true });
@@ -203,10 +190,9 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     const pluginChoice = picker.getByLabel('Plugin override for cad');
     await pluginChoice.selectOption({ label: 'Use Global installation · 1.0.0' });
     await button(picker, 'Save Session choice').click();
-    await mcp.reached;
-    await expect(picker.getByText('Pending application', { exact: true })).toBeVisible();
-    mcp.release();
+    expect(mcp.calls).toBe(0);
     await expect(picker.getByText('Applied to this Session', { exact: true })).toBeVisible({ timeout: 15_000 });
+    expect(mcp.calls).toBe(0);
 
     await openResourceModule(page, 'plugins', 'Workspace A');
     await importDirectory(page, plugins, 'local-check', 'incoming/local-check', true);

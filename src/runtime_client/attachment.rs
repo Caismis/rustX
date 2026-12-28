@@ -121,6 +121,16 @@ impl RuntimeAttachment {
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
         self.access(false)?.job_list(active_only, cursor)
     }
+    /// Read a committed activation report and expose its archive to this client.
+    /// # Errors
+    /// Returns an error for a closed attachment or an unknown activation.
+    pub async fn agent_answer(
+        &self,
+        id: &crate::runtime::identity::AgentId,
+        activation: &crate::runtime::identity::SubagentId,
+    ) -> Result<RuntimeClientResult, RuntimeClientError> {
+        self.access(false)?.agent_answer(id, activation).await
+    }
     native_control!(agent_status, false, id: &crate::runtime::identity::AgentId);
     native_control!(agent_list, false);
     /// Read durable child meters without blocking an async dispatch worker.

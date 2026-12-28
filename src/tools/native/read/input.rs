@@ -7,8 +7,7 @@ use crate::tools::native::input::decode;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReadInput {
-    /// A relative path resolved against the execution cwd, or an absolute
-    /// path on the Client filesystem.
+    /// Client path, absolute or relative to the execution cwd.
     #[schemars(length(min = 1))]
     pub path: String,
     /// The 1-based first logical line. Defaults to 1 and treats zero as 1.

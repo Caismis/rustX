@@ -2,7 +2,7 @@ import { useTranslation } from '../../../locale/react';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useForm, type ReactFormExtendedApi } from '@tanstack/react-form';
 import { useSelector } from '@xstate/react';
-import type { SourceMutation } from '../../../../../protocol/app-server/v104';
+import type { SourceMutation } from '../../../../../protocol/app-server/v106';
 import { Button } from '@/components/ui/button';
 import { SettingsPageFooter } from '../../../presentation/settings/SettingsPageShell';
 import { SettingsNotice } from '../SettingsFeedback';
@@ -527,6 +527,7 @@ export interface UnitEditing<T> {
   readonly scope: 'user' | 'workspace';
   readonly facts: ReturnType<typeof unitFacts>;
   readonly configUnit: boolean;
+  readonly individualReset: boolean;
   /** The lifecycle of a whole-identity resource definition; `undefined` for a
    * value-inherited semantic unit. */
   readonly definition?: DefinitionAuthoring;
@@ -563,6 +564,8 @@ export interface UnitOptions<T> {
    * `rustx.toml` unit and every MCP identity of a parsed `mcp.toml`. A named
    * Agent is its own file, so its call site passes the file's presence. */
   authoredPresent?: boolean;
+  /** A Workspace MCP restriction shares the server ID without shadowing its connection. */
+  mcpRestriction?: boolean;
   /** The neutral seed for authoring a unit this scope does not have yet. */
   blank: T;
   revision: string;
@@ -582,7 +585,7 @@ export interface UnitOptions<T> {
   embedded?: boolean;
 }
 
-export function useUnitEditing<T>({ authored, authoredPresent = authored !== undefined, blank, revision, mutation, inherited = value => value as T, redacted = false, draftKey, onSaved, embedded = false }: UnitOptions<T>): UnitEditing<T> {
+export function useUnitEditing<T>({ authored, mcpRestriction, authoredPresent = authored !== undefined, blank, revision, mutation, inherited = value => value as T, redacted = false, draftKey, onSaved, embedded = false }: UnitOptions<T>): UnitEditing<T> {
   const actor = useSettingsActor();
   const source = useContext(SourceContext);
   const scope = source?.target.kind ?? 'user';
@@ -590,10 +593,10 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
   const facts = unitFacts(source, scope, unitMutation);
   const workspace = scope === 'workspace';
   const ownership = unitOwnership(unitMutation);
-  const inheritance = workspace && ownership === 'value';
+  const inheritance = workspace && ownership === 'value' && unitMutation.kind !== 'workspace_guidance';
   // The lower-scope definition a whole-identity resource would shadow. It is
   // native authored fact of another document, projected without secrets.
-  const shadowed = ownership === 'identity' ? shadowedDefinition(source, scope, unitMutation) : undefined;
+  const shadowed = ownership === 'identity' && !(unitMutation.kind === 'mcp' && mcpRestriction) ? shadowedDefinition(source, scope, unitMutation) : undefined;
   const identity = draftKey ?? JSON.stringify(unitMutation);
   const selector = revisionSelector(unitMutation);
   const snapshot = useUnitTransaction(actor, identity);
@@ -649,6 +652,7 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
     embedded,
     overriding: draft !== undefined || authoredPresent, inheritance, committed, settled, submission, busy, admitted,
     base, observed, scope, facts, configUnit: unitMutation.kind === 'config',
+    individualReset: unitMutation.kind === 'workspace_guidance' || (unitMutation.kind === 'config' && ['root_model', 'approval'].includes(unitMutation.mutation.unit)),
     definition, shadowed, awaitingObservation, writable,
     edit: (value: T) => { if (writable) begin(value); },
     restore: (update: (clean: T) => T) => {
@@ -718,10 +722,11 @@ export function UnitShell<T>({ title, unit, redacted = false, removable, removal
   const card = useRef<HTMLFormElement>(null);
   const restoresInherited = workspace && (unit.definition === undefined || unit.shadowed !== undefined);
   const owner = workspace ? tx('settings:extension-detail.workspace') : tx('settings:extension-detail.user');
+  const showRemoval = removable && !presentation && (!workspace || unit.individualReset);
   const removal = removable && unit.authoredPresent && (restoresInherited
-          ? <span data-removal="override-removal"><ConfirmAction tone="restore" label={tx('settings:bridge.use-global-default-value', { p0: title })} triggerText={tx('settings:models.restore')} disabled={!unit.admitted}
+          ? <span data-removal="override-removal"><ConfirmAction tone="restore" label={tx('settings:bridge.use-global-default-value', { p0: title })} triggerText={tx(unit.individualReset ? 'settings:agent-page.restore' : 'settings:models.restore')} disabled={!unit.admitted}
             title={tx('settings:bridge.use-the-global-default-for-value', { p0: title })} confirm={tx('settings:bridge.use-global-default-value', { p0: title })}
-            description={tx('settings:forms.restore-help')}
+            description={removalNotice ?? tx('settings:forms.restore-help')}
             settle={card} onConfirm={() => unit.submit(true)} /></span>
           : unit.configUnit && !presentation ? null
           : <span data-removal="authored-removal"><ConfirmAction tone="destructive" label={tx('settings:bridge.remove-value', { p0: title })} triggerText={tx('settings:copy.delete')} disabled={!unit.admitted}
@@ -752,7 +757,7 @@ export function UnitShell<T>({ title, unit, redacted = false, removable, removal
         fallback={<div className={settingsContentCss.review}><p role="status">{tx(unit.committed && !unit.draft ? 'settings:forms.committed-changed-elsewhere' : 'settings:forms.changed-elsewhere')}</p></div>}/>}
       {!unit.embedded && <UnitOutcomeNotice title={title} outcome={unit.outcome} />}
       </div>
-      {(presentation === 'dialog' || !!unit.override || (removable && (!presentation ? !workspace && unit.authoredPresent : false)) || (unit.reviewNeeded && !unit.embedded) || !!onCancel) && <div className={presentation === 'dialog' ? settingsContentCss.dialogActions : settingsContentCss.actions}>
+      {(presentation === 'dialog' || !!unit.override || (showRemoval && unit.authoredPresent) || (unit.reviewNeeded && !unit.embedded) || !!onCancel) && <div className={presentation === 'dialog' ? settingsContentCss.dialogActions : settingsContentCss.actions}>
         {/* Only a dialog commits itself; a page commits through its footer. */}
         {presentation === 'dialog' && <Button variant="default" size="sm" type="submit" aria-label={saveLabel ?? `${tx('settings:bridge.save')} ${title}`} aria-busy={saving} disabled={!unit.draft || !unit.admitted}>
           {saving ? tx('settings:catalog.saving') : saveLabel ?? tx('settings:bridge.save')}
@@ -761,7 +766,7 @@ export function UnitShell<T>({ title, unit, redacted = false, removable, removal
           aria-label={`${tx('settings:bridge.override')} ${title} ${tx('settings:bridge.in-this-workspace')}`}
           title={tx('settings:bridge.begin-a-workspace-definition-of-value-from-the-inherited-one-not', { p0: title })}
           disabled={unit.awaitingObservation} onClick={unit.override}>{tx('settings:forms.customize')}</Button>}
-        {presentation === 'dialog' ? removal : !presentation && removable && !workspace ? removal : null}
+        {presentation === 'dialog' || showRemoval ? removal : null}
         {presentation === 'dialog' && <Button type="button" variant="outline" size="sm" disabled={!unit.intent} onClick={unit.discard}>{tx('settings:models.reset-form')}</Button>}
         {unit.reviewNeeded && !unit.embedded && <Button type="button" variant="outline" size="sm" onClick={unit.review}>{tx('settings:bridge.use-reviewed-revision')}</Button>}
         {onCancel && <Button type="button" variant="outline" size="sm" onClick={() => { unit.discard(); onCancel(); }}>{tx('settings:aria.cancel')}</Button>}

@@ -25,6 +25,15 @@ impl FleetManager {
     ) -> Result<FleetOutcome, String> {
         let registry = (self.registry)().ok_or("Fleet runtime unavailable")?;
         let catalog = self.catalog.lock().await;
+        if fleet::has_creation_receipt(&catalog.product, session, conversation)? {
+            return fleet::creation_receipt(
+                &catalog.product,
+                session,
+                conversation,
+                operation,
+                &creation,
+            );
+        }
         let validation = validate_join(&catalog, &registry, session, conversation);
         fleet::create_and_join(
             &catalog.product,
@@ -105,6 +114,23 @@ impl SessionRuntimeManager {
             fleet_delivery: self.fleet_delivery.clone(),
         }
     }
+    /// Create a stopped Fleet and join the selected Root from a user command.
+    ///
+    /// # Errors
+    /// Returns an error if the selected conversation cannot join or the operation
+    /// conflicts with a previously recorded command.
+    pub async fn fleet_create(
+        &self,
+        session: &SessionId,
+        conversation: &ConversationId,
+        operation: &str,
+        creation: fleet::FleetCreation,
+    ) -> Result<FleetOutcome, String> {
+        self.fleet_manager()
+            .create(session, conversation, operation, creation)
+            .await
+    }
+
     pub(crate) async fn fleet_command(
         &self,
         command: FleetCommand,

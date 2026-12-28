@@ -229,9 +229,12 @@ mod tests {
             Some(store.clone()),
         );
         let mut tools = (*fixture).clone();
-        let config:crate::local_runtime::authoring::RuntimeLayer=serde_json::from_value(serde_json::json!({"hooks":[{
+        let config = crate::local_runtime::authoring::RuntimeLayer {
+            hooks:Some(serde_json::from_value(serde_json::json!([{
             "id":"one-more","phase":"stop","deadline_seconds":5,"handler":{"type":"command","argv":["/bin/sh","-c",r#"cat >/dev/null && printf '%s' '{"version":1,"result":{"decision":"continue_once","reason":"check the answer"}}'"#]}
-        }]})).unwrap();
+        }])).unwrap()),
+            ..Default::default()
+        };
         tools.hooks = Some(Arc::new(
             crate::runtime::hooks::lifecycle::LifecycleHooks::new(
                 Arc::new(config.resolve().unwrap()),

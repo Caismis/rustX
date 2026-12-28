@@ -130,7 +130,6 @@ use super::session::{
     SessionCatalog, SessionError, SessionId, SessionNodeId, SessionNodeOrigin,
     SessionPersistentState,
 };
-use resources::validate_subagent_catalog;
 use resources::validate_workflow_tool_name_collisions;
 
 mod resources;
@@ -895,12 +894,8 @@ impl LocalConversationCore {
             let skill_discovery = SkillDiscoveryConfig {
                 automatic: paths.skill_sources.clone(),
             };
-            let source_demand = admitted_source_demand(
-                &runtime_config,
-                &paths.subagents,
-                &workflows,
-                paths.managed_python.clone(),
-            );
+            let source_demand =
+                admitted_source_demand(&runtime_config, paths.managed_python.clone());
             if !source_demand.sources.is_empty() {
                 startup.recognize_recovery_intent(tool_runtime.sqlite_store().as_ref())?;
             }
@@ -976,11 +971,6 @@ impl LocalConversationCore {
                             authored: paths.authored(),
                         },
                     );
-                    validate_subagent_catalog(&prepared, &registry).map_err(|error| {
-                        LocalRuntimeError::Capability {
-                            detail: error.to_string(),
-                        }
-                    })?;
                     let (candidate, resource_data) = prepared.into_parts();
                     match capability.commit(candidate) {
                         Ok(snapshot) => break (snapshot, resource_data),

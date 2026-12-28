@@ -133,14 +133,14 @@ impl<'a> Catalog<'a> {
         const K1: f64 = 1.2;
         const B: f64 = 0.75;
         let terms: BTreeSet<_> = tokenize(query).into_iter().collect();
-        if terms.is_empty() || limit == 0 {
+        if limit == 0 {
             return Vec::new();
         }
         let empty = BTreeSet::new();
         let mut namespaces = BTreeMap::new();
         if within.is_none() {
             for (&name, metadata) in &self.namespaces {
-                let tokens = [Some(name), metadata.description, metadata.instructions]
+                let tokens = [Some(name), metadata.description]
                     .into_iter()
                     .flatten()
                     .flat_map(tokenize)
@@ -181,7 +181,6 @@ impl<'a> Catalog<'a> {
             |c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '$'),
             "_",
         );
-        let suffix = format!("__{query}");
         let mut matches = Vec::new();
         for doc in documents {
             let norm = K1 * (1.0 - B + B * doc.length / average);
@@ -201,16 +200,15 @@ impl<'a> Catalog<'a> {
                 }
                 score += frequency * weight;
             }
-            if covered == 0 {
+            let exact = doc.tool.id.eq_ignore_ascii_case(&query)
+                || super::names::identifier(doc.tool.local()).eq_ignore_ascii_case(&query);
+            if !exact && covered == 0 {
                 continue;
             }
-            let name = &doc.tool.id;
-            let local = tokenize(name.rsplit("__").next().unwrap_or_default());
+            let local = tokenize(doc.tool.local());
             if !local.is_empty() && local.iter().all(|word| terms.contains(word)) {
                 score += bonus;
             }
-            let normalized = name.to_ascii_lowercase();
-            let exact = normalized == query || normalized.ends_with(&suffix);
             matches.push((exact, covered, score, doc.tool));
         }
         matches.sort_by(|a, b| {

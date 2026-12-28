@@ -113,12 +113,33 @@ struct CoordinatorState {
     availability: CapabilityAvailability,
     mcp_runtimes: Vec<McpRuntimeGeneration>,
     mcp_epochs: BTreeMap<McpServerId, u64>,
+    admitted_connections: Vec<(
+        McpServerId,
+        std::sync::Weak<crate::tools::mcp::McpConnection>,
+    )>,
+    revoked_bindings: std::collections::BTreeSet<McpServerId>,
     active_attempts: u64,
     conversation_lifecycle: Option<ConversationLifecycle>,
     claim_installed_preparation_lifecycle: bool,
 }
 
+impl CoordinatorState {
+    fn revoke_admitted(&mut self, changed: impl Fn(&McpServerId) -> bool) {
+        self.admitted_connections.retain(|(id, weak)| {
+            let Some(connection) = weak.upgrade() else {
+                return false;
+            };
+            if changed(id) {
+                connection.retire_activation();
+                return false;
+            }
+            true
+        });
+    }
+}
+
 struct CoordinatorInner {
+    background_allowed: AtomicBool,
     #[cfg(test)]
     preparation_settled: Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>>,
     #[cfg(test)]
@@ -415,17 +436,6 @@ pub struct PreparedCapabilityCandidate {
 }
 
 impl PreparedCapabilityCandidate {
-    pub(crate) fn set_context_profile(
-        &mut self,
-        agent: &crate::local_runtime::config::AgentProfileDocument,
-    ) {
-        if let Some(profile) = &mut self.resolved_profile {
-            let profile = Arc::make_mut(profile);
-            profile.inherit_project_instructions = agent.agents_md.inherit;
-        }
-        let activation = &mut self.resource_inputs.agent_activation;
-        activation.profile.agents_md.clone_from(&agent.agents_md);
-    }
     pub(crate) fn admitted_snapshot(
         &self,
         invoking: &CapabilitySnapshot,
@@ -510,7 +520,7 @@ impl PreparedCapabilityCandidate {
             agents,
             &self.effective_mcp_servers,
         );
-        let enabled = workflows.enabled_exposures();
+        let enabled = workflows.requestable_exposures();
         self.resource_inputs
             .agent_activation
             .admitted_workflows
@@ -706,6 +716,7 @@ impl CapabilityCoordinator {
             .collect();
         Ok(Self {
             inner: Arc::new(CoordinatorInner {
+                background_allowed: AtomicBool::new(false),
                 #[cfg(test)]
                 preparation_settled: Mutex::new(None),
                 #[cfg(test)]
@@ -732,6 +743,8 @@ impl CapabilityCoordinator {
                     availability: initial_availability,
                     mcp_runtimes: Vec::new(),
                     mcp_epochs: BTreeMap::new(),
+                    admitted_connections: Vec::new(),
+                    revoked_bindings: std::collections::BTreeSet::new(),
                     active_attempts: 0,
                     conversation_lifecycle: None,
                     claim_installed_preparation_lifecycle: false,
@@ -988,6 +1001,34 @@ impl CapabilityCoordinator {
             Some(cancellation),
         )
         .await
+    }
+
+    pub(crate) fn bind_workflow_sources(
+        &self,
+        candidate: &PreparedCapabilityCandidate,
+        invoking: &CapabilitySnapshot,
+    ) -> Option<Arc<CapabilitySnapshot>> {
+        let mut state = self.inner.state.lock().expect("capability state");
+        let invalidation = self.inner.mcp_invalidation.lock();
+        if state.revision != candidate.base_revision
+            || candidate.mcp_epochs.iter().any(|(id, epoch)| {
+                state.revoked_bindings.contains(id) || invalidation.epoch(id) != *epoch
+            })
+        {
+            return None;
+        }
+        state
+            .admitted_connections
+            .retain(|(_, connection)| connection.strong_count() > 0);
+        state
+            .admitted_connections
+            .extend(candidate.mcp_runtimes.iter().map(|generation| {
+                (
+                    generation.server_id().clone(),
+                    Arc::downgrade(generation.connection()),
+                )
+            }));
+        Some(candidate.admitted_snapshot(invoking))
     }
 
     async fn prepare_candidate_from_inputs(
@@ -1344,9 +1385,7 @@ impl CapabilityCoordinator {
                             return Err(error);
                         }
                     };
-                    if selection.sources[&source_id].selection
-                        == super::selection::SourceToolSelection::All
-                    {
+                    if binding.resources && selection.sources[&source_id].allows_resources() {
                         resource_bindings.insert(
                             source_id.clone(),
                             crate::tools::mcp::McpResourceBinding::new(generation.binding())
@@ -1367,14 +1406,16 @@ impl CapabilityCoordinator {
             {
                 Ok((epoch, generation, discovery)) => {
                     mcp_epochs.insert(server_id.clone(), epoch);
-                    resource_bindings.insert(
-                        source_id.clone(),
-                        crate::tools::mcp::McpResourceBinding::new(generation.binding())
-                            .with_permissions(
-                                binding.permissions,
-                                binding.tool_permissions.clone(),
-                            ),
-                    );
+                    if binding.resources {
+                        resource_bindings.insert(
+                            source_id.clone(),
+                            crate::tools::mcp::McpResourceBinding::new(generation.binding())
+                                .with_permissions(
+                                    binding.permissions,
+                                    binding.tool_permissions.clone(),
+                                ),
+                        );
+                    }
                     mcp_tools.extend(
                         crate::tools::mcp::definitions_owned_for_source(
                             &source_id,
@@ -1570,13 +1611,6 @@ impl CapabilityCoordinator {
         *slot = Some(store.clone());
         drop(slot);
         Ok(store)
-    }
-
-    pub(crate) fn prefetch_code_mode(&self, snapshot: &CapabilitySnapshot) {
-        crate::tools::code_mode::Directory::prefetch(
-            snapshot,
-            &self.inner.source_preparation_slots,
-        );
     }
 
     pub(crate) fn build_code_directory(
@@ -1874,7 +1908,7 @@ impl CapabilityCoordinator {
                     return Err(error);
                 }
             };
-            if plan.resource_sources.contains(source) {
+            if binding.resources && plan.resource_sources.contains(source) {
                 resource_bindings.insert(
                     source.clone(),
                     crate::tools::mcp::McpResourceBinding::new(generation.binding())
@@ -1896,7 +1930,7 @@ impl CapabilityCoordinator {
                     continue;
                 }
             };
-            if plan.resource_sources.contains(source_id) {
+            if binding.resources && plan.resource_sources.contains(source_id) {
                 resource_bindings.insert(
                     source_id.clone(),
                     crate::tools::mcp::McpResourceBinding::new(generation.binding())
@@ -1944,6 +1978,7 @@ impl CapabilityCoordinator {
                 registrations,
                 &resource_bindings,
                 &plan.routes,
+                plan.terminal,
             )?;
             Ok((catalog, registry))
         });
@@ -2004,6 +2039,45 @@ impl CapabilityCoordinator {
         } else {
             Err(failures)
         }
+    }
+
+    pub(crate) fn revoke_changed_mcp_bindings(&self, observed: &McpServerBindings) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("capability state lock poisoned");
+        let _dispatch = self.inner.mcp_invalidation.lock();
+        let inputs = self
+            .inner
+            .resource_inputs
+            .lock()
+            .expect("capability inputs");
+        let changed = |id: &McpServerId| {
+            inputs
+                .mcp_servers
+                .get(id)
+                .is_some_and(|active| observed.get(id) != Some(active))
+        };
+        state
+            .revoked_bindings
+            .extend(inputs.mcp_servers.keys().filter(|id| changed(id)).cloned());
+        state.revoke_admitted(changed);
+        for generation in &state.mcp_runtimes {
+            if changed(generation.server_id()) {
+                generation.connection().retire_activation();
+            }
+        }
+    }
+
+    pub(crate) fn needs_mcp_renewal(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .expect("capability state")
+            .mcp_runtimes
+            .iter()
+            .any(|generation| generation.connection().activation_retired())
     }
 
     pub(crate) fn retire_current_mcp_runtimes(&self) {
@@ -2138,7 +2212,6 @@ impl CapabilityCoordinator {
         &self,
         publication: &RuntimeCapabilityPublication,
         context: &CapabilitySnapshot,
-        agent: &crate::local_runtime::config::AgentProfileDocument,
     ) -> Result<(), CapabilityCommitError> {
         let mut state = self.inner.state.lock().expect("capability state");
         if !Arc::ptr_eq(&self.inner, &publication.coordinator) {
@@ -2156,17 +2229,7 @@ impl CapabilityCoordinator {
         }
         lifecycle
             .try_admit_running_commit(|_admission| {
-                let mut inputs = self
-                    .inner
-                    .resource_inputs
-                    .lock()
-                    .expect("capability inputs");
-                inputs
-                    .agent_activation
-                    .profile
-                    .agents_md
-                    .clone_from(&agent.agents_md);
-                state.snapshot = Arc::new(
+                let snapshot = Arc::new(
                     state
                         .snapshot
                         .as_ref()
@@ -2174,6 +2237,10 @@ impl CapabilityCoordinator {
                         .with_skills(context.skills().clone())
                         .with_resolved_profile(context.resolved_profile().cloned().map(Arc::new)),
                 );
+                self.inner
+                    .background_allowed
+                    .store(grants_background(&snapshot), Ordering::Release);
+                state.snapshot = snapshot;
             })
             .map_err(|refusal| match refusal {
                 crate::runtime::types::NativeAdmissionRefusal::Busy => CapabilityCommitError::Busy,
@@ -2256,7 +2323,17 @@ impl CapabilityCoordinator {
                     });
                 }
             }
-            if candidate_is_noop(&candidate, &state.snapshot) {
+            let previous = state.snapshot.clone();
+            state.revoke_admitted(|id| {
+                previous.mcp_servers().get(id) != candidate.effective_mcp_servers.get(id)
+            });
+            state.revoked_bindings.clear();
+            if candidate_is_noop(&candidate, &state.snapshot)
+                && !state
+                    .mcp_runtimes
+                    .iter()
+                    .any(|generation| generation.connection().activation_retired())
+            {
                 state.runtime_source_authorities = readiness::next_source_authorities(
                     &state,
                     &self
@@ -2282,6 +2359,9 @@ impl CapabilityCoordinator {
                         .clone()
                         .with_resolved_profile(candidate.resolved_profile.clone()),
                 );
+                self.inner
+                    .background_allowed
+                    .store(grants_background(&snapshot), Ordering::Release);
                 state.snapshot = snapshot.clone();
                 let availability = state.availability.clone();
                 drop(invalidation);
@@ -2337,6 +2417,9 @@ impl CapabilityCoordinator {
             }
             state.revision = revision;
             state.mcp_epochs = candidate.mcp_epochs;
+            self.inner
+                .background_allowed
+                .store(grants_background(&snapshot), Ordering::Release);
             state.snapshot = snapshot.clone();
             *self
                 .inner
@@ -2802,7 +2885,39 @@ pub struct AttemptCapabilityLease {
     instance_code_directory: Option<Arc<crate::tools::code_mode::Directory>>,
 }
 
+fn grants_background(snapshot: &CapabilitySnapshot) -> bool {
+    if !snapshot
+        .resolved_profile()
+        .is_some_and(|profile| profile.terminal == crate::tools::types::TerminalPolicy::Background)
+    {
+        return false;
+    }
+    let native = |name: &str| {
+        let id = format!("tool-{name}");
+        [snapshot.tool_registry(), snapshot.script_registry()]
+            .into_iter()
+            .any(|registry| {
+                registry.definition_refs().any(|tool| {
+                    tool.origin == crate::tools::types::ToolOrigin::Builtin
+                        && tool.name == name
+                        && tool.id.as_str() == id
+                })
+            })
+    };
+    native("bash") && crate::tools::native::jobs::NAMES.into_iter().all(native)
+}
+
 impl AttemptCapabilityLease {
+    pub(crate) fn background_authority(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let held = grants_background(&self.snapshot);
+        let inner = Arc::downgrade(&self.inner);
+        Arc::new(move || {
+            held && inner
+                .upgrade()
+                .is_some_and(|inner| inner.background_allowed.load(Ordering::Acquire))
+        })
+    }
+
     /// The pinned immutable capability snapshot of this attempt.
     #[must_use]
     pub fn snapshot(&self) -> &Arc<CapabilitySnapshot> {
@@ -2821,6 +2936,10 @@ impl AttemptCapabilityLease {
     ) -> Self {
         self.instance_code_directory = directory.cloned();
         self
+    }
+
+    pub(crate) fn refresh_code_directory(&mut self) {
+        self.code_directory.take();
     }
 
     pub(crate) fn model_directory(
@@ -2991,6 +3110,49 @@ body
     }
 
     #[tokio::test]
+    async fn background_authority_requires_held_and_current_complete_bundle() {
+        use crate::capabilities::selection::SourceExposure;
+        use crate::tools::runtime::ConversationToolRuntime;
+        let (dir, coordinator) = coordinator();
+        let runtime = ConversationToolRuntime::new(
+            coordinator.inner.conversation_id.clone(),
+            coordinator.inner.workspace.root(),
+            dir.path().join("artifacts"),
+        )
+        .unwrap();
+        let publish = |missing_kill: bool| {
+            let mut registry = ToolRegistry::new();
+            registry
+                .register_registration(crate::tools::native::test_bash_registration())
+                .unwrap();
+            for job in crate::tools::native::jobs::registrations(runtime.background()) {
+                let registration = job.into_tool_registration();
+                if !missing_kill || registration.definition.name != "job_kill" {
+                    registry.register_registration(registration).unwrap();
+                }
+            }
+            let mut inputs = coordinator.inner.resource_inputs.lock().unwrap();
+            inputs
+                .agent_activation
+                .profile
+                .tools
+                .native
+                .insert("bash".into(), SourceExposure::Direct);
+            inputs.base_tool_registry = Arc::new(registry);
+        };
+        let before = coordinator.acquire_attempt_lease().background_authority();
+        publish(false);
+        coordinator.commit(prepare(&coordinator).await).unwrap();
+        assert!(!before());
+        let admitted = coordinator.acquire_attempt_lease().background_authority();
+        assert!(admitted());
+        publish(true);
+        coordinator.commit(prepare(&coordinator).await).unwrap();
+        assert!(!admitted());
+        assert!(!coordinator.acquire_attempt_lease().background_authority()());
+    }
+
+    #[tokio::test]
     async fn admitted_source_rematerialization_keeps_configured_baseline_keys() {
         let environment = ToolEnvironment::from_configured([
             ("HOME".to_owned(), "/home/ada".to_owned()),
@@ -3065,6 +3227,9 @@ body
                 },
                 policy: crate::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
+                selection: None,
+                resources: true,
+                paused: false,
                 tool_permissions: std::collections::BTreeMap::new(),
                 plugin: None,
             };
@@ -3285,7 +3450,7 @@ body
             .unwrap()
             .agent_activation
             .profile
-            .skills = Some(crate::runtime::agent_profile::AgentSkillSelection::Exact(
+            .admitted_skills = Some(crate::runtime::agent_profile::AgentSkillSelection::Exact(
             Vec::new(),
         ));
         let collection = dir.path().join("workspace/.agents/skills");
@@ -3307,7 +3472,7 @@ body
             .unwrap()
             .agent_activation
             .profile
-            .skills = Some(crate::runtime::agent_profile::AgentSkillSelection::All);
+            .admitted_skills = Some(crate::runtime::agent_profile::AgentSkillSelection::All);
         let selected = prepare(&coordinator).await;
         assert_eq!(
             selected.effective_environment.child_environment(dir.path()),
@@ -3862,7 +4027,7 @@ mod mcp_race_tests {
             } else {
                 assert_eq!(
                     snapshot.tool_registry().names(),
-                    [crate::tools::code_mode::NAME]
+                    ["tool_search", crate::tools::code_mode::NAME]
                 );
             }
             assert!(
@@ -4328,10 +4493,7 @@ mod mcp_race_tests {
             .unwrap();
         assert!(candidate.mcp_runtimes.is_empty());
         let inert = coordinator.commit(candidate).unwrap();
-        assert_eq!(
-            inert.tool_registry().names(),
-            [crate::tools::code_mode::NAME]
-        );
+        assert_eq!(inert.tool_registry().names(), [] as [&str; 0]);
         let candidate = coordinator
             .prepare_candidate_with_inputs(demanded)
             .await
@@ -4428,9 +4590,6 @@ mod mcp_race_tests {
             agent_activation: crate::capabilities::AgentActivation {
                 profile: crate::local_runtime::config::AgentProfileDocument {
                     tools: crate::capabilities::selection::ToolSelectionDocument {
-                        native: crate::local_runtime::config::builtin_root_profile()
-                            .tools
-                            .native,
                         sources: [(
                             crate::capabilities::ToolSourceId::Mcp(server_id.clone()),
                             crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
@@ -4461,6 +4620,9 @@ mod mcp_race_tests {
                     },
                     policy: crate::tools::types::ToolInvocationPolicy::default(),
                     permissions: None,
+                    selection: None,
+                    resources: true,
+                    paused: false,
                     tool_permissions: std::collections::BTreeMap::new(),
                     plugin: None,
                 },
@@ -4506,6 +4668,9 @@ mod mcp_race_tests {
                         },
                         policy: crate::tools::types::ToolInvocationPolicy::default(),
                         permissions: None,
+                        selection: None,
+                        resources: true,
+                        paused: false,
                         tool_permissions: std::collections::BTreeMap::new(),
                         plugin: None,
                     },
@@ -4527,9 +4692,7 @@ mod mcp_race_tests {
             agent_activation: crate::capabilities::AgentActivation {
                 profile: crate::local_runtime::config::AgentProfileDocument {
                     tools: crate::capabilities::selection::ToolSelectionDocument {
-                        native: crate::local_runtime::config::builtin_root_profile()
-                            .tools
-                            .native,
+
                         sources: mcp_servers
                             .keys()
                             .cloned()

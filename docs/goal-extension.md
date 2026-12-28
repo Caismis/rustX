@@ -97,12 +97,9 @@ Request Snapshot and attempt recovery; there is no Goal replay.
 
 ## State and command contract
 
-`agent.tools.native.goal` defaults to `disabled` and is frozen per published
-configuration generation. Native reconciliation prepares the complete Plugin
-closure. Disabling Goal withdraws its tools and context and disarms future
-pursuit. It retains the objective, history, budget, and consumed rounds. Already
-admitted work keeps its owner. Only Root can enable Goal. Child Profiles and
-Workflow overrides cannot enable it.
+Only Root can manage a Goal. Its methods are available through Code Mode.
+Creating a Goal requires an authorized action. Opening a Session leaves
+the objective, budget and round count unchanged.
 
 The current Goal is one `goal` document of the generic `documents` family inside
 the existing conversation SQLite database. Its JSON snapshot stores GoalRef, objective,
@@ -119,8 +116,7 @@ never automatically retried against a newer revision.
 The stable model Tool definitions are `get_goal`, `create_goal`, `update_goal`.
 ExtensionToolPlane is derived from materialized owners, and ConversationRuntime
 checks both configured and published Tool shapes against the frozen composition.
-Phase changes publish no capability generation. Ordinary `agent.tools.native`
-selection neither grants nor strips Goal Tools.
+Phase changes publish no capability generation.
 
 `create_goal` is permitted only when the Human clearly authorizes persistent
 cross-turn pursuit, including ordinary natural-language requests such as “keep

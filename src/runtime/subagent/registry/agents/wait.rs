@@ -172,7 +172,7 @@ impl SubagentRegistry {
             bound.map(|b| &b.agent),
             bound.and_then(|b| b.capture.clone()),
             timeout,
-            None,
+            Some(ObservationClaims::default()),
             &mut None,
         )
         .await

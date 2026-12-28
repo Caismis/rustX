@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createActor } from 'xstate';
-import type { WorkflowFileDocument } from '../../protocol/app-server/v104';
+import type { WorkflowFileDocument } from '../../protocol/app-server/v106';
 import type { WorkflowEdit } from '../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowDocument } from '../src/app/workflows/document/model';
 import type { WorkflowScopePort } from '../src/app/workflows/port';
@@ -36,7 +36,7 @@ async function open(document: WorkflowDocument) {
   const writes: WorkflowEdit[] = [];
   const properties = document.block.input!.properties as Record<string, Record<string, unknown>>;
   const port: WorkflowScopePort = {
-    endpoint: 'ws://127.0.0.1:1/', scope: { kind: 'user' }, enable: () => new Promise(() => {}),
+    endpoint: 'ws://127.0.0.1:1/', scope: { kind: 'user' },
     list: () => new Promise(() => {}), toolCatalog: async () => ({ sources: [] }), modelChoices: () => new Promise(() => {}),
     check: () => new Promise(() => {}), read: async id => ({ ...statusSource(), id, document, revision: 'sha256:base' }),
     write: (_id, _revision, edit) => { writes.push(edit); return new Promise(() => {}); },

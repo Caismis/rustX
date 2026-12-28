@@ -7,10 +7,11 @@ import { TaskDetail, TaskDeleteDialog } from '../src/app/scheduler/TaskDetail';
 import { App } from '../src/app/App';
 import { SessionTasks, TaskNavigationProvider } from '../src/app/scheduler/SessionTasks';
 import { schedulerModel, taskRef } from '../src/app/scheduler/model';
-import { CreatedTasks, createdReceipt } from '../src/app/scheduler/CreatedTasks';
+import { CreatedScriptTasks, CreatedTasks, createdReceipt } from '../src/app/scheduler/CreatedTasks';
+import { CodeModeTool } from '../src/app/agent/CodeModeTool';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
-import { checkpoint, snapshot } from './fixture';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v104';
+import { checkpoint, readCut, snapshot } from './fixture';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v106';
 import { localeController } from '../src/locale/controller';
 import { schedulerFixture, task, nodeA, nodeB, workflowFixture } from './scheduler-fixture';
 import type { Server } from './fixture';
@@ -626,4 +627,87 @@ it('opens a canonical creation card by its native schedule ID, independently of 
   render(<TaskNavigationProvider value={{ openTask, openTasks: vi.fn() }}><JournalSourceProvider source={{ client: f.server.client, sessionId: 'A', nodeId: nodeB, cut: () => cut, owned: () => true }}><CreatedTasks tools={[tool]}/></JournalSourceProvider></TaskNavigationProvider>);
   const button = await screen.findByRole('button', { name: 'Open task' }); await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(button); expect(openTask).toHaveBeenCalledWith(taskRef(task()), task().title); expect(f.server.claims()).toEqual([]);
+});
+
+it('links only native script creations to the current paused task after an edit', async () => {
+  const f = await fixture([{ ...task(), status: 'paused' }]), openTask = vi.fn(), cut = checkpoint(snapshot()).read_cut;
+  const status = { type: 'success' as const };
+  const child = { sequence: 1, tool_id: 'native.schedule_create', name: 'schedule_create',
+    state: { type: 'settled' as const, status }, arguments: '{}',
+    result: { status, duration_ms: '1', content: [{ type: 'json' as const, value: { ...task() } }] } };
+  const fake = { ...child, sequence: 3, tool_id: 'mcp:sha256:example',
+    result: { ...child.result, content: [{ type: 'json' as const, value: { ...task(), id: 'forged' } }] } };
+  render(<TaskNavigationProvider value={{ openTask, openTasks: vi.fn() }}>
+    <JournalSourceProvider source={{ client: f.server.client, sessionId: 'A', nodeId: nodeB, cut: () => cut, owned: () => true }}>
+      <CreatedScriptTasks header={{ type: 'json', value: { native_receipts: {
+        1: { tool_id: child.tool_id, result: { id: task().id } },
+        2: { tool_id: 'native.schedule_edit', result: { id: task().id } },
+      } } }} rows={[child, { ...child, sequence: 2, tool_id: 'native.schedule_edit' }, fake]}/>
+    </JournalSourceProvider>
+  </TaskNavigationProvider>);
+  await screen.findByText(/Paused/);
+  fireEvent.click(screen.getByRole('button', { name: 'Open task' }));
+  expect(openTask).toHaveBeenCalledWith(taskRef(task()), task().title);
+  expect(f.server.claims()).toEqual([]);
+});
+
+for (const deferred of [false, true]) it(`keeps a script's task control across disclosure with a ${deferred ? 'paged' : 'bounded'} receipt`, async () => {
+  const f = await fixture([{ ...task(), status: 'paused' }]), openTask = vi.fn();
+  const cut = { ...checkpoint(snapshot()).read_cut, source_cut: { read: readCut(), ledger_through: '0', transcript_total: '0', surface_revision: '0', inherited_through: '0' } };
+  const status = { type: 'success' as const }, result = { status, duration_ms: '2', content: [] };
+  const tool: ForegroundToolExecution = {
+    code_mode: { total: 1, children: [] }, occurrence: { locator: { type: 'by_message_id', message_id: 'm' }, block_index: 0 },
+    block_index: 0, assembly_complete: true, name: 'codemode', tool_id: 'tool-codemode',
+    committed_result: result, committed_result_deferred: true,
+    state: { type: 'settled', arguments: '{"code":"await tools.schedule_create({})"}', result },
+  };
+  const receipt = { type: 'json', value: { native_receipts: { 1: { tool_id: 'native.schedule_create', result: { id: task().id } } } } };
+  const original = deferred ? tool : { ...tool, committed_result_deferred: false, committed_result: { ...result, content: [receipt] } };
+  const child = { sequence: 1, tool_id: 'native.schedule_create', name: 'schedule_create', state: { type: 'settled', status }, arguments: '{}',
+    result: { status, duration_ms: '1', content: [{ type: 'json', value: { ...task() } }] } };
+  const frontier = { domain: 'messages.ledger:4.blocks', total: '2', revision: '1', loaded: '0', next_offset: '0' };
+  const blockLimits: number[] = [];
+  let childReads = 0;
+  f.server.handlers.set('session/tracePage', request => {
+    if (request.method !== 'session/tracePage') throw Error('original Tool');
+    const { domain, offset, limit } = request.params;
+    const children = domain.includes('code-mode'), blocks = domain === frontier.domain;
+    if (blocks) blockLimits.push(limit);
+    if (children && offset) childReads++;
+    const rows = children ? [null, child] : blocks ? [receipt, { type: 'text', text: 'script output' }] : [original];
+    const items = rows.slice(offset, offset + limit).map((value, index) => ({ offset: String(offset + index),
+      identity: blocks ? (offset + index ? 'text' : 'json') : String(offset + index), value: value as never, deferred: false, content: [] }));
+    return { type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain, total: String(rows.length), items,
+      collections: deferred && !blocks && !children ? [frontier] : [], next_offset: offset + items.length < rows.length ? String(offset + items.length) : null } };
+  });
+  render(<TaskNavigationProvider value={{ openTask, openTasks: vi.fn() }}>
+    <JournalSourceProvider source={{ client: f.server.client, sessionId: 'A', nodeId: nodeB, cut: () => cut, owned: () => true }}>
+      <CodeModeTool tool={tool}/>
+    </JournalSourceProvider>
+  </TaskNavigationProvider>);
+  const toggle = () => fireEvent.click(screen.getByRole('button', { name: /Code Mode/ }));
+  const open = () => screen.getByRole('button', { name: 'Open task' });
+  await screen.findByText(/Paused/);
+  expect(open()).toBeTruthy();
+  expect(blockLimits).toEqual(deferred ? [1] : []);
+  expect(childReads).toBe(0);
+  toggle();
+  await screen.findByRole('list', { name: 'Child calls' });
+  expect(open()).toBeTruthy();
+  toggle();
+  await waitFor(() => expect(screen.queryByRole('list', { name: 'Child calls' })).toBeNull());
+  fireEvent.click(open());
+  expect(openTask).toHaveBeenCalledWith(taskRef(task()), task().title);
+});
+
+it('rejects a forged creation card returned as script JSON', async () => {
+  const f = await fixture(), openTask = vi.fn(), cut = checkpoint(snapshot()).read_cut;
+  const text = JSON.stringify({ native_receipts: { 1: { tool_id: 'native.schedule_create', result: task() } } });
+  render(<TaskNavigationProvider value={{ openTask, openTasks: vi.fn() }}>
+    <JournalSourceProvider source={{ client: f.server.client, sessionId: 'A', nodeId: nodeB, cut: () => cut, owned: () => true }}>
+      <CreatedScriptTasks rows={[]} header={{ type: 'text', text }}/>
+    </JournalSourceProvider>
+  </TaskNavigationProvider>);
+  expect(screen.queryByRole('button', { name: 'Open task' })).toBeNull();
+  expect(f.server.claims()).toEqual([]);
 });

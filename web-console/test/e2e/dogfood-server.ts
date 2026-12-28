@@ -127,28 +127,22 @@ max_output_tokens = 2048
     if (imageMcp) {
       const agents = join(fixtureHome, 'rustx/.agents');
       mkdirSync(agents, { recursive: true });
-      writeFileSync(join(agents, 'mcp.toml'), `[mcp_servers.image_fixture]\ntype = "stdio"\ncommand = "python3"\nargs = [${[resolve(root, 'web-console/test/e2e/image-mcp.py'), String(options.handshakeSeconds ?? 0)].map(arg => JSON.stringify(arg)).join(', ')}]\n`);
+      writeFileSync(join(agents, 'mcp.toml'), `[mcp_servers.image_fixture]\nselection = ["render_image"]\ntype = "stdio"\ncommand = "python3"\nargs = [${[resolve(root, 'web-console/test/e2e/image-mcp.py'), String(options.handshakeSeconds ?? 0)].map(arg => JSON.stringify(arg)).join(', ')}]\n`);
     }
-    const toolSources = imageMcp ? `
-[agent.tools.sources.image_fixture]
-exposure = "direct"
-selection = ["render_image"]
-` : ['web_composer_context', 'web_harness_convergence'].includes(scenario) ? `
+    const toolSources = ['web_composer_context', 'web_harness_convergence'].includes(scenario) ? `
 [agent.context.time]
 enabled = true
 timezone = "UTC"
 ` : '';
-    const rootApprovalMode = (chunked || ['web_composer_context', 'web_chat_history', 'web_goal_schedule_cas'].includes(scenario))
+    const rootApprovalMode = (chunked || [
+      'web_composer_context', 'web_chat_history', 'web_goal_schedule_cas', 'codemode_observation',
+      'web_agent_continuation', 'web_child_capabilities', 'web_large_write', 'web_removed_capability_history',
+      'web_workflow_conformance', 'web_workflow_observation', 'web_workflow_review',
+    ].includes(scenario))
       ? 'full_access'
       : 'plan';
     const streamIdleTimeoutSeconds = scenario === 'web_timeout_retry' ? 5 : 600;
-    const mode = scenario === 'web_scripted_tools' ? 'code_only' : scenario === 'web_reading_surface' ? 'direct' : 'hybrid';
-    const extensions = scenario === 'web_scripted_tools' ? ', todo = "direct"'
-      : scenario === 'web_goal_schedule_cas' ? ', goal = "direct", scheduler = "direct"'
-      : ['web_composer_context', 'web_harness_convergence'].includes(scenario) ? ', todo = "direct", goal = "direct"' : '';
-    const builtins = ['web_reading_surface', 'web_removed_capability_history', 'mcp_startup', 'mcp_submission_refused'].includes(scenario) ? '{}'
-      : `{ read = "direct", write = "direct", edit = "direct", find = "direct", ls = "direct", grep = "direct", bash = "direct", present = "direct", ask_user_question = "direct"${extensions} }`;
-    const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_seconds = 600\nstream_idle_timeout_seconds = ${streamIdleTimeoutSeconds}\n[agent.tools]\nmode = "${mode}"\nnative = ${builtins}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + toolSources);
+    const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_seconds = 600\nstream_idle_timeout_seconds = ${streamIdleTimeoutSeconds}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + toolSources);
     writeSettings(primaryModel, chunked ? compactionModelFields : '');
     if (options.serverPluginImports) {
       writeFileSync(settings, readFileSync(settings, 'utf8') + `\n[app_server]\nenvironment_roots = ${JSON.stringify([workspaceB])}\n`);
@@ -159,8 +153,8 @@ timezone = "UTC"
     }
     if (['web_agent_continuation', 'web_child_capabilities'].includes(scenario)) {
       mkdirSync(join(workspaceA, '.agents/agents'), { recursive: true });
-      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Continuable reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_child_capabilities' ? '[tools]\nnative = { read = "direct", write = "direct", present = "direct" }\n[tools.sources.image_fixture]\nexposure = "direct"\nselection = ["render_image"]\n' : ''));
-      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n[agent.tools]\nmode = "direct"\n');
+      writeFileSync(join(workspaceA, '.agents/agents/reviewer.md'), '---\ndescription: Continuable reviewer\n---\n\nReview requests carefully.\n');
+      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n');
     }
     if (scenario === 'web_large_write') {
       writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n');
@@ -169,10 +163,10 @@ timezone = "UTC"
       mkdirSync(join(workspaceA, '.agents/agents'), { recursive: true });
       mkdirSync(join(workspaceA, '.agents/workflows'), { recursive: true });
       mkdirSync(join(workspaceA, '.agents/skills/acceptance'), { recursive: true });
-      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Workflow-only reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_workflow_observation' ? '[tools]\nnative = { read = "direct" }\n' : ''));
+      writeFileSync(join(workspaceA, '.agents/agents/reviewer.md'), '---\ndescription: Workflow-only reviewer\ncapabilities: [read]\n---\n\nReview requests carefully.\n');
       writeFileSync(join(workspaceA, '.agents/workflows/review_pr.yaml'), readFileSync(resolve(root, scenario === 'web_workflow_review' ? 'web-console/test/e2e/workflow_review.yaml' : 'web-console/test/e2e/review_pr.yaml')));
       writeFileSync(join(workspaceA, '.agents/skills/acceptance/SKILL.md'), '---\nname: acceptance\ndescription: Inspect the native acceptance fixture.\n---\nUse native authority.\n');
-      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nworkflows = ["review_pr"]\n');
+      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n');
     }
     const token = randomBytes(32).toString('base64url');
     const tokenFile = join(directory, 'socket-token'); writeFileSync(tokenFile, token, { mode: 0o600 });

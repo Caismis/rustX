@@ -1,9 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { localeController } from '../src/locale/controller';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { ForegroundToolExecution, QuestionSpecification, QuestionnaireSubmission } from '../../protocol/app-server/v104';
+import type { ForegroundToolExecution, QuestionSpecification, QuestionnaireSubmission } from '../../protocol/app-server/v106';
 import { Questionnaire } from '../src/app/agent/Questionnaire';
-import { askUserRow } from '../src/bindings/ask-user';
+import { askUserRecord, askUserRow } from '../src/bindings/ask-user';
 import { QuestionRow } from '../src/presentation/agent/QuestionRow';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { snapshot } from './fixture';
@@ -267,4 +267,36 @@ it('keeps unsafe destinations inert and server suggestions unselected', () => {
   } }]} disabled={false} onSubmit={vi.fn()} onDecline={vi.fn()}/>);
   expect(screen.queryByRole('button', { name: 'Open in browser' })).toBeNull();
   expect(primary('Submit').disabled).toBe(true);
+});
+
+it('maps reversed answer IDs to native indices, preserving labels, skipped fields and custom answers', () => {
+  const label = 'Quick (Recommended)';
+  const review = (selected: string[], custom?: string) => call({ type: 'settled', arguments: JSON.stringify({ questions: [
+    { id: 'mode', question: 'Choose a review', header: 'Review', options: [{ label, description: 'Check changed files' }, { label: 'Full' }] },
+    { id: 'notes', question: 'Any constraints?' },
+  ] }), result: { status: { type: 'success' }, duration_ms: '0', content: [{ type: 'json', value: {
+    answers: [{ id: 'notes', selected: [] }, { id: 'mode', selected, custom }],
+  } }] } });
+  const tool = review([label]);
+  expect(askUserRow(tool)).toMatchObject({ answered: 1, total: 2, questions: [
+    { question: 'Choose a review', answers: [label] }, { question: 'Any constraints?', answers: [] },
+  ] });
+  const record = askUserRecord(tool)!;
+  expect(record.questions.map(question => question.header)).toEqual(['Review', 'notes']);
+  const ui = render(<Questionnaire questions={record.questions} record={record.submission} onClose={() => {}}/>);
+  const quick = screen.getByRole('radio', { name: 'Quick' });
+  expect(quick.getAttribute('aria-checked')).toBe('true');
+  expect((quick as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText('Check changed files')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Next question' }));
+  expect(screen.getByText('Not answered')).toBeTruthy();
+  ui.unmount();
+  const live = flow(record.questions);
+  const custom = screen.getByPlaceholderText('Type your answer');
+  fireEvent.change(custom, { target: { value: 'Only tests' } });
+  fireEvent.keyDown(custom, { key: 'Enter' });
+  fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+  expect(live.submitted).toEqual({ answers: [{ question_index: 0, answer: { type: 'custom', value: { answer: 'Only tests' } } }] });
+  expect(askUserRecord(review([], 'Only tests'))?.submission).toEqual(live.submitted);
+  expect(askUserRecord(review([label], 'Only tests'))).toBeUndefined();
 });

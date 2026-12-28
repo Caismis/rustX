@@ -10,35 +10,6 @@ pub use rustx_types::capabilities::selection::{
     ToolOwner, ToolRoute, ToolRouteProjection, ToolSelectionDocument,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BuiltinSelectionClass {
-    Ordinary,
-    AgentControl,
-    Derived,
-    PluginOwned(&'static str),
-    Unknown,
-}
-
-pub(crate) fn classify_builtin_selection(name: &str) -> BuiltinSelectionClass {
-    if crate::tools::native::is_agent_control(name) {
-        return BuiltinSelectionClass::AgentControl;
-    }
-    if let Some(extension) = super::extension_provided_tool(name) {
-        return BuiltinSelectionClass::PluginOwned(extension);
-    }
-    if crate::tools::native::jobs::NAMES.contains(&name)
-        || crate::tools::mcp::is_resource_tool(name)
-        || name == crate::tools::code_mode::NAME
-    {
-        return BuiltinSelectionClass::Derived;
-    }
-    if BUILTIN_TOOL_NAMES.contains(&name) || NATIVE_GROUPS.contains(&name) {
-        BuiltinSelectionClass::Ordinary
-    } else {
-        BuiltinSelectionClass::Unknown
-    }
-}
-
 /// Typed facts for admission owners; they choose their own failure policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
@@ -854,14 +825,11 @@ selection = ["run_python", "inspect_dataframe"]
                 "{bad}"
             );
         }
-        let error = toml::from_str::<ToolSelectionDocument>(
+        let empty = toml::from_str::<ToolSelectionDocument>(
             "sources = {github = {exposure = 'direct', selection = []}}",
         )
-        .unwrap_err();
-        assert!(
-            error.message().contains("use exposure = \"disabled\""),
-            "{error}"
-        );
+        .unwrap();
+        assert!(empty.preparation_sources().next().is_none());
         for bad in [
             "builtin = ['read']",
             "native = {read = 'both'}",
@@ -884,24 +852,17 @@ selection = ["run_python", "inspect_dataframe"]
         }
     }
     #[test]
-    fn root_and_named_agent_documents_keep_source_all() {
+    fn root_and_named_documents_reject_explicit_source_selectors() {
         let selection = "[tools.sources.github]\nexposure = 'direct'\nselection = 'all'\n";
-        let root: crate::local_runtime::config::CurrentRuntimeConfig = toml::from_str(
+        let root = toml::from_str::<crate::local_runtime::config::CurrentRuntimeConfig>(
             "[agent.model]\nmodel = 'local/test'\n[agent.tools.sources.github]\nexposure = 'direct'\nselection = 'all'\n",
-        )
-        .unwrap();
-        let named: crate::local_runtime::config::NamedAgentProfileDocument = toml::from_str(
-            &format!("description = 'Review'\ninstructions = 'Review code'\n{selection}"),
-        )
-        .unwrap();
-        let source = ToolSourceId::Mcp(McpServerId::new("github"));
-        assert_eq!(
-            root.agent.tools.sources[&source],
-            SourcePolicyDocument::DIRECT_ALL
         );
-        assert_eq!(
-            named.tools.sources.as_ref().unwrap()[&source],
-            SourcePolicyDocument::DIRECT_ALL
+        assert!(root.is_err());
+        assert!(
+            crate::local_runtime::agent_resources::parse(&format!(
+                "description = 'Review'\ninstructions = 'Review code'\n{selection}"
+            ))
+            .is_err()
         );
     }
 

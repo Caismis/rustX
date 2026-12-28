@@ -15,12 +15,6 @@ max_concurrent = 4
 [environment]
 RUSTX_EXAMPLE_MODE = "local-runtime"
 
-# Resource existence grants no Root capability. Each selection is explicit.
-[agent]
-skills = "all"
-agents = ["navigator"]
-workflows = ["parallel_review", "implement_and_review"]
-
 [agent.model]
 model = "example/demo-model"
 profile = "off"
@@ -40,11 +34,6 @@ profile = { mode = "lowest" }
 [agent.context.time]
 enabled = true
 timezone = "Asia/Tokyo"
-
-# Ordinary Tool exposure does not change execution or approval policy.
-[agent.tools]
-mode = "hybrid"
-native = { todo = "direct", read = "direct", write = "direct", edit = "direct", find = "direct", ls = "direct", grep = "direct", bash = "direct", present = "direct", ask_user_question = "direct" }
 
 # Explicit provider/model declarations. Provider-native request parameters are
 # JSON-encoded object strings, passed opaquely to the provider.

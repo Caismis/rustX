@@ -92,18 +92,7 @@ fn format_exception(
         } else if let Some(local) = message.strip_suffix(" is not initialized")
             && matches!(
                 local,
-                "tools"
-                    | "api"
-                    | "ALL_TOOLS"
-                    | "searchTools"
-                    | "describeTool"
-                    | "describeNamespace"
-                    | "text"
-                    | "image"
-                    | "load"
-                    | "store"
-                    | "exit"
-                    | "console"
+                "tools" | "text" | "image" | "load" | "store" | "exit" | "console"
             )
         {
             let _ = write!(
@@ -149,19 +138,6 @@ impl<'js> JsCodec<'js> {
 
     pub(crate) fn to_json(&self, value: &JsValue<'js>, limit: usize) -> Result<Value, ValueError> {
         self.encode(value, &mut Budget::new(limit), 0)
-    }
-
-    pub(crate) fn arguments(
-        &self,
-        values: &[JsValue<'js>],
-        limit: usize,
-    ) -> Result<Vec<Value>, ValueError> {
-        let mut budget = Budget::new(limit);
-        budget.charge(2 + values.len().saturating_sub(1))?;
-        values
-            .iter()
-            .map(|value| self.encode(value, &mut budget, 0))
-            .collect()
     }
 
     pub(crate) fn error(&self, code: &str, message: &str) -> rquickjs::Result<JsValue<'js>> {
@@ -477,17 +453,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discovery_counts_repeated_references_against_one_json_budget() {
+    fn encoding_counts_repeated_references_against_one_json_budget() {
         let runtime = rquickjs::Runtime::new().unwrap();
         let context = rquickjs::Context::full(&runtime).unwrap();
         context.with(|ctx| {
             let codec = JsCodec::new(&ctx).unwrap();
-            let query: JsValue = ctx.eval("({query:'abc'})").unwrap();
-            let args = [query.clone(), query];
+            let args: JsValue = ctx
+                .eval("(() => {const q={query:'abc'};return [q,q]})()")
+                .unwrap();
             let size = r#"[{"query":"abc"},{"query":"abc"}]"#.len();
-            assert_eq!(codec.arguments(&args, size).unwrap().len(), 2);
+            assert!(codec.to_json(&args, size).is_ok());
             assert!(matches!(
-                codec.arguments(&args, size - 1),
+                codec.to_json(&args, size - 1),
                 Err(ValueError::TooLarge)
             ));
         });

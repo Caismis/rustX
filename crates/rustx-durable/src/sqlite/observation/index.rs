@@ -129,6 +129,7 @@ pub fn message_source_label(message: &MessageBlock) -> Option<String> {
             match user.source {
                 rustx_types::message::types::UserSource::Human => "human",
                 rustx_types::message::types::UserSource::Agent { .. } => "agent",
+                rustx_types::message::types::UserSource::Session { .. } => "session",
                 rustx_types::message::types::UserSource::Fleet => "fleet",
                 rustx_types::message::types::UserSource::ExternalSystem => "external_system",
                 rustx_types::message::types::UserSource::Runtime => "runtime",
@@ -418,6 +419,16 @@ fn captured_message_header(
         ledger_position: position,
         role: role.into(),
         source_label: message_source_label(message),
+        peer: match message {
+            MessageBlock::User(rustx_types::message::types::UserMessageBlock {
+                source: rustx_types::message::types::UserSource::Session { session_id, name },
+                ..
+            }) => Some(crate::observation::transcript::RuntimeClientPeer {
+                session_id: session_id.clone(),
+                name: name.clone(),
+            }),
+            _ => None,
+        },
         agent_id: match message {
             MessageBlock::User(user) => match &user.source {
                 rustx_types::message::types::UserSource::Agent { agent_id }

@@ -220,17 +220,16 @@ impl AgentExecution<'_> {
                 "compaction has no accepted primary context",
             )
         })?;
+        context.tools = self.admitted_tools();
+        let mut native = self.context_runtime.native_system.clone();
+        native.code_mode = self.code_directory(&context.tools);
         context.system_sections = self
             .context_runtime
             .assembly
-            .system_sections(&self.context_runtime.native_system)
+            .system_sections(&native)
             .map_err(|error| ContextError::new(ContextErrorKind::Internal, error.to_string()))?;
-        context.tools = self.admitted_tools();
-        context.code_mode = self
-            .context_runtime
-            .native_system
+        context.code_mode = native
             .code_mode
-            .clone()
             .map(|initial| crate::durable::CodeModeState {
                 communicated: initial.clone(),
                 initial,

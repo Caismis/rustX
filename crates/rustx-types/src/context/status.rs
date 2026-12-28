@@ -26,18 +26,37 @@ use crate::tools::types::ToolProgress;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CodeModeChange {
-    AddedNamespace { name: String, summary: String },
-    UpdatedNamespace { name: String, summary: String },
-    RemovedNamespace { name: String },
-    AddedTool { name: String },
-    RemovedTool { name: String },
-    Omitted { omitted: bool },
+    AddedNamespace {
+        name: String,
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contract: Option<String>,
+    },
+    UpdatedNamespace {
+        name: String,
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contract: Option<String>,
+    },
+    RemovedNamespace {
+        name: String,
+    },
+    AddedTool {
+        name: String,
+    },
+    RemovedTool {
+        name: String,
+    },
+    Omitted {
+        omitted: bool,
+    },
 }
 
 impl core::fmt::Display for CodeModeChange {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::AddedNamespace { name, summary } | Self::UpdatedNamespace { name, summary } => {
+            Self::AddedNamespace { name, summary, .. }
+            | Self::UpdatedNamespace { name, summary, .. } => {
                 let action = if matches!(self, Self::AddedNamespace { .. }) {
                     "Added"
                 } else {
@@ -53,7 +72,7 @@ impl core::fmt::Display for CodeModeChange {
             Self::AddedTool { name } => write!(f, "- Added script tool {name}"),
             Self::RemovedTool { name } => write!(f, "- Removed script tool {name}"),
             Self::Omitted { omitted: true } => {
-                f.write_str("- Directory shortened. Use api() for the current view.")
+                f.write_str("- Directory shortened. Use tool_search for the current view.")
             }
             Self::Omitted { omitted: false } => f.write_str("- Directory now lists all entries."),
         }
@@ -63,11 +82,26 @@ impl core::fmt::Display for CodeModeChange {
 impl CodeModeChange {
     fn apply(&self, directory: &mut CodeModeDirectory) {
         match self {
-            Self::AddedNamespace { name, summary } | Self::UpdatedNamespace { name, summary } => {
+            Self::AddedNamespace {
+                name,
+                summary,
+                contract,
+            }
+            | Self::UpdatedNamespace {
+                name,
+                summary,
+                contract,
+            } => {
                 directory.namespaces.insert(name.clone(), summary.clone());
+                if let Some(contract) = contract {
+                    directory.contracts.insert(name.clone(), contract.clone());
+                } else {
+                    directory.contracts.remove(name);
+                }
             }
             Self::RemovedNamespace { name } => {
                 directory.namespaces.remove(name);
+                directory.contracts.remove(name);
             }
             Self::AddedTool { name } => {
                 directory.tools.insert(name.clone());
