@@ -2220,7 +2220,10 @@ async fn external_guidance_edits_commit_through_the_source_watch() {
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let stop = tokio_util::sync::CancellationToken::new();
+        let ready = workspace_watch_ready(&fixture);
         let edit = async {
+            ready.await.unwrap();
+            watch_settled(&fixture).await;
             let mut changed = fixture.manager.configuration_changes();
             std::fs::write(user.join("AGENTS.md"), "user guidance from an editor").unwrap();
             while !system_prompt(&runtime).contains("user guidance from an editor") {
