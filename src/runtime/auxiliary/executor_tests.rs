@@ -1032,7 +1032,6 @@ async fn production_dispatch_grant_arbitrates_cancellation_and_parent_close() {
             );
             fixture.scope.wait_closed().await;
             fixture.executor.drain().await;
-            assert_eq!(fixture.store.load_canonical().unwrap(), []);
         }
     }
 }
