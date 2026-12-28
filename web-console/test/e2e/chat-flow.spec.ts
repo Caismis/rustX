@@ -38,7 +38,7 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     const reasoningToggle = reasoning.getByRole('button');
     const reservedHeight = (await running.boundingBox())!.height;
     expect(reservedHeight).toBe(32);
-    for (const [size, labelSize, rowHeight, inset] of [[10, 12, 24, 18], [22, 20, 32, 30], [14, 13, 24, 22]] as const) {
+    for (const [size, labelSize, rowHeight, inset] of [[10, 12, 24, 18], [22, 20, 32, 30], [16, 14, 26, 24], [14, 13, 24, 22]] as const) {
       await page.evaluate(size => window.chatFlowFixture.fontSize(size), size);
       await expect(page.locator('article [data-message-body]').first()).toHaveCSS('font-size', `${size}px`);
       await expect.poll(async () => (await running.boundingBox())!.height).toBe(32 + size - 14);
@@ -63,6 +63,8 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       await expect(reasoningToggle).toHaveAttribute('aria-expanded', 'true');
       const detail = reasoning.locator('strong').filter({ hasText: '先核对布局与交互' });
       await expect(detail).toBeVisible();
+      await expect(detail).toHaveCSS('font-size', `${labelSize}px`);
+      await expect(detail).toHaveCSS('line-height', `${20 + labelSize - 13}px`);
       expect((await detail.boundingBox())!.x).toBe(left + inset);
       await reasoningToggle.press('Space');
       await expect(reasoningToggle).toBeFocused();
@@ -80,6 +82,12 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       await expect(read.getByRole('button', { name: t('tools:tool-card.inspect'), exact: true })).toHaveCSS('opacity', '1');
     }
     await expect(read).toContainText('export function Conversation()');
+    const output = read.locator('[data-tool-output]');
+    await expect(output).toHaveCSS('font-size', '11px');
+    await page.evaluate(() => window.chatFlowFixture.fontSize(16));
+    await expect(output).toHaveCSS('font-size', '11px');
+    await expect(output).toHaveCSS('line-height', '16px');
+    await page.evaluate(() => window.chatFlowFixture.fontSize(14));
     await readToggle.press('Enter'); await expect(readToggle).toHaveAttribute('aria-expanded', 'false');
     await expect(readToggle).toBeFocused();
     await page.evaluate(() => window.chatFlowFixture.reply());

@@ -8,7 +8,7 @@ export const blockCss = {
   detail: '[font-size:var(--dsh-content-font-size-secondary)] leading-[calc(20px+var(--dsh-content-font-delta-secondary))]',
   caption: '[font-size:var(--dsh-content-font-size-secondary)] leading-[calc(18px+var(--dsh-content-font-delta-secondary))]',
   code: '[font:var(--type-markdown-code-block-small)]',
-  row: 'flex items-center min-w-0 h-(--message-row-height) text-muted-foreground',
+  row: 'flex items-center min-w-0 h-(--message-row-height) text-process-foreground',
   leading: 'relative flex-none inline-flex items-center justify-center size-(--message-icon-slot) mr-[6px] [&_svg:not([data-state])]:size-(--message-glyph)',
   separator: 'flex-none size-[2px] mx-2 rounded-full bg-current',
   inset: 'min-w-0 py-1 pl-(--message-inset)',

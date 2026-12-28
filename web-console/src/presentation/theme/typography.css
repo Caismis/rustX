@@ -20,7 +20,7 @@ body {
   --type-markdown-small: 12px/20px var(--font-sans);
   --type-markdown-code: 13px/20px var(--font-mono);
   --type-markdown-code-block: 13px/20px var(--font-mono);
-  --type-markdown-code-block-small: max(13px, var(--dsh-content-font-size-secondary))/max(20px, calc(20px + var(--dsh-content-font-delta-secondary))) var(--font-mono);
+  --type-markdown-code-block-small: 11px/16px var(--font-mono);
   --type-l-20: 500 20px/28px var(--font-sans);
   --type-s-14: 14px/22px var(--font-sans);
   --type-xs-13: 13px/20px var(--font-sans);

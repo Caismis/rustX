@@ -3855,7 +3855,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "0b56ac58e1cfc5bdd22ddf4c47fecd29715a24b38bfaad0e0e2e233118423ea6",
+      "local_sha256": "f36c4620533cab3fe7b0adc39a84b376568b94629047ae99d472ad287e57a815",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/TurnProcessNodeView.tsx",
@@ -4663,7 +4663,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "1d8745d2e4b2bdf3e504497a4866faf5c8053067d845775b702439f30ee115b3"
+      "local_sha256": "0b86be01154ed1b4a706fd4e27decbb6aba85450b0c82ef7e13bb00bb5eba332"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/cjkFriendlyStrong.ts",
@@ -5870,7 +5870,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "618692a39043bfcf4fe259a5fd7bd99b71e469b4651c4c0c910e798015220c8b",
+      "local_sha256": "0e39a3c14c5d2a419c28be62bddf698dad987f6215a733b2a80461859e1e55b3",
       "additional_sources": [
         {
           "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
