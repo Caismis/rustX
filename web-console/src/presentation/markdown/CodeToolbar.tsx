@@ -7,6 +7,12 @@ import { supportsHighlighting } from './highlight';
 
 const action = 'inline-flex size-6 items-center justify-center p-0 border-0 rounded-[8px] text-muted-foreground bg-transparent cursor-pointer hover:bg-accent focus-visible:[outline:1px_solid_var(--ring)] focus-visible:outline-offset-2';
 
+export function CodeAction({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
+  return <Tooltip label={label} side="top">
+    <button type="button" className={action} aria-label={label} onClick={onClick}>{children}</button>
+  </Tooltip>;
+}
+
 export function CodeToolbar({ lang, copied, copyLabel, copiedLabel, onCopy, wrapped, onWrap, viewToggle }: {
   lang?: string; copied: boolean; copyLabel: string; copiedLabel: string; onCopy: () => void;
   wrapped: boolean; onWrap?: () => void; viewToggle?: ReactNode;
@@ -23,11 +29,9 @@ export function CodeToolbar({ lang, copied, copyLabel, copiedLabel, onCopy, wrap
           {wrapped ? <IconNowrapFill16 size={14}/> : <IconWrapFill16 size={14}/>}
         </button>
       </Tooltip>}
-      <Tooltip label={clipboardLabel} side="top">
-        <button type="button" className={action} aria-label={clipboardLabel} onClick={onCopy}>
-          {copied ? <IconCheckOutline14/> : <IconCopyOutline16 size={14}/>}
-        </button>
-      </Tooltip>
+      <CodeAction label={clipboardLabel} onClick={onCopy}>
+        {copied ? <IconCheckOutline14/> : <IconCopyOutline16 size={14}/>}
+      </CodeAction>
     </div>
   </div>;
 }

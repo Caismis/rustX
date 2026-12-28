@@ -3234,7 +3234,7 @@
           "treatment": "Task count, stop confirmation, duration and output disclosure wording follows the Harness job menu."
         }
       ],
-      "local_sha256": "808e404f93b36fbee905893166558ab280d2760630f0febc5e5936143a4f7e3a"
+      "local_sha256": "99014949d5a718af982c8ca3fe6c0a4ac1eba496238eb5c7cbb247272d799380"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",
@@ -4628,7 +4628,7 @@
         "./highlight",
         "react"
       ],
-      "local_sha256": "ee958e0159cf87cb5f76232ec9db8bd453fad84b9432c8eb8860c1be12658160"
+      "local_sha256": "13d003b0bae023293e7c7b9673eb19ed4390634d6df18e1d7192f5577d747f9c"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/render.tsx",

@@ -16,7 +16,14 @@ for (const [locale, theme, width] of [['en', 'light', 1280], ['zh', 'dark', 390]
     const diagram = page.getByRole('img', { name: /Mermaid/ });
     await expect(diagram).toBeVisible();
     await expect.poll(() => diagram.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
-    await expect(page.locator('pre').filter({ hasText: 'unknownDiagram' })).toBeVisible();
+    const invalid = page.locator('.md-code-block').filter({ hasText: 'unknownDiagram' });
+    await expect(invalid.locator('pre')).toBeVisible();
+    await expect(invalid.getByRole('status')).toHaveText(locale === 'en' ? 'Could not render diagram' : '图表渲染失败');
+    const card = page.locator('.md-code-block').filter({ hasText: /^mermaid/ }).first();
+    const toggle = card.getByRole('button', { name: locale === 'en' ? 'Show code' : '显示代码' });
+    await expect(toggle).toHaveCSS('width', '24px');
+    await expect(toggle.locator('svg')).toBeVisible();
+    await expect(card.getByRole('button')).toHaveCount(2);
     await expect(page.locator('pre').filter({ hasText: 'X --> Y' })).toBeVisible();
     await expect(page.locator('pre').filter({ hasText: 'Finish' })).toHaveCount(0);
     await diagram.scrollIntoViewIfNeeded();
@@ -24,7 +31,8 @@ for (const [locale, theme, width] of [['en', 'light', 1280], ['zh', 'dark', 390]
     const source = 'flowchart LR\n  A[开始] --> B[Finish]';
     await page.getByRole('button', { name: locale === 'en' ? 'Copy code' : '复制代码', exact: true }).first().click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(source);
-    await page.getByRole('button', { name: locale === 'en' ? 'Show code' : '显示代码' }).press('Enter');
+    await toggle.press('Enter');
+    await expect(card.getByRole('button')).toHaveCount(3);
     await expect(page.locator('pre').filter({ hasText: 'Finish' })).toHaveText(source);
     await expect(diagram).toHaveCount(0);
     await page.getByRole('button', { name: locale === 'en' ? 'Show diagram' : '显示图表' }).press('Space');
