@@ -87,7 +87,6 @@ export function SessionPanel({ client, sessionId }: { client: AppServerClient; s
 
  const environmentTitleId = `${panelElementId(sessionId)}-environment`;
  const subagentsTitleId = `${panelElementId(sessionId)}-subagents`;
- const sectionTitleId = `${panelElementId(sessionId)}-background-jobs`;
  const hasSubagents = useHasSessionSubagents(sessionId);
 
  return (
@@ -126,11 +125,8 @@ export function SessionPanel({ client, sessionId }: { client: AppServerClient; s
  </div>
  </section>
  )}
- <section className="sp-section pt-[4px] pb-[6px] has-[>.sp-body>[data-slot]:empty]:hidden has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:hidden [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:mt-[2px] [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:pt-[8px] [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:[border-top:1px_solid_var(--border)]" aria-labelledby={sectionTitleId} data-session-panel-section="background-jobs">
- <div className="flex items-center gap-[8px] min-h-[24px] px-[6px]">
- <h2 id={sectionTitleId} className="flex-[0_1_auto] min-w-0 m-0 overflow-hidden text-muted-foreground [font:var(--type-xxs-12)] font-medium text-ellipsis whitespace-nowrap">{tx('common:activity.background-jobs')}</h2>
- </div>
- <div className="sp-body">
+ <section className="sp-section pt-[4px] pb-[6px] has-[>.sp-body>[data-slot]:empty]:hidden has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:hidden [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:mt-[2px] [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:pt-[8px] [[.sp-section:not(:has(>.sp-body>[data-slot]:empty)):not(:has(>.sp-body>[data-slot]>[data-slot]:only-child:empty))~&]:not-has-[>.sp-body>[data-slot]:empty]:not-has-[>.sp-body>[data-slot]>[data-slot]:only-child:empty]:[border-top:1px_solid_var(--border)]" aria-label={tx('common:activity.background-jobs')} data-session-panel-section="background-jobs">
+ <div className="sp-body px-[6px]">
  <div data-slot="">
  <BackgroundJobs client={client} sessionId={sessionId} />
  </div>

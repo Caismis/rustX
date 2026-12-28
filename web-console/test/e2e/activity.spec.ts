@@ -25,7 +25,7 @@ test('durable Agent detail remains selected through interruption and resume; Job
   await job.getByRole('button', { name: /^Stop task / }).click();
   await job.getByRole('button', { name: 'Click again to confirm', exact: true }).click();
   await expect(job).toHaveAttribute('data-job-state', 'cancelled');
-  await expect(page.getByRole('button', { name: 'Finished 1', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  await expect(job).toBeVisible();
   await expect(job.getByRole('button', { name: /^Stop task / })).toHaveCount(0);
   await job.getByRole('button', { name: /Show live output of/ }).click();
   await expect(job.getByText(/Process settled/)).toBeVisible();
@@ -43,7 +43,7 @@ test('image row previews managed bytes and Bash description expands to authorita
   await expect(page).toHaveTitle('rustX Jobs and Agents');
   await page.locator('[data-session-panel-toggle]').click();
   const job = page.getByRole('region', { name: 'Job Build' });
-  await expect(job).toContainText('printf authoritative-command');
+  await expect(job).toContainText('Check the build <safely>');
   await job.getByRole('button', { name: /Show live output of/ }).click();
   await expect(job).toContainText('printf authoritative-command');
   await page.keyboard.press('Escape');
@@ -80,7 +80,7 @@ test('image row previews managed bytes and Bash description expands to authorita
   expect(errors).toEqual([]);
 });
 
-test('header Jobs regroup on native settlement, clear ended output and remain reachable after scrolling', async ({ page }) => {
+test('header Jobs remain visible on native settlement, clear ended output and remain reachable after scrolling', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
@@ -99,8 +99,8 @@ test('header Jobs regroup on native settlement, clear ended output and remain re
   await expect(page.locator('[data-jobs-running]')).toHaveCount(0);
   await expect(section.getByRole('region')).toHaveCount(3);
   await page.evaluate(() => window.activityFixture.settle('job-0'));
-  await expect(section.getByRole('region', { name: 'Job Task 1' })).toBeHidden();
-  await section.getByRole('button', { name: 'Finished 1', exact: true }).click();
+  await expect(section.getByRole('region', { name: 'Job Task 1' })).toBeVisible();
+
   await section.getByRole('region', { name: 'Job Task 1' }).getByRole('button', { expanded: false }).click();
   await expect(section.getByText('Final output job-0')).toBeVisible();
   await section.getByRole('region', { name: 'Job Task 1' }).getByRole('button', { expanded: true }).focus();
@@ -108,9 +108,9 @@ test('header Jobs regroup on native settlement, clear ended output and remain re
   await expect(trigger).toBeFocused();
   await trigger.click();
   await section.getByRole('button', { name: 'Clear finished jobs' }).click();
-  await expect(section.getByRole('button', { name: 'Finished 1', exact: true })).toHaveCount(0);
+  await expect(section.getByRole('region', { name: 'Job Task 1' })).toHaveCount(0);
   await page.evaluate(async () => { await window.activityFixture.settle('job-1'); await window.activityFixture.settle('job-2'); });
-  await expect(section.getByRole('button', { name: 'Finished 2', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  await expect(section.locator('[data-activity-badge="total"]')).toHaveText('2');
   await expect(section.getByRole('region', { name: /^Job / })).toHaveCount(2);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(panel).toBeInViewport();
@@ -228,18 +228,18 @@ test('DSH task rows show command-copy output, exclusive expansion and two-press 
   await page.locator('[data-session-panel-toggle]').click();
   const panel = page.locator('[data-session-panel]');
   await expect(panel.getByRole('heading', { name: '后台任务', level: 2 })).toBeVisible();
-  await expect(panel).toContainText('printf authoritative-command');
-  await panel.getByRole('button', { name: '展开 printf authoritative-command 的实时输出' }).click();
+  await expect(panel).toContainText('Check the build <safely>');
+  await panel.getByRole('button', { name: '展开 Check the build <safely> 的实时输出' }).click();
   await expect(panel.locator('[data-terminal]')).toHaveCount(1);
   await expect(panel.locator('[data-terminal] [data-state]')).toHaveCount(0);
   await expect(panel.getByRole('button', { name: /^(状态|等待作业|取消作业)$/ })).toHaveCount(0);
   await panel.getByRole('button', { name: '复制', exact: true }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('printf authoritative-command');
-  await panel.getByRole('button', { name: '停止任务 printf authoritative-command' }).click();
+  await panel.getByRole('button', { name: '停止任务 Check the build <safely>' }).click();
   await expect(panel.getByRole('button', { name: '再次点击确认停止' })).toHaveText('确认停止');
   await expect(panel.getByRole('region', { name: '作业 Build' })).toHaveAttribute('data-job-state', 'running');
   await panel.getByRole('button', { name: '再次点击确认停止' }).click();
-  await expect(panel.getByRole('button', { name: '已结束 1', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  await expect(panel.getByRole('region', { name: '作业 Build' })).toHaveAttribute('data-job-state', 'cancelled');
   await expect(panel).toContainText('Process settled');
   await expect(panel.getByRole('button', { name: /^停止任务 / })).toHaveCount(0);
   await page.evaluate(() => window.activityFixture.jobs(3));
@@ -257,7 +257,7 @@ test('DSH task rows show command-copy output, exclusive expansion and two-press 
   expect(errors).toEqual([]);
 });
 
-test('header Jobs stream live output, fold past five rows, and show hover details', async ({ page }) => {
+test('header Jobs stream live output, fold past ten rows, and show hover details', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
@@ -274,15 +274,16 @@ test('header Jobs stream live output, fold past five rows, and show hover detail
   await section.locator('[data-job-row]').first().hover();
   const details = page.locator('[data-session-panel-details]');
   await expect(details).toBeVisible();
-  await expect(details).toContainText('Build');
-  await section.getByRole('button', { name: 'Show live output of printf authoritative-command' }).click();
+  await expect(details).toContainText('Check the build <safely>');
+  await expect(details).toContainText('printf authoritative-command');
+  await section.getByRole('button', { name: 'Show live output of Check the build <safely>' }).click();
   await expect(section.getByText('live-stream-marker')).toBeVisible();
   await expect(section.getByText('… earlier output dropped …')).toBeVisible();
-  await page.evaluate(() => window.activityFixture.jobs(7));
-  await expect(section.getByRole('region')).toHaveCount(5);
-  await section.getByRole('button', { name: 'Show 2 more running (running background jobs)' }).click();
-  await expect(section.getByRole('region')).toHaveCount(7);
-  await expect(section.getByRole('button', { name: 'Show less (running background jobs)' })).toBeVisible();
+  await page.evaluate(() => window.activityFixture.jobs(11));
+  await expect(section.getByRole('region')).toHaveCount(4);
+  await section.getByRole('button', { name: 'Show 7 more jobs' }).click();
+  await expect(section.getByRole('region')).toHaveCount(11);
+  await expect(section.getByRole('button', { name: 'Show less' })).toBeVisible();
   await expect(page.locator('vite-error-overlay')).toHaveCount(0);
   expect(errors).toEqual([]);
 });

@@ -9,6 +9,7 @@ import { jobStateLabel } from '../../bindings/status-labels';
 import { useTranslation } from '../../locale/react';
 import { displayText, type Translate } from '../../locale/translation';
 import { useLiveJobOutput } from './useLiveJobOutput';
+import { relativeTime } from '../../presentation/primitives/relative-time';
 import { JobStateDot } from './JobStateDot';
 import { HoverCard } from '../../presentation/primitives/HoverCard';
 import { MarqueeText, useHoverMarquee } from '../../presentation/primitives/Marquee';
@@ -21,6 +22,11 @@ import { jobActive, jobDot } from './job-state';
 import { backgroundJobsCss } from './backgroundJobsCss';
 
 const KILL_FAILED_MS = 4000;
+
+function finishedTime(at: number, now: number, tx: Translate) {
+  const { unit, n } = relativeTime(at, now);
+  return unit === 'now' ? tx('workspace:time.now') : tx('workspace:time.ago', { t: tx(`workspace:time.${unit}`, { n }) });
+}
 
 /** Harness uses whole seconds and at most two adjacent units in task rows. */
 function duration(ms: number, tx: Translate): string {
@@ -76,11 +82,15 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
   const deferred = !!value.deferred_fields?.length;
   const live = jobActive(value);
   const status = stale ? tx('common:session-product.observation-unavailable') : value.state === 'succeeded' ? tx('common:activity.job-completed') : value.state === 'cancelled' ? tx('common:activity.job-cancelled') : value.state === 'failed' ? tx('common:activity.job-failed') : jobStateLabel(tx, value.state);
-  const label = value.bash?.command ?? value.tool_name;
+  const command = value.bash?.command ?? value.tool_name;
+  const description = value.bash?.description?.trim();
+  const label = description || command;
   const progress = value.progress ? [value.progress.message, value.progress.completed == null ? undefined : value.progress.total == null ? tx('common:activity.completed', { n: value.progress.completed }) : `${value.progress.completed} / ${value.progress.total}`].filter(Boolean).join(' · ') : undefined;
   const elapsed = live ? timing && now !== undefined ? now - Date.parse(timing.started_at) : undefined : value.result ? Number(value.result.duration_ms) : timing?.duration_ms ? Number(timing.duration_ms) : undefined;
   const durationText = elapsed !== undefined && Number.isFinite(elapsed) ? duration(elapsed, tx) : undefined;
-  const durationCell = durationText !== undefined ? <span className={backgroundJobsCss.duration}>{durationText}</span> : null;
+  const endedAt = timing?.ended_at ? Date.parse(timing.ended_at) : undefined;
+  const timeText = !live && endedAt !== undefined && Number.isFinite(endedAt) && now !== undefined ? finishedTime(endedAt, now, tx) : durationText;
+  const durationCell = timeText !== undefined ? <span className={backgroundJobsCss.duration}>{timeText}</span> : null;
   const output = value.result ? jobResultOutput({ content: value.result.content }) ?? tail?.text : tail?.text;
   const diagnostic = value.result && value.result.status.type !== 'cancelled' ? jobResultOutput({ status: value.result.status }) : undefined;
   const exitDetail = !live && value.result?.exit_code != null && value.result.exit_code !== 0 ? tx('tools:copy.exit-value', { p0: value.result.exit_code }) : undefined;
@@ -112,7 +122,7 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
   };
 
   const body = <>
-    <span className={backgroundJobsCss.glyph}><JobStateDot state={dot}/></span>
+    <span className={backgroundJobsCss.glyph}><JobStateDot state={dot} cancelled={value.state === 'cancelled'}/></span>
     <MarqueeText ref={labelRef} className={backgroundJobsCss.labelCls} data-job-label="">{label}</MarqueeText>
     <span id={summaryId} className={backgroundJobsCss.visuallyHidden}>{`${value.tool_name} · ${stateText}`}</span>
     {durationCell}
@@ -153,9 +163,10 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
       anchor={row}
       content={
         <div className={backgroundJobsCss.hoverDetails} data-session-panel-details="">
-          <div className={backgroundJobsCss.hoverLine}>{value.tool_name}</div>
+          <div className={backgroundJobsCss.hoverLine}>{description || value.tool_name}</div>
+          {value.bash && <code className="line-clamp-4 whitespace-pre-wrap wrap-anywhere font-mono text-xs">{command.slice(0, 200)}{command.length > 200 && '…'}</code>}
           <div className={backgroundJobsCss.hoverStatus}>
-            <JobStateDot state={dot}/>
+            <JobStateDot state={dot} cancelled={value.state === 'cancelled'}/>
             <span>{stateText}</span>
           </div>
           {durationText !== undefined && (
@@ -176,7 +187,7 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
       {deferred && !tail?.text ? !detailError && <div className={backgroundJobsCss.notice}>{tx('common:activity.loading')}</div> : <>
         {!value.result && tail?.truncated && <div className={backgroundJobsCss.notice}>{tx('common:activity.job-output-gap')}</div>}
         {!value.result && tail?.error && <div className={`${backgroundJobsCss.notice} ${backgroundJobsCss.noticeError}`} role="alert">{tx('common:activity.job-output-error', { error: tail.error })}</div>}
-        <TerminalBlock command={label} output={output} running={!stale && jobActive(value)} copyText={label} runStateDot={false} maxLines={Infinity} lifecycle={{ state: dot, label: status }} labels={{
+        <TerminalBlock command={command} output={output} running={!stale && jobActive(value)} copyText={command} runStateDot={false} maxLines={Infinity} lifecycle={{ state: dot, label: status }} labels={{
           copy: tx('tools:tool-card.copy'), copied: tx('tools:tool-card.copied'), signal: signal => tx('tools:copy.signal-value', { p0: signal }), exitCode: code => tx('tools:copy.exit-value', { p0: code }), noExitCode: tx('tools:tool-card.exit-status-unavailable'),
           running: tx('tools:tool-card.running'), failed: tx('tools:tool-card.failed'), done: tx('tools:tool-card.done'), noOutput: tx(value.result?.managed_output ? 'common:activity.job-output-retained' : 'tools:tool-card.no-output'), collapseAria: tx('tools:tool-card.collapse-output'), collapse: tx('tools:tool-card.collapse'), expandAria: n => tx('tools:tool-card.show-value-more-lines', { p0: n }), expand: n => tx('tools:tool-card.show-value-more-lines', { p0: n }),
         }}/>

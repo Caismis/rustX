@@ -372,6 +372,7 @@
         "../../presentation/primitives/TerminalBlock",
         "../../presentation/primitives/Tooltip",
         "../../presentation/primitives/icons",
+        "../../presentation/primitives/relative-time",
         "../components/Artifact",
         "../components/useActivityRequest",
         "../useReadSnapshot",
@@ -382,7 +383,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "2cd9f6a2056c329ef5d8d5fce5646ffbe6625692b2df0bf6d0bfd4166c8182bc"
+      "local_sha256": "6f6755e0e95d7c13116c8ad64e52537d456e14e9d2dbba70c9dbc0edc487c7c2"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -401,15 +402,17 @@
         "../../locale/react",
         "../../presentation/primitives/HoverCard",
         "../../presentation/primitives/icons",
+        "../useReadSnapshot",
         "./BackgroundJobItem",
         "./backgroundJobsCss",
         "./job-state",
         "./jobs-store",
         "./session-panel-state",
+        "lucide-react",
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "b2b807fd2ab5e2ea9ab285dcbe49a84a7fea7cd85b0c35beb35b4eb5c99c31e0"
+      "local_sha256": "5ca345299911ef415a6ed8ab478df41a562c49d57eed19f6242c21abc597a60d"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/ContextInjectionRow.tsx",
@@ -462,10 +465,11 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
         "../../presentation/primitives/StateDot",
-        "./backgroundJobsCss"
+        "./backgroundJobsCss",
+        "lucide-react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "df11de1625ca70aeb7d1f887c56972aae6007daf54e328d8e95fe4347f09c532"
+      "local_sha256": "6210e091405743021fcb789f982edd225476b1371a031b3a36d1a3e620af8848"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageItem.tsx",
@@ -583,7 +587,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "94b2cd9407df3057111aa5af1a97e8571a6279162955dbd38c75303b2ff0347f"
+      "local_sha256": "ac93134cfe44769d8facdb8327a1fe15e14b53f429888bd3e2d629463c934862"
     },
     {
       "commit": "ca33fd6843b205e279c7ccb6cb73a472c78f5760",
@@ -3230,7 +3234,7 @@
           "treatment": "Task count, stop confirmation, duration and output disclosure wording follows the Harness job menu."
         }
       ],
-      "local_sha256": "5849c9608147857dfbf304dc3c1dbc4efc016495d3628161a32797d8c046f91c"
+      "local_sha256": "9cead4ec1f21776eca419a6090bdfc670d97ee31daceeaf2b9c630cf2686e7f7"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",

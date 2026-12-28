@@ -1,21 +1,19 @@
 import { useSyncExternalStore } from 'react';
 import type { AppServerClient } from '../../client/app-server';
 
-export type JobGroup = 'live' | 'settled';
-
 export type PendingStops = ReadonlyMap<string, () => boolean>;
 
 export interface JobsSessionState {
   cleared: ReadonlySet<string>;
-  settledOpen: boolean | undefined;
-  unfolded: Record<JobGroup, boolean>;
+  collapsed: boolean;
+  unfolded: boolean;
   pendingStops: PendingStops;
 }
 
 const initialState = (): JobsSessionState => ({
   cleared: new Set(),
-  settledOpen: undefined,
-  unfolded: { live: false, settled: false },
+  collapsed: false,
+  unfolded: false,
   pendingStops: new Map(),
 });
 
@@ -53,8 +51,8 @@ const FALLBACK_STATE = initialState();
 const fallbackSnapshot = () => FALLBACK_STATE;
 
 /**
- * Per-Session UI state for background jobs (cleared settled rows, settled fold,
- * per-group >5 folds, and accepted pending stop), retained while switching
+ * Per-Session UI state for background jobs (cleared rows, disclosure,
+ * fold, and accepted pending stop), retained while switching
  * subagents, views, or sessions under the same AppServerClient.
  */
 export function useJobsSessionStore(client: AppServerClient | undefined, sessionKey: string | undefined) {
@@ -77,18 +75,18 @@ export function useJobsSessionStore(client: AppServerClient | undefined, session
       updateEntry(client, sessionKey, current => ({
         ...current,
         cleared: new Set([...current.cleared, ...ids]),
-        unfolded: { ...current.unfolded, settled: false },
+        unfolded: false,
       }));
     },
-    setSettledOpen: (open: boolean) => {
+    setCollapsed: (collapsed: boolean) => {
       if (!client || !sessionKey) return;
-      updateEntry(client, sessionKey, current => ({ ...current, settledOpen: open }));
+      updateEntry(client, sessionKey, current => ({ ...current, collapsed }));
     },
-    setUnfolded: (group: JobGroup, value: boolean) => {
+    setUnfolded: (value: boolean) => {
       if (!client || !sessionKey) return;
       updateEntry(client, sessionKey, current => ({
         ...current,
-        unfolded: { ...current.unfolded, [group]: value },
+        unfolded: value,
       }));
     },
     setPendingStops: (update: (previous: PendingStops) => PendingStops) => {

@@ -152,7 +152,7 @@ it('recognizes only exact runtime terminal notices and preserves terminal output
   expect(backgroundNotice({ ...message, content: [{ type: 'text', text: 'Job 1000 (bash) settled: publishing_terminal' }] })).toBeUndefined();
 });
 
-it('uses a matching native Trace start for the open-menu clock and freezes at terminal result duration', async () => {
+it('uses a matching native Trace start for the open-menu clock and switches to relative time at completion', async () => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-19T12:00:05Z'));
   const job = { handle: '1000', job_id: 'job-one', tool_name: 'bash', state: 'running' as const };
   const records = [traceRecord(1, { kind: 'background', native_id: job.job_id, timing: { started_at: '2026-10-19T12:00:00Z' } })];
@@ -160,9 +160,11 @@ it('uses a matching native Trace start for the open-menu clock and freezes at te
   expect(screen.getByText('5s')).toBeTruthy();
   await act(async () => vi.advanceTimersByTime(2000));
   expect(screen.getByText('7s')).toBeTruthy();
-  ui.rerender(<BackgroundJobsSection jobs={[{ ...job, state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '6000' } }]} records={records}/>);
+  ui.rerender(<BackgroundJobsSection jobs={[{ ...job, state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '6000' } }]} records={[traceRecord(1, { kind: 'background', native_id: job.job_id, timing: { started_at: '2026-10-19T12:00:00Z', ended_at: '2026-10-19T12:00:06Z' } })]}/>);
   await act(async () => vi.advanceTimersByTime(3000));
-  expect(screen.getByText('6s')).toBeTruthy();
+  expect(screen.getByText('now')).toBeTruthy();
+  await act(async () => vi.advanceTimersByTime(60000));
+  expect(screen.getByText('1min ago')).toBeTruthy();
 });
 
 it('keeps a Bash command, exit details and short output together in the turn notification', () => {
