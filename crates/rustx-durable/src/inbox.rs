@@ -251,7 +251,7 @@ pub struct PendingBatch {
 }
 
 impl PendingBatch {
-    /// Select steering work or one independent followup, plus passive inputs.
+    /// Select steering work or one independent followup, coalescing adjacent Job receipts.
     #[must_use]
     pub fn for_idle(self) -> Option<Self> {
         self.select(false)
@@ -270,28 +270,105 @@ impl PendingBatch {
     }
 }
 
-pub(crate) fn select_lane(items: &mut Vec<PendingInboundItem>, active: bool) {
+pub(crate) fn select_lane(
+    items: &mut Vec<PendingInboundItem>,
+    active: bool,
+) -> Vec<(InboundSequence, String)> {
     let steering = items.iter().any(|item| {
         matches!(
             item.message.kind,
             InboundKind::Message | InboundKind::GoalContinuation(_)
         )
     });
-    let head = if active || steering {
-        None
-    } else {
-        items
-            .iter()
-            .find(|item| item.message.kind == InboundKind::QueuedMessage)
-            .map(|item| item.sequence)
-    };
+    let head = items
+        .iter()
+        .find(|item| item.message.kind == InboundKind::QueuedMessage);
     if !active && !steering && head.is_none() {
         items.clear();
-        return;
+        return Vec::new();
     }
-    items.retain(|item| {
-        item.message.kind != InboundKind::QueuedMessage || Some(item.sequence) == head
+    let human = items.iter().any(|item| {
+        item.message.kind == InboundKind::Message && item.message.source == UserSource::Human
     });
+    let mut join_jobs = !active && (human || (!steering && head.is_some_and(is_job)));
+    let first = head
+        .filter(|_| !active && !steering)
+        .map(|item| item.sequence);
+    items.retain_mut(|item| {
+        if item.message.kind != InboundKind::QueuedMessage {
+            return true;
+        }
+        if join_jobs && is_job(item) {
+            // The human owns this turn. Keep the producer trigger but show
+            // these receipts as context instead of separate turn starters.
+            if human {
+                item.message.kind = InboundKind::Inject;
+            }
+            return true;
+        }
+        join_jobs = false;
+        Some(item.sequence) == first
+    });
+    budget_job_output(items)
+}
+
+pub(crate) fn is_job(item: &PendingInboundItem) -> bool {
+    item.message.source == UserSource::Runtime
+        && item
+            .correlation
+            .as_deref()
+            .is_some_and(|key| key.starts_with("background-terminal:"))
+}
+
+// Selection, request validation and transactional adoption all use this same
+// projection. Reserve room for failure diagnostics without reordering messages.
+fn budget_job_output(items: &mut [PendingInboundItem]) -> Vec<(InboundSequence, String)> {
+    use rustx_types::message::types::ProducerTrigger;
+    let mut remaining = 8192;
+    let mut shortened = Vec::new();
+    for urgent in [true, false] {
+        for item in items.iter_mut().filter(|item| is_job(item)) {
+            if item
+                .delivery
+                .as_ref()
+                .is_some_and(|d| d.trigger == ProducerTrigger::Actionable)
+                != urgent
+            {
+                continue;
+            }
+            let Some(UserContentBlock::Text(block)) = item.message.content.first_mut() else {
+                continue;
+            };
+            let Some((id, _)) = block
+                .text
+                .strip_prefix("Job ")
+                .and_then(|s| s.split_once(" (bash) settled: "))
+            else {
+                continue;
+            };
+            let Some((header, body)) = ["\nOutput:\n", "\nOutput tail (truncated):\n"]
+                .into_iter()
+                .filter_map(|marker| block.text.split_once(marker))
+                .min_by_key(|(head, _)| head.len())
+            else {
+                continue;
+            };
+            if body.len() <= remaining {
+                remaining -= body.len();
+            } else {
+                shortened.push((
+                    item.sequence,
+                    blake3::hash(block.text.as_bytes()).to_string(),
+                ));
+                block.text = if header.contains("\nRead with job_output(") {
+                    header.to_owned()
+                } else {
+                    format!("{header}\nRead with job_output({{job_id:\"{id}\"}}).")
+                };
+            }
+        }
+    }
+    shortened
 }
 
 /// The committed result of one adoption transaction.

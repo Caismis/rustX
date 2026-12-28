@@ -1433,3 +1433,124 @@ fn deferred_peer_descriptor_preserves_origin_on_reopen() {
     let replayed = RuntimeClientMessageDescriptor::from_header(&replay.headers[0]).unwrap();
     assert_eq!(replayed, live);
 }
+
+fn job_receipt(index: usize, failure: bool) -> crate::InboundDraft {
+    let mut receipt = draft(&format!(
+        "Job {} (bash) settled: {}\n\nResult:\nCommand: cmd\nOutput:\n{}",
+        1000 + index,
+        if failure { "failed" } else { "succeeded" },
+        "x".repeat(1800)
+    ));
+    receipt.source = UserSource::Runtime;
+    receipt.kind = if failure {
+        InboundKind::Actionable
+    } else {
+        InboundKind::RequiredResult
+    };
+    receipt.correlation = Some(format!("background-terminal:exec_{index}"));
+    receipt
+}
+
+#[test]
+fn job_batch_preserves_queue_boundaries_and_prioritizes_failed_output() {
+    let store = store();
+    for index in 0..5 {
+        store
+            .accept_inbound(job_receipt(index, index == 4))
+            .unwrap();
+    }
+    store.accept_inbound(queued("independent")).unwrap();
+    store.accept_inbound(job_receipt(6, false)).unwrap();
+    let select = || {
+        store
+            .select_pending_batch()
+            .unwrap()
+            .unwrap()
+            .for_idle()
+            .unwrap()
+    };
+    let batch = select();
+    assert_eq!(batch.items.len(), 5);
+    let bodies: Vec<_> = batch
+        .items
+        .iter()
+        .map(|row| {
+            let rustx_types::message::types::UserContentBlock::Text(block) =
+                &row.message.content[0]
+            else {
+                panic!()
+            };
+            block.text.as_str()
+        })
+        .collect();
+    assert_eq!(bodies.iter().filter(|s| s.contains("Output:\n")).count(), 4);
+    assert!(bodies[3].contains("job_output({job_id:\"1003\"})"));
+    assert!(bodies[4].contains("Output:\n"));
+    let writer = store.clone();
+    let adopted = store
+        .write_batch(move |tx| {
+            let mut validation = append_validation::Batch::begin(&writer.conn.append_validation);
+            writer.adopt_pending_tx(tx, &mut validation, batch.watermark, None, true)
+        })
+        .unwrap();
+    assert_eq!(adopted.items[3].message, batch.items[3].message);
+    assert!(store.accept_inbound(job_receipt(3, false)).unwrap().retried);
+    let mut conflict = job_receipt(3, false);
+    conflict.content = draft("different").content;
+    assert!(store.accept_inbound(conflict).is_err());
+    assert_eq!(select().items.len(), 1);
+    assert_eq!(select().items[0].message.source, UserSource::Human);
+}
+
+#[test]
+fn job_wake_limit_survives_reopen_and_human_input_resets_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("jobs.db");
+    let open = || {
+        SqliteConversationStore::open(
+            ConversationId::new("conv_129ce50d-d90b-7244-8587-63d3f10932a9"),
+            &path,
+        )
+        .unwrap()
+    };
+    {
+        let store = open();
+        for index in 0..8 {
+            let accepted = store.accept_inbound(job_receipt(index, false)).unwrap();
+            assert_eq!(accepted.message.kind, InboundKind::QueuedMessage);
+            if index == 7 {
+                store.accept_inbound(job_receipt(10, false)).unwrap();
+            }
+            let adopted = store.adopt_pending_batch(accepted.sequence, None).unwrap();
+            assert_eq!(adopted.items.len(), 1);
+        }
+    }
+    let store = open();
+    let deferred = store.accept_inbound(job_receipt(8, true)).unwrap();
+    assert_eq!(deferred.message.kind, InboundKind::Inject);
+    assert!(
+        store
+            .select_pending_batch()
+            .unwrap()
+            .unwrap()
+            .for_idle()
+            .is_none()
+    );
+    let human = store.accept_inbound(draft("continue")).unwrap();
+    let writer = store.clone();
+    let adopted = store
+        .write_batch(move |tx| {
+            let mut validation = append_validation::Batch::begin(&writer.conn.append_validation);
+            writer.adopt_pending_tx(tx, &mut validation, human.sequence, None, true)
+        })
+        .unwrap();
+    assert_eq!(adopted.items.len(), 3);
+    assert_eq!(
+        store
+            .accept_inbound(job_receipt(9, false))
+            .unwrap()
+            .message
+            .kind,
+        InboundKind::QueuedMessage
+    );
+}

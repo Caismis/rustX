@@ -95,6 +95,26 @@ or `job_kill` result consumes the caller's pending notice. A wait timeout
 leaves it available. Root receives a passive summary for a supervised Job.
 Collecting that summary leaves the child's own result intact.
 
+### Bash completion receipts
+
+A Bash receipt identifies the Job, the first nonempty command line (up to
+160 characters), the outcome, elapsed time and any known exit code or signal.
+If the whole receipt fits in 2,048 UTF-8 bytes, the Agent gets the remaining
+output inline. A complete, short output prefix already returned at handoff
+or by a live model read is omitted when it matches the start of the final
+capture. Opening Job details in a client leaves model delivery unchanged.
+
+Larger results direct the Agent to `job_output`. A failed command also
+includes up to 1,024 bytes from the end of the available capture. The output
+budget across receipts in one batch is 8,192 bytes, with priority for
+actionable results. The full Job snapshot stays available for repeat reads.
+
+While idle, the owner groups adjacent Job completions for 500 ms from the
+first notification. A human message can take the pending group immediately.
+Each Job keeps its own receipt. After eight consecutive Job-triggered turns,
+further completions wait for the next request. The counter survives reopening
+the conversation and resets when a human message is adopted.
+
 ### Passive observations
 
 At an existing primary request, Agent Status can show one line per ordinary

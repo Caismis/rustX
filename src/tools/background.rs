@@ -216,6 +216,7 @@ use crate::tools::types::{
 use crate::tools::workspace::Workspace;
 
 mod jobs;
+mod notice;
 pub use jobs::JobControlError;
 
 const BACKGROUND_CANCEL_REASON: CancellationReason = CancellationReason::UserRequested;
@@ -791,6 +792,7 @@ enum NotificationState {
 }
 
 struct BackgroundRecord {
+    observed_prefix: String,
     bash_activity: Option<Arc<Mutex<JobActivity>>>,
     measured_progress: Option<(f64, chrono::DateTime<chrono::Utc>)>,
     terminal_order: Option<usize>,
@@ -1368,6 +1370,7 @@ impl ConversationBackgroundRegistry {
             authority,
             prepared_at: tokio::time::Instant::now(),
             record: BackgroundRecord {
+                observed_prefix: String::new(),
                 bash_activity,
                 measured_progress: None,
                 terminal_order: None,
@@ -1695,6 +1698,9 @@ impl ConversationBackgroundRegistry {
             state.index.insert(execution_id.clone(), next_index);
             state.jobs.insert(job_id, next_index);
             prepared_record.record.job_id = Some(job_id);
+            if promotion.is_some() {
+                notice::remember_prefix(&mut prepared_record.record.observed_prefix, &result);
+            }
             state.records.push(prepared_record.record);
             state.activity_records.insert(next_index);
             state.records[next_index].observation_layout = Arc::default();
@@ -2367,7 +2373,7 @@ impl ConversationBackgroundRegistry {
                 .expect("a settling Job committed its handle"),
             &state.records[index].tool_name,
             (
-                state.records[index].tool_id.as_str() == "tool-bash",
+                notice::BashNotice::from_record(&state.records[index]),
                 state.records[index].intent,
             ),
             candidate.settled,
@@ -2995,27 +3001,25 @@ fn accepted_result(
     }
 }
 
-/// Reuse the owner inbox for one completion. Native Bash keeps the log in
-/// the Job. Publish only the status and typed output continuation so a wait
-/// and its notification never inject the same log into model input twice.
+/// Publish one owner receipt. Terminal model reads claim the same durable delivery.
 fn terminal_inbound_message(
     execution_id: &ToolExecutionId,
     job_id: JobId,
     tool_name: &str,
-    (native_bash, intent): (bool, JobIntent),
+    (bash, intent): (Option<notice::BashNotice<'_>>, JobIntent),
     state: BackgroundLifecycle,
     result: &ToolExecutionResult,
     timestamp: chrono::DateTime<chrono::Utc>,
 ) -> UserMessageBlock {
     let mut text = format!("Job {job_id} ({tool_name}) settled: {}", state.name());
-    let projection = if native_bash {
-        result.project_with_content(&[])
+    if let Some(bash) = bash {
+        bash.append(&mut text, job_id, state, result);
     } else {
-        result.model_facing_projection()
-    };
-    if !projection.is_empty() {
-        text.push_str("\n\nResult:\n");
-        text.push_str(&projection.as_text());
+        let projection = result.model_facing_projection();
+        if !projection.is_empty() {
+            text.push_str("\n\nResult:\n");
+            text.push_str(&projection.as_text());
+        }
     }
     let mut content = vec![UserContentBlock::Text(TextBlock { text })];
     for artifact in &result.artifacts {
@@ -3363,7 +3367,7 @@ mod tests {
     }
 
     #[test]
-    fn native_bash_terminal_notice_does_not_repeat_the_job_log() {
+    fn native_bash_terminal_notice_only_includes_new_output() {
         let result = ToolExecutionResult {
             content: vec![ToolResultContent::Json {
                 value: serde_json::json!({ "combined": "first\nsecond", "stderr": "second" }),
@@ -3375,7 +3379,13 @@ mod tests {
             &ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009"),
             JobId::FIRST,
             "bash",
-            (true, super::JobIntent::Continue),
+            (
+                Some(super::notice::BashNotice {
+                    command: "printf test",
+                    observed: "first\n",
+                }),
+                super::JobIntent::Continue,
+            ),
             BackgroundLifecycle::Failed,
             &result,
             chrono::Utc::now(),
@@ -3385,13 +3395,47 @@ mod tests {
         };
         assert!(block.text.contains("settled: failed"));
         assert!(!block.text.contains("first"));
-        assert!(!block.text.contains("second"));
+        assert!(block.text.ends_with("Output:\nsecond"));
+        assert!(block.text.contains("exit code: 12"));
     }
 
     struct RecordingProgress;
 
     impl crate::tools::executor::ProgressReporter for RecordingProgress {
         fn report(&self, _progress: ToolProgress) {}
+    }
+
+    #[test]
+    fn bash_receipt_bounds_unicode_and_preserves_diagnostics() {
+        let render = |log: &str, observed: &str, state| {
+            let result = ToolExecutionResult {
+                content: vec![ToolResultContent::Json {
+                    value: serde_json::json!({"output":log}),
+                }],
+                duration_ms: 3012,
+                ..success()
+            };
+            let mut text = String::new();
+            super::notice::BashNotice {
+                command: "\n  make test\nsecret line",
+                observed,
+            }
+            .append(&mut text, JobId::FIRST, state, &result);
+            text
+        };
+        let short = render("ok", "", BackgroundLifecycle::Succeeded);
+        assert!(short.contains("Command: make test…"));
+        assert!(short.contains("duration: 3.012s"));
+        assert!(!short.contains("secret line"));
+        assert!(render("ok", "ok", BackgroundLifecycle::Succeeded).ends_with("No new output."));
+        assert!(render("", "", BackgroundLifecycle::Succeeded).ends_with("No output."));
+        let log = format!("{}error", "测".repeat(1500));
+        let long = render(&log, "", BackgroundLifecycle::Succeeded);
+        assert!(long.contains("job_output"));
+        assert!(!long.contains("测"));
+        let failed = render(&log, "", BackgroundLifecycle::Failed);
+        let (_, tail) = failed.split_once("Output tail (truncated):\n").unwrap();
+        assert!(tail.len() <= 1024 && tail.ends_with("error"));
     }
 
     fn stage_bash(
@@ -3972,6 +4016,7 @@ mod tests {
         let job_id = JobId::new(JobId::FIRST.get() + index as u64).unwrap();
         state.jobs.insert(job_id, index);
         state.records.push(BackgroundRecord {
+            observed_prefix: String::new(),
             bash_activity: None,
             measured_progress: None,
             terminal_order: None,
@@ -6784,11 +6829,8 @@ mod tests {
             blocks => panic!("the terminal inbound is text-only: {blocks:?}"),
         };
         assert!(text.contains("settled: succeeded"), "{text}");
-        assert!(
-            text.contains(&format!("Complete output: {output_path}")),
-            "{text}"
-        );
-        assert!(!text.contains("line-A"), "{text}");
+        assert!(text.ends_with("Output:\nline-A\nline-B\n"), "{text}");
+        assert!(!text.contains("Complete output:"), "{text}");
     }
 
     #[cfg(unix)]
@@ -7289,7 +7331,7 @@ mod tests {
             &ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009"),
             JobId::FIRST,
             "bash",
-            (false, super::JobIntent::Continue),
+            (None, super::JobIntent::Continue),
             BackgroundLifecycle::Succeeded,
             &result,
             chrono::Utc::now(),

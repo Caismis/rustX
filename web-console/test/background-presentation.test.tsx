@@ -164,3 +164,14 @@ it('uses a matching native Trace start for the open-menu clock and freezes at te
   await act(async () => vi.advanceTimersByTime(3000));
   expect(screen.getByText('6s')).toBeTruthy();
 });
+
+it('keeps a Bash command, exit details and short output together in the turn notification', () => {
+  const text = 'Job 1000 (bash) settled: succeeded\n\nResult:\nCommand: sleep 3 && echo $RANDOM\nexit code: 0, duration: 3.012s\nOutput:\n3074\n';
+  const message: Extract<MessageBlock, { role: 'user' }> = {
+    role: 'user', id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal',
+    source: 'runtime', kind: 'message', content: [{ type: 'text', text }],
+  };
+  const ui = render(<InboundMessage message={message} inbound={{ trigger: 'continuation', followup: true }}/>);
+  fireEvent.click(ui.getByRole('button', { name: 'Background task status update', expanded: false }));
+  expect(ui.container.querySelector('[data-turn-trigger]')?.textContent).toContain(text);
+});
