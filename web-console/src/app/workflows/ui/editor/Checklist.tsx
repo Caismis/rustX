@@ -42,8 +42,9 @@ export function Checklist({ items, onGo }: { items: readonly ChecklistItem[]; on
           </div>
           {item.messages.map((message, index) => <button key={index} type="button" className={editorCss.checklistMessage} title={text(message)} onClick={() => { going.current = true; setOpen(false); onGo(item, message); }}>
             <span className={editorCss.checklistDot} aria-hidden /><span className={editorCss.checklistText}>
-              {message.field && item.node && <code className="block text-muted-foreground">{item.node}.{message.field}</code>}
-              {message.text.kind === 'dependency' && <code className="block text-muted-foreground">{message.text.path}</code>}
+              {message.text.kind === 'dependency'
+                ? <code className="block text-muted-foreground">{message.text.path}</code>
+                : message.field && item.node && <code className="block text-muted-foreground">{item.node}.{message.field}</code>}
               {text(message)}
             </span>
             <span className={editorCss.checklistGo}>{tx('workflows:checklist.go')}<IconArrowLeft size={13} className={editorCss.checklistArrow} /></span>
