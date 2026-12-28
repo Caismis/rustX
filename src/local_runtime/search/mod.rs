@@ -1,7 +1,7 @@
 //! Shared, fork-aware, rebuildable conversation search index.
 //!
-//! All SQLite handles and query internals stay private inside [`store`]. Public
-//! callers interact strictly through rustX domain types.
+//! All SQLite handles and query internals stay private inside the `store`
+//! module. Public callers interact strictly through rustX domain types.
 
 pub mod extract;
 pub mod query;
