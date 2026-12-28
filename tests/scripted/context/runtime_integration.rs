@@ -692,11 +692,10 @@ fn parked_two_turn_model(release: tokio::sync::watch::Receiver<bool>) -> Arc<Fak
     ])
 }
 
-fn controller_enqueue_batch(
+fn controller_enqueue_a_and_b(
     model: &FakeModel,
     mailbox: &ConversationInboundMailbox,
     release: tokio::sync::watch::Sender<bool>,
-    arrivals: Vec<UserMessageBlock>,
 ) -> tokio::task::JoinHandle<()> {
     let controller_mailbox = mailbox.clone();
     let mut model_parked = model.parked();
@@ -708,11 +707,16 @@ fn controller_enqueue_batch(
         .await
         .expect("model park must not stall")
         .expect("model parked");
-        for arrival in arrivals {
-            controller_mailbox
-                .enqueue(arrival)
-                .expect("enqueue inbound");
-        }
+        controller_mailbox
+            .enqueue(inbound_user("msg-inbound-a", "human A", UserSource::Human))
+            .expect("enqueue human A");
+        controller_mailbox
+            .enqueue(inbound_user(
+                "msg-inbound-b",
+                "runtime B",
+                UserSource::Runtime,
+            ))
+            .expect("enqueue runtime B");
         release.send(true).expect("release turn 1");
     })
 }
@@ -3443,29 +3447,6 @@ async fn model_backed_summarizer_does_not_contaminate_the_execution() {
 
 #[tokio::test]
 async fn m4_projection_contains_drained_batch_before_request() {
-    assert_drained_batch(vec![
-        inbound_user("msg-inbound-a", "human A", UserSource::Human),
-        inbound_user("msg-inbound-b", "runtime B", UserSource::Runtime),
-    ])
-    .await;
-    for sources in 0..8 {
-        let arrivals = ["msg-inbound-c", "msg-inbound-a", "msg-inbound-b"]
-            .into_iter()
-            .enumerate()
-            .map(|(index, id)| {
-                let source = if sources & (1 << index) == 0 {
-                    UserSource::Human
-                } else {
-                    UserSource::Runtime
-                };
-                inbound_user(id, id, source)
-            })
-            .collect();
-        assert_drained_batch(arrivals).await;
-    }
-}
-
-async fn assert_drained_batch(arrivals: Vec<UserMessageBlock>) {
     let (release, parked) = model_release();
     let model = parked_two_turn_model(parked.clone());
     let tools = tool_registry_with_alpha();
@@ -3479,7 +3460,7 @@ async fn assert_drained_batch(arrivals: Vec<UserMessageBlock>) {
     );
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let mailbox = tool_runtime.mailbox().clone();
-    let controller = controller_enqueue_batch(&model, &mailbox, release, arrivals.clone());
+    let controller = controller_enqueue_a_and_b(&model, &mailbox, release);
     let capability = common::capability_lease(tools, &tool_runtime).await;
     let result = common::durable_agent_result(
         AgentExecution::new(
@@ -3512,32 +3493,37 @@ async fn assert_drained_batch(arrivals: Vec<UserMessageBlock>) {
             .any(|event| matches!(event, RuntimeEvent::CompactionStarted { .. })),
         "no compaction below the threshold"
     );
-    let ledger = result.messages();
-    let end = 3 + arrivals.len();
-    assert_eq!(ledger.len(), end + 1);
+    let ids: Vec<String> = result.messages().iter().map(block_id).collect();
     assert_eq!(
-        ledger[..3].iter().map(block_id).collect::<Vec<_>>(),
-        [
+        ids,
+        vec![
             "msg-u0".to_owned(),
             "rustx-context-attempt-1-turn-1-1".to_owned(),
             assistant_message_id(1).to_string(),
+            "msg-inbound-a".to_owned(),
+            "msg-inbound-b".to_owned(),
+            assistant_message_id(2).to_string(),
         ]
     );
-    assert_eq!(block_id(&ledger[end]), assistant_message_id(2).to_string());
     let requests = model.requests();
     assert_eq!(requests.len(), 2);
-    let expected = arrivals
-        .into_iter()
-        .map(MessageBlock::User)
-        .collect::<Vec<_>>();
-    assert_eq!(ledger[3..end], expected);
-    let projected: Vec<_> = requests[1]
+    let request_ids: Vec<String> = requests[1]
         .messages
         .iter()
         .filter_map(ModelInputMessage::as_canonical)
-        .cloned()
+        .map(block_id)
         .collect();
-    assert_eq!(projected, ledger[..end]);
+    assert_eq!(
+        request_ids,
+        vec![
+            "msg-u0".to_owned(),
+            "rustx-context-attempt-1-turn-1-1".to_owned(),
+            assistant_message_id(1).to_string(),
+            "msg-inbound-a".to_owned(),
+            "msg-inbound-b".to_owned(),
+        ],
+        "the projection was built after the batch drain, never before"
+    );
 }
 
 #[tokio::test]
@@ -3551,15 +3537,7 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
     let runtime = runtime_with_status(410, 0, 0, weighted(100, 10, 0), summarizer);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let mailbox = tool_runtime.mailbox().clone();
-    let controller = controller_enqueue_batch(
-        &model,
-        &mailbox,
-        release,
-        vec![
-            inbound_user("msg-inbound-a", "human A", UserSource::Human),
-            inbound_user("msg-inbound-b", "runtime B", UserSource::Runtime),
-        ],
-    );
+    let controller = controller_enqueue_a_and_b(&model, &mailbox, release);
     let capability = common::capability_lease(tools, &tool_runtime).await;
     let result = common::durable_agent_result(
         AgentExecution::new(

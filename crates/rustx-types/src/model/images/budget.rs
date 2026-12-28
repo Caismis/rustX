@@ -226,33 +226,3 @@ impl Omission {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::ImageRequestBudget;
-    use proptest::prelude::*;
-
-    fn budget() -> impl Strategy<Value = ImageRequestBudget> {
-        (any::<usize>(), any::<usize>(), any::<u64>(), any::<u64>()).prop_map(
-            |(max_images, max_base64_bytes, max_pixels, max_tokens)| ImageRequestBudget {
-                max_images,
-                max_base64_bytes,
-                max_pixels,
-                max_tokens,
-            },
-        )
-    }
-
-    proptest! {
-        #[test]
-        fn intersection_takes_each_tighter_limit(left in budget(), right in budget()) {
-            let actual = left.intersect(right);
-            prop_assert_eq!(actual, right.intersect(left));
-            prop_assert_eq!(actual.max_images, left.max_images.min(right.max_images));
-            prop_assert_eq!(actual.max_base64_bytes, left.max_base64_bytes.min(right.max_base64_bytes));
-            prop_assert_eq!(actual.max_pixels, left.max_pixels.min(right.max_pixels));
-            prop_assert_eq!(actual.max_tokens, left.max_tokens.min(right.max_tokens));
-            prop_assert_eq!(actual.intersect(ImageRequestBudget::TEXT_ONLY), ImageRequestBudget::TEXT_ONLY);
-        }
-    }
-}

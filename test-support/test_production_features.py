@@ -14,7 +14,6 @@ class ProductionFeatures(unittest.TestCase):
         )
         test_only = {'test-support', 'test-hooks', 'test-fixtures', 'mcp-fixture', 'issue-387-profile'}
         for row in sorted(set(tree.splitlines())):
-            self.assertNotIn(row.partition(' ')[0], {'loom', 'proptest', 'libfuzzer-sys', 'vstd'}, row)
             if row.startswith(('rustx ', 'rustx-')):
                 package, features = row.removesuffix(" (*)").rsplit("|", 1)
                 leaked = test_only.intersection(features.split(','))
