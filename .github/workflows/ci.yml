@@ -1,13 +1,6 @@
-name: CI
+name: FULL comparison 757v1-2-b
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, edited]
-  push:
-    branches:
-      - main
-  schedule:
-    - cron: "17 19 * * *"
   workflow_dispatch:
     inputs:
       installed_macos:
@@ -202,8 +195,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-2-b
           shared-key: quality
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: true
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -255,6 +249,7 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-2-b
           shared-key: rust-contracts
           save-if: false
 
@@ -293,8 +288,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-2-b
           shared-key: rust-contracts
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: true
 
       - name: Install Python 3.12
         uses: actions/setup-python@v5
@@ -372,6 +368,7 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-2-b
           shared-key: rust-contracts
           save-if: false
 
@@ -520,8 +517,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-2-b
           shared-key: rust-boundaries
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: true
 
       - name: Install Python 3.12
         uses: actions/setup-python@v7
@@ -740,8 +738,9 @@ jobs:
         id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-2-b
           shared-key: rust-platform-macos
-          save-if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+          save-if: true
 
       - &macos-build-environment
         name: Record native build environment
@@ -1046,8 +1045,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-2-b
           shared-key: tui
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: true
 
       - name: Build the real integration binaries
         run: cargo build --workspace --bins --locked
@@ -1077,8 +1077,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-2-b
           shared-key: app-server-protocol
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: true
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -1114,8 +1115,9 @@ jobs:
       - *normalize-rustup
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-2-b
           shared-key: desktop-host
-          save-if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+          save-if: true
       - name: Build native PTY ownership supervisor and the App Server
         run: cargo build --workspace --bins --locked
       - uses: actions/setup-node@v6
@@ -1195,8 +1197,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: 757v1-2-b
           shared-key: web-console
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: true
       - name: Build the real App Server, native Tool supervisors, Artifact fixture and production Web bundle
         working-directory: web-console
         run: node scripts/browser-artifact.ts pack "$RUNNER_TEMP/browser-prepared"
@@ -1485,7 +1488,7 @@ jobs:
           if-no-files-found: ignore
 
   verification:
-    name: Merge verification
+    name: Experimental verdict
     needs:
       - plan
       - notifications
