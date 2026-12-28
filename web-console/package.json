@@ -141,6 +141,7 @@
     "@types/react-dom": "19.2.3",
     "@types/three": "0.187.0",
     "@vitejs/plugin-react": "6.1.1",
+    "fast-check": "5.0.1",
     "jsdom": "30.0.1",
     "micromark-util-types": "2.0.2",
     "pngjs": "7.0.0",
