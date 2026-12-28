@@ -1775,6 +1775,7 @@ async fn parallel_tool_results_commit_in_canonical_call_order() {
         vec!["beta".to_owned(), "alpha".to_owned()],
         "B physically completed before A"
     );
+    crate::trace_observation("agent", &result.event_history);
     assert_eq!(
         ledger_shape(&result),
         vec![

@@ -191,6 +191,65 @@ fn fleet_writer_child() {
 }
 
 #[test]
+fn fleet_workers_confirm_delivery_after_unavailable_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "boundary_suites::fleet::fleet_writer_child"])
+        .env("RUSTX_FLEET_CUT", "published")
+        .env("RUSTX_FLEET_DEATH_ROOT", dir.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(9));
+    let root = ProductRoot::existing(dir.path()).unwrap();
+    let post = fleet::pending(&root, 0, i64::MAX).unwrap().remove(0).1;
+    crate::trace_observation("post", &post);
+    let work = |index: usize| {
+        let member = &post.recipients[index];
+        let path = root.root().join(&member.membership_id);
+        let key = post.key(member);
+        let worker = format!("{:?}", std::thread::current().id());
+        let lookup = || {
+            let eligible = fleet::eligible(&root, &post, member).unwrap();
+            let receipt =
+                SqliteConversationStore::open_existing(member.conversation_id.clone(), &path)
+                    .and_then(|store| store.lookup_fleet(&key, &post.text(member)));
+            crate::trace_observation(
+                "lookup",
+                (
+                    &worker,
+                    &key,
+                    eligible,
+                    receipt.as_ref().ok().map(Option::is_some),
+                ),
+            );
+            assert!(eligible);
+            receipt
+        };
+        if index == 1 {
+            assert!(lookup().is_err());
+        }
+        let store = SqliteConversationStore::open(member.conversation_id.clone(), &path).unwrap();
+        assert!(lookup().unwrap().is_none());
+        let accepted = deliver(&root, &post, index, false);
+        let receipt = store
+            .lookup_fleet(&key, &post.text(member))
+            .unwrap()
+            .unwrap();
+        assert_eq!(accepted.message_id, receipt.message_id);
+        assert_eq!(accepted.sequence, receipt.inbound_sequence);
+        assert!(!accepted.retried);
+        crate::trace_observation(
+            "accepted",
+            (&worker, &key, accepted.message_id, receipt.message_id),
+        );
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| work(0)).join().unwrap();
+        scope.spawn(|| work(1)).join().unwrap();
+    });
+}
+
+#[test]
 fn fleet_process_death_preserves_publication_and_exact_native_receipts() {
     for stage in [
         "before",

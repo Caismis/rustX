@@ -2395,11 +2395,13 @@ impl ConversationBackgroundRegistry {
                 finished_at,
             )
         });
-        match self
+        let publication = self
             .resources
             .mailbox
-            .accept_draft_with_event(draft, event, output)
-        {
+            .accept_draft_with_event(draft, event, output);
+        #[cfg(test)]
+        crate::trace_observation("publication", (execution_id, publication.is_ok()));
+        match publication {
             Ok((notice, committed)) => {
                 #[cfg(test)]
                 if let Some(hook) = state.publication_hook.take() {
@@ -4630,6 +4632,7 @@ mod tests {
             let started = self.started.clone();
             let mut release = self.release.subscribe();
             let result = self.result.clone();
+            let execution_id = context.execution_id.cloned();
             crate::tools::executor::ToolExecutionHandle::settled_by_operation(
                 Box::pin(async move {
                     started.send_replace(true);
@@ -4637,6 +4640,7 @@ mod tests {
                         .wait_for(|released| *released)
                         .await
                         .expect("release channel stays open");
+                    crate::trace_observation("verdict", (execution_id, &result.status));
                     result
                 }),
                 context.cancellation.clone(),
@@ -5549,6 +5553,7 @@ mod tests {
         // Arm exactly one acceptance fault, then release the real runner:
         // publication attempt #1 fails durably, and the runner's own
         // bounded retry (attempt #2) must finalize the settlement.
+        crate::trace_observation("job", &execution_id);
         fixture.store.arm_fail_accept_times(1);
         release.send_replace(true);
 
@@ -5597,6 +5602,7 @@ mod tests {
 
         let items = fixture.store.load_pending().expect("load");
         assert_eq!(items.len(), 1, "exactly one durable terminal inbound");
+        crate::trace_observation("receipt", (&items[0].message_id, &items[0].correlation));
         let expected_correlation = format!("background-terminal:{}", execution_id.as_str());
         assert_eq!(
             items[0].correlation.as_deref(),
@@ -5670,6 +5676,7 @@ mod tests {
 
         // Arm exactly two acceptance faults: the full bounded publication
         // budget of the production settlement continuation.
+        crate::trace_observation("job", &execution_id);
         fixture.store.arm_fail_accept_times(2);
         release.send_replace(true);
 
@@ -5678,6 +5685,10 @@ mod tests {
             .expect("the exhausted budget report exceeded the liveness guard");
 
         let snapshot = fixture.registry.snapshot(&execution_id).expect("record");
+        crate::trace_observation(
+            "abandoned",
+            (&execution_id, fixture.store.load_pending().unwrap().len()),
+        );
         assert_eq!(snapshot.state, BackgroundLifecycle::PublishingTerminal);
         assert_ne!(
             snapshot.state,

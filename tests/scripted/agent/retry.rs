@@ -629,6 +629,7 @@ async fn transient_and_overflow_recovery_share_ordinal_and_budgets() {
     let audit = finish_execution(execution, &tool_runtime, &publication).await;
 
     assert_eq!(model.requests().len(), 5);
+    crate::trace_observation("agent", &audit.event_history);
     assert_eq!(
         audit
             .snapshot_history()
@@ -1263,11 +1264,14 @@ async fn cancellation_at_retry_start_frontier_uses_normal_arbitration() {
         pre_start.await_park(1).await;
         pre_start.release();
         pre_start.await_park(2).await;
-        controller_cancellation.cancel();
+        let accepted = controller_cancellation.request_cancel(CancellationReason::UserRequested);
+        assert!(accepted);
+        crate::trace_observation("cancel_at_retry", accepted);
         pre_start.release();
     });
     let audit = finish_execution(execution, &tool_runtime, &publication).await;
     controller.await.expect("frontier controller completes");
+    crate::trace_observation("agent", &audit.event_history);
 
     assert_eq!(model.requests().len(), 1);
     assert_eq!(started_ids(&audit.event_history).len(), 1);

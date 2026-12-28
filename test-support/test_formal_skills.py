@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from formal_checks import DURABLE_MODELS, REQUEST_MODELS, check_lean, check_tlc, theorem_lines
-from verify_lifecycles import CASES, MODELS, SKILLS, load_model, require_witnesses, witnesses
+from verify_lifecycles import CASES, MODELS, SKILLS, load_model, require_witnesses, rust_tests, witnesses
 
 
 def required_models():
@@ -55,6 +55,23 @@ class FormalSkills(unittest.TestCase):
         with patch("verify_lifecycles.json.loads", return_value=[m for m in mutations if m[0] != target]):
             with self.assertRaisesRegex(SystemExit, target):
                 load_model(name)
+
+    def test_native_witnesses_run_in_their_own_package(self):
+        owners = {"GoalLifecycle": "rustx-durable", "ExecutionTransport": "rustx-execution-server",
+                  "AgentLoop": "rustx"}
+        outputs = ["\n".join(f"test suite::{case} ... ok" for case in witnesses([model]))
+                   for model in owners]
+        with patch("verify_lifecycles.subprocess.run") as prepare, patch(
+            "verify_lifecycles.run", side_effect=outputs
+        ) as run:
+            rust_tests(list(owners))
+        prepare.assert_called_once()
+        self.assertEqual(run.call_count, len(owners))
+        for call, (model, package) in zip(run.call_args_list, owners.items()):
+            command = call.args[0]
+            self.assertEqual(command[command.index("-p") + 1], package)
+            self.assertEqual(command[command.index("--") + 1:command.index("--test-threads=1")],
+                             witnesses([model]))
 
     def test_witness_must_be_present_once(self):
         tests = witnesses(CASES)
@@ -111,6 +128,14 @@ class FormalSkills(unittest.TestCase):
             for output in ("", "'Reset.safe' depends on axioms: [sorryAx]", "'Reset.safe' depends on axioms: [trustMe]"):
                 with patch("formal_checks.run", return_value=output), self.assertRaises(SystemExit):
                     check_lean(Path(tmp), "Reset", "theorem safe : True := by trivial")
+
+    def test_tlc_counterexample_keeps_lane_identities(self):
+        action = "CloseData([data |-> 1, control |-> 3, generation |-> 1])"
+        output = f"Invariant LateClose is violated\nState 7: <{action} line 19, col 17>\n"
+        with TemporaryDirectory() as tmp, patch("formal_checks.run", return_value=output), \
+                patch("builtins.print") as report:
+            check_tlc(Path(tmp), "ExecutionTransport", "", "INVARIANT LateClose", "LateClose")
+            report.assert_called_once_with(f"Rejected LateClose: {action}")
 
     def test_wrong_tlc_failure_cannot_kill_a_mutant(self):
         with TemporaryDirectory() as tmp:

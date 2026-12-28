@@ -77,6 +77,13 @@ mod scripted_suites;
 mod boundary_suites;
 
 #[cfg(test)]
+fn trace_observation(kind: &str, value: impl serde::Serialize) {
+    if std::env::var_os("RUSTX_TLC_TRACE").is_some() {
+        println!("TLC_OBS {}", serde_json::json!([kind, value]));
+    }
+}
+
+#[cfg(test)]
 pub(crate) use crate::scripted_suites::common::session_execution as session_execution_support;
 
 pub mod credentials;

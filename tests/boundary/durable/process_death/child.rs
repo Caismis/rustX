@@ -964,13 +964,21 @@ async fn scenario_body(root: &Path, scenario: &str) {
         GOAL_ROUND => {
             let child =
                 Child::require(root, vec![vec![FakeStep::ParkUntilCancelled]], false, true).await;
-            child
+            let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+            let release = gate.arm_scoped();
+            child.runtime().install_admission_gate(gate);
+            let created = child
                 .runtime()
                 .control_goal(crate::goal::GoalControl::Create {
                     objective: "Deliver after the durable round frontier".to_owned(),
                     budget: 2,
                 })
                 .unwrap();
+            note(&format!(
+                "created:{}",
+                serde_json::to_string(&created.current).unwrap()
+            ));
+            drop(release);
             park_owning(child).await;
         }
         GOAL_RECOVER_INTERRUPT | GOAL_RECOVER_STALE_INTERRUPT | HUMAN_RECOVER_INTERRUPT => {
