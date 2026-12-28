@@ -1,21 +1,3 @@
-.list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.rowStatus {
-  flex: none;
-  color: var(--muted-foreground);
-  max-width: 60%;
-  overflow-wrap: anywhere;
-}
-
-.list [data-session-panel-row] > button[data-row-part="body"] {
-  height: auto;
-  min-height: 28px;
-}
-
 .asideButton {
   position: relative;
   z-index: 1;
@@ -23,8 +5,9 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
+  margin: -2px -4px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);

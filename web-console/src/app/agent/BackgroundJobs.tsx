@@ -13,22 +13,15 @@ import { IconChevronDownOutline14, IconChevronUpOutline14 } from '../../presenta
 import { HoverCardGroup } from '../../presentation/primitives/HoverCard';
 import { BackgroundJobItem } from './BackgroundJobItem';
 import { useJobsSessionStore, type PendingStops } from './jobs-store';
+import { useActivityClock } from './activity-time';
 import { jobActive } from './job-state';
 import { toggleElementId } from './session-panel-state';
 import { backgroundJobsCss } from './backgroundJobsCss';
 
 const NO_JOBS: RuntimeClientJob[] = [];
-const FOLD_THRESHOLD = 10;
+
 const FOLD_LIMIT = 4;
 const KILL_ARM_MS = 4000;
-
-function useJobClock(interval: number) {
-  return useReadSnapshot<number>((signal, publish) => {
-    publish(Date.now());
-    const timer = setInterval(() => publish(Date.now()), interval);
-    signal.addEventListener('abort', () => clearInterval(timer), { once: true });
-  }, [], interval > 0, interval);
-}
 
 /** Blue indicator dot on the Session panel toggle when jobs run while closed. */
 export function JobsRunningIndicator({ client, sessionId, panelShown }: {
@@ -53,7 +46,7 @@ export function JobsRunningIndicator({ client, sessionId, panelShown }: {
 }
 
 /** Background jobs section mounted inside SessionPanel while the panel shows. */
-export function BackgroundJobs({ client, sessionId }: { client: AppServerClient; sessionId: string }) {
+export function BackgroundJobs({ client, sessionId, fold }: { fold?: boolean; client: AppServerClient; sessionId: string }) {
   const jobs = useClientSelector(client, state => state.views[sessionId]?.jobPreview) ?? NO_JOBS;
   const target = useClientSelector(client, state => state.views[sessionId]?.target);
   const total = useClientSelector(client, state => state.views[sessionId]?.checkpoint?.read_cut.collection_cuts.jobs?.total);
@@ -70,13 +63,13 @@ export function BackgroundJobs({ client, sessionId }: { client: AppServerClient;
   }, [client, sessionId, needsHead]);
   const records = useSyncExternalStore(subscribe, () => client.getSnapshot().views[sessionId]?.trace?.page.records);
   const storeKey = `${generation}:${sessionId}:${target?.conversation_id ?? ''}`;
-  return <JobBrowser key={`${storeKey}:${target?.runtime_incarnation}:${target?.attachment_id}`} client={client} sessionId={sessionId} storeKey={storeKey}
+  return <JobBrowser fold={fold} key={`${storeKey}:${target?.runtime_incarnation}:${target?.attachment_id}`} client={client} sessionId={sessionId} storeKey={storeKey}
     preview={jobs} total={total} records={records}/>;
 }
 
-function JobBrowser({ client, sessionId, storeKey, preview, total, records }: {
+function JobBrowser({ fold, client, sessionId, storeKey, preview, total, records }: {
   client: AppServerClient; sessionId: string; storeKey: string;
-  preview: readonly RuntimeClientJob[]; total?: number; records?: readonly TraceRecord[];
+  fold?: boolean; preview: readonly RuntimeClientJob[]; total?: number; records?: readonly TraceRecord[];
 }) {
   const tx = useTranslation();
   const [listing, setListing] = useState<{ page: RuntimeClientJobPage; activeOnly: boolean }>();
@@ -111,7 +104,7 @@ function JobBrowser({ client, sessionId, storeKey, preview, total, records }: {
     <button type="button" className={backgroundJobsCss.action} title={tx('common:activity.jobs-all')} aria-label={tx('common:activity.jobs-all')} disabled={disabled} onClick={() => void load(false)}><List size={14}/></button>
     <button type="button" className={backgroundJobsCss.action} title={tx('common:activity.jobs-browse-active')} aria-label={tx('common:activity.jobs-browse-active')} disabled={disabled} onClick={() => void load(true)}><ListFilter size={14}/></button>
   </>;
-  return <BackgroundJobsSection following={following} jobs={jobs} paged={!!page} records={records} client={client} sessionId={sessionId} storeKey={storeKey}
+  return <BackgroundJobsSection fold={fold} following={following} jobs={jobs} paged={!!page} records={records} client={client} sessionId={sessionId} storeKey={storeKey}
     actions={actions} total={page ? Number(page.matched) : total}>
     {listing && page && <>
       <p role="status" className={backgroundJobsCss.notice}>{tx(listing.activeOnly ? 'common:activity.jobs-active-page' : 'common:activity.jobs-page', { count: page.returned, total: page.matched })}</p>
@@ -127,7 +120,8 @@ function JobBrowser({ client, sessionId, storeKey, preview, total, records }: {
   </BackgroundJobsSection>;
 }
 
-export function BackgroundJobsSection({ jobs, following = true, paged = false, records, client, sessionId, storeKey, actions, total, children }: {
+export function BackgroundJobsSection({ fold, jobs, following = true, paged = false, records, client, sessionId, storeKey, actions, total, children }: {
+  fold?: boolean;
   actions?: ReactNode;
   total?: number;
   children?: ReactNode;
@@ -206,12 +200,12 @@ export function BackgroundJobsSection({ jobs, following = true, paged = false, r
   const visible = paged ? jobs : [...live, ...ended];
   const count = paged ? total ?? jobs.length : Math.max(visible.length, (total ?? 0) - cleared.size);
   const limit = Math.min(live.length, FOLD_LIMIT);
-  const foldable = !paged && visible.length > FOLD_THRESHOLD;
+  const foldable = !paged && (fold ?? visible.length > 10);
   const shown = foldable && !unfolded ? visible.slice(0, limit) : visible;
   const tickMs = !following || collapsed || !shown.some(job => timing(job)) ? 0
     : shown.some(job => jobActive(job) && timing(job)) ? 1000 : 30_000;
 
-  const now = useJobClock(tickMs);
+  const now = useActivityClock(tickMs);
 
   useEffect(() => {
     if (!armedKey) return;

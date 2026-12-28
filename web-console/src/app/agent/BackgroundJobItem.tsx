@@ -7,9 +7,9 @@ import type { AppServerClient } from '../../client/app-server';
 import { jobResultOutput } from '../../bindings/jobs';
 import { jobStateLabel } from '../../bindings/status-labels';
 import { useTranslation } from '../../locale/react';
-import { displayText, type Translate } from '../../locale/translation';
+import { displayText } from '../../locale/translation';
 import { useLiveJobOutput } from './useLiveJobOutput';
-import { relativeTime } from '../../presentation/primitives/relative-time';
+import { duration, finishedTime } from './activity-time';
 import { JobStateDot } from './JobStateDot';
 import { HoverCard } from '../../presentation/primitives/HoverCard';
 import { TerminalBlock } from '../../presentation/primitives/TerminalBlock';
@@ -21,19 +21,6 @@ import { jobActive, jobDot } from './job-state';
 import { backgroundJobsCss } from './backgroundJobsCss';
 
 const KILL_FAILED_MS = 4000;
-
-function finishedTime(at: number, now: number, tx: Translate) {
-  const { unit, n } = relativeTime(at, now);
-  return unit === 'now' ? tx('workspace:time.now') : tx('workspace:time.ago', { t: tx(`workspace:time.${unit}`, { n }) });
-}
-
-/** Harness uses whole seconds and at most two adjacent units in task rows. */
-function duration(ms: number, tx: Translate): string {
-  const total = Math.max(0, Math.floor(ms / 1000)), seconds = total % 60;
-  if (total >= 3600) return tx('common:activity.job-hours', { hours: Math.floor(total / 3600), minutes: Math.floor(total / 60) % 60 });
-  if (total >= 60) return tx('common:activity.job-minutes', { minutes: Math.floor(total / 60), seconds });
-  return tx('common:activity.job-seconds', { seconds });
-}
 
 /** One task row and its selected output; observation never changes native lifecycle. */
 export function BackgroundJobItem({ job, timing, now, stale = false, expanded, onToggle, armed, onArm, stopping, onStopped, client, sessionId }: {

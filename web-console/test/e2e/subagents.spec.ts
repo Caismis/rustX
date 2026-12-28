@@ -65,3 +65,26 @@ test('header child navigation preserves the parent draft and renders agent retur
   await expect(page.getByRole('heading', { name: 'Child research report' })).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test('session panel shows compact child rows, hover details and independent sidebar navigation', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 950 });
+  await page.goto(`http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}/test/fixtures/startup.html?existing&models&subagents`);
+  await page.waitForFunction(() => (window as any).startupFixture);
+  await page.evaluate(() => { const f = (window as any).startupFixture; f.allow('session/summary'); f.allow('thread/resume'); f.resumeCatalog(); });
+  await page.locator('button[data-session-id="A"]').click();
+  const panel = page.locator('[data-session-panel-section="subagents"]');
+  if (!await page.locator('[data-session-panel]').isVisible()) await page.locator('[data-session-panel-toggle]').click();
+  const toggle = panel.getByRole('button', { name: '3 subagents', exact: true });
+  await expect(panel).toHaveCSS('border-top-width', '1px');
+  await expect(panel.getByRole('listitem')).toHaveCount(3);
+  await toggle.click();
+  await expect(panel.getByRole('listitem')).toHaveCount(0);
+  await toggle.click();
+  const row = panel.locator('[data-agent-id="child-1"]');
+  await expect(row).toHaveCSS('height', '28px');
+  await expect(row.locator('[data-state="done"]')).toHaveAttribute('width', '14');
+  await row.getByRole('button', { name: /^Verify findings/ }).hover();
+  await expect(page.locator('[data-session-panel-details]')).toContainText('Completed · Continuable');
+  await row.getByRole('button', { name: 'Open Verify findings in sidebar' }).click();
+  await expect(page.locator('[data-workbench] section[data-agent-id="child-1"]')).toBeVisible();
+});

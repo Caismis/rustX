@@ -371,18 +371,18 @@
         "../../presentation/primitives/TerminalBlock",
         "../../presentation/primitives/Tooltip",
         "../../presentation/primitives/icons",
-        "../../presentation/primitives/relative-time",
         "../components/Artifact",
         "../components/useActivityRequest",
         "../useReadSnapshot",
         "./JobStateDot",
+        "./activity-time",
         "./backgroundJobsCss",
         "./job-state",
         "./useLiveJobOutput",
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "dd563c6091b537b43d0a7e26d7b481af343dbb9ee294f56de746b01856d24d92"
+      "local_sha256": "0eea0a02a07fccb2d214fc4ec23259856528dbd396e9e4bc8dc772422d783d5e"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -403,6 +403,7 @@
         "../../presentation/primitives/icons",
         "../useReadSnapshot",
         "./BackgroundJobItem",
+        "./activity-time",
         "./backgroundJobsCss",
         "./job-state",
         "./jobs-store",
@@ -411,7 +412,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "5ca345299911ef415a6ed8ab478df41a562c49d57eed19f6242c21abc597a60d"
+      "local_sha256": "2772193115b06ffd8176f2ff87f995ca61e6f4ac27bc7fbaaec9a8d57c10a0c6"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/ContextInjectionRow.tsx",
@@ -586,7 +587,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "48793634e86dd51fe73d42636a93e965a6617d5494d192bfe1f794bf1bb754a3"
+      "local_sha256": "43623c562b53dc2f99fae0f4469afc4d47d29d947fb8c93b1a7d6c37af01e48a"
     },
     {
       "commit": "ca33fd6843b205e279c7ccb6cb73a472c78f5760",
@@ -3233,7 +3234,7 @@
           "treatment": "Task count, stop confirmation, duration and output disclosure wording follows the Harness job menu."
         }
       ],
-      "local_sha256": "9cead4ec1f21776eca419a6090bdfc670d97ee31daceeaf2b9c630cf2686e7f7"
+      "local_sha256": "3c512490512aa550b319168e606067fcf1b5e525b1a59e4a3a4aeb423f43c434"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",

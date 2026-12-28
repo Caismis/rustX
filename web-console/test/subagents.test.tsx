@@ -2,7 +2,7 @@ import { agentDuration } from '../src/app/agent/subagent-state';
 import { agentMetrics } from './agent-statistics-fixture';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { SubagentsProgress, SubagentsSection } from '../src/app/agent/SessionPanelSubagents';
+import { panelFolds, usePanelActivities, SubagentsSection } from '../src/app/agent/SessionPanelSubagents';
 import { AgentConversationContext, SubagentContext } from '../src/app/agent/subagent-context';
 import { Tool } from '../src/app/agent/Tool';
 import { nativeTool } from './native-tool-cases';
@@ -576,7 +576,18 @@ it('T11/T18 off-head header reads fence a closed view and retain physical occupa
   expect(ui.getByTestId('header').textContent).toBe('Current native title:activation-new');
 });
 
-it('counts only confirmed successful roots and preserves waiting reasons when opening a child', () => {
+it('folds settled jobs before agents and preserves four live rows in each folded group', () => {
+  expect(panelFolds(8, 0, 11, 0)).toMatchObject({ foldJobs: true, foldAgents: false });
+  expect(panelFolds(8, 0, 2, 0)).toMatchObject({ foldJobs: false, foldAgents: false });
+  expect(panelFolds(11, 6, 8, 5)).toEqual({ limit: 4, foldJobs: true, foldAgents: true });
+  expect(panelFolds(3, 1, 10, 10)).toMatchObject({ foldJobs: true, foldAgents: true });
+});
+
+it('shows all ten root agents and preserves waiting reasons when opening a child', () => {
+  const server = new Server(); servers.push(server);
+  function Panel() {
+    return <SubagentsSection activities={usePanelActivities(server.client, 'A')}/>;
+  }
   const open = vi.fn();
   const waiting: RuntimeClientAgent = { ...agent, agent_id: 'waiting', title: 'Review', state: 'active', activation_state: 'running',
     observation: { ...agent.observation, activity: { type: 'waiting', on: { type: 'approval' } } } };
@@ -584,9 +595,14 @@ it('counts only confirmed successful roots and preserves waiting reasons when op
   const agents: RuntimeClientAgent[] = [...workers, agent, waiting, { ...agent, agent_id: 'offline', state: 'unavailable' },
     { ...agent, agent_id: 'nested', parent_agent_id: 'waiting' }, { ...agent, agent_id: 'failed', activation_state: 'failed' }];
   const ui = render(<SubagentContext value={{ client: {} as never, agents, open, close: vi.fn(), opened: [], metrics: {}, metricErrors: {}, sessionId: 'A' }}>
-    <SubagentsProgress sessionId="A"/><SubagentsSection sessionId="A"/>
+    <Panel/>
   </SubagentContext>);
-  expect(ui.getByText('Completed 1/10')).toBeTruthy();
+  const toggle = ui.getByRole('button', { name: '10 subagents' });
+  expect(toggle.textContent).toContain('10');
+  expect(ui.getAllByRole('listitem')).toHaveLength(10);
+  fireEvent.click(toggle);
+  expect(ui.queryByRole('list')).toBeNull();
+  fireEvent.click(toggle);
   fireEvent.click(ui.getByRole('button', { name: 'Review Waiting for approval' }));
   expect(open).toHaveBeenCalledExactlyOnceWith('waiting');
 });
