@@ -98,7 +98,7 @@ export function CodeModeTool({ tool: projected, disclosure }: {
   const activity = programActivity(rows, total ?? 0);
   const description = result?.status.type === 'denied' ? undefined : code?.trimStart().match(/^\/\/(?![ \t]*@options:)([^\r\n]+)/)?.[1].trim();
   const title = !total && description ? description : tx(`tools:code-mode.${activity}`);
-  const showState = duration != null || failed || view.state === 'cancelled';
+  const showState = failed || view.state === 'cancelled';
   const sourceOpen = sourceChoice ?? failed;
   return <div data-tool-call-id={view.id} data-tool-renderer="code" data-tool-name={tool.name}>
     <DisclosureRow icon={activity === 'tools' ? <IconCodeOutline16 size={14}/> : stepIcons[activity]} title={title}

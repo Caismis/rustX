@@ -34,6 +34,7 @@ test('Code Mode renders the native child tree and restores it from history', asy
     const work = page.getByRole('button', { name: /^Took / });
     const toolGroup = page.getByRole('button', { name: /Ran code|ran code/ });
     await work.click();
+    await expect(toolGroup).not.toContainText(/\d+ failed/);
     await toolGroup.click();
     const parents = page.locator('[data-tool-name="codemode"]');
     const success = parents.filter({ hasText: '×21' });
@@ -45,7 +46,10 @@ test('Code Mode renders the native child tree and restores it from history', asy
     await expect(failed).toContainText('program-error');
     await expect(failed.locator('[data-code-mode-child]')).toHaveCount(1);
     const toggle = success.getByRole('button', { name: /Code Mode/ }).first();
-    await expect(toggle.getByTitle(/^[1-9]\d* ms$/)).toBeVisible();
+    const elapsed = toggle.getByTitle(/^[1-9]\d* ms$/);
+    await expect(elapsed).toHaveCount(1);
+    await expect(elapsed).toBeHidden();
+    await expect(failed.getByRole('button', { name: /Code Mode/ }).first().getByTitle(/^[1-9]\d* ms$/)).toBeVisible();
     await expect(children).toHaveCount(0);
     await toggle.click();
     await expect(children).toHaveCount(20);

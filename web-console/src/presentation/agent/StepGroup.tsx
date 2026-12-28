@@ -81,10 +81,9 @@ function useProcessTitle(counts: StepCounts) {
  return counts.length > 3 ? tx('agent:step-process.more', { title }) : title;
 }
 
-export function StepGroup({ id, counts, failures = 0, open, onToggle, onReveal, hidden = false, direct = false, running = false, liveActivity, activityTitle, detail, showDetail = true, children }: {
-  id: string; counts: StepCounts; failures?: number; open: boolean; onToggle: () => void; onReveal?: () => void; hidden?: boolean; direct?: boolean; running?: boolean; liveActivity?: StepActivity | 'thinking'; activityTitle?: string; detail?: string; showDetail?: boolean; children: ReactNode;
+export function StepGroup({ id, counts, open, onToggle, onReveal, hidden = false, direct = false, running = false, liveActivity, activityTitle, detail, showDetail = true, children }: {
+  id: string; counts: StepCounts; open: boolean; onToggle: () => void; onReveal?: () => void; hidden?: boolean; direct?: boolean; running?: boolean; liveActivity?: StepActivity | 'thinking'; activityTitle?: string; detail?: string; showDetail?: boolean; children: ReactNode;
 }) {
-  const tx = useTranslation();
   const defaultTitle = useProcessTitle(counts);
   const stableLive = useStableLiveTitle({
     activity: liveActivity ?? counts[0]?.kind ?? 'thinking',
@@ -94,7 +93,7 @@ export function StepGroup({ id, counts, failures = 0, open, onToggle, onReveal, 
   const activity = running ? stableLive.activity : counts[0]?.kind ?? 'thinking';
   const title = running ? stableLive.title : activityTitle ?? defaultTitle;
   const shownDetail = showDetail ? (running ? stableLive.detail : detail ?? '') : '';
-  const fullTitle = [title, shownDetail, failures > 0 && tx('agent:step-process.failures', { count: failures })].filter(Boolean).join(' · ');
+  const fullTitle = shownDetail ? `${title} · ${shownDetail}` : title;
   const bodyId = useId();
   const reveal = useCallback(() => {
     if (onReveal) onReveal();

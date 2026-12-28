@@ -85,11 +85,11 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await send('Stop running tool');
       await page.getByRole('button', { name: zh ? '允许一次' : 'Allow once', exact: true }).click();
       await expect(page.locator('[data-tool-call-id="stopped-bash"] > [data-state]')).toHaveAttribute('data-state', 'running');
-      const working = page.getByRole('button', { name: zh ? '执行中…' : 'Working…', exact: true });
-      await working.click({ timeout: 5000 });
-      await expect(working).toHaveAttribute('aria-expanded', 'false');
-      await working.click();
-      await expect(working).toHaveAttribute('aria-expanded', 'true');
+      await expect(page.locator('[data-turn-process][aria-expanded]')).toHaveCount(0);
+      const bash = page.locator('[data-tool-call-id="stopped-bash"] [data-disclosure-header] [aria-expanded]').first();
+      const expanded = await bash.getAttribute('aria-expanded');
+      await bash.click();
+      await expect(bash).toHaveAttribute('aria-expanded', expanded === 'true' ? 'false' : 'true');
       await stop(6);
       await expect(page.getByRole('button', { name: zh ? '允许一次' : 'Allow once', exact: true })).toHaveCount(0);
       await expect(page.locator('[data-tool-call-id="stopped-bash"] > [data-state]')).toHaveAttribute('data-state', 'stopped');

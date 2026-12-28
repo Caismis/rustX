@@ -12,7 +12,7 @@ import { pendingInbound, queueRows } from '../../bindings/composer-context';
 import { PeerProvider } from './PeerSession';
 import { InboundDisclosure, isUserBubble, PeerMessage } from './InboundMessage';
 import { AgentConversationContext, useSubagents } from './subagent-context';
-import { toolCard, toolState } from '../../bindings/tools';
+import { toolCard } from '../../bindings/tools';
 import { useConversationPreferences } from '../conversation-preferences';
 import { LiveContinuation } from './LiveContinuation';
 import { useTranslation } from '../../locale/react';
@@ -466,14 +466,9 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       return <div className={chatCss.flowItem} data-chat-group-part="response" key={messageStepKey(message.id, piece.blocks[0])}>{entry ? <Message message={message} include={piece.blocks} tools={toolsOf(entry)}/> : headBody(head!, piece.blocks)}</div>;
     }
     const keys = piece.group.members.map(stepMemberKey);
-    const tools = piece.group.members.flatMap(memberTools);
-    const failures = new Set(tools.filter(tool => {
-      const result = tool.committed_result ?? (tool.state.type === 'settled' ? tool.state.result : undefined);
-      return toolState(tool, result?.status.type) === 'failure';
-    }).map(tool => JSON.stringify(tool.occurrence))).size;
-    return <div className={chatCss.flowItem} hidden={!processOpen} key={piece.group.key}><StepGroup id={piece.group.key} counts={piece.group.counts} failures={failures} open={keys.some(key => stepsOpen.has(key))}
+    return <div className={chatCss.flowItem} hidden={!processOpen} key={piece.group.key}><StepGroup id={piece.group.key} counts={piece.group.counts} open={keys.some(key => stepsOpen.has(key))}
       direct={verbose || !groupedLive && (!entry || entry.turn_process?.outcome === 'running' || deferCollapse)}
-      {...(!entry && snapshot.attempt?.phase.type === 'running' || entry?.turn_process?.outcome === 'running' ? liveGroup(tools, piece.group.members.flatMap(member => 'head' in member ? (member.head.blocks ?? (member.head.message.role === 'assistant' ? member.head.message.content : [])).filter(block => block.type === 'reasoning').map(block => block.text ?? '') : member.entry.item.type === 'message' && member.entry.item.message.role === 'assistant' ? member.entry.item.message.content.filter(block => block.type === 'reasoning').map(block => block.text ?? '') : []).at(-1)) : {})}
+      {...(!entry && snapshot.attempt?.phase.type === 'running' || entry?.turn_process?.outcome === 'running' ? liveGroup(piece.group.members.flatMap(memberTools), piece.group.members.flatMap(member => 'head' in member ? (member.head.blocks ?? (member.head.message.role === 'assistant' ? member.head.message.content : [])).filter(block => block.type === 'reasoning').map(block => block.text ?? '') : member.entry.item.type === 'message' && member.entry.item.message.role === 'assistant' ? member.entry.item.message.content.filter(block => block.type === 'reasoning').map(block => block.text ?? '') : []).at(-1)) : {})}
       onReveal={() => openSteps(keys)}
       onToggle={() => toggleSteps(keys)}>
       {piece.group.members.map(member => <Fragment key={'head' in member ? 'message:' + member.head.message.id : entryIdentity(member.entry)}>
@@ -522,14 +517,13 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     return undefined;
   }, [collapseTiming, history?.window, runningAttempt, hasOpeningInput, entries, process.groups]);
   const steering = steeringBoundaries(entries, activeOwner && !history?.window && snapshot.attempt?.phase.type === 'running' ? attemptOwnerKey(activeOwner) : undefined);
-  const openByDefault = (key: string) => key === deferredTurnKey || process.groups.get(key)?.owner.outcome === 'running';
-  const processExpanded = (key: string) => verbose || steering.interrupted.has(key) || (openByDefault(key) ? !manualCollapsed.has(key) : expanded.has(key));
+  const processExpanded = (key: string) => verbose || steering.interrupted.has(key) || (key === deferredTurnKey ? !manualCollapsed.has(key) : expanded.has(key));
   const disclosure = (key: string) => {
     const group = process.groups.get(key)!;
     const response = entries.find(entry => entry.turn_process && attemptOwnerKey(entry.turn_process) === key && entry.completed_response)?.completed_response
       ?? descriptors.find(descriptor => descriptor.completed_response && attemptOwnerKey(descriptor.completed_response.origin) === key)?.completed_response;
     const toggle = verbose || steering.interrupted.has(key) ? undefined : () => {
-      if (openByDefault(key)) {
+      if (key === deferredTurnKey) {
         setManualCollapsed(previous => {
           const next = new Set(previous); if (next.has(key)) next.delete(key); else next.add(key); return next;
         });
@@ -539,7 +533,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
         });
       }
     };
-    return <><TurnProcess outcome={group.owner.outcome} start={group.owner.started_at ?? undefined} end={group.owner.ended_at ?? undefined} durationMs={response?.timing?.total_duration_ms ?? undefined} id={key} open={processExpanded(key)} tools={group.tools} messages={group.messages} toggle={toggle}/>{requestFeedback?.attempts.get(attemptOwnerKey(group.owner))}</>;
+    return <><TurnProcess start={group.owner.started_at ?? undefined} end={group.owner.ended_at ?? undefined} durationMs={response?.timing?.total_duration_ms ?? undefined} id={key} open={processExpanded(key)} tools={group.tools} messages={group.messages} toggle={toggle}/>{requestFeedback?.attempts.get(attemptOwnerKey(group.owner))}</>;
   };
   // Context injections are hidden rows (Agent Status has its own anchored
   // annotation): only a not-yet-durable Goal continuation remains here.
@@ -780,7 +774,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       const statuses = statusesAt(placement, { messageId: entry.item.type === 'message' ? entry.item.message.id : undefined, cursor: entry.cursor });
       const key = process.membership.get(entry.cursor);
       const group = key ? process.groups.get(key) : undefined;
-      const processOpen = !group || !['completed','running'].includes(group.owner.outcome) || processExpanded(key!);
+      const processOpen = !group || group.owner.outcome !== 'completed' || processExpanded(key!);
       const recorded = questionReply(entry);
       const reply = recorded && <RecordedQuestionReply {...recorded}/>;
       const final = !!reply || isFinalTurnMessage(entry);
@@ -789,7 +783,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
         const owner = statusOwner(status), seat = owner ? process.groups.get(owner)?.seat : undefined;
         const header = seat?.kind === 'status' && seat.statusId === statusIdentity(status) && firstHeader(owner!);
         const grouped = injections.grouped.has(status);
-        const bodyHidden = grouped || isRoutineStatus(status) && !!owner && !!process.groups.get(owner)?.seat && !processExpanded(owner);
+        const bodyHidden = grouped || isRoutineStatus(status) && !!owner && process.groups.get(owner)?.owner.outcome === 'completed' && !processExpanded(owner);
         return { status, owner, header, grouped, bodyHidden, hidden: bodyHidden && !header };
       });
       const visibleStatus = statusRows.some(row => !row.bodyHidden);

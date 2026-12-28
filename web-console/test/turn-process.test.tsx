@@ -219,16 +219,14 @@ it('folds an actionable subagent report in the process without creating a human 
   expect(ui.container.querySelector('[data-inbound-delivery="steer"] [data-injection-body]')?.textContent).toBe('Review failed');
 });
 
-it('allows working steps to collapse and reopen across live updates', () => {
+it('keeps live steps inline and adds a single turn disclosure on completion', () => {
   const owner = { ...process(), outcome: 'running' as const };
   const frame = (entries: RuntimeClientTranscriptEntry[]) => <AgentTranscript snapshot={{ ...snapshot(), conversation_id: 'c', transcript: { entries } }}/>;
-  const first = row('1', owner, true);
-  const ui = render(frame([first]));
-  const control = screen.getByRole('button', { name: 'Working…' });
-  expect(control.closest('[inert]')).toBeNull();
-  fireEvent.click(control);
-  ui.rerender(frame([first, row('2', owner, true)]));
-  expect(control.getAttribute('aria-expanded')).toBe('false');
-  fireEvent.click(control);
-  expect(control.getAttribute('aria-expanded')).toBe('true');
+  const ui = render(frame([row('1', owner, true)]));
+  expect(ui.container.querySelector('[data-turn-process]')).toBeNull();
+  ui.rerender(frame([row('1', owner, true), row('2', owner, true)]));
+  expect(ui.container.querySelector('[data-turn-process]')).toBeNull();
+  expect(screen.getByText('Answer 2').closest('[hidden], [inert]')).toBeNull();
+  ui.rerender(frame([row('1', process(), true), row('2', process(), true)]));
+  expect(screen.getByRole('button', { name: 'Worked' }).getAttribute('aria-expanded')).toBe('false');
 });
