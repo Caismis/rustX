@@ -112,6 +112,13 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
     fontSize: value => conversationPreferences().update({ fontSize: value }),
     outlineReads: () => server.requests.filter(row => row.request.method === 'session/turns').length,
     reply: () => server.update('A', reply()),
+    async streamReply(paragraphs) {
+      const next = structuredClone(server.snapshots.get('A')!);
+      next.attempt!.in_flight = { message_id: 'flow-answer', blocks: [
+        { type: 'text', block_index: 0, text: '正文段落\n\n'.repeat(paragraphs) },
+      ] };
+      await server.update('A', next);
+    },
     async finishAttempt() {
       const next = reply();
       next.attempt = null;
@@ -133,4 +140,4 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
   };
 }
 
-declare global { interface Window { chatFlowFixture: { releaseArguments(): void; reply(): Promise<void>; finishAttempt(): Promise<void>; settle(): Promise<void>; fontSize(value: number): void; outlineReads(): number } } }
+declare global { interface Window { chatFlowFixture: { releaseArguments(): void; reply(): Promise<void>; streamReply(paragraphs: number): Promise<void>; finishAttempt(): Promise<void>; settle(): Promise<void>; fontSize(value: number): void; outlineReads(): number } } }

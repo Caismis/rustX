@@ -160,6 +160,39 @@ test('the last line stays in place while a long reply hands off to its actions',
   expect(await bottom()).toBe(before);
 });
 
+for (const width of [1280, 390]) test(`scrolling up during a long reply keeps the reader off the bottom through settlement at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 720 });
+  await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-flow&longReply`);
+  const running = page.locator('[data-chat-running]');
+  const latest = page.locator('[data-chat-latest]');
+  await expect(running).toBeVisible();
+  await page.evaluate(() => window.chatFlowFixture.streamReply(30));
+  const paragraphs = page.getByText('正文段落', { exact: true });
+  await expect(paragraphs).toHaveCount(30);
+  await expect(running).toBeInViewport();
+  const viewport = page.locator('[data-conversation-scroll]').first();
+  const box = (await viewport.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -520);
+  await expect(latest).toBeVisible();
+  const reading = paragraphs.nth(9);
+  await expect(reading).toBeInViewport();
+  await page.evaluate(() => window.chatFlowFixture.streamReply(40));
+  await expect(paragraphs).toHaveCount(40);
+  await expect(reading).toBeInViewport();
+  await page.evaluate(() => window.chatFlowFixture.finishAttempt());
+  await expect(running).toHaveAttribute('data-holding', '');
+  await expect(reading).toBeInViewport();
+  await page.evaluate(() => window.chatFlowFixture.settle());
+  const actions = page.locator('[data-turn-tail]');
+  await expect(actions).toBeAttached();
+  await expect(reading).toBeInViewport();
+  await expect(actions).not.toBeInViewport();
+  await latest.click();
+  await expect(actions).toBeInViewport();
+  await expect(latest).toHaveCount(0);
+});
+
 test('expanded output scrolls independently of its actions and following messages', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
