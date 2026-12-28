@@ -34,7 +34,6 @@ export function parseMcpJson(text: string): Record<string, McpWrite> {
     for (const key of ['inherit', 'paused', 'resources']) {
       if (definition[key] !== undefined && typeof definition[key] !== 'boolean') throw new Error('Expected a boolean');
     }
-    // The transport editor only accepts owned services. Workspace restrictions have no transport.
     if (definition.inherit) throw new Error('Unsupported field');
     const selection = definition.selection;
     if (selection !== undefined && (!Array.isArray(selection) || !selection.every(name => typeof name === 'string' && name.trim())

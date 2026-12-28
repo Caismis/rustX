@@ -191,7 +191,6 @@ for (const destination of ['existing', 'new'] as const) test(destination === 'ex
       await expect.poll(() => coldGate.pendingLists).toEqual(threadIds.slice(0, index + 2).map(() => 1));
     }
     await expect.poll(async () => (await activeNative.client.call('server/diagnostics', {}, 'diagnostics')).snapshot.loading).toBe(6);
-    // Each required Hook needs a live connection in its own Session.
     await expect.poll(() => coldGate.counts).toMatchObject({
       sessions: sessions.length, initializations: sessions.length, lists: sessions.length, completedLists: 0,
     });

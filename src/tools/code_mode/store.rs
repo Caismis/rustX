@@ -93,12 +93,7 @@ impl Batch {
                 }
             }
         };
-        // Preserve the host receipt at the front for native consumers. Script
-        // text and images follow the settlement heading.
-        let index = usize::from(matches!(
-            result.content.first(),
-            Some(ToolResultContent::Json { value }) if value["native_receipts"].is_object()
-        ));
+        let index = usize::from(super::native_receipts(&result.content).is_some());
         result
             .content
             .insert(index, ToolResultContent::Text(TextBlock { text: heading }));

@@ -11,8 +11,6 @@ pub fn write_mcp(workspace: &Path, definitions: &serde_json::Value) {
     .unwrap();
 }
 
-/// A required Hook needs a live catalog at startup. Bind it to a tool outside
-/// the test turn so preparing the schema does not invoke the business method.
 pub fn require_mcp_hook(user_root: &Path, source: &str, tool: &str) {
     let hooks = user_root.join(".agents/hooks");
     std::fs::create_dir_all(&hooks).unwrap();
@@ -29,7 +27,6 @@ handler = {{ type="mcp_tool", server={source:?}, tool={tool:?}, arguments={{}} }
     .unwrap();
 }
 
-/// Declare an exact independent leaf for workflow admission.
 pub fn require_mcp_leaf(workspace: &Path, workflow: &str, source: &str, tool: &str) {
     let workflows = workspace.join(".agents/workflows");
     std::fs::create_dir_all(&workflows).unwrap();

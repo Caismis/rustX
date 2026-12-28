@@ -58,7 +58,6 @@ CommitOwnership(a) ==
   /\ phase[a] = "committing"
   /\ owned' = owned \cup {a}
   /\ phase' = [phase EXCEPT ![a] = "durable"]
-  \* For inline requests the same ownership write installs the exact waiter.
   /\ pinned' = pinned \cup {a}
   /\ UNCHANGED <<claims, last, started, cancelled, beforeGateCancel,
                  nativeProof, released, target, interrupted, drainCut>>

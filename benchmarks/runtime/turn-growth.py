@@ -369,8 +369,6 @@ shutdown_deadline_seconds = 30
                     for name in ['rustx.toml', 'token']:
                         shutil.copyfile(out / name, cold_dir / name)
                     (cold_dir / 'token').chmod(0o600)
-                    # Reopen the durable Session cut in an independent runtime.
-                    # The warm process retains its execution domain and writer locks.
                     replica = cold_dir / 'runtime'
                     session_dir = replica / 'sessions' / session
                     shutil.copytree(server.runtime / 'sessions' / session, session_dir,

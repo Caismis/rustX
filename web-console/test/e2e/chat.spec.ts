@@ -314,7 +314,6 @@ test('native history, rich settlement, real image previews, reconnect and native
     const copiedImage = async () => {
       await expandImage();
       await expect(load).toHaveCount(1);
-      // Artifact identifiers are scoped to the fork's own conversation.
       await decode(await artifactName());
     };
     const sourceSession = await selectedSessionId(page);

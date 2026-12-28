@@ -389,9 +389,12 @@ impl Drop for CatalogTicket {
     }
 }
 
-/// Order one nonblocking send poll with definition revocation. Never hold across await.
-pub(super) fn dispatch_guard() -> impl Drop {
-    store().lock().expect("MCP catalog store")
+pub(super) fn poll_dispatch<T>(
+    published: bool,
+    poll: impl FnOnce() -> std::task::Poll<T>,
+) -> std::task::Poll<T> {
+    let _definition = published.then(|| store().lock().expect("MCP catalog store"));
+    poll()
 }
 
 pub(crate) fn invalidate_definition(

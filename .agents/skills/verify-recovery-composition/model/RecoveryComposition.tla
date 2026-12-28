@@ -1,8 +1,6 @@
 ---- MODULE RecoveryComposition ----
 EXTENDS Naturals
 VARIABLE s
-\* Independent recovery traces for delegated children and one initiating
-\* peer input whose return opportunity is contested by two operations.
 Init == \E peerCase \in BOOLEAN :
         s = [peerCase |-> peerCase,
              peer |-> [live |-> TRUE, read |-> FALSE, open |-> TRUE, held |-> 0, writer |-> FALSE,
@@ -16,8 +14,6 @@ Crash ==
   /\ ~s.offline
   /\ s' = [s EXCEPT !.offline = TRUE]
 
-\* Complete and orphan recovery commit one inbound and, when still
-\* attached, its collection receipt. An already committed result is stable.
 Settle ==
   [s EXCEPT !.offline = FALSE, !.terminal = TRUE,
             !.inline = IF ~s.terminal /\ s.waiting THEN @ + 1 ELSE @,
@@ -82,7 +78,6 @@ AdmitReply ==
   /\ p.writer /\ p.live /\ ~p.open
   /\ s' = [s EXCEPT !.peer.receipts = @ \cup {p.held}]
 
-\* The old writer is fenced. Until lookup succeeds the outcome is unknown.
 LoseWriter ==
   /\ p.writer
   /\ s' = [s EXCEPT !.peer.writer = FALSE]

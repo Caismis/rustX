@@ -115,8 +115,6 @@ impl NamedAgentProfileDocument {
             inherit("todo");
             tools.sources.clone_from(&root.tools.sources);
         }
-        // Root omits standalone search from its menu. Explicit reading roles
-        // use the native search primitives under the same read ceiling.
         if self.capabilities.is_some() && tools.native_route("read", ToolOwner::Builtin).reachable()
         {
             for name in ["grep", "find", "ls"] {

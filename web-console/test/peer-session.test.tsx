@@ -1,10 +1,11 @@
 import { PeerMessage } from '../src/app/agent/InboundMessage';
 import { SubagentContext } from '../src/app/agent/subagent-context';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PeerContact } from '../../protocol/app-server/v106';
 import { PeerActions, PeerDetails, PeerNavigation, PeerProvider } from '../src/app/agent/PeerSession';
+import { usePeerReply } from '../src/app/agent/peer-replies';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
 import { Server, snapshot } from './fixture';
 
@@ -37,6 +38,43 @@ it('changes only the active conversation inbox and shows its scope', async () =>
   fireEvent.click(toggle);
   const changed = await screen.findByRole('switch', { checked: true });
   expect(document.activeElement).toBe(changed);
+});
+
+it('uses the confirmed setting for the next toggle without waiting for another read', async () => {
+  const owner = await setup([]);
+  const changes: boolean[] = [];
+  server.handlers.set('peer/setInbox', request => {
+    if (request.method !== 'peer/setInbox') throw Error();
+    const { replies_only } = request.params;
+    changes.push(replies_only);
+    return { type: 'peer_inbox', status: { ...owner.status, replies_only } };
+  });
+  render(<PeerDetails {...owner} onClose={vi.fn()}/>);
+  const toggle = await screen.findByRole('switch', { checked: false });
+  server.held.add('peer/status');
+  fireEvent.click(toggle);
+  fireEvent.click(await screen.findByRole('switch', { checked: true }));
+  await screen.findByRole('switch', { checked: false });
+  expect(changes).toEqual([true, false]);
+});
+
+it('returns focus to Reply when the source stays open', async () => {
+  const owner = await setup([start]);
+  server.handlers.set('peer/reply', () => ({
+    type: 'peer_reply', receipt: { as: 'message', message_id: 'msg_1', delivery: 'accepted' },
+  }));
+  render(<PeerProvider {...owner} inherited={new Set()} addresses={[peer.session_id]}>
+    <PeerActions messageId="m" peer={peer}/>
+  </PeerProvider>);
+  const reply = await screen.findByRole('button', { name: 'Reply' });
+  reply.focus();
+  fireEvent.click(reply);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Checked.' } });
+  const send = screen.getByRole('button', { name: 'Send reply' });
+  send.focus();
+  fireEvent.click(send);
+  await screen.findByText('Accepted · msg_1');
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Reply' })));
 });
 
 it('hides source history on a one-use return path and removes Reply after delivery', async () => {
@@ -75,10 +113,15 @@ it.each([new OutcomeUncertain(), new RpcFailure({ code: -32000, message: 'Unknow
   const toggle = screen.getByRole('button', { name: /Kernel/ });
   fireEvent.click(toggle);
   fireEvent.click(await screen.findByRole('button', { name: 'Reply' }));
+  const key = JSON.stringify([owner.client.getSnapshot().authorityId, owner.sessionId, owner.conversationId, peer.session_id, 'm']);
+  const record = renderHook(() => usePeerReply(owner.client, key));
   const request = vi.spyOn(owner.client, 'request').mockRejectedValueOnce(failure);
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Checked.' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send reply' }));
   await screen.findByText(/Delivery unknown/);
+  const operation = request.mock.calls[0]?.[0];
+  if (operation?.method !== 'peer/reply') throw Error();
+  expect(record.result.current.value).toMatchObject({ state: 'uncertain', requestId: operation.params.request_id });
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Checked.');
   expect((screen.getByRole('button', { name: 'Send reply' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));

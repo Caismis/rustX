@@ -36,11 +36,8 @@ pub(crate) fn reported_in_last_batch(
         let MessageBlock::Tool(tool) = message else {
             break;
         };
-        // Code Mode emits one host-authored JSON block before script-owned
-        // text and images. Failed scripts can still have committed Jobs.
         if crate::tools::code_mode::is_wrapper_id(&tool.tool_id)
-            && let Some(ToolResultContent::Json { value }) = tool.result.content.first()
-            && let Some(rows) = value["native_receipts"].as_object()
+            && let Some(rows) = crate::tools::code_mode::native_receipts(&tool.result.content)
         {
             for row in rows.values() {
                 let result = &row["result"];

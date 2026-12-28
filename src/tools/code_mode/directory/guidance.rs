@@ -145,6 +145,8 @@ fn guidance<'a>(
                 fingerprint((
                     &definition.id,
                     &definition.origin,
+                    (definition.name == crate::tools::native::SUBAGENT_TOOL_NAME)
+                        .then_some(&definition.description),
                     &definition.input_schema,
                     &definition.output_schema,
                 )),

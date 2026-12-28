@@ -203,8 +203,6 @@ impl Fixture {
                     return tool_call_reply("workflow", "codemode", r#"{"code":"return await tools.workflow__review({})"}"#).with_header_gate(server_gates[index].clone());
                 }
             }
-            // A lazy discovery delta may append another user-role message.
-            // Issue one scripted model call per request, even after the delta.
             if tool == Some("startup_echo")
                 && request["messages"].as_array().unwrap().last().is_some_and(|message| message["role"] == "user")
                 && !startup_echo_sent[index].swap(true, std::sync::atomic::Ordering::SeqCst)

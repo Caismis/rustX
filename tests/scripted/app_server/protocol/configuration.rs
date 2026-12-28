@@ -7,7 +7,6 @@ async fn web08_source_and_session_cas_cross_the_real_protocol_boundary() {
     use crate::model::{catalog::ModelRef, session::SessionModelConfig};
     bounded(async {
         let f = Fixture::with_session_count(None, 1).await;
-        // Removed Root membership is rejected without blocking the independent User scope.
         std::fs::write(
             f.workspaces[0].join("rustx.toml"),
             "[agent]\nworkflows = ['check']\n",

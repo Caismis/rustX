@@ -68,14 +68,10 @@ impl Types {
             .map_or_else(|| "unknown".into(), |schema| self.render(schema, style))
     }
 
-    pub(super) fn signature(&mut self, tool: &Tool) -> String {
+    pub(super) fn signature(&mut self, tool: &Tool, page: Option<&str>) -> String {
         let (description, schema) = tool.metadata();
-        let mut lines = description
-            .trim()
-            .split(['\r', '\n', '\u{2028}', '\u{2029}'])
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| format!("// {}", comment(line)))
-            .collect::<Vec<_>>();
+        let description = page.unwrap_or(&description);
+        let mut lines = description_lines(description.trim()).collect::<Vec<_>>();
         let input = self.render(schema, Style::Declaration { tags: true });
         let output = self.output(tool, Style::Declaration { tags: true });
         lines.push(format!(
@@ -84,6 +80,12 @@ impl Types {
         ));
         lines.join("\n")
     }
+}
+
+pub(super) fn description_lines(text: &str) -> impl Iterator<Item = String> {
+    text.split(['\r', '\n', '\u{2028}', '\u{2029}'])
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| format!("// {}", comment(line)))
 }
 
 fn comment(text: &str) -> String {

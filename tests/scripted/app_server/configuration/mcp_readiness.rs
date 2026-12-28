@@ -250,8 +250,6 @@ impl McpFixture {
         let handler = control.clone();
         let mut config = StreamableHttpServerConfig::default();
         config.sse_keep_alive = None;
-        // The personal HTTP client uses ordinary DNS, without the Workspace
-        // fixture resolver. Use the listener address for that scope.
         let personal = listener.local_addr().unwrap().to_string();
         config.allowed_hosts = vec![authority.clone(), personal.clone()];
         let service = StreamableHttpService::<StartupServer, LocalSessionManager>::new(

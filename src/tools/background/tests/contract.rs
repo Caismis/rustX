@@ -231,7 +231,6 @@ async fn client_exit_before_the_next_poll_cannot_be_promoted() {
         b'x'
     );
 
-    // Pause the Server's settlement poll while the real Client reaps the shell.
     tokio::time::pause();
     writeln!(release, "exit").unwrap();
     let limit = std::time::Instant::now() + TEST_LIVENESS_GUARD;

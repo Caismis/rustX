@@ -68,10 +68,12 @@ pub(crate) fn files(
 }
 
 fn matches_definition(path: &Path, extension: &str) -> bool {
-    // Include obsolete TOML roles so discovery can report them and an invalid
-    // Workspace shadow cannot accidentally reactivate a lower User definition.
-    path.extension()
-        .is_some_and(|ext| ext == extension || (extension == "md" && ext == "toml"))
+    path.extension().is_some_and(|ext| ext == extension)
+        || (extension == "md" && is_retired_role(path))
+}
+
+pub(super) fn is_retired_role(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "toml")
 }
 
 pub(crate) fn read_resource(

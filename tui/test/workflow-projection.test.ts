@@ -131,11 +131,12 @@ it("nested concrete blocks render under their owner and truncated orphans stay v
 it("keeps native Workflow Tool instances out of model-call argument projection", () => {
   const value = run(), instance = row("script", "body");
   value.instances = [{ ...instance, kind: "tool", state: { type: "running" }, interaction: null,
+    bash_deadline: { source: "host", effective_millis: "5250" },
     tool_id: "tool-bash", invocation: { caller: "workflow", node: { block: instance.block, node: "script", visit: 0 } } }];
   const workflows = { revision: "1", runs: [value], omitted_runs: 0 };
   const standalone = replaceFromSnapshot(snapshot({ workflows }), runtimeCursor(0));
   assert.equal(correlateTools(standalone).byCallId.size, 0);
-  assert.match(workflowDetails(value).join("\n"), /script.*Tool tool-bash/);
+  assert.match(workflowDetails(value).join("\n"), /script.*Tool tool-bash.*5\.25s host limit/);
   const messages = [assistantBlocks("owner", [toolCallBlock("outer", "tool-workflow-review", "review", { report: "source.md" })])];
   const coupled = replaceFromSnapshot(snapshot({ messages, workflows }), runtimeCursor(0));
   const correlation = correlateTools(coupled);

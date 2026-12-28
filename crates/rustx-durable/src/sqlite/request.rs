@@ -74,8 +74,6 @@ fn activation_budget(
         })).transpose()
 }
 
-/// Read ownership alongside the step counter in the admission transaction.
-/// A retry keeps its original charge but still observes the activation deadline.
 fn admit_logical_step(
     transaction: &Transaction<'_>,
     snapshot: &RequestSnapshot,

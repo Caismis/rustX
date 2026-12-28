@@ -235,7 +235,7 @@ fn list(
         let page = endpoint.read_workspace_source(root, deadline, |connection, relative| {
             connection.resource_directory_page_until(
                 relative,
-                Some(extension),
+                (extension != "md").then_some(extension),
                 previous.as_deref(),
                 Some(&directory.stamp.revision),
                 deadline,

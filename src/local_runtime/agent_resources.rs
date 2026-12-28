@@ -153,9 +153,10 @@ fn candidates(
             );
             continue;
         }
-        // A legacy shadow must never cause a lower-priority definition to run.
-        if path.extension().is_some_and(|ext| ext == "toml") || !result.contains_key(&name) {
+        if super::resource_directory::is_retired_role(&path) {
             result.insert(name, path);
+        } else {
+            result.entry(name).or_insert(path);
         }
     }
     Ok(result)

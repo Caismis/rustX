@@ -79,7 +79,6 @@ export function AgentEditor({
   const registerForm = useCallback((element: HTMLFormElement | null) => {
     if (!element) return;
     form.current = element;
-    // Bind a carried draft once to the destination's revision. A refresh must never reapply it.
     const draft = transferred.current;
     transferred.current = undefined;
     if (creating && draft && !currentUnit.current.draft &&

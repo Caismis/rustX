@@ -1324,7 +1324,6 @@ export function WorkflowRunCanvas({
   </DialogSurface>;
 }
 
-// Keep the native u64 duration exact, including limits below one second.
 function deadlineSeconds(milliseconds: string): string {
   const digits = milliseconds.padStart(4, '0');
   const fraction = digits.slice(-3).replace(/0+$/, '');

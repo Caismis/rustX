@@ -259,7 +259,7 @@ async fn skill_prompt_uses_the_available_reader() {
     for (mode, tools, hint) in [
         (CodeMode::Direct, vec![], None),
         (CodeMode::Direct, vec![("write", Direct)], None),
-        (CodeMode::Hybrid, vec![], discovery),
+        (CodeMode::Hybrid, vec![], None),
         (CodeMode::Hybrid, vec![("read", Script)], discovery),
         (CodeMode::Hybrid, vec![("bash", Script)], discovery),
         (

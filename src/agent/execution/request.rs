@@ -217,10 +217,7 @@ impl AgentExecution<'_> {
             }
         }
         // Background discovery can finish between model requests without a profile change.
-        native.code_mode = tools
-            .iter()
-            .any(|tool| crate::tools::code_mode::is_wrapper_id(&tool.id))
-            .then(|| self.capability.model_directory(&tools));
+        native.code_mode = self.code_directory(&tools);
         let code_mode = if let Some(current) = &native.code_mode {
             let state = self
                 .store
@@ -975,6 +972,16 @@ impl AgentExecution<'_> {
             staged.push(block);
         }
         Ok(staged)
+    }
+
+    pub(super) fn code_directory(
+        &self,
+        tools: &[ModelToolDefinition],
+    ) -> Option<rustx_types::context::code_mode::CodeModeDirectory> {
+        tools
+            .iter()
+            .any(|tool| crate::tools::code_mode::is_wrapper_id(&tool.id))
+            .then(|| self.capability.model_directory(tools))
     }
 
     pub(super) fn admitted_tools(&self) -> Vec<ModelToolDefinition> {

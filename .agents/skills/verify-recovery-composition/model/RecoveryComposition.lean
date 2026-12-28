@@ -80,7 +80,6 @@ theorem reopen_preserves_budget (a : Activation) :
 
 #print axioms reopen_preserves_budget
 
--- One reverse grant, with the target receipt independent of the caller's ACK.
 inductive Grant where
   | available | writing | admitted | uncertain (receipt : Bool) | spent
 

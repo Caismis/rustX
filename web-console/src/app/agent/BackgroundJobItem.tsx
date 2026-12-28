@@ -51,7 +51,6 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
   }, [stop.error]);
 
   const tail = useLiveJobOutput(client, sessionId, job, expanded && jobActive(job) && job.state !== 'publishing_terminal');
-  // A terminal receipt controls lifecycle even when its full result is unavailable.
   const observed = tail?.settled && jobActive(job) ? tail.settled : job;
   const needsDetails = !!observed.deferred_fields?.length || !jobActive(observed) && !observed.result;
   const refresh = useMemo(() => ({ observed, retry }), [observed, retry]);

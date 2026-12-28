@@ -66,6 +66,44 @@ async fn search(directory: &Directory, args: Value) -> Value {
 }
 
 #[tokio::test]
+async fn large_agent_catalog_keeps_spawn_discoverable_and_reports_profile_changes() {
+    use std::fmt::Write as _;
+    let mut roles = String::new();
+    for i in 0..40 {
+        write!(roles, "\n- role{i}: {}", "例".repeat(160)).unwrap();
+    }
+    let agent = |roles: &str| {
+        directory([registration(
+            "agent__spawn",
+            &format!("Available agents:{roles}"),
+            json!({}),
+        )])
+    };
+    let dir = agent(&roles);
+    let first = search(&dir, json!({"namespace":"agent"})).await;
+    let signature = first["tools"][0]["signature"].as_str().unwrap();
+    assert!(signature.contains("tools.agent__spawn(") && signature.contains("role0:"));
+    let second = search(
+        &dir,
+        json!({"namespace":"agent","offset":first["next_offset"].as_u64().unwrap()}),
+    )
+    .await;
+    assert!(
+        second["tools"][0]["signature"]
+            .as_str()
+            .unwrap()
+            .contains("role39:")
+    );
+    let exact = search(&dir, json!({"query":"agent__spawn"})).await;
+    assert_eq!(exact["tools"], first["tools"]);
+    let guidance = |dir: &Directory| dir.guidance(&std::collections::BTreeSet::new());
+    let before = guidance(&dir);
+    let after = guidance(&agent(&roles.replace("role39", "review")));
+    assert_eq!(before.render(), after.render());
+    assert_ne!(before.contracts, after.contracts);
+}
+
+#[tokio::test]
 async fn top_level_search_filters_even_small_catalogs_and_advances_over_oversize_entries() {
     let mut huge = remote("docs", "aa");
     huge.definition.description = "文".repeat(8000);

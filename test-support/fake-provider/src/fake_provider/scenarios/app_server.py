@@ -4,8 +4,6 @@ from fake_provider.scenario import Expect, Finish, Gate, Scenario, Step, Stream,
 
 
 def lookup(call_id: str) -> ToolCall:
-    # The native callback owns the original. Echo only its preview edges so the
-    # script does not publish a second managed file in the same storage test.
     code = (
         "const value = await tools.business.lookup({key:'invoice'});"
         "return value.length > 1024 ? value.slice(0,512) + '...' + value.slice(-512) : value;"

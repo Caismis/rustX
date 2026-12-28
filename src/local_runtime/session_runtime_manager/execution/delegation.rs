@@ -269,8 +269,6 @@ impl ChildExecutionRelay {
                         _ => None,
                     })
                     .collect();
-                // A lazy namespace has no discovered tool names at spawn. Keep
-                // its frozen raw-name policy for the first Code Mode call.
                 let pending = resolved
                     .selection
                     .routes

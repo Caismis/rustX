@@ -602,7 +602,7 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
     use rustx::capabilities::selection::{CodeMode, SourceExposure};
     for (mode, selected, expected) in [
         (CodeMode::Direct, vec![], vec![]),
-        (CodeMode::Hybrid, vec![], vec!["tool_search", "codemode"]),
+        (CodeMode::Hybrid, vec![], vec![]),
         (
             CodeMode::Hybrid,
             vec!["read"],
@@ -627,7 +627,8 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
     ] {
         let direct_reader = mode != CodeMode::CodeOnly
             && (selected.contains(&"read") || selected.contains(&"bash"));
-        let advertises_skills = direct_reader || mode != CodeMode::Direct;
+        let discovery = expected.contains(&"tool_search");
+        let advertises_skills = direct_reader || discovery;
         let mut selection = Selection::default();
         selection.profile.tools.mode = mode;
         selection.profile.tools.native = selected
@@ -784,7 +785,7 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
             requests[0]
                 .effective_system_prompt
                 .contains("tool_search to find an available file reader"),
-            mode != CodeMode::Direct && !direct_reader
+            discovery && !direct_reader
         );
         assert_eq!(
             requests[0]

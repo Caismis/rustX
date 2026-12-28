@@ -85,7 +85,6 @@ def check(record, candidate):
         check_resume(parent(1), stopped, resumed)
     bodies = [compact(r['body']) for r in requests]
     if candidate:
-        # Only the native identity fields in a task receipt carry UUIDs.
         bindings = {compact({key: row[key]})[1:-1]
                     for receipt in receipts.values()
                     for row in receipt.get('agents', [receipt]) if 'agent_id' in row

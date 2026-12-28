@@ -499,8 +499,6 @@ pub struct SubagentRegistryConfig {
 /// Cheaply cloneable: every clone shares the one registry state, the same
 /// contract as the background registry.
 pub struct SubagentRegistry {
-    /// Published separately so a transfer never takes the runtime or Agent lock
-    /// while holding Job custody.
     terminal_grants: Arc<Mutex<Option<jobs::TerminalGrants>>>,
     resume_activity: Arc<std::sync::atomic::AtomicUsize>,
     recovery_reconciliation: tokio::sync::watch::Sender<bool>,

@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
 import { randomUuid } from '../../../../protocol/app-server/random';
 import type { PeerStatus, RuntimeClientPeer } from '../../../../protocol/app-server/v106';
 import { actionError } from '../../bindings/action-error';
@@ -28,7 +28,10 @@ function usePeerStatus({ client, sessionId }: Owner, targets?: readonly string[]
   const read = (addresses: string[], signal?: AbortSignal) => client.request({
     method: 'peer/status', params: { session_id: sessionId, addresses },
   }, 'peer_status', undefined, () => !signal?.aborted, signal);
-  const snapshot = useReadSnapshot<{ status?: PeerStatus | null; error?: string; signal: AbortSignal }>((signal, publish) => {
+  const snapshot = useReadSnapshot<{
+    status?: PeerStatus | null; error?: string; signal: AbortSignal; revision: number;
+    accept?: (status: PeerStatus) => void;
+  }>((signal, publish) => {
     async function load() {
       const { status } = await read(addresses.slice(0, 50), signal);
       if (!status) return null;
@@ -40,13 +43,16 @@ function usePeerStatus({ client, sessionId }: Owner, targets?: readonly string[]
       }
       return { ...status, peers };
     }
-    void load().then(status => publish({ status, signal }), cause => publish({ error: actionError(cause), signal }));
-  }, [client, sessionId, owner, JSON.stringify(targets), targets ? revision : 0], !targets || addresses.length > 0, revision);
+    function accept(status: PeerStatus | null) {
+      publish({ status, signal, revision, accept });
+    }
+    void load().then(accept, cause => publish({ error: actionError(cause), signal, revision }));
+  }, [client, sessionId, owner, JSON.stringify(targets)], !targets || addresses.length > 0, revision);
   const refresh = () => setRevision(value => value + 1);
   const feedback = !snapshot ? <span role="status">{tx('common:activity.loading')}</span>
     : !snapshot.status && <div role="status">{snapshot.error ?? tx('inbound:unavailable')}
       <Button variant="ghost" size="sm" onClick={refresh}>{tx('inbound:check')}</Button></div>;
-  return { status: snapshot?.status, signal: snapshot?.signal, feedback, refresh, read };
+  return { ...snapshot, refreshing: snapshot?.revision !== revision, feedback, refresh, read };
 }
 
 type TranscriptOwner = Owner & { conversationId: string; inherited: ReadonlySet<string> };
@@ -59,26 +65,29 @@ export function PeerProvider({ children, addresses, ...owner }: TranscriptOwner 
 
 export function PeerDetails({ onClose, finalFocus, ...owner }: Owner & { onClose: () => void; finalFocus?: () => HTMLElement | false }) {
   const tx = useTranslation();
-  const { status, feedback, refresh } = usePeerStatus(owner);
+  const { status, accept, feedback, refresh, refreshing } = usePeerStatus(owner);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   async function update(replies_only: boolean) {
-    if (!status || pending) return;
+    if (!status || !accept || pending || refreshing) return;
     setPending(true);
     setError('');
     try {
-      await owner.client.request({ method: 'peer/setInbox', params: {
+      const response = await owner.client.request({ method: 'peer/setInbox', params: {
         session_id: owner.sessionId, address: status.address, replies_only,
       } }, 'peer_inbox');
-    } catch (cause) { setError(actionError(cause)); }
-    finally { setPending(false); refresh(); }
+      accept(response.status);
+    } catch (cause) {
+      setError(actionError(cause));
+      refresh();
+    } finally { setPending(false); }
   }
   return <Modal open onClose={onClose} finalFocus={finalFocus} title={tx('inbound:details')} closeLabel={tx('common:aria.close')}>
     {feedback}
     {status && <div className="flex flex-col gap-3">
       <p>{tx('inbound:scope')}</p>
       <label className="flex items-center justify-between gap-3 font-medium">{tx('inbound:restricted')}
-        <Switch checked={status.replies_only} readOnly={pending} aria-disabled={pending} onCheckedChange={update}/>
+        <Switch checked={status.replies_only} readOnly={pending || refreshing} aria-disabled={pending || refreshing} onCheckedChange={update}/>
       </label>
       <p className="text-muted-foreground">{tx('inbound:limit')}</p>
     </div>}
@@ -100,6 +109,8 @@ function Contact({ identity, peer, owner }: { identity: string; peer: RuntimeCli
   const target = peer.session_id;
   const { status, signal, feedback, refresh, read, conversationId } = owner;
   const access = status?.conversation_id === conversationId ? status.peers.find(row => row.session_id === target) : undefined;
+  const trigger = useRef<HTMLButtonElement>(null);
+  const confirmation = useRef<HTMLSpanElement>(null);
   const delivery = usePeerReply(owner.client, identity);
   const result = delivery.value;
   const previous = result && result.state !== 'sent' ? result : undefined;
@@ -110,7 +121,7 @@ function Contact({ identity, peer, owner }: { identity: string; peer: RuntimeCli
   const [openError, setOpenError] = useState('');
   const pending = opening || result?.state === 'sending';
   const error = uncertain ? tx('inbound:uncertain') : result?.state === 'failed' ? result.error : openError;
-  const canSend = access && draft && draft.address === status?.address;
+  const canSend = !owner.refreshing && access && draft && draft.address === status?.address;
   async function openSource() {
     setOpenError('');
     setOpening(true);
@@ -127,29 +138,31 @@ function Contact({ identity, peer, owner }: { identity: string; peer: RuntimeCli
   async function send() {
     if (!canSend || !draft.message.trim() || pending || uncertain || delivery.get() !== result) return;
     setOpenError('');
-    delivery.publish({ state: 'sending', ...draft });
+    const requestId = randomUuid();
+    delivery.publish({ state: 'sending', requestId, ...draft });
     try {
       const { receipt } = await owner.client.request({ method: 'peer/reply', params: {
-        session_id: owner.sessionId, address: draft.address, target_address: target, message: draft.message, request_id: randomUuid(),
+        session_id: owner.sessionId, address: draft.address, target_address: target, message: draft.message, request_id: requestId,
       } }, 'peer_reply');
       delivery.publish({ state: 'sent', receipt });
       setDraft(undefined);
     } catch (cause) {
-      delivery.publish(isOutcomeUncertain(cause) ? { state: 'uncertain', ...draft }
+      delivery.publish(isOutcomeUncertain(cause) ? { state: 'uncertain', requestId, ...draft }
         : { state: 'failed', ...draft, error: actionError(cause) });
     } finally { refresh(); }
   }
   return <div className="flex flex-wrap items-center gap-2">
     {feedback}
-    {access && status && !uncertain && <Button size="sm" variant="outline" disabled={pending}
+    {access && status && !uncertain && !(owner.refreshing && receipt && access.may === 'reply') &&
+      <Button ref={trigger} size="sm" variant="outline" disabled={pending}
       onClick={() => setDraft({ address: status.address, message: previous?.address === status.address ? previous.message : '' })}>
       {tx(result?.state === 'sending' ? 'inbound:sending' : 'inbound:reply')}</Button>}
     {navigate && access?.may === 'start' && access.source_session_id && access.source_conversation_id &&
       <Button size="sm" variant="ghost" disabled={pending} onClick={openSource}>{tx('inbound:open')}</Button>}
-    {receipt && <span className="wrap-anywhere" role="status">{tx(`inbound:${receipt.delivery}`)} · {receipt.message_id}</span>}
+    {receipt && <span ref={confirmation} tabIndex={-1} className="wrap-anywhere" role="status">{tx(`inbound:${receipt.delivery}`)} · {receipt.message_id}</span>}
     {error && !draft && <span role="alert">{error}</span>}
-    {uncertain && !draft && <Button size="sm" variant="ghost" onClick={() => setDraft({ address: result.address, message: result.message })}>{tx('inbound:draft')}</Button>}
-    <Modal open={!!draft} title={tx('inbound:replyTo', { name: peer.name })} closeLabel={tx('common:aria.close')} onClose={() => setDraft(undefined)}
+    {uncertain && !draft && <Button ref={trigger} size="sm" variant="ghost" onClick={() => setDraft({ address: result.address, message: result.message })}>{tx('inbound:draft')}</Button>}
+    <Modal open={!!draft} finalFocus={() => trigger.current ?? confirmation.current ?? false} title={tx('inbound:replyTo', { name: peer.name })} closeLabel={tx('common:aria.close')} onClose={() => setDraft(undefined)}
       footer={<Button disabled={!canSend || !draft.message.trim() || pending || uncertain} onClick={send}>{tx(pending ? 'inbound:sending' : 'inbound:send')}</Button>}>
       {!canSend && !error && <p role="alert">{tx('inbound:unavailable')}</p>}
       {draft && <Textarea data-modal-autofocus="" aria-label={tx('inbound:reply')} value={draft.message} readOnly={pending || uncertain}

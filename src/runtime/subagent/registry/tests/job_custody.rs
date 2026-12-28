@@ -151,7 +151,6 @@ async fn workflow_agent_controls_only_its_own_job_after_reactivation() {
     relay.settle().await.unwrap();
 
     let (relay, client) = activate(&plane, &owner).await;
-    // Revocation closes fresh admissions while keeping this Agent's controls.
     plane
         .registry
         .terminal_grants
@@ -219,6 +218,8 @@ async fn workflow_child_collects_output_before_returning_a_result() {
     let mut collected = job_reply(&client, &output).await;
     assert!(collected["output"].as_str().unwrap().contains("joined"));
     validate(&collected).unwrap();
+    validate(&serde_json::json!({"rows": receipt["job_id"]})).unwrap();
+    assert!(validate(&serde_json::json!({"result": receipt})).is_err());
     collected["output"] = serde_json::json!("invented");
     assert!(validate(&collected).is_err());
     drop(client);

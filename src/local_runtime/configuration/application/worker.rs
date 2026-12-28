@@ -226,8 +226,6 @@ impl ConfigurationApplications {
         let mut adopted = retained();
         #[cfg(test)]
         manager.configuration_catalog_gate(&session).await;
-        // A pause followed by regrant may restore the same source bytes while
-        // the active attempt still owns the permanently revoked generation.
         let renew_mcp = runtime
             .as_ref()
             .is_some_and(|runtime| runtime.capability().needs_mcp_renewal());

@@ -331,8 +331,6 @@ pub(super) fn routed_registries(
     let resources = crate::tools::mcp::resource_definitions(grants);
     let mut direct = Vec::new();
     let mut script = Vec::new();
-    // A lazy source can supply its first method after discovery. Source
-    // registrations use the directory directly, outside the script registry.
     let mut has_methods = routes
         .sources
         .values()

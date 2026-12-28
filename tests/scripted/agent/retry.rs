@@ -1559,6 +1559,7 @@ async fn corrective_overflow_transient_retry_retains_latest_input_and_context() 
     let audit = finish_execution(execution, tool_runtime, &publication).await;
     let requests = model.requests();
     assert_eq!(requests.len(), 4, "{:?}", audit.outcome);
+    assert!(requests[0].effective_system_prompt.contains("todo"));
     assert!(
         requests
             .iter()

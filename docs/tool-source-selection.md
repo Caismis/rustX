@@ -48,6 +48,7 @@ next eligible model request identifies the source to look up again.
 Use `workflow` for whole workflows, `python__<package>` for managed Python and
 `mcp__<service>` for MCP. Script names are local to a directory. Store native
 selectors in workflows. Use `agent` to look up the available delegation methods.
+Large role catalogs repeat the spawn signature on each page with the next set of profiles.
 Children report completion automatically.
 
 ## MCP Resources

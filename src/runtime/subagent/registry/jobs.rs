@@ -206,8 +206,6 @@ impl SubagentRegistry {
         Some(owner)
     }
 
-    /// The workflow child has finished and cannot submit more work. Unlike
-    /// a resumable Agent, its private conversation has no later activation.
     pub(crate) async fn drain_workflow_jobs(&self, conversation: &ConversationId) -> bool {
         let Some(owner) =
             self.cancel_workflow_jobs(conversation, CancellationReason::ParentCancelled)

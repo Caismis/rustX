@@ -3810,7 +3810,6 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
             assert_eq!(source["revision"], revision);
             assert_eq!(source["authored"]["instructions"], instructions);
         }
-        // A valid instructions field cannot authorize an oversized Markdown file.
         let profile = a.join(".agents/agents/boundary.md");
         let before = std::fs::read(&profile).unwrap();
         let mut oversized_file = agent("valid", &revision);

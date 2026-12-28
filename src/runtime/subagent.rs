@@ -278,8 +278,6 @@ impl ActivationPermissions {
             })
     }
 
-    /// Narrow an activation-local copy. The durable Agent retains its original
-    /// definitions, model, instructions and maximum authority across resumes.
     fn restrict_resume(&self, spec: &mut ResolvedSubagentSpec) -> bool {
         if let Some(resources) = &self.resources {
             let Some(current) = resources

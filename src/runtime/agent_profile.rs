@@ -131,8 +131,6 @@ impl ScopeCapability {
     }
 }
 impl AgentProfileDiagnostic {
-    /// Role categories request only available tools. Suppressed entries stay
-    /// inspectable, while explicit workflow tool nodes have separate admission.
     pub(crate) const fn blocks_delegation(&self) -> bool {
         !matches!(self, Self::Tool(_) | Self::HostToolSuppressed { .. })
     }

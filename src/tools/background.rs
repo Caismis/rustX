@@ -693,7 +693,6 @@ impl PrivateBashStage {
         let Some(capture) = &self.bash_capture else {
             return true;
         };
-        // The Client may have committed exit between two settlement polls.
         tokio::select! {
             biased;
             () = cancellation.cancelled() => false,

@@ -21,8 +21,6 @@ const AGENT_RECEIPT_FIELDS: &[&str] = &[
     "reason",
 ];
 
-/// Only the native result of a known operation can produce a receipt. Never
-/// inspect JS return values, console output or arbitrary extension content.
 pub(super) fn receipt(tool: &ToolDefinition, result: &ToolExecutionResult) -> Option<Value> {
     if result.status != ToolExecutionStatus::Success {
         let status = match result.status {
@@ -105,7 +103,6 @@ pub(super) fn receipt(tool: &ToolDefinition, result: &ToolExecutionResult) -> Op
         }
         fields
     };
-    // A task receipt carries three native identities in addition to the public address.
     let limit = if crate::tools::native::is_agent_control(&tool.name) {
         1024
     } else {
@@ -133,8 +130,6 @@ impl Effects {
     }
 
     pub(super) fn attach(&mut self, result: &mut ToolExecutionResult) {
-        // Archive export and lineage copies follow canonical file references.
-        // They must survive independently of the model-facing receipt limit.
         result
             .artifacts
             .extend(std::mem::take(&mut self.artifacts).into_values().flatten());

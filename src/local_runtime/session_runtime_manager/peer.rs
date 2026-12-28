@@ -495,8 +495,6 @@ impl FleetManager {
                 .upgrade()
                 .and_then(|r| r.shutdown_runtime())
                 .ok_or(UNAVAILABLE)?;
-            // The same catalog gate fences membership, retirement and competing writers.
-            // No writer can outlive this section, even when its caller disconnects.
             let catalog = this.catalog.blocking_lock();
             let dir = this.authorized(&catalog, &caller)?;
             let db = peer::open(&catalog.product)?;

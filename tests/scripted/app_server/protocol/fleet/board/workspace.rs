@@ -75,7 +75,6 @@ async fn fleet_workspace_reads_resident_facts_and_shares_the_task_revision_with_
         let index = f.sessions.iter().position(|session| session.id == member.session_id).unwrap();
         let target = attach(&client, &f, index).await;
         assert_eq!(target.conversation_id, member.conversation_id);
-        // The card's nonblocking status probe may coincide with startup.
         loop {
             let MethodResult::FleetCard { result } = call(&client, 31, describe()).await else { panic!() };
             if result.peers[0].effective.is_some() {

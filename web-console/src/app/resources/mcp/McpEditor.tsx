@@ -42,7 +42,8 @@ function Editor({ scope, focus, modeSlot, active = true, onCreated, close, docum
   const [pendingImport, setPendingImport] = useState<{ value: McpWrite; revision: string }>();
   const [jsonEdit, setJsonEdit] = useState<{ text: string; revision: string; startedClean: boolean }>();
   const [formReset, setFormReset] = useState(0);
-  const authored = Object.hasOwn(document.document, name) ? document.document[name] : undefined;
+  const entry = Object.hasOwn(document.document, name) ? document.document[name] : undefined;
+  const authored = scope === 'workspace' && entry?.definition.inherit ? undefined : entry;
   const unit = useUnitEditing<McpWrite>({ draftKey: focus.name ? undefined : JSON.stringify(['create-mcp', name]),
     authored, revision: document.revision,
     onSaved: () => {

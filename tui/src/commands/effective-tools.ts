@@ -1,6 +1,6 @@
 import type { AgentInspection } from '../../../protocol/app-server/v106.ts';
 
-const dependencies = 'Derived Tools · Background Bash requires all Job controls. Agent controls follow admitted Profiles. MCP Resources require an enabled All source.';
+const dependencies = 'Derived Tools · Background Bash requires all Job controls. Agent controls follow admitted profiles. MCP resource access is independent of tool selection.';
 
 /** These are native route decisions. A visible route never implies approval. */
 export function effectiveTools(agent: AgentInspection | null | undefined, boundary: string, mode?: string | null): string {

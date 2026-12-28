@@ -58,7 +58,6 @@ export function CodeModeTool({ tool: projected, disclosure }: {
     inline: tool.code_mode, read: reader });
   const rows = run.value?.rows.length ? run.value.rows : tool.code_mode?.children ?? [];
   const header = result?.content?.[0];
-  // The native header is evidence for Inspect. Avoid repeating an Agent card as raw JSON in OUT.
   const covered = header?.type === 'json' && header.value.native_receipts && !header.value.omitted &&
     Object.entries(header.value.native_receipts).every(([sequence, receipt]) => rows.some(row =>
       row.sequence === Number(sequence) && row.tool_id?.startsWith('tool-agent__') &&

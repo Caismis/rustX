@@ -401,15 +401,24 @@ export function shadowedDefinition(source: SourceSettings | undefined, scope: So
   const inventoried = listed?.scope === 'user' ? listed.path : listed?.shadowed;
   if (mutation.kind === 'mcp') {
     const view = source.user_mcp.authored?.[name];
-    if (view) return { path: source.user_mcp.path, seed: mcpOverrideSeed(view), withheld: [...view.retained_env, ...view.retained_headers] };
+    if (view) return { path: source.user_mcp.path, seed: mcpOverrideSeed(view, source.workspace_mcp?.authored?.[name]), withheld: [...view.retained_env, ...view.retained_headers] };
     return inventoried === undefined ? undefined : { path: inventoried, withheld: [], diagnostic: source.user_mcp.diagnostic ?? undefined };
   }
   const user = source.agents.find(agent => agent.scope === 'user' && agent.name === name);
   if (user) return { path: user.source.path, seed: user.source.authored ?? undefined, withheld: [], diagnostic: user.source.diagnostic ?? undefined };
   return inventoried === undefined ? undefined : { path: inventoried, withheld: [] };
 }
-function mcpOverrideSeed(view: McpView): McpWrite {
+function mcpOverrideSeed(view: McpView, workspace?: McpView): McpWrite {
   const { env: _env, headers: _headers, ...definition } = view.definition;
+  const restriction = workspace?.definition;
+  if (restriction?.inherit) {
+    if (restriction.paused) definition.paused = true;
+    if (!restriction.resources) definition.resources = false;
+    if (restriction.selection) {
+      const allowed = new Set(restriction.selection);
+      definition.selection = definition.selection?.filter(name => allowed.has(name)) ?? restriction.selection;
+    }
+  }
   return { definition, retained_env: [], retained_headers: [] };
 }
 

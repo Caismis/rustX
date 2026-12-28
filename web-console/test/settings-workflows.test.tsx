@@ -473,6 +473,30 @@ async function openWorkspaceDefinition(name: string, module: 'mcp' | 'subagents'
   }
 }
 
+it('preserves workspace restrictions when overriding an inherited MCP connection', async () => {
+  const s = inheritingWorkspace();
+  s.source.workspace_mcp!.authored = { search: {
+    definition: { inherit: true, paused: true, resources: false, selection: [] },
+    retained_env: [], retained_headers: [],
+  } };
+  await workspace(s, 'Tools & Permissions');
+  await openResourceModule('mcp');
+  await openWorkspaceDefinition('search', 'mcp');
+  expect(definitionState('Edit MCP server')).toBe('inherited');
+  expect(field('Command').value).toBe('search-server');
+  expect(disabled(field('Command'))).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Override' }));
+  fireEvent.change(field('Command'), { target: { value: 'search-workspace' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(writes(s)).toHaveLength(1));
+  expect(writes(s)[0].params.mutation).toMatchObject({
+    kind: 'mcp', id: 'search', authored: { definition: {
+      command: 'search-workspace', paused: true, resources: false, selection: [],
+    } },
+  });
+  expect(JSON.stringify(writes(s))).not.toContain(INHERITED_SECRET);
+});
+
 it('S2-07 an inherited MCP definition is inspected read-only; only Override begins a Workspace draft, and Save writes it once', async () => {
   const s = inheritingWorkspace();
   await workspace(s, 'Tools & Permissions');

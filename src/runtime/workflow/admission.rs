@@ -327,8 +327,6 @@ fn admit_block(
     }
 }
 
-/// The caller owns the prepared generations until the last node settles.
-/// The selected registrations never enter the parent's published Tool catalog.
 pub(crate) struct InvocationResources {
     pub(crate) snapshot: Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
     _generation: Option<crate::capabilities::PreparedCapabilityCandidate>,

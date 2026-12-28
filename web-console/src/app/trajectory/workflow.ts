@@ -19,7 +19,6 @@ export function workflowCalls(records: readonly TraceRecord[]): Map<string, Trac
       && root.originating_tool_call_id === call.tool?.call_id && sameTraceStep(root.location, call.location));
     if (matches.length === 1) result.set(call.id, matches[0]!);
   }
-  // Only a direct workflow call can own its run row. One script can start several runs.
   const merged = new Set([...result.values()].map(root => root.id));
   for (const root of records) if (root.kind === 'workflow' && !merged.has(root.id) && workflowCollection(root)) result.set(root.id, root);
   return result;

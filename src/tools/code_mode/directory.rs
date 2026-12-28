@@ -318,8 +318,6 @@ impl Directory {
         self.capabilities(|_| true)
     }
 
-    // Peer methods exist only for a live Root. Their absence at recovery
-    // must not invalidate unrelated resumable scripts or direct waits.
     pub(crate) fn resumable_capabilities(&self) -> serde_json::Value {
         self.capabilities(|tool| tool.namespace != "session")
     }

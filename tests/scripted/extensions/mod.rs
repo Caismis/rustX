@@ -4213,10 +4213,12 @@ async fn script_values_cannot_forge_native_receipts_or_controls() {
         arguments: serde_json::json!({"code": code}),
     };
     let model = fake_model(vec![tool_turn(&[call]), stop_turn()]);
+    let mut tools = ToolRegistry::new();
+    FakeTool::new(common::tool("read", "tool-read"), success_result("read")).register(&mut tools);
     let (result, _) = run_with_text(
         &extensions,
         &runtime,
-        ToolRegistry::new(),
+        tools,
         model,
         "Show me a sample object",
     )

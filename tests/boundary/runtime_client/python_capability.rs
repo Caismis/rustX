@@ -87,7 +87,6 @@ async fn capability_projection_covers_native_python_and_skills() {
     // The candidate activated a new revision (Skill + Python package content).
     assert!(capabilities.revision.get() >= 1);
 
-    // Package admission grants its tools only. MCP resources require a separate grant.
     let names: Vec<&str> = capabilities
         .tools
         .iter()

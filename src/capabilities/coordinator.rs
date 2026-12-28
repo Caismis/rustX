@@ -2041,8 +2041,6 @@ impl CapabilityCoordinator {
         }
     }
 
-    /// A configuration change can be observed during a pinned attempt. Fence
-    /// further sends immediately, leaving settlement and closure to the leases.
     pub(crate) fn revoke_changed_mcp_bindings(&self, observed: &McpServerBindings) {
         let mut state = self
             .inner
@@ -2910,8 +2908,6 @@ fn grants_background(snapshot: &CapabilitySnapshot) -> bool {
 }
 
 impl AttemptCapabilityLease {
-    /// A pinned attempt can lose background admission but cannot gain it from
-    /// a newer generation. Revocation leaves existing Job supervision intact.
     pub(crate) fn background_authority(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
         let held = grants_background(&self.snapshot);
         let inner = Arc::downgrade(&self.inner);

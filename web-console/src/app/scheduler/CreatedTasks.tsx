@@ -59,7 +59,6 @@ export function CreatedScriptTasks({ rows, header }: { rows: readonly CodeModeCh
   const { source } = useContentSource(), navigation = useTaskNavigation();
   if (!source || !navigation || !source.owned() || 'target' in source && source.agentId) return null;
   const cards = new Map<string, ReturnType<typeof createdReceipt>>();
-  // Only Code Mode can emit a JSON header. Script outputs are text or images.
   const receipts = header?.type === 'json' ? header.value.native_receipts : undefined;
   if (receipts && typeof receipts === 'object') {
     for (const item of Object.values(receipts)) {

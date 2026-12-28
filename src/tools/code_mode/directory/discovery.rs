@@ -1,8 +1,49 @@
 use super::signatures::Types;
-use super::{Catalog, HostError, diagnostic, identifier};
+use super::{Catalog, HostError, Tool, diagnostic, identifier};
 use serde_json::{Value, json};
 
 const DESCRIPTOR_BYTES: usize = 16 * 1024;
+
+fn descriptor(tool: &Tool, page: Option<&str>) -> Value {
+    let mut types = Types::default();
+    let signature = types.signature(tool, page);
+    let signature = types
+        .declarations()
+        .chain([signature])
+        .collect::<Vec<_>>()
+        .join("\n");
+    json!({"name":tool.id,"signature":signature})
+}
+
+fn descriptor_pages(tool: &Tool) -> Vec<Option<String>> {
+    if tool.id != crate::tools::native::SUBAGENT_TOOL_NAME {
+        return vec![None];
+    }
+    let (description, _) = tool.metadata();
+    let Some((heading, roles)) = description.split_once("\n- ") else {
+        return vec![None];
+    };
+    let overhead = serde_json::to_vec(&descriptor(tool, Some(heading)))
+        .unwrap()
+        .len();
+    let mut pages = Vec::new();
+    let mut page = heading.to_owned();
+    let mut size = overhead;
+    for role in roles.split("\n- ") {
+        let line = format!("\n- {role}");
+        let bytes = super::signatures::description_lines(&line)
+            .map(|line| serde_json::to_vec(&line).unwrap().len())
+            .sum::<usize>();
+        if size + bytes > DESCRIPTOR_BYTES && size > overhead {
+            pages.push(Some(std::mem::replace(&mut page, heading.to_owned())));
+            size = overhead;
+        }
+        page.push_str(&line);
+        size += bytes;
+    }
+    pages.push(Some(page));
+    pages
+}
 
 fn invalid(message: &str) -> HostError {
     diagnostic("invalid_arguments", message)
@@ -99,16 +140,24 @@ impl Catalog<'_> {
             list.sort_by_key(|tool| &tool.id);
             list
         };
-        let page = matches.get(offset..).unwrap_or_default();
+        let mut page = matches
+            .into_iter()
+            .flat_map(|tool| {
+                descriptor_pages(tool)
+                    .into_iter()
+                    .map(move |description| (tool, description))
+            })
+            .skip(offset)
+            .peekable();
         let mut tools = Vec::new();
         let mut bytes = 0;
         let mut consumed = 0;
         let mut skipped = 0;
-        for &tool in page.iter().take(limit) {
+        while consumed < limit
+            && let Some((tool, description)) = page.peek()
+        {
             self.check_ids(&[tool])?;
-            let mut types = Types::default();
-            let signature = types.signature(tool);
-            let entry = json!({"name":tool.id,"signature":types.declarations().chain([signature]).collect::<Vec<_>>().join("\n")});
+            let entry = descriptor(tool, description.as_deref());
             let size = serde_json::to_vec(&entry).expect("JSON value").len();
 
             if size > DESCRIPTOR_BYTES {
@@ -119,10 +168,11 @@ impl Catalog<'_> {
                 bytes += size;
                 tools.push(entry);
             }
+            page.next();
             consumed += 1;
         }
         let mut result = json!({"tools":tools});
-        if consumed < page.len() {
+        if page.peek().is_some() {
             result["next_offset"] = json!(offset + consumed);
         }
         if skipped > 0 {

@@ -1,4 +1,3 @@
-//! Fixed Bash has a closed input contract independent of the calling Agent.
 use super::WorkflowValue;
 use rustx_workflow::compile_error::WorkflowCompileError;
 use serde_json::Value;

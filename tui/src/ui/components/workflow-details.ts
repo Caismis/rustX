@@ -61,6 +61,12 @@ export function workflowDetails(run: WorkflowRunView): string[] {
     if (row.child != null) text += ` · child ${row.child} (read-only child inspector)`;
     if (row.auxiliary_call_id != null) text += ` · Auxiliary Call ${row.auxiliary_call_id}`;
     if (row.tool_id != null) text += ` · Tool ${row.tool_id} · visit ${row.visit}`;
+    if (row.bash_deadline) {
+      const { source, effective_millis } = row.bash_deadline;
+      const digits = effective_millis.toString().padStart(4, "0");
+      const seconds = (digits.slice(0, -3) + "." + digits.slice(-3)).replace(/\.?0+$/, "");
+      text += ` · ${seconds}s ${source} limit`;
+    }
     if (row.interaction != null) text += ` · interaction ${row.interaction.interaction_id} (root HITL)`;
     if (row.checks_passed != null) text += ` · business checks ${row.checks_passed ? "passed" : "failed"}`;
     lines.push(text);

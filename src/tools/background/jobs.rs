@@ -412,7 +412,7 @@ impl ConversationBackgroundRegistry {
         match value {
             Value::Object(fields) => fields
                 .values()
-                .filter(|field| fields.len() == 1 || !field.is_string())
+                .filter(|field| field.is_object() || field.is_array())
                 .try_for_each(|field| self.validate_workflow_job_value(field)),
             Value::Array(items) => items
                 .iter()

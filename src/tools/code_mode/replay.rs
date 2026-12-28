@@ -672,7 +672,6 @@ impl Controller for Replay<'_> {
     fn park(&self) -> Result<bool, Stop> {
         let mut c = self.cursor.lock().expect("script cursor");
         let waits = self.waits.lock().expect("native wait set");
-        // A restarted worker would receive cached peer text without a live access check.
         if c.observed_peer
             || c.pending.is_empty()
             || c.pending != *waits

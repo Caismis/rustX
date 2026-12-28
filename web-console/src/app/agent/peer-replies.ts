@@ -3,7 +3,7 @@ import type { PeerReceipt } from '../../../../protocol/app-server/v106';
 import type { AppServerClient } from '../../client/app-server';
 
 type Reply =
-  | { state: 'sending' | 'uncertain'; address: string; message: string }
+  | { state: 'sending' | 'uncertain'; requestId: string; address: string; message: string }
   | { state: 'failed'; address: string; message: string; error: string }
   | { state: 'sent'; receipt: PeerReceipt };
 

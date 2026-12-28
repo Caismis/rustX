@@ -121,9 +121,6 @@ pub(crate) async fn invoke_fixed_leaf(
     let runner;
     let (business, code_review) = match arguments {
         FixedLeafArguments::Native(value) => {
-            // Fixed leaves resolve against the complete native registration.
-            // Its normalizer validates values but also accepts direct Bash's
-            // optional timeout and background inputs.
             if tool.origin == crate::tools::types::ToolOrigin::Builtin
                 && tool.name == crate::tools::native::BASH_TOOL_NAME
             {

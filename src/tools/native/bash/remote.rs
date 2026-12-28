@@ -31,7 +31,6 @@ use crate::tools::workspace::Workspace;
 mod stdout;
 
 const POLL: Duration = Duration::from_millis(20);
-// Bound steady-state traffic while keeping the first check fast for short commands.
 const MAX_SETTLEMENT_POLL: Duration = Duration::from_millis(160);
 const EXCHANGE_BUDGET: Duration = rustx_execution_protocol::transport::PAGE_REQUEST_TIMEOUT;
 const PROGRAMMATIC_PREVIEW_BYTES: usize = 1024 * 1024;

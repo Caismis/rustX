@@ -610,7 +610,6 @@ impl SubagentRegistry {
         let frontier = store
             .recovery_frontier()
             .map_err(|_| AgentControlError::Settlement)?;
-        // The live Job frontier belongs to the conversation, not its historical activations.
         {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let record = &state.records[state.index[activation]];
@@ -777,8 +776,6 @@ impl SubagentRegistry {
         }
     }
 
-    // Imported paths live only for the current execution client. Reopen the
-    // sealed parent-owned bytes once per registry, including after restart.
     pub(super) async fn report_file(
         &self,
         id: &crate::runtime::identity::ArtifactId,

@@ -41,6 +41,15 @@ use directory::diagnostic;
 pub(crate) const NAME: &str = "codemode";
 pub(crate) use rustx_types::tools::types::CODE_MODE_TOOL_ID as TOOL_ID;
 
+pub(crate) fn native_receipts(
+    content: &[ToolResultContent],
+) -> Option<&serde_json::Map<String, Value>> {
+    let ToolResultContent::Json { value } = content.first()? else {
+        return None;
+    };
+    value.get("native_receipts")?.as_object()
+}
+
 pub(crate) fn is_wrapper(definition: &ToolDefinition) -> bool {
     definition.id.as_str() == TOOL_ID && definition.origin == ToolOrigin::Builtin
 }

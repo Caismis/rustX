@@ -1,6 +1,3 @@
-//! An inactive conversation reuses the original definitions. A later role can
-//! remove a route or make a command foreground-only, but cannot add authority.
-
 use super::{ResolvedSubagentSpec, ResolvedSubagentTool};
 use crate::capabilities::selection::{
     RouteStatus, SourceExposure, SourcePolicyDocument, SourceRoutes, SourceToolSelection,
@@ -20,8 +17,6 @@ fn narrow(route: &mut ToolRoute, current: Option<&ToolRoute>) {
     }
 }
 
-// A pending source has no frozen list of methods. Intersect the two raw-name
-// policies before discovery, including exclusions from either generation.
 fn narrow_pending(
     policy: &mut SourcePolicyDocument,
     current: &SourcePolicyDocument,

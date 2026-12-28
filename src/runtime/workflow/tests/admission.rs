@@ -358,7 +358,6 @@ async fn invalid_fixed_arguments_in_an_inactive_branch_block_the_first_call() {
     assert_eq!(probe.starts.load(Ordering::SeqCst), 0);
     assert_eq!(runtime.read_model.snapshot().runs, Vec::new());
 
-    // Negative control: dispatch with the first binding before visiting the late branch.
     let mut premature = (*source).clone();
     let WorkflowNodeProgram::Tool { selector, .. } = &premature.block.nodes["check"] else {
         unreachable!()

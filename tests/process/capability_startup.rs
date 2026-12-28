@@ -206,8 +206,6 @@ async fn invalid_optional_python_does_not_prevent_native_calls() {
     runtime.shutdown().await.unwrap();
 }
 
-/// Managed Python preparation belongs to the Execution Client. A conflicting
-/// host package store must not interfere with preparation or native tools.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn managed_python_uses_the_client_instead_of_the_host_store() {
     let root = tempfile::tempdir().expect("temp root");

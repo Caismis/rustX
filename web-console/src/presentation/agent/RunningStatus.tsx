@@ -17,7 +17,6 @@ export function useElapsedClock(startTime?: number, holding = false) {
   return now;
 }
 
-/** Isolate clock ticks from the transcript; announce activity, not every second. */
 export const RunningStatus = memo(function RunningStatus({ startTime, holding = false }: { startTime?: number; holding?: boolean }) {
   const tx = useTranslation();
   const now = useElapsedClock(startTime, holding);

@@ -261,8 +261,6 @@ async fn propose(mode: ApprovalMode, action: Action, decision: Decision) {
         let ServerRequestMethod::Interaction { interaction, .. } = &request.call else {
             panic!("interaction")
         };
-        // Automatic mode can queue the outer request before subscription.
-        // The test owner already answered that exact interaction.
         if Some(&interaction.request_id) == script_id.as_ref() {
             continue;
         }

@@ -75,7 +75,6 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
   const id = selection?.owner === owner ? selection.id : undefined;
   const residents = selection?.owner === owner ? selection.opened : NO_AGENTS;
   const residentLeases = useRef(selection); residentLeases.current=selection;
-  // A receipt can narrow controls before the next native header arrives.
   const inventory = [...agents, ...residents.filter(value => !agents.some(agent => agent.agent_id === value.agent_id))]
     .map(agent => selection?.owner === owner && selection.leases?.get(agent.agent_id)?.once && !agent.once
       ? { ...agent, once: true } : agent);

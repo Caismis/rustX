@@ -41,8 +41,6 @@ Quiesce == /\ parent = "draining" /\ activation = "idle"
            /\ job \in {"none", "settled"} /\ parent' = "quiet"
            /\ UNCHANGED <<activation, foreground, job, authority, late>>
 
-\* Project the last two logical decisions. The earlier of the native
-\* and ancestor deadlines fires Expire. Transport retries keep their charge.
 Decide == /\ activation # "idle" /\ parent = "open"
           /\ ~expired /\ calls < 100 /\ calls' = calls + 1
           /\ UNCHANGED expired

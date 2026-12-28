@@ -90,7 +90,6 @@ pub struct PreparedSubagent {
 }
 
 impl SubagentRegistry {
-    /// Freeze the enclosing deadline before waiting for ownership capacity.
     pub(crate) fn cap_activation(
         &self,
         prepared: &mut PreparedSubagent,

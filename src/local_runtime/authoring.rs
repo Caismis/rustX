@@ -154,7 +154,6 @@ pub struct RuntimeLayer<P = crate::model::authoring::Provider, E = AuthoredEnvir
     pub providers: Option<BTreeMap<String, P>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_packages: Option<super::plugin_resources::PluginPackageLayers>,
-    // Populated exclusively by HookSources while assembling the effective layer.
     #[serde(skip)]
     pub(crate) hooks: Option<Vec<crate::runtime::hooks::HookRule>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
