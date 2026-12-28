@@ -1,4 +1,3 @@
-import { inboundDelivery } from './inbound-labels';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
 import type { AssistantContentBlock, InFlightBlock, MessageBlock, RuntimeClientTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v106';
 import type { StepActivity, StepCounts } from '../presentation/agent/StepGroup';
@@ -139,7 +138,7 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
     const process = entry.turn_process;
     const item = entry.item;
     if (item.type === 'message' && item.message.role === 'assistant' && item.message.aborted) { flush(); continue; }
-    const injection = item.type === 'message' && item.message.role === 'user' && inboundDelivery(entry.inbound) === 'inject' && bodied(entry);
+    const injection = item.type === 'message' && item.message.role === 'user' && item.message.source !== 'human' && entry.inbound?.followup === false && bodied(entry);
     if (injection && !process && pending) { between.push(entry); continue; }
     const audit = !process && (item.type === 'interaction_requested' || item.type === 'interaction_settled') && ownerAttempt != null && item.attempt_id === ownerAttempt;
     const key = audit ? owner : process && (SETTLED.has(process.outcome) || process.outcome === 'running') ? attemptOwnerKey(process) : undefined;

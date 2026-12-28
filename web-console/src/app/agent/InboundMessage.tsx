@@ -47,8 +47,9 @@ export function InboundDisclosure({ source, label, inbound, time, preview, child
   const name = label ?? (source === 'agent' ? tx('common:subagents.list')
     : source === 'runtime' || source === 'fleet' || source === 'external_system' ? tx(`agent:source.${source}`) : tx('agent:message.context'));
   const icon = source === 'job' ? <IconApiOutline14/> : inbound?.trigger === 'scheduled_prompt' ? <IconClockOutline16 size={14}/> : <IconAgentPresetOutline16 size={14}/>;
+  // A producer can steer execution without speaking as the user.
   const delivery = inboundDelivery(inbound);
-  if (delivery === 'inject') return <div className="min-w-0 text-muted-foreground" data-inbound-source={source} data-inbound-trigger={inbound?.trigger} data-inbound-delivery={delivery}>
+  if (inbound && !inbound.followup) return <div className="min-w-0 text-muted-foreground" data-inbound-source={source} data-inbound-trigger={inbound?.trigger} data-inbound-delivery={delivery}>
     <DisclosureRow className="data-[open]:pb-1" icon={<IconContextInjectionOutline16 size={14}/>}
       title={tx('agent:agent-status.context-injection')} open={expanded} expandable expandOnRowClick keepContentWhenOpen
       onToggle={() => setExpanded(value => !value)}
@@ -60,18 +61,17 @@ export function InboundDisclosure({ source, label, inbound, time, preview, child
       <div data-injection-body className={`${blockCss.injection} ${blockCss.code} whitespace-pre-wrap`}><div className="text-tool-foreground">{children}</div></div>
     </DisclosureRow>
   </div>;
-  if (inbound && delivery === 'queue') return <div className="min-w-0" data-inbound-source={source} data-inbound-trigger={inbound.trigger} data-inbound-delivery={delivery}>
+  if (inbound) return <div className="min-w-0" data-inbound-source={source} data-inbound-trigger={inbound.trigger} data-inbound-delivery={delivery}>
     <TurnTrigger title={source === 'job' ? tx('inbound:jobUpdate') : tx('inbound:started', { source: name })} icon={icon} time={time}>
       {inbound.trigger === 'actionable' && <div>{triggerLabel(tx, inbound.trigger)}</div>}
       {children}
     </TurnTrigger>
   </div>;
-  const steering = delivery === 'steer';
-  return <div className="min-w-0 text-muted-foreground" data-inbound-source={source} data-inbound-trigger={inbound?.trigger} data-inbound-delivery={delivery}>
-    <DisclosureRow icon={icon} title={steering ? `${name} · ${tx('inbound:steered')}` : name}
+  return <div className="min-w-0 text-muted-foreground" data-inbound-source={source}>
+    <DisclosureRow icon={icon} title={name}
       open={expanded} expandable expandOnRowClick keepContentWhenOpen onToggle={() => setExpanded(value => !value)}
       collapsedContent={preview && <><span className={blockCss.separator}/><span className={toolCss.summary}>{preview}</span></>}>
-      {steering ? <div className={`${blockCss.injection} ${blockCss.code} whitespace-pre-wrap`}>{children}</div> : children}
+      {children}
     </DisclosureRow>
   </div>;
 }

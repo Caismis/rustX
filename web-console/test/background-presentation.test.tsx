@@ -193,8 +193,13 @@ it.each([
   const ui = render(<InboundMessage message={message} inbound={{ trigger, followup }}/>);
   const toggle = ui.getByRole('button', { expanded: false });
   expect(toggle.closest('[data-inbound-delivery]')?.getAttribute('data-inbound-delivery')).toBe(delivery);
-  expect(toggle.textContent).toContain(delivery === 'queue' ? 'Background task status update' : delivery === 'inject' ? 'tool-jobs' : 'Steered');
-  if (!followup) expect(toggle.textContent).toContain('bash · failed · exit 1');
+  if (followup) expect(toggle.textContent).toContain('Background task status update');
+  else {
+    expect(toggle.textContent).toContain('Context injection');
+    expect(toggle.textContent).toContain('tool-jobs');
+    expect(toggle.textContent).toContain('bash · failed · exit 1');
+  }
+  expect(toggle.textContent).not.toContain('Steered');
   fireEvent.click(toggle);
   expect(ui.container.textContent).toContain(text);
   expect(!!ui.container.querySelector('[data-turn-trigger]')).toBe(followup);

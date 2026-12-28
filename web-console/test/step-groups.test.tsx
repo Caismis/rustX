@@ -316,7 +316,7 @@ it('two categories join with their shared Chinese prefix once', () => {
   expect(screen.getByRole('button', { name: '已读取文件并搜索代码' })).toBeTruthy();
 });
 
-it.each(['information', 'continuation'] as const)('folds %s between steps only with a confirmed common attempt', trigger => {
+it.each(['information', 'continuation', 'actionable'] as const)('folds %s between steps only with a confirmed common attempt', trigger => {
   const process = owner();
   const first = assistant('1', process, [call('shell', 'bash')]);
   const receipt: RuntimeClientTranscriptEntry = { cursor: '2', inbound: { trigger, followup: false },
@@ -328,7 +328,6 @@ it.each(['information', 'continuation'] as const)('folds %s between steps only w
   expect(pieces.get('2')).toEqual([]);
   expect(stepGroups([first, receipt], () => true).has('2')).toBe(false);
   expect(stepGroups([first, receipt, { ...next, turn_process: { ...process, attempt_id: 'other' } }], () => true).has('2')).toBe(false);
-  for (const inbound of [{ trigger, followup: true }, { trigger: 'actionable' as const, followup: false }]) {
-    expect(stepGroups([first, { ...receipt, inbound }, next], () => true).has('2')).toBe(false);
-  }
+  const queued = { ...receipt, inbound: { trigger, followup: true } };
+  expect(stepGroups([first, queued, next], () => true).has('2')).toBe(false);
 });
