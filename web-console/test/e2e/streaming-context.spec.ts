@@ -27,7 +27,9 @@ for (const width of [1440, 390]) test(`context reading survives streaming at ${w
   await page.evaluate(() => (window as any).startupFixture.contextReading(25000, true));
   await expect(ring).toBeVisible();
   await ring.click();
-  await expect(page.getByRole('dialog', { name: 'of context used', exact: true })).toContainText('25K / 100K');
+  const context = page.getByRole('dialog', { name: 'of context used', exact: true });
+  await expect(context).toContainText('25K / 100K');
+  await expect(context).toHaveCSS('border-width', '1px');
   await page.keyboard.press('Escape');
   await page.screenshot({ path: `/tmp/rustx-streaming-context-${width}.png` });
   await page.evaluate(() => (window as any).startupFixture.contextReading(30000));

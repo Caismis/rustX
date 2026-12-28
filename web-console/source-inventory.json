@@ -587,7 +587,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "ac93134cfe44769d8facdb8327a1fe15e14b53f429888bd3e2d629463c934862"
+      "local_sha256": "48793634e86dd51fe73d42636a93e965a6617d5494d192bfe1f794bf1bb754a3"
     },
     {
       "commit": "ca33fd6843b205e279c7ccb6cb73a472c78f5760",
@@ -720,7 +720,7 @@
         "Harness scroll ownership",
         "Total-sized virtualizer measurement cache"
       ],
-      "local_sha256": "162134685e75bc9f2eb6b786765c7f754e87844f6fdc9d684b3bf45d2133f213"
+      "local_sha256": "010dae37245c40cc9c6544db3d48bb71972bc74bf65b1fe97efa17bf05118f0b"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageIconActions.tsx",
@@ -793,7 +793,7 @@
         "./token-format"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "a452cffc513105d6ed3fd973342244c772ea849d8d826403cc2c25b0cf7394e8"
+      "local_sha256": "90e08f864005358d84c6ef971551890964d86e9ff0b5c9f75b4fe988c6ed8b79"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -1912,7 +1912,7 @@
         "Harness locale runtime"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "36f23e43244d958ade8a3ac5ff24cf10947b06bc2ace93bd85fb9564d028cb55"
+      "local_sha256": "a681278f97c2cf28fbc77adc9276f0b22e5b256281a4070c7b3010baf1e2ccb8"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -2231,7 +2231,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "8e6487bdeacd3570dcb9df4fe6359c55e9872c8bf4e1f96fb982411b04cb539b"
+      "local_sha256": "1fd60a9074113bb129a9f7905b4bdd470c06d83c6c987e6ebf5f58cd79f27fa1"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2262,7 +2262,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "5754e8bd006ee024c50fc62f3aaacb4a107f8a61a6ad3493856be65cd2204f7c"
+      "local_sha256": "e0b9acbf048a7628cecb3efb4ee0820fca10d8a42078bdd400c99fe9ed384f79"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",

@@ -94,6 +94,8 @@ test('header Jobs remain visible on native settlement, clear ended output and re
   await expect(trigger).toBeInViewport();
   await trigger.click();
   const panel = page.locator('[data-session-panel]');
+  await expect(panel).toHaveCSS('border-width', '1px');
+  await expect(panel).toHaveCSS('border-style', 'solid');
   const section = panel.locator('[data-session-panel-section="background-jobs"]');
   await expect(section.getByRole('heading', { name: 'Background jobs', level: 2 })).toBeVisible();
   await expect(page.locator('[data-jobs-running]')).toHaveCount(0);
