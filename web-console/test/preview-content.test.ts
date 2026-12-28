@@ -66,7 +66,7 @@ function until(owner: PreviewContentOwner, predicate: () => boolean) {
   if (predicate()) return Promise.resolve();
   return new Promise<void>(resolve => { const stop = owner.subscribe(() => { if (predicate()) { stop(); resolve(); } }); });
 }
-function fixture(observe = false, immutable = !observe) {
+function fixture(observe = false, immutable = !observe, observationFailures: Error[] = []) {
   const pages: { offset: number; signal: AbortSignal; result: ReturnType<typeof deferred<PreviewTextPage>> }[] = [];
   const probes: { signal: AbortSignal; result: ReturnType<typeof deferred<string>> }[] = [];
   const documents: { signal: AbortSignal; result: ReturnType<typeof deferred<PreviewBytes>> }[] = [];
@@ -78,11 +78,42 @@ function fixture(observe = false, immutable = !observe) {
     bytes: signal => { const result = deferred<PreviewBytes>(); documents.push({ signal, result }); return call(result.promise); },
     document: (_extension, signal) => { const result = deferred<PreviewBytes>(); documents.push({ signal, result }); return call(result.promise); },
     probe: signal => { const result = deferred<string>(); probes.push({ signal, result }); return call(result.promise); },
-    observe: observe ? async (_signal, hint) => { changed = hint; const watch = watched = deferred<void>(); return { version: 'v1', done: watch.promise, close: async () => watch.resolve() }; } : undefined });
+    observe: observe ? async (_signal, hint) => {
+      const error = observationFailures.shift();
+      if (error) throw error;
+      changed = hint; const watch = watched = deferred<void>(); return { version: 'v1', done: watch.promise, close: async () => watch.resolve() }; } : undefined });
   const waitCall = (predicate: () => boolean) => predicate() ? Promise.resolve() : new Promise<void>(resolve => { const listener = () => { if (predicate()) { entered.delete(listener); resolve(); } }; entered.add(listener); });
   const page = (at: number, text: string, version = 'v1', eof = true) => pages[at].result.resolve({ text, version, offset: pages[at].offset, lines: text ? 1 : 0, eof });
   return { owner, pages, probes, documents, page, waitCall, hint: () => changed(), lost: () => watched.resolve(), revoke: () => { authorized = false; owner.dispose(); }, get active() { return active; }, get maximum() { return maximum; } };
 }
+it('a workspace watch limit leaves text readable until explicit refresh restores observation', async () => {
+  const f = fixture(true, false, [new WorkspaceHostError('watch full', 'workspace_watch_capacity')]);
+  f.owner.activate(); f.owner.ensure('pages');
+  await f.waitCall(() => f.pages.length === 1);
+  f.page(0, '# Guide');
+  await until(f.owner, () => !f.owner.getSnapshot().loading);
+  expect(f.owner.automaticRefresh).toBe(false);
+  expect(f.owner.getSnapshot().text).toBe('# Guide');
+  f.owner.refresh();
+  await f.waitCall(() => f.pages.length === 2);
+  expect(f.owner.getSnapshot().text).toBeUndefined();
+  f.page(1, '# Updated');
+  await until(f.owner, () => !f.owner.getSnapshot().loading);
+  expect(f.owner.getSnapshot().text).toBe('# Updated');
+  expect(f.owner.automaticRefresh).toBe(true);
+  f.owner.dispose();
+});
+
+it.each(['authority_replaced', 'capacity', 'file_settlement_unknown'])('observation rejection %s does not start a page read', async kind => {
+  const error = new WorkspaceHostError('rejected', kind);
+  const f = fixture(true, false, [error]);
+  f.owner.activate(); f.owner.ensure('pages');
+  await until(f.owner, () => !f.owner.getSnapshot().loading);
+  expect(f.owner.getSnapshot().error).toBe(error);
+  expect(f.pages).toHaveLength(0);
+  f.owner.dispose();
+});
+
 it('reads past 64 MiB of UTF-16 text and revisits evicted ranges', async () => {
   const f = fixture(); f.owner.activate(); f.owner.ensure('pages');
   let peak = 0;

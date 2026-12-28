@@ -47,12 +47,13 @@ export class PreviewContentOwner {
   private lifetime = new AbortController();
   private retirement: Promise<void> = Promise.resolve();
   private observedVersion?: string;
+  private manualRefresh = false;
   private geometryConsumed = false;
   private streamComplete = false;
   constructor(private readonly reader: PreviewReader) {}
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.state;
-  get automaticRefresh() { return this.state.mode !== 'geometry' && (this.reader.immutable || this.reader.observe !== undefined); }
+  get automaticRefresh() { return this.state.mode !== 'geometry' && (this.reader.immutable || !!this.reader.observe && !this.manualRefresh); }
   get retired() { return this.closed; }
   get retainedBytes() { const value = this.saved ?? this.state; return (value.data?.byteLength ?? 0) + (value.text?.length ?? 0) * 2; }
   /** A large raw copy cannot fit the inactive cache. Relinquish it to the
@@ -85,7 +86,7 @@ export class PreviewContentOwner {
     if (!this.observation) this.retireObservation();
     this.publish({ loading: false });
     if (this.geometryConsumed || this.state.mode === 'geometry' && !(this.saved ?? this.state).data) this.evict();
-    if (!this.reader.immutable && !this.reader.observe && this.state.mode !== 'geometry') this.evict();
+    if (!this.automaticRefresh && this.state.mode !== 'geometry') this.evict();
   }
   private current(epoch: number) { return !this.closed && this.visible && this.reader.current() && this.epoch === epoch; }
   private async replayGeometry(source: GeometrySource, consumer: GeometrySourceConsumer, signal: AbortSignal) {
@@ -188,6 +189,7 @@ export class PreviewContentOwner {
             const lifetime = this.lifetime;
             const observation = await this.reader.observe(lifetime.signal, this.invalidate);
             if (this.closed || this.lifetime !== lifetime || lifetime.signal.aborted) { await observation.close(); return; }
+            this.manualRefresh = false;
             this.observation = observation; version = observation.version;
             void observation.done.then(() => {
               if (this.observation !== observation || this.closed) return;
@@ -302,6 +304,14 @@ export class PreviewContentOwner {
         }
       } catch (error) {
         if (this.current(epoch)) {
+          if (intent.kind === 'validate' && mode === 'pages' && !this.observation
+            && error instanceof WorkspaceHostError && error.kind === 'workspace_watch_capacity') {
+            // Discard any retained copy. The ordinary page read rechecks access;
+            // explicit refresh or reactivation can acquire notifications again.
+            this.manualRefresh = true;
+            this.reset(mode);
+            return;
+          }
           if (intent.kind === 'read' && error instanceof WorkspaceHostError && error.kind === 'source_changed') { this.refresh(); return; }
           if (intent.kind === 'validate' || ['authorization_revoked', 'source_missing', 'source_unavailable', 'source_changed', 'obsolete'].includes(fileSourceFailure(error) ?? '')) {
             this.saved = undefined; this.resume = undefined; this.wantedLines = 0; this.state = { revision: this.state.revision + 1, mode, loading: false, loadedLines: 0 };
