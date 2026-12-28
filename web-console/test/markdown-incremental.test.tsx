@@ -4,6 +4,7 @@
 // append-only rerenders must show, at every step, exactly the DOM a fresh
 // mount of the same prefix shows, while reusing the frozen blocks' DOM nodes
 // instead of remounting them.
+import { markdownMarkup } from './markdown-markup';
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Root, RootContent } from 'mdast'
@@ -56,7 +57,7 @@ describe('incremental streaming rendering', () => {
         const prefix = STREAM_DOC.slice(0, Math.min(end, STREAM_DOC.length))
         live.rerender(<MarkdownText text={prefix} streaming />)
         const fresh = render(<MarkdownText text={prefix} streaming />)
-        expect(live.container.innerHTML).toBe(fresh.container.innerHTML)
+        expect(markdownMarkup(live.container)).toBe(markdownMarkup(fresh.container))
         fresh.unmount()
       }
       live.unmount()
@@ -79,7 +80,7 @@ describe('incremental streaming rendering', () => {
     const live = render(<MarkdownText text={'alpha\n\nbeta\n\ngamma\n\ndelta'} streaming />)
     live.rerender(<MarkdownText text={'totally\n\ndifferent\n\ndocument'} streaming />)
     const fresh = render(<MarkdownText text={'totally\n\ndifferent\n\ndocument'} streaming />)
-    expect(live.container.innerHTML).toBe(fresh.container.innerHTML)
+    expect(markdownMarkup(live.container)).toBe(markdownMarkup(fresh.container))
     live.unmount()
     fresh.unmount()
   })
@@ -89,11 +90,11 @@ describe('incremental streaming rendering', () => {
     const live = render(
       <MarkdownText text={doc} streaming codeLabels={{ copyLabel: 'Copy', copiedLabel: 'Copied' }} />,
     )
-    expect([...live.container.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Copy'])
+    expect(live.getByRole('button', { name: 'Copy' })).toBeDefined()
     live.rerender(
       <MarkdownText text={doc} streaming codeLabels={{ copyLabel: 'Kopieren', copiedLabel: 'Kopiert' }} />,
     )
-    expect([...live.container.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Kopieren'])
+    expect(live.getByRole('button', { name: 'Kopieren' })).toBeDefined()
     live.unmount()
   })
 
@@ -103,7 +104,7 @@ describe('incremental streaming rendering', () => {
     expect(live.container.querySelector('.katex')).toBeNull()
     live.rerender(<MarkdownText text={doc} />)
     const settled = render(<MarkdownText text={doc} />)
-    expect(live.container.innerHTML).toBe(settled.container.innerHTML)
+    expect(markdownMarkup(live.container)).toBe(markdownMarkup(settled.container))
     expect(live.container.querySelector('.katex')).not.toBeNull()
     live.unmount()
     settled.unmount()
@@ -116,7 +117,7 @@ describe('incremental streaming rendering', () => {
     expect(line).not.toBeNull()
     live.rerender(<MarkdownText text={doc} />)
     const cold = render(<MarkdownText text={doc} />)
-    expect(live.container.innerHTML).toBe(cold.container.innerHTML)
+    expect(markdownMarkup(live.container)).toBe(markdownMarkup(cold.container))
     cold.unmount()
     live.unmount()
   })
@@ -361,7 +362,7 @@ describe('multibyte content', () => {
       const prefix = CJK_DOC.slice(0, Math.min(end, CJK_DOC.length))
       live.rerender(<MarkdownText text={prefix} streaming />)
       const fresh = render(<MarkdownText text={prefix} streaming />)
-      expect(live.container.innerHTML).toBe(fresh.container.innerHTML)
+      expect(markdownMarkup(live.container)).toBe(markdownMarkup(fresh.container))
       fresh.unmount()
     }
     live.unmount()
@@ -404,7 +405,7 @@ describe('streaming composition across freezes', () => {
       .toEqual(['user-content-fn-a', 'user-content-fn-b'])
     expect(live.container.querySelector('section.footnotes')?.textContent).toContain('First note body. ↩')
     const fresh = render(<MarkdownText text={doc} streaming />)
-    expect(live.container.innerHTML).toBe(fresh.container.innerHTML)
+    expect(markdownMarkup(live.container)).toBe(markdownMarkup(fresh.container))
     fresh.unmount()
     live.unmount()
   })
@@ -432,7 +433,7 @@ describe('streaming composition across freezes', () => {
     live.rerender(<MarkdownText text={doc} streaming />)
     live.rerender(<MarkdownText text={`${doc}\n\n\n`} streaming />)
     const fresh = render(<MarkdownText text={`${doc}\n\n\n`} streaming />)
-    expect(live.container.innerHTML).toBe(fresh.container.innerHTML)
+    expect(markdownMarkup(live.container)).toBe(markdownMarkup(fresh.container))
     expect(live.container.querySelector('div')?.childNodes).toHaveLength(0)
     fresh.unmount()
     live.unmount()
@@ -442,11 +443,11 @@ describe('streaming composition across freezes', () => {
     const live = render(<MarkdownText text={'a.\n\nb.'} streaming />)
     live.rerender(<MarkdownText text={'a.\n\nb.'} />)
     const settled = render(<MarkdownText text={'a.\n\nb.'} />)
-    expect(live.container.innerHTML).toBe(settled.container.innerHTML)
+    expect(markdownMarkup(live.container)).toBe(markdownMarkup(settled.container))
     settled.unmount()
     live.rerender(<MarkdownText text={'a.\n\nb.\n\nc.\n\nd.\n\ne.'} streaming />)
     const fresh = render(<MarkdownText text={'a.\n\nb.\n\nc.\n\nd.\n\ne.'} streaming />)
-    expect(live.container.innerHTML).toBe(fresh.container.innerHTML)
+    expect(markdownMarkup(live.container)).toBe(markdownMarkup(fresh.container))
     fresh.unmount()
     live.unmount()
   })
@@ -464,7 +465,7 @@ describe('streaming composition across freezes', () => {
       const prefix = STREAM_DOC.slice(0, end)
       live.rerender(<MarkdownText text={prefix} streaming />)
       const fresh = render(<MarkdownText text={prefix} streaming />)
-      expect(live.container.innerHTML).toBe(fresh.container.innerHTML)
+      expect(markdownMarkup(live.container)).toBe(markdownMarkup(fresh.container))
       fresh.unmount()
     }
     live.unmount()

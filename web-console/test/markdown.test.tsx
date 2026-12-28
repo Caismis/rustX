@@ -1,3 +1,4 @@
+import { markdownMarkup } from './markdown-markup';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { AssistantMarkdown } from '../src/presentation/markdown/AssistantMarkdown';
@@ -15,7 +16,7 @@ for (const step of [1, 3, 11]) it(`settles awkward chunks into identical rich ou
   for (let end = step; end < document.length; end += step) live.rerender(<MarkdownText text={document.slice(0, end)} streaming />);
   live.rerender(<MarkdownText text={document} />);
   const once = render(<MarkdownText text={document} />);
-  expect(live.container.innerHTML).toBe(once.container.innerHTML);
+  expect(markdownMarkup(live.container)).toBe(markdownMarkup(once.container));
 });
 it('never executes HTML or unsafe links while only explicit HTTPS images load', () => {
   const { container } = render(<MarkdownText text={'<script>alert(1)</script>\n\n[x](javascript:alert%281%29) ![local](/etc/passwd) ![remote](https://images.example.invalid/remote.png)\n\n$\\href{javascript:alert(1)}{bad}$'} />);

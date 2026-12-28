@@ -14,7 +14,7 @@ export const toolCss = {
   handoff: `${blockCss.result} ${blockCss.detail} grid gap-1 text-muted-foreground wrap-anywhere`,
   bodyWrap: `flex min-w-0 flex-col ${blockCss.detail}`,
   inspectButton: 'self-start ml-1 my-1 text-muted-foreground',
-  bodyScroll: `${blockCss.result} max-h-[260px] overflow-auto [&>.md-code-block]:my-0 [&>.md-code-block]:[--dsl-code-block-content-font:var(--type-markdown-code-block-small)]`,
+  bodyScroll: `${blockCss.result} max-h-[260px] overflow-auto [&>.md-code-block]:my-0`,
   ioCard: `${surface} ${blockCss.code} flex flex-col`,
   ioSection: 'grid grid-cols-[max-content_minmax(0,1fr)] gap-x-[14px] items-baseline px-4 py-3 max-h-[150px] overflow-y-auto [&::-webkit-scrollbar-thumb]:border-2 [&::-webkit-scrollbar-thumb]:border-transparent [&::-webkit-scrollbar-thumb]:bg-clip-padding [&::-webkit-scrollbar-thumb]:rounded-sm [&::-webkit-scrollbar-track]:my-[6px]',
   ioLabel: 'sticky top-0 self-start text-muted-foreground',

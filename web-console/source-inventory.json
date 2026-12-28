@@ -3234,7 +3234,7 @@
           "treatment": "Task count, stop confirmation, duration and output disclosure wording follows the Harness job menu."
         }
       ],
-      "local_sha256": "3c512490512aa550b319168e606067fcf1b5e525b1a59e4a3a4aeb423f43c434"
+      "local_sha256": "808e404f93b36fbee905893166558ab280d2760630f0febc5e5936143a4f7e3a"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",
@@ -3822,7 +3822,7 @@
         "Harness tool execution models",
         "File navigation and recursive detail grouping"
       ],
-      "local_sha256": "76431b40123cbd7099166f64e3e3e75d713b0cc699054f8ecc11622d46a1ef4c"
+      "local_sha256": "00821a42b0e8a03093c1e3147a334220bb5a8802823118c3ff1b5427914717ab"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageItem.tsx",
@@ -4609,7 +4609,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "3ae06be2ab99714a089399936fe1b847dc4c9257d156169b980ed97438a40b6f"
+      "local_sha256": "fd9aa42a521b945d5cdc367b8b3ab4ea1ab221ca44d4282a49de2f3016f6e441"
     },
     {
       "upstream": "packages/client/ui-primitives/src/CodeToolbar.tsx",
@@ -4622,11 +4622,13 @@
         "Harness runtime, slot/store authority and remote transport"
       ],
       "retained_dependencies": [
+        "../../locale/react",
         "../primitives/Tooltip",
         "../primitives/icons",
-        "./highlight"
+        "./highlight",
+        "react"
       ],
-      "local_sha256": "30895eab86ab443fbe20b9798f36beeebf8320584bcb59e59819b6e49625293e"
+      "local_sha256": "ee958e0159cf87cb5f76232ec9db8bd453fad84b9432c8eb8860c1be12658160"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/render.tsx",
@@ -5874,7 +5876,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "0e39a3c14c5d2a419c28be62bddf698dad987f6215a733b2a80461859e1e55b3",
+      "local_sha256": "c03feda457c8f8ab6ab7656029cd4f549cfd993f63351e09f24ba514f3f2e816",
       "additional_sources": [
         {
           "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -6323,6 +6325,7 @@
       "retained_dependencies": [
         "../src/presentation/markdown/incremental.ts",
         "../src/presentation/markdown/parse.ts",
+        "./markdown-markup",
         "./markdown-test-components.tsx",
         "@testing-library/react",
         "mdast",
@@ -6331,7 +6334,7 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "excluded_dependencies": [],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "ebfafed952005a8cb0022689ee9f1bfa8ced2620bc6041fbb449f04e10d5d390"
+      "local_sha256": "4abfd764b9d823318660cbedf1641fd0110d8bac56a76a7a9043d0b4c2625a84"
     },
     {
       "upstream": "packages/client/ui-primitives/tests/streaming-code-block.client.spec.tsx",
@@ -6342,13 +6345,14 @@
         "../src/presentation/markdown/CodeBlock.tsx",
         "../src/presentation/markdown/MarkdownText",
         "../src/presentation/markdown/highlight.ts",
+        "./markdown-markup",
         "@testing-library/react",
         "vitest"
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "excluded_dependencies": [],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "f3e36951d418aaa87c291fe4a8a9bf7c7c4ecb2a777e4b9244316550239c1944"
+      "local_sha256": "88293dd6f313e5947cc4e6e75a52e1c2bee23f77675ae39051341538b10f44a5"
     },
     {
       "upstream": "packages/client/ui-trajectory/tests/table.client.spec.tsx",

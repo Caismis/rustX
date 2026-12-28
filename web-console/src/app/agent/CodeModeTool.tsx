@@ -8,7 +8,7 @@ import { Button } from '../../components/ui/button';
 import { blockCss } from '../../presentation/agent/blockCss';
 import { toolCss } from '../../presentation/agent/toolCss';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
-import { IconCodeOutline16, IconWrapLinesOutline16 } from '../../presentation/primitives/icons';
+import { IconCodeOutline16 } from '../../presentation/primitives/icons';
 import { programActivity } from '../../bindings/step-groups';
 import { stepIcons } from '../../presentation/agent/StepGroup';
 import { CopyMessage } from './TurnTail';
@@ -30,7 +30,6 @@ export function CodeModeTool({ tool: projected, disclosure }: {
   disclosure?: { choice: ToolDisclosureChoice | undefined; toggle: () => void; openOnFailure: () => void };
 }) {
   const tx = useTranslation(), source = useObservationSource();
-  const [wrap, setWrap] = useState(true);
   const [sourceChoice, setSourceChoice] = useState<boolean>();
   const [localChoice, setLocalChoice] = useState<ToolDisclosureChoice>();
   const choice = disclosure?.choice ?? localChoice;
@@ -95,7 +94,6 @@ export function CodeModeTool({ tool: projected, disclosure }: {
   };
   const copy = { copyLabel: tx('tools:tool-card.copy'), copiedLabel: tx('tools:tool-card.copied') };
   const activity = programActivity(rows, total ?? 0);
-  const wrapLabel = tx('artifacts:artifact-preview.wrap-lines');
   const description = result?.status.type === 'denied' ? undefined : code?.trimStart().match(/^\/\/(?![ \t]*@options:)([^\r\n]+)/)?.[1].trim();
   const title = !total && description ? description : tx(`tools:code-mode.${activity}`);
   const showState = failed || view.state === 'cancelled';
@@ -121,10 +119,7 @@ export function CodeModeTool({ tool: projected, disclosure }: {
             : input.pending ? <p role="status">{tx('common:activity.loading')}</p>
             : input.error ? <p role="alert">{input.error} <Button size="xs" variant="ghost" onClick={input.retry}>{tx('agent:message.retry-tool')}</Button></p>
             : typeof code === 'string' ? <div className={toolCss.bodyScroll}>
-              <CodeBlock code={code} lang="javascript" {...copy} className={wrap ? undefined : '[&_pre]:whitespace-pre!'}
-                viewToggle={<button type="button" aria-pressed={wrap} title={wrapLabel} aria-label={wrapLabel}
-                  className="cursor-pointer text-muted-foreground hover:text-foreground aria-pressed:text-foreground"
-                  onClick={() => setWrap(!wrap)}><IconWrapLinesOutline16 size={14}/></button>}/>
+              <CodeBlock code={code} lang="javascript" {...copy}/>
             </div>
             : <p>{tx('tools:code-mode.source-unavailable')}</p>}
           {result && view.output && <div className={toolCss.ioCard}>
