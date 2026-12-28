@@ -7,6 +7,7 @@ export const blockCss = {
   rowText: '[font-size:var(--dsh-content-font-size-secondary)] leading-(--message-row-height)',
   detail: '[font-size:var(--dsh-content-font-size-secondary)] leading-[calc(20px+var(--dsh-content-font-delta-secondary))]',
   caption: '[font-size:var(--dsh-content-font-size-secondary)] leading-[calc(18px+var(--dsh-content-font-delta-secondary))]',
+  turnMetadata: '[font-size:max(12px,calc(var(--dsh-content-font-size-secondary,13px)-1px))] leading-[calc(24px+var(--dsh-content-font-delta,0px))]',
   code: '[font:var(--type-markdown-code-block-small)]',
   row: 'flex items-center min-w-0 h-(--message-row-height) text-process-foreground',
   leading: 'relative flex-none inline-flex items-center justify-center size-(--message-icon-slot) mr-[6px] [&_svg:not([data-state])]:size-(--message-glyph)',
