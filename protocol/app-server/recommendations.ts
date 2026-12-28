@@ -1,4 +1,4 @@
-import type { QuestionSpecification } from './v105.ts';
+import type { QuestionSpecification } from './v106.ts';
 
 export function parseRecommendedLabel(label: string) {
   const suffix = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i;

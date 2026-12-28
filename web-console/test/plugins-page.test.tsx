@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { PluginInventoryEntry, PluginInventoryPage, PluginRef } from '../../protocol/app-server/v105';
+import type { PluginInventoryEntry, PluginInventoryPage, PluginRef } from '../../protocol/app-server/v106';
 import { OutcomeUncertain } from '../src/client/errors';
 import { extensionEntries, standaloneEntries } from '../src/app/resources/shared/inventory';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';

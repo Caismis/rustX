@@ -229,6 +229,53 @@ impl AppServerConnection {
                 .await
                 .map_err(|_| domain(ErrorData::OperationFailed))?
             }
+            Method::PeerStatus {
+                session_id,
+                addresses,
+            } => {
+                let status = self
+                    .host
+                    .manager()
+                    .fleet_manager()
+                    .peer_status(&session_id, addresses)
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::PeerStatus { status })
+            }
+            Method::PeerSetInbox {
+                session_id,
+                address,
+                replies_only,
+            } => {
+                let status = self
+                    .host
+                    .manager()
+                    .fleet_manager()
+                    .set_inbox(&session_id, &address, replies_only)
+                    .await
+                    .map_err(fleet_error)?;
+                Ok(MethodResult::PeerInbox { status })
+            }
+            Method::PeerReply {
+                session_id,
+                address,
+                target_address,
+                message,
+                request_id,
+            } => {
+                use crate::local_runtime::session_runtime_manager::PeerSendError;
+                let receipt = self
+                    .host
+                    .manager()
+                    .fleet_manager()
+                    .peer_reply(&session_id, address, target_address, message, request_id)
+                    .await
+                    .map_err(|error| match error {
+                        PeerSendError::Rejected(message) => fleet_error(message),
+                        PeerSendError::Uncertain => domain(ErrorData::PeerUncertain),
+                    })?;
+                Ok(MethodResult::PeerReply { receipt })
+            }
             Method::FleetList { after } => {
                 let fleets = self
                     .host

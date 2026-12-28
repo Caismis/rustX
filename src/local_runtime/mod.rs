@@ -43,6 +43,7 @@ pub mod managed_python_resources;
 pub mod mcp_probe;
 pub mod mcp_resources;
 pub mod model_probe;
+pub mod peer;
 mod plugin_extensions;
 pub mod plugin_management;
 pub mod plugin_resources;

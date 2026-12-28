@@ -20,7 +20,16 @@ pub struct RuntimeClientInboundReceipt {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RuntimeClientPeer {
+    pub session_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RuntimeClientMessageDescriptor {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<RuntimeClientPeer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,6 +59,7 @@ impl RuntimeClientMessageDescriptor {
             input_id: header.input_id.clone(),
             inbound: header.inbound,
             source_label: header.source_label.clone(),
+            peer: header.peer.clone(),
             agent_id: header.agent_id.clone(),
             deliveries: header.deliveries.clone(),
             identity: header.identity.clone(),

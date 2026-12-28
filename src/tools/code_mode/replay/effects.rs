@@ -67,6 +67,7 @@ pub(super) fn receipt(tool: &ToolDefinition, result: &ToolExecutionResult) -> Op
             }
             "tool-agent__spawn" | "tool-agent__send" | "tool-agent__answer"
             | "tool-agent__stop" => (value, AGENT_RECEIPT_FIELDS),
+            "native.session__send" => (value, &["as", "message_id", "delivery", "session_id"]),
             "native.schedule_create" | "native.schedule_edit" => {
                 (value, &["id", "revision", "status", "deleted"])
             }

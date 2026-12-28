@@ -22,6 +22,7 @@ pub(super) fn eligible(definition: &ToolDefinition) -> bool {
             .starts_with(super::WORKFLOW_TOOL_ID_PREFIX)
         && !(definition.origin == crate::tools::types::ToolOrigin::Builtin
             && (crate::tools::native::is_agent_control(&definition.name)
+                || crate::tools::native::session::NAMES.contains(&definition.name.as_str())
                 || crate::tools::native::fleet::NAMES.contains(&definition.name.as_str())
                 || crate::tools::native::is_domain_control(&definition.name)))
 }

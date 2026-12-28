@@ -143,7 +143,9 @@ pub fn message_task_kind(
     }
     Ok(match message.source {
         UserSource::Human => Some(TaskProvenanceKind::Human),
-        UserSource::Agent { .. } => Some(TaskProvenanceKind::Delegated),
+        UserSource::Agent { .. } | UserSource::Session { .. } => {
+            Some(TaskProvenanceKind::Delegated)
+        }
         UserSource::Fleet if verified_fleet(&message.id)? => Some(TaskProvenanceKind::Delegated),
         _ => None,
     })

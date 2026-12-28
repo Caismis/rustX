@@ -639,7 +639,11 @@ fn translate_piece<'a>(
     Ok(match request.messages[index].view() {
         ModelMessageView::User(user) => Piece::Message(Some(WireRequestMessage {
             role: "user",
-            content: translate_user_content(user, &request.images)?,
+            content: translate_user_content(
+                user,
+                &request.images,
+                crate::model::adapter::peer_origin(&request.messages[index]),
+            )?,
         })),
         ModelMessageView::Assistant(assistant) => {
             let continuation = match &request.continuation {
@@ -864,7 +868,11 @@ fn translate_messages(
         match block.view() {
             ModelMessageView::User(user) => {
                 flush_tool_results(&mut pending_tool_results, &mut messages);
-                let content = translate_user_content(user, &request.images)?;
+                let content = translate_user_content(
+                    user,
+                    &request.images,
+                    crate::model::adapter::peer_origin(block),
+                )?;
                 messages.push(WireRequestMessage {
                     role: "user",
                     content,
@@ -929,8 +937,15 @@ fn translate_messages(
 fn translate_user_content<'a>(
     user: &'a [UserContentBlock],
     images: &crate::model::images::ResolvedImages,
+    origin: Option<String>,
 ) -> Result<Vec<WireBlock<'a>>, ModelError> {
     let mut content = Vec::new();
+    if let Some(text) = origin {
+        content.push(WireBlock::Text(WireTextBlock {
+            r#type: "text",
+            text: Cow::Owned(text),
+        }));
+    }
     for user_content in user {
         #[cfg(feature = "issue-387-profile")]
         crate::model::adapter::profile::block();

@@ -12,7 +12,7 @@ import { ToolsPage } from '../src/app/settings/tools/ToolsPage';
 import { EffectiveTools } from '../src/app/settings/tools/EffectiveTools';
 import { AgentEditor } from '../src/app/resources/subagents/AgentEditor';
 import { cfg3Effective, cfg3Source } from './cfg3-data';
-import type { AgentInspection, RuntimeLayer, SourceScope, SourceSettings } from '../../protocol/app-server/v105';
+import type { AgentInspection, RuntimeLayer, SourceScope, SourceSettings } from '../../protocol/app-server/v106';
 import { chooseOption, confirmAction, renderEditor, sameRevision } from './settings-harness';
 import type { WriteOutcome } from '../src/app/settings/machines/port';
 import { act } from '@testing-library/react';

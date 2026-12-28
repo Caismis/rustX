@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CheckIcon, CopyIcon, MessagesSquareIcon, PlusIcon, SearchIcon } from 'lucide-react';
 import { fleetWrite } from './fleetWrite';
-import type { Fleet, FleetTask, FleetTaskRequest, FleetTaskResult, FleetTaskStatus } from '../../../protocol/app-server/v105';
+import type { Fleet, FleetTask, FleetTaskRequest, FleetTaskResult, FleetTaskStatus } from '../../../protocol/app-server/v106';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';

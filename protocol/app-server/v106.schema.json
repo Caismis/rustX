@@ -8164,6 +8164,31 @@
           "additionalProperties": false
         },
         {
+          "description": "An ordinary peer. The address identifies the sender, never authority.",
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "name"
+              ]
+            }
+          },
+          "required": [
+            "session"
+          ],
+          "additionalProperties": false
+        },
+        {
           "description": "The fleet/control plane.",
           "type": "string",
           "const": "fleet"
@@ -10041,6 +10066,63 @@
     },
     "MethodResult": {
       "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PeerStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "peer_status"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "$ref": "#/$defs/PeerStatus"
+            },
+            "type": {
+              "type": "string",
+              "const": "peer_inbox"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "status"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "receipt": {
+              "$ref": "#/$defs/PeerReceipt"
+            },
+            "type": {
+              "type": "string",
+              "const": "peer_reply"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "receipt"
+          ]
+        },
         {
           "type": "object",
           "properties": {
@@ -12910,6 +12992,112 @@
         }
       ]
     },
+    "PeerStatus": {
+      "type": "object",
+      "properties": {
+        "conversation_id": {
+          "$ref": "#/$defs/ConversationId"
+        },
+        "address": {
+          "type": "string"
+        },
+        "replies_only": {
+          "type": "boolean"
+        },
+        "peers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PeerContact"
+          }
+        }
+      },
+      "required": [
+        "conversation_id",
+        "address",
+        "replies_only",
+        "peers"
+      ]
+    },
+    "PeerContact": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "may": {
+          "$ref": "#/$defs/Access"
+        },
+        "source_session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_conversation_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConversationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session_id",
+        "may"
+      ]
+    },
+    "Access": {
+      "type": "string",
+      "enum": [
+        "start",
+        "reply"
+      ]
+    },
+    "SessionId": {
+      "type": "string",
+      "pattern": "^ses_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "PeerReceipt": {
+      "type": "object",
+      "properties": {
+        "as": {
+          "$ref": "#/$defs/Kind"
+        },
+        "message_id": {
+          "type": "string"
+        },
+        "delivery": {
+          "$ref": "#/$defs/Delivery"
+        }
+      },
+      "required": [
+        "as",
+        "message_id",
+        "delivery"
+      ]
+    },
+    "Kind": {
+      "type": "string",
+      "enum": [
+        "message",
+        "reply"
+      ]
+    },
+    "Delivery": {
+      "type": "string",
+      "enum": [
+        "accepted",
+        "queued",
+        "steered"
+      ]
+    },
     "FleetOutcome": {
       "type": "object",
       "properties": {
@@ -13108,10 +13296,6 @@
         "creator_session",
         "created_at_ms"
       ]
-    },
-    "SessionId": {
-      "type": "string",
-      "pattern": "^ses_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     },
     "Fleet": {
       "type": "object",
@@ -22239,6 +22423,16 @@
     "RuntimeClientMessageDescriptor": {
       "type": "object",
       "properties": {
+        "peer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeClientPeer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "source_label": {
           "type": [
             "string",
@@ -22358,6 +22552,22 @@
         "tool_calls",
         "content",
         "collections"
+      ]
+    },
+    "RuntimeClientPeer": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "name"
       ]
     },
     "RuntimeClientAttempt": {
@@ -29468,6 +29678,16 @@
     "DescriptorDelta": {
       "type": "object",
       "properties": {
+        "peer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Changed26"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "source_label": {
           "anyOf": [
             {
@@ -29481,7 +29701,7 @@
         "agent_id": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed26"
+              "$ref": "#/$defs/Changed27"
             },
             {
               "type": "null"
@@ -29511,7 +29731,7 @@
         "deliveries": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed27"
+              "$ref": "#/$defs/Changed28"
             },
             {
               "type": "null"
@@ -29531,7 +29751,7 @@
         "locator": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed28"
+              "$ref": "#/$defs/Changed29"
             },
             {
               "type": "null"
@@ -29637,7 +29857,7 @@
         "value": {
           "anyOf": [
             {
-              "$ref": "#/$defs/AgentId"
+              "$ref": "#/$defs/RuntimeClientPeer"
             },
             {
               "type": "null"
@@ -29653,7 +29873,7 @@
         "value": {
           "anyOf": [
             {
-              "$ref": "#/$defs/RuntimeClientDeliveryHead"
+              "$ref": "#/$defs/AgentId"
             },
             {
               "type": "null"
@@ -29664,6 +29884,22 @@
       "additionalProperties": false
     },
     "Changed28": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeClientDeliveryHead"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Changed29": {
       "type": "object",
       "properties": {
         "value": {
@@ -29715,7 +29951,7 @@
         "settings_evidence": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed29"
+              "$ref": "#/$defs/Changed30"
             },
             {
               "type": "null"
@@ -29725,7 +29961,7 @@
         "effective_plugins": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed30"
+              "$ref": "#/$defs/Changed31"
             },
             {
               "type": "null"
@@ -29735,7 +29971,7 @@
         "workflows": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed31"
+              "$ref": "#/$defs/Changed32"
             },
             {
               "type": "null"
@@ -29745,7 +29981,7 @@
         "conversation_id": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed32"
+              "$ref": "#/$defs/Changed33"
             },
             {
               "type": "null"
@@ -29765,7 +30001,7 @@
         "effective_approval_mode": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed33"
+              "$ref": "#/$defs/Changed34"
             },
             {
               "type": "null"
@@ -29775,7 +30011,7 @@
         "durability_failure": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed34"
+              "$ref": "#/$defs/Changed35"
             },
             {
               "type": "null"
@@ -29785,7 +30021,7 @@
         "trace": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed35"
+              "$ref": "#/$defs/Changed36"
             },
             {
               "type": "null"
@@ -29795,7 +30031,7 @@
         "attempt": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed36"
+              "$ref": "#/$defs/Changed37"
             },
             {
               "type": "null"
@@ -29805,7 +30041,7 @@
         "inbound": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed37"
+              "$ref": "#/$defs/Changed38"
             },
             {
               "type": "null"
@@ -29815,7 +30051,7 @@
         "context": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed38"
+              "$ref": "#/$defs/Changed39"
             },
             {
               "type": "null"
@@ -29825,7 +30061,7 @@
         "capabilities": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed39"
+              "$ref": "#/$defs/Changed40"
             },
             {
               "type": "null"
@@ -29835,7 +30071,7 @@
         "resources": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed40"
+              "$ref": "#/$defs/Changed41"
             },
             {
               "type": "null"
@@ -29845,7 +30081,7 @@
         "model": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed41"
+              "$ref": "#/$defs/Changed42"
             },
             {
               "type": "null"
@@ -29855,7 +30091,7 @@
         "model_status": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed42"
+              "$ref": "#/$defs/Changed43"
             },
             {
               "type": "null"
@@ -29865,7 +30101,7 @@
         "todos": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed43"
+              "$ref": "#/$defs/Changed44"
             },
             {
               "type": "null"
@@ -29875,7 +30111,7 @@
         "goal": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed44"
+              "$ref": "#/$defs/Changed45"
             },
             {
               "type": "null"
@@ -29965,7 +30201,7 @@
       },
       "additionalProperties": false
     },
-    "Changed29": {
+    "Changed30": {
       "type": "object",
       "properties": {
         "value": {
@@ -29977,7 +30213,7 @@
         "value"
       ]
     },
-    "Changed30": {
+    "Changed31": {
       "type": "object",
       "properties": {
         "value": {
@@ -29993,7 +30229,7 @@
       },
       "additionalProperties": false
     },
-    "Changed31": {
+    "Changed32": {
       "type": "object",
       "properties": {
         "value": {
@@ -30005,7 +30241,7 @@
         "value"
       ]
     },
-    "Changed32": {
+    "Changed33": {
       "type": "object",
       "properties": {
         "value": {
@@ -30017,7 +30253,7 @@
         "value"
       ]
     },
-    "Changed33": {
+    "Changed34": {
       "type": "object",
       "properties": {
         "value": {
@@ -30029,7 +30265,7 @@
         "value"
       ]
     },
-    "Changed34": {
+    "Changed35": {
       "type": "object",
       "properties": {
         "value": {
@@ -30045,7 +30281,7 @@
       },
       "additionalProperties": false
     },
-    "Changed35": {
+    "Changed36": {
       "type": "object",
       "properties": {
         "value": {
@@ -30057,7 +30293,7 @@
         "value"
       ]
     },
-    "Changed36": {
+    "Changed37": {
       "type": "object",
       "properties": {
         "value": {
@@ -30073,7 +30309,7 @@
       },
       "additionalProperties": false
     },
-    "Changed37": {
+    "Changed38": {
       "type": "object",
       "properties": {
         "value": {
@@ -30085,7 +30321,7 @@
         "value"
       ]
     },
-    "Changed38": {
+    "Changed39": {
       "type": "object",
       "properties": {
         "value": {
@@ -30097,7 +30333,7 @@
         "value"
       ]
     },
-    "Changed39": {
+    "Changed40": {
       "type": "object",
       "properties": {
         "value": {
@@ -30109,7 +30345,7 @@
         "value"
       ]
     },
-    "Changed40": {
+    "Changed41": {
       "type": "object",
       "properties": {
         "value": {
@@ -30121,7 +30357,7 @@
         "value"
       ]
     },
-    "Changed41": {
+    "Changed42": {
       "type": "object",
       "properties": {
         "value": {
@@ -30137,7 +30373,7 @@
       },
       "additionalProperties": false
     },
-    "Changed42": {
+    "Changed43": {
       "type": "object",
       "properties": {
         "value": {
@@ -30153,7 +30389,7 @@
       },
       "additionalProperties": false
     },
-    "Changed43": {
+    "Changed44": {
       "type": "object",
       "properties": {
         "value": {
@@ -30169,7 +30405,7 @@
       },
       "additionalProperties": false
     },
-    "Changed44": {
+    "Changed45": {
       "type": "object",
       "properties": {
         "value": {
@@ -39519,6 +39755,19 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "peer_uncertain"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "fleet_task_rejected"
             }
           },
@@ -39711,7 +39960,7 @@
               "const": "fs/changed"
             },
             "params": {
-              "$ref": "#/$defs/Changed45"
+              "$ref": "#/$defs/Changed46"
             }
           },
           "required": [
@@ -40122,7 +40371,7 @@
         "stderr"
       ]
     },
-    "Changed45": {
+    "Changed46": {
       "type": "object",
       "properties": {
         "watchId": {
@@ -43695,6 +43944,112 @@
               "additionalProperties": false,
               "required": [
                 "session_id"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "peer/status"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "$ref": "#/$defs/SessionId"
+                },
+                "addresses": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "session_id",
+                "addresses"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "peer/setInbox"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "$ref": "#/$defs/SessionId"
+                },
+                "address": {
+                  "type": "string"
+                },
+                "replies_only": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "session_id",
+                "address",
+                "replies_only"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "peer/reply"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "$ref": "#/$defs/SessionId"
+                },
+                "address": {
+                  "type": "string"
+                },
+                "target_address": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "request_id": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "session_id",
+                "address",
+                "target_address",
+                "message",
+                "request_id"
               ]
             }
           },

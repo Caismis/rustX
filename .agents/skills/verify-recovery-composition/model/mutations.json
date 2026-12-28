@@ -11,5 +11,13 @@
   ["lean:delivery_survives_reopen", "| settled => settled", "| settled => match settled with | .inlineResult => .notice | other => other"],
   ["lean:detach_selects_notice", "finish (detach .waiting) = .notice", "finish (detach .waiting) = .inlineResult"],
   ["RecoveryPreservesBudget", "!.offline = FALSE, !.terminal = TRUE", "!.offline = FALSE, !.terminal = TRUE, !.charged = 0"],
-  ["lean:reopen_preserves_budget", "{ a with route := finish a.route }", "{ a with route := finish a.route, charged := 0 }"]
+  ["lean:reopen_preserves_budget", "{ a with route := finish a.route }", "{ a with route := finish a.route, charged := 0 }"],
+  ["HoldUntilLookup", "!.peer.writer = FALSE", "!.peer.writer = FALSE, !.peer.held = IF p.receipts = {} THEN 0 ELSE @"],
+  ["lean:uncertainty_holds_reservation", "| _, _ => g", "| .uncertain _, .reserve => .writing\n  | _, _ => g"],
+  ["OneReply", "!.peer.writer = FALSE", "!.peer.writer = FALSE, !.peer.held = 0"],
+  ["LiveBinding", "p.writer /\\ p.live /\\ ~p.open", "p.writer /\\ ~p.open"],
+  ["AnswerAccess", "ReadAnswer == p.live /\\ p.open", "ReadAnswer == p.live /\\ (p.open \\/ p.held # 0)"],
+  ["lean:no_second_spend", ".admitted, .loseWriter => .uncertain true", ".admitted, .loseWriter => .available"],
+  ["lean:invalid_binding_blocks_commit", "if live then .admitted else g", ".admitted"],
+  ["lean:protected_answers", "live && openInbox", "live && (openInbox || !delivered _grant)"]
 ]

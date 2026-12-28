@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { ChevronDownIcon, SearchIcon } from 'lucide-react';
-import type { McpIcon } from '../../../../../protocol/app-server/v105';
+import type { McpIcon } from '../../../../../protocol/app-server/v106';
 import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';

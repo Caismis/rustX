@@ -336,7 +336,10 @@ impl SessionCatalog {
                     .sessions
                     .get(id)
                     .filter(|old| {
-                        self.published.is_some() && old.active_node == session.active_node
+                        self.published.is_some()
+                            && old.active_node == session.active_node
+                            && old.nodes.get(&old.active_node).map(|n| n.archived)
+                                == session.nodes.get(&session.active_node).map(|n| n.archived)
                     })
                     .map_or(next.generation, |old| old.ownership_generation);
                 (session.ownership_generation != generation).then(|| (id.clone(), generation))
@@ -366,7 +369,7 @@ impl SessionCatalog {
             .filter(|(id, old)| {
                 next.sessions
                     .get(*id)
-                    .is_none_or(|new| new.active_node != old.active_node)
+                    .is_none_or(|new| new.ownership_generation != old.ownership_generation)
             })
             .map(|(id, old)| (id.clone(), old.ownership_generation))
             .collect();

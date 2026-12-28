@@ -249,6 +249,7 @@ async fn deferred_groups_expose_only_admitted_members_under_their_real_names() {
     let groups = [
         ("jobs", "job_output"),
         ("agent", "agent__list"),
+        ("session", "session__list"),
         ("goal", "get_goal"),
         ("scheduler", "schedule_create"),
         ("todo", "todo_write"),
@@ -669,4 +670,72 @@ async fn exact_method_names_survive_stop_word_filtering() {
     let dir = directory([remote("lights", "on"), remote("lights", "off")]);
     let result = search(&dir, json!({"namespace":"mcp__lights","query":"on"})).await;
     assert_eq!(result["tools"][0]["name"], "mcp__lights__on");
+}
+
+#[tokio::test]
+async fn session_methods_expose_only_typed_peer_calls_and_validate_boundaries() {
+    let dir = directory(
+        crate::tools::native::session::definitions()
+            .map(|tool| ToolRegistration::plain(tool, Arc::new(NeverExecute))),
+    );
+    let hits = search(&dir, json!({"namespace":"session"})).await;
+    let tools = hits["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 3);
+    for (tool, name, fields) in [
+        (
+            &tools[0],
+            "session__answer",
+            ["entries?", "answers", "author", "truncated?"],
+        ),
+        (
+            &tools[1],
+            "session__list",
+            ["cursor?", "sessions", "may", "next?"],
+        ),
+        (
+            &tools[2],
+            "session__send",
+            ["message", "steer?", "message_id", "reply"],
+        ),
+    ] {
+        assert_eq!(tool["name"], name);
+        let signature = tool["signature"].as_str().unwrap();
+        for field in fields {
+            assert!(signature.contains(field), "{signature}");
+        }
+        assert!(!signature.contains("Promise<unknown>"));
+    }
+    assert_eq!(
+        search(&dir, json!({"namespace":"fleet"})).await,
+        json!({"tools":[]})
+    );
+    let (answer, _) = dir
+        .resolve(&["session__answer".into()], &cancel())
+        .await
+        .unwrap();
+    for entries in [json!(1), json!(100)] {
+        answer
+            .validated_arguments(&json!({"session_id":"known","entries":entries}), None)
+            .unwrap();
+    }
+    for entries in [json!(0), json!(101), json!(1.5), json!("1"), Value::Null] {
+        assert!(
+            answer
+                .validated_arguments(&json!({"session_id":"known","entries":entries}), None)
+                .is_err()
+        );
+    }
+    let (send, _) = dir
+        .resolve(&["session__send".into()], &cancel())
+        .await
+        .unwrap();
+    for field in ["sender", "operation_id", "grant", "wait", "target", "steer"] {
+        assert!(
+            send.validated_arguments(
+                &json!({"session_id":"known","message":"hi",(field):"forged"}),
+                None
+            )
+            .is_err()
+        );
+    }
 }

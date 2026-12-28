@@ -1,4 +1,4 @@
-import type { WorkflowInstanceView, WorkflowRunView, WorkflowRunId } from '../../../protocol/app-server/v105';
+import type { WorkflowInstanceView, WorkflowRunView, WorkflowRunId } from '../../../protocol/app-server/v106';
 
 export function workflowKey({ conversation_id, origin, invocation }: WorkflowRunId) {
   if (origin.type === 'scheduled') return JSON.stringify([conversation_id, ['scheduled', origin.start_id], invocation]);

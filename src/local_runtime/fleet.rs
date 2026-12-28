@@ -145,7 +145,7 @@ fn database(_: rusqlite::Error) -> String {
     "Fleet database unavailable".into()
 }
 
-fn open(path: &Path) -> Result<Connection, String> {
+pub(super) fn open(path: &Path) -> Result<Connection, String> {
     let db =
         Connection::open_with_flags(path, OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW)
             .map_err(database)?;

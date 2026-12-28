@@ -9,8 +9,9 @@ import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identit
 import { sameToolOccurrence } from '../../../../protocol/app-server/projection';
 import { statusIdentity } from '../../../../protocol/app-server/projection';
 import { pendingInbound, queueRows } from '../../bindings/composer-context';
-import { InboundDisclosure, isUserBubble } from './InboundMessage';
-import { AgentConversationContext } from './subagent-context';
+import { PeerProvider } from './PeerSession';
+import { InboundDisclosure, isUserBubble, PeerMessage } from './InboundMessage';
+import { AgentConversationContext, useSubagents } from './subagent-context';
 import { toolCard } from '../../bindings/tools';
 import { useConversationPreferences } from '../conversation-preferences';
 import { LiveContinuation } from './LiveContinuation';
@@ -26,7 +27,7 @@ import { StepGroup, type StepActivity } from '../../presentation/agent/StepGroup
 import { TurnError } from '../../presentation/agent/TurnError';
 import { PausedStatus, RunningStatus } from '../../presentation/agent/RunningStatus';
 import { TurnProcess } from '../../presentation/agent/TurnProcess';
-import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v105';
+import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v106';
 import { conversation } from '../../bindings/projection';
 import { agentStatusPlacement, isContextInjection, isRoutineStatus, statusesAt } from '../../bindings/agent-status';
 import { TranscriptContinuation } from './TranscriptContinuation';
@@ -55,7 +56,7 @@ import { AssistantMarkdown } from '../../presentation/markdown/AssistantMarkdown
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
 import { FileLinks, FileMentionsContext, producedFileMentions, type MarkdownFileMentions } from '../../presentation/markdown/FileLinks';
 import { useFlowHidden } from '../../presentation/agent/flow-motion';
-import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v105';
+import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v106';
 import { UserMessageEditor, UserMessageVersions, type UserMessageVersionLabels } from './UserMessageVersions';
 import { useUserMessageEdit, type UserMessageHistory } from './user-message-edit';
 import type { ResponseRetry } from './response-retry';
@@ -635,7 +636,27 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       suffix={value.placement === 'steering' && pendingLabel(!!value.sendingInputId)}
       other={<UserMessage actions={<div className={turnTailCss.actions} data-clock="start"><CopyMessage messageId={value.messageId} text={text}/></div>} label={tx('agent:message.your-message')} attachments={files.length ? files : undefined}>{text !== '' ? <div className="whitespace-pre-wrap wrap-anywhere">{text}</div> : undefined}</UserMessage>}/></div>;
   };
-  return <McpToolsProvider capabilities={snapshot.capabilities}><ToolDisclosureContext.Provider value={toolDisclosure}><div className={chatCss.column} data-chat-motion="" aria-label={tx('agent:agent-transcript.canonical-conversation')}>
+  const scope = useSubagents();
+  const inherited = new Set<string>();
+  const through = BigInt(page.inherited_through ?? 0);
+  const addresses: string[] = [];
+  for (const { cursor, item } of entries) {
+    if (item.type !== 'message' || item.message.role !== 'user') continue;
+    const { source, id } = item.message;
+    if (typeof source !== 'object' || !('session' in source)) continue;
+    if (BigInt(cursor) <= through) inherited.add(id);
+    else addresses.push(source.session.session_id);
+  }
+  for (const descriptor of descriptors) {
+    if (!descriptor.peer || !descriptor.identity) continue;
+    const cursor = descriptorTranscriptPosition(descriptor, entries, page);
+    if (through && (cursor == null || BigInt(cursor) <= through)) inherited.add(descriptor.identity);
+    else addresses.push(descriptor.peer.session_id);
+  }
+  for (const message of pendingMessages) {
+    if (message.role === 'user' && typeof message.source === 'object' && 'session' in message.source) addresses.push(message.source.session.session_id);
+  }
+  const content = <McpToolsProvider capabilities={snapshot.capabilities}><ToolDisclosureContext.Provider value={toolDisclosure}><div className={chatCss.column} data-chat-motion="" aria-label={tx('agent:agent-transcript.canonical-conversation')}>
     {!retrying && !history?.initialLoading && history?.page.next_cursor != null && <div className={chatCss.older}><button type="button" disabled={history.loading || !loadEarlier} onClick={loadEarlier}>
       <span aria-hidden={history.loading || undefined} className={history.loading ? chatCss.historyHidden : undefined}>{tx('agent:agent-transcript.load-earlier')}</span>
       <span aria-hidden={!history.loading || undefined} className={history.loading ? undefined : chatCss.historyHidden}>{tx('agent:agent-transcript.loading-earlier')}</span>
@@ -793,6 +814,9 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     {retrying && <RunningStatus/>}
     {runningAttempt && (pause ? <PausedStatus label={pause}/> : <RunningStatus key={attemptOwnerKey({conversation_id:snapshot.conversation_id,...runningAttempt})} startTime={startTime !== undefined && Number.isFinite(startTime) ? startTime : undefined}/>)}
   </div><div className={chatCss.turnSpacer} data-chat-turn-spacer="" aria-hidden="true"/></ToolDisclosureContext.Provider></McpToolsProvider>;
+  return scope?.sessionId && !receiver && !scope.selected
+    ? <PeerProvider client={scope.client} sessionId={scope.sessionId} conversationId={snapshot.conversation_id} inherited={inherited} addresses={addresses}>{content}</PeerProvider>
+    : content;
 }
 
 function StoppedActions({ id, blocks, time }: { id?: string | null; blocks: readonly (UserContentBlock | AssistantContentBlock | InFlightBlock)[]; time?: string | null }) {
@@ -826,12 +850,14 @@ function DescriptorContent({ descriptor, stopped, editor, actions }: { descripto
   if (descriptor.role === 'user' && descriptor.source_label && descriptor.source_label !== 'human') {
     const parent = !!descriptor.agent_id && descriptor.agent_id === receiver?.parent_agent_id;
     const label = parent ? tx('inbound:parent') : descriptor.agent_id ? tx('common:subagents.message', { name: descriptor.agent_id }) : undefined;
-    const disclosure = <InboundDisclosure source={descriptor.source_label} inbound={descriptor.inbound} label={label}>
+    const content = <>
       {blocks ? <Content blocks={blocks} markdown/> : <SourceContent explicit bindings={bindings} owned={source?.owned ?? (() => false)} read={source ? read : undefined} presentationOwner={presentation?.owner}>
         {text => <><MarkdownText text={text}/>{parent && !hasBlocks && <CopyMessage text={text}/>}</>}
       </SourceContent>}
       <BlockPages pages={native.pages}/>
-    </InboundDisclosure>;
+    </>;
+    if (descriptor.peer) return <PeerMessage peer={descriptor.peer} messageId={descriptor.identity}>{content}</PeerMessage>;
+    const disclosure = <InboundDisclosure source={descriptor.source_label} inbound={descriptor.inbound} label={label}>{content}</InboundDisclosure>;
     return parent ? <article aria-label={tx('common:subagents.parent-message')}>
       {disclosure}
       {source && hasBlocks && <CopyMessage text={current => originalMessageText(source, request, current)}/>}

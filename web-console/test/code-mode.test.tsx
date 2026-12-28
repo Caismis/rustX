@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v105';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v106';
 import { ToolFileLinks } from '../src/app/workbench-previews';
 import { nativeTool } from './native-tool-cases';
 import { Tool } from '../src/app/agent/Tool';
@@ -48,4 +48,23 @@ it('identifies an external child Read by the parent and recorded sequence', () =
   fireEvent.keyDown(screen.getByRole('button', { name: /Code Mode.*Waiting for a tool/, expanded: false }), { key: 'Enter' });
   fireEvent.click(screen.getByTitle(path));
   expect(open).toHaveBeenCalledWith(expect.objectContaining({ path }), expect.objectContaining({ occurrence: script.occurrence, child_sequence: 7 }));
+});
+
+it('keeps peer delivery and query provenance visible without expanding raw JSON', () => {
+  const rows = [
+    ['send', { as: 'reply', message_id: 'msg_B', session_id: 'ses_B', delivery: 'queued' }],
+    ['answer', { state: 'working', answers: [] }],
+    ['answer', { state: 'idle', answers: [{ at: 1000, author: { kind: 'session', session_id: 'ses_C' }, text: 'Earlier result', truncated: true }] }],
+  ] as const;
+  render(<Tool tool={{ ...script, code_mode: { total: rows.length, children: rows.map(([method, value], index) => ({
+    sequence: index + 1, tool_id: 'native.session__' + method, name: 'session__' + method, arguments: '{}',
+    state: { type: 'settled', status: { type: 'success' } }, result: { duration_ms: '2', status: { type: 'success' }, content: [{ type: 'json', value }] },
+  })) } }}/>);
+  fireEvent.click(screen.getByRole('button', { name: /Code Mode.*Waiting for a tool/ }));
+  const list = screen.getByRole('list', { name: 'Child calls' });
+  expect(list.textContent).toContain('Reply · Queued · ses_B · msg_B');
+  expect(list.textContent).toContain('Working · No final answers in this window.');
+  expect(list.textContent).toContain('Preceding input · ses_C · Truncated');
+  expect(list.querySelector('time')?.dateTime).toBe('1970-01-01T00:00:01.000Z');
+  expect(list.textContent).toContain('Earlier result');
 });

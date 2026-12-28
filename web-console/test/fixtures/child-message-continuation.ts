@@ -1,4 +1,4 @@
-import type { MessageBlock } from '../../../protocol/app-server/v105';
+import type { MessageBlock } from '../../../protocol/app-server/v106';
 import { childConversation, type Server } from '../fixture';
 
 /** Hold a real continuation while the resident Child Chat changes visibility. */

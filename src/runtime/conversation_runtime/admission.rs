@@ -856,16 +856,10 @@ impl RuntimeInner {
             provenance,
             AttemptProvenance::RecoveredStop(_) | AttemptProvenance::RecoveredTools(_)
         ) {
-            match crate::tools::native::fleet::FleetTools::capture(
-                &self.role,
-                &self.tool_runtime,
-                &attempt_id,
-            )
-            .and_then(|tools| tools.map(|tools| capability.with_fleet(tools)).transpose())
-            {
+            match capability.with_collaboration(&self.role, &self.tool_runtime, &attempt_id) {
                 Ok(Some(snapshot)) => capability = Arc::new(snapshot),
                 Ok(None) => {}
-                Err(error) => eprintln!("Fleet tools unavailable: {error}"),
+                Err(error) => eprintln!("Collaboration tools unavailable: {error}"),
             }
         }
         Arc::make_mut(&mut capability).restrict_code_mode();
@@ -1077,6 +1071,94 @@ impl ConversationRuntime {
         self.finish_vetted(vetted.as_ref(), result)
     }
 
+    pub(crate) fn current_peer_attempt(&self) -> Option<AttemptId> {
+        self.inner
+            .lock_state()
+            .foreground
+            .slot
+            .as_attempt()
+            .map(|a| a.attempt_id.clone())
+    }
+
+    pub(crate) fn peer_answers(
+        &self,
+        entries: usize,
+        bytes: usize,
+    ) -> Result<Vec<rustx_durable::PeerAnswer>, String> {
+        self.inner
+            .store
+            .peer_answers(entries, bytes)
+            .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn lookup_peer(
+        &self,
+        key: &str,
+    ) -> Result<Option<rustx_durable::PeerReceipt>, String> {
+        self.inner.store.lookup_peer(key).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn accept_peer(
+        &self,
+        key: &str,
+        session_id: &str,
+        name: &str,
+        text: &str,
+        expected: Option<&AttemptId>,
+    ) -> Result<rustx_durable::PeerReceipt, String> {
+        let state = self.inner.lock_state();
+        let content = vec![UserContentBlock::Text(crate::message::content::TextBlock {
+            text: text.to_owned(),
+        })];
+        let _permission = self
+            .allow_inbound(&state, SemanticInboundClass::Ordinary, &content)
+            .map_err(|e| e.to_string())?;
+        let steering = self
+            .inner
+            .mailbox
+            .steering
+            .lock()
+            .expect("steering admission");
+        let steer =
+            expected.is_some()
+                && steering.open
+                && steering.active.as_ref() == expected
+                && !state.foreground.slot.steering_blocked()
+                && state.foreground.slot.as_attempt().is_some_and(|a| {
+                    Some(&a.attempt_id) == expected && !a.cancellation.is_cancelled()
+                });
+        let draft = InboundDraft {
+            message_id: None,
+            source: UserSource::Session {
+                session_id: session_id.into(),
+                name: name.into(),
+            },
+            kind: InboundKind::Message,
+            content,
+            timestamp: self.inner.clock.now(),
+            correlation: Some(key.into()),
+        };
+        let accepted = self
+            .inner
+            .mailbox
+            .accept_pending(|| {
+                self.inner
+                    .store
+                    .accept_peer(draft, expected.filter(|_| steer).cloned())
+            })
+            .map_err(|e| e.to_string())?;
+        if accepted.retried {
+            return self
+                .lookup_peer(key)?
+                .ok_or_else(|| "peer receipt unavailable".into());
+        }
+        Ok(rustx_durable::PeerReceipt {
+            message_id: accepted.message_id,
+            inbound_sequence: accepted.sequence,
+            steering: accepted.message.kind == InboundKind::Message,
+        })
+    }
+
     pub(crate) fn lookup_fleet(
         &self,
         key: &str,
@@ -1124,7 +1206,7 @@ impl ConversationRuntime {
         class: SemanticInboundClass,
         correlation: Option<String>,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
-        if source == UserSource::Fleet {
+        if matches!(source, UserSource::Fleet | UserSource::Session { .. }) {
             return Err(InboundAdmissionError::InvalidInputId);
         }
         if content.is_empty() {
@@ -1260,7 +1342,7 @@ impl ConversationRuntime {
         kind: InboundKind,
         correlation: Option<String>,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
-        if source == UserSource::Fleet {
+        if matches!(source, UserSource::Fleet | UserSource::Session { .. }) {
             return Err(InboundAdmissionError::InvalidInputId);
         }
         let permission = self.allow_inbound(state, class, &content)?;

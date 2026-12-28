@@ -1,5 +1,5 @@
 import { checkpointReadCutKey } from './content-identity.ts';
-import type {CheckpointReadCut,CheckpointValueChunk,TraceFieldSource} from './v105.ts';
+import type {CheckpointReadCut,CheckpointValueChunk,TraceFieldSource} from './v106.ts';
 
 export type TraceValueField=Extract<TraceFieldSource,{type:'value'}>;
 export type TraceValueSelector=Pick<TraceValueField,'domain'|'item_offset'|'path'>;

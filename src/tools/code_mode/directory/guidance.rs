@@ -89,13 +89,13 @@ impl Directory {
     ) -> CodeModeDirectory {
         let direct = declared.iter().map(|tool| &tool.id).collect();
         let expired = snapshot
-            .fleet
+            .collaboration
             .as_ref()
-            .is_some_and(|grant| !grant.current());
+            .and_then(crate::capabilities::Collaboration::expired_namespace);
         guidance(
-            snapshot.script_definitions().filter(|definition| {
-                !expired || !crate::tools::native::fleet::NAMES.contains(&definition.name.as_str())
-            }),
+            snapshot
+                .script_definitions()
+                .filter(|definition| expired != Some(names::group(definition))),
             pending_grants(snapshot).map(source_entry),
             &direct,
         )

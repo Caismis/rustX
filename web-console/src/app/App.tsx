@@ -12,6 +12,7 @@ import { PreviewContentCache } from '../client/preview-content';
 import { DetachedFirstSubmissions } from './new-conversation/DetachedFirstSubmissions';
 import { useTranslation } from '../locale/react';
 import { SettingsNavigationFeedback } from './settings/SettingsNavigationFeedback';
+import { PeerNavigation } from './agent/PeerSession';
 import { ConversationHeader } from './agent/ConversationHeader';
 import { SessionPanelProvider } from './agent/session-panel-state';
 import { BtwPanel } from './agent/BtwPanel';
@@ -42,7 +43,7 @@ import { navigationPreferencesKey, readNavigationPreferences, restoreRoute, resu
 import { RecentInactiveViews, recentViewSnapshot } from './navigation/recent-views';
 import { SessionPins } from '../workspaces/session-pins';
 import type { AppServerClient } from '../client/app-server';
-import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v105';
+import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v106';
 import { CommandPanel, type CommandRequest } from './commands/CommandPanel';
 import { type ResponseAction } from './commands/native';
 import { available, commands } from './commands/registry';
@@ -460,7 +461,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     {managerOpen && manager && catalog && <WorkspaceManager key={manager.key} current={manager.current} panel={manager.panel} showPanel={() => setManager({...manager,panel:true})} request={manager.request} host={workspaceHost} associations={associations} rows={catalog.workspaces} active={selected ? associatedWorkspace : undefined}
       setup={(id, preview) => setSetup({ id, preview, authorityId: catalog.authorityId })}
       close={() => setManager(undefined)} removed={id => { if (center.kind === 'new-conversation' && center.workspaceId === id) shell.send({ type: 'DRAFT' }); }} />}
-    <div className="primary-page" hidden={!conversationVisible} inert={!conversationVisible}><FileLinks.Provider value={file => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line); }}><SessionPanelProvider><section className={`session-panel ${conversationCss.root}`} data-phase={activeSessionId ? 'active' : 'hero'} data-shell-route={center.kind} id="session-view" role="region" aria-labelledby={activeSessionId ? 'session-title' : undefined} aria-label={activeSessionId ? undefined : tx('agent:conversation-header.product-title')}>
+    <div className="primary-page" hidden={!conversationVisible} inert={!conversationVisible}><FileLinks.Provider value={file => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line); }}><PeerNavigation value={(id, conversationId) => open(id, undefined, undefined, { conversationId })}><SessionPanelProvider><section className={`session-panel ${conversationCss.root}`} data-phase={activeSessionId ? 'active' : 'hero'} data-shell-route={center.kind} id="session-view" role="region" aria-labelledby={activeSessionId ? 'session-title' : undefined} aria-label={activeSessionId ? undefined : tx('agent:conversation-header.product-title')}>
       <ConversationHeader openFleets={() => shell.send({ type: 'FLEETS' })} host={workspaceHost} authority={workspaceAuthority} client={client} sessionId={activeSessionId} summary={activeSummary} view={view} authorityRevision={state.authorityRevision}
         connected={connected} attached={attached} commandOpen={commandOpen}
         previewToggle={previews.mode === 'collapsed' && <>{sideQuestionAvailable && <Button variant="ghost" size="sm" className={conversationCss.iconButton} data-side-question-toggle aria-label={tx('agent:btw.title')} title={tx('agent:btw.title')} onClick={openSideQuestion}><IconQuestionOutline14/></Button>}<Button variant="ghost" size="sm" className={conversationCss.iconButton} data-preview-toggle aria-label={tx(previews.workspace ? 'artifacts:workspace.reopen' : 'artifacts:workbench.toggle')} title={tx('artifacts:workbench.toggle')} aria-expanded={false} onClick={event => { previewOpener.current = event.currentTarget; if (previews.workspace) previewOwner.reveal(); else previewOwner.showWorkbench(); setPreviewFocus(value => value + 1); }}><IconPanelLeftOutline16 className={conversationCss.mirrored} /></Button></>} invokeCommand={invokeCommand}
@@ -538,7 +539,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         close={() => shell.send({ type: 'COMMAND.CLOSE', command })}
         navigate={choice => { if (!commandCurrent() || command.route.kind !== 'session') return; shell.send({ type: 'OPEN', destination: choice.kind === 'node' ? { ...choice, sessionId: command.route.sessionId } : { kind: 'transition', sessionId: command.route.sessionId, action: choice.action, selection: choice.selection } }); }} />}
 
-    </section></SessionPanelProvider></FileLinks.Provider></div>
+    </section></SessionPanelProvider></PeerNavigation></FileLinks.Provider></div>
   </AppFrame></NavigationGuardProvider></ChangesReviewContext></PreviewContext></SubagentScope></TaskNavigationProvider></ToolFileLinks.Provider>
   </WorkspaceActions>;
 }

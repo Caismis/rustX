@@ -8,7 +8,6 @@ use crate::runtime::local_storage::ProductRoot;
 use crate::tools::executor::{
     ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry,
 };
-use crate::tools::runtime::ConversationToolRuntime;
 use crate::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolInvocation, ToolInvocationId, ToolOrigin,
     ToolReplayPolicy,
@@ -63,17 +62,10 @@ pub(crate) struct FleetTools {
 
 impl FleetTools {
     pub(crate) fn capture(
-        role: &crate::runtime::conversation_runtime::ConversationRole,
-        runtime: &ConversationToolRuntime,
+        binding: &FleetBinding,
+        conversation: &ConversationId,
         attempt: &AttemptId,
     ) -> Result<Option<Self>, String> {
-        if !role.is_root() {
-            return Ok(None);
-        }
-        let Some(binding) = runtime.fleet.get() else {
-            return Ok(None);
-        };
-        let conversation = runtime.conversation_id();
         let Some(grant) = fleet::authority(&binding.root, &binding.session, conversation)? else {
             return Ok(None);
         };

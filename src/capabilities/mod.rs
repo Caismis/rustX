@@ -51,6 +51,7 @@ pub(crate) use rustx_types::capabilities::error;
 pub use rustx_types::capabilities::selected;
 pub mod selection;
 mod snapshot;
+pub(crate) use snapshot::Collaboration;
 mod tools;
 pub(crate) use tools::inspect_profile;
 #[cfg(test)]

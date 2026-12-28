@@ -3,7 +3,7 @@ import type {
   CheckpointReadCut,
   TraceRecord,
   WorkflowRunId,
-} from '../../../../../protocol/app-server/v105';
+} from '../../../../../protocol/app-server/v106';
 import type { AppServerClient } from '../../../client/app-server';
 import { TraceScopeReplacedError } from '../../../client/errors';
 import type { TraceFieldReader } from '../../../client/trace';

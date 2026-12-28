@@ -1953,6 +1953,11 @@ fn translate_message<'a>(
     let translated = match block.view() {
         ModelMessageView::User(user) => {
             let mut content = Vec::with_capacity(user.len());
+            if let Some(origin) = crate::model::adapter::peer_origin(block) {
+                content.push(WirePart::Text {
+                    text: Cow::Owned(origin),
+                });
+            }
             for block in user {
                 #[cfg(feature = "issue-387-profile")]
                 crate::model::adapter::profile::block();

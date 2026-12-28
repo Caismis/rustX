@@ -1013,6 +1013,8 @@ impl AppServerConnection {
                 | Method::SessionName { .. }
                 | Method::FleetTask { .. }
                 | Method::FleetCard { .. }
+                | Method::PeerSetInbox { .. }
+                | Method::PeerReply { .. }
                 | Method::FleetCommand { .. }
                 | Method::FleetCleanupSession { .. }
                 | Method::SessionDelete { .. }

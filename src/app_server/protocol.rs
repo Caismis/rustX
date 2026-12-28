@@ -37,7 +37,7 @@ mod job_timeout {
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 105;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 106;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -819,6 +819,25 @@ pub enum Method {
     ServerDiagnostics {},
     #[serde(rename = "session/exportPrepare")]
     SessionExportPrepare { session_id: SessionId },
+    #[serde(rename = "peer/status")]
+    PeerStatus {
+        session_id: SessionId,
+        addresses: Vec<String>,
+    },
+    #[serde(rename = "peer/setInbox")]
+    PeerSetInbox {
+        session_id: SessionId,
+        address: String,
+        replies_only: bool,
+    },
+    #[serde(rename = "peer/reply")]
+    PeerReply {
+        session_id: SessionId,
+        address: String,
+        target_address: String,
+        message: String,
+        request_id: String,
+    },
     #[serde(rename = "fleet/receipt")]
     FleetReceipt {
         command: crate::local_runtime::fleet::FleetCommand,
@@ -1621,6 +1640,7 @@ impl Method {
             | Self::ServerInfo { .. }
             | Self::ServerDiagnostics { .. }
             | Self::FleetReceipt { .. }
+            | Self::PeerStatus { .. }
             | Self::FleetList { .. }
             | Self::FleetResources { .. }
             | Self::FleetBoard { .. }
@@ -1732,6 +1752,8 @@ impl Method {
             | Self::SessionBranch { .. }
             | Self::FleetTask { .. }
             | Self::FleetCard { .. }
+            | Self::PeerReply { .. }
+            | Self::PeerSetInbox { .. }
             | Self::FleetCommand { .. }
             | Self::FleetCleanupSession { .. }
             | Self::SessionDelete { .. }
@@ -1896,6 +1918,7 @@ pub enum ErrorData {
         reason: super::host_upload::HostUploadRefusal,
     },
     ResyncRequired,
+    PeerUncertain,
     FleetTaskRejected,
     OperationFailed,
 }
@@ -2068,6 +2091,9 @@ pub struct ArtifactPage {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MethodResult {
+    PeerStatus { status: Option<crate::local_runtime::peer::PeerStatus> },
+    PeerInbox { status: crate::local_runtime::peer::PeerStatus },
+    PeerReply { receipt: crate::local_runtime::peer::PeerReceipt },
     FleetReceipt { outcome: Option<crate::local_runtime::fleet::FleetOutcome> },
     FleetResources { page: crate::local_runtime::session_runtime_manager::resources::ResourcePage },
     Fleets { fleets: Vec<crate::local_runtime::fleet::Fleet>, next: Option<String> },

@@ -30,6 +30,7 @@ pub const fn user_source_label(source: &UserSource) -> &'static str {
     match source {
         UserSource::Human => "human",
         UserSource::Agent { .. } => "agent",
+        UserSource::Session { .. } => "session",
         UserSource::Fleet => "fleet",
         UserSource::ExternalSystem => "external_system",
         UserSource::Runtime => "runtime",

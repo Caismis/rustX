@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Modal } from '../../presentation/primitives/Modal';
 import { useSubagents } from '../agent/subagent-context';
 import { sourceLabel, triggerLabel } from '../../bindings/inbound-labels';
-import type { ConversationReadCut1, PendingInboundRef, UserContentBlock, UserInputBlock } from '../../../../protocol/app-server/v105';
+import type { ConversationReadCut1, PendingInboundRef, UserContentBlock, UserInputBlock } from '../../../../protocol/app-server/v106';
 import { contentPreview, type InboundRow } from '../../bindings/composer-context';
 import type { InboundControlOutcome, SessionView, Submission } from '../../client/contracts';
 import type { UploadAttachmentKey, UploadedAttachmentMetadata } from '../../client/session-uploads';
@@ -163,7 +163,8 @@ function QueueSource({ row, inspection }: { row: InboundRow; inspection?: Inspec
  const scope = useSubagents();
  const [open, setOpen] = useState(false);
  const { message, delivery } = row;
- const source = sourceLabel(tx, message, delivery?.trigger);
+ const label = sourceLabel(tx, message, delivery?.trigger);
+ const source = typeof message.source === 'object' && 'session' in message.source ? tx('inbound:queued') + ' · ' + label : label;
  const agentId = typeof message.source === 'object' && 'agent' in message.source ? message.source.agent.agent_id : undefined;
  const agent = scope?.agents.find(value => value.agent_id === agentId);
  const trigger = delivery ? triggerLabel(tx, delivery.trigger) : undefined;

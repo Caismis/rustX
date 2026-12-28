@@ -5,6 +5,7 @@ use std::slice::from_ref;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+mod peers;
 mod recursive;
 
 async fn create(
