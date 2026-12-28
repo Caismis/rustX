@@ -528,6 +528,18 @@ fn directory_changes(
     current: &CodeModeDirectory,
 ) -> Vec<CodeModeChange> {
     let mut changes = Vec::new();
+    for name in current.withdrawn.difference(&previous.withdrawn) {
+        changes.push(CodeModeChange::WithdrawnDirect { name: name.clone() });
+    }
+    for name in previous.withdrawn.difference(&current.withdrawn) {
+        changes.push(CodeModeChange::RestoredDirect { name: name.clone() });
+    }
+    for name in previous.pending.difference(&current.pending) {
+        changes.push(CodeModeChange::CancelledDirect { name: name.clone() });
+    }
+    for name in current.pending.difference(&previous.pending) {
+        changes.push(CodeModeChange::PendingDirect { name: name.clone() });
+    }
     for name in previous.namespaces.keys() {
         if !current.namespaces.contains_key(name) {
             changes.push(CodeModeChange::RemovedNamespace { name: name.clone() });
@@ -571,6 +583,33 @@ fn directory_changes(
         changes.push(CodeModeChange::Omitted {
             omitted: current.omitted,
         });
+    }
+    for entry in &previous.skills {
+        if current
+            .skills
+            .binary_search_by(|new| new.name.cmp(&entry.name))
+            .is_err()
+        {
+            changes.push(CodeModeChange::RemovedSkill {
+                name: entry.name.clone(),
+            });
+        }
+    }
+    if previous.reader != current.reader {
+        changes.push(CodeModeChange::SkillReader {
+            reader: current.reader,
+        });
+    }
+    for entry in &current.skills {
+        if !previous
+            .skills
+            .binary_search_by(|old| old.name.cmp(&entry.name))
+            .is_ok_and(|i| previous.skills[i] == *entry)
+        {
+            changes.push(CodeModeChange::AvailableSkill {
+                entry: entry.clone(),
+            });
+        }
     }
     changes
 }
@@ -1338,7 +1377,7 @@ fn fit_code_mode(
     let mut available = GLOBAL_AGENT_STATUS_BYTE_CAP
         .saturating_sub(render_sections(accepted).len())
         .saturating_sub(if accepted.is_empty() { 0 } else { 2 })
-        .saturating_sub(rustx_types::context::status::CODE_MODE_HEADING.len());
+        .saturating_sub(rustx_types::context::status::directory_heading(changes).len());
     let mut digest = Sha256::new();
     let mut admitted = 0;
     for change in changes.iter() {
@@ -1642,7 +1681,6 @@ mod tests {
     #[test]
     fn code_mode_delivers_net_changes_at_each_eligible_opportunity() {
         let mut previous = CodeModeDirectory {
-            contracts: std::collections::BTreeMap::new(),
             namespaces: [
                 ("docs".into(), "Pending connection".into()),
                 ("old".into(), "Old".into()),
@@ -1650,9 +1688,9 @@ mod tests {
             .into(),
             tools: ["before".into()].into(),
             omitted: false,
+            ..Default::default()
         };
         let current = CodeModeDirectory {
-            contracts: std::collections::BTreeMap::new(),
             namespaces: [
                 ("docs".into(), "Search".into()),
                 ("jobs".into(), "Run".into()),
@@ -1660,6 +1698,7 @@ mod tests {
             .into(),
             tools: ["after".into()].into(),
             omitted: true,
+            ..Default::default()
         };
         let mut engine = engine(AgentStatusConfig::default());
         let mut prepare = |opportunities: &ContributionOpportunities,

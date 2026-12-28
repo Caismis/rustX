@@ -441,6 +441,9 @@ impl AgentExecution<'_> {
                     .flatten();
                 outcomes.push(match correction {
                     Some(error) => PreflightOutcome::Undeclared { error },
+                    None if declared.iter().any(|tool| tool.name == call.name) => PreflightOutcome::Undeclared {
+                        error: format!("Tool {:?} is no longer available under its declared contract and was not executed.", call.name),
+                    },
                     None => ToolRegistry::undeclared(call),
                 });
                 continue;

@@ -2206,7 +2206,12 @@ Invariants:
 - The fact never enters model context. Web Chat shows only Tool additions and
   removals from it. Generated MCP resource helpers, instruction, context, Skill
   and same-name Tool changes stay in Trace and inspection. The model receives
-  Code Mode directory changes through Agent Status.
+  capability changes through Agent Status. The `code_mode` section carries
+  script directory changes, direct tool availability (`withdrawn_direct`,
+  `restored_direct`, `pending_direct`, `cancelled_direct`) and Skill updates
+  (`skill_reader`, `available_skill`, `removed_skill`). A Skill entry contains
+  its name, description and location. Web groups those edits as `code_mode`,
+  `tools` and `skills` within the same status message.
 - `configuration_applied` is a notification; the row itself is read through the
   ordinary transcript read domain.
 

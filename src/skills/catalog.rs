@@ -29,21 +29,7 @@ use crate::protocol::manifest::SkillBinding;
 use crate::skills::diagnostics::{SkillDiagnostic, SkillProvenance};
 use crate::skills::package::{SkillDiscoveryOutcome, SkillPackage};
 
-/// One model-visible Skill catalog entry: standard metadata plus the host
-/// location of the primary instructions file.
-#[derive(
-    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
-)]
-pub struct SkillCatalogEntry {
-    /// The validated standard Skill name.
-    pub name: String,
-    /// The validated standard Skill description.
-    pub description: String,
-    /// The canonical absolute host path of the Skill instruction file. The
-    /// model passes it to Read, and resolves the Skill's own relative
-    /// references against its parent directory.
-    pub location: String,
-}
+pub use rustx_types::context::code_mode::{SkillCatalogEntry, SkillReadTool, render_skill_catalog};
 
 /// The immutable Skill snapshot of one capability set.
 ///
@@ -304,53 +290,6 @@ fn roots_from_entries<'a>(
         }
     }
     roots.into_iter().collect()
-}
-
-/// How to find a reader for Skill instructions.
-#[derive(Debug, Clone, Copy)]
-pub enum SkillReadTool {
-    Read,
-    Bash,
-    Discovery,
-}
-
-/// Progressive disclosure: advertise metadata and the exact instruction path.
-#[must_use]
-pub fn render_skill_catalog(entries: &[SkillCatalogEntry], reader: SkillReadTool) -> String {
-    use std::fmt::Write as _;
-    if entries.is_empty() {
-        return String::new();
-    }
-    let tool = match reader {
-        SkillReadTool::Read => "the read tool",
-        SkillReadTool::Bash => "bash",
-        SkillReadTool::Discovery => {
-            "tool_search to find an available file reader. If one is available, use it"
-        }
-    };
-    let mut out = format!(
-        "## Skills\n\nThe following skills provide specialized instructions for specific tasks.\nUse {tool} to load a skill's file when the task matches its description.\nWhen a skill file references a relative path, resolve it against the skill file's parent directory and use that absolute path in tool commands.\n\n<available_skills>\n"
-    );
-    for entry in entries {
-        let name = escape_catalog_text(&entry.name);
-        let description = escape_catalog_text(&entry.description);
-        let location = escape_catalog_text(&entry.location);
-        let _ = writeln!(
-            out,
-            "  <skill>\n    <name>{name}</name>\n    <description>{description}</description>\n    <location>{location}</location>\n  </skill>"
-        );
-    }
-    out.push_str("</available_skills>");
-    out
-}
-
-fn escape_catalog_text(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }
 
 #[cfg(test)]

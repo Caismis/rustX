@@ -190,8 +190,28 @@ const moduleBySection: Record<RuntimeClientStatusSection['type'], AgentStatusMod
 };
 
 export function agentStatusModules(status: AgentStatusView) {
-  const modules = new Map<AgentStatusModuleId, RuntimeClientStatusSection[]>();
-  for (const section of status.sections) append(modules, moduleBySection[section.type], section);
+  type Name = AgentStatusModuleId | 'skills' | 'tools';
+  const modules = new Map<Name, RuntimeClientStatusSection[]>();
+  for (const section of status.sections) {
+    if (section.type !== 'code_mode' || !section.changes.length) {
+      append(modules, moduleBySection[section.type], section);
+      continue;
+    }
+    const groups = new Map<Name, typeof section.changes>();
+    for (const change of section.changes) {
+      switch (change.kind) {
+        case 'skill_reader': case 'available_skill': case 'removed_skill':
+          append(groups, 'skills', change);
+          break;
+        case 'withdrawn_direct': case 'restored_direct': case 'pending_direct': case 'cancelled_direct':
+          append(groups, 'tools', change);
+          break;
+        default:
+          append(groups, 'code_mode', change);
+      }
+    }
+    for (const [name, changes] of groups) append(modules, name, { ...section, changes });
+  }
   return modules;
 }
 

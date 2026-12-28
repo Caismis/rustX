@@ -6180,6 +6180,34 @@ export type RuntimeClientStatusSection =
 export type CodeModeChange =
   | {
       name: string;
+      kind: 'withdrawn_direct';
+    }
+  | {
+      name: string;
+      kind: 'restored_direct';
+    }
+  | {
+      name: string;
+      kind: 'pending_direct';
+    }
+  | {
+      name: string;
+      kind: 'cancelled_direct';
+    }
+  | {
+      reader?: SkillReadTool | null;
+      kind: 'skill_reader';
+    }
+  | {
+      entry: SkillCatalogEntry;
+      kind: 'available_skill';
+    }
+  | {
+      name: string;
+      kind: 'removed_skill';
+    }
+  | {
+      name: string;
       summary: string;
       contract?: string | null;
       kind: 'added_namespace';
@@ -6206,6 +6234,13 @@ export type CodeModeChange =
       omitted: boolean;
       kind: 'omitted';
     };
+/**
+ * How to find a reader for Skill instructions.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillReadTool".
+ */
+export type SkillReadTool = 'read' | 'bash' | 'discovery';
 /**
  * Model-visible role of one projected source occurrence.
  *

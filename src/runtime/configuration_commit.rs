@@ -129,6 +129,7 @@ pub(crate) fn configuration_change_between(
     let prompt = |snapshot: &RuntimeResourceSnapshot| {
         let mut native = snapshot.native_system_input();
         if let (Some(current), Some(state)) = (&mut native.code_mode, &directory) {
+            native.skill_guidance = state.initial.skill_guidance();
             current.clone_from(&state.initial);
         }
         snapshot

@@ -144,6 +144,21 @@ describe('single-anchor Agent Status placement', () => {
     expect(note.textContent).not.toContain('rendered prose');
   });
 
+  it('separates skill, direct tool and namespace updates in one capability reminder', () => {
+    const annotation = status('capabilities', fresh('u1'), [{ type: 'code_mode', changes: [
+      { kind: 'withdrawn_direct', name: 'read' },
+      { kind: 'removed_skill', name: 'sample' },
+      { kind: 'removed_namespace', name: 'mcp__docs' },
+    ] }]);
+    render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [annotation])} />);
+    const note = screen.getByRole('note', { name: 'Agent Status' });
+    expect(within(note).getByText('tools')).toBeTruthy();
+    expect(within(note).getByText('code_mode')).toBeTruthy();
+    fireEvent.click(within(note).getByText('skills'));
+    expect(note.textContent).toContain('sample');
+    expect(note.textContent).not.toContain('mcp__docs');
+  });
+
   it('names code mode even when the composition has no task or time details', () => {
     render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [status('code', fresh('u1'), [{ type: 'code_mode', changes: [] }])])} />);
     const note = screen.getByRole('note', { name: 'Agent Status' });

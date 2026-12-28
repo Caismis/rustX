@@ -184,15 +184,15 @@ async fn direct_addition_waits_through_reopen_retry_and_guessed_calls_until_comp
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn direct_withdrawal_and_mode_change_only_rebuild_authorized_slots() {
+async fn direct_withdrawal_preserves_slots_until_mode_change() {
     let directory = tempfile::tempdir().unwrap();
     for (mode, read, expected) in [
         (CodeMode::Direct, false, false),
         (CodeMode::Direct, true, false),
         (CodeMode::Direct, false, false),
         (CodeMode::Hybrid, true, true),
-        (CodeMode::Hybrid, false, false),
-        (CodeMode::Hybrid, true, false),
+        (CodeMode::Hybrid, false, true),
+        (CodeMode::Hybrid, true, true),
     ] {
         let (runtime, model) = headless_runtime_with_options(
             &directory,
@@ -524,4 +524,189 @@ async fn provider_menu_and_first_lookup_are_bounded_across_catalog_sizes() {
         runtime.shutdown().await.unwrap();
         peer.shutdown().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn frozen_direct_slot_never_authorizes_a_withdrawn_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut prefix = None;
+    for step in 0..4 {
+        let mut scripts = Vec::new();
+        if step == 1 {
+            scripts.push(call(
+                "revoked",
+                "read",
+                "tool-read",
+                json!({"path":"secret"}),
+            ));
+        }
+        scripts.push(one_turn_script());
+        let (runtime, model) = headless_runtime_with_options(
+            &dir,
+            scripts,
+            matches!(step, 0 | 3).then(|| with_native_read(ToolRegistry::new())),
+            None,
+            HeadlessRuntimeOptions {
+                tool_mode: CodeMode::Direct,
+                ..Default::default()
+            },
+        )
+        .await;
+        runtime.activate();
+        runtime
+            .submit_inbound(text_content("inspect direct tools"))
+            .await
+            .unwrap();
+        await_settled_ledger(&runtime, 0).await;
+        let requests = model.requests();
+        let request = requests.last().unwrap();
+        assert!(request.tools.iter().any(|tool| tool.name == "read"));
+        let actual = (
+            request.effective_system_prompt.clone(),
+            request.tools.clone(),
+        );
+        assert_eq!(&actual, prefix.get_or_insert_with(|| actual.clone()));
+        let visible = serde_json::to_string(&request.messages).unwrap();
+        assert_eq!(
+            visible.matches("Direct tool read is unavailable").count(),
+            usize::from(step > 0)
+        );
+        assert_eq!(
+            visible
+                .matches("Direct tool read is available again")
+                .count(),
+            usize::from(step == 3)
+        );
+        if step == 1 {
+            assert_eq!(requests.len(), 2);
+            assert!(visible.contains("was not executed"), "{visible}");
+        }
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn skill_changes_are_append_only_until_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let skills = dir.path().join("workspace/.agents/skills");
+    let path = skills.join("sample/SKILL.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut requests = Vec::new();
+    for (step, description) in [
+        Some("Initial"),
+        None,
+        Some("Reenabled"),
+        Some("Updated"),
+        Some("Updated"),
+        Some("Updated"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if let Some(text) = description {
+            std::fs::write(
+                &path,
+                format!("---\nname: sample\ndescription: {text}\n---\nPRIVATE_BODY"),
+            )
+            .unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+        }
+        let mut scripts = vec![one_turn_script()];
+        if step == 4 {
+            scripts.push(summary_turn_script("current skills"));
+        }
+        let (runtime, model) = headless_runtime_with_options(
+            &dir,
+            scripts,
+            Some(with_native_read(ToolRegistry::new())),
+            None,
+            HeadlessRuntimeOptions {
+                skill_discovery: crate::skills::SkillDiscoveryConfig::workspace_root(
+                    skills.clone(),
+                ),
+                ..Default::default()
+            },
+        )
+        .await;
+        runtime.activate();
+        runtime
+            .submit_inbound(text_content(&"inspect skills ".repeat(100)))
+            .await
+            .unwrap();
+        await_settled_ledger(&runtime, 0).await;
+        let request = model.requests().remove(0);
+        let visible = serde_json::to_string(&request.messages).unwrap();
+        assert!(!visible.contains("PRIVATE_BODY"));
+        assert!(!request.effective_system_prompt.contains("PRIVATE_BODY"));
+        if step < 5 {
+            assert!(
+                request
+                    .effective_system_prompt
+                    .contains("<description>Initial</description>")
+            );
+            assert_eq!(
+                visible.matches("Skill sample is unavailable").count(),
+                usize::from(step > 0)
+            );
+            assert_eq!(visible.matches("Reenabled").count(), usize::from(step >= 2));
+            assert_eq!(visible.matches("Updated").count(), usize::from(step >= 3));
+            requests.push(request);
+        } else {
+            assert!(
+                request
+                    .effective_system_prompt
+                    .contains("<description>Updated</description>")
+            );
+            assert!(!visible.contains("Available skill (metadata"));
+        }
+        if step == 4 {
+            runtime.compact_context(None, None).await.unwrap();
+        }
+        runtime.shutdown().await.unwrap();
+    }
+    assert_wire_prefix(&requests).await;
+}
+
+#[cfg(feature = "mcp-fixture")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_add_remove_preserves_the_provider_prefix() {
+    use crate::capabilities::selection::SourceExposure;
+    use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
+    let directory = tempfile::tempdir().unwrap();
+    let peer = HttpFixture::start(HttpFixtureControl::new()).await;
+    let mut requests = Vec::new();
+    for step in 0..4 {
+        let mut options = HeadlessRuntimeOptions::default();
+        options.source_policy.exposure = SourceExposure::CodeMode;
+        if step == 1 || step == 2 {
+            options.mcp_servers.insert(
+                crate::runtime::identity::McpServerId::new("fixture"),
+                peer.binding(),
+            );
+        }
+        let (runtime, model) =
+            headless_runtime_with_options(&directory, vec![one_turn_script()], None, None, options)
+                .await;
+        runtime.activate();
+        runtime
+            .submit_inbound(text_content("inspect MCP"))
+            .await
+            .unwrap();
+        await_settled_ledger(&runtime, 0).await;
+        let request = model.requests().remove(0);
+        let visible = serde_json::to_string(&request.messages).unwrap();
+        assert_eq!(
+            visible.matches("Added namespace mcp__fixture").count(),
+            usize::from(step > 0)
+        );
+        assert_eq!(
+            visible.matches("Removed namespace mcp__fixture").count(),
+            usize::from(step == 3)
+        );
+        requests.push(request);
+        runtime.shutdown().await.unwrap();
+    }
+    assert_wire_prefix(&requests).await;
+    peer.shutdown().await;
 }
