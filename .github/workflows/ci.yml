@@ -447,8 +447,8 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust-contracts
-          save-if: false
+          shared-key: rust-members
+          save-if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
       - name: Install Python 3.12
         uses: actions/setup-python@v7
@@ -467,6 +467,8 @@ jobs:
         run: uv run --frozen pytest
 
       - name: Run doctests
+        env:
+          CARGO_BUILD_JOBS: '3'
         run: cargo test --doc --workspace --all-features --locked
 
       - name: Run extracted workspace crate tests
@@ -494,6 +496,8 @@ jobs:
         run: cargo test -p rustx-execution-client --lib --bins --test bootstrap --test websocket --all-features --locked
 
       - name: Check member and doctest coverage
+        env:
+          CARGO_BUILD_JOBS: '3'
         run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts-post --receipt "$RUNNER_TEMP/members.json" --receipt "$RUNNER_TEMP/supervisor.json" --receipt "$RUNNER_TEMP/client.json"
 
       - name: Prepare default helpers for the shards and traces
