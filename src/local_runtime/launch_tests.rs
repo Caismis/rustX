@@ -156,7 +156,7 @@ fn cfg237_check_explain_zero_effects_precise_errors_and_authority() {
     f.role(
         false,
         "reviewer",
-        json!({"description":"Review","tools":{"native": {}}}),
+        json!({"description":"Review","capabilities":[]}),
         "SECRET_ROLE_PROMPT",
     );
     let config = json!({"subagents": {}, "agent": {"workflows": []}});
@@ -251,7 +251,7 @@ fn cfg237_graph_paths_reach_diagnostics_with_zero_side_effects() {
     f.role(
         false,
         "reviewer",
-        json!({"description":"Review","tools":{"native": {}}}),
+        json!({"description":"Review","capabilities":[]}),
         "Review.",
     );
     f.project(json!({"subagents": {}}));
@@ -358,7 +358,7 @@ fn cfg237_nested_paths_parser_locations_and_compiler_agreement() {
     f.role(
         false,
         "reviewer",
-        json!({"description":"Review","tools":{"native": {}}}),
+        json!({"description":"Review","capabilities":[]}),
         "Review.",
     );
     f.project(json!({"subagents": {}}));
@@ -455,16 +455,16 @@ fn cfg3_offline_agent_shadowing_has_zero_external_effects() {
     let user = f.role(
         true,
         "reviewer",
-        json!({"description":"User","tools":{"native": {"write":"direct"}}}),
+        json!({"description":"User","capabilities":["edit"]}),
         "User body",
     );
     let project = f.role(
         false,
         "reviewer",
-        json!({"description":"Project","tools":{"native": {"read":"direct"}}}),
+        json!({"description":"Project","capabilities":["read"]}),
         "Project body",
     );
-    f.project(json!({"subagents": {}, "agent": {"agents": []}}));
+    f.project(json!({"subagents": {}}));
     for operation in ["config_check", "config_show"] {
         let ((report, launch), effects) = super::static_effects::measure(|| {
             super::diagnostics::inspect(operation, &f.request, &f.host)
@@ -497,7 +497,7 @@ fn cfg3_offline_agent_shadowing_has_zero_external_effects() {
             .any(|diagnostic| diagnostic.file.as_ref() == Some(&project))
     );
     assert!(!report.render(true).contains("SENTINEL"));
-    f.project(json!({"agent":{"agents":["reviewer"]}}));
+    f.project(json!({}));
     let ((report, launch), effects) = super::static_effects::measure(|| {
         super::diagnostics::inspect("config_show", &f.request, &f.host)
     });
@@ -551,12 +551,15 @@ fn cfg236_user_role_authority_resolves_alias_once_for_launch_and_diagnostics() {
         super::agent_resources::load_authorized(Some(&launch.workspace), &launch.agent_root)
             .unwrap();
     assert_eq!(
-        catalog.definitions().next().unwrap().instructions(),
+        catalog
+            .get(&crate::runtime::subagent::SubagentName::parse("reviewer").unwrap())
+            .unwrap()
+            .instructions(),
         "User body"
     );
     std::fs::rename(&launch.agent_root, f.root.path().join("retired-roles")).unwrap();
     std::fs::write(
-        replacement.join("reviewer.toml"),
+        replacement.join("reviewer.md"),
         "---\ndescription: outside\n---\nOutside",
     )
     .unwrap();
@@ -564,7 +567,7 @@ fn cfg236_user_role_authority_resolves_alias_once_for_launch_and_diagnostics() {
     let (catalog, _) =
         super::agent_resources::load_authorized(Some(&launch.workspace), &launch.agent_root)
             .unwrap();
-    assert!(catalog.definitions().next().is_none());
+    assert!(catalog.names().iter().all(|name| name.is_builtin()));
     assert!(
         catalog
             .discovery_diagnostics
@@ -769,7 +772,7 @@ fn cfg235_oversized_invalid_projection_preserves_authoritative_diagnostics() {
         0,
         super::diagnostics::Report::failure(
             "config_show",
-            Some(f.host.launch_directory.join(".agents/agents/bad.toml")),
+            Some(f.host.launch_directory.join(".agents/agents/bad.md")),
             "agents.bad",
             "invalid canonical Agent",
             "repair Agent TOML",
@@ -1499,10 +1502,15 @@ impl Fixture {
             self.host.launch_directory.join(".agents/agents")
         };
         std::fs::create_dir_all(&root).unwrap();
-        let path = root.join(format!("{name}.toml"));
-        let mut metadata = metadata;
-        metadata["instructions"] = body.into();
-        std::fs::write(&path, toml::to_string_pretty(&metadata).unwrap()).unwrap();
+        let path = root.join(format!("{name}.md"));
+        std::fs::write(
+            &path,
+            format!(
+                "---\n{}---\n\n{body}\n",
+                serde_yaml_ng::to_string(&metadata).unwrap()
+            ),
+        )
+        .unwrap();
         path
     }
     fn mcp(&self, user: bool, definitions: serde_json::Value) {
@@ -1590,7 +1598,7 @@ async fn global_instruction_capture_uses_fixed_home_and_freezes_sources() {
 }
 
 #[tokio::test]
-async fn bom_instructions_are_valid_for_root_and_named_agents_with_inheritance_disabled() {
+async fn bom_instructions_are_valid_for_root_and_inherited_by_named_agents() {
     let f = Fixture::new();
     let global_root = f.host.home_directory.join("rustx/.agents");
     std::fs::create_dir_all(&global_root).unwrap();
@@ -1603,7 +1611,7 @@ async fn bom_instructions_are_valid_for_root_and_named_agents_with_inheritance_d
     f.role(
         false,
         "reader",
-        json!({"description":"Reader", "agents_md":{"inherit":false}}),
+        json!({"description":"Reader", "capabilities":["read"]}),
         "Read carefully",
     );
     let launch = f.resolve();
@@ -1623,7 +1631,7 @@ async fn bom_instructions_are_valid_for_root_and_named_agents_with_inheritance_d
         .subagents()
         .get(&crate::runtime::subagent::SubagentName::parse("reader").unwrap())
         .unwrap();
-    assert!(!reader.inherits_project_instructions());
+    assert!(reader.inherits_project_instructions());
     product.shutdown().await.unwrap();
 }
 
@@ -1999,7 +2007,7 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
     f.role(
         true,
         "role",
-        json!({"description":"old","skills":["old"]}),
+        json!({"description":"old","capabilities":["terminal"]}),
         "User body",
     );
     f.role(false, "role", json!({"description":"new"}), "Project body");
@@ -2029,7 +2037,10 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
     let service =
         &resolved.config.mcp_servers[&crate::runtime::identity::McpServerId::new("service")];
     assert!(service.args.is_empty(), "whole service replacement");
-    let role = resolved.subagents.definitions().next().unwrap();
+    let role = resolved
+        .subagents
+        .get(&crate::runtime::subagent::SubagentName::parse("role").unwrap())
+        .unwrap();
     assert!(role.skills().is_empty(), "whole role replacement");
     assert_eq!(role.instructions(), "Project body");
     let source =
@@ -2037,7 +2048,7 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
     assert_eq!(source.layer, "workspace");
     assert_eq!(
         source.overridden.as_ref().unwrap(),
-        &f.host.config_directory.join(".agents/agents/role.toml")
+        &f.host.config_directory.join(".agents/agents/role.md")
     );
     f.request.model = Some("host/one".into());
     let cli = f.resolve();
@@ -2052,10 +2063,7 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
     assert_eq!(empty.config.environment.len(), 2);
     assert_eq!(empty.config.environment["REPLACED"], "old");
     assert_eq!(empty.config.mcp_servers.len(), 2);
-    assert_eq!(
-        empty.config.agent.agents,
-        [] as [crate::runtime::subagent::catalog::SubagentName; 0]
-    );
+    assert_eq!(empty.config.agent.agents, resolved.config.agent.agents);
     assert_eq!(
         empty.config.agent.tools.native,
         resolved.config.agent.tools.native
@@ -2109,7 +2117,7 @@ fn explicit_user_config_rebinds_only_the_source_document() {
     let after = f.resolve();
     assert_eq!(before.runtime_root, after.runtime_root);
     assert_eq!(before.agent_root, after.agent_root);
-    assert_eq!(after.subagents.definitions().count(), 2);
+    assert_eq!(after.subagents.len(), 4);
     assert_eq!(
         after.role_sources[&crate::runtime::subagent::SubagentName::parse("user").unwrap()]
             .selected,
@@ -2211,8 +2219,15 @@ async fn minimal_native_composition_and_frozen_launch_ignore_later_config_edits(
     f.project(json!({"agent": {"model": {"model":"missing/model"}}}));
     let product = compose_admitted(&launch).await.unwrap();
     assert_eq!(
-        product.runtime().runtime_resources().subagents().names(),
-        [] as [&crate::runtime::subagent::catalog::SubagentName; 0]
+        product
+            .runtime()
+            .runtime_resources()
+            .subagents()
+            .names()
+            .iter()
+            .map(|name| name.as_str())
+            .collect::<Vec<_>>(),
+        ["explore", "general-purpose"]
     );
     assert_eq!(launch.config.initial_model().model.to_string(), "host/one");
     assert_eq!(launch.config.agent_id.as_str(), "rustx");
@@ -2361,7 +2376,7 @@ fn non_utf8_workspace_identity_is_not_lossy() {
 }
 
 #[test]
-fn duplicate_role_definitions_and_invalid_lower_layer_cannot_be_hidden() {
+fn obsolete_role_allowlists_and_invalid_lower_layer_cannot_be_hidden() {
     let f = Fixture::new();
     std::fs::write(
         f.host.launch_directory.join("rustx.toml"),
@@ -2377,7 +2392,7 @@ agents = ["role", "role"]
     assert!(
         resolve(&f.request, &f.host)
             .unwrap_err()
-            .contains("duplicate")
+            .contains("agent.agents")
     );
     f.user(json!({"context": {"unknown":true}, "agent": {"model": {"model":"host/one"}}}));
     f.project(json!({"environment":{"PROJECT_ENTRY":"value"}}));
@@ -2391,7 +2406,7 @@ agents = ["role", "role"]
     assert!(
         resolve(&f.request, &f.host)
             .unwrap_err()
-            .contains("duplicate")
+            .contains("agent.agents")
     );
     f.user(json!({"agent": {"model": {"model":"host/one"}}}));
     f.project(
@@ -2442,7 +2457,7 @@ async fn root_rejects_supplemental_guidance_and_retains_named_agent_discovery() 
     f.role(
         true,
         "reader",
-        json!({"description":"User reader", "tools":{"native": {"read":"direct"}}}),
+        json!({"description":"User reader", "capabilities":["read"]}),
         "User instructions",
     );
     let launch = f.resolve();
@@ -2453,8 +2468,7 @@ async fn root_rejects_supplemental_guidance_and_retains_named_agent_discovery() 
             .runtime()
             .runtime_resources()
             .subagents()
-            .definitions()
-            .next()
+            .get(&crate::runtime::subagent::SubagentName::parse("reader").unwrap())
             .unwrap()
             .instructions(),
         "User instructions"
@@ -2717,7 +2731,12 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
     f.project(json!({
         "agent":{"workflows":["example"]}
     }));
-    f.role(false, "reviewer", json!({"description":"Review", "tools":{"native": {"read":"direct"},"sources":{"absent":{"exposure":"direct","selection":["inspect"]}}}, "skills":["review"]}), "SECRET_AGENT_BODY");
+    f.role(
+        false,
+        "reviewer",
+        json!({"description":"Review", "capabilities":["read","extensions"]}),
+        "SECRET_AGENT_BODY",
+    );
     for root in [
         &f.host.home_directory.join("rustx"),
         &f.host.launch_directory,
@@ -2785,10 +2804,13 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
         facts.workflows.values().next().unwrap(),
         WorkflowInspection::Disabled(_)
     ));
-    let named = facts.agents.values().next().unwrap();
-    assert_eq!(named.tools[0].name, "read");
+    let named = &facts.agents[&crate::runtime::subagent::SubagentName::parse("reviewer").unwrap()];
+    assert!(named.tools.iter().any(|tool| tool.name == "read"));
     assert_eq!(named.skills[0].source, SkillSource::Workspace);
-    assert_eq!(named.diagnostics.len(), 1);
+    assert_eq!(
+        named.diagnostics,
+        [] as [crate::runtime::agent_profile::AgentProfileDiagnostic; 0]
+    );
     let expected = serde_json::to_value(facts).unwrap();
     for _ in 0..3 {
         let ((again, candidate), effects) = super::static_effects::measure(|| {
@@ -2831,7 +2853,7 @@ fn cfg275_committed_end_to_end_example_uses_final_authoring_and_offline_admissio
     let main = launch.inspection.main.as_ref().unwrap();
     assert!(main.tools.iter().any(|tool| tool.name == "read"));
     assert_eq!(launch.inspection.workflows.len(), 2);
-    assert_eq!(launch.inspection.agents.len(), 4);
+    assert_eq!(launch.inspection.agents.len(), 6);
 }
 
 mod plugin_resolution;

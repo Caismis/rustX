@@ -431,18 +431,18 @@ function inheritingWorkspace() {
     }
     if (mutation.kind === 'agent') {
       source.agents = source.agents.filter(agent => !(agent.scope === 'workspace' && agent.name === mutation.name));
-      if (mutation.authored) source.agents.push({ scope: 'workspace', name: mutation.name, source: { path: `/workspace/.agents/agents/${mutation.name}.toml`, revision: 'agent-ws-1', authored: mutation.authored } });
+      if (mutation.authored) source.agents.push({ scope: 'workspace', name: mutation.name, source: { path: `/workspace/.agents/agents/${mutation.name}.md`, revision: 'agent-ws-1', authored: mutation.authored } });
     }
   });
   s.source.user_mcp!.authored = { search: {
     definition: { type: 'stdio', command: 'search-server', args: ['--index'], sensitive_env: { API_TOKEN: '$SEARCH_TOKEN' }, env: { LITERAL_TOKEN: INHERITED_SECRET } },
     retained_env: ['LITERAL_TOKEN'], retained_headers: [],
   } } as never;
-  s.source.agents = [{ scope: 'user', name: 'reviewer', source: { path: '/home/user/rustx/.agents/agents/reviewer.toml', revision: 'agent-user-1', authored: { description: 'User reviewer', instructions: 'Review carefully.' } } }];
+  s.source.agents = [{ scope: 'user', name: 'reviewer', source: { path: '/home/user/rustx/.agents/agents/reviewer.md', revision: 'agent-user-1', authored: { description: 'User reviewer', instructions: 'Review carefully.' } } }];
   s.source.prospective_resources = {
     definitions: [
       { family: 'mcp', name: 'search', valid: true, location: { scope: 'user', path: '/home/user/rustx/.agents/mcp.toml' } },
-      { family: 'agent', name: 'reviewer', valid: true, location: { scope: 'user', path: '/home/user/rustx/.agents/agents/reviewer.toml' } },
+      { family: 'agent', name: 'reviewer', valid: true, location: { scope: 'user', path: '/home/user/rustx/.agents/agents/reviewer.md' } },
     ],
     resource_diagnostics: [], agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [],
   } as never;
@@ -459,7 +459,7 @@ async function openWorkspaceDefinition(name: string, module: 'mcp' | 'subagents'
     fireEvent.click(screen.getByRole('button', { name: module === 'mcp' ? 'MCP servers' : 'Subagents' }));
   }
   await screen.findByRole('heading', { name: listHeading });
-  const ownGroup = screen.queryByRole('group', { name: 'Workspace' });
+  const ownGroup = screen.queryByRole('group', { name: module === 'mcp' ? 'Workspace' : 'Installed' });
   const owned = ownGroup && within(ownGroup).queryByRole('listitem', { name });
   if (owned) {
     if (module === 'mcp') {
@@ -616,8 +616,8 @@ it('S2-07 a new Workspace resource and a Workspace-only definition are worded as
   expect(screen.getByRole('button', { name: 'Remove MCP local' }).closest('[data-removal]')!.getAttribute('data-removal')).toBe('authored-removal');
 });
 
-const USER_REVIEWER = '/home/user/rustx/.agents/agents/reviewer.toml';
-const WORKSPACE_REVIEWER = '/workspace/.agents/agents/reviewer.toml';
+const USER_REVIEWER = '/home/user/rustx/.agents/agents/reviewer.md';
+const WORKSPACE_REVIEWER = '/workspace/.agents/agents/reviewer.md';
 const INVALID_AGENT = 'invalid named Agent definition';
 
 function agentFiles(files: { user?: 'valid' | 'malformed'; workspace?: 'valid' | 'malformed' }) {
@@ -677,12 +677,13 @@ it('S2-07 a User named-Agent file that does not parse is an existing invalid Use
   expect(writes(s)).toHaveLength(0);
 
   fireEvent.change(field('When to use'), { target: { value: 'Repaired reviewer' } });
+  fireEvent.change(field('Instructions'), { target: { value: 'Check changes.' } });
   expect(retained(s)).toContain('"base":"agent-user-bad"');
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
   expect(writes(s)[0].params).toEqual({
     target: { kind: 'user' }, expected_revision: 'agent-user-bad',
-    mutation: { kind: 'agent', name: 'reviewer', authored: { description: 'Repaired reviewer' } },
+    mutation: { kind: 'agent', name: 'reviewer', authored: { description: 'Repaired reviewer', instructions: 'Check changes.' } },
   });
   await reopenReviewer();
   expect(authoredValue('Agent reviewer')).toBe('parsed');
@@ -725,6 +726,7 @@ it('S2-07 a malformed Workspace named Agent is the Workspace definition shadowin
   expect(screen.getByRole('button', { name: 'Use global default Agent reviewer' }).closest('[data-removal]')!.getAttribute('data-removal')).toBe('override-removal');
 
   fireEvent.change(field('When to use'), { target: { value: 'Workspace reviewer' } });
+  fireEvent.change(field('Instructions'), { target: { value: 'Check changes.' } });
   expect(retained(s)).toContain('"base":"agent-workspace-bad"');
   fireEvent.click(within(screen.getByRole('navigation', { name: 'Back navigation' })).getByRole('button', { name: 'Subagents' }));
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Keep editing' }));
@@ -735,7 +737,7 @@ it('S2-07 a malformed Workspace named Agent is the Workspace definition shadowin
   await waitFor(() => expect(writes(s)).toHaveLength(1));
   expect(writes(s)[0].params).toEqual({
     target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'agent-workspace-bad',
-    mutation: { kind: 'agent', name: 'reviewer', authored: { description: 'Workspace reviewer' } },
+    mutation: { kind: 'agent', name: 'reviewer', authored: { description: 'Workspace reviewer', instructions: 'Check changes.' } },
   });
   await reopenReviewer('workspace');
   expect(authoredValue('Agent reviewer')).toBe('parsed');

@@ -1309,24 +1309,11 @@ impl UserConfigManager {
             )
             .map_err(LaunchFailure::resource)?
         };
-        let bindings = config.mcp_bindings().map_err(|error| error.to_string())?;
-        config.agent.tools.sources = super::super::mcp_resources::root_sources(&bindings);
-        config
-            .agent
-            .tools
-            .sources
-            .extend(super::super::mcp_resources::root_sources(
-                &plugin_mcp_servers,
-            ));
-        for (id, package) in managed_python.packages() {
-            if package.is_ok() {
-                let mut policy = crate::capabilities::selection::SourcePolicyDocument::direct(
-                    crate::capabilities::selection::SourceToolSelection::All,
-                );
-                policy.restrict_to_code();
-                config.agent.tools.sources.insert(id.clone(), policy);
-            }
-        }
+        super::super::agent_resources::selection::resolve_root_sources(
+            &mut config,
+            &plugin_mcp_servers,
+            &managed_python,
+        )?;
         let context = super::super::agent_resources::selection::ResourceContext {
             config: &config,
             skills: &skills,
@@ -1346,14 +1333,13 @@ impl UserConfigManager {
             }
             None => agents,
         };
-        let plugin_agents = plugin_bindings.mount_agents(
+        plugin_bindings.mount_agents(
             &plugin_catalogs,
             &context,
             &mut subagents,
             &mut resource_definitions,
         )?;
-        config.agent.agents.extend(plugin_agents);
-        super::super::agent_resources::selection::apply_root_policy(&mut config, &subagents);
+        config.agent.agents = subagents.names().into_iter().cloned().collect();
         revisions.extend(
             role_sources
                 .values()
@@ -1365,12 +1351,6 @@ impl UserConfigManager {
                 revisions.insert(path.clone(), revision.clone());
             }
         }
-        let root_agent_grants = config.agent.agents.clone();
-        diagnostics.extend(super::prospective::omit_agents_without_models(
-            &mut config,
-            &subagents,
-            &models,
-        ));
         if workspace_endpoint.is_some() {
             let mut manifest = Sha256::new();
             for (source, outcome) in managed_python.packages() {
@@ -1426,10 +1406,6 @@ impl UserConfigManager {
             &skills,
             &availability,
         )?;
-        config
-            .agent
-            .agents
-            .retain(|name| policy.admitted_agents.contains(name));
         let admitted_workflows = workflows.enabled_exposures();
         let authority = crate::runtime::agent_profile::AgentProfileAuthority {
             tools: &available_catalog,
@@ -1720,7 +1696,6 @@ impl UserConfigManager {
             managed_python,
             workflows: std::sync::Arc::new(workflows),
             subagents,
-            root_agent_grants,
             agent_root,
             role_sources,
             locations,

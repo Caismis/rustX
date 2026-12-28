@@ -392,7 +392,7 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>(),
-            ["reviewer"]
+            ["explore", "general-purpose", "reviewer"]
         );
         let change = configuration_changes(&runtime).pop().unwrap();
         assert!(!change.tools.removed.names.contains(&"find".to_owned()));

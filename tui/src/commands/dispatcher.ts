@@ -11,7 +11,6 @@ import { materializeSource } from '../../../protocol/app-server/source-observati
 import { schedules } from './schedules.ts';
 import { ToolSettings } from './tool-settings.ts';
 import { effectiveTools } from './effective-tools.ts';
-import { editSourcePolicy, sourcePolicyUsage } from './source-policy.ts';
 import { isAttemptActive } from "../presentation/state.ts";
 import { archiveDestination } from "../app-server/archive.ts";
 import { renderRepairInspection, type SourceRepairObservation } from "../presentation/source-repairs.ts";
@@ -436,6 +435,13 @@ export class CommandDispatcher {
           this.#agentPages.set(session,page);
           return inspect('Agents', agents.map(agent=>`- ${agent.agent_id} · ${agent.agent} · ${agent.state} · activation ${agent.current_activation ?? "none"} · conversation ${agent.child_conversation_id}`).join('\n') + (page.next_offset==null?'\nEnd of Agents.':`\n/agents ${page.next_offset} loads the next bounded page.`) + '\n/agent-read <agent-id> opens its observation.');
         }
+        case '/agent-answer': {
+          const [agent, activation, extra] = argument.trim().split(/\s+/);
+          if (!agent || !activation || extra) return usage('/agent-answer <agent-id> <activation-id>');
+          const receipt = await session.agentAnswer(agent, activation);
+          if (this.#context.session !== session) return { kind: 'none' };
+          return inspect(`Agent result · ${agent} · ${activation}`, JSON.stringify(receipt, null, 2));
+        }
         case '/agent-read':
           if(!argument.trim()||/\s/.test(argument.trim()))return usage('/agent-read <agent-id>');
           return {kind:'inspect_agent',agentId:argument.trim()};
@@ -670,7 +676,7 @@ export class CommandDispatcher {
 
   async #settings(argument: string): Promise<CommandOutcome> {
     const words = argument.match(/"(?:[^"\\]|\\.)*"|\S+/g)?.map(word => word.startsWith('"') ? JSON.parse(word) as string : word) ?? [];
-    const usage = transient("error", `usage: /settings [repairs] | [user | workspace ["<canonical absolute path>"]] [repairs | rescan | approval plan|automatic|full_access|inherit | tools help | ${sourcePolicyUsage}]`);
+    const usage = transient("error", `usage: /settings [repairs] | [user | workspace ["<canonical absolute path>"]] [repairs | rescan | approval plan|automatic|full_access|inherit | tools help]`);
     if (words.length === 1 && words[0] === "repairs") return this.#repairs("current");
     const owner = words.shift() ?? "user";
     const { host, session } = this.#context;
@@ -678,8 +684,8 @@ export class CommandDispatcher {
     let target: import("../../../protocol/app-server/v105.ts").SourceTarget;
     if (owner === "user") target = { kind: "user" };
     else if (owner === "workspace" && words[0] === "repairs" && words.length === 1) return this.#repairs("current workspace");
-    else if (owner === "workspace" && (words[0] === "source-policy" || words[0] === "tools")) {
-      if (!session) return transient("error", 'No Session is focused. Specify a canonical Workspace path for the source policy.');
+    else if (owner === "workspace" && words[0] === "tools") {
+      if (!session) return transient("error", 'No Session is focused. Specify a canonical Workspace path to edit tool settings.');
       const { summary } = await client.call("session/summary", { session_id: session.sessionId }, "session_summary");
       target = { kind: "workspace", directory: summary.cwd };
     } else if (owner === "workspace" && words[0]) target = { kind: "workspace", directory: words.shift()! };
@@ -693,7 +699,6 @@ export class CommandDispatcher {
       const result = await client.call('configuration/sourceWrite', { target, expected_revision, mutation }, 'sources_written');
       return result.revision;
     };
-    if (action === 'source-policy') return editSourcePolicy({ words, target, read: readSource, write });
     if (action === 'tools') return this.#toolSettings.run(client, target, words, readSource, write);
     let source = await readSource();
     if (action === "rescan") await client.call("configuration/reconcile", { target }, "configuration_receipt");

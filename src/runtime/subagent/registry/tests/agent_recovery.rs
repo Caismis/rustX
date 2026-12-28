@@ -433,6 +433,7 @@ async fn agent411_resume_reservation_recovery_requires_rollback_containment_proo
             )
             .unwrap();
         let wrong_origin = AgentActivationOrigin::MessageTool {
+            delivery: None,
             invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("different-origin"),
             },

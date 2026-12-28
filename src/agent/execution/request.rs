@@ -217,9 +217,10 @@ impl AgentExecution<'_> {
             }
         }
         // Background discovery can finish between model requests without a profile change.
-        if native.code_mode.is_some() {
-            native.code_mode = Some(self.capability.model_directory(&tools));
-        }
+        native.code_mode = tools
+            .iter()
+            .any(|tool| crate::tools::code_mode::is_wrapper_id(&tool.id))
+            .then(|| self.capability.model_directory(&tools));
         let code_mode = if let Some(current) = &native.code_mode {
             let state = self
                 .store
@@ -977,7 +978,11 @@ impl AgentExecution<'_> {
     }
 
     pub(super) fn admitted_tools(&self) -> Vec<ModelToolDefinition> {
-        let mut tools = self.tool_registry().model_definitions();
+        let mut tools = if self.logical_step.report_only() {
+            Vec::new()
+        } else {
+            self.tool_registry().model_definitions()
+        };
         if let Some(workflow_output) = self.workflow_output.as_ref() {
             tools.push(crate::tools::types::ModelToolDefinition {
                 id: ToolId::new("runtime-workflow-output"),
@@ -1019,6 +1024,13 @@ impl AgentExecution<'_> {
 
     pub(super) fn runtime_feedback(&self) -> Option<crate::model::RequestOnlyModelContext> {
         let mut sections = Vec::new();
+        if self.logical_step.report_only() {
+            sections.push(if self.workflow_output.is_some() {
+                "Final decision. Submit the required workflow_output now. No other actions remain.".to_owned()
+            } else {
+                "Final decision. Report the result now, including partial evidence and any unfinished work. No actions remain.".to_owned()
+            });
+        }
         if let Some(feedback) = &self.logical_step.frozen_workflow_feedback {
             sections.push(format!("[runtime Workflow output feedback]\n{feedback}"));
         }

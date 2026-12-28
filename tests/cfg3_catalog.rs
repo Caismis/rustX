@@ -419,20 +419,18 @@ fn root_route_tables_require_explicit_removal_in_both_scopes() {
 }
 
 #[test]
-fn only_named_roles_accept_skill_selectors() {
-    use rustx::local_runtime::config::{AgentProfileDocument, NamedAgentProfileDocument};
-    use rustx::runtime::agent_profile::AgentSkillSelection;
-    for (text, selection) in [
-        ("skills = 'all'", AgentSkillSelection::All),
-        (
-            "skills = ['rust']",
-            AgentSkillSelection::Exact(vec!["rust".into()]),
-        ),
-        ("skills = []", AgentSkillSelection::Exact(vec![])),
+fn role_documents_reject_skill_selectors() {
+    for selection in [
+        serde_json::json!("all"),
+        serde_json::json!(["rust"]),
+        serde_json::json!([]),
     ] {
-        assert!(toml::from_str::<AgentProfileDocument>(text).is_err());
-        let named: NamedAgentProfileDocument = toml::from_str(text).unwrap();
-        assert_eq!(named.skills, Some(selection));
+        assert!(
+            serde_json::from_value::<rustx::local_runtime::config::NamedAgentProfileDocument>(
+                serde_json::json!({"description":"Review","instructions":"Read","skills":selection})
+            )
+            .is_err()
+        );
     }
 }
 
@@ -676,17 +674,12 @@ fn malformed_workspace_agent_shadows_user_without_poisoning_unused_startup() {
     std::fs::create_dir_all(&user).unwrap();
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::write(
-        user.join("worker.toml"),
-        "description = 'Worker'\ninstructions = 'Perform the assigned work'\n",
+        user.join("worker.md"),
+        "---\ndescription: Worker\n---\nPerform the assigned work\n",
     )
     .unwrap();
-    std::fs::write(workspace.join("worker.toml"), "description = [\n").unwrap();
+    std::fs::write(workspace.join("worker.md"), "description = [\n").unwrap();
     assert!(analyze(&request, &host).is_ok());
-    std::fs::write(
-        request.workspace.as_ref().unwrap().join("rustx.toml"),
-        "[agent]\nagents = ['worker']\n",
-    )
-    .unwrap();
     let launch = analyze(&request, &host).unwrap();
     let inventory = launch.resource_inspection();
     assert!(
@@ -695,16 +688,13 @@ fn malformed_workspace_agent_shadows_user_without_poisoning_unused_startup() {
             .keys()
             .all(|name| name.as_str() != "worker")
     );
-    assert!(inventory.main.as_ref().unwrap().diagnostics.iter().any(|diagnostic| matches!(
-        diagnostic, rustx::runtime::agent_profile::AgentProfileDiagnostic::AgentUnavailable { name } if name.as_str() == "worker"
-    )));
     let definition = inventory
         .definitions
         .iter()
         .find(|entry| entry.name == "worker")
         .unwrap();
     assert!(!definition.valid);
-    assert_eq!(definition.location.shadowed, Some(user.join("worker.toml")));
+    assert_eq!(definition.location.shadowed, Some(user.join("worker.md")));
 }
 
 #[test]
@@ -977,9 +967,6 @@ async fn malformed_workspace_mcp_reserves_shadow_and_unused_definition_warns() {
 
 #[test]
 fn named_agent_save_validates_complete_definition_before_committing() {
-    use rustx::capabilities::selection::{
-        SourceExposure, SourcePolicyDocument, SourceToolSelection,
-    };
     use rustx::local_runtime::configuration::settings::{SettingsError, SourceMutation};
     let root = tempfile::tempdir().unwrap();
     let (host, request) = sources(root.path(), &format!("{PROVIDER}{MODEL}{ROOT}"), "");
@@ -997,7 +984,7 @@ fn named_agent_save_validates_complete_definition_before_committing() {
         name: name.clone(),
         authored: Some(authored),
     };
-    let path = input.cwd.join(".agents/agents/reviewer.toml");
+    let path = input.cwd.join(".agents/agents/reviewer.md");
     assert!(matches!(
         owner.write_source_settings(
             &rustx_target(&input.cwd),
@@ -1011,8 +998,7 @@ fn named_agent_save_validates_complete_definition_before_committing() {
         "invalid profile never becomes authored authority"
     );
     profile.instructions = "Read the change and report concrete findings.".into();
-    let tools = serde_json::json!({"docs": {"exposure":"code_mode","selection":["fetch"]}, "archive": {"exposure":"disabled","selection":"all"}});
-    profile.tools.sources = serde_json::from_value(tools.clone()).unwrap();
+    profile.capabilities = serde_json::from_str("[\"read\"]").unwrap();
     let saved = owner
         .write_source_settings(
             &rustx_target(&input.cwd),
@@ -1034,19 +1020,11 @@ fn named_agent_save_validates_complete_definition_before_committing() {
         .as_ref()
         .unwrap();
     assert_eq!(
-        serde_json::to_value(&authored.tools.sources).unwrap(),
-        tools
+        serde_json::to_value(&authored.capabilities).unwrap(),
+        serde_json::json!(["read"])
     );
-    let stored: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let policy: SourcePolicyDocument = stored["tools"]["sources"]["docs"]
-        .clone()
-        .try_into()
-        .unwrap();
-    assert_eq!(policy.exposure, SourceExposure::CodeMode);
-    assert_eq!(
-        policy.selection,
-        SourceToolSelection::exact(vec!["fetch".into()]).unwrap()
-    );
+    let stored = std::fs::read_to_string(&path).unwrap();
+    assert!(stored.starts_with("---\n") && stored.contains("capabilities:"));
     let inventory = saved.prospective_resources.unwrap();
     assert!(
         inventory
@@ -1122,100 +1100,56 @@ fn agent_permission_projection_uses_native_resolution_and_source_cas() {
 }
 
 #[test]
-fn named_agent_optional_text_survives_independent_complete_profile_edits() {
-    use rustx::local_runtime::configuration::settings::SourceMutation;
+fn named_agent_capabilities_round_trip_through_native_authoring() {
+    use rustx::local_runtime::configuration::settings::{SettingsError, SourceMutation};
     use rustx::runtime::subagent::SubagentName;
-    for text in ["", "description = 'Review'\n", "instructions = 'Inspect'\n"] {
-        let root = tempfile::tempdir().unwrap();
-        let (host, request) = sources(root.path(), &format!("{PROVIDER}{MODEL}{ROOT}"), "");
-        let (owner, input) = request.session_input(&host).unwrap();
-        let path = input.cwd.join(".agents/agents/optional.toml");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, text).unwrap();
-        let before = owner
-            .read_source_settings(&rustx_target(&input.cwd))
+    let root = tempfile::tempdir().unwrap();
+    let (host, request) = sources(root.path(), &format!("{PROVIDER}{MODEL}{ROOT}"), "");
+    let (owner, input) = request.session_input(&host).unwrap();
+    let target = rustx_target(&input.cwd);
+    let before = owner.read_source_settings(&target).unwrap();
+    assert_eq!(
+        before.agents,
+        [] as [rustx::local_runtime::configuration::settings::AgentSourceView; 0]
+    );
+    assert_eq!(before.builtin_agents.len(), 2);
+    let mut revision = before.absent_resource_revision;
+    for value in [
+        "null",
+        "[]",
+        "[\"read\"]",
+        "[\"terminal\"]",
+        "[\"terminal\",\"background\"]",
+        "null",
+    ] {
+        let role = rustx::local_runtime::config::NamedAgentProfileDocument {
+            name: Some("Release reviewer".into()),
+            description: "Review".into(),
+            instructions: "Inspect the release.".into(),
+            capabilities: serde_json::from_str(value).unwrap(),
+        };
+        let mutation = |name| SourceMutation::Agent {
+            name: SubagentName::parse(name).unwrap(),
+            authored: Some(role.clone()),
+        };
+        assert!(matches!(
+            owner.write_source_settings(&target, &revision, mutation("explore")),
+            Err(SettingsError::Invalid)
+        ));
+        owner
+            .write_source_settings(&target, &revision, mutation("reviewer"))
             .unwrap();
-        let definition_is_valid =
-            |source: &rustx::local_runtime::configuration::settings::SourceSettings| {
-                source
-                    .prospective_resources
-                    .as_ref()
-                    .unwrap()
-                    .definitions
-                    .iter()
-                    .any(|entry| entry.name == "optional" && entry.valid)
-            };
-        assert!(definition_is_valid(&before));
-        let source = &before
-            .agents
-            .iter()
-            .find(|agent| agent.name.as_str() == "optional")
-            .unwrap()
-            .source;
-        let mut profile = source.authored.clone().unwrap();
-        let original_text = (profile.description.clone(), profile.instructions.clone());
-        let projected = serde_json::to_value(&profile).unwrap();
+        let saved = owner.read_source_settings(&target).unwrap();
+        assert_eq!(saved.agents.len(), 1);
+        let source = &saved.agents[0].source;
+        assert_eq!(source.authored.as_ref(), Some(&role));
         assert_eq!(
-            projected.get("description").is_some(),
-            !original_text.0.is_empty()
+            std::fs::read_to_string(&source.path)
+                .unwrap()
+                .contains("capabilities:"),
+            value != "null"
         );
-        assert_eq!(
-            projected.get("instructions").is_some(),
-            !original_text.1.is_empty()
-        );
-        profile.tools.native = Some(
-            [(
-                "read".into(),
-                rustx::capabilities::selection::SourceExposure::Direct,
-            )]
-            .into(),
-        );
-        let saved = owner
-            .write_source_settings(
-                &rustx_target(&input.cwd),
-                &source.revision,
-                SourceMutation::Agent {
-                    name: SubagentName::parse("optional").unwrap(),
-                    authored: Some(profile),
-                },
-            )
-            .unwrap();
-        assert!(!saved.is_empty(), "bounded committed receipt");
-        let saved = owner
-            .read_source_settings(&rustx_target(&input.cwd))
-            .unwrap();
-        assert!(definition_is_valid(&saved));
-        let saved_source = &saved
-            .agents
-            .iter()
-            .find(|agent| agent.name.as_str() == "optional")
-            .unwrap()
-            .source;
-        assert_ne!(saved_source.revision, source.revision);
-        let saved_profile = saved_source.authored.as_ref().unwrap();
-        assert_eq!(
-            (&saved_profile.description, &saved_profile.instructions),
-            (&original_text.0, &original_text.1)
-        );
-        assert_eq!(
-            saved_profile.tools.native,
-            Some(
-                [(
-                    "read".into(),
-                    rustx::capabilities::selection::SourceExposure::Direct
-                )]
-                .into()
-            )
-        );
-        let saved_text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(
-            saved_text.contains("description ="),
-            !original_text.0.is_empty()
-        );
-        assert_eq!(
-            saved_text.contains("instructions ="),
-            !original_text.1.is_empty()
-        );
+        revision = source.revision.clone();
     }
 }
 

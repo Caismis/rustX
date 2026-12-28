@@ -34,18 +34,14 @@ impl ChildDelivery {
         let fixture = Fixture::with_tool(Some("delivery-child")).await;
         eprintln!("ChildDelivery setup: native Fixture ready");
         let workspace = &fixture.workspaces[0];
-        let profile = workspace.join(".agents/agents/reviewer.toml");
+        let profile = workspace.join(".agents/agents/reviewer.md");
         std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
         std::fs::write(
             &profile,
-            "description='Delivery child'\ninstructions='Inspect native delivery'\n",
+            "---\ndescription: Delivery child\n---\n\nInspect native delivery\n",
         )
         .unwrap();
-        std::fs::write(
-            workspace.join("rustx.toml"),
-            "[agent]\nagents=['reviewer']\n",
-        )
-        .unwrap();
+        std::fs::write(workspace.join("rustx.toml"), "").unwrap();
         let connection = AppServerConnection::with_connection_lifetime(
             fixture.host.clone(),
             tokio_util::sync::CancellationToken::new(),

@@ -4,6 +4,22 @@ use crate::runtime::identity::ToolCallId;
 use crate::tools::types::ToolInvocationId;
 use serde::{Deserialize, Serialize};
 
+/// How the parent requested the report for one activation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportMode {
+    Inbox,
+    Wait,
+    Once,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentDelivery {
+    pub mode: ReportMode,
+    pub attempt: crate::runtime::identity::AttemptId,
+    pub direct: Option<crate::message::types::ToolCallOccurrenceRef>,
+}
+
 /// Truthful admission source. Client controls have no model `ToolCall` identity.
 #[derive(
     Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -12,9 +28,13 @@ use serde::{Deserialize, Serialize};
 pub enum AgentActivationOrigin {
     CreationTool {
         invocation_id: ToolInvocationId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delivery: Option<Box<AgentDelivery>>,
     },
     MessageTool {
         invocation_id: ToolInvocationId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delivery: Option<Box<AgentDelivery>>,
     },
     ClientControl,
     Workflow {
@@ -24,9 +44,25 @@ pub enum AgentActivationOrigin {
 
 impl AgentActivationOrigin {
     #[must_use]
+    pub fn delivery(&self) -> Option<&AgentDelivery> {
+        match self {
+            Self::CreationTool { delivery, .. } | Self::MessageTool { delivery, .. } => {
+                delivery.as_deref()
+            }
+            Self::ClientControl | Self::Workflow { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub fn once(&self) -> bool {
+        self.delivery()
+            .is_some_and(|route| route.mode == ReportMode::Once)
+    }
+
+    #[must_use]
     pub fn invocation_id(&self) -> Option<&ToolInvocationId> {
         match self {
-            Self::CreationTool { invocation_id } | Self::MessageTool { invocation_id } => {
+            Self::CreationTool { invocation_id, .. } | Self::MessageTool { invocation_id, .. } => {
                 Some(invocation_id)
             }
             Self::ClientControl | Self::Workflow { .. } => None,
@@ -54,6 +90,17 @@ impl AgentActivationOrigin {
 pub struct SubagentName(String);
 
 impl SubagentName {
+    /// Concrete routing identity selected only by an omitted profile.
+    #[must_use]
+    pub fn general_purpose() -> Self {
+        Self("general-purpose".into())
+    }
+
+    #[must_use]
+    pub fn is_builtin(&self) -> bool {
+        matches!(self.as_str(), "general-purpose" | "explore")
+    }
+
     /// The maximum byte length of a canonical name.
     pub const MAX_BYTES: usize = 64;
 

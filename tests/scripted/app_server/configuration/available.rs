@@ -459,18 +459,21 @@ async fn t09_available_default_preparation_is_independent_of_retained_session_se
     fixture.close().await;
 }
 
-async fn workflow_only_agent_change(model_change: bool) {
+async fn workflow_only_agent_change(capability_change: bool) {
     Box::pin(bounded(async {
         let mut phases = FixturePhase::new("workflow-only Agent configuration");
         let fixture = Fixture::with_tool(Some("review")).await;
         phases.enter("configure workflow");
         let id = &fixture.sessions[0].id;
         let workspace = &fixture.workspaces[0];
-        let agent = workspace.join(".agents/agents/reviewer.toml");
+        let agent = workspace.join(".agents/agents/reviewer.md");
         let workflow = workspace.join(".agents/workflows/review.yaml");
         std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
         std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
-        let profile = |instructions: &str, model: &str| format!("description='Review'\ninstructions='{instructions}'\n[model]\nmodel='local/{model}'\n");
+        let profile = |instructions: &str, variant: &str| {
+            let grants = if variant == "b" { "[read]" } else { "[]" };
+            format!("---\ndescription: Review\ncapabilities: {grants}\n---\n{instructions}")
+        };
         std::fs::write(&agent, profile("reviewer A", "a")).unwrap();
         let schema = serde_json::json!({"type":"object","properties":{},"required":[],"additionalProperties":false});
         std::fs::write(&workflow, serde_json::to_string(&serde_json::json!({
@@ -482,14 +485,7 @@ async fn workflow_only_agent_change(model_change: bool) {
         let live = loaded.inspect_runtime().unwrap();
         let before = live.runtime_resources();
         let retained_before = fixture.manager.sessions.configuration_bindings.lock().unwrap()[id].clone();
-        assert_eq!(before.configuration().unwrap().config.agent.agents, [] as [crate::runtime::subagent::catalog::SubagentName; 0]);
-        let probe = fixture.manager.probe(&fixture.sessions[0].active_conversation_id);
-        let preparations = probe.configuration_preparations.load(Ordering::SeqCst);
-        std::fs::write(agent.parent().unwrap().join("unused.toml"), profile("unrelated", "b")).unwrap();
-        fixture.manager.reconcile_configuration(&crate::local_runtime::configuration::settings::SourceTarget::Workspace { directory: fixture.workspaces[0].clone() }).await.unwrap();
-        settled(&fixture, 0).await;
-        assert_eq!(probe.configuration_preparations.load(Ordering::SeqCst), preparations);
-        assert!(Arc::ptr_eq(&before, &live.runtime_resources()));
+        assert!(before.delegatable_agents().iter().any(|name| name.as_str() == "reviewer"));
         phases.enter("old Workflow admission");
         live.submit_inbound(input("request-A old workflow")).await.unwrap();
         fixture.gates[0].wait_entered().await;
@@ -497,7 +493,7 @@ async fn workflow_only_agent_change(model_change: bool) {
         let preparations = probe.configuration_preparations.load(Ordering::SeqCst);
         phases.enter("publish Agent edit");
         let source = fixture.manager.source_settings(&crate::local_runtime::configuration::settings::SourceTarget::Workspace { directory: workspace.clone() }).await.unwrap();
-        let authored = if model_change { profile("reviewer A", "b") } else { profile("reviewer B", "a") };
+        let authored = if capability_change { profile("reviewer A", "b") } else { profile("reviewer B", "a") };
         fixture.manager.write_source_settings(&crate::local_runtime::configuration::settings::SourceTarget::Workspace { directory: workspace.clone() }, source.agents.iter().find(|entry| entry.source.path == agent).unwrap().source.revision.clone(), SourceMutation::Agent {
                 name: crate::runtime::subagent::SubagentName::parse("reviewer").unwrap(),
                 authored: Some(crate::local_runtime::agent_resources::parse(&authored).unwrap()),
@@ -517,6 +513,7 @@ async fn workflow_only_agent_change(model_change: bool) {
         let old_child = requests.iter().map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap())
             .find(|body| body["tools"].as_array().unwrap().iter().any(|tool| tool["function"]["name"] == "workflow_output")).unwrap();
         assert_eq!(old_child["model"], "a");
+        assert_eq!(old_child["tools"].as_array().unwrap().len(), 1, "{old_child}");
         let old_count = requests.len();
         let mut done = SettlementReceiptWait::capture(&live);
         phases.enter("new Workflow settlement");
@@ -525,10 +522,11 @@ async fn workflow_only_agent_change(model_change: bool) {
         let requests = fixture.provider.request_bodies();
         let child = requests[old_count..].iter().map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap())
             .find(|body| body["tools"].as_array().unwrap().iter().any(|tool| tool["function"]["name"] == "workflow_output")).expect("real Workflow Agent request");
-        assert_eq!(child["model"], if model_change { "b" } else { "a" });
-        assert!(child.to_string().contains(if model_change { "reviewer A" } else { "reviewer B" }));
+        assert_eq!(child["model"], "a");
+        assert_eq!(child["tools"].as_array().unwrap().iter().any(|tool| tool["function"]["name"] == "read"), capability_change);
+        assert!(child.to_string().contains(if capability_change { "reviewer A" } else { "reviewer B" }));
         let retained = fixture.manager.sessions.configuration_bindings.lock().unwrap()[id].clone();
-        assert_eq!(retained.same_provider(&retained_before), !model_change);
+        assert!(retained.same_provider(&retained_before));
         let moved = workspace.parent().unwrap().join("outside-agents");
         std::fs::rename(agent.parent().unwrap(), &moved).unwrap();
         std::os::unix::fs::symlink(&moved, agent.parent().unwrap()).unwrap();
@@ -556,7 +554,7 @@ async fn t05_t09_workflow_only_agent_content_rebuilds_frozen_execution() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn t05_t09_workflow_only_agent_model_rebuilds_frozen_execution() {
+async fn t05_t09_workflow_agent_capabilities_rebuild_frozen_execution() {
     workflow_only_agent_change(true).await;
 }
 

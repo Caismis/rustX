@@ -39,7 +39,10 @@ fn template_files() -> [(&'static str, &'static str); 9] {
             "---\ndescription: test\n---",
         ),
         (".agents/skills/g/test/scripts/run", "#!/bin/sh"),
-        (".agents/agents/test.toml", "description='review'"),
+        (
+            ".agents/agents/test.md",
+            "---\ndescription: Review\ncapabilities: [read]\n---\nInspect.",
+        ),
         (".agents/hooks/run.toml", "command='test'"),
         (".agents/workflows/test.yaml", "# /example\nversion: 1"),
         (".agents/plugins/cad/plugin.json", "{}"),
@@ -256,6 +259,37 @@ fn reject_encoded_escaping_declarations_and_linked_files() {
 }
 
 #[test]
+fn role_templates_preserve_markdown_and_reject_obsolete_or_reserved_definitions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let user = dir.join("user");
+    let project = dir.join("project");
+    let roles = project.join(".agents/agents");
+    fs::create_dir_all(&roles).unwrap();
+    let src = source(&project);
+    for file in ["general-purpose.md", "explore.md", "reviewer.toml"] {
+        fs::write(roles.join(file), "---\ndescription: Review\n---\nReview.").unwrap();
+        assert!(inspect(&user, &src).is_err(), "{file}");
+        fs::remove_file(roles.join(file)).unwrap();
+    }
+    for capabilities in [
+        "",
+        "capabilities: []\n",
+        "capabilities: [read]\n",
+        "capabilities: [terminal]\n",
+        "capabilities: [terminal, background]\n",
+    ] {
+        let document = format!("---\ndescription: Review\n{capabilities}---\nReview.");
+        fs::write(roles.join("reviewer.md"), &document).unwrap();
+        let snapshot = inspect(&user, &src).unwrap();
+        assert_eq!(
+            snapshot.files[".agents/agents/reviewer.md"].1,
+            document.as_bytes()
+        );
+    }
+}
+
+#[test]
 fn selected_parent_rejects_partial_stale_and_conflicting_copies() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
@@ -272,8 +306,6 @@ fn selected_parent_rejects_partial_stale_and_conflicting_copies() {
         (".agents/tools/python.py", "private"),
         (".agents/schedules/run.toml", "private"),
         (".agents/trust.json", "private"),
-        (".agents/agents/general-purpose.toml", "reserved"),
-        (".agents/agents/explore.toml", "reserved"),
         (".agents/pauses.json", "private"),
         (".agents/execution-history.json", "private"),
         ("credentials.json", "private"),

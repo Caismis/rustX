@@ -239,7 +239,12 @@ impl EffectiveConfiguration {
             source_revisions: authored.source_revisions.clone(),
             generation: resources.revision(),
             document: authored.effective.clone(),
-            root_agent: config.agent.clone(),
+            // The admitted role set lives in resource inspection, outside
+            // the editable Root document and its public wire representation.
+            root_agent: super::super::config::AgentProfileDocument {
+                agents: Vec::new(),
+                ..config.agent.clone()
+            },
             model_timeout: config.model_timeout_policy,
             tool_deadline: config.tool_deadline_policy,
             child_capacity: config.subagents.clone(),

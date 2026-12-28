@@ -620,14 +620,87 @@ async fn parked_job_recovers_without_starting_another_process() {
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
+async fn steering_a_parked_script_stops_before_its_next_dispatch() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Agent).await;
+        let gate = HeaderGate::new();
+        let turn = run.begin("Wait for a report", [
+            script("observe", "await tools.agent__spawn({profile:'writer',task:'First',once:true}); await tools.agent__spawn({profile:'writer',task:'Unexpected'});", None),
+            sse_fixture("openai_chat", "plain_text.sse").with_header_gate(gate.clone()),
+        ]).await;
+        gate.wait_entered().await;
+        wait_for_park(&run, 1).await;
+        run.peer.rpc(Method::TurnSteer {
+            target: run.target.clone(),
+            input_id: uuid::Uuid::new_v4().to_string(),
+            expected_turn_id: turn.id.clone(),
+            content: vec![UserInputBlock::Text(TextBlock { text: "Stop waiting".into() })],
+        }).await;
+        let result = run.finish(turn, "observe", 3).await;
+        assert!(result.contains("Script stopped for user input"), "{result}");
+        assert!(!result.contains("Tool call failed"), "{result}");
+        gate.release();
+        run.shutdown().await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn restart_replays_the_accepted_follow_up_instead_of_rebinding_the_guard() {
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Agent).await;
+        let first = run.begin("First", [
+            script("first", "return (await tools.agent__spawn({profile:'writer',task:'First',wait:true})).activation_id", None),
+            review("Ready"),
+        ]).await;
+        assert!(run.finish(first, "first", 3).await.contains("a1"));
+        let gate = HeaderGate::new();
+        let turn = run.begin("Continue", [
+            script("resume", "const r = await tools.agent__send({agent_id:'writer_1',activation_id:'a1',message:'Continue',wait:true}); return [r.activation_id,r.activation_started,r.status]", None),
+            review("Second").with_header_gate(gate.clone()),
+        ]).await;
+        gate.wait_entered().await;
+        wait_for_park(&run, 1).await;
+        restart(&mut run).await;
+        gate.release();
+        let result = run.finish(turn, "resume", 3).await;
+        assert!(result.contains(r#"["a2",true,"unknown"]"#), "{result}");
+        run.shutdown().await;
+    })).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn one_shot_report_reopens_the_sealed_file_in_the_new_execution_client() {
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Agent).await;
+        let first = run.begin("Keep the report", [
+            script("first", "return (await tools.agent__spawn({profile:'writer',task:'Report',once:true})).truncated", None),
+            review(&format!("first line\n{}", "a".repeat(70_000))),
+        ]).await;
+        assert!(run.finish(first, "first", 3).await.contains("true"));
+        restart(&mut run).await;
+        let result = run.plain("lookup", "const r = await tools.agent__answer({agent_id:'writer_1',activation_id:'a1'}); return r.runtime_archive").await;
+        let path = result.split_once("Complete output: ").expect("readable report").1.lines().next().unwrap();
+        let read = completion(&json!({"role":"assistant","tool_calls":[{
+            "index":0,"id":"read-report","type":"function","function":{"name":"read","arguments":json!({"path":path,"limit":1}).to_string()}
+        }]}), "tool_calls");
+        let turn = run.begin("Read the archive", [read]).await;
+        let text = run.finish(turn, "read-report", 2).await;
+        assert!(text.contains("first line"), "{text}");
+        run.shutdown().await;
+    })).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
 async fn parked_agent_wait_recovers_the_captured_activation() {
-    for args in ["{agent_id:writer.agent_id}", "{}"] {
+    for mode in ["wait", "once"] {
         bounded(async {
             let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Agent).await;
             let code = format!(r"
-                const writer = await tools.subagent({{agent:'writer', prompt:'Wait for a task'}});
-                const result = await tools.wait_agent({args});
-                if (result.agent_id !== writer.agent_id || !result.activation_id) throw Error(JSON.stringify(result));
+                const result = await tools.agent__spawn({{profile:'writer', task:'Wait for a task', {mode}:true}});
+                if (result.agent_id !== 'writer_1' || result.activation_id !== 'a1') throw Error(JSON.stringify(result));
                 return 'agent status=' + result.status;
             ");
             let gate = HeaderGate::new();
@@ -640,7 +713,7 @@ async fn parked_agent_wait_recovers_the_captured_activation() {
             restart(&mut run).await;
             gate.release();
             let result = run.finish(turn, "agent", 3).await;
-            assert!(result.contains("agent status=interrupted"), "{result}");
+            assert!(result.contains("agent status=unknown"), "{result}");
             run.shutdown().await;
         }).await;
     }

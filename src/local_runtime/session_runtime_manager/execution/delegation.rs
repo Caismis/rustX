@@ -3,6 +3,9 @@ mod identities;
 use super::{
     EndpointAuthority, ExecutionRoute, LocalExecutionEndpoint, SessionExecutionScope, SessionId,
 };
+use crate::capabilities::selection::{
+    RouteStatus, SourceDemand, SourceExposure, SourcePolicyDocument,
+};
 use crate::runtime::subagent::ipc::descriptor;
 use crate::runtime::subagent::{ResolvedSubagentSpec, ResolvedSubagentTool};
 use base64::Engine as _;
@@ -155,6 +158,7 @@ struct ChildMcpSource {
     id: String,
     launch: McpLaunch,
     tools: BTreeSet<String>,
+    pending: Option<SourcePolicyDocument>,
     resources: bool,
 }
 
@@ -265,10 +269,23 @@ impl ChildExecutionRelay {
                         _ => None,
                     })
                     .collect();
+                // A lazy namespace has no discovered tool names at spawn. Keep
+                // its frozen raw-name policy for the first Code Mode call.
+                let pending = resolved
+                    .selection
+                    .routes
+                    .sources
+                    .get(id)
+                    .filter(|route| {
+                        route.demand == SourceDemand::Lazy && route.script == RouteStatus::Pending
+                    })
+                    .and_then(|_| resolved.selection.tools.sources.get(id))
+                    .cloned();
                 Some(ChildMcpSource {
                     id: id.to_string(),
                     launch,
                     tools,
+                    pending,
                     resources: resolved.resource_sources.contains(id),
                 })
             })
@@ -520,9 +537,14 @@ impl Authority {
             return true;
         };
         match message.request {
-            ClientRequest::CallToolRequest(call) => self.mcp_sources[source]
-                .tools
-                .contains(call.params.name.as_ref()),
+            ClientRequest::CallToolRequest(call) => {
+                let grant = &self.mcp_sources[source];
+                let raw_name = call.params.name.as_ref();
+                grant.tools.contains(raw_name)
+                    || grant.pending.as_ref().is_some_and(|policy| {
+                        policy.exposure_for(raw_name) == SourceExposure::CodeMode
+                    })
+            }
             ClientRequest::ListResourcesRequest(_)
             | ClientRequest::ListResourceTemplatesRequest(_)
             | ClientRequest::ReadResourceRequest(_) => self.mcp_sources[source].resources,
@@ -533,7 +555,14 @@ impl Authority {
             | ClientRequest::PingRequest(_) => true,
             ClientRequest::GetTaskRequest(_)
             | ClientRequest::UpdateTaskRequest(_)
-            | ClientRequest::CancelTaskRequest(_) => !self.mcp_sources[source].tools.is_empty(),
+            | ClientRequest::CancelTaskRequest(_) => {
+                let grant = &self.mcp_sources[source];
+                !grant.tools.is_empty()
+                    || grant
+                        .pending
+                        .as_ref()
+                        .is_some_and(|policy| policy.demands(SourceExposure::CodeMode))
+            }
             _ => false,
         }
     }
@@ -1056,12 +1085,21 @@ mod tests {
                     id: "a".into(),
                     launch: launch.clone(),
                     tools: BTreeSet::from(["inspect".into()]),
+                    pending: None,
                     resources: false,
                 },
                 ChildMcpSource {
                     id: "b".into(),
                     launch: launch.clone(),
-                    tools: BTreeSet::from(["mutate".into()]),
+                    tools: BTreeSet::new(),
+                    pending: Some(SourcePolicyDocument {
+                        exposure: SourceExposure::CodeMode,
+                        selection: crate::capabilities::selection::SourceToolSelection::exact(
+                            vec!["mutate".into()],
+                        )
+                        .unwrap(),
+                        ..SourcePolicyDocument::DIRECT_ALL
+                    }),
                     resources: true,
                 },
             ],
@@ -1253,6 +1291,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
                 id: source.to_string(),
                 launch: launch.clone(),
                 tools: BTreeSet::from(["inspect".into()]),
+                pending: None,
                 resources: false,
             });
         let (parent, child) = tokio::net::UnixStream::pair().unwrap();
@@ -1699,12 +1738,14 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
                 id: ready_source.to_string(),
                 launch: ready_launch,
                 tools: BTreeSet::from(["inspect".into()]),
+                pending: None,
                 resources: false,
             },
             ChildMcpSource {
                 id: queued_source.to_string(),
                 launch: queued_launch,
                 tools: BTreeSet::from(["inspect".into()]),
+                pending: None,
                 resources: false,
             },
         ]);

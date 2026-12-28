@@ -32,6 +32,10 @@ pub struct ObservationClaims {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Observation {
+    Delegation {
+        activation: SubagentId,
+        delivery: DeliveryState,
+    },
     Job {
         id: rustx_types::runtime::identity::JobId,
     },
@@ -64,7 +68,31 @@ pub enum PendingAgentReport {
     Archived { runtime_archive: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeliveryState {
+    Dispatched,
+    Waiting,
+    Collected,
+    UserInput,
+    Expired,
+}
+
+pub struct AgentAnswer {
+    pub text: String,
+    pub report: Option<rustx_types::runtime::subagent::ChildReport>,
+    pub archive: Option<String>,
+}
+
 pub trait NativeWaitStore {
+    fn agent_answer(
+        &self,
+        activation: &SubagentId,
+    ) -> Result<Option<AgentAnswer>, ConversationStoreError>;
+    fn detach_delegation(
+        &self,
+        owner: &WaitOwner,
+        reason: DeliveryState,
+    ) -> Result<(), ConversationStoreError>;
     fn pending_agent_report(
         &self,
         activation: &SubagentId,

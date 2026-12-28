@@ -511,28 +511,6 @@ fn same_invocations(
             || (analyze_session_model_config(left, before).is_err()
                 && analyze_session_model_config(right, after).is_err())
     };
-    let agent_models = |snapshot: &RuntimeResourceSnapshot| {
-        let workflow_agents = enabled_programs(snapshot)
-            .into_values()
-            .flat_map(|program| {
-                program
-                    .agent_nodes()
-                    .into_iter()
-                    .map(|agent| agent.profile.clone())
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        snapshot
-            .delegatable_agents()
-            .iter()
-            .cloned()
-            .chain(workflow_agents)
-            .filter_map(|name| {
-                let model = snapshot.subagents().get(&name)?.model()?.clone();
-                Some((name, model))
-            })
-            .collect::<BTreeMap<_, _>>()
-    };
     let workflow_models = |snapshot: &RuntimeResourceSnapshot| {
         enabled_programs(snapshot)
             .into_iter()
@@ -549,12 +527,8 @@ fn same_invocations(
                     selection: &crate::model::ModelSelection| {
         catalog.same_invocation(selection, catalog, selection, SESSION_LAYER)
     };
-    let before = agent_models(old);
     let before_workflows = workflow_models(old);
     same(old_model.config(), new_model.config())
-        && agent_models(new)
-            .iter()
-            .all(|(name, after)| before.get(name).is_none_or(|before| same(before, after)))
         && workflow_models(new).iter().all(|(node, after)| {
             before_workflows.get(node).is_none_or(|before| {
                 left.same_invocation(before, right, after, SESSION_LAYER)

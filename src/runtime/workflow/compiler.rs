@@ -611,14 +611,14 @@ fn compile_block(
                 }
             }
             WorkflowNodeDefinition::Agent {
-                profile, tools, skills, context,
+                profile,
                 task,
                 output,
                 routes,
                 permissions,
                 on_error,
             } => {
-                let profile = SubagentName::parse(profile).map_err(|_| WorkflowCompileError::InvalidField("Agent selection requires a valid named profile".into()).at("profile"))?;
+                let profile = profile.as_deref().map(SubagentName::parse).transpose().map_err(|_| WorkflowCompileError::InvalidField("Agent selection requires a valid named profile".into()).at("profile"))?.unwrap_or_else(SubagentName::general_purpose);
                 validate_agent(task, output, routes, on_error, &available_before, &node_id)?;
                 let exits = routes.iter().map(|route| WorkflowPort::case(&route.id))
                     .chain(on_error.eq(&WorkflowValueErrorStrategy::FailBranch).then_some(WorkflowPort::Fail));
@@ -627,13 +627,7 @@ fn compile_block(
                         "Agent {node_id:?} requires a successor for every route and its fail branch"
                     )));
                 }
-                let selection = crate::runtime::subagent::SubagentInvocationOverride {
-                    tools: tools.clone(), skills: skills.clone(),
-                    extensions: context.clone(),
-                };
-                selection.validate_spelling().map_err(|error| WorkflowCompileError::InvalidField(error.to_string()))?;
                 let agent = WorkflowAgentProgram {
-                    selection,
                     resolved: None,
                     profile,
                     task: task.clone(),

@@ -8,7 +8,6 @@ use crate::model::catalog::CredentialEnvironment;
 use crate::model::invocation::ModelBindingRegistry;
 use crate::runtime::resources::PreparedRuntimeResources;
 use crate::runtime::resources::RuntimeResourceLoadError;
-use crate::runtime::subagent::SubagentResolver;
 use crate::runtime::workflow::WorkflowCatalog;
 use crate::runtime::workflow::WorkflowRuntime;
 use crate::skills::SkillDiscoveryConfig;
@@ -143,7 +142,6 @@ impl LocalRuntimeResourceLoader {
             let prepared = prepared
                 .with_workflow_catalog(workflows)
                 .with_managed_python_catalog(managed_python);
-            validate_subagent_catalog(&prepared, &models)?;
             let prepared = prepared.with_configuration(capture.runtime_configuration(models));
             #[cfg(test)]
             super::super::agent_resources::test_support::before_publication(
@@ -158,9 +156,6 @@ impl LocalRuntimeResourceLoader {
         mut candidate: crate::capabilities::PreparedCapabilityCandidate,
         adopted: &crate::runtime::resources::RuntimeResourceSnapshot,
     ) -> Result<PreparedRuntimeResources, String> {
-        let configuration = adopted
-            .configuration()
-            .ok_or("missing adopted configuration")?;
         let mut workflows = adopted.workflows().clone();
         validate_workflow_tool_name_collisions(&candidate, &workflows)
             .map_err(|error| error.message)?;
@@ -168,8 +163,6 @@ impl LocalRuntimeResourceLoader {
         let prepared = adopted
             .prepare_catalog_update(candidate)
             .with_workflow_catalog(workflows);
-        validate_subagent_catalog(&prepared, &configuration.models)
-            .map_err(|error| error.message)?;
         Ok(prepared)
     }
 }
@@ -211,16 +204,7 @@ pub(in crate::local_runtime) fn delegated_skill_selections(
         if config.agent.workflows.contains(id) {
             for node in entry.source.agent_nodes() {
                 if let Some(definition) = agents.get(&node.profile) {
-                    let profile = node.selection.effective_profile(definition);
-                    if crate::runtime::workflow::validate_agent_limits(
-                        definition.profile(),
-                        &profile,
-                        None,
-                    )
-                    .is_ok()
-                    {
-                        selected.push(profile.skills);
-                    }
+                    selected.push(definition.profile().skills.clone());
                 }
             }
         }
@@ -248,16 +232,7 @@ fn workflow_source_demand(
         );
         for node in program.agent_nodes() {
             if let Some(profile) = agents.get(&node.profile) {
-                let requested = node.selection.effective_profile(profile);
-                if crate::runtime::workflow::validate_agent_limits(
-                    profile.profile(),
-                    &requested,
-                    None,
-                )
-                .is_ok()
-                {
-                    sources.extend(requested.tools.preparation_sources().cloned());
-                }
+                sources.extend(profile.tools().preparation_sources().cloned());
             }
         }
     }
@@ -336,26 +311,6 @@ pub(crate) fn capture_plugin_mcp_bindings(
     (bindings, diagnostics)
 }
 
-pub(super) fn validate_subagent_catalog(
-    prepared: &PreparedRuntimeResources,
-    models: &ModelBindingRegistry,
-) -> Result<(), RuntimeResourceLoadError> {
-    let candidate = prepared.capability_candidate();
-    let skills = crate::skills::SkillSnapshot::new(candidate.skill_packages().to_vec());
-    let selected = candidate
-        .resolved_profile()
-        .map_or_default(|profile| profile.agents.clone());
-    let admitted = prepared.subagent_catalog().selected_definitions(&selected);
-    SubagentResolver::validate_catalog(
-        &admitted,
-        candidate.available_tools(),
-        candidate.availability(),
-        &skills,
-        models,
-    )
-    .map_err(|(agent, error)| RuntimeResourceLoadError::new(format!("agents.{agent}: {error}")))
-}
-
 pub(super) fn validate_workflow_tool_name_collisions(
     candidate: &crate::capabilities::PreparedCapabilityCandidate,
     workflows: &WorkflowCatalog,
@@ -416,11 +371,14 @@ mod tests {
         .unwrap()])
         .unwrap();
         let agents = |text: &str| {
-            let document = super::super::super::agent_resources::parse(text).unwrap();
+            let document = super::super::super::config::AgentProfileDocument {
+                tools: toml::from_str(text).unwrap(),
+                ..Default::default()
+            };
             AgentCatalog::new([NamedAgentDefinition::new(
                 SubagentName::parse("reviewer").unwrap(),
                 document.lower().unwrap(),
-                "reviewer.toml".into(),
+                "reviewer.md".into(),
             )
             .unwrap()])
             .unwrap()
@@ -435,7 +393,7 @@ mod tests {
             .sources
         };
         let sourced = agents(
-            "description='Review'\ninstructions='Review'\n[tools.sources.github]\nexposure='direct'\nselection='all'\n[tools.sources.'python:data-analysis']\nexposure='direct'\nselection='all'",
+            "[sources.github]\nexposure='direct'\nselection='all'\n[sources.'python:data-analysis']\nexposure='direct'\nselection='all'",
         );
         let github = ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new("github"));
         let expected = [
@@ -448,7 +406,7 @@ mod tests {
         assert_eq!(demand(&config, &sourced), expected);
 
         let code_mode = agents(
-            "description='Review'\ninstructions='Review'\n[tools.sources.github]\nexposure='code_mode'\nselection=['get_issue']\n[tools.sources.other]\nexposure='code_mode'\nselection='all'",
+            "[sources.github]\nexposure='code_mode'\nselection=['get_issue']\n[sources.other]\nexposure='code_mode'\nselection='all'",
         );
         config.agent.tools.sources.insert(
             github.clone(),
@@ -553,7 +511,6 @@ mod tests {
                     description: "Test Agent".into(),
                     instructions: "Test instructions".into(),
                     model: None,
-                    execution_deadline: None,
                     tools: ToolSelectionDocument {
                         sources: [(source, SourcePolicyDocument::DIRECT_ALL)].into(),
                         ..Default::default()

@@ -743,7 +743,14 @@ pub(crate) async fn serve_child_delegation(
         ),
         AttemptTerminal::LimitExceeded => failure(
             ChildResultStatus::LimitExceeded,
-            "the child attempt exceeded an execution limit".into(),
+            if workflow_output
+                .as_ref()
+                .is_some_and(|output| output.latch().is_some())
+            {
+                "The activation exhausted its model calls without committing the required workflow_output. Partial work remains in the child conversation.".into()
+            } else {
+                "The activation exhausted its model calls without a final report. Partial work remains in the child conversation.".into()
+            },
         ),
         AttemptTerminal::Orphaned => {
             return Ok(());
@@ -1807,7 +1814,6 @@ pub(crate) mod tests {
                     "sha256:0000000000000000000000000000000000000000000000000000000000000000"
                 ))
                 .expect("digest"),
-                execution_deadline: None,
                 instructions: "frozen child instructions".to_owned(),
                 model: crate::model::frozen::test_frozen_model_spec(
                     serde_json::from_value(serde_json::json!("local/model")).expect("model ref"),

@@ -1,6 +1,7 @@
 Code Mode
 Use top-level tool_search for missing signatures. Call known methods with await tools.<name>(args) in codemode. Agent Status updates supersede this directory.
 Namespaces
+- agent — Delegate work. Reports arrive automatically unless waiting. Do not poll.
 - goal — Manage the active conversation goal.
 - jobs — Inspect and control background jobs.
 - scheduler — Manage scheduled tasks.

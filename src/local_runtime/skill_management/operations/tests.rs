@@ -53,7 +53,7 @@ model = "local"
 }
 
 #[test]
-fn skill_copy_rejects_names_already_selected_by_a_named_agent() {
+fn skill_copy_stays_disabled_for_roles_inheriting_extensions() {
     for from_user in [true, false] {
         for global_profile in [true, false] {
             let (_temporary, manager, workspace) = fixture();
@@ -81,41 +81,9 @@ fn skill_copy_rejects_names_already_selected_by_a_named_agent() {
                 .resource_root(if global_profile { &user } else { &workspace })
                 .join("agents");
             fs::create_dir_all(&profile_root).unwrap();
-            let profile = profile_root.join("reviewer.toml");
             fs::write(
-                &profile,
-                "description = 'Review'\ninstructions = 'Review input'\nskills = ['copied']\n",
-            )
-            .unwrap();
-
-            let result = manager.transfer_skill(
-                source,
-                destination,
-                TransferOperation::Copy,
-                "original",
-                "copied",
-                &revision,
-            );
-            assert!(
-                matches!(
-                    &result,
-                    Err(SettingsError::TransferRejected(
-                        TransferRejection::NameEnabled
-                    ))
-                ),
-                "from_user={from_user}, global_profile={global_profile}: {result:?}"
-            );
-            assert!(original.join("SKILL.md").is_file());
-            assert!(
-                !manager
-                    .skill_collection(destination)
-                    .join("copied")
-                    .exists()
-            );
-
-            fs::write(
-                &profile,
-                "description = 'Review'\ninstructions = 'Review input'\nskills = []\n",
+                profile_root.join("reviewer.md"),
+                "---\ndescription: Review\ncapabilities: [extensions]\n---\nReview input",
             )
             .unwrap();
             manager
@@ -457,21 +425,12 @@ fn staging_rejects_mode_and_destination_conflicts_without_leaks() {
     let profile = manager.resource_root(&source).join("agents");
     fs::create_dir_all(&profile).unwrap();
     fs::write(
-        profile.join("reviewer.toml"),
-        "description = 'Review'\ninstructions = 'Review input'\nskills = ['copied-skill']\n",
+        profile.join("reviewer.md"),
+        "---\ndescription: Review\n---\nReview input",
     )
     .unwrap();
-    let enabled = manager.commit_skill_transfer(prepared);
-    assert!(
-        matches!(
-            enabled,
-            Err(SettingsError::TransferRejected(
-                TransferRejection::NameEnabled
-            ))
-        ),
-        "destination selection: {enabled:?}"
-    );
-    assert!(!workspace_skill(&manager, &workspace, "copied-skill").exists());
+    manager.commit_skill_transfer(prepared).unwrap();
+    assert!(workspace_skill(&manager, &workspace, "copied-skill").exists());
     assert_no_skill_stages(&manager.skill_collection(&workspace));
 }
 

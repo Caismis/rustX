@@ -181,7 +181,6 @@ impl Lab {
                         "sha256:0000000000000000000000000000000000000000000000000000000000000000"
                     ))
                     .expect("digest"),
-                    execution_deadline: None,
                     instructions: "frozen child instructions".to_owned(),
                     model: crate::model::frozen::test_frozen_model_spec(
                         serde_json::from_value(serde_json::json!("local/model"))
@@ -205,6 +204,7 @@ impl Lab {
                 task: "inspect the repository".into(),
                 context: None,
                 origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                    delivery: None,
                     invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                         call_id: crate::runtime::identity::ToolCallId::new("call-1"),
                     },
@@ -540,7 +540,6 @@ fn workspace_http_subagent_spec(endpoint: String) -> SubagentStartSpec {
                     "sha256:0000000000000000000000000000000000000000000000000000000000000000"
                 ))
                 .expect("digest"),
-                execution_deadline: None,
                 instructions: "frozen child instructions".to_owned(),
                 model: crate::model::frozen::test_frozen_model_spec(
                     serde_json::from_value(serde_json::json!("local/model")).expect("model ref"),
@@ -557,6 +556,7 @@ fn workspace_http_subagent_spec(endpoint: String) -> SubagentStartSpec {
             task: "connect workspace HTTP MCP".into(),
             context: None,
             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: crate::runtime::identity::ToolCallId::new("call-http-1"),
                 },

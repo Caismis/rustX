@@ -609,6 +609,8 @@ pub(super) fn bind_child(
     transaction: &rusqlite::Transaction<'_>,
     child: &ConversationId,
     agent: &rustx_types::runtime::identity::AgentId,
+    activation: &rustx_types::runtime::identity::SubagentId,
+    expires_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), ConversationStoreError> {
     let changed = transaction
         .execute_cached(
@@ -616,17 +618,18 @@ pub(super) fn bind_child(
                 "INSERT INTO conversations(key,owner_conversation_id,record)
             VALUES(?1,rustx_conversation_row(),json_set(",
                 initial_record!(),
-                ",'$.owner_agent',?2))
+                ",'$.owner_agent',?2,'$.activation',?3,'$.expires',?4,'$.step_base',0))
             ON CONFLICT(key) DO UPDATE SET
                 owner_conversation_id=excluded.owner_conversation_id,
-                record=json_set(conversations.record,'$.owner_agent',?2)
+                record=json_set(json_remove(conversations.record,'$.tools'),'$.owner_agent',?2,'$.activation',?3,
+                    '$.expires',?4,'$.step_base',conversations.record->>'$.step_seq')
             WHERE conversations.retired_at IS NULL
                 AND conversations.id!=excluded.owner_conversation_id
                 AND (conversations.owner_conversation_id IS NULL
                     OR (conversations.owner_conversation_id=excluded.owner_conversation_id
                         AND conversations.record->>'$.owner_agent'=?2))"
             ),
-            rusqlite::params![child.as_str(), agent.as_str()],
+            rusqlite::params![child.as_str(), agent.as_str(), activation.as_str(), expires_at.timestamp_millis()],
         )
         .map_err(|error| {
             super::sqlite_error(&error, format!("bind child Conversation: {error}"))

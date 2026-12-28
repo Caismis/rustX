@@ -84,4 +84,20 @@ theorem sibling_cannot_replace_winner (first second : Child) :
 #print axioms reservation_preserves_exact_release
 #print axioms reservation_requires_exact_native_proof
 
+
+structure Admission (Id : Type) where
+  owned : Id → Prop
+  waiter : Id → Prop
+
+def commit {Id : Type} (s : Admission Id) (id : Id) : Admission Id :=
+  ⟨fun a => s.owned a ∨ a = id, fun a => s.waiter a ∨ a = id⟩
+
+theorem launch_has_exact_waiter {Id : Type} (s : Admission Id) (id target : Id)
+    (prior : ∀ a, s.owned a → s.waiter a)
+    (launch : (commit s id).owned target) : (commit s id).waiter target := by
+  cases launch with
+  | inl old => exact Or.inl (prior target old)
+  | inr fresh => exact Or.inr fresh
+
+#print axioms launch_has_exact_waiter
 end SubagentLifecycle

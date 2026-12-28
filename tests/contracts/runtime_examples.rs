@@ -129,33 +129,19 @@ fn committed_runtime_config_selects_a_catalog_model_and_configures_runtime_polic
     );
     assert!(config.mcp_servers.is_empty());
     assert_eq!(config.environment["RUSTX_EXAMPLE_MODE"], "local-runtime");
-    assert!(
-        config
-            .agent
-            .agents
-            .iter()
-            .any(|name| name.as_str() == "navigator")
-    );
+    let mut roles = std::fs::read_dir(examples_root().join(".agents/agents"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    roles.sort();
     assert_eq!(
-        std::fs::read_dir(examples_root().join(".agents/agents"))
-            .unwrap()
-            .filter(|entry| entry
-                .as_ref()
-                .unwrap()
-                .path()
-                .extension()
-                .is_some_and(|ext| ext == "toml"))
-            .count(),
-        4
-    );
-    assert_eq!(
-        config
-            .agent
-            .agents
-            .iter()
-            .map(rustx::runtime::subagent::SubagentName::as_str)
-            .collect::<Vec<_>>(),
-        vec!["navigator"]
+        roles,
+        [
+            "implementer.md",
+            "navigator.md",
+            "planner.md",
+            "reviewer.md"
+        ]
     );
     assert_eq!(
         config

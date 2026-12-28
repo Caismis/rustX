@@ -379,6 +379,15 @@ impl<'a> Replay<'a> {
     }
 
     pub fn receipt(&self, id: u32) -> Result<Option<Reply>, Stop> {
+        if self
+            .cursor
+            .lock()
+            .expect("script cursor")
+            .effects
+            .user_input
+        {
+            return Err(Stop::UserInput);
+        }
         let Some(seq) = self.ready.get(&id) else {
             return Ok(None);
         };
@@ -415,6 +424,9 @@ impl<'a> Replay<'a> {
         c.revision += count;
         c.position += count;
         crate::runtime::process_death::reach("after:script_ready");
+        if c.effects.user_input {
+            return Err(Stop::UserInput);
+        }
         Ok(())
     }
 

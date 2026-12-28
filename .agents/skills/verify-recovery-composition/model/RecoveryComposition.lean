@@ -44,4 +44,39 @@ theorem duplicate_replay [DecidableEq Key] (p : Plan Key) (e : Event Key) :
 #print axioms exact_confirmation
 #print axioms foreign_events_ignored
 #print axioms duplicate_replay
+
+inductive Route where
+  | waiting | detached | inlineResult | notice
+
+def finish : Route → Route
+  | .waiting => .inlineResult
+  | .detached => .notice
+  | settled => settled
+
+def detach : Route → Route
+  | .waiting => .detached
+  | other => other
+
+theorem delivery_survives_reopen (r : Route) :
+    finish (detach (finish r)) = finish r := by
+  cases r <;> rfl
+
+theorem detach_selects_notice :
+    finish (detach .waiting) = .notice ∧ finish .waiting = .inlineResult := by
+  exact ⟨rfl, rfl⟩
+
+#print axioms delivery_survives_reopen
+#print axioms detach_selects_notice
+structure Activation where
+  charged : Nat
+  expires : Nat
+  route : Route
+
+def reopen (a : Activation) : Activation := { a with route := finish a.route }
+
+theorem reopen_preserves_budget (a : Activation) :
+    (reopen a).charged = a.charged ∧ (reopen a).expires = a.expires := by
+  exact ⟨rfl, rfl⟩
+
+#print axioms reopen_preserves_budget
 end RecoveryComposition

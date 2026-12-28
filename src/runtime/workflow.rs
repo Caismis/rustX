@@ -27,7 +27,6 @@ pub use rustx_types::runtime::workflow::WorkflowPort;
 use super::subagent::SubagentName;
 
 mod admission;
-pub(crate) use admission::validate_agent_limits;
 pub mod authoring;
 mod code;
 mod content;
@@ -312,8 +311,6 @@ pub struct WorkflowAgentProgram {
     pub(crate) resolved: Option<Arc<crate::runtime::subagent::resolver::FrozenAgentComposition>>,
     /// The admitted native profile.
     pub profile: SubagentName,
-    /// Trusted static Profile replacements frozen at Workflow admission.
-    pub selection: crate::runtime::subagent::SubagentInvocationOverride,
     /// The task's fixed text and references.
     pub task: Vec<WorkflowValue>,
     /// Frozen output contract.
@@ -1051,7 +1048,7 @@ impl WorkflowRuntime {
                 reason: read_model::WorkflowWait::Capacity,
             }
         });
-        let prepared = self
+        let mut prepared = self
             .subagents
             .prepare(&spec, &child_cancellation)
             .await
@@ -1071,6 +1068,9 @@ impl WorkflowRuntime {
                     },
                 }
             })?;
+        if let Some(remaining) = context.ancestor_remaining(cancellation) {
+            self.subagents.cap_activation(&mut prepared, remaining);
+        }
         let accepted = self
             .subagents
             .commit_waiting(prepared, &child_cancellation)

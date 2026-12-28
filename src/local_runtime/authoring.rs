@@ -35,7 +35,9 @@ pub(super) const OBSOLETE_TOOLS_DIAGNOSTIC: &str = "Remove agent.tools and agent
 
 pub(super) fn removed_policy(document: &toml_edit::DocumentMut) -> Option<&'static str> {
     let agent = document.get("agent")?.as_table_like()?;
-    if agent.contains_key("skills") {
+    if agent.contains_key("agents") {
+        Some("agent.agents")
+    } else if agent.contains_key("skills") {
         Some("agent.skills")
     } else if agent.contains_key("agents_md") {
         Some("agent.agents_md.inherit")
@@ -45,6 +47,9 @@ pub(super) fn removed_policy(document: &toml_edit::DocumentMut) -> Option<&'stat
 }
 
 pub(super) fn removed_policy_diagnostic(key: &str) -> String {
+    if key == "agent.agents" {
+        return "agent.agents was removed. Review the discovered Markdown roles in .agents/agents before removing this restriction from rustx.toml.".into();
+    }
     format!(
         "{key} was removed. Review discovered skills and both AGENTS.md files before manually removing the obsolete policy from rustx.toml."
     )
@@ -247,27 +252,11 @@ pub struct McpStartupPolicyLayer {
 partial!(AgentProfileLayer {
     description: String, model: ModelLayer,
     context: ContextLayer,
-    agents: Vec<crate::runtime::subagent::SubagentName>,
     workflows: Vec<crate::runtime::workflow::WorkflowId>
-});
-partial!(ToolsLayer {
-    mode: crate::capabilities::selection::CodeMode,
-    native: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
-    sources: BTreeMap<crate::capabilities::ToolSourceId, crate::capabilities::selection::SourcePolicyDocument>
 });
 partial!(ContextLayer {
     time: crate::extensions::TimePreference
 });
-impl ToolsLayer {
-    #[must_use]
-    pub fn resolve(self) -> crate::capabilities::selection::ToolSelectionDocument {
-        crate::capabilities::selection::ToolSelectionDocument {
-            mode: self.mode.unwrap_or_default(),
-            native: self.native.unwrap_or_default(),
-            sources: self.sources.unwrap_or_default(),
-        }
-    }
-}
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelLayer {
@@ -508,7 +497,7 @@ macro_rules! replace_units {
 impl AgentProfileLayer {
     fn overlay(&mut self, layer: Self, origin: &Origin, origins: &mut Origins) {
         replace_units!(self, layer, "agent.", origin, origins;
-            description, model, agents
+            description, model
         );
         if let Some(ids) = layer.workflows {
             let target = self.workflows.get_or_insert_default();
@@ -611,7 +600,6 @@ impl RuntimeLayer {
             "mcp_startup_policy.wait_timeout_seconds",
             "agent.context.time",
             "subagents.max_concurrent",
-            "agent.agents",
             "agent.workflows",
         ] {
             let mut parent = path;
@@ -749,7 +737,7 @@ impl RuntimeLayer {
         }
         if let Some(layer) = self.agent {
             let mut profile = config.agent;
-            apply!(layer, profile, description, agents, workflows);
+            apply!(layer, profile, description, workflows);
             if let Some(time) = layer.context.and_then(|context| context.time) {
                 profile.extensions.time = time;
             }
@@ -984,7 +972,7 @@ tokens = 256
 "#;
 
     #[test]
-    fn root_and_named_selections_write_json_strings_and_reread_exactly() {
+    fn root_selections_write_json_strings_and_reread_exactly() {
         let config = layer(SELECTION).resolve().unwrap();
         let model = config.initial_model().clone();
         assert_eq!(model.profile.as_ref().unwrap().as_str(), "fast");
@@ -1087,15 +1075,6 @@ tokens = 256
                 assert!(error.contains(&format!("{path} {reason}")), "{error}");
                 assert!(!error.contains("SECRET_VALUE"), "{error}");
                 assert!(!error.contains("9007199254740993"), "{error}");
-                let named = text.replace("agent.model", "model");
-                let error = crate::toml_authoring::parse::<
-                    super::super::config::NamedAgentProfileDocument,
-                >(named.as_bytes())
-                .unwrap_err();
-                assert!(
-                    error.contains(path.strip_prefix("agent.").unwrap()),
-                    "{error}"
-                );
             }
             let text = format!("{prefix}\nrequest_params = {{temperature = 0.7}}\n");
             let error = crate::toml_authoring::parse::<RuntimeLayer>(text.as_bytes()).unwrap_err();

@@ -37,7 +37,9 @@ use super::{
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
-use crate::store::request::{ModelAdmissionCommit, ModelStartCommit, StagedModelAdmission};
+use crate::store::request::{
+    ActivationBudget, ModelAdmissionCommit, ModelStartCommit, StagedModelAdmission,
+};
 use crate::{
     ContributionEmissionRecord, ConversationStoreError, ModelTurnStartCommit,
     ModelTurnStartCommitDisposition, RequestSnapshotPage, RequestStore,
@@ -55,7 +57,28 @@ use std::sync::atomic::Ordering;
 
 pub const SNAPSHOT_HEADERS_SQL: &str = "SELECT event_request_id,wire_sequence FROM entries INDEXED BY entries_journal_primary_request_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_owner_kind='agent' AND event_kind='model_request_started' AND wire_sequence>?1 ORDER BY wire_sequence LIMIT ?2";
 
+fn activation_budget(
+    connection: &Connection,
+) -> Result<Option<ActivationBudget>, ConversationStoreError> {
+    connection.query_row_cached(
+        "SELECT record->>'$.activation',record->>'$.expires',
+                (record->>'$.step_seq')-(record->>'$.step_base')
+         FROM conversations WHERE rowid=rustx_conversation_row() AND owner_conversation_id IS NOT NULL AND record->>'$.owner_agent' IS NOT NULL",
+        [],
+        |row| Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?,row.get::<_,u64>(2)?)),
+    ).optional().map_err(|error| super::sqlite_error(&error, format!("activation budget: {error}")))?
+        .map(|(activation, expiry, calls)| Ok(ActivationBudget {
+            activation: rustx_types::runtime::identity::SubagentId::new(activation),
+            expires_at: DateTime::from_timestamp_millis(expiry).ok_or_else(|| storage("invalid activation expiry"))?,
+            calls,
+        })).transpose()
+}
+
 impl RequestStore for SqliteConversationStore {
+    fn activation_budget(&self) -> Result<Option<ActivationBudget>, ConversationStoreError> {
+        activation_budget(&*self.lock()?)
+    }
+
     fn direct_declarations(
         &self,
     ) -> Result<Option<crate::DirectDeclarations>, ConversationStoreError> {
@@ -109,6 +132,16 @@ impl RequestStore for SqliteConversationStore {
                     request: verified,
                     admission: None,
                 }, None, None)));
+            }
+            // Verify before any admission writes. The existing step_seq update in
+            // this transaction charges only fresh logical requests, never retries.
+            if let Some(budget) = activation_budget(transaction)? {
+                if Utc::now() >= budget.expires_at {
+                    return Err(ConversationStoreError::ActivationExpired);
+                }
+                if snapshot.identity.retry_number == 0 && budget.exhausted() {
+                    return Err(ConversationStoreError::ActivationExhausted);
+                }
             }
             if has_request_journal_fact_tx(transaction, &snapshot.request_id)? {
                 if let Some(started) =

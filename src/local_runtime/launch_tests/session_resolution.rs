@@ -421,7 +421,7 @@ fn whole_session_model_provenance_covers_every_field_and_catalog_default_choice(
 #[test]
 fn broken_selected_role_keeps_ordinary_chat_and_healthy_skill_available() {
     let f = Fixture::new();
-    f.project(json!({"agent":{"agents":["reviewer"]}}));
+    f.project(json!({}));
     f.role(
         true,
         "reviewer",
@@ -441,7 +441,11 @@ fn broken_selected_role_keeps_ordinary_chat_and_healthy_skill_available() {
     let chat = manager.resolve_session(&input).unwrap();
     assert_eq!(chat.skill_provenance()[0].name, "release-check");
     assert!(
-        chat.config().agent.agents.is_empty(),
+        chat.config()
+            .agent
+            .agents
+            .iter()
+            .all(crate::runtime::subagent::SubagentName::is_builtin),
         "unexpected activation: {:?}",
         chat.config().agent.agents
     );
@@ -456,7 +460,12 @@ fn broken_selected_role_keeps_ordinary_chat_and_healthy_skill_available() {
     let unreadable = manager.resolve_session(&input).unwrap();
     assert_eq!(unreadable.skill_provenance()[0].name, "release-check");
     assert!(
-        unreadable.config().agent.agents.is_empty(),
+        unreadable
+            .config()
+            .agent
+            .agents
+            .iter()
+            .all(crate::runtime::subagent::SubagentName::is_builtin),
         "directory shadow activated a role"
     );
 }

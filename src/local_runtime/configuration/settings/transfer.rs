@@ -1,10 +1,7 @@
 use super::{
     SettingsError, SourceDirectory, SourceScope, SourceTarget, UserConfigManager, revision,
 };
-use crate::capabilities::{
-    ToolSourceId,
-    selection::{SourcePolicyDocument, ToolSelectionDocument},
-};
+use crate::capabilities::ToolSourceId;
 use crate::local_runtime::{
     agent_resources, config::resolve_mcp_entry, mcp_resources::McpDocument,
     plugin_management::directory, resource_directory::BoundDefinitions,
@@ -12,7 +9,7 @@ use crate::local_runtime::{
 };
 use crate::runtime::{
     identity::McpServerId,
-    subagent::{AgentCatalog, SubagentName},
+    subagent::SubagentName,
     workflow::{WorkflowCatalog, WorkflowId, WorkflowProgram},
 };
 use serde::{Deserialize, Serialize};
@@ -103,7 +100,7 @@ impl ResourceTransfer {
             } => manager
                 .resource_root(target)
                 .join("agents")
-                .join(format!("{}.toml", if destination { id } else { source })),
+                .join(format!("{}.md", if destination { id } else { source })),
             Self::Mcp { .. } => manager.resource_root(target).join("mcp.toml"),
             Self::Skill { .. } => unreachable!(),
         }
@@ -139,11 +136,7 @@ impl ResourceTransfer {
                 .workflows
                 .as_ref()
                 .is_some_and(|ids| ids.contains(destination)),
-            Self::Agent { destination, .. } => agent
-                .agents
-                .as_ref()
-                .is_some_and(|ids| ids.contains(destination)),
-            Self::Mcp { .. } => false,
+            Self::Agent { .. } | Self::Mcp { .. } => false,
             Self::Skill { .. } => unreachable!(),
         }
     }
@@ -164,7 +157,13 @@ impl ResourceTransfer {
                     ))
                 })?;
             }
-            Self::Agent { .. } => {
+            Self::Agent {
+                source: id,
+                destination: target,
+            } => {
+                if id.is_builtin() || target.is_builtin() {
+                    return Err(SettingsError::Invalid);
+                }
                 let text = std::str::from_utf8(source).map_err(|_| SettingsError::Invalid)?;
                 agent_resources::parse(text).map_err(|_| SettingsError::Invalid)?;
             }
@@ -220,13 +219,6 @@ impl ResourceTransfer {
         }
         Ok((None, source.to_vec()))
     }
-}
-
-fn selects_mcp(tools: &ToolSelectionDocument, id: &McpServerId) -> bool {
-    tools
-        .sources
-        .get(&ToolSourceId::Mcp(id.clone()))
-        .is_some_and(SourcePolicyDocument::is_enabled)
 }
 
 fn enabled_programs<'a>(
@@ -475,11 +467,6 @@ impl UserConfigManager {
         .map_err(|_| SettingsError::Invalid)?;
         let (user_layer, _) = self.capture_authored_settings(&SourceTarget::User, None)?;
         let user_layer = user_layer.ok_or(SettingsError::Invalid)?;
-        let user_agents = agent_resources::load_authorized(None, &user_root.join("agents"))
-            .map_err(|_| SettingsError::Invalid)?;
-        let project_agents =
-            agent_resources::load(Some(workspace), &user_root.join("agents"), Some(&captured))
-                .map_err(|_| SettingsError::Invalid)?;
         let user_workflows =
             workflow_resources::load(None, &user_root).map_err(|_| SettingsError::Invalid)?;
         let project_workflows =
@@ -495,14 +482,12 @@ impl UserConfigManager {
             .as_ref()
             .and_then(|agent| agent.workflows.as_deref())
             .unwrap_or_default();
-        for (layer, agents, workflows) in [
-            (&user_layer, &user_agents.0, &user_workflows),
-            (&workspace_layer, &project_agents.0, &project_workflows),
+        for (layer, workflows) in [
+            (&user_layer, &user_workflows),
+            (&workspace_layer, &project_workflows),
         ] {
             if resource.selected(layer)
                 || Self::scope_consumers_select(
-                    layer,
-                    agents,
                     &enabled_programs(workflows, user_selected, project_selected),
                     resource,
                 )
@@ -515,28 +500,13 @@ impl UserConfigManager {
         captured.verify().map_err(|_| SettingsError::Invalid)
     }
 
-    fn scope_consumers_select(
-        document: &super::RuntimeLayer,
-        agents: &AgentCatalog,
-        programs: &[&WorkflowProgram],
-        resource: &ResourceTransfer,
-    ) -> bool {
-        let Some(agent) = document.agent.as_ref() else {
-            return false;
-        };
-        let selected_agents = agent.agents.as_deref().unwrap_or(&[]);
+    fn scope_consumers_select(programs: &[&WorkflowProgram], resource: &ResourceTransfer) -> bool {
         match resource {
-            ResourceTransfer::Mcp { destination, .. } => {
-                selected_agents.iter().any(|name| {
-                    agents.get(name).is_some_and(|definition| selects_mcp(&definition.profile().tools, destination))
-                }) || programs.iter().any(|program| {
-                    program.inspect().tools.iter().any(|selector| {
-                        matches!(selector.source(), Some(ToolSourceId::Mcp(source)) if source == destination)
-                    }) || program.agent_nodes().iter().any(|node| {
-                        agents.get(&node.profile).is_some_and(|definition| selects_mcp(&node.selection.effective_tools(definition), destination))
-                    })
+            ResourceTransfer::Mcp { destination, .. } => programs.iter().any(|program| {
+                program.inspect().tools.iter().any(|selector| {
+                    matches!(selector.source(), Some(ToolSourceId::Mcp(source)) if source == destination)
                 })
-            }
+            }),
             ResourceTransfer::Agent { destination, .. } => programs
                 .iter()
                 .any(|program| program.inspect().profiles.contains(destination)),
@@ -650,12 +620,6 @@ impl UserConfigManager {
             let (workspace_layer, _) = self.capture_authored_settings(workspace, None)?;
             let global = global.ok_or(SettingsError::Invalid)?;
             let workspace_layer = workspace_layer.ok_or(SettingsError::Invalid)?;
-            let user_agents_root = self.resource_root(user).join("agents");
-            let user_agents = agent_resources::load_authorized(None, &user_agents_root)
-                .map_err(|_| SettingsError::Invalid)?;
-            let workspace_agents =
-                agent_resources::load_authorized(workspace.workspace(), &user_agents_root)
-                    .map_err(|_| SettingsError::Invalid)?;
             let (user_selected, workspace_selected) = self.scoped_workflow_selections(workspace)?;
             let user_workflows = workflow_resources::load(None, &self.resource_root(user))
                 .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?;
@@ -669,14 +633,9 @@ impl UserConfigManager {
             let workspace_programs =
                 enabled_programs(&workflows, &user_selected, &workspace_selected);
             if resource.selected(&global)
-                || Self::scope_consumers_select(&global, &user_agents.0, &user_programs, resource)
+                || Self::scope_consumers_select(&user_programs, resource)
                 || resource.selected(&workspace_layer)
-                || Self::scope_consumers_select(
-                    &workspace_layer,
-                    &workspace_agents.0,
-                    &workspace_programs,
-                    resource,
-                )
+                || Self::scope_consumers_select(&workspace_programs, resource)
             {
                 return Err(SettingsError::TransferRejected(
                     TransferRejection::NameEnabled,
@@ -952,52 +911,39 @@ block:
     }
 
     #[test]
-    fn copy_rejects_an_enabled_named_agent_mcp_selector_without_publishing() {
-        let (_temporary, manager, workspace) = fixture();
-        let workspace_dir = workspace.workspace().unwrap();
-        let user_mcp = manager.resource_root(&SourceTarget::User).join("mcp.toml");
-        fs::create_dir_all(user_mcp.parent().unwrap()).unwrap();
-        fs::write(
-            &user_mcp,
-            "[mcp_servers.review]\nurl = 'https://example.invalid/mcp'\n",
-        )
-        .unwrap();
-        let reviewer = workspace_dir.join(".agents/agents/reviewer.toml");
-        fs::create_dir_all(reviewer.parent().unwrap()).unwrap();
-        fs::write(
-            &reviewer,
-            "description = 'Review'\ninstructions = 'Review input'\n[tools.sources.review-copy]\nexposure = 'direct'\nselection = ['inspect']\n",
-        )
-        .unwrap();
-        fs::write(
-            workspace_dir.join("rustx.toml"),
-            "[agent]\nagents = ['reviewer']\n",
-        )
-        .unwrap();
-        let destination = workspace_dir.join(".agents/mcp.toml");
-        let revision = revision_of(&user_mcp);
-        assert_name_enabled(
-            &copy(&manager, &workspace, &mcp_transfer(), &revision),
-            "enabled named agent",
-        );
-        assert!(
-            !fs::read_to_string(&destination)
-                .unwrap_or_default()
-                .contains("review-copy")
-        );
-
-        fs::write(
-            &reviewer,
-            "description = 'Review'\ninstructions = 'Review input'\n[tools.sources]\n",
-        )
-        .unwrap();
-        copy(&manager, &workspace, &mcp_transfer(), &revision)
-            .expect("clearing the named-agent selector allows the copy");
-        assert!(
-            fs::read_to_string(&destination)
-                .unwrap()
-                .contains("review-copy")
-        );
+    fn markdown_copy_preserves_the_authored_capability_boundary() {
+        for grant in [
+            "",
+            "capabilities: []\n",
+            "capabilities: [read]\n",
+            "capabilities: [terminal]\n",
+            "capabilities: [terminal, background]\n",
+        ] {
+            let (_temporary, manager, workspace) = fixture();
+            let path = manager
+                .resource_root(&SourceTarget::User)
+                .join("agents/original.md");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let role = format!("---\ndescription: Review\n{grant}---\nReview input");
+            fs::write(&path, &role).unwrap();
+            let revision = revision_of(&path);
+            let reserved = ResourceTransfer::Agent {
+                source: SubagentName::parse("original").unwrap(),
+                destination: SubagentName::general_purpose(),
+            };
+            assert!(copy(&manager, &workspace, &reserved, &revision).is_err());
+            copy(&manager, &workspace, &agent_transfer(), &revision).unwrap();
+            assert_eq!(
+                fs::read_to_string(
+                    workspace
+                        .workspace()
+                        .unwrap()
+                        .join(".agents/agents/review-copy.md")
+                )
+                .unwrap(),
+                role
+            );
+        }
     }
 
     #[test]
@@ -1006,10 +952,10 @@ block:
         let workspace_dir = workspace.workspace().unwrap().to_path_buf();
         let user_agents = manager.resource_root(&SourceTarget::User).join("agents");
         fs::create_dir_all(&user_agents).unwrap();
-        let source_agent = user_agents.join("original.toml");
+        let source_agent = user_agents.join("original.md");
         fs::write(
             &source_agent,
-            "description = 'Review'\ninstructions = 'Review input'\n",
+            "---\ndescription: Review\n---\nReview input\n",
         )
         .unwrap();
         let user_mcp = manager.resource_root(&SourceTarget::User).join("mcp.toml");
@@ -1024,7 +970,7 @@ block:
         )
         .unwrap();
         let workflow = install_workflow(&workspace_dir, NESTED_WORKFLOW);
-        let agent_destination = workspace_dir.join(".agents/agents/review-copy.toml");
+        let agent_destination = workspace_dir.join(".agents/agents/review-copy.md");
         let mcp_destination = workspace_dir.join(".agents/mcp.toml");
         let agent_revision = revision_of(&source_agent);
         let mcp_revision = revision_of(&user_mcp);
@@ -1061,8 +1007,8 @@ block:
         let cleared_profile = cleared_tool.replace("profile: review-copy", "profile: reviewer");
         fs::create_dir_all(workspace_dir.join(".agents/agents")).unwrap();
         fs::write(
-            workspace_dir.join(".agents/agents/reviewer.toml"),
-            "description = 'Review'\ninstructions = 'Review input'\n",
+            workspace_dir.join(".agents/agents/reviewer.md"),
+            "---\ndescription: Review\n---\nReview input\n",
         )
         .unwrap();
         fs::write(&workflow, &cleared_profile).unwrap();
@@ -1078,10 +1024,10 @@ block:
         let workspace_dir = workspace.workspace().unwrap();
         let user_root = manager.resource_root(&SourceTarget::User);
         fs::create_dir_all(user_root.join("agents")).unwrap();
-        let source_agent = user_root.join("agents/original.toml");
+        let source_agent = user_root.join("agents/original.md");
         fs::write(
             &source_agent,
-            "description = 'Review'\ninstructions = 'Review input'\n",
+            "---\ndescription: Review\n---\nReview input\n",
         )
         .unwrap();
         let user_mcp = user_root.join("mcp.toml");
@@ -1099,7 +1045,7 @@ block:
             "[agent]\nworkflows = ['pipeline']\n",
         )
         .unwrap();
-        let agent_destination = workspace_dir.join(".agents/agents/review-copy.toml");
+        let agent_destination = workspace_dir.join(".agents/agents/review-copy.md");
         let mcp_destination = workspace_dir.join(".agents/mcp.toml");
         copy(
             &manager,
@@ -1175,10 +1121,10 @@ block:
         );
         fs::write(&user_config, config).unwrap();
         fs::create_dir_all(user_root.join("agents")).unwrap();
-        let source_agent = user_root.join("agents/original.toml");
+        let source_agent = user_root.join("agents/original.md");
         fs::write(
             &source_agent,
-            "description = 'Review'\ninstructions = 'Review input'\n",
+            "---\ndescription: Review\n---\nReview input\n",
         )
         .unwrap();
         let user_mcp = user_root.join("mcp.toml");
@@ -1199,8 +1145,8 @@ block:
         install_workflow_at(&global_workflow, &quiet);
         fs::create_dir_all(workspace_dir.join(".agents/agents")).unwrap();
         fs::write(
-            workspace_dir.join(".agents/agents/reviewer.toml"),
-            "description = 'Review'\ninstructions = 'Review input'\n",
+            workspace_dir.join(".agents/agents/reviewer.md"),
+            "---\ndescription: Review\n---\nReview input\n",
         )
         .unwrap();
         install_workflow(workspace_dir, NESTED_WORKFLOW);
@@ -1216,7 +1162,7 @@ block:
     fn copy_allows_a_disabled_workspace_shadow() {
         let (_temporary, manager, workspace, source_agent, user_mcp) = disabled_workspace_shadow();
         let workspace_dir = workspace.workspace().unwrap();
-        let agent_destination = workspace_dir.join(".agents/agents/review-copy.toml");
+        let agent_destination = workspace_dir.join(".agents/agents/review-copy.md");
         let mcp_destination = workspace_dir.join(".agents/mcp.toml");
         copy(
             &manager,
@@ -1254,7 +1200,7 @@ block:
             "[agent]\nworkflows = ['pipeline']\n",
         )
         .unwrap();
-        let agent_destination = workspace_dir.join(".agents/agents/review-copy.toml");
+        let agent_destination = workspace_dir.join(".agents/agents/review-copy.md");
         let mcp_destination = workspace_dir.join(".agents/mcp.toml");
         assert_name_enabled(
             &copy(
@@ -1280,59 +1226,5 @@ block:
                 .unwrap_or_default()
                 .contains("review-copy")
         );
-    }
-
-    #[test]
-    fn copy_rejects_an_inherited_named_agent_whose_workspace_profile_selects_the_mcp() {
-        let (_temporary, manager, workspace) = fixture();
-        let workspace_dir = workspace.workspace().unwrap();
-        let user_root = manager.resource_root(&SourceTarget::User);
-        let user_config = user_root.parent().unwrap().join("rustx.toml");
-        let config = fs::read_to_string(&user_config).unwrap().replace(
-            "[agent.model]\nmodel = \"local\"\n",
-            "[agent]\nagents = ['reviewer']\n\n[agent.model]\nmodel = \"local\"\n",
-        );
-        assert!(
-            config.contains("agents = ['reviewer']"),
-            "fixture agent table was not found"
-        );
-        fs::write(&user_config, config).unwrap();
-        fs::create_dir_all(user_root.join("agents")).unwrap();
-        fs::write(
-            user_root.join("agents/reviewer.toml"),
-            "description = 'Review'\ninstructions = 'Review input'\n[tools.sources]\n",
-        )
-        .unwrap();
-        let user_mcp = user_root.join("mcp.toml");
-        fs::write(
-            &user_mcp,
-            "[mcp_servers.review]\nurl = 'https://example.invalid/mcp'\n",
-        )
-        .unwrap();
-        let override_profile = workspace_dir.join(".agents/agents/reviewer.toml");
-        fs::create_dir_all(override_profile.parent().unwrap()).unwrap();
-        fs::write(
-            &override_profile,
-            "description = 'Review'\ninstructions = 'Review input'\n[tools.sources.review-copy]\nexposure = 'direct'\nselection = ['inspect']\n",
-        )
-        .unwrap();
-        let destination = workspace_dir.join(".agents/mcp.toml");
-        let revision = revision_of(&user_mcp);
-        assert_name_enabled(
-            &copy(&manager, &workspace, &mcp_transfer(), &revision),
-            "inherited named agent with workspace profile override",
-        );
-        assert!(
-            !fs::read_to_string(&destination)
-                .unwrap_or_default()
-                .contains("review-copy")
-        );
-        fs::write(
-            &override_profile,
-            "description = 'Review'\ninstructions = 'Review input'\n[tools.sources]\n",
-        )
-        .unwrap();
-        copy(&manager, &workspace, &mcp_transfer(), &revision)
-            .expect("clearing the overriding selector allows the copy");
     }
 }

@@ -1802,6 +1802,7 @@ async fn abandoned_subagent_publication_cannot_hide_unproven_physical_settlement
                     task: "unproven child with abandoned publication".into(),
                     context: None,
                     origin: AgentActivationOrigin::CreationTool {
+                        delivery: None,
                         invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                             call_id: ToolCallId::new("unproven-abandoned-create"),
                         },
@@ -1916,6 +1917,7 @@ async fn runtime_shutdown_rejects_unproven_child_physical_settlement() {
                     task: "Exercise failed physical settlement".into(),
                     context: None,
                     origin: AgentActivationOrigin::CreationTool {
+                        delivery: None,
                         invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                             call_id: ToolCallId::new("unproven-create"),
                         },
@@ -2668,6 +2670,7 @@ async fn shutdown_waits_for_reserved_resume_physical_and_durable_rollback() {
             task: "initial".into(),
             context: None,
             origin: AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("initial"),
                 },

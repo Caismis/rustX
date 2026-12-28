@@ -48,7 +48,7 @@ export function emptyBody(start: string): Block {
 }
 
 /** The editable starting definition of each native node kind. Incomplete
- * fields (an unchosen profile or Tool) are left for the author and reported
+ * fields (an unchosen Tool) are left for the author and reported
  * by the native check; nothing is invented to make a graph pass. */
 export function nodeTemplate(kind: NodeKind, id: string = kind): NodeDefinition {
   switch (kind) {
@@ -58,7 +58,7 @@ export function nodeTemplate(kind: NodeKind, id: string = kind): NodeDefinition 
     case 'list': return { type: 'list', input: { type: 'reference', path: [] } };
     case 'classifier': return { type: 'classifier', model: { mode: 'session' }, input: { type: 'reference', path: [] }, instruction: [], classes: [{ id: 'class_1', label: /* i18n-raw: authored classifier default label stored in the document */ 'CLASS 1', description: [] }, { id: 'class_2', label: /* i18n-raw: authored classifier default label stored in the document */ 'CLASS 2', description: [] }] };
     case 'aggregate': return { type: 'aggregate', grouped:false, groups: [{ name: 'Group1', variables: [] }] };
-    case 'agent': return { type: 'agent', profile: '', task: [], output: { type: 'text' } };
+    case 'agent': return { type: 'agent', task: [], output: { type: 'text' } };
     case 'model': return { type: 'model', model: { mode: 'session' }, messages: [{ role: 'system', content: [] }, { role: 'user', content: [] }], output: { type: 'text' } };
     case 'tool': return { type: 'tool', selector: { origin: 'builtin', name: '' }, arguments: { type: 'object', fields: {} }, result: { type: 'text' } };
     case 'branch': return { type: 'branch', cases: [{ id: 'true', condition: { type: 'and', predicates: [] } }] };

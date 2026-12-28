@@ -1937,12 +1937,14 @@ mod tests {
             RuntimeEvent::SubagentOwnershipCommitted {
                 parent_agent_id: rustx_types::runtime::identity::AgentId::new("agent-parent"),
                 admitted_authority: None,
+                expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
                 subagent_id: subagent_id.clone(),
                 child_agent_id: child_agent_id.clone(),
                 child_conversation_id: crate::sqlite::test_support::child_conversation_id(
                     subagent_id.as_str(),
                 ),
                 origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
+                    delivery: None,
                     invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                         call_id: ToolCallId::new("call-child"),
                     },

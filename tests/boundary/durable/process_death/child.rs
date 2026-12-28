@@ -304,7 +304,7 @@ async fn accepted_creation(
         .as_object()
         .unwrap()
         .iter()
-        .find(|(_, row)| row["tool_id"] == "tool-subagent")
+        .find(|(_, row)| row["tool_id"] == "tool-agent__spawn")
         .expect("accepted creation has a native child receipt");
     let sequence: u32 = sequence.parse().unwrap();
     let store = runtime.tool_runtime().durable_store();
@@ -1166,11 +1166,9 @@ async fn scenario_body(root: &Path, scenario: &str) {
         SUBAGENT_TOOL | SUBAGENT_SETTLED => {
             let call = script_call(
                 "call-subagent-1",
-                "subagent",
+                "agent__spawn",
                 &serde_json::json!({
-                    "agent": "explore",
-                    "description": "Inspect workspace note",
-                    "prompt": "inspect the workspace note"
+                    "profile": "explore", "task": "inspect the workspace note"
                 }),
             );
             let child = Child::require(
@@ -1458,11 +1456,9 @@ async fn scenario_body(root: &Path, scenario: &str) {
             };
             let delegate = script_call(
                 "call-subagent-lineage",
-                "subagent",
+                "agent__spawn",
                 &serde_json::json!({
-                    "agent": "explore",
-                    "description": "Inspect workspace note",
-                    "prompt": "inspect the workspace note"
+                    "profile": "explore", "task": "inspect the workspace note"
                 }),
             );
             let (child, supervisor) = compose_session_child(
@@ -2010,8 +2006,8 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
     }
     let call = script_call(
         "call-real-subagent",
-        "subagent",
-        &serde_json::json!({ "agent": "explore", "description": "Count workspace files", "prompt": "count the workspace files" }),
+        "agent__spawn",
+        &serde_json::json!({ "profile": "explore", "task": "count the workspace files" }),
     );
     let final_turn = || {
         vec![

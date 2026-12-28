@@ -583,8 +583,8 @@ fn install_extensions(agents: &Path) {
         fs::create_dir(root.join(dir)).unwrap();
     }
     fs::write(
-        root.join("agents/reviewer.toml"),
-        "description='Review code'\ninstructions='Inspect changes'\n[inherit]\nplugins=true\n",
+        root.join("agents/reviewer.md"),
+        "---\ndescription: Review code\ncapabilities: [extensions]\n---\nInspect changes\n",
     )
     .unwrap();
     fs::write(
@@ -682,8 +682,8 @@ fn plugin_agent_never_replaces_a_standalone_identity() {
     install_extensions(&root);
     std::fs::create_dir_all(root.join("agents")).unwrap();
     std::fs::write(
-        root.join("agents/plugin_kit__reviewer.toml"),
-        "description='Native'\ninstructions='Read'",
+        root.join("agents/plugin_kit__reviewer.md"),
+        "---\ndescription: Native\n---\nRead",
     )
     .unwrap();
     configuration(&f, json!({"kit":{"enabled":true}}));
@@ -740,8 +740,8 @@ fn invalid_plugin_agent_is_isolated_and_disabled_hooks_can_be_inspected() {
     let root = f.host.home_directory.join("rustx/.agents");
     install_extensions(&root);
     fs::write(
-        root.join("plugins/kit/agents/reviewer.toml"),
-        format!("description='{}'\ninstructions='Read'", "a".repeat(513)),
+        root.join("plugins/kit/agents/reviewer.md"),
+        format!("---\ndescription: {}\n---\nRead", "a".repeat(513)),
     )
     .unwrap();
     configuration(&f, json!({"kit":{"enabled":false}}));
@@ -767,7 +767,7 @@ fn invalid_plugin_agent_is_isolated_and_disabled_hooks_can_be_inspected() {
     let live = manager.resolve_session(&workspace).unwrap();
     let kit = live.plugin_bindings.enabled().next().unwrap();
     assert_eq!(kit.descriptor.diagnostics.len(), 3);
-    assert_eq!(live.config.agent.agents.len(), 0);
+    assert_eq!(live.config.agent.agents.len(), 2);
     assert_eq!(live.config.agent.workflows.len(), 1);
 }
 
@@ -859,7 +859,7 @@ fn plugin_session_pin_does_not_mount_unreviewable_hooks() {
     });
     let live = manager.resolve_session(&input).unwrap();
     assert_eq!(live.config.hooks.len(), 0);
-    assert_eq!(live.config.agent.agents.len(), 1);
+    assert_eq!(live.config.agent.agents.len(), 3);
     assert_eq!(live.config.agent.workflows.len(), 1);
 }
 

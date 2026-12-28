@@ -400,10 +400,25 @@ impl AgentExecution<'_> {
         {
             pause.park();
         }
+        let expiry = self.logical_step.activation.as_ref().map(|budget| {
+            let remaining = (budget.expires_at - chrono::Utc::now())
+                .to_std()
+                .unwrap_or_default();
+            self.monotonic_clock
+                .now_millis()
+                .saturating_add(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX))
+        });
+        let wake = expiry.map_or(deadline_ms, |due| due.min(deadline_ms));
         tokio::select! {
             biased;
             () = self.cancellation.cancelled() => Err(self.cancelled_terminal()),
-            () = self.monotonic_clock.wait_until_millis(deadline_ms) => Ok(()),
+            () = self.monotonic_clock.wait_until_millis(wake) => {
+                if Some(wake) == expiry {
+                    Err(Terminal::Cancelled {reason: crate::runtime::types::CancellationReason::SubagentExecutionDeadlineExceeded})
+                } else {
+                    Ok(())
+                }
+            },
         }
     }
 }

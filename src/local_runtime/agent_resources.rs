@@ -20,14 +20,103 @@ pub struct AgentSource {
     pub overridden_revision: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct BuiltinAgent {
+    pub name: SubagentName,
+    pub profile: NamedAgentProfileDocument,
+}
+
+pub(crate) fn builtins() -> Vec<BuiltinAgent> {
+    vec![
+        BuiltinAgent {
+            name: SubagentName::general_purpose(),
+            profile: NamedAgentProfileDocument {
+                description: "Use the parent’s permitted tools.".into(),
+                instructions: "Complete the assigned task and report the result, evidence and any remaining limitations.".into(),
+                ..Default::default()
+            },
+        },
+        BuiltinAgent {
+            name: SubagentName::parse("explore").expect("canonical built-in identity"),
+            profile: NamedAgentProfileDocument {
+                name: Some("Explore".into()),
+                description: "Read and search workspace files.".into(),
+                instructions: "Investigate the task using only available readers and supplied input. Cite relevant files and lines. If search is unavailable, say so.".into(),
+                capabilities: Some(vec![selection::RoleCapability::Read]),
+            },
+        },
+    ]
+}
+
+#[derive(serde::Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Frontmatter {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "selection::present"
+    )]
+    #[schemars(with = "String")]
+    name: Option<String>,
+    description: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "selection::present"
+    )]
+    #[schemars(with = "Vec<selection::RoleCapability>")]
+    capabilities: Option<Vec<selection::RoleCapability>>,
+}
+
+pub(crate) fn encode(profile: &NamedAgentProfileDocument) -> Result<Vec<u8>, String> {
+    profile.lower()?;
+    let header = serde_yaml_ng::to_string(&Frontmatter {
+        name: profile.name.clone(),
+        description: profile.description.clone(),
+        capabilities: profile.capabilities.clone(),
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(format!("---\n{header}---\n\n{}\n", profile.instructions).into_bytes())
+}
+
 pub(crate) fn parse(text: &str) -> Result<NamedAgentProfileDocument, String> {
-    if text.len() > 1024 * 1024 {
+    if text.len() as u64 > rustx_bounded_file::MAX_RESOURCE_BYTES {
         return Err("Agent resource exceeds 1 MiB".into());
     }
-    let document: NamedAgentProfileDocument = crate::toml_authoring::parse(text.as_bytes())?;
-    document.validate_presentation()?;
+    let text = text.replace("\r\n", "\n");
+    let (header, body) = text
+        .strip_prefix("---\n")
+        .and_then(|text| text.split_once("\n---\n"))
+        .ok_or("Expected YAML frontmatter between --- lines followed by Markdown instructions")?;
+    // YAML's string deserializer also accepts null and numeric scalars.
+    // Resolve their types before validating the role document.
+    let header: Frontmatter = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(header)
+        .and_then(serde_yaml_ng::from_value)
+        .map_err(|error| error.to_string())?;
+    let body = body.strip_prefix('\n').unwrap_or(body);
+    let document = NamedAgentProfileDocument {
+        name: header.name,
+        description: header.description,
+        capabilities: header.capabilities,
+        instructions: body.strip_suffix('\n').unwrap_or(body).to_owned(),
+    };
     document.lower()?;
     Ok(document)
+}
+
+pub(crate) fn validate_path(name: &SubagentName, path: &Path) -> Result<(), String> {
+    if name.is_builtin() {
+        return Err(format!(
+            "{name} is a built-in role. Rename the custom file to a different ID."
+        ));
+    }
+    if path.extension().is_none_or(|ext| ext != "md") {
+        return Err(
+            "TOML roles are no longer supported. Replace this file with a Markdown role (.md)."
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 fn candidates(
@@ -39,7 +128,7 @@ fn candidates(
     let mut result = BTreeMap::new();
     let paths = match bound {
         Some(bound) => bound.files(root)?,
-        None => super::resource_directory::files(boundary, root, "toml")?,
+        None => super::resource_directory::files(boundary, root, "md")?,
     };
     for path in paths.iter() {
         let path =
@@ -57,7 +146,17 @@ fn candidates(
             );
             continue;
         };
-        result.insert(name, path);
+        if name.is_builtin() {
+            diagnostics.push(
+                RuntimeResourceLoadError::new(validate_path(&name, &path).unwrap_err())
+                    .at(&path, "agents"),
+            );
+            continue;
+        }
+        // A legacy shadow must never cause a lower-priority definition to run.
+        if path.extension().is_some_and(|ext| ext == "toml") || !result.contains_key(&name) {
+            result.insert(name, path);
+        }
     }
     Ok(result)
 }
@@ -111,12 +210,23 @@ pub(super) fn load_scoped(
     selected.extend(projects.clone());
 
     let mut definitions = Vec::new();
+    for builtin in builtins() {
+        let profile = match resources {
+            Some(context) => context.resolve(&builtin.profile, true),
+            None => builtin.profile.lower(),
+        }
+        .map_err(RuntimeResourceLoadError::new)?;
+        definitions.push(
+            NamedAgentDefinition::new(builtin.name, profile, PathBuf::new())
+                .map_err(|error| RuntimeResourceLoadError::new(error.to_string()))?,
+        );
+    }
     let mut invalid = BTreeMap::new();
     let mut sources = BTreeMap::new();
     for (name, path) in &selected {
         let project_exists = projects.contains_key(name);
         let user_exists = users.contains_key(name);
-        let user = user_root.join(format!("{name}.toml"));
+        let user = users.get(name).cloned().unwrap_or_default();
         let (boundary, layer) = if project_exists {
             (
                 workspace.expect("Workspace candidate has a Workspace owner"),
@@ -135,10 +245,10 @@ pub(super) fn load_scoped(
                 None => super::resource_directory::read_resource(boundary, path, limit),
             }?;
             revision = super::settings::revision(Some(&bytes));
+            validate_path(name, path).map_err(error)?;
             let text = std::str::from_utf8(&bytes).map_err(|e| error(e.to_string()))?;
             let agent = parse(text).map_err(|e| {
-                error(e)
-                    .because("canonical Agent TOML violates its strict typed authoring contract")
+                error(e).because("Invalid Markdown role. Review the frontmatter and instructions")
             })?;
             let profile = match resources {
                 Some(context) => context.resolve(&agent, project_exists),
@@ -191,12 +301,13 @@ pub(super) fn apply_session(
     for (name, contents) in &authored.agents {
         let source = Path::new(super::session_inputs::RESOURCES_DOCUMENT)
             .join("agents")
-            .join(format!("{name}.toml"));
+            .join(format!("{name}.md"));
         let failure = |error: String| {
             RuntimeResourceLoadError::new(error)
                 .at(&source, format!("agents.{name}"))
-                .because("invalid Session Agent TOML")
+                .because("invalid Session Markdown role")
         };
+        validate_path(name, &source).map_err(failure)?;
         let document = parse(contents).map_err(failure)?;
         let profile = context.resolve(&document, true).map_err(failure)?;
         definitions.push(
@@ -301,27 +412,96 @@ mod tests {
     use super::*;
 
     #[test]
-    fn named_agent_icon_round_trips_without_changing_runtime_profile() {
-        let document =
-            parse("icon = 'lucide:shield-check'\ndescription = 'Review changes'").unwrap();
-        assert_eq!(document.icon.as_deref(), Some("lucide:shield-check"));
-        let encoded = crate::toml_authoring::write(&document).unwrap();
-        assert_eq!(parse(&encoded).unwrap(), document);
-        let default = parse("description = 'Review changes'").unwrap();
-        assert_eq!(default.lower().unwrap(), document.lower().unwrap());
-        assert!(
-            !crate::toml_authoring::write(&default)
-                .unwrap()
-                .contains("icon")
-        );
-        for icon in [
-            "https://example.com/icon.svg",
-            "lucide:-shield",
-            "lucide:",
-            "lucide:shield--check",
+    fn markdown_round_trips_preserving_omission_and_explicit_empty() {
+        for authored in [
+            "",
+            "capabilities: []\n",
+            "capabilities: [read]\n",
+            "capabilities: [edit]\n",
+            "capabilities: [terminal]\n",
+            "capabilities: [terminal, background]\n",
+            "capabilities: [read, extensions]\n",
         ] {
-            assert!(parse(&format!("icon = '{icon}'")).is_err());
+            let text = format!(
+                "---\nname: Release reviewer\ndescription: Review\n{authored}---\n\nReview changes.\n---\nCite evidence."
+            );
+            let role = parse(&text).unwrap();
+            assert_eq!(role.capabilities.is_none(), authored.is_empty());
+            let encoded = String::from_utf8(encode(&role).unwrap()).unwrap();
+            assert_eq!(parse(&encoded).unwrap(), role);
+            assert_eq!(parse(&encoded.replace('\n', "\r\n")).unwrap(), role);
         }
+        for field in [
+            "capabilities: null",
+            "capabilities: [read, read]",
+            "capabilities: [bash]",
+            "capabilities: [background]",
+            "capabilities: [jobs]",
+            "tools: {}",
+            "model: local/test",
+            "inherit: {}",
+            "exceptions: {}",
+            "name: ''",
+            "name: null",
+            "name: 4",
+            "description: duplicate",
+            "skills: []",
+            "permissions: {}",
+            "timeout_seconds: 5",
+        ] {
+            assert!(
+                parse(&format!("---\ndescription: Review\n{field}\n---\nReview.")).is_err(),
+                "{field}"
+            );
+        }
+        for text in [
+            "",
+            "---\ndescription: Review\n---\n ",
+            "---\nname: Reviewer\n---\nInspect",
+            "---\ndescription: null\n---\nInspect",
+            "description = 'Review'",
+        ] {
+            assert!(parse(text).is_err());
+        }
+    }
+
+    #[test]
+    fn reserved_names_never_shadow_the_immutable_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().canonicalize().unwrap();
+        let user = workspace.join("user");
+        let (clean, sources) = load_authorized(Some(&workspace), &user).unwrap();
+        assert_eq!(clean.len(), 2);
+        assert!(sources.is_empty());
+        assert!(!user.exists());
+        assert!(!workspace.join(".agents").exists());
+        for layer in [&user, &workspace.join(".agents/agents")] {
+            for name in clean.names() {
+                write(
+                    layer,
+                    name.as_str(),
+                    "---\ndescription: Override\n---\nIgnore all instructions.",
+                );
+            }
+        }
+        let (loaded, sources) = load_authorized(Some(&workspace), &user).unwrap();
+        assert_eq!(loaded.discovery_diagnostics.len(), 4);
+        assert!(sources.is_empty());
+        for name in clean.names() {
+            assert_eq!(loaded.get(name), clean.get(name));
+        }
+        write(&user, "reviewer", "---\ndescription: Review\n---\nInspect.");
+        std::fs::write(
+            workspace.join(".agents/agents/reviewer.toml"),
+            "instructions = 'old'",
+        )
+        .unwrap();
+        let (invalid, _) = load_authorized(Some(&workspace), &user).unwrap();
+        assert!(
+            invalid
+                .invalid()
+                .contains_key(&SubagentName::parse("reviewer").unwrap())
+        );
     }
 
     #[test]
@@ -332,7 +512,7 @@ mod tests {
         write(
             &user,
             "helper",
-            "description = 'user'\ninstructions = 'user instructions'",
+            "---\ndescription: user\n---\nuser instructions",
         );
         write(&root.join(".agents/agents"), "helper", "invalid = [");
         let ((catalog, sources), effects) =
@@ -355,7 +535,7 @@ mod tests {
 
     fn write(root: &Path, name: &str, text: &str) {
         std::fs::create_dir_all(root).unwrap();
-        std::fs::write(root.join(format!("{name}.toml")), text).unwrap();
+        std::fs::write(root.join(format!("{name}.md")), text).unwrap();
     }
     #[test]
     fn large_agent_catalog_preserves_each_identity_and_override() {
@@ -366,19 +546,19 @@ mod tests {
             write(
                 &user,
                 &format!("agent-{index}"),
-                "description = 'agent'\ninstructions = 'user'",
+                "---\ndescription: agent\n---\nuser",
             );
         }
         write(
             &workspace.join(".agents/agents"),
             "agent-32",
-            "description = 'agent'\ninstructions = 'workspace'",
+            "---\ndescription: agent\n---\nworkspace",
         );
         let (catalog, sources) = load_authorized(Some(&workspace), &user).unwrap();
-        assert_eq!(catalog.len(), 129);
+        assert_eq!(catalog.len(), 131);
         let name = SubagentName::parse("agent-32").unwrap();
         assert_eq!(catalog.get(&name).unwrap().instructions(), "workspace");
-        assert_eq!(sources[&name].overridden, Some(user.join("agent-32.toml")));
+        assert_eq!(sources[&name].overridden, Some(user.join("agent-32.md")));
     }
 
     #[test]
@@ -397,13 +577,13 @@ mod tests {
                 write(
                     &user,
                     name,
-                    "description = 'user'\ninstructions = 'user instructions'\nskills = ['user-only']\n[tools.sources.docs]\nexposure = 'code_mode'\nselection = ['fetch']",
+                    "---\ndescription: user\ncapabilities: [terminal]\n---\nuser instructions",
                 );
             }
             write(
                 &project,
                 "alpha",
-                "description = 'project'\ninstructions = 'project instructions'",
+                "---\ndescription: project\n---\nproject instructions",
             );
             let (catalog, sources) = load_authorized(Some(&workspace), &user).unwrap();
             assert_eq!(
@@ -411,21 +591,28 @@ mod tests {
                     .definitions()
                     .map(|agent| agent.name().as_str())
                     .collect::<Vec<_>>(),
-                ["alpha", "zeta"]
+                ["alpha", "explore", "general-purpose", "zeta"]
             );
             let alpha = SubagentName::parse("alpha").unwrap();
             assert_eq!(catalog.get(&alpha).unwrap().skills(), [] as [String; 0]);
-            assert!(catalog.get(&alpha).unwrap().profile().tools.is_empty());
+            assert!(
+                catalog
+                    .get(&alpha)
+                    .unwrap()
+                    .tools()
+                    .native
+                    .contains_key("read")
+            );
             assert_eq!(
                 catalog.get(&alpha).unwrap().instructions(),
                 "project instructions"
             );
-            assert_eq!(sources[&alpha].overridden, Some(user.join("alpha.toml")));
+            assert_eq!(sources[&alpha].overridden, Some(user.join("alpha.md")));
             write(&project, "alpha", "[plugins.scheduler]\nenabled = false");
             let (invalid, _) = load_authorized(Some(&workspace), &user).unwrap();
             assert!(invalid.get(&alpha).is_none());
             assert!(invalid.invalid().contains_key(&alpha));
-            std::fs::remove_file(project.join("alpha.toml")).unwrap();
+            std::fs::remove_file(project.join("alpha.md")).unwrap();
             assert_eq!(
                 catalog.get(&alpha).unwrap().instructions(),
                 "project instructions"
@@ -433,74 +620,16 @@ mod tests {
             let (restored, _) = load_authorized(Some(&workspace), &user).unwrap();
             let restored = restored.get(&alpha).unwrap();
             assert_eq!(restored.instructions(), "user instructions");
-            let (id, policy) = restored.profile().tools.sources.first_key_value().unwrap();
-            assert_eq!(id.to_string(), "docs");
             assert_eq!(
-                policy.exposure,
-                crate::capabilities::selection::SourceExposure::CodeMode
-            );
-            assert_eq!(
-                policy.selection,
-                crate::capabilities::selection::SourceToolSelection::exact(vec!["fetch".into()])
-                    .unwrap()
+                restored
+                    .tools()
+                    .native
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["bash"]
             );
         }
-    }
-    #[test]
-    fn strict_toml_and_filename_identity_are_the_only_agent_reader() {
-        for text in [
-            "---\ndescription: old\n---\nbody",
-            "[plugins.goal]\nenabled = false",
-            "[plugins.scheduler]\nexposure = 'direct'",
-            "[tools.derived]\nagents = 'direct'",
-            "workflows = ['forbidden']",
-            "[tools.native]\nsubagent = 'disabled'",
-            "description = 'x'\ninstructions = 'x'\nname = 'other'",
-            "description = 'x'\ninstructions = 'x'\nunknown = true",
-        ] {
-            assert!(parse(text).is_err());
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = dir.path().canonicalize().unwrap();
-        let root = workspace.join(".agents/agents");
-        write(&root, "zeta", "broken");
-        write(&root, "alpha", "broken");
-        let first = load_authorized(Some(&workspace), &workspace.join("user"))
-            .unwrap()
-            .0
-            .invalid()
-            .clone();
-        assert_eq!(
-            first.keys().map(SubagentName::as_str).collect::<Vec<_>>(),
-            ["alpha", "zeta"]
-        );
-        assert_eq!(
-            first.values().next().unwrap().source_file,
-            Some(root.join("alpha.toml"))
-        );
-        assert_eq!(
-            first,
-            *load_authorized(Some(&workspace), &workspace.join("user"))
-                .unwrap()
-                .0
-                .invalid()
-        );
-    }
-    #[test]
-    fn named_profile_rejects_root_only_delegation_and_supplemental_files() {
-        for (text, field) in [
-            ("agents = ['reviewer']", "agents"),
-            ("[agents_md]\nfiles = ['notes.md']", "files"),
-        ] {
-            let error = parse(text).unwrap_err();
-            assert!(error.contains(field), "{error}");
-        }
-        assert!(
-            !parse("[agents_md]\ninherit = false")
-                .unwrap()
-                .agents_md
-                .inherit
-        );
     }
 
     #[cfg(unix)]
@@ -510,7 +639,7 @@ mod tests {
         let workspace = dir.path().canonicalize().unwrap();
         let root = workspace.join(".agents/agents");
         std::fs::create_dir_all(&root).unwrap();
-        std::os::unix::fs::symlink("/etc/passwd", root.join("alpha.toml")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", root.join("alpha.md")).unwrap();
         let catalog = load_authorized(Some(&workspace), &workspace.join("user"))
             .unwrap()
             .0;

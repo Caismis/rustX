@@ -98,12 +98,19 @@ pub(crate) fn resource_permission(
 ) -> crate::runtime::permission::ResourcePermissionValue {
     use crate::runtime::permission::ResourcePermissionValue::{Ask, Deny};
     let mut permission_arguments = prepared.invocation.arguments.clone();
+    if prepared.invocation.tool_name == crate::tools::native::SUBAGENT_TOOL_NAME
+        && let Some(object) = permission_arguments.as_object_mut()
+    {
+        object
+            .entry("profile")
+            .or_insert_with(|| serde_json::json!("general-purpose"));
+    }
     if prepared.invocation.tool_name == crate::tools::native::agents::NAMES[1]
         && let Some(target) = &prepared.agent_target
         && let Some(name) = subagent.and_then(|context| context.named_agent_for_id(&target.agent))
         && let Some(object) = permission_arguments.as_object_mut()
     {
-        object.insert("agent".into(), serde_json::Value::String(name));
+        object.insert("profile".into(), serde_json::Value::String(name));
     }
     let resource = crate::runtime::permission::effective_invocation_resource_permission(
         prepared.resource_permissions,

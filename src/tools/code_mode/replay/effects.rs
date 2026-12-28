@@ -5,6 +5,22 @@ use crate::tools::types::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+const AGENT_RECEIPT_FIELDS: &[&str] = &[
+    "agent_id",
+    "activation_id",
+    "activation_started",
+    "instance_id",
+    "native_activation_id",
+    "child_conversation_id",
+    "profile",
+    "once",
+    "message_id",
+    "truncated",
+    "status",
+    "outcome",
+    "reason",
+];
+
 /// Only the native result of a known operation can produce a receipt. Never
 /// inspect JS return values, console output or arbitrary extension content.
 pub(super) fn receipt(tool: &ToolDefinition, result: &ToolExecutionResult) -> Option<Value> {
@@ -49,17 +65,8 @@ pub(super) fn receipt(tool: &ToolDefinition, result: &ToolExecutionResult) -> Op
             "tool-job_output" | "tool-job_kill" => {
                 (&value["job"], &["id", "owner_agent_id", "status"])
             }
-            "tool-subagent" | "tool-send_message" | "tool-wait_agent" | "tool-interrupt_agent" => (
-                value,
-                &[
-                    "agent_id",
-                    "activation_id",
-                    "activation_started",
-                    "status",
-                    "outcome",
-                    "reason",
-                ],
-            ),
+            "tool-agent__spawn" | "tool-agent__send" | "tool-agent__answer"
+            | "tool-agent__stop" => (value, AGENT_RECEIPT_FIELDS),
             "native.schedule_create" | "native.schedule_edit" => {
                 (value, &["id", "revision", "status", "deleted"])
             }
@@ -97,7 +104,13 @@ pub(super) fn receipt(tool: &ToolDefinition, result: &ToolExecutionResult) -> Op
         }
         fields
     };
-    if fields.to_string().len() > 512 {
+    // A task receipt carries three native identities in addition to the public address.
+    let limit = if crate::tools::native::is_agent_control(&tool.name) {
+        1024
+    } else {
+        512
+    };
+    if fields.to_string().len() > limit {
         return Some(json!({"tool_id":tool.id, "details_omitted":true}));
     }
     Some(json!({"tool_id": tool.id,"result":fields}))
@@ -108,6 +121,7 @@ pub(super) struct Effects {
     rows: BTreeMap<u32, Value>,
     artifacts: BTreeMap<u32, Vec<FileReference>>,
     omitted: bool,
+    pub(super) user_input: bool,
 }
 
 impl Effects {
@@ -129,6 +143,10 @@ impl Effects {
     }
 
     pub(super) fn record(&mut self, id: u32, receipt: &Value) {
+        self.user_input |= matches!(
+            receipt["tool_id"].as_str(),
+            Some("tool-agent__spawn" | "tool-agent__send")
+        ) && receipt["result"]["reason"] == "user_input";
         self.rows.insert(id, receipt.clone());
         if self.rows.len() > 16 {
             self.rows.pop_last();

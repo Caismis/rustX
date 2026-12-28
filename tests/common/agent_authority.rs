@@ -34,7 +34,6 @@ pub(crate) fn admit_agent(
                 agent: rustx::runtime::subagent::SubagentName::parse(agent).unwrap(),
                 definition_digest: serde_json::from_value(serde_json::json!(definition_digest))
                     .unwrap(),
-                execution_deadline: None,
                 instructions: "fixture".into(),
                 model: frozen_model(
                     serde_json::from_value(serde_json::json!("local/model")).unwrap(),

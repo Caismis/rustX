@@ -123,7 +123,6 @@ it('S1-14 whole-unit semantic units use their exact whole-unit native paths', ()
   const paths: readonly [SourceMutation, string | undefined][] = [
     [{ kind: 'config', mutation: { unit: 'root_model', authored: null } }, 'agent.model'],
     [{ kind: 'config', mutation: { unit: 'time', authored: null } }, 'agent.context.time'],
-    [{ kind: 'config', mutation: { unit: 'agents', authored: null } }, 'agent.agents'],
     [{ kind: 'config', mutation: { unit: 'workflow_enabled', id: 'nightly', enabled: true } }, 'agent.workflows'],
     [{ kind: 'config', mutation: { unit: 'agent_identity', authored: null } }, 'agent_id'],
     [{ kind: 'config', mutation: { unit: 'description', authored: null } }, 'agent.description'],
@@ -204,7 +203,7 @@ it('S1-07 connecting, loading, ready, stale and failed are distinct lifecycle st
 it('S1-14 a revision selector names the settling native document without any authored payload', () => {
   const literal: SourceMutation = { kind: 'config', mutation: { unit: 'provider', id: 'secret', authored: { protocol: 'openai_responses', base_url: 'https://native.invalid', credential: { kind: 'literal', value: 'SECRET_SENTINEL' } } } };
   const mcp: SourceMutation = { kind: 'mcp', id: 'search', authored: { definition: { type: 'stdio', command: 'search', env: { TOKEN: 'SECRET_SENTINEL' } } } };
-  const agent: SourceMutation = { kind: 'agent', name: 'reviewer', authored: { instructions: 'Inspect' } };
+  const agent: SourceMutation = { kind: 'agent', name: 'reviewer', authored: { description: 'Review', instructions: 'Inspect' } };
   const repair: SourceMutation = { kind: 'repair_config', document: '[agent]\n' };
   expect(revisionSelector(literal)).toEqual({ kind: 'config', unit: 'provider', entry: 'secret' });
   expect(revisionSelector(repair)).toEqual({ kind: 'config' });
@@ -213,7 +212,7 @@ it('S1-14 a revision selector names the settling native document without any aut
   for (const mutation of [literal, mcp, agent]) expect(JSON.stringify(revisionSelector(mutation))).not.toContain('SECRET_SENTINEL');
   const source = cfg3Source();
   source.target = { kind: 'workspace', directory: '/workspace/A' };
-  source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/workspace/.agents/agents/reviewer.toml', revision: 'agent-7', authored: {} } }];
+  source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/workspace/.agents/agents/reviewer.md', revision: 'agent-7', authored: { description: 'Review', instructions: 'Inspect' } } }];
   expect(selectedRevision(source, revisionSelector(literal))).toBe('workspace-1');
   expect(selectedRevision(source, revisionSelector(mcp))).toBe('mcp-2');
   expect(selectedRevision(source, revisionSelector(agent))).toBe('agent-7');
@@ -248,7 +247,7 @@ it('S1-15 inherited whole-file resources come from the native inventory and only
   source.prospective_resources = { definitions: [
     { family: 'mcp', name: 'search', valid: true, location: { scope: 'user', path: '/user/mcp.toml' } },
     { family: 'mcp', name: 'shadowed', valid: false, location: { scope: 'workspace', path: '/workspace/mcp.toml', shadowed: '/user/mcp.toml' } },
-    { family: 'agent', name: 'reviewer', valid: true, location: { scope: 'user', path: '/user/reviewer.toml' } },
+    { family: 'agent', name: 'reviewer', valid: true, location: { scope: 'user', path: '/user/reviewer.md' } },
   ], resource_diagnostics: [], agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [] } as never;
   expect(inheritedResources(source, 'workspace', 'mcp', []).map(entry => entry.name)).toEqual(['search']);
   expect(inheritedResources(source, 'workspace', 'agent', []).map(entry => entry.name)).toEqual(['reviewer']);

@@ -1,5 +1,4 @@
 import { SettingsNotice } from '../SettingsFeedback';
-import type { TranslationKey } from '../../../locale/translation';
 import { useTranslation } from '../../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted settings cards and request controls; see PROVENANCE.md. */
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
@@ -349,14 +348,6 @@ function DefaultModelSelection({ value, change, models, profiles }: ModelSelecti
   </>;
 }
 
-/** The remaining invocation settings after a named Agent chooses its model and preset. */
-export function AgentModelOptions({ value, change, models, profiles }: ModelSelectionProps) {
-  return <>
-    <ModelRequestFields value={value} change={change} profiles={[]} showProfile={false} />
-    <AuxiliaryModelSelections value={value} change={change} models={models} profiles={profiles}/>
-  </>;
-}
-
 type AuxiliaryAuthoring = NonNullable<ModelLayer['auxiliary']>;
 type AuxiliaryProfileAuthoring = AuxiliaryAuthoring['profile'];
 
@@ -411,22 +402,6 @@ function AuxiliaryModelSelections({ value, change, models, profiles }: ModelSele
     </fieldset>
   </>;
 }
-type RequestFields = Pick<ModelLayer, 'profile' | 'max_output_tokens' | 'request_params'>;
-const REQUEST_FIELD_LABELS = {
-  default: { profile: 'settings:models-page.profile', limit: 'settings:models-page.output-limit', params: 'settings:models-page.request-parameter-overrides' },
-} as const satisfies Record<string, Record<string, TranslationKey>>;
-function ModelRequestFields<T extends RequestFields>({ value, change, profiles, variant = 'default', showProfile = true }: { value: T; change: (next: T) => void; profiles: readonly string[]; variant?: keyof typeof REQUEST_FIELD_LABELS; showProfile?: boolean }) {
-  const tx = useTranslation();
-  const labels = REQUEST_FIELD_LABELS[variant];
-  return <>
-    {showProfile && <ModelProfileChoice label={tx(labels.profile)} profile={value.profile} profiles={profiles}
-      onChange={profile => { const { profile: _, ...rest } = value; change((profile ? { ...rest, profile } : rest) as T); }}/>}
-    <label className={modelsCss.fieldLabel}>{tx(labels.limit)}<Input type="number" min="1" value={value.max_output_tokens?.mode === 'limit' ? value.max_output_tokens.tokens : ''}
-      onChange={event => change({ ...value, max_output_tokens: event.target.value ? { mode: 'limit', tokens: Number(event.target.value) } : { mode: 'catalog_default' } })} /></label>
-    <JsonObjectEditor label={tx(labels.params)} value={value.request_params ?? undefined} change={request_params => change({ ...value, request_params })} />
-  </>;
-}
-
 export function ModelProfileChoice({ label, profile, profiles, onChange }: {
   label: string; profile?: string | null; profiles: readonly string[]; onChange: (profile: string) => void;
 }) {

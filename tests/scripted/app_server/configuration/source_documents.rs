@@ -369,12 +369,9 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
         };
         write(&fixture, 0, ConfigMutation::RootModel { authored: Some(root) }).await;
         let source = fixture.manager.source_settings(&SourceTarget::User).await.unwrap();
-        let mut agent_model = crate::model::session::SessionModelConfig::of(ModelRef::parse("local/b").unwrap());
-        agent_model.profile = Some(ModelProfileId::new("precise"));
-        agent_model.request_params = params(serde_json::json!({"metadata": {"k": null}})).0;
         let agent = crate::local_runtime::config::NamedAgentProfileDocument {
             description: "Profiles".into(),
-            model: Some(agent_model.clone()),
+            instructions: "Review the task".into(),
             ..Default::default()
         };
         fixture
@@ -406,8 +403,8 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
         );
         let agent_view = source.agents.iter().find(|view| view.name.as_str() == "profiled").unwrap();
         let agent_text = std::fs::read_to_string(&agent_view.source.path).unwrap();
-        let agent_table = agent_text.parse::<toml::Table>().unwrap();
-        assert_eq!(json(&agent_table["model"]["request_params"]), serde_json::json!({"metadata": {"k": null}}));
+        assert!(agent_text.starts_with("---\n"));
+        assert!(!agent_text.contains("model:"));
         assert_eq!(agent_view.source.authored.as_ref().unwrap(), &agent);
         let reread: RuntimeLayer = crate::toml_authoring::parse(text.as_bytes()).unwrap();
         let projected = source.user.authored.as_ref().unwrap();
@@ -1018,7 +1015,6 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
     use crate::local_runtime::authoring::{
         AuxiliaryModelAuthoring, AuxiliaryProfileAuthoring, ModelLayer,
     };
-    use crate::local_runtime::config::NamedAgentProfileDocument;
     use crate::local_runtime::configuration::settings::SourceTarget;
     use crate::model::authoring::Profile;
     use crate::model::catalog::{ModelProfileId, ModelRef};
@@ -1094,20 +1090,6 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
                     }),
                 )),
             }),
-            Method::SourcesWrite {
-                execution_session: None,
-                target: user.clone(),
-                expected_revision: source.user.revision.clone(),
-                mutation: SourceMutation::Agent {
-                    name: crate::runtime::subagent::SubagentName::parse("reviewer").unwrap(),
-                    authored: Some(NamedAgentProfileDocument {
-                        description: "Reviews".into(),
-                        instructions: "Review.".into(),
-                        model: Some(selection.clone()),
-                        ..NamedAgentProfileDocument::default()
-                    }),
-                },
-            },
             Method::ModelSet { recover_unavailable_auxiliary: None, target: target.clone(), config: Box::new(selection.clone()) },
             Method::ModelSet {
                 recover_unavailable_auxiliary: None,
@@ -1148,7 +1130,7 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
         }
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert_eq!(f.manager.source_settings(&user).await.unwrap().user.revision, source.user.revision);
-        assert!(!path.parent().unwrap().join("agents/reviewer.toml").exists());
+        assert!(!path.parent().unwrap().join("agents/reviewer.md").exists());
         assert_eq!(f.manager.configuration_application(&id), application);
         assert_eq!(runtime.model_view(), model);
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
@@ -1213,7 +1195,6 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
     use crate::local_runtime::authoring::{
         AuxiliaryModelAuthoring, AuxiliaryProfileAuthoring, ModelLayer,
     };
-    use crate::local_runtime::config::NamedAgentProfileDocument;
     use crate::local_runtime::configuration::settings::SourceTarget;
     use crate::model::authoring::Profile;
     use crate::model::catalog::{ModelProfileId, ModelRef};
@@ -1382,39 +1363,9 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
         assert!(Arc::ptr_eq(resources_after_default.capability(), resources_after_selection.capability()));
         assert_eq!(runtime.model_view(), view);
 
-        let reviewer = crate::runtime::subagent::SubagentName::parse("reviewer").unwrap();
-        let source = f.manager.source_settings(&user).await.unwrap();
-        f.manager
-            .write_source_settings(&user, source.absent_resource_revision.clone(), SourceMutation::Agent {
-                        name: reviewer.clone(),
-                        authored: Some(NamedAgentProfileDocument {
-                            description: "Reviews".into(),
-                            instructions: "Review.".into(),
-                            model: Some(SessionModelConfig {
-                                profile: Some(p.clone()),
-                                request_params: object(json!({"top_k": 1, KEY: true})),
-                                ..SessionModelConfig::of(local.clone())
-                            }),
-                            ..NamedAgentProfileDocument::default()
-                        }),
-                    })
-            .await
-            .unwrap();
-        write(&f, 0, ConfigMutation::Agents { authored: Some(vec![reviewer.clone()]) }).await;
-        let application = settled(&f, 0).await;
-        let text = serde_json::to_string(&application).unwrap();
-        quiet(&text);
-        assert!(application.units.values().all(|unit| *unit != UnitApplication::Ready), "{text}");
-        let UnitApplication::Failed { diagnostic } = &application.units[&ApplyUnit::Capabilities] else {
-            panic!("{text}")
-        };
-        assert!(
-            diagnostic.ends_with(
-                "model local/a: Model Profile parameter ownership collision: the session \
-                 request-parameter overrides declare a top-level key profile \"p\" already owns"
-            ),
-            "{diagnostic}"
-        );
+        assert!(serde_json::from_value::<crate::local_runtime::config::NamedAgentProfileDocument>(
+            json!({"description":"Review","instructions":"Review.","model":{"model":"local/a"}})
+        ).is_err());
         sources_quiet(&connection).await;
         assert!(Arc::ptr_eq(&resources_after_default, &runtime.runtime_resources()));
         assert_eq!(runtime.model_view(), view);

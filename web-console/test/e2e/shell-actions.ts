@@ -232,7 +232,7 @@ export async function openResourceModule(page:Page,module:'mcp'|'subagents'|'ski
 export async function newSubagent(surface: Locator, name: string) {
   await surface.getByRole('button', { name: 'New subagent', exact: true }).click();
   const form = surface.getByRole('form', { name: 'New subagent', exact: true });
-  await form.getByLabel('Name', { exact: true }).fill(name);
+  await form.getByLabel('File name without .md', { exact: true }).fill(name);
   return form;
 }
 

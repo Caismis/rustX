@@ -325,6 +325,7 @@ pub(super) async fn invoke(
     };
     match crate::tools::native::agents::resolve_agent_target(
         &prepared,
+        None,
         options.parent.and_then(|(p, _)| p.subagent.as_ref()),
     ) {
         Ok(target) => prepared.agent_target = target,

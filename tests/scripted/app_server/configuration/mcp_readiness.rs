@@ -2711,7 +2711,11 @@ async fn implementation_change_records_one_fact_for_the_leaf_and_its_workflow() 
         let changes = configuration_changes(&runtime);
         assert_eq!(changes.len(), 1, "{changes:?}");
         assert!(changes[0].tools.added.is_empty() && changes[0].tools.removed.is_empty());
-        assert_eq!(changes[0].tools.changed.total, 2, "{changes:?}");
+        assert_eq!(
+            changes[0].tools.changed.names,
+            ["agent__spawn", "inspect_moved", "moved/startup_echo"],
+            "{changes:?}"
+        );
         let catalog = configuration_catalogs(&runtime.tool_runtime().durable_store())
             .pop()
             .unwrap();
@@ -2775,25 +2779,25 @@ fn servers(fixture: &Fixture, sources: &[(&str, &McpFixture)]) {
     std::fs::write(agents.join("mcp.toml"), document).unwrap();
 }
 
-fn reviewer(fixture: &Fixture, skills: &str) {
+fn reviewer(fixture: &Fixture) {
     let agents = fixture.workspaces[0].join(".agents/agents");
     std::fs::create_dir_all(&agents).unwrap();
     std::fs::write(
-        agents.join("reviewer.toml"),
-        format!("description='Review'\ninstructions='Review'\nskills={skills}\n[tools.sources.moved]\nexposure='direct'\nselection='all'\n"),
+        agents.join("reviewer.md"),
+        "---\ndescription: Review\ncapabilities: [extensions]\n---\nReview",
     )
     .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
+async fn inherited_extensions_freeze_their_skills_and_source_bindings() {
     bounded(async {
         let first = McpFixture::start().await;
         let second = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
         let workspace = fixture.workspaces[0].clone();
         servers(&fixture, &[("moved", &first)]);
-        reviewer(&fixture, "['guide']");
+        reviewer(&fixture);
         let skill = |body: &str| {
             let guide = workspace.join(".agents/skills/guide");
             std::fs::create_dir_all(&guide).unwrap();
@@ -2804,11 +2808,7 @@ async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
             .unwrap();
         };
         skill("body A");
-        std::fs::write(
-            workspace.join("rustx.toml"),
-            "[agent]\nagents=['reviewer']\n",
-        )
-        .unwrap();
+        std::fs::write(workspace.join("rustx.toml"), "[agent]\n").unwrap();
         let session = create(&fixture).await;
         fixture.sessions.push(session.clone());
         fixture.manager.load(&session.id, None).await.unwrap();
@@ -2824,7 +2824,7 @@ async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
         };
         assert!(
             unprepared(&runtime),
-            "Root never prepares the child's source"
+            "Code Mode sources remain off the direct menu"
         );
         let reviewer_states = || {
             let catalog = configuration_catalogs(&runtime.tool_runtime().durable_store())
@@ -2833,7 +2833,7 @@ async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
             let [tool] = catalog["tools"].as_array().unwrap().as_slice() else {
                 panic!("one affected Tool: {catalog}");
             };
-            assert_eq!(tool["name"], "subagent", "{tool}");
+            assert_eq!(tool["name"], "agent__spawn", "{tool}");
             (
                 tool["before"]["agents"]["reviewer"].clone(),
                 tool["after"]["agents"]["reviewer"].clone(),
@@ -2845,7 +2845,7 @@ async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
         assert!(unprepared(&runtime));
         let changes = configuration_changes(&runtime);
         assert_eq!(changes.len(), facts + 1, "{changes:?}");
-        assert_eq!(changes[facts].tools.changed.names, ["subagent"]);
+        assert_eq!(changes[facts].tools.changed.names, ["agent__spawn"]);
         let (before, after) = reviewer_states();
         assert_ne!(before["skills"]["guide"], after["skills"]["guide"]);
         assert!(
@@ -2877,7 +2877,7 @@ async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
         assert!(unprepared(&runtime));
         let changes = configuration_changes(&runtime);
         assert_eq!(changes.len(), facts + 2, "{changes:?}");
-        assert_eq!(changes[facts + 1].tools.changed.names, ["subagent"]);
+        assert_eq!(changes[facts + 1].tools.changed.names, ["agent__spawn"]);
         let (before, after) = reviewer_states();
         assert_ne!(
             before["runs"]["sources"]["moved"],
@@ -2900,11 +2900,7 @@ async fn a_moved_source_beneath_a_workflow_changes_it(node: serde_json::Value, a
         let mut fixture = Fixture::with_session_count(None, 0).await;
         let workspace = fixture.workspaces[0].clone();
         servers(&fixture, &[("moved", &first), ("idle", &idle)]);
-        let mut agents = String::new();
-        if agent {
-            reviewer(&fixture, "[]");
-            agents.push_str("agents=['reviewer']\n");
-        }
+        if agent { reviewer(&fixture); }
         let schema = serde_json::json!({"type":"object","properties":{},"required":[],"additionalProperties":false});
         let workflow = workspace.join(".agents/workflows/review.yaml");
         std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
@@ -2916,7 +2912,7 @@ async fn a_moved_source_beneath_a_workflow_changes_it(node: serde_json::Value, a
         })).unwrap()).unwrap();
         std::fs::write(
             workspace.join("rustx.toml"),
-            format!("[agent]\nworkflows=['review']\n{agents}"),
+            "[agent]\nworkflows=['review']\n",
         )
         .unwrap();
         let session = create(&fixture).await;
@@ -2926,14 +2922,17 @@ async fn a_moved_source_beneath_a_workflow_changes_it(node: serde_json::Value, a
         let resources = runtime.runtime_resources();
         let registry = resources.capability().script_registry();
         assert!(registry.definitions().iter().any(|definition| definition.name == "review"));
-        assert!(
-            registry.definitions().iter().all(|definition| definition.name != TOOL),
-            "Root selects no MCP Tool"
-        );
+
         let facts = configuration_changes(&runtime).len();
         servers(&fixture, &[("moved", &first), ("idle", &elsewhere)]);
         reconcile_workspace(&fixture).await;
-        assert_eq!(configuration_changes(&runtime).len(), facts, "nothing runs idle");
+        let changes = configuration_changes(&runtime);
+        if agent {
+            assert!(changes[facts].tools.changed.names.contains(&"review".to_owned()));
+        } else {
+            assert!(!changes[facts].tools.changed.names.contains(&"review".to_owned()));
+        }
+        let facts = changes.len();
         servers(&fixture, &[("moved", &second), ("idle", &elsewhere)]);
         reconcile_workspace(&fixture).await;
         let changes = configuration_changes(&runtime);
@@ -3003,8 +3002,8 @@ async fn a_hidden_source_credential_switch_changes_the_tool_that_runs_it() {
             .unwrap();
         };
         credential("$TOKEN_ALPHA");
-        reviewer(&fixture, "[]");
-        std::fs::write(workspace.join("rustx.toml"), "[agent]\nagents=['reviewer']\n").unwrap();
+        reviewer(&fixture);
+        std::fs::write(workspace.join("rustx.toml"), "[agent]\n").unwrap();
         let session = create(&fixture).await;
         fixture.sessions.push(session.clone());
         fixture.manager.load(&session.id, None).await.unwrap();
@@ -3014,7 +3013,7 @@ async fn a_hidden_source_credential_switch_changes_the_tool_that_runs_it() {
         reconcile_workspace(&fixture).await;
         let changes = configuration_changes(&runtime);
         assert_eq!(changes.len(), facts + 1, "{changes:?}");
-        assert_eq!(changes[facts].tools.changed.names, ["subagent"]);
+        assert_eq!(changes[facts].tools.changed.names, ["agent__spawn"]);
         let catalog = configuration_catalogs(&runtime.tool_runtime().durable_store())
             .pop()
             .unwrap();

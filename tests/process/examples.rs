@@ -19,13 +19,13 @@ fn examples_root() -> PathBuf {
 
 const REQUIRED_EXAMPLE_FILES: &[&str] = &[
     "AGENTS.md",
-    ".agents/agents/planner.toml",
-    ".agents/agents/implementer.toml",
+    ".agents/agents/planner.md",
+    ".agents/agents/implementer.md",
     ".agents/skills/review-guidance/SKILL.md",
     ".agents/tools/echo/server.py",
     ".agents/tools/echo/requirements.txt",
-    ".agents/agents/navigator.toml",
-    ".agents/agents/reviewer.toml",
+    ".agents/agents/navigator.md",
+    ".agents/agents/reviewer.md",
     ".agents/workflows/implement_and_review.yaml",
     ".agents/workflows/parallel_review.yaml",
 ];
@@ -47,7 +47,14 @@ fn assert_example_resource_snapshot(resources: &RuntimeResourceSnapshot) {
             .into_iter()
             .map(rustx::runtime::subagent::SubagentName::as_str)
             .collect::<Vec<_>>(),
-        vec!["implementer", "navigator", "planner", "reviewer"]
+        vec![
+            "explore",
+            "general-purpose",
+            "implementer",
+            "navigator",
+            "planner",
+            "reviewer"
+        ]
     );
     assert_eq!(
         resources
@@ -55,7 +62,14 @@ fn assert_example_resource_snapshot(resources: &RuntimeResourceSnapshot) {
             .iter()
             .map(rustx::runtime::subagent::SubagentName::as_str)
             .collect::<Vec<_>>(),
-        vec!["navigator"]
+        vec![
+            "explore",
+            "general-purpose",
+            "implementer",
+            "navigator",
+            "planner",
+            "reviewer"
+        ]
     );
 
     assert!(
@@ -102,7 +116,7 @@ fn assert_example_resource_snapshot(resources: &RuntimeResourceSnapshot) {
 
     let tool_names = resources.capability().tool_registry().names();
     let scripts = resources.capability().script_registry().names();
-    for name in ["implement_and_review", "parallel_review", "subagent"] {
+    for name in ["implement_and_review", "parallel_review", "agent__spawn"] {
         assert!(!tool_names.contains(&name));
         assert!(scripts.contains(&name));
     }

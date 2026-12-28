@@ -6,12 +6,16 @@ export function cfg3Source(): SourceSettings {
     user_resource_root: '/home/user/rustx/.agents', workspace_resource_root: '/workspace/.agents', runtime_root: '/home/user/rustx/runtime',
     global_guidance: { path: '/home/user/rustx/.agents/AGENTS.md', revision: 'missing' },
     user_mcp: { path: '/home/user/rustx/.agents/mcp.toml', revision: 'mcp-1', authored: {} }, workspace_mcp: { path: '/workspace/.agents/mcp.toml', revision: 'mcp-2', authored: {} }, agents: [],
+    builtin_agents: [
+      { name: 'general-purpose', profile: { description: 'Delegate a task.', instructions: 'Complete the task.' } },
+      { name: 'explore', profile: { name: 'Explore', description: 'Read and search.', instructions: 'Search the workspace.', capabilities: ['read'] } },
+    ],
   };
 }
 export function cfg3Effective(): EffectiveConfiguration {
   const capabilities = { inputModalities: ['text' as const], outputModalities: ['text' as const], jsonSchemaOutput: false };
   return { adopted_binding: '1', generation: '7', source_revisions: {}, document: { models: { main: { provider: 'transport', id: 'wire', context_window: '128000', max_output_tokens: 8192, capabilities: { input_modalities: ['text'], output_modalities: ['text'], json_schema_output: false } } } },
-    root_agent: { model: { model: 'main' }, context: {}, agents: [], workflows: [] },
+    root_agent: { model: { model: 'main' }, context: {}, workflows: [] },
     model_timeout: {}, tool_deadline: {}, child_capacity: { maxConcurrent: 4 }, approval_mode: 'plan', provenance: {},
     resources: { definitions: [], resource_diagnostics: [], agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [] }, available_tools: [],
     effective_model: { configured: { model: 'server-frozen-model' }, effective: { model: 'server-frozen-model', protocol: 'openai_responses', contextWindow: 128000, modelMaxOutputTokens: 8192, maxOutputTokens: 8192, capabilities, declaredCapabilities: capabilities }, auxiliary: { mode: 'session', effective: { model: 'server-frozen-model', protocol: 'openai_responses', contextWindow: 128000, modelMaxOutputTokens: 8192, maxOutputTokens: 8192, capabilities, declaredCapabilities: capabilities } } },

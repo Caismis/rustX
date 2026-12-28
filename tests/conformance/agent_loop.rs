@@ -215,8 +215,8 @@ impl Driver {
             std::fs::create_dir_all(workspace.join(".agents/agents")).unwrap();
             std::fs::create_dir_all(workspace.join(".agents/workflows")).unwrap();
             std::fs::write(
-                workspace.join(".agents/agents/image_reviewer.toml"),
-                "description = \"Text-only image history reviewer.\"\ninstructions = \"Review the delegated text.\"\n[model]\nmodel = \"emulator/chat-model\"\n[tools]\nnative = {}\n",
+                workspace.join(".agents/agents/image_reviewer.md"),
+                "---\ndescription: Text-only image history reviewer.\ncapabilities: []\n---\n\nReview the delegated text.\n",
             ).unwrap();
             let workflow = serde_json::json!({
                 "description": "Delegate a text review to an independently frozen child.",

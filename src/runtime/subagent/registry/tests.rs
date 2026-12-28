@@ -22,7 +22,6 @@ mod wait;
 use std::sync::Arc;
 
 use super::super::SubagentTerminalState;
-use super::super::catalog::SubagentExecutionDeadline;
 use super::super::ipc::{ChildFrame, ChildResultStatus, ParentFrame, ResultFrame};
 use super::super::ipc::{DelegationFrame, WireText};
 use super::super::process::StagedChild;
@@ -242,7 +241,6 @@ fn resolved(agent: &str) -> ResolvedSubagentSpec {
             "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         ))
         .expect("digest"),
-        execution_deadline: None,
         instructions: "instructions".to_owned(),
         model: crate::model::frozen::test_frozen_model_spec(
             serde_json::from_value(serde_json::json!("local/model")).expect("model ref"),
@@ -272,6 +270,7 @@ fn spec(task: &str) -> SubagentStartSpec {
             task: task.into(),
             context: None,
             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-1"),
                 },
@@ -312,15 +311,6 @@ fn workflow_spec(conversation: &ConversationId, task: &str) -> SubagentStartSpec
 
 fn start_spec(task: &str) -> SubagentStartSpec {
     spec(task)
-}
-
-fn deadline_spec(task: &str, millis: u64) -> SubagentStartSpec {
-    let mut spec = start_spec(task);
-    spec.authority.resolved.execution_deadline = Some(
-        SubagentExecutionDeadline::try_from(rustx_execution_protocol::Seconds::from_millis(millis))
-            .expect("valid test deadline"),
-    );
-    spec
 }
 
 async fn wait_for_cancelling(plane: &TestPlane, subagent_id: &SubagentId) -> SubagentSnapshot {

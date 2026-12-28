@@ -12,7 +12,7 @@ for (const [width, locale] of [[1440, 'en'], [390, 'zh']] as const) test(`Agent 
   const ledger = page.getByRole('table', { name: locale === 'zh' ? '追踪明细' : 'Trace ledger', exact: true });
   const call = ledger.locator('[data-kind="tool"]');
   const report = ledger.locator('[data-kind="context"]');
-  await expect(call).toContainText('subagent'); await expect(report).toContainText('parser review completed');
+  await expect(call).toContainText('agent__spawn'); await expect(report).toContainText('parser review completed');
   await expect(ledger.locator('[data-kind="subagent"]')).toHaveCount(0);
   await expect(page.locator('[data-timeline-span="subagent"]')).toHaveCount(0);
   await expect(page.locator('[data-native-count]')).toHaveAttribute('data-native-count', '7');
@@ -20,11 +20,11 @@ for (const [width, locale] of [[1440, 'en'], [390, 'zh']] as const) test(`Agent 
   await page.screenshot({ path: `/tmp/rustx-agent-trajectory-${width}.png` });
   const search = page.getByRole('searchbox');
   await search.fill('Internal Agent activation audit'); await expect(call).toHaveCount(0); await expect(report).toHaveCount(0);
-  await search.fill('subagent'); await expect(call).toBeVisible();
+  await search.fill('agent__spawn'); await expect(call).toBeVisible();
   await call.click();
   const inspector = page.getByRole('complementary', { name: locale === 'zh' ? '事件详情' : 'Event details', exact: true });
   await expect(inspector).toBeVisible(); await expect(inspector).not.toContainText(locale === 'zh' ? '子智能体' : 'SUBAGENT');
-  await expect(inspector).toContainText('subagent');
+  await expect(inspector).toContainText('agent__spawn');
   await inspector.getByRole('tab', { name: locale === 'zh' ? '结果' : 'Result', exact: true }).click();
   await expect(inspector.getByRole('tabpanel')).toContainText('parser-review');
   await expect(call).toHaveAttribute('aria-selected', 'true');

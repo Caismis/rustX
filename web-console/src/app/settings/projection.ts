@@ -48,7 +48,6 @@ export function authoredUnit(document: RuntimeLayer | null | undefined, mutation
     case 'model': return document.models?.[unit.id];
     case 'root_model': return document.agent?.model;
     case 'time': return document.agent?.context?.time;
-    case 'agents': return document.agent?.agents;
     case 'workflow_enabled': return document.agent?.workflows?.includes(unit.id);
     case 'agent_identity': return document.agent_id;
     case 'description': return document.agent?.description;
@@ -85,7 +84,6 @@ export function unitProvenancePath(mutation: SourceMutation): string | undefined
     case 'model': return `models.${unit.id}`;
     case 'root_model': return 'agent.model';
     case 'time': return 'agent.context.time';
-    case 'agents': return 'agent.agents';
     case 'workflow_enabled': return 'agent.workflows';
     case 'agent_identity': return 'agent_id';
     case 'description': return 'agent.description';
@@ -312,8 +310,7 @@ export function catalogEntries<T>(source: SourceSettings | undefined, scope: Sou
 }
 /** The one identity-discovery rule of a named catalog, shared by every Settings
  * surface that lists or selects its identities — the Providers & Models
- * catalog, the Root model selector and a named Agent's explicit-model
- * selector all reach exactly these, so they can never disagree.
+ * catalog and the Root model selector reach the same identities.
  *
  * - User: exactly the identities the User document authors.
  * - Workspace: exactly the identities the Workspace document authors, together

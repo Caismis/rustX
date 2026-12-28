@@ -62,7 +62,7 @@ removes a managed directory. Only choose it for an unused instance.
 │   ├── skills/<name>/SKILL.md
 │   ├── tools/<package>/server.py
 │   │                  /requirements.txt
-│   ├── agents/<name>.toml
+│   ├── agents/<name>.md
 │   ├── hooks/<rule-id>.toml
 │   └── workflows/<name>.yaml
 ├── credentials/
@@ -92,7 +92,7 @@ removes a managed directory. Only choose it for an unused instance.
     ├── plugins/<binding>/plugin.json
     ├── skills/<name>/SKILL.md
     ├── tools/<package>/...
-    ├── agents/<name>.toml
+    ├── agents/<name>.md
     ├── hooks/<rule-id>.toml
     └── workflows/<name>.yaml
 ```
@@ -467,7 +467,7 @@ auxiliary choice.
 ### Root Agent
 
 The root `agent` table supports `description`, `model`, `context`,
-`agents` and `workflows`. The root Agent receives built-in guidance, the
+and `workflows`. The root Agent receives built-in guidance, the
 execution working directory and the instruction files in User then Workspace
 order. In Settings, choose User to edit `~/rustx/.agents/AGENTS.md` or
 Workspace to edit `<workspace>/AGENTS.md`. Each file has its own revision.
@@ -481,7 +481,6 @@ Auxiliary summary requests retain their separate task-specific input.
 
 ```toml
 [agent]
-agents = ["reviewer"]
 workflows = []
 ```
 
@@ -541,10 +540,9 @@ enabled = true
 timezone = "Asia/Tokyo"
 ```
 
-Use `tools.mode`, `tools.native` and `context.time` in named Profiles and
-Workflow Agent overrides. Obsolete `codemode`, `builtin`, `derived` and Agent
-`plugins` settings require an explicit rewrite. Automatic repair leaves these
-files unchanged.
+Use [role capabilities](agent-profiles.md#resource-inheritance) to narrow
+the tools a child receives. Review and remove obsolete `agent.agents` and
+tool selector settings manually. Automatic repair leaves those files unchanged.
 
 ### Agent Plugin packages
 
@@ -575,7 +573,7 @@ example uses the same file formats as standalone resources.
 }
 ```
 
-The loader reads `agents/reviewer.toml`, `workflows/release.yaml` and
+The loader reads `agents/reviewer.md`, `workflows/release.yaml` and
 `hooks/check.toml` relative to the package. Lists, category and bundled Lucide
 icon are optional. Undeclared files stay private to the package. Each agent,
 workflow or hook name
@@ -926,7 +924,7 @@ units; there is no recursive TOML merge.
 | Skill discovery | Workspace package replaces User package by name | An invalid override keeps its name |
 | Time | Complete `agent.context.time` preference | Omission inherits, an empty table disables time |
 | Agent Plugin packages | Complete `plugin_packages.<binding>` object | `enabled = false` shadows the lower binding |
-| Agent delegation | Complete `agent.agents` array | `[]` permits no named Agents and composes no Agent controls |
+| Agent delegation | Built-ins and discovered Markdown roles | Omit `profile` to select `general-purpose` |
 | Workflow enablement | `agent.workflows` array, merged across User and Workspace | `[]` adds none; it never disables a Global Workflow |
 | Instructions | Append Workspace guidance after User guidance | Removing Workspace guidance leaves User guidance intact |
 | Model timeouts | Each `model_timeout_policy` field | Omitted fields inherit |
@@ -990,18 +988,12 @@ demand. `disable-model-invocation: true` keeps a Skill in the management catalog
 and out of the automatic prompt. Child Agents receive frozen Skill metadata.
 See [Skill discovery](skill-discovery.md).
 
-Named Agents use complete TOML profiles at `agents/<name>.toml` with description,
-instructions, optional model selection, tools, skills, hooks, plugins,
-project guidance and optional `timeout_seconds`. See
-[resource inheritance](agent-profiles.md#resource-inheritance) for group switches
-and exceptions. There is no `worktree` table:
-every Agent runs in the Session's shared workspace, and an authored `worktree`
-table is refused (#462). See [`agent.schema.json`](../schemas/agent.schema.json).
-There is no Root Tool or Plugin ceiling. Root's explicit `agent.agents` array
-controls whether delegation is allowed. Omitted child model means the invoking
-Attempt's already-frozen effective model, including deliberate Session selection.
-It never rereads the current Root default. Child admission freezes the complete
-profile and generation. Existing child-scope restrictions remain domain-owned.
+Custom roles live in `.agents/agents/<name>.md`. Supply a YAML description
+and a Markdown body. Display names and capability lists are optional.
+See [Agent roles](agent-profiles.md) for the two immutable built-ins, the
+capability categories and the [frontmatter schema](../schemas/agent.schema.json).
+Each Agent inherits the invoking Attempt’s frozen effective model and runs in
+the Session’s shared workspace. A role cannot override the model or deadline.
 
 Standalone MCP definitions live in `.agents/mcp.toml`. Agent Plugin packages declare their own servers in `mcp.json`.
 
@@ -1064,8 +1056,7 @@ preparation. Code Mode alone never gates the first request on discovery. Direct 
 complete catalog, which may be empty. Direct Exact also requires every selected
 name from its configured source. Missing credentials, failed discovery, timeout,
 or a missing selected name rejects the candidate before the first model request.
-Named Agents prepare their own Direct selections at invocation and reject an
-incomplete child before it starts. Workflow Tool nodes and MCP hooks apply their
+A role can use available inherited extensions. Workflow Tool nodes and MCP hooks apply their
 own admission rules. Unselected sources perform no initialization.
 
 Deadline expiry cancels and retires pending source preparation. An expired source
@@ -1255,7 +1246,7 @@ change fact makes explicit.
 
 Whether a model or catalog edit reaches an existing Session at all is decided by
 the effective invocations an Attempt of that Session would freeze — its primary
-and explicit auxiliary selections and those of its admitted named Agents — resolved
+and explicit auxiliary selections — resolved
 exactly as admission resolves them: provider endpoint and credential source,
 wire model, protocol, limits, compat, effective capabilities, the resolved
 Profile, output budget and request parameters. An omitted
@@ -1273,12 +1264,8 @@ Session's own configured Model or Profile is one the new catalog no longer
 admits: the catalog is what the replacement is chosen from, and a stale Session
 selection never makes a valid catalog unpublishable. The Provider unit settles on
 its own: an Instructions, context or Capability change in the same generation
-neither holds it back nor is committed by it. That includes the named Agents Root
-admits and their definitions, which are the Capability unit's until it commits: a
-newly admitted Agent is not an invocation of the committed closure, and an Agent
-naming no model inherits the invoking Attempt's. What publication must preserve
-is each committed Agent's own explicit selection, which resolves against the
-published catalog. Those units are then prepared as
+neither holds it back nor is committed by it. Role definitions belong to the Capability unit.
+All roles inherit the invoking Attempt’s effective model. Those units are then prepared as
 usual against the binding just published, and their candidate commits at the
 next safe boundary like any other. An explicit selection committed meanwhile
 recaptures the generation over the new selection; the older staged candidate's
@@ -1293,10 +1280,8 @@ against exactly that catalog, never unpublished sources. An admitted Attempt
 keeps the snapshot and registry it froze. A failed or overtaken generation never
 publishes, so the last good catalog remains the authority; a catalog the source
 document cannot validate fails that generation's context units with it. When the
-edit changes an invocation the Session can still resolve — its own, or what an
-committed named Agent's explicit selection resolves to — the catalog arrives with
-that change's commit,
-together with any capability or context change of the same generation. A cold
+edit changes an invocation the Session can still resolve, the catalog arrives
+with that change’s commit, together with any capability or context change of the same generation. A cold
 Session receives the catalog when it next becomes resident. New Sessions start
 from the Workspace's published creation catalog. A typed settings edit can
 publish a validated catalog and default for new Sessions at the source commit,
@@ -1764,29 +1749,23 @@ current layout explicitly; retain old development data separately if needed.
 ## Child authority across activation boundaries
 
 An Agent keeps its resolved Profile, resources, bindings, and workspace across
-`send_message` resume. New Activations capture current permissions. A newly
+`agent__send` resume. New Activations capture current permissions. A newly
 applicable Deny can block a call even when the Agent retained the tool.
 `subagents.max_concurrent` sets a positive limit on simultaneous child activations and defaults to four. Inactive durable identities consume no slots. Choose a value that fits the host’s process and memory capacity. Job controls and Agent controls are
 separate fixed foreground control Tools. See [Jobs and Agents](jobs-and-agents.md).
 
-### Automatic Agent controls (#462)
+### Automatic Agent controls
 
-`subagent`, `list_agents`, `send_message`, `wait_agent` and `interrupt_agent` are
-a Root Agent group. The runtime supplies it when `agent.agents` admits at least
-one valid named Agent. Workflow dependencies and unselected definitions do
-not authorize delegation. Named and Workflow children cannot delegate.
+Root can use `agent__spawn`, `agent__list`, `agent__send`, `agent__answer` and
+`agent__stop` through Code Mode. These controls are available even with zero
+custom roles. Children cannot delegate.
 
 ### Bash access for named Agents
 
-In a named Agent's `[tools.native]` table, set `bash = "direct"` for foreground
-commands. Add `background = "direct"` to allow Jobs. The runtime requires
-`job_list`, `job_output` and `job_kill` together for background access. An
-Agent that inherits Root's native tools can set `background = "disabled"`
-to keep Bash in the foreground.
-
-Removing a grant prevents new launches. The original owner and Root can
-still inspect and stop running Jobs. Active delegates retain `wait_agent`
-and `interrupt_agent` controls.
+Set `capabilities: [terminal]` for foreground Bash. Choose
+`capabilities: [terminal, background]` to request background execution and
+the complete Job control group. Removing a grant affects new admissions.
+The original owner and Root can still inspect and stop running Jobs.
 
 ## Image Tool and Bash presentation (#412)
 

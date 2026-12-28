@@ -28,9 +28,9 @@ async fn ordinary_and_deadline_cancellation_keep_their_distinct_committed_reason
     let deadline_child = stage_stubborn(&plane);
     let deadline_id = SubagentId::for_conversation(&plane.conversation_id, 2);
     let deadline_done = plane.registry.watch_deadline_completion(&deadline_id);
-    let deadline = start(&plane, &deadline_spec("deadline", 100)).await;
+    let deadline = start(&plane, &start_spec("deadline")).await;
     assert_eq!(deadline.subagent_id, deadline_id);
-    plane.monotonic_clock.advance(100);
+    plane.monotonic_clock.advance(3_600_000);
     deadline_done.await.expect("the deadline cancellation ran");
     deadline_child
         .cancelled_after_delegation(ChildResultStatus::Cancelled, None)
@@ -86,7 +86,7 @@ async fn deadline_starts_only_after_ownership_commit_and_settles_once() {
     plane.registry.install_commit_boundary_hook(hook.clone());
     let mut child = stage_exit0(&plane);
     let registry = plane.registry.clone();
-    let spec = deadline_spec("deadline after commit", 100);
+    let spec = start_spec("deadline after commit");
     let committer = tokio::spawn(async move {
         let prepared = registry
             .prepare(&spec, &CancellationSignal::new())
@@ -134,7 +134,7 @@ async fn deadline_starts_only_after_ownership_commit_and_settles_once() {
         "the deadline begins only after one durable ownership fact"
     );
 
-    plane.monotonic_clock.advance(100);
+    plane.monotonic_clock.advance(3_600_000);
     let cancelling = wait_for_cancelling(&plane, &accepted.subagent_id).await;
     assert_eq!(cancelling.detail, None);
     assert!(matches!(child.read_frame().await, ParentFrame::Delegate(_)));
@@ -212,7 +212,7 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
     let mut child = stage_exit0(&deadline_wins_plane);
     let accepted = start(
         &deadline_wins_plane,
-        &deadline_spec("deadline wins the authority race", 100),
+        &start_spec("deadline wins the authority race"),
     )
     .await;
     assert_eq!(
@@ -239,7 +239,7 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
         vec![SubagentState::Stopping, SubagentState::Running]
     );
 
-    deadline_wins_plane.monotonic_clock.advance(100);
+    deadline_wins_plane.monotonic_clock.advance(3_600_000);
     let cancelling = wait_for_cancelling(&deadline_wins_plane, &accepted.subagent_id).await;
     assert_eq!(cancelling.state, SubagentState::Cancelling);
     assert_eq!(
@@ -310,14 +310,14 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
     let deadline_done = plane
         .registry
         .watch_deadline_completion(&SubagentId::for_conversation(&plane.conversation_id, 1));
-    let accepted = start(&plane, &deadline_spec("terminal authority wins", 100)).await;
+    let accepted = start(&plane, &start_spec("terminal authority wins")).await;
     assert_eq!(
         recorded.states(),
         vec![SubagentState::Stopping, SubagentState::Running]
     );
     assert!(matches!(child.read_frame().await, ParentFrame::Delegate(_)));
 
-    plane.monotonic_clock.advance(100);
+    plane.monotonic_clock.advance(3_600_000);
     cancellation_boundary.wait_until_parked();
     assert_eq!(
         plane
@@ -432,7 +432,7 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
     let mut child = stage_exit0(&deadline_wins_plane);
     let accepted = start(
         &deadline_wins_plane,
-        &deadline_spec("deadline wins the cancel race", 100),
+        &start_spec("deadline wins the cancel race"),
     )
     .await;
     assert_eq!(
@@ -461,7 +461,7 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
         vec![SubagentState::Stopping, SubagentState::Running]
     );
 
-    deadline_wins_plane.monotonic_clock.advance(100);
+    deadline_wins_plane.monotonic_clock.advance(3_600_000);
     let cancelling = wait_for_cancelling(&deadline_wins_plane, &accepted.subagent_id).await;
     assert_eq!(cancelling.state, SubagentState::Cancelling);
     assert_eq!(
@@ -541,14 +541,14 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
     let deadline_done = plane
         .registry
         .watch_deadline_completion(&SubagentId::for_conversation(&plane.conversation_id, 1));
-    let accepted = start(&plane, &deadline_spec("explicit wins the cancel race", 100)).await;
+    let accepted = start(&plane, &start_spec("explicit wins the cancel race")).await;
     assert_eq!(
         recorded.states(),
         vec![SubagentState::Stopping, SubagentState::Running]
     );
     assert!(matches!(child.read_frame().await, ParentFrame::Delegate(_)));
 
-    plane.monotonic_clock.advance(100);
+    plane.monotonic_clock.advance(3_600_000);
     cancellation_boundary.wait_until_parked();
     assert_eq!(
         plane
@@ -652,9 +652,9 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
 async fn deadline_during_delegated_activity_uses_driver_settlement() {
     let plane = plane(4);
     let mut child = stage_exit0(&plane);
-    let accepted = start(&plane, &deadline_spec("active model and tool work", 100)).await;
+    let accepted = start(&plane, &start_spec("active model and tool work")).await;
     assert!(matches!(child.read_frame().await, ParentFrame::Delegate(_)));
-    plane.monotonic_clock.advance(100);
+    plane.monotonic_clock.advance(3_600_000);
     let cancelling = wait_for_cancelling(&plane, &accepted.subagent_id).await;
     assert_eq!(cancelling.state, SubagentState::Cancelling);
     let cancel = child.read_frame().await;
@@ -688,9 +688,9 @@ async fn deadline_during_delegated_activity_uses_driver_settlement() {
 async fn deadline_terminal_publication_is_final_and_timer_is_cleaned_up() {
     let plane = plane(4);
     let mut child = stage_exit0(&plane);
-    let accepted = start(&plane, &deadline_spec("terminal ordering", 100)).await;
+    let accepted = start(&plane, &start_spec("terminal ordering")).await;
     assert!(matches!(child.read_frame().await, ParentFrame::Delegate(_)));
-    plane.monotonic_clock.advance(100);
+    plane.monotonic_clock.advance(3_600_000);
     wait_for_cancelling(&plane, &accepted.subagent_id).await;
     assert!(matches!(
         child.read_frame().await,
@@ -728,9 +728,7 @@ async fn deadline_terminal_publication_is_final_and_timer_is_cleaned_up() {
         vec![SubagentTerminalState::Cancelled]
     );
     let event_count = journal.len();
-    plane
-        .monotonic_clock
-        .advance(super::super::super::catalog::MAX_SUBAGENT_EXECUTION_DEADLINE.as_millis());
+    plane.monotonic_clock.advance(3_600_000);
     assert_eq!(
         plane
             .registry
@@ -744,26 +742,18 @@ async fn deadline_terminal_publication_is_final_and_timer_is_cleaned_up() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn prepared_deadline_remains_frozen_after_source_spec_changes() {
+async fn earlier_ancestor_deadline_caps_the_activation() {
     let plane = plane(4);
     let mut child = stage_exit0(&plane);
-    let mut source_spec = deadline_spec("frozen deadline", 100);
-    let prepared = plane
+    let source_spec = start_spec("frozen deadline");
+    let mut prepared = plane
         .registry
         .prepare(&source_spec, &CancellationSignal::new())
         .await
         .expect("prepared");
-    assert_eq!(
-        prepared
-            .execution_deadline
-            .expect("prepared deadline")
-            .as_millis(),
-        100
-    );
-    source_spec.authority.resolved.execution_deadline = Some(
-        SubagentExecutionDeadline::try_from(rustx_execution_protocol::Seconds::from_millis(1_000))
-            .expect("valid replacement deadline"),
-    );
+    plane
+        .registry
+        .cap_activation(&mut prepared, std::time::Duration::from_millis(100));
     let accepted = match plane
         .registry
         .commit(prepared, &CancellationSignal::new())

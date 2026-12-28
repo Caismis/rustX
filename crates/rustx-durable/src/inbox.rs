@@ -653,6 +653,11 @@ pub trait ConversationInboundCapability: Send + Sync + 'static {
         draft: InboundDraft,
     ) -> Result<AcceptedInbound, ConversationStoreError>;
 
+    fn agent_answer(
+        &self,
+        activation: &rustx_types::runtime::identity::SubagentId,
+    ) -> Result<Option<crate::wait::AgentAnswer>, ConversationStoreError>;
+
     fn published_job(
         &self,
         job: rustx_types::runtime::identity::JobId,
@@ -803,6 +808,13 @@ impl<T: ConversationStore + ?Sized> ConversationInboundCapability for T {
         output: Option<rustx_types::tools::background::JobOutput>,
     ) -> Result<(Option<AcceptedInbound>, RuntimeEventEnvelope), ConversationStoreError> {
         InboxStore::accept_inbound_with_event(self, draft, event, output)
+    }
+
+    fn agent_answer(
+        &self,
+        activation: &rustx_types::runtime::identity::SubagentId,
+    ) -> Result<Option<crate::wait::AgentAnswer>, ConversationStoreError> {
+        crate::wait::NativeWaitStore::agent_answer(self, activation)
     }
 
     fn published_job(
@@ -1011,6 +1023,13 @@ impl ConversationInboundCapability for StoreInboundCapability {
         output: Option<rustx_types::tools::background::JobOutput>,
     ) -> Result<(Option<AcceptedInbound>, RuntimeEventEnvelope), ConversationStoreError> {
         self.store.accept_inbound_with_event(draft, event, output)
+    }
+
+    fn agent_answer(
+        &self,
+        activation: &rustx_types::runtime::identity::SubagentId,
+    ) -> Result<Option<crate::wait::AgentAnswer>, ConversationStoreError> {
+        self.store.agent_answer(activation)
     }
 
     fn published_job(

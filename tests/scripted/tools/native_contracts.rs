@@ -487,7 +487,6 @@ fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor
             description: "Worker".into(),
             instructions: "Do the task".into(),
             model: None,
-            execution_deadline: None,
             tools: rustx::capabilities::selection::ToolSelectionDocument::default(),
             skills: rustx::runtime::agent_profile::AgentSkillSelection::default(),
             hooks: std::collections::BTreeMap::new(),
@@ -676,7 +675,7 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
                 .available_tools()
                 .definitions()
                 .iter()
-                .any(|tool| tool.name == "subagent")
+                .any(|tool| tool.name == "agent__spawn")
         );
         assert!(
             !snapshot
@@ -845,7 +844,7 @@ async fn invalid_exact_selection_rejects_capability_preparation_without_fallback
 async fn filtered_calls_cannot_recover_available_native_or_generated_dispatchers() {
     for (name, id) in [
         ("read", "tool-read"),
-        ("subagent", "tool-subagent"),
+        ("agent__spawn", "tool-agent__spawn"),
         ("review_task", "tool-workflow-review_task"),
         ("external", "tool-external"),
         ("python_echo", "tool-python_echo"),

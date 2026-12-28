@@ -8,7 +8,7 @@ pub(super) fn template(id: &str) -> Arc<WorkflowProgram> {
         &root.join("absent-user-roles"),
     )
     .unwrap();
-    assert_eq!(roles.len(), 1);
+    assert_eq!(roles.len(), 3);
     assert_eq!(sources[&profile("reviewer")].layer, "workspace");
     let catalog = crate::local_runtime::workflow_resources::load(
         Some(&root),

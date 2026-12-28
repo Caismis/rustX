@@ -162,6 +162,15 @@ impl AgentExecution<'_> {
             }
             Ok(StartAdjudication::Started(Some(start_commit))) => start_commit,
             Ok(StartAdjudication::Started(None)) => return Ok(None),
+            Err(crate::durable::ConversationStoreError::ActivationExpired) => {
+                return Err(Terminal::Cancelled {
+                    reason:
+                        crate::runtime::types::CancellationReason::SubagentExecutionDeadlineExceeded,
+                });
+            }
+            Err(crate::durable::ConversationStoreError::ActivationExhausted) => {
+                return Err(Terminal::ActivationExhausted);
+            }
             Err(error) => {
                 self.durable_failure_kind = Some(DurableFailureKind::RequestStart);
                 self.durable_failure = Some(format!(

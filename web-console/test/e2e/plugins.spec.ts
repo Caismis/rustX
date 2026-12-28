@@ -13,7 +13,7 @@ function writePackage(directory: string, identity: string, url?: string) {
   mkdirSync(skill, { recursive: true });
   writeFileSync(join(skill, 'SKILL.md'), '---\nname: check\ndescription: Check a drawing\n---\nCheck the fixture drawing.\n');
   for (const folder of ['agents','workflows','hooks']) mkdirSync(join(directory, folder));
-  writeFileSync(join(directory, 'agents/reviewer.toml'), "description='Review drawings'\ninstructions='Review the latest changes'\n");
+  writeFileSync(join(directory, 'agents/reviewer.md'), "---\ndescription: Review drawings\n---\n\nReview the latest changes\n");
   writeFileSync(join(directory, 'hooks/ready.toml'), "phase='stop'\nenabled=false\ndeadline_seconds=1\n[handler]\ntype='command'\nargv=['check']\n");
   writeFileSync(join(directory, 'workflows/release.yaml'), `description: Release drawings
 block:

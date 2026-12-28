@@ -475,6 +475,7 @@ async fn interrupt_settles_only_captured_activation_and_agent_resumes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)]
 async fn agent_resume_preserves_identity_and_wait_captures_only_one_activation() {
     let plane = plane(4);
     let mut first = stage_exit0(&plane);
@@ -554,12 +555,63 @@ async fn agent_resume_preserves_identity_and_wait_captures_only_one_activation()
         matches!(model_wait.await.unwrap(), AgentWaitEvent::Completed(snapshot)
         if snapshot.subagent_id == accepted.subagent_id && snapshot.state == SubagentState::Succeeded)
     );
-    let stopped = plane
+    assert!(
+        plane
+            .registry
+            .interrupt_bound(delayed_interrupt)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("stale_activation")
+    );
+    let prior =
+        crate::tools::native::agents::answer(&plane.registry, &agent_id, &accepted.subagent_id)
+            .await
+            .unwrap();
+    assert_eq!(prior["status"], "completed");
+    let current = plane
         .registry
-        .interrupt_bound(delayed_interrupt)
-        .await
+        .bind_activation(
+            name.as_str(),
+            crate::runtime::subagent::AgentOperation::Wait,
+            None,
+            false,
+        )
         .unwrap();
-    assert_eq!(stopped.activation_id.as_ref(), Some(&accepted.subagent_id));
+    let latest = crate::tools::native::agents::answer(
+        &plane.registry,
+        &agent_id,
+        current.activation().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(latest["status"], "running");
+    assert!(latest.get("report").is_none());
+    assert_ne!(latest["activation_id"], prior["activation_id"]);
+    assert!(
+        plane
+            .registry
+            .bind_activation(
+                name.as_str(),
+                crate::runtime::subagent::AgentOperation::Message,
+                prior["activation_id"].as_str(),
+                false
+            )
+            .is_err()
+    );
+    assert!(
+        plane
+            .registry
+            .bind_activation(
+                name.as_str(),
+                crate::runtime::subagent::AgentOperation::Message,
+                None,
+                true
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("already_running")
+    );
     assert!(
         matches!(plane.registry.wait_bound(Some(&delayed_wait), std::time::Duration::from_secs(1)).await.unwrap(), AgentWaitEvent::Completed(snapshot) if snapshot.subagent_id == accepted.subagent_id)
     );

@@ -557,10 +557,16 @@ impl InboxStore for SqliteConversationStore {
                 &store.conversation_id,
                 event,
             )?;
+            super::wait::collect_delegation(
+                transaction,
+                &store.conversation_id,
+                &persisted.event.event,
+            )?;
             refresh_pending_receipt(transaction, &store.conversation_id, &mut accepted)?;
             if let Some(native) = &mut persisted.event.observation
                 && let Some(batch) = native.make_mut::<NativeObservationBatch>()
             {
+                batch.read_cut = super::observation::cut(transaction, &store.conversation_id)?;
                 batch.pending.clone_from(&accepted.pending_observation);
             }
             Ok((accepted, persisted.event))

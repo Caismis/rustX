@@ -196,8 +196,8 @@ for (const width of [1440, 390])
         writeFileSync(file, JSON.stringify(auditDocument()).replace('"timeout_seconds":"3600"', '"timeout_seconds":3600'));
         mkdirSync(join(fixture.workspaceA, '.agents/agents'), { recursive: true });
         writeFileSync(
-          join(fixture.workspaceA, '.agents/agents/reviewer.toml'),
-          'description = "Reviewer"\ninstructions = "Review carefully."\n',
+          join(fixture.workspaceA, '.agents/agents/reviewer.md'),
+          '---\ndescription: Reviewer\n---\n\nReview carefully.\n',
         );
         await page.addInitScript(
           (dark) => localStorage.setItem('rustx-appearance-v1', dark ? 'dark' : 'light'),

@@ -254,17 +254,14 @@ it('edits an independent named-Agent whole resource with model and resource inhe
   const subject = cfg3Client(); await open(subject, 'Tools & Permissions');
   await openResourceModule('subagents');
   await newSubagent('researcher');
-  expect(screen.getByRole('combobox', { name: 'Model' }).textContent).toContain('Inherit default');
+  expect(screen.getByText('Inherits the parent model')).toBeTruthy();
   fireEvent.change(screen.getByLabelText('When to use'), { target: { value: 'Research a topic' } });
   fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Read and report findings.' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
-  for (const group of ['Built-in tools', 'MCP servers', 'Skills', 'Hooks', 'Plugins']) {
-    expect(screen.getByRole('switch', { name: group + ' inherit from main agent' }).getAttribute('aria-checked')).toBe('true');
-  }
-  fireEvent.click(screen.getByRole('button', { name: 'New subagent' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }));
+  expect(screen.getByRole('switch', { name: 'Inherit capabilities' }).getAttribute('aria-checked')).toBe('true');
   expect(screen.getByRole('textbox', { name: 'Instructions' })).toHaveProperty('value', 'Read and report findings.');
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  await waitFor(() => expect(subject.request.mock.calls.find(([operation]) => operation.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { expected_revision: 'missing', mutation: { kind: 'agent', name: 'researcher', authored: { description: 'Research a topic', inherit: { native: true, mcp: true, skills: true, hooks: true, plugins: true } } } } }));
+  await waitFor(() => expect(subject.request.mock.calls.find(([operation]) => operation.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { expected_revision: 'missing', mutation: { kind: 'agent', name: 'researcher', authored: { description: 'Research a topic', instructions: 'Read and report findings.' } } } }));
 });
 
 it('points to the invalid skill definition without trying to read or edit it', async () => {

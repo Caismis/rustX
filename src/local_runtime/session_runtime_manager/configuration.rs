@@ -1260,7 +1260,6 @@ impl SessionRuntimeManager {
             result.provenance.clear();
             result.prospective_approval_mode = None;
             result.prospective_resources = None;
-            result.agent_resources = None;
             let credentials = &owner.credentials;
             let input = super::super::configuration::SessionConfigInput::new(directory);
             let confirmed = approval_revision.as_deref().and_then(|revision| {
@@ -1343,11 +1342,6 @@ impl SessionRuntimeManager {
                     result.resolved = Some(settings::redact(capture.effective));
                     result.provenance = capture.provenance;
                     result.prospective_approval_mode = Some(capture.config.approval_mode);
-                    result.agent_resources = Some(settings::AgentResourceChoices::collect(
-                        &capture.config,
-                        &capture.plugin_bindings,
-                        &capture.inspection,
-                    ));
                     result.prospective_resources = Some(capture.inspection);
                     result.prospective_diagnostic = None;
                     result.resource_revisions.extend(capture.source_revisions);
@@ -1489,8 +1483,11 @@ impl SessionRuntimeManager {
                 }
                 SourceMutation::WorkspaceGuidance { .. } => Path::new("AGENTS.md"),
                 SourceMutation::Mcp { .. } => Path::new(".agents/mcp.toml"),
+                SourceMutation::Agent { name, .. } if name.is_builtin() => {
+                    return Err(SettingsError::Invalid);
+                }
                 SourceMutation::Agent { name, .. } => {
-                    resource_file = std::path::PathBuf::from(format!(".agents/agents/{name}.toml"));
+                    resource_file = std::path::PathBuf::from(format!(".agents/agents/{name}.md"));
                     &resource_file
                 }
                 SourceMutation::Workflow { id, .. } => {
@@ -1575,7 +1572,7 @@ impl SessionRuntimeManager {
                 }
                 SourceMutation::Agent { name, authored } => authored
                     .as_ref()
-                    .map(|profile| settings::agent_candidate(name, &path, profile))
+                    .map(|profile| settings::agent_candidate(&name, &path, profile))
                     .transpose()?,
                 SourceMutation::Workflow { id, edit } => {
                     super::super::workflow_authoring::candidate_from_source(

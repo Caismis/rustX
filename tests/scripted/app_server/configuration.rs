@@ -354,7 +354,7 @@ fn issue459_body(fixture: &Fixture, index: usize) -> serde_json::Value {
 }
 
 fn issue459_reviewer_sources(fixture: &Fixture) {
-    issue459_write_reviewer(fixture, "issue459 reviewer", None);
+    issue459_write_reviewer(fixture, "issue459 reviewer");
     let workflow = fixture.workspaces[0].join(".agents/workflows/review.yaml");
     std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
     let schema = serde_json::json!({
@@ -385,20 +385,18 @@ fn issue459_global_review(fixture: &Fixture) {
     .unwrap();
 }
 
-fn issue459_write_reviewer(fixture: &Fixture, instructions: &str, model: Option<&str>) {
-    let agent = fixture.workspaces[0].join(".agents/agents/reviewer.toml");
+fn issue459_write_reviewer(fixture: &Fixture, instructions: &str) {
+    let agent = fixture.workspaces[0].join(".agents/agents/reviewer.md");
     std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
-    let model = model.map_or_else(String::new, |model| format!("[model]\nmodel='{model}'\n"));
     std::fs::write(
         &agent,
-        format!("description='Review'\ninstructions='{instructions}'\n{model}"),
+        format!("---\ndescription: Review\ncapabilities: []\n---\n{instructions}"),
     )
     .unwrap();
 }
 
 fn issue459_admit_reviewer(document: &mut toml::Value) {
     let agent = document["agent"].as_table_mut().unwrap();
-    agent.insert("agents".into(), vec![toml::Value::from("reviewer")].into());
     agent.insert("workflows".into(), vec![toml::Value::from("review")].into());
 }
 

@@ -868,6 +868,7 @@ impl RuntimeInner {
                 Err(error) => eprintln!("Fleet tools unavailable: {error}"),
             }
         }
+        Arc::make_mut(&mut capability).restrict_code_mode();
         // The coordinator-owned cancellation handle is the exact trigger
         // `cancel_current_attempt` requests on: the attempt task runs
         // against the same signal, so protocol cancellation always reaches

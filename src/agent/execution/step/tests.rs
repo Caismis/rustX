@@ -1346,3 +1346,141 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
         "the durable inbox is drained"
     );
 }
+
+fn seed_activation_budget(path: &std::path::Path) -> (ConversationId, ToolRegistry) {
+    use crate::durable::{ConversationStore, RequestStore, SqliteConversationStore};
+    use crate::runtime::identity::{AgentId, SubagentId};
+    use rustx_durable::sqlite::test_support::{
+        child_conversation_id, freeze_test_input, own_normal_subagent, progress_request_snapshot,
+    };
+
+    let parent = SqliteConversationStore::open(
+        ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
+        path,
+    )
+    .unwrap();
+    let activation = SubagentId::for_conversation(parent.conversation_id(), 1);
+    own_normal_subagent(&parent, &activation, &AgentId::new("agent-a"));
+    let child = child_conversation_id(activation.as_str());
+    let mut tools = ToolRegistry::new();
+    tools
+        .register(
+            InstantTool::definition("runtime-check", "check"),
+            Arc::new(InstantTool),
+        )
+        .unwrap();
+    let store = SqliteConversationStore::open(child.clone(), path).unwrap();
+    store.initialize(&[]).unwrap();
+    for ordinal in 1..=98 {
+        let mut snapshot = progress_request_snapshot(
+            "previous",
+            &ordinal.to_string(),
+            0,
+            store.load_head().unwrap().revision,
+            vec![],
+        );
+        snapshot.tool_definitions = tools.model_definitions();
+        freeze_test_input(&store, &mut snapshot, &[]);
+        store
+            .commit_model_turn_start(&[], &snapshot, chrono::Utc::now())
+            .unwrap();
+    }
+    drop(store);
+    (child, tools)
+}
+
+#[tokio::test]
+async fn activation_budget_charges_parallel_work_once_and_reserves_the_final_report() {
+    use crate::durable::{RequestStore, SqliteConversationStore};
+
+    let value = serde_json::json!({"passed": true, "summary": "done"});
+    let check = |id| workflow_call(id, "check", serde_json::json!({}));
+    for (workflow, valid) in [(false, true), (false, false), (true, true), (true, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.sqlite");
+        let (child, tools) = seed_activation_budget(&path);
+        let store = Arc::new(SqliteConversationStore::open(child.clone(), &path).unwrap());
+        let final_turn = match (workflow, valid) {
+            (true, true) => {
+                tool_call_script(&workflow_call("report", "workflow_output", value.clone()))
+            }
+            (false, false) => tool_call_script(&check("forbidden")),
+            _ => workflow_output_turn(&[], Some("done")),
+        };
+        let adapter = Arc::new(ScriptedAdapter::new(vec![
+            workflow_output_turn(&[check("left"), check("right")], None),
+            vec![ModelEvent::Failed {
+                error: crate::model::error::ModelError {
+                    kind: ModelErrorKind::Transport,
+                    message: "transient".into(),
+                    retry_disposition: crate::model::error::ModelRetryDisposition::Transient,
+                    retry_after_ms: None,
+                    provider_code: None,
+                    context_overflow: None,
+                    malformed_tool_proposal: None,
+                    timeout_phase: None,
+                    generation: None,
+                },
+            }],
+            final_turn,
+        ]));
+        let tool_runtime = tool_runtime_with_store(child.as_str(), Some(store.clone()));
+        let lease = capability_lease(tools, &tool_runtime).await.into_lease();
+        let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+        let mut policy = crate::scripted_suites::support::default_execution_policy();
+        let latch = Arc::new(
+            crate::runtime::workflow::WorkflowOutputLatch::new(workflow_output_schema()).unwrap(),
+        );
+        if workflow {
+            policy.workflow_output = Some(latch.clone());
+        }
+        let mut input = request(&adapter);
+        input.conversation_id = child;
+        let result = AgentExecution::new(
+            input,
+            lease,
+            &cancellation,
+            policy,
+            runtime(&adapter),
+            &tool_runtime,
+            crate::agent::AttemptLifecycle::inert(),
+        )
+        .unwrap()
+        .run()
+        .await;
+        assert_eq!(result.durable_failure, None);
+        assert!(
+            matches!(
+                (&result.outcome, valid),
+                (AttemptOutcome::Completed { .. }, true)
+                    | (AttemptOutcome::LimitExceeded { .. }, false)
+            ),
+            "workflow={workflow}, valid={valid}, outcome={:?}",
+            result.outcome
+        );
+        assert_eq!(
+            latch.committed_value(),
+            (workflow && valid).then(|| value.clone())
+        );
+        let requests = adapter.requests();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].tools.iter().any(|tool| tool.name == "check"));
+        for report in &requests[1..] {
+            assert_eq!(report.tools.len(), usize::from(workflow));
+            assert!(
+                report
+                    .tools
+                    .iter()
+                    .all(|tool| tool.name == "workflow_output")
+            );
+        }
+        assert_eq!(store.activation_budget().unwrap().unwrap().calls, 100);
+        assert_eq!(
+            event_history(store.as_ref())
+                .iter()
+                .filter(|e| matches!(e, RuntimeEvent::ToolExecutionStarted { .. }))
+                .count(),
+            2
+        );
+    }
+}

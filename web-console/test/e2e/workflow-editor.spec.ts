@@ -18,7 +18,7 @@ const example = (path: string) => readFileSync(resolve(examples, path));
 async function seed(fixture: Awaited<ReturnType<typeof startDogfood>>) {
   const global = join(fixture.directory, 'home/rustx/.agents');
   for (const directory of [join(global, 'workflows'), join(global, 'agents'), join(fixture.workspaceA, '.agents/workflows'), join(fixture.workspaceB, '.agents/workflows')]) mkdirSync(directory, { recursive: true });
-  writeFileSync(join(global, 'agents/reviewer.toml'), example('workflow-templates/.agents/agents/reviewer.toml'));
+  writeFileSync(join(global, 'agents/reviewer.md'), example('workflow-templates/.agents/agents/reviewer.md'));
   for (const root of [join(global, 'workflows'), join(fixture.workspaceA, '.agents/workflows'), join(fixture.workspaceB, '.agents/workflows')]) {
     writeFileSync(join(root, 'typed_agent.yaml'), example('workflow-templates/.agents/workflows/typed_agent.yaml'));
   }

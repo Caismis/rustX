@@ -51,14 +51,14 @@ impl<'a> BoundDefinitions<'a> {
     ) -> Result<Self, RuntimeResourceLoadError> {
         Self::capture_selected(
             endpoint,
-            &[(".agents/agents", "toml"), (".agents/workflows", "yaml")],
+            &[(".agents/agents", "md"), (".agents/workflows", "yaml")],
         )
     }
 
     pub(in crate::local_runtime) fn capture_agents(
         endpoint: &'a LocalExecutionEndpoint,
     ) -> Result<Self, RuntimeResourceLoadError> {
-        Self::capture_selected(endpoint, &[(".agents/agents", "toml")])
+        Self::capture_selected(endpoint, &[(".agents/agents", "md")])
     }
 
     pub(in crate::local_runtime) fn capture_workflows(
@@ -260,10 +260,7 @@ fn list(
                 continue;
             }
 
-            if Path::new(&entry.name)
-                .extension()
-                .is_some_and(|value| value == extension)
-            {
+            if super::matches_definition(Path::new(&entry.name), extension) {
                 let bytes = serde_json::to_vec(&entry).map_err(|error| failure(root, error))?;
                 digest.update(&bytes);
                 entries

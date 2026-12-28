@@ -723,3 +723,42 @@ async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_res
         }
     }
 }
+
+#[tokio::test]
+async fn a_denied_sole_source_removes_both_code_mode_tools_at_admission() {
+    let server = PeerServer::start(RAW_TOOL).await;
+    let id = McpServerId::new("standalone");
+    let mut binding = native_binding(&server.endpoint);
+    binding.resources = false;
+    binding.permissions = Some(permission_matrix().0);
+    let dir = tempfile::tempdir().unwrap();
+    let (owner, mut inputs, _) = build_coordinator(&dir, &[(id, binding)]);
+    for exposure in [SourceExposure::CodeMode, SourceExposure::Direct] {
+        for policy in inputs.agent_activation.profile.tools.sources.values_mut() {
+            policy.exposure = exposure;
+        }
+        select(&mut inputs, CodeMode::Hybrid);
+        let candidate = owner
+            .prepare_captured_inputs(
+                inputs.clone(),
+                empty_discovery(),
+                &CancellationSignal::new(),
+            )
+            .await
+            .unwrap();
+        let base = candidate.configuration_snapshot(&owner.current_snapshot());
+        for mode in [ApprovalMode::Plan, ApprovalMode::FullAccess] {
+            let mut snapshot = base.as_ref().clone();
+            snapshot.permission_mode = mode;
+            snapshot.restrict_code_mode();
+            for wrapper in ["codemode", "tool_search"] {
+                assert_eq!(
+                    snapshot.tool_registry().names().contains(&wrapper),
+                    mode == ApprovalMode::FullAccess,
+                    "{exposure:?} {mode:?}"
+                );
+            }
+        }
+        candidate.retire_uncommitted().await;
+    }
+}

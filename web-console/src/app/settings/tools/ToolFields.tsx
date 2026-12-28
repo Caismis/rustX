@@ -5,7 +5,6 @@ import { Choice } from '../primitives/aria';
 export type Mode = NonNullable<ToolSelectionDocument['mode']>;
 type Native = NonNullable<ToolSelectionDocument['native']>;
 const builtins = ['read', 'write', 'edit', 'grep', 'find', 'ls', 'bash', 'ask_user_question', 'present'];
-export const childTools = [...builtins, 'todo'];
 export function matches(query: string, ...names: string[]) {
   return names.some(name => name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
 }

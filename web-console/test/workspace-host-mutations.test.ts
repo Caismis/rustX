@@ -120,7 +120,7 @@ it('streams escaped workspace mutations to the picker and keeps ordinary HTTP co
   });
   try {
     const browser = new HttpWorkspaceHost(), endpoint = f.config.endpoint;
-    const mutation = { kind: 'agent' as const, name: 'boundary', authored: { instructions: '\u0001'.repeat(65_536) } };
+    const mutation = { kind: 'agent' as const, name: 'boundary', authored: { description: 'Large edit', instructions: '\u0001'.repeat(65_536) } };
     const operation = { kind: 'write' as const, expected_revision: 'before', mutation };
     await expect(browser.configureWorkspace('a', endpoint, operation)).resolves.toMatchObject({
       kind: 'write', commit: { acknowledgement: { revision: 'committed' }, reread: { status: 'observed' } },

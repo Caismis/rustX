@@ -15,7 +15,6 @@ use crate::list::{WorkflowAggregateGroup, WorkflowListFilter, WorkflowListSort};
 use crate::review::WorkflowReviewAction;
 use crate::selections::{WorkflowModelPolicy, WorkflowToolSelector};
 use crate::tool_result::WorkflowToolResult;
-use rustx_types::capabilities::selection::{AgentContextDocument, ToolSelectionDocument};
 use rustx_types::runtime::permission::resource::ResourcePermissionSet;
 use rustx_types::runtime::workflow::WorkflowPort;
 
@@ -201,30 +200,14 @@ pub enum WorkflowNodeDefinition {
     },
     /// One execution of an admitted named Subagent profile.
     Agent {
-        /// The native named profile to resolve at `AgentRun` admission.
-        profile: String,
-        /// Each present dimension replaces the Profile's whole selection, including an empty selection.
+        /// Omission selects general-purpose. Explicit IDs resolve exactly.
         #[serde(
             default,
             deserialize_with = "present",
             skip_serializing_if = "Option::is_none"
         )]
-        #[schemars(with = "ToolSelectionDocument")]
-        tools: Option<ToolSelectionDocument>,
-        #[serde(
-            default,
-            deserialize_with = "present",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "Vec<String>")]
-        skills: Option<Vec<String>>,
-        #[serde(
-            default,
-            deserialize_with = "present",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "AgentContextDocument")]
-        context: Option<AgentContextDocument>,
+        #[schemars(with = "String")]
+        profile: Option<String>,
         /// The task instruction for this `AgentRun`: fixed text and explicit
         /// references, as a Model message's content.
         task: Vec<WorkflowValue>,

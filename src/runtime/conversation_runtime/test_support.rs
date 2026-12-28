@@ -32,7 +32,6 @@ pub(super) fn test_resolved_subagent(
             "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         ))
         .expect("digest"),
-        execution_deadline: None,
         instructions: "instructions".to_owned(),
         model: crate::model::frozen::test_frozen_model_spec(
             serde_json::from_value(serde_json::json!("local/model")).expect("model reference"),

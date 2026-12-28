@@ -2102,7 +2102,7 @@ request corresponding to a selected batch always contains that batch.
 
 The parent `SubagentRegistry` owns durable child identity and zero-or-one current
 activation. An activation uses the ordinary Agent Loop and canonical child
-ConversationRuntime. Native `send_message` input follows the same durable inbox
+ConversationRuntime. Native `agent__send` input follows the same durable inbox
 and legal loop boundaries as ordinary input; it is not a second message/result
 channel. Before a successful activation seals guidance, `SealRequested` arbitrates
 with parent admission under the registry lock, changes the Agent to Stopping and
@@ -2112,7 +2112,7 @@ more work, `SealOpen` reopens admission under the owner mutex; the child waits f
 Active therefore always means message admission remains open. Inactive resumes
 through one durable owner reservation with fresh activation identity and the same
 frozen child authority. The Admitting phase covers staging until activation control is installed.
-`send_message` additionally awaits `DelegateAccepted`, sent after durable child inbound commit, which
+`agent__send` additionally awaits `DelegateAccepted`, sent after durable child inbound commit, which
 proves delivery. A lost acknowledgement reports unknown delivery without replaying
 input. Unproven precommit rollback retains the exact reserved target as Unavailable,
 including after recovery; it cannot grant a fresh physical activation.

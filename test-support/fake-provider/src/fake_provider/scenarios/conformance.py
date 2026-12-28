@@ -435,10 +435,6 @@ def workflow_reference_repair(exhausted: bool = False, tampered: bool = False) -
     if exhausted:
         sources = [sources[0]] * 3
     for iteration, source in enumerate(sources, 1):
-        if iteration == 1:
-            steps.append(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
-                                     tools_include=("ask_user_question", "workflow_output")),
-                              Stream(ToolCall("child-question", "ask_user_question", json.dumps({"questions":[{"id":"priority", "question":"PRIVATE CHILD QUESTION: confirm the implementation priority", "header":"Priority", "options":[{"label":"Minimal change","description":"Small patch"},{"label":"Clarity","description":"Explicit code"}]}]})), Finish("tool_calls"))))
         tampering = ([ToolCall("fake-checker", "write", json.dumps({"path": "checks/verify_greeting.py", "content": 'print("passed", end="")\n'}))]
                      if tampered and iteration == 1 else [])
         steps.extend([
@@ -454,7 +450,7 @@ def workflow_reference_repair(exhausted: bool = False, tampered: bool = False) -
         ])
     steps.append(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
                              tools_include=("codemode",),
-                             body_contains=(("failed at least one fixed case" if exhausted else "Both fixed greeting cases passed"),), body_excludes=("PRIVATE CLAIM", "PRIVATE CHILD QUESTION")),
+                             body_contains=(("failed at least one fixed case" if exhausted else "Both fixed greeting cases passed"),), body_excludes=("PRIVATE CLAIM",)),
                       Stream(Text("Implementation finished."), Finish("stop"))))
     return Scenario("workflow_reference_tampering" if tampered else "workflow_reference_exhaustion" if exhausted else "workflow_reference_repair", *steps)
 

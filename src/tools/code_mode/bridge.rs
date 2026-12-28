@@ -26,6 +26,7 @@ use crate::tools::deadline::{ToolCancellationCause, ToolDeadlineKind};
 mod tests;
 
 pub(super) enum Stop {
+    UserInput,
     Finished(StoreChanges),
     Failed(String),
     CapacityUnavailable,

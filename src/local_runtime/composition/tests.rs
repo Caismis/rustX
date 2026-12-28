@@ -21,7 +21,6 @@ use crate::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
 
 const SERVER_NAME: &str = "fixture";
 const TOOL_NAME: &str = "fixture_echo";
-const TEST_AGENT: &str = "explore";
 
 struct ComposedFixture {
     _root: tempfile::TempDir,
@@ -112,13 +111,7 @@ async fn compose_fixture_observed(
 ) -> ComposedFixture {
     let root = tempfile::tempdir().expect("fixture root");
     let workspace = root.path().join("workspace");
-    std::fs::create_dir_all(workspace.join(".agents/agents/explore")).expect("workspace");
-    std::fs::write(
-        workspace.join(".agents/agents/explore.toml"),
-        "Read-only fixture subagent instructions.\n",
-    )
-    .expect("subagent instructions");
-
+    std::fs::create_dir_all(workspace.join(".agents")).unwrap();
     let tool_id = ToolId::new(crate::tools::code_mode::TOOL_ID);
     let model = fake_model(
         scripts
@@ -158,17 +151,10 @@ compat = { chat_reasoning_replay = "omit" }
                     ECHO_CALL_COUNT_FILE_ENV: echo_call_count_file,
                 },
             },
-        }, "subagents": {"max_concurrent": 4, "roles": {
-                TEST_AGENT: {
-                    "description": "Read the workspace",
-
-                    "tools": {"native": {"read": "direct"}},
-                },
-            }}, "agent": {"model": {"model": "scripted/scripted"}, "agents": [TEST_AGENT]}});
+        }, "subagents": {"max_concurrent": 4}, "agent": {"model": {"model": "scripted/scripted"}}});
     if let Some(endpoint) = mcp_endpoint {
         config_document["mcp_servers"][SERVER_NAME] = serde_json::json!({"url": endpoint});
     }
-    crate::launch_fixture::write_roles(&workspace, &mut config_document["subagents"]);
     let mcp = config_document
         .as_object_mut()
         .unwrap()
@@ -286,20 +272,20 @@ async fn named_subagent_and_mcp_share_one_frozen_parent_generation() {
         "MCP result continues into one next model turn"
     );
     let request_surface = fixture.runtime.runtime().runtime_resources();
-    let frozen_tools = request_surface
-        .capability()
-        .tool_registry()
-        .model_definitions();
+    let capability = request_surface.capability();
+    let frozen_tools = capability.tool_registry().model_definitions();
     assert_eq!(requests[0].tools, frozen_tools);
     assert_eq!(requests[1].tools, requests[0].tools);
     let names = request_tool_names(&requests[0]);
-    assert!(!names.iter().any(|name| name == "subagent"), "{names:?}");
     assert!(
-        request_surface
-            .capability()
+        !names.iter().any(|name| name == "agent__spawn"),
+        "{names:?}"
+    );
+    assert!(
+        capability
             .script_registry()
             .names()
-            .contains(&"subagent")
+            .contains(&"agent__spawn")
     );
     assert!(!names.iter().any(|name| name == TOOL_NAME), "{names:?}");
 

@@ -531,6 +531,13 @@ impl ConversationInboundMailbox {
         Ok(self.inbound.published_job(job, agent)?)
     }
 
+    pub(crate) fn agent_answer(
+        &self,
+        activation: &crate::runtime::identity::SubagentId,
+    ) -> Result<Option<rustx_durable::wait::AgentAnswer>, MailboxError> {
+        Ok(self.inbound.agent_answer(activation)?)
+    }
+
     pub(crate) fn accept_subagent_terminal(
         &self,
         draft: InboundDraft,

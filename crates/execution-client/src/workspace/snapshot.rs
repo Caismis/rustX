@@ -72,7 +72,7 @@ impl Snapshot {
             snapshot.include(root, Path::new(file))?;
         }
         for (name, kind) in [
-            ("agents", Collection::Definitions("toml")),
+            ("agents", Collection::Definitions("md")),
             ("hooks", Collection::Definitions("toml")),
             ("workflows", Collection::Definitions("yaml")),
             ("skills", Collection::Skills),
@@ -129,11 +129,11 @@ impl Snapshot {
             {
                 continue;
             }
-            if matches!(kind, Collection::Definitions("toml"))
-                && path == Path::new(".agents/agents")
-                && matches!(leaf, "explore.toml" | "general-purpose.toml")
-            {
-                continue;
+            if path == Path::new(".agents/agents") {
+                require(
+                    !matches!(leaf, "explore.md" | "general-purpose.md")
+                        && name.extension().is_none_or(|ext| ext != "toml"),
+                )?;
             }
             if meta.is_directory {
                 match kind {
@@ -191,11 +191,33 @@ impl Snapshot {
         if !key.starts_with(".agents/skills/") {
             let text = std::str::from_utf8(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
             require(!text.contains('\0'))?;
-            if path.extension().is_some_and(|ext| ext == "toml") {
+            if key.starts_with(".agents/agents/") {
+                let normalized = text.replace("\r\n", "\n");
+                let (header, body) = normalized
+                    .strip_prefix("---\n")
+                    .and_then(|text| text.split_once("\n---\n"))
+                    .ok_or(io::ErrorKind::InvalidData)?;
+                let declaration: serde_json::Value =
+                    serde_yaml_ng::from_str(header).map_err(|_| io::ErrorKind::InvalidData)?;
+                require(
+                    !body.trim().is_empty()
+                        && declaration["description"]
+                            .as_str()
+                            .is_some_and(|s| !s.trim().is_empty()),
+                )?;
+                validate_declaration(&declaration)?;
+            } else if path.extension().is_some_and(|ext| ext == "toml") {
                 let doc = text
                     .parse::<toml_edit::DocumentMut>()
                     .map_err(|_| io::ErrorKind::InvalidData)?;
                 validate_table(doc.as_table(), false)?;
+                if key == "rustx.toml" {
+                    require(
+                        doc.get("agent")
+                            .and_then(toml_edit::Item::as_table_like)
+                            .is_none_or(|agent| !agent.contains_key("agents")),
+                    )?;
+                }
             } else if path.extension().is_some_and(|ext| ext == "json") {
                 let declaration: serde_json::Value =
                     serde_json::from_str(text).map_err(|_| io::ErrorKind::InvalidData)?;

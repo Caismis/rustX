@@ -13,6 +13,7 @@ pub(super) enum TerminalCommitState {
 }
 
 pub(super) enum Terminal {
+    ActivationExhausted,
     Completed { finish_reason: ModelFinishReason },
     Cancelled { reason: CancellationReason },
     Failed { failure: AttemptFailure },
@@ -21,6 +22,9 @@ pub(super) enum Terminal {
 impl Terminal {
     pub(super) fn outcome(&self) -> AttemptOutcome {
         match self {
+            Self::ActivationExhausted => AttemptOutcome::LimitExceeded {
+                limit: crate::events::types::AttemptLimit::MaxTurns,
+            },
             Self::Completed { finish_reason } => AttemptOutcome::Completed {
                 finish_reason: finish_reason.clone(),
             },
@@ -161,7 +165,9 @@ impl AgentExecution<'_> {
         }
         let settlement = match terminal {
             Terminal::Completed { .. } => self.state.complete(),
-            Terminal::Cancelled { .. } | Terminal::Failed { .. } => self.state.fail(),
+            Terminal::ActivationExhausted
+            | Terminal::Cancelled { .. }
+            | Terminal::Failed { .. } => self.state.fail(),
         };
         settlement.expect("the execution state machine must accept the settlement");
     }
@@ -175,6 +181,10 @@ impl AgentExecution<'_> {
 
     pub(super) fn emit_terminal(&mut self, terminal: &Terminal) -> Option<(u64, u64)> {
         let event = match terminal {
+            Terminal::ActivationExhausted => RuntimeEvent::AttemptLimitExceeded {
+                attempt_id: self.request.attempt_id.clone(),
+                limit: crate::events::types::AttemptLimit::MaxTurns,
+            },
             Terminal::Completed { finish_reason } => RuntimeEvent::AttemptCompleted {
                 attempt_id: self.request.attempt_id.clone(),
                 finish_reason: finish_reason.clone(),

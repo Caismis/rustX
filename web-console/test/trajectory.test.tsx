@@ -1512,7 +1512,7 @@ it('424 compact: summary counts the folded Turn\'s Tool records, as Harness does
 
 it.each([false, true])('Agent interactions use Tool/Context rows without activation activity (scoped: %s)', scoped => {
   const tx = translator('en');
-  const tool = traceTool(0, { tool: { ...traceTool(0).tool!, name: 'subagent', tool_id: 'tool-subagent' } });
+  const tool = traceTool(0, { tool: { ...traceTool(0).tool!, name: 'agent__spawn', tool_id: 'tool-agent__spawn' } });
   const context = traceRecord(5, { kind: 'context', request: null, agent_id: 'durable-agent', preview: { text: 'Agent sent message: canonical child report', truncated: false } });
   const audits = ['running', 'completed', 'failed', 'cancelled'].map((state, n) => traceRecord(n + 1, {
     kind: 'subagent', request: null, agent_id: 'durable-agent', activation_id: `activation-${n}`, state: state as TraceRecord['state'],
@@ -1523,7 +1523,7 @@ it.each([false, true])('Agent interactions use Tool/Context rows without activat
   const projection = projectTrajectory(tx, records);
   expect(flattenTrajectory(tx, projection).filter(isInspectable).map(item => item.record.id)).toEqual([tool.id, context.id]);
   expect(searchItems(projection, 'internal-activation-audit')?.size).toBe(0);
-  expect(searchItems(projection, 'subagent')?.size).toBe(1);
+  expect(searchItems(projection, 'agent__spawn')?.size).toBe(1);
   expect(searchItems(projection, 'canonical child report')?.size).toBe(1);
   for (const mode of ['sequence', 'duration'] as const) {
     expect(trajectoryTimeline(tx, projection, mode)?.spans.map(span => span.id)).toEqual([tool.id, context.id]);
@@ -1850,7 +1850,7 @@ it.each(['workflow', 'tool'] as const)('unscoped %s activity is not a between-tu
 });
 
 it('native-owned Agent Tool retains its actual Turn/Step across folding and selection', () => {
-  const records = [traceRecord(1, { kind: 'user', request: null }), traceTool(2, { tool: { ...traceTool(2).tool!, name: 'subagent', tool_id: 'tool-subagent' } })];
+  const records = [traceRecord(1, { kind: 'user', request: null }), traceTool(2, { tool: { ...traceTool(2).tool!, name: 'agent__spawn', tool_id: 'tool-agent__spawn' } })];
   show(cacheOf(records));
   fireEvent.click(row('RecordRow', 'trace:2'));
   const inspector = within(screen.getByRole('complementary', { name: 'Event details' }));

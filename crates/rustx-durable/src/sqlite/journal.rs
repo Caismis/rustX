@@ -653,18 +653,27 @@ pub fn persist_agent_authority_tx(
     event: &RuntimeEvent,
     authority: Option<&crate::store::journal::PrivateAgentAuthority>,
 ) -> Result<(), ConversationStoreError> {
+    super::wait::admit_delegation(transaction, conversation_id, event)?;
     match (event, authority) {
         (
             RuntimeEvent::SubagentOwnershipCommitted {
                 child_agent_id,
                 child_conversation_id,
+                subagent_id,
+                expires_at,
                 admitted_authority: Some(reference),
                 ownership: rustx_types::events::types::SubagentOwnershipKind::Normal,
                 ..
             },
             Some(authority),
         ) if reference == child_agent_id => {
-            super::schema::bind_child(transaction, child_conversation_id, child_agent_id)?;
+            super::schema::bind_child(
+                transaction,
+                child_conversation_id,
+                child_agent_id,
+                subagent_id,
+                *expires_at,
+            )?;
             let encoded = serde_json::to_string(authority)
                 .map_err(|_| storage("encode private Agent authority"))?;
             crate::records::documents::create_document_base(
@@ -691,10 +700,18 @@ pub fn persist_agent_authority_tx(
             RuntimeEvent::SubagentOwnershipCommitted {
                 child_agent_id,
                 child_conversation_id,
+                subagent_id,
+                expires_at,
                 ..
             },
             None,
-        ) => super::schema::bind_child(transaction, child_conversation_id, child_agent_id),
+        ) => super::schema::bind_child(
+            transaction,
+            child_conversation_id,
+            child_agent_id,
+            subagent_id,
+            *expires_at,
+        ),
         (_, None) => Ok(()),
     }
 }

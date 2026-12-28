@@ -670,7 +670,9 @@
       "upstream_sha256": "a071eba1e77ee78bc4d7d90e0fd774f7242c200b4b39aa88f7424df41a95db4b",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
+        "../../../../protocol/app-server/domain-observation",
         "../../../../protocol/app-server/v105",
+        "../../bindings/subagent-tool-details",
         "../../bindings/workflow-children",
         "../../client/agent-meters",
         "../../client/app-server",
@@ -689,7 +691,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "cb2f820f8bafad8fea33845b2c5138b13767ff0278c80f393bd6e21b50af2f61"
+      "local_sha256": "1516def6522ded1f662ca8cc51a97835576f6036b6b57b9949d1cc3e49abc67b"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -980,6 +982,7 @@
         "./Artifact",
         "./ArtifactPreview",
         "./useActivityRequest",
+        "@/components/ui/button",
         "react",
         "react-dom"
       ],
@@ -987,7 +990,7 @@
         "Harness Cordis slots, stores and plugin runtime",
         "Harness Agent execution and session observation authority"
       ],
-      "local_sha256": "7b9ba73ef0e8321cf61b6fd0f55da2f6bf84338384ed3d2f63570f175f615d80",
+      "local_sha256": "13ad3bf8c0b7cb71f8cb1e34b8b457e77a00bd0fb1c077d0058bc5cabafb5f75",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-conversation/src/client/skeleton/InputBar.tsx",
@@ -2057,9 +2060,9 @@
         "../../settings/forms/bridge",
         "../../settings/primitives/aria",
         "../../tool-catalog",
-        "../subagents/ScopedChoices",
+        "./CatalogLoader",
+        "./McpToolChoices",
         "./ResourceAvailability",
-        "./SourcePolicyFields",
         "@/components/ui/button",
         "@/components/ui/input",
         "@/components/ui/switch",
@@ -2104,7 +2107,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "e611474a1ef83e66b90fcacb8f9500a51c2802c4a395d5033f4cd85b0e95be73"
+      "local_sha256": "df604cfc83c1548aa057e695bcf571bc57f33b8b52081ccdde996271b2a40a84"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2120,7 +2123,7 @@
         "../../settings/projection",
         "../mcp/mcpCss",
         "./AvailabilityDetail",
-        "./SourcePolicyFields"
+        "./CatalogLoader"
       ],
       "excluded_dependencies": [
         "Cordis and dynamic plugin runtime",
@@ -2136,7 +2139,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "521e30cd9ad06ae0807d237c4ea142d8f2a02558041bce289500513df7d500eb"
+      "local_sha256": "8dfb48d546261b466acce66605cd63c1609ff2f6fb2e7f6914384a8f0190c5eb"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2146,33 +2149,22 @@
       "retained_dependencies": [
         "../../../../../protocol/app-server/v105",
         "../../../../shared/workspaces/host",
-        "../../../client/app-server",
         "../../../locale/react",
-        "../../../presentation/catalog/catalogCss",
-        "../../../presentation/primitives/IconPicker",
         "../../../presentation/settings/SettingsPageShell",
         "../../../presentation/settings/settingsContentCss",
         "../../settings/SettingsFeedback",
         "../../settings/SettingsScopeMenu",
         "../../settings/forms/bridge",
-        "../../settings/forms/controls",
         "../../settings/forms/guard",
-        "../../settings/models/ModelsPage",
         "../../settings/primitives/aria",
         "../../settings/projection",
-        "../../settings/tools/EffectiveTools",
-        "../../settings/tools/InstanceTools",
-        "../../tool-catalog",
         "../shared/inventory",
-        "./AgentIcon",
-        "./AgentResources",
+        "./Capabilities",
         "./subagentsCss",
         "@/components/ui/button",
         "@/components/ui/input",
-        "@/components/ui/switch",
         "@/components/ui/textarea",
         "clsx",
-        "lucide-react",
         "react"
       ],
       "excluded_dependencies": [
@@ -2214,7 +2206,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "e28487d25e60537ca8cf4e7dbcec478400fb47e739c5702b93b03d58f817451f"
+      "local_sha256": "7a0cd7a9761aeff8902ec12849c77f0daab3361cebde9973a5eef2c062c5d448"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2511,7 +2503,6 @@
         "../../../../shared/workspaces/host",
         "../../../client/app-server",
         "../../../locale/react",
-        "../../../locale/translation",
         "../../../presentation/primitives/DialogSurface",
         "../../../presentation/primitives/icons",
         "../../../presentation/settings/SettingsPageShell",
@@ -2566,7 +2557,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "08bff177de4960e9c9a2be7631bb07fb7987b8fd222584b6480a5155b82676fe"
+      "local_sha256": "738c15204f40fdb146bcd58a424d85db6d12214b9c12ae195fba09647ff70220"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -3237,7 +3228,7 @@
           "treatment": "Task count, stop confirmation, duration and output disclosure wording follows the Harness job menu."
         }
       ],
-      "local_sha256": "3080804a6bb0c77710c7adbd1fc7d3c01d216d0481ca0b7cc5d97f4514a84f17"
+      "local_sha256": "5849c9608147857dfbf304dc3c1dbc4efc016495d3628161a32797d8c046f91c"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",
@@ -3308,7 +3299,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "1f2d8d32b11cc41ac863111dcd0a43cab139fe67f5caa797394ee0d0ec5afca9"
+      "local_sha256": "f89917425a819a1a10c6f408d0fd3efcb763ad8f60c5affa1ea2cf085fa7e545"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",
@@ -3361,7 +3352,7 @@
           "treatment": "Use the localized read-family image title."
         }
       ],
-      "local_sha256": "af55521b1942dc220c1d08ead3977e71838ed1606f347ee48ab75f524255d2b2"
+      "local_sha256": "e8520dcb27653f12aea0fe2c4c9bc409fde3aeb34de79ab84fe6a13d28148ea0"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -6394,7 +6385,7 @@
           "upstream_sha256": "8b0a7e2827df55d62aa456570d5fdc012964f94953edf1fbaa95c20b1842f225"
         }
       ],
-      "local_sha256": "be56e4af0065b095501565e1fcd8a4cde74365fc2b474e8b387f23dcc193373c"
+      "local_sha256": "99c0614b4a82722e6bf8a5abe9485684b463c44cff84c2bd86617a91960682f4"
     },
     {
       "upstream": "packages/client/ui-chat/tests/turn-navigator-fixture.ts",

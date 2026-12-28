@@ -17,7 +17,9 @@ import { useTranslation } from '../../../../../locale/react';
 import { encodeField, fieldValue, fieldText, within, type ArrayEdit, type FieldAddress } from '../../../document/fields';
 import { ModelSelection } from '../forms/ModelSelection';
 import { ConflictActions, DraftTextField, JsonField, WorkflowSecondsField, useFieldError } from '../forms/fields';
-import { AgentSettings } from './AgentSettings';
+import { profileLabel } from '../../../../../bindings/agent-profiles';
+import { sameBlockPath } from '../../../document/model';
+import { EffectiveTools } from '../../../../settings/tools/EffectiveTools';
 import { useNode, type PanelProps } from './shared';
 import { DraftOwner, useFieldDraft } from '../forms/drafts';
 import { editorCss } from '../editorCss';
@@ -219,7 +221,6 @@ export function AgentPanel(props: PanelProps) {
       </h3>
       <ProfileSelection {...props} />
     </section>
-    <AgentSettings {...props} />
     <section className={editorCss.group}><AgentTask {...props} /></section>
     <AgentOutputs {...props} />
     <AgentRoutes {...props} />
@@ -344,18 +345,30 @@ function StructuredFields({ schema, document, address }: { schema: unknown; docu
 
 function ProfileSelection(props: PanelProps) {
   const tx = useTranslation(), { node, at, update } = useNode(props, 'agent'), profiles = props.vocabulary?.profiles ?? [];
-  return <Menu modal={false}>
-    <MenuTrigger className={editorCss.modelTrigger} aria-label={tx('workflows:inspector.agent-profile')} aria-invalid={!node.profile || undefined} title={tx('workflows:inspector.agent-profile-hint')}>
+  const saved = props.vocabulary?.agent_nodes?.find(entry => entry.profile === (node.profile === undefined ? 'general-purpose' : node.profile)
+    && entry.address.node === props.id && sameBlockPath(entry.address.block, props.block));
+  const invalid = node.profile !== undefined && (!node.profile?.trim() || !!props.vocabulary && !profiles.includes(node.profile));
+  return <><Menu modal={false}>
+    <MenuTrigger className={editorCss.modelTrigger} aria-label={tx('workflows:inspector.agent-profile')} aria-invalid={invalid || undefined} title={tx('workflows:inspector.agent-profile-hint')}>
       <span className={`${editorCss.modelTriggerIcon} ${editorCss.kind_agent}`}><KindIcon kind="agent" size={14} /></span>
-      <span className={editorCss.modelTriggerName}>{node.profile || tx('workflows:inspector.agent-profile-choose')}</span>
+      <span className={editorCss.modelTriggerName}>{profileLabel(node.profile, tx)}</span>
       <span className={editorCss.modelTriggerSettings} aria-hidden><IconChevronDownOutline14 /></span>
     </MenuTrigger>
     <MenuPopup side="bottom" align="start" sideOffset={4} className={editorCss.profilePopup}>
-        {profiles.length ? profiles.map(name => <MenuItem key={name} className={editorCss.strategyItem} aria-checked={name === node.profile} role="menuitemradio"
-          onClick={() => { if (name !== node.profile) update(current => ({ ...current, profile: name }), at('profile')); }}><b>{name}</b></MenuItem>)
-          : <p className={editorCss.profileEmpty}>{tx('workflows:inspector.agent-profile-none')}</p>}
-      </MenuPopup>
-  </Menu>;
+      {[undefined, ...profiles].map(name => <MenuItem key={name ?? ''} className={editorCss.strategyItem} aria-checked={name === node.profile} role="menuitemradio"
+        onClick={() => {
+          if (name !== node.profile) update(current => {
+            const next = { ...current };
+            if (name === undefined) delete next.profile;
+            else next.profile = name;
+            return next;
+          }, at('profile'));
+        }}><b>{profileLabel(name, tx)}</b></MenuItem>)}
+    </MenuPopup>
+  </Menu>
+    {invalid && <p role="alert" className="text-xs text-destructive-foreground">{tx('workflows:inspector.agent-profile-invalid')}</p>}
+    {saved && <EffectiveTools context="workflow" workflow={saved} inspection={saved.inspection} />}
+  </>;
 }
 
 function AgentTask(props: PanelProps) {

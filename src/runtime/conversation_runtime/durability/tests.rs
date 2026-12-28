@@ -643,6 +643,7 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
                             task: "first terminal".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                                delivery: None,
                                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                                     call_id: ToolCallId::new("call-subagent-one"),
                                 },
@@ -717,6 +718,7 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
                             task: "second terminal".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                                delivery: None,
                                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                                     call_id: ToolCallId::new("call-subagent-two"),
                                 },
@@ -905,6 +907,7 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
                             task: "owned child".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                                delivery: None,
                                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                                     call_id: ToolCallId::new("call-owned"),
                                 },
@@ -989,6 +992,7 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
                     task: "rejected after failure".into(),
                     context: None,
                     origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                        delivery: None,
                         invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                             call_id: ToolCallId::new("call-rejected"),
                         },
@@ -1097,6 +1101,7 @@ async fn an_owned_subagent_survives_a_later_durability_failure() {
                             task: "owned".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                                delivery: None,
                                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                                     call_id: ToolCallId::new("call-owned"),
                                 },
@@ -1206,6 +1211,7 @@ async fn subagent_ownership_racing_a_durability_failure_linearizes_on_the_runtim
                         task: "racing".into(),
                         context: None,
                         origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                            delivery: None,
                             invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                                 call_id: ToolCallId::new("call-racing"),
                             },
@@ -1835,6 +1841,7 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
                             task: "owned".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                                delivery: None,
                                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                                     call_id: ToolCallId::new("call-owned"),
                                 },
@@ -1944,6 +1951,7 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
                     task: "rejected".into(),
                     context: None,
                     origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                        delivery: None,
                         invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                             call_id: ToolCallId::new("call-rejected"),
                         },

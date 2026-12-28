@@ -368,6 +368,6 @@ export function renderSettings(state: PresentationState, configuration?: import(
     ] : []),
     "/settings edits User/Workspace sources; /settings repairs shows their automatic repairs. /session settings inspects Session state; saved configuration applies automatically between turns.",
     "/settings user tools help lists Root, Profile, Workflow, MCP and extension controls. /tools effective [agent-id] inspects frozen routes.",
-    "/settings workspace source-policy agent <name> <source> disabled preserves that Agent's selection.",
+    "/settings workspace tools agent <name> shows the role and available capability edits.",
   ].join("\n");
 }

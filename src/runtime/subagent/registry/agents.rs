@@ -5,10 +5,12 @@ use super::{
     SubagentStartOutcome, SubagentStartSpec, SubagentSteerError, SubagentTerminalMode,
 };
 use crate::runtime::subagent::catalog::AgentTaskName;
+#[cfg(test)]
 mod wait;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::sync::Arc;
+#[cfg(test)]
 pub(crate) use wait::AgentWaitEvent;
 
 /// Default bound for internal diagnostic reads.
@@ -95,7 +97,6 @@ pub(crate) enum AgentOperation {
 #[derive(Clone, Copy)]
 enum ActivationSelection {
     Wait,
-    Interrupt,
     InterruptIntent,
 }
 
@@ -110,11 +111,19 @@ pub(super) enum AdmissionSettlement {
 pub(crate) struct BoundAgentTarget {
     pub(crate) agent: AgentId,
     capture: Option<CapturedAgentActivation>,
+    selected_state: AgentState,
+}
+
+impl BoundAgentTarget {
+    pub(crate) fn activation(&self) -> Option<&SubagentId> {
+        self.capture.as_ref()?.id.as_ref()
+    }
 }
 
 impl PartialEq for BoundAgentTarget {
     fn eq(&self, other: &Self) -> bool {
         self.agent == other.agent
+            && self.selected_state == other.selected_state
             && self.capture.as_ref().map(|c| &c.id) == other.capture.as_ref().map(|c| &c.id)
     }
 }
@@ -291,7 +300,7 @@ pub enum AgentControlError {
     #[error("unknown Agent in this conversation: {0}")]
     Unknown(AgentId),
     /// The model-supplied address names no Agent of this caller.
-    #[error("unknown Agent {0}; call list_agents for valid agent_id values")]
+    #[error("unknown Agent {0}; call agent__list for valid agent_id values")]
     UnknownName(String),
     #[error("Agent is stopping or admitting an activation; retry after settlement")]
     Stopping,
@@ -309,6 +318,16 @@ pub enum AgentControlError {
     DeliveryUnknown,
     #[error("activation admission task failed: {0}")]
     Admission(String),
+}
+
+fn stale() -> AgentControlError {
+    AgentControlError::Admission("stale_activation: refresh with agent__list".into())
+}
+
+fn one_shot() -> AgentControlError {
+    AgentControlError::Admission(
+        "one-shot Agent cannot receive follow-ups. Start a new task.".into(),
+    )
 }
 
 impl SubagentRegistry {
@@ -534,10 +553,28 @@ impl SubagentRegistry {
     /// Panics if an Agent has no latest activation in the registry.
     #[must_use]
     pub fn list_agents(&self, limit: usize) -> AgentListing {
+        self.agent_page(None, true, limit)
+    }
+
+    pub(crate) fn agent_page(
+        &self,
+        before: Option<u64>,
+        archived: bool,
+        limit: usize,
+    ) -> AgentListing {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let agents = state
             .agent_creation_order
             .iter()
+            .filter(|(Reverse(sequence), id)| {
+                let latest = &state.agents[id].latest_activation;
+                let record = &state.records[state.index[latest]];
+                before.is_none_or(|cursor| *sequence < cursor)
+                    && (archived
+                        || !(record.origin.once()
+                            && record.lifecycle.is_terminal()
+                            && record.physical_settlement_proven))
+            })
             .take(limit)
             .map(|(_, id)| {
                 let agent = Self::agent_snapshot_locked(&state, id)
@@ -552,6 +589,16 @@ impl SubagentRegistry {
         }
     }
 
+    pub(crate) fn agent_cursor(&self, id: &AgentId) -> Option<u64> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .agent_creation_order
+            .iter()
+            .find(|(_, agent)| agent == id)
+            .map(|(Reverse(seq), _)| *seq)
+    }
+
     pub(crate) fn agent_background_job_ids(
         &self,
         activation: &SubagentId,
@@ -563,6 +610,14 @@ impl SubagentRegistry {
         let frontier = store
             .recovery_frontier()
             .map_err(|_| AgentControlError::Settlement)?;
+        // The live Job frontier belongs to the conversation, not its historical activations.
+        {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let record = &state.records[state.index[activation]];
+            if &state.agents[&record.child_agent_id].latest_activation != activation {
+                return Ok(Vec::new());
+            }
+        }
         let mut jobs: Vec<_> = frontier
             .background
             .into_values()
@@ -605,22 +660,178 @@ impl SubagentRegistry {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn bind_agent(
         &self,
         address: &str,
         operation: AgentOperation,
     ) -> Result<BoundAgentTarget, AgentControlError> {
+        self.bind_activation(address, operation, None, false)
+    }
+
+    pub(crate) fn bind_activation(
+        &self,
+        address: &str,
+        operation: AgentOperation,
+        requested: Option<&str>,
+        wait: bool,
+    ) -> Result<BoundAgentTarget, AgentControlError> {
         let agent = self.resolve_agent(address)?;
-        let capture = match operation {
-            AgentOperation::Message => None,
-            AgentOperation::Wait => {
-                Some(self.select_activation(&agent, ActivationSelection::Wait)?)
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let selected_state =
+            Self::agent_state_locked(&state, &agent).ok_or(AgentControlError::Settlement)?;
+        let owner = &state.agents[&agent];
+        let latest = &owner.latest_activation;
+        let activation = match requested {
+            None => latest.clone(),
+            Some(value) if value == self.activation_ref(latest) => latest.clone(),
+            Some(value) if matches!(operation, AgentOperation::Wait) => {
+                let ordinal = value
+                    .strip_prefix('a')
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .ok_or_else(stale)?;
+                let id = SubagentId::for_conversation(&self.config.conversation_id, ordinal);
+                if self.activation_ref(&id) != value
+                    || state
+                        .index
+                        .get(&id)
+                        .is_none_or(|i| state.records[*i].child_agent_id != agent)
+                {
+                    return Err(stale());
+                }
+                id
             }
-            AgentOperation::Interrupt => {
-                Some(self.select_activation(&agent, ActivationSelection::Interrupt)?)
+            _ => return Err(stale()),
+        };
+        if matches!(operation, AgentOperation::Message) {
+            if state.records[state.index[latest]].origin.once() {
+                return Err(one_shot());
+            }
+            match selected_state {
+                AgentState::Active if wait => {
+                    return Err(AgentControlError::Admission(
+                        "already_running: omit wait to send guidance".into(),
+                    ));
+                }
+                AgentState::Admitting | AgentState::Stopping => {
+                    return Err(AgentControlError::Stopping);
+                }
+                AgentState::Unavailable => return Err(AgentControlError::Settlement),
+                _ => {}
+            }
+        }
+        if owner.resuming.is_some()
+            && (requested.is_none() || !matches!(operation, AgentOperation::Wait))
+        {
+            return Err(AgentControlError::Stopping);
+        }
+        Ok(BoundAgentTarget {
+            agent,
+            selected_state,
+            capture: Some(CapturedAgentActivation {
+                id: Some(activation),
+                admission: None,
+            }),
+        })
+    }
+
+    pub(crate) async fn wait_for_report(
+        &self,
+        id: &SubagentId,
+        timeout: std::time::Duration,
+    ) -> Result<(), crate::durable::wait::DeliveryState> {
+        use crate::durable::wait::DeliveryState;
+        use crate::message::types::{InboundKind, UserSource};
+        use rustx_types::message::types::ProducerTrigger;
+        let mut inbox = self.config.mailbox.subscribe_pending();
+        let input = async {
+            loop {
+                inbox.borrow_and_update();
+                let batch = self
+                    .config
+                    .mailbox
+                    .select_pending_batch()
+                    .map_err(|_| DeliveryState::Expired)?;
+                if batch.is_some_and(|batch| {
+                    batch.items.iter().any(|item| {
+                        item.message.source == UserSource::Human
+                            && matches!(
+                                item.message.kind,
+                                InboundKind::Message | InboundKind::QueuedMessage
+                            )
+                            && !item.delivery.as_ref().is_some_and(|delivery| {
+                                delivery.trigger == ProducerTrigger::ScheduledPrompt
+                            })
+                    })
+                }) {
+                    return Err(DeliveryState::UserInput);
+                }
+                inbox.changed().await.map_err(|_| DeliveryState::Expired)?;
             }
         };
-        Ok(BoundAgentTarget { agent, capture })
+        tokio::select! {
+            biased;
+            settled = self.wait_until_settled(id) => settled.filter(SubagentSnapshot::is_settled).map(|_|()).ok_or(DeliveryState::Expired),
+            result = input => result,
+            () = tokio::time::sleep(timeout) => Err(DeliveryState::Expired),
+        }
+    }
+
+    // Imported paths live only for the current execution client. Reopen the
+    // sealed parent-owned bytes once per registry, including after restart.
+    pub(super) async fn report_file(
+        &self,
+        id: &crate::runtime::identity::ArtifactId,
+    ) -> Option<std::path::PathBuf> {
+        let scope = self.execution_scope.as_ref()?;
+        let file = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .report_files
+            .entry(id.clone())
+            .or_default()
+            .clone();
+        file.get_or_try_init(|| async {
+            let reader = crate::tools::ArtifactStore::open_owned_reader(
+                &self.agent_artifact_root(),
+                &self.config.conversation_id,
+                id,
+            )
+            .map_err(|error| error.to_string())?;
+            crate::tools::managed_import::Writer::publish_report(
+                scope,
+                &self.config.conversation_id,
+                reader,
+            )
+            .await
+        })
+        .await
+        .ok()
+        .cloned()
+    }
+
+    pub(crate) async fn report_for(
+        &self,
+        id: &SubagentId,
+    ) -> Result<Option<crate::durable::wait::AgentAnswer>, AgentControlError> {
+        let mut answer = self
+            .config
+            .mailbox
+            .agent_answer(id)
+            .map_err(|_| AgentControlError::Settlement)?;
+        if let Some(answer) = &mut answer
+            && let Some(report) = &mut answer.report
+            && let Some(archive) = &mut report.archive
+        {
+            archive.client_path = self.report_file(&archive.artifact_id).await;
+            if let Some(crate::message::types::UserContentBlock::RuntimeArchive(text)) =
+                crate::durable::subagent_facts::archive_guidance(report)
+            {
+                answer.archive = Some(text.text);
+            }
+        }
+        Ok(answer)
     }
 
     pub(crate) async fn interrupt_bound(
@@ -629,22 +840,13 @@ impl SubagentRegistry {
     ) -> Result<AgentWaitResult, AgentControlError> {
         let captured = target.capture.ok_or(AgentControlError::Settlement)?;
         if let Some(id) = &captured.id {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let agent = state
                 .agents
                 .get(&target.agent)
                 .ok_or(AgentControlError::Settlement)?;
-            if let Some(reservation) = agent.resuming.as_ref().filter(|r| r.activation_id == *id) {
-                reservation.cancellation.cancel();
-                if let Some((_, reason)) = state.ownership_committing.get_mut(id) {
-                    reason.get_or_insert(CancellationReason::UserRequested);
-                }
-            } else if state
-                .index
-                .get(id)
-                .is_none_or(|index| state.records[*index].child_agent_id != target.agent)
-            {
-                return Err(AgentControlError::Settlement);
+            if agent.resuming.is_some() || &agent.latest_activation != id {
+                return Err(stale());
             }
         }
         self.settle_captured_agent(&target.agent, true, Ok(captured))
@@ -838,6 +1040,9 @@ impl SubagentRegistry {
             .get(id)
             .ok_or_else(|| AgentControlError::Unknown(id.clone()))?;
         let activation = &state.records[state.index[&agent.latest_activation]];
+        if activation.origin.once() {
+            return Err(one_shot());
+        }
         if agent.unavailable(activation, state.has_recovery_obligation_for(id)) {
             return Err(AgentControlError::Settlement);
         }
@@ -859,6 +1064,29 @@ impl SubagentRegistry {
         origin: super::AgentActivationOrigin,
         permissions: super::super::ActivationPermissions,
         caller_cancellation: CancellationSignal,
+    ) -> Result<AgentMessageAccepted, AgentControlError> {
+        self.send_guarded(
+            id,
+            message,
+            attachments,
+            origin,
+            permissions,
+            caller_cancellation,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    pub(crate) async fn send_guarded(
+        &self,
+        id: &AgentId,
+        message: &str,
+        attachments: &[crate::message::content::UploadedFileRef],
+        origin: super::AgentActivationOrigin,
+        permissions: super::super::ActivationPermissions,
+        caller_cancellation: CancellationSignal,
+        bound: Option<&BoundAgentTarget>,
     ) -> Result<AgentMessageAccepted, AgentControlError> {
         enum Decision {
             Deliver(
@@ -909,8 +1137,23 @@ impl SubagentRegistry {
                         .agents
                         .get(id)
                         .ok_or_else(|| AgentControlError::Unknown(id.clone()))?;
+                    if let Some(bound) = bound
+                        && (bound.agent != *id
+                            || bound.activation() != Some(&agent.latest_activation)
+                            || Some(bound.selected_state) != Self::agent_state_locked(&state, id))
+                    {
+                        return Err(stale());
+                    }
                     let activation_id = agent.latest_activation.clone();
                     let activation = &state.records[state.index[&activation_id]];
+                    if activation.origin.once() {
+                        return Err(one_shot());
+                    }
+                    if activation.lifecycle == SubagentLifecycle::Running
+                        && !permissions.permits(&agent.authority.resolved)
+                    {
+                        return Err(AgentControlError::Admission("The original role is unavailable or its capabilities were revoked. Start a new task with an available profile.".into()));
+                    }
                     if agent.unavailable(activation, state.has_recovery_obligation_for(id)) {
                         return Err(AgentControlError::Settlement);
                     }
@@ -1481,6 +1724,7 @@ impl SubagentRegistry {
                 },
                 RuntimeEvent::SubagentOwnershipCommitted {
                     parent_agent_id,
+                    expires_at,
                     subagent_id,
                     child_agent_id,
                     child_conversation_id,
@@ -1566,6 +1810,7 @@ impl SubagentRegistry {
                             ownership: crate::events::types::SubagentOwnershipKind::Normal,
                             workspace,
                             started_at: envelope.timestamp,
+                            expires_at,
                         };
                         let mut record =
                             SubagentRecord::recovered(parent_agent_id, &evidence, Some(task_name))?;
@@ -1577,6 +1822,7 @@ impl SubagentRegistry {
                 }
                 RuntimeEvent::SubagentOwnershipCommitted {
                     parent_agent_id,
+                    expires_at,
                     subagent_id,
                     child_agent_id,
                     child_conversation_id,
@@ -1609,6 +1855,7 @@ impl SubagentRegistry {
                             ownership: crate::events::types::SubagentOwnershipKind::Workflow,
                             workspace,
                             started_at: envelope.timestamp,
+                            expires_at,
                         };
                         state.records.push(SubagentRecord::recovered(
                             parent_agent_id,

@@ -140,25 +140,23 @@ pub(super) fn freeze_named_agent_permissions(
 fn agent_control_registrations(
     subagents: Option<&crate::runtime::subagent::SubagentRegistry>,
     catalog: &crate::runtime::subagent::AgentCatalog,
-) -> Result<Vec<NativeToolRegistration>, ToolRegistryError> {
+) -> Vec<NativeToolRegistration> {
     if catalog.is_empty() {
-        return Ok(subagents
+        return subagents
             .filter(|registry| registry.has_running_delegates())
             .map_or_else(Vec::new, |registry| {
                 agents::registrations(registry, catalog)
                     .into_iter()
                     .filter(|registration| is_agent_supervision(&registration.definition.name))
                     .collect()
-            }));
+            });
     }
-    let subagents = subagents.ok_or_else(|| {
-        ToolRegistryError::MissingService(
-            "the Root admits named Agents, but the subagent registry is unavailable".into(),
-        )
-    })?;
+    let Some(subagents) = subagents else {
+        return Vec::new();
+    };
     let mut registrations = agents::registrations(subagents, catalog);
     registrations.push(subagent::registration(subagents.clone(), catalog));
-    Ok(registrations)
+    registrations
 }
 
 pub(crate) use bash::workflow_output_schema as bash_workflow_output_schema;
@@ -215,13 +213,7 @@ pub struct NativeToolResources {
     /// (Issue #60). It is common infrastructure owned independently of model
     /// exposure: Workflow Agent nodes and typed Agent controls use it too.
     pub subagents: Option<crate::runtime::subagent::SubagentRegistry>,
-    /// The Root-admitted named-Agent catalog of the resource generation this
-    /// registration set belongs to (Issue #144).
-    ///
-    /// It alone decides whether the five Agent controls exist and, when
-    /// nonempty, supplies the `subagent` routing description. A nonempty
-    /// catalog without `subagents` is a composition error, never a valid
-    /// zero-tool configuration.
+    /// Routing entries for eligible parents. Controls also require a live registry.
     pub subagent_catalog: crate::runtime::subagent::AgentCatalog,
 }
 
@@ -290,7 +282,7 @@ pub fn register_native_tools(
     resources: NativeToolResources,
     policies: NativeToolPolicies,
 ) -> Result<(), ToolRegistryError> {
-    for registration in native_tool_registrations(resources, policies)? {
+    for registration in native_tool_registrations(resources, policies) {
         registry.register_registration(registration.into_tool_registration())?;
     }
     Ok(())
@@ -325,7 +317,7 @@ fn register_workflow_registrations(
 pub(crate) fn native_tool_registrations(
     resources: NativeToolResources,
     policies: NativeToolPolicies,
-) -> Result<Vec<NativeToolRegistration>, ToolRegistryError> {
+) -> Vec<NativeToolRegistration> {
     let NativeToolResources {
         background,
         subagents,
@@ -347,8 +339,8 @@ pub(crate) fn native_tool_registrations(
     registrations.extend(agent_control_registrations(
         subagents.as_ref(),
         &subagent_catalog,
-    )?);
-    Ok(registrations)
+    ));
+    registrations
 }
 
 fn subagent_child_registration(
@@ -514,7 +506,6 @@ mod tests {
                 description: format!("{name} agent"),
                 instructions: "instructions".into(),
                 model: None,
-                execution_deadline: None,
                 tools: crate::capabilities::selection::ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 hooks: std::collections::BTreeMap::new(),
@@ -601,7 +592,7 @@ mod tests {
             effective_invocation_resource_permission(
                 frozen.resource_permissions,
                 &frozen.resource_permission_targets,
-                &serde_json::json!({"agent": "beta"}),
+                &serde_json::json!({"profile": "beta"}),
                 ExecutionPermissionMode::FullAccess,
             ),
             ResourcePermissionValue::Default,
@@ -631,7 +622,7 @@ mod tests {
             effective_invocation_resource_permission(
                 frozen.resource_permissions,
                 &frozen.resource_permission_targets,
-                &serde_json::json!({"agent": "alpha", "agent_id": "agent_01900000-0000-7000-8000-0000000000aa"}),
+                &serde_json::json!({"profile": "alpha", "agent_id": "agent_01900000-0000-7000-8000-0000000000aa"}),
                 ExecutionPermissionMode::Automatic,
             ),
             ResourcePermissionValue::Allow,
@@ -691,11 +682,11 @@ mod tests {
     #[test]
     fn child_unsafe_capabilities_are_structurally_absent() {
         for name in [
-            "subagent",
-            "send_message",
-            "wait_agent",
-            "interrupt_agent",
-            "list_agents",
+            "agent__spawn",
+            "agent__send",
+            "agent__answer",
+            "agent__stop",
+            "agent__list",
         ] {
             assert!(
                 subagent_child_definition(name, ToolInvocationPolicy::default()).is_none(),

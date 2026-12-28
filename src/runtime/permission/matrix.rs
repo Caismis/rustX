@@ -44,11 +44,11 @@ pub enum BuiltinToolKind {
     ScheduleMutation,
     /// `job_list`, `job_output`.
     JobObserve,
-    /// `job_kill`, `interrupt_agent`.
+    /// `job_kill`, `agent__stop`.
     JobControl,
-    /// `list_agents`, `wait_agent`.
+    /// `agent__list`, `agent__answer`.
     AgentObserve,
-    /// `subagent`, `send_message`, Workflow invocation, MCP / Managed Python /
+    /// `agent__spawn`, `agent__send`, Workflow invocation, MCP / Managed Python /
     /// Hosted calls, and MCP resource wrappers — resource policy with these
     /// mode defaults when the resource omits permissions.
     ExternalOrDelegated,

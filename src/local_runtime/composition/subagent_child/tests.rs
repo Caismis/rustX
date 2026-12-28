@@ -159,7 +159,6 @@ fn spec_with_extensions(
                 crate::runtime::subagent::NamedAgentDefinitionDigest,
             >(serde_json::json!("sha256:frozen"))
             .expect("digest"),
-            execution_deadline: None,
             instructions: "frozen child instructions".to_owned(),
             model: crate::model::frozen::test_frozen_model_spec(
                 serde_json::from_value(serde_json::json!("local/model-a")).expect("model ref"),

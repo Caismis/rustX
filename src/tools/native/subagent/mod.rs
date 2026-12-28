@@ -1,36 +1,27 @@
-use crate::runtime::subagent::catalog::{AgentCatalog, AgentTaskName, SubagentName};
+use crate::runtime::subagent::catalog::{AgentCatalog, SubagentName};
 use crate::runtime::subagent::resolver::render_agent_routing;
 use crate::runtime::subagent::{
-    SubagentAccepted, SubagentRegistry, SubagentStartError, SubagentStartOutcome,
-    SubagentStartSpec, SubagentTerminalMode,
+    SubagentRegistry, SubagentStartError, SubagentStartOutcome, SubagentStartSpec,
+    SubagentTerminalMode,
 };
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::native::registration::{NativeToolRegistration, input_schema};
 use crate::tools::types::{
-    ToolCancellationPhase, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult,
-    ToolExecutionStatus, ToolInvocation, ToolOrigin, ToolReplayPolicy,
+    ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolInvocation, ToolOrigin,
+    ToolReplayPolicy,
 };
 
 use super::input::decode;
-use super::support::{failed_result, success_json};
-
-fn accepted_result(accepted: &SubagentAccepted) -> ToolExecutionResult {
-    success_json(serde_json::json!({
-        "agent_id": accepted
-            .task_name
-            .as_ref()
-            .expect("an accepted durable Agent owns a task name"),
-        "status": "running",
-    }))
-}
+use super::support::{cancelled_result, failed_result};
+use rustx_types::runtime::subagent::ReportMode;
 
 fn start_failure_result(error: &SubagentStartError) -> ToolExecutionResult {
     failed_result(error.to_string())
 }
 
 /// The canonical model-facing name of the intrinsic.
-pub const SUBAGENT_TOOL_NAME: &str = "subagent";
+pub const SUBAGENT_TOOL_NAME: &str = "agent__spawn";
 fn tool_id() -> crate::runtime::identity::ToolId {
     super::agent_control_tool_id(SUBAGENT_TOOL_NAME)
 }
@@ -52,16 +43,11 @@ pub(super) fn registration(
 pub(super) fn definition(catalog: &AgentCatalog) -> ToolDefinition {
     debug_assert!(!catalog.is_empty(), "an empty catalog composes no controls");
     ToolDefinition {
-        output_schema: Some(
-            serde_json::json!({"type":"object","properties":{
-            "agent_id":{"type":"string"},"status":{"const":"running"}
-        },"required":["agent_id","status"]})
-            .into(),
-        ),
+        output_schema: Some(super::agents::receipt_schema().into()),
         id: tool_id(),
         name: SUBAGENT_TOOL_NAME.to_owned(),
         description: format!(
-            "Start a durable child Agent in the shared workspace. Choose a Named Agent Profile by name and give it a complete prompt. The Profile fixes its instructions, model and capabilities. Optionally name it with task_name; otherwise it is named <agent>_<n>. The result confirms admission. Use the returned agent_id to send_message, wait_agent or interrupt_agent. The final report arrives in this conversation. Ask the child to finish Jobs whose results it needs.\n\n{}",
+            "Delegate a task in the shared workspace. Omit profile for general-purpose. The default returns a handle and sends the report to your inbox. Set wait for an inline answer or once for one task without follow-ups. Use agent__send for follow-ups. Do not poll.\n\n{}",
             render_agent_routing(catalog)
         ),
         input_schema: input_schema::<SubagentInput>(),
@@ -71,56 +57,32 @@ pub(super) fn definition(catalog: &AgentCatalog) -> ToolDefinition {
     }
 }
 
-/// The typed model-facing input contract of the `subagent` intrinsic.
-///
-/// `deny_unknown_fields` is the whole compatibility posture: the obsolete
-/// `profile` field is not a recognized argument and never becomes one.
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SubagentInput {
-    /// Name of an admitted Named Agent Profile.
-    pub agent: String,
-    /// Unique name for this Agent: lowercase letters, digits and underscores.
-    /// Defaults to `<agent>_<n>`.
+    /// Task text or a sealed UTF-8 reference from this conversation.
+    task: crate::tools::text_input::TextInput<String>,
+    /// Exact profile ID. Defaults to general-purpose.
     #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
-    #[schemars(regex(pattern = r"^[a-z0-9_]{1,64}$"))]
-    pub task_name: Option<AgentTaskName>,
-    /// Complete task text or a sealed UTF-8 artifact from this conversation.
-    pub prompt: crate::tools::text_input::TextInput<String>,
-    /// Additional text or a sealed UTF-8 artifact for the child.
-    #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
-    pub context: Option<crate::tools::text_input::TextInput<String>>,
-    /// Optional concise label for this Agent in lists and tool rows.
-    #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
-    pub description: Option<String>,
+    #[schemars(with = "String")]
+    profile: Option<SubagentName>,
+    /// Wait for the report. Expiry leaves the child running.
+    #[serde(default)]
+    wait: bool,
+    /// Wait and retire the child after this activation.
+    #[serde(default)]
+    once: bool,
 }
 
 impl SubagentInput {
-    fn admission(
-        self,
-        artifacts: &crate::tools::ArtifactStore,
-        invocation_id: crate::tools::types::ToolInvocationId,
-        approval_mode: crate::runtime::types::ApprovalMode,
-    ) -> crate::runtime::subagent::ActivationAdmission {
-        crate::runtime::subagent::ActivationAdmission {
-            attachments: Vec::new(),
-            task: crate::runtime::subagent::ActivationTask::bind(self.prompt, artifacts),
-            context: self
-                .context
-                .map(|text| crate::runtime::subagent::ActivationContext::bind(text, artifacts)),
-            origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool { invocation_id },
-            terminal: SubagentTerminalMode::Normal,
-            approval_mode,
-        }
-    }
-
     fn parse(arguments: &serde_json::Value) -> Result<Self, String> {
-        let mut input: Self = decode(SUBAGENT_TOOL_NAME, arguments)?;
-        if let Some(description) = &mut input.description {
-            *description = description.trim().to_owned();
-            if description.is_empty() || description.len() > 256 {
-                return Err("subagent description must contain 1 to 256 UTF-8 bytes".into());
-            }
+        let input: Self = decode(SUBAGENT_TOOL_NAME, arguments)?;
+        if input.wait && input.once {
+            return Err("Choose either wait or once".into());
+        }
+        if matches!(&input.task, crate::tools::text_input::TextInput::Inline(text) if text.trim().is_empty())
+        {
+            return Err("task must contain nonblank text".into());
         }
         Ok(input)
     }
@@ -148,57 +110,64 @@ impl ToolExecutor for SubagentExecutor {
                         "the subagent capability is not available outside an agent attempt",
                     );
                 };
-                let agent = match SubagentName::parse(&input.agent) {
-                    Ok(agent) => agent,
-                    Err(error) => {
-                        return failed_result(format!(
-                            "invalid subagent name {:?}: {error}. {}",
-                            input.agent,
-                            subagent_context.routing_description()
-                        ));
-                    }
+                let mode = if input.once {
+                    ReportMode::Once
+                } else if input.wait {
+                    ReportMode::Wait
+                } else {
+                    ReportMode::Inbox
                 };
+                let agent = input
+                    .profile
+                    .take()
+                    .unwrap_or_else(SubagentName::general_purpose);
+                let wait = crate::runtime::wait::NativeWait::current(&invocation.id);
+                if let Some(result) =
+                    super::agents::replay(&self.subagents, wait.as_ref(), &context.cancellation)
+                        .await
+                {
+                    return result;
+                }
                 let child_cancellation = context.cancellation.child_signal();
                 let resolved = match subagent_context
-                    .resolve_admitted(&agent, None, &child_cancellation)
+                    .resolve_admitted(&agent, &child_cancellation)
                     .await
                 {
                     Ok(resolved) => resolved,
                     Err(error) => return failed_result(error.to_string()),
                 };
-                let description = input.description.take();
-                let task_name = input.task_name.take();
+                let title = match &input.task {
+                    crate::tools::text_input::TextInput::Inline(text) => {
+                        text.trim().chars().take(120).collect::<String>()
+                    }
+                    crate::tools::text_input::TextInput::Reference(_) => String::new(),
+                };
                 let spec = SubagentStartSpec {
                     authority: crate::runtime::subagent::DurableAgentAuthority {
-                        title: description.as_deref().unwrap_or_default().into(),
+                        title: title.into(),
                         execution_policy: subagent_context.execution_policy(),
                         resolved,
                     },
-                    admission: input.admission(
-                        context.artifacts,
-                        invocation.id,
-                        subagent_context.approval_mode(),
-                    ),
-                    task_name,
+                    admission: crate::runtime::subagent::ActivationAdmission {
+                        attachments: Vec::new(),
+                        task: crate::runtime::subagent::ActivationTask::bind(
+                            input.task,
+                            context.artifacts,
+                        ),
+                        context: None,
+                        origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                            invocation_id: invocation.id,
+                            delivery: super::agents::delivery(wait.as_ref(), mode),
+                        },
+                        terminal: SubagentTerminalMode::Normal,
+                        approval_mode: subagent_context.approval_mode(),
+                    },
+                    task_name: None,
                 };
                 let mut prepared = match self.subagents.prepare(&spec, &child_cancellation).await {
                     Ok(prepared) => prepared,
                     Err(SubagentStartError::Cancelled) => {
-                        return ToolExecutionResult {
-                            todo_effects: Vec::new(),
-                            deliveries: Vec::new(),
-                            status: ToolExecutionStatus::Cancelled {
-                                reason: context.cancellation.reason(),
-                                phase: ToolCancellationPhase::DuringExecution,
-                            },
-                            content: Vec::new(),
-                            duration_ms: 0,
-                            exit_code: None,
-                            artifacts: Vec::new(),
-                            truncation: None,
-                            workflow: None,
-                            managed_output: None,
-                        };
+                        return cancelled_result(context.cancellation.reason());
                     }
                     Err(error) => return start_failure_result(&error),
                 };
@@ -207,22 +176,18 @@ impl ToolExecutor for SubagentExecutor {
                     .capability()
                     .native_route("read");
                 match self.subagents.commit(prepared, &child_cancellation).await {
-                    Ok(SubagentStartOutcome::Accepted(accepted)) => accepted_result(&accepted),
-                    Ok(SubagentStartOutcome::RolledBack) => ToolExecutionResult {
-                        todo_effects: Vec::new(),
-                        deliveries: Vec::new(),
-                        status: ToolExecutionStatus::Cancelled {
-                            reason: context.cancellation.reason(),
-                            phase: ToolCancellationPhase::DuringExecution,
-                        },
-                        content: Vec::new(),
-                        duration_ms: 0,
-                        exit_code: None,
-                        artifacts: Vec::new(),
-                        truncation: None,
-                        workflow: None,
-                        managed_output: None,
-                    },
+                    Ok(SubagentStartOutcome::Accepted(accepted)) => {
+                        super::agents::accepted(
+                            &self.subagents,
+                            &accepted.subagent_id,
+                            wait.as_ref(),
+                            &context.cancellation,
+                        )
+                        .await
+                    }
+                    Ok(SubagentStartOutcome::RolledBack) => {
+                        cancelled_result(context.cancellation.reason())
+                    }
                     Err(SubagentStartError::ConversationInactive) => {
                         failed_result("the conversation is shutting down")
                     }
@@ -242,7 +207,7 @@ impl ToolExecutor for SubagentExecutor {
 mod tests {
     use super::{SUBAGENT_TOOL_NAME, SubagentExecutor, SubagentInput, ToolInvocation, definition};
     use crate::runtime::subagent::catalog::{AgentCatalog, NamedAgentDefinition, SubagentName};
-    use crate::tools::types::{ToolExecutionStatus, ToolResultContent};
+    use crate::tools::types::ToolExecutionStatus;
 
     fn catalog() -> AgentCatalog {
         AgentCatalog::new([
@@ -252,7 +217,6 @@ mod tests {
                     description: "Deep multi-source research.".to_owned(),
                     instructions: "instructions".to_owned(),
                     model: None,
-                    execution_deadline: None,
                     tools: crate::capabilities::selection::ToolSelectionDocument::default(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                     hooks: std::collections::BTreeMap::new(),
@@ -270,7 +234,6 @@ mod tests {
                     description: "Read-only repository exploration.".to_owned(),
                     instructions: "instructions".to_owned(),
                     model: None,
-                    execution_deadline: None,
                     tools: crate::capabilities::selection::ToolSelectionDocument::default(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                     hooks: std::collections::BTreeMap::new(),
@@ -287,86 +250,43 @@ mod tests {
     }
 
     #[test]
-    fn delegation_accepts_sealed_task_and_context() {
-        let source = serde_json::json!({"artifact_id": "artifact_1", "bytes": 16_777_217, "sha256": "ab".repeat(32)});
-        SubagentInput::parse(
-            &serde_json::json!({"agent":"explore", "prompt":source, "context":source}),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn only_a_named_agent_prompt_and_optional_description_are_accepted() {
-        let prompt = format!("{}\r\n", "🦀".repeat(8192));
-        let mut arguments = serde_json::json!({"agent": "explore", "prompt": prompt});
-        let input = SubagentInput::parse(&arguments).unwrap();
+    fn delegation_accepts_only_task_profile_and_one_delivery_mode() {
+        use serde_json::json;
+        let source =
+            json!({"artifact_id": "artifact_1", "bytes": 16_777_217, "sha256": "ab".repeat(32)});
+        SubagentInput::parse(&json!({"profile":"explore", "task":source})).unwrap();
         assert!(
-            matches!(input.prompt, crate::tools::text_input::TextInput::Inline(text) if text == prompt)
-        );
-        assert!(input.description.is_none());
-        arguments["description"] = "  Inspect workspace  ".into();
-        assert_eq!(
-            SubagentInput::parse(&arguments)
+            SubagentInput::parse(&json!({"task":"review"}))
                 .unwrap()
-                .description
-                .as_deref(),
-            Some("Inspect workspace")
+                .profile
+                .is_none()
         );
-        for field in [
-            "profile",
-            "title",
-            "task",
-            "override",
-            "authority",
-            "domain",
-            "invoking",
-            "model",
-            "provider",
-            "reasoning_effort",
-            "exposure",
+        for bad in [
+            json!({"task":" "}),
+            json!({"task":"x","wait":true,"once":true}),
+            json!({"task":"x","profile":null}),
+            json!({"task":"x","profile":"Explore"}),
+            json!({"task":"x","profile":""}),
+            json!({"task":"x","agent":"explore"}),
         ] {
-            let mut invalid = arguments.clone();
-            invalid[field] = "invalid".into();
-            assert!(SubagentInput::parse(&invalid).is_err(), "{field}");
+            assert!(SubagentInput::parse(&bad).is_err(), "{bad}");
         }
-        for description in [serde_json::Value::Null, "  ".into(), "é".repeat(129).into()] {
-            arguments["description"] = description;
-            assert!(SubagentInput::parse(&arguments).is_err());
+        for field in [
+            "title",
+            "override",
+            "context",
+            "model",
+            "tools",
+            "provider",
+            "description",
+            "task_name",
+            "prompt",
+        ] {
+            assert!(
+                SubagentInput::parse(&json!({"task":"x", (field):"forbidden"})).is_err(),
+                "{field}"
+            );
         }
-        arguments["description"] = "Inspect workspace".into();
-        arguments["prompt"] = serde_json::json!({"reference": {"artifactId":"artifact_1", "bytes":65537, "sha256":vec![0;32]}});
-        assert!(SubagentInput::parse(&arguments).is_err());
-    }
-
-    #[test]
-    fn the_accepted_creation_result_returns_only_the_minimal_control_facts() {
-        use crate::runtime::subagent::SubagentAccepted;
-        let accepted = SubagentAccepted {
-            task_name: Some(
-                rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
-            ),
-            subagent_id: crate::runtime::identity::SubagentId::new("conversation-1-subagent-2"),
-            child_agent_id: crate::runtime::identity::AgentId::new("agent-child"),
-            child_conversation_id: crate::runtime::identity::ConversationId::new(
-                "conv_7ffb8fb9-96df-7369-86cb-c7b7cf85136b",
-            ),
-            agent: "explore".to_owned(),
-            definition_digest: "sha256:d1".to_owned(),
-        };
-        let result = super::accepted_result(&accepted);
-        assert_eq!(result.status, ToolExecutionStatus::Success);
-        let value = match &result.content[0] {
-            ToolResultContent::Json { value } => value.clone(),
-            other => panic!("expected JSON, got {other:?}"),
-        };
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "agent_id": "explore_1",
-                "status": "running",
-            }),
-            "the creation receipt identifies the durable task"
-        );
     }
 
     #[cfg(unix)]
@@ -493,7 +413,6 @@ chat_reasoning_replay = "omit"
                 description: "Read-only reviewer.".to_owned(),
                 instructions: "instructions".to_owned(),
                 model: Some(SessionModelConfig::of(model.clone())),
-                execution_deadline: None,
                 tools: ToolSelectionDocument {
                     native: [("read".to_owned(), SourceExposure::Direct)].into(),
                     ..Default::default()
@@ -616,7 +535,7 @@ chat_reasoning_replay = "omit"
                     id: crate::tools::types::ToolInvocationId::Agent {
                         call_id: crate::runtime::identity::ToolCallId::new("call-1"),
                     },
-                    tool_id: crate::runtime::identity::ToolId::new("tool-subagent"),
+                    tool_id: crate::runtime::identity::ToolId::new("tool-agent__spawn"),
                     tool_name: SUBAGENT_TOOL_NAME.to_owned(),
                     mode: crate::tools::types::ToolInvocationMode::Foreground,
                     arguments,
@@ -634,7 +553,7 @@ chat_reasoning_replay = "omit"
         let result = invoke_subagent(
             &plane,
             serde_json::json!({
-                "agent": "reviewer", "prompt": "review",
+                "profile": "reviewer", "task": "review",
                 "override": {"tools": {"native": ["grep"]}},
             }),
         )
@@ -650,7 +569,7 @@ chat_reasoning_replay = "omit"
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn referenced_prompt_and_context_reach_the_child_through_the_intrinsic() {
+    async fn sealed_task_reaches_the_child_through_the_intrinsic() {
         use crate::runtime::subagent::{
             ipc::{ParentFrame, read_parent_frame},
             process::StagedChild,
@@ -685,7 +604,7 @@ chat_reasoning_replay = "omit"
         let source = serde_json::json!({"artifact_id":id, "bytes":257*chunk.len(), "sha256":sha});
         let result = invoke_subagent(
             &plane,
-            serde_json::json!({"agent":"reviewer", "prompt":source, "context":source}),
+            serde_json::json!({"profile":"reviewer", "task":source}),
         )
         .await;
         assert_eq!(
@@ -711,7 +630,7 @@ chat_reasoning_replay = "omit"
             )
             .await
             .unwrap();
-        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks.len(), 1);
         for block in blocks {
             let crate::message::types::UserContentBlock::Text(text) = block else {
                 panic!("expected delegated text")
@@ -740,7 +659,7 @@ chat_reasoning_replay = "omit"
             tool_deadline: future.tool_deadline_policy().unwrap(),
         };
         assert_ne!(old, new);
-        let arguments = serde_json::json!({"agent":"reviewer", "description": "Inspect workspace", "prompt":"review"});
+        let arguments = serde_json::json!({"profile":"reviewer", "task":"review"});
         let _ = invoke_subagent(&plane, arguments.clone()).await;
         assert_eq!(plane.subagents.prepared_execution_policies(), vec![old]);
         plane.subagent_context = plane.subagent_context.with_test_policy(new);
@@ -769,7 +688,7 @@ chat_reasoning_replay = "omit"
                 .contains("- research: Deep multi-source research.")
         );
         assert!(
-            described.description.contains("Named Agent Profile"),
+            described.description.contains("general-purpose"),
             "the launch contract should identify how to select the child: {}",
             described.description
         );
@@ -788,10 +707,7 @@ chat_reasoning_replay = "omit"
             .expect("object schema");
         let mut names = properties.keys().cloned().collect::<Vec<_>>();
         names.sort();
-        assert_eq!(
-            names,
-            vec!["agent", "context", "description", "prompt", "task_name"]
-        );
+        assert_eq!(names, vec!["once", "profile", "task", "wait"]);
         for forbidden in [
             "timeout",
             "timeoutMs",
@@ -807,7 +723,7 @@ chat_reasoning_replay = "omit"
         }
         assert_eq!(
             described.input_schema["required"],
-            serde_json::json!(["agent", "prompt"])
+            serde_json::json!(["task"])
         );
     }
 }

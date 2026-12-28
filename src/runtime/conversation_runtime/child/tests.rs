@@ -49,6 +49,7 @@ async fn child_transcript_invalid_limits_precede_unavailable_history_access() {
                             task: "owned".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                                delivery: None,
                                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                                     call_id: ToolCallId::new("call-owned"),
                                 },

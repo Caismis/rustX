@@ -74,14 +74,11 @@ async fn named_code_mode_reuses_its_first_binding_across_send_message() {
         &root.path().join("host/rustx"),
         &json!({"fixture": {"url": format!("http://{address}/mcp")}}),
     );
-    let session = SESSION_TOML.replace(
-        "native = {read = 'direct', find = 'direct', grep = 'direct'}",
-        "mode = 'hybrid'\n[subagents.roles.explore.tools.sources]\nfixture = {exposure = \"code_mode\", selection = [\"echo\"]}",
-    );
+    let session = SESSION_TOML;
     let mut process = spawn_parent(
         root.path(),
         &models_json(&provider.url("/v1")),
-        &session,
+        session,
         "named-catalog",
     )
     .await;
@@ -127,7 +124,7 @@ async fn named_code_mode_reuses_its_first_binding_across_send_message() {
     let mut process = reopen_parent(
         root.path(),
         &models_json(&provider.url("/v1")),
-        &session,
+        session,
         "named-catalog",
         &session_id,
     )
@@ -215,11 +212,11 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     let mut admitted = snapshot(&mut process).await;
     let tools = process.capability_tools().await;
     for control in [
-        "subagent",
-        "list_agents",
-        "send_message",
-        "wait_agent",
-        "interrupt_agent",
+        "agent__spawn",
+        "agent__list",
+        "agent__send",
+        "agent__answer",
+        "agent__stop",
     ] {
         assert_eq!(
             tools.iter().filter(|tool| tool.name == control).count(),
@@ -232,7 +229,7 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     let by_profile = process
         .call(Method::AgentSendMessage {
             target: process.target(),
-            agent_id: rustx::runtime::identity::AgentId::new("explore"),
+            agent_id: rustx::runtime::identity::AgentId::new("reviewer"),
             message: "must not reach the active instance".to_owned(),
             attachments: Vec::new(),
         })
@@ -305,12 +302,14 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
         frozen_location.target_cursor.unwrap()
     );
 
-    let definition = root.path().join("workspace/.agents/agents/explore.toml");
+    let definition = root.path().join("workspace/.agents/agents/reviewer.md");
     let changed = std::fs::read_to_string(&definition).unwrap().replace(
-        EXPLORE_INSTRUCTIONS,
+        REVIEW_INSTRUCTIONS,
         "MUTATED-411 unauthorized new instructions",
     );
     assert!(changed.contains("MUTATED-411"));
+    let changed = changed.replace("[read, extensions]", "[]");
+    assert!(changed.contains("capabilities: []"));
     std::fs::write(definition, changed).unwrap();
     let config = root.path().join("rustx.toml");
     let changed = std::fs::read_to_string(&config)
@@ -366,7 +365,7 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
         child.contains("CHILD-ANSWER: three files"),
         "canonical first answer must reach resumed model"
     );
-    assert!(child.contains(EXPLORE_INSTRUCTIONS));
+    assert!(child.contains(REVIEW_INSTRUCTIONS));
     assert!(!child.contains("MUTATED-411"));
     let request: serde_json::Value = serde_json::from_str(child).unwrap();
     assert_eq!(request["temperature"], 0.11);
@@ -509,12 +508,10 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     let (status, stderr) = process.shutdown().await;
     assert!(status.success(), "{status}: {stderr}");
 
-    let unadmitted = SESSION_TOML.replace(r#"agents = ["explore"]"#, "agents = []");
-    assert_ne!(unadmitted, SESSION_TOML);
     let mut recovered = reopen_parent(
         root.path(),
         &models,
-        &unadmitted,
+        SESSION_TOML,
         "continuation-secret",
         &session_id,
     )
@@ -522,11 +519,11 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     let restored = recovered.attach().await;
     assert!(
         restored.capabilities.tools.iter().all(|tool| ![
-            "subagent",
-            "list_agents",
-            "send_message",
-            "wait_agent",
-            "interrupt_agent"
+            "agent__spawn",
+            "agent__list",
+            "agent__send",
+            "agent__answer",
+            "agent__stop"
         ]
         .contains(&tool.name.as_str())),
         "{:?}",
@@ -587,7 +584,16 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
         .unwrap();
     assert!(child.contains("CHILD-ANSWER: three files"));
     assert!(child.contains("SECOND-ANSWER: retained history"));
-    assert!(child.contains(EXPLORE_INSTRUCTIONS));
+    assert!(child.contains(REVIEW_INSTRUCTIONS));
+    let request: serde_json::Value = serde_json::from_str(child).unwrap();
+    assert!(
+        request
+            .get("tools")
+            .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty)),
+        "{}",
+        request["tools"]
+    );
+    assert!(!child.contains("MUTATED-411"));
     third_gate.release();
     let wait = recovered
         .call(Method::AgentWait {

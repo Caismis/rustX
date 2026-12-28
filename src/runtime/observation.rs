@@ -1896,6 +1896,7 @@ mod tests {
                 subagent_id,
             ),
             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-1"),
                 },

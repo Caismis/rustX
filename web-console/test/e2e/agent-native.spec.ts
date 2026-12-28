@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { captureEvidence } from './screenshot';
 import { connectRemote, openEmptySession } from './shell-actions';
 import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
@@ -7,6 +8,7 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
   const fixture = await startDogfood('web_agent_continuation');
   let passed = false;
   const errors: string[] = [];
+  const answers: unknown[] = [];
   const requests = new Map<string | number, string>();
   const settlements: { method: string; result: Record<string, unknown> }[] = [];
   let capturedInitialSettlements!: () => void;
@@ -17,6 +19,7 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
   page.on('websocket', socket => {
     socket.on('framesent', frame => {
       const request = JSON.parse(String(frame.payload));
+      if (request.method === 'agent/answer') answers.push(request.params);
       if (request.method === 'agent/wait' || request.method === 'agent/interrupt' || request.method === 'agent/sendMessage') requests.set(request.id, request.method);
     });
     socket.on('framereceived', frame => {
@@ -40,8 +43,30 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
     const parentGate = `agent-initial-${parentIndex - 1}`;
     const childGate = `agent-initial-${2 - parentIndex}`;
     const parentTitle = await page.locator('#session-title').innerText();
-    await page.getByRole('button', { name: 'Subagents', exact: true }).click();
-    await page.getByRole('treeitem', { name: /Review workspace/ }).click();
+    const script = page.locator('[data-tool-call-id="web-agent-create"]');
+    const card = script.locator('[data-code-mode-child] [data-activity-domain="agent"]');
+    const expandReceipt = async () => {
+      for (const toggle of [
+        page.locator('[data-turn-process][aria-expanded]:visible').last(),
+        page.locator('[data-step-process]:visible').filter({ has: script }).last().locator(':scope > button'),
+      ]) {
+        if (await toggle.isVisible() && await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      }
+      for (const toggle of [
+        script.getByRole('button', { name: /Code Mode/ }).first(),
+        card.getByRole('button', { name: /Create Agent/ }).first(),
+      ]) {
+        await expect(toggle).toBeVisible();
+        if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      }
+    };
+    await expect(script).toBeAttached();
+    await expandReceipt();
+    await expect(card.getByRole('button', { name: /View report for reviewer_1 · a1/ })).toBeVisible();
+    await expect(script).not.toContainText('native_receipts');
+    await expect(script.locator('pre').last()).toContainText('42');
+    await captureEvidence(script, 'code-mode-dispatch');
+    await card.getByRole('button', { name: 'reviewer_1', exact: true }).click();
     const agent = page.locator('[data-agent-id]');
     await expect(agent).toHaveCount(1);
     await expect(agent).toHaveAttribute('data-agent-state', 'active');
@@ -72,7 +97,7 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
     expect(settlements.find(row => row.method === 'agent/interrupt')!.result).not.toHaveProperty('outcome');
     await expect(agent.getByRole('alert')).toHaveCount(0);
     await fixture.release(childGate);
-    await agent.getByRole('textbox', { name: 'Message Agent Review workspace' }).fill('WEB_AGENT_RESUME: continue the same review');
+    await agent.getByRole('textbox', { name: 'Message Agent WEB_AGENT_CHILD: review the workspace' }).fill('WEB_AGENT_RESUME: continue the same review');
     await agent.getByRole('button', { name: 'Send', exact: true }).click();
     await fixture.gate('agent-resumed');
     await resumeAcknowledged;
@@ -91,6 +116,19 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
     await expect(agent).toHaveCount(1);
     await expect(agent.getByRole('alert')).toHaveCount(0);
     await page.getByRole('button', { name: parentTitle, exact: true }).click();
+    await expect(script).toBeAttached();
+    await expandReceipt();
+    await expect(card.getByRole('button', { name: 'reviewer_1', exact: true })).toHaveCount(0);
+    const reportLink = card.getByRole('button', { name: 'View report for reviewer_1 · a1' });
+    await reportLink.press('Enter');
+    const report = page.getByRole('dialog', { name: 'View report for reviewer_1 · a1' });
+    await expect(report.getByText('cancelled', { exact: true })).toBeVisible();
+    await expect(report).toContainText('was cancelled');
+    await expect(report).not.toContainText('Resumed canonical child report.');
+    expect(answers).toEqual([expect.objectContaining({ agent_id: agentId, activation_id: first })]);
+    await captureEvidence(report, 'first-activation-report');
+    await page.keyboard.press('Escape');
+    await expect(reportLink).toBeFocused();
     await fixture.release(parentGate);
     await expect(page.getByText('Parent received the resumed child report.', { exact: true })).toBeVisible();
     await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();
@@ -98,7 +136,7 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
     const activations = trajectory.locator('[data-display-type="RecordRow"][data-kind="subagent"]');
     await expect(activations).toHaveCount(0);
     await expect(trajectory.locator('[data-timeline-span="subagent"]')).toHaveCount(0);
-    const call = trajectory.locator('[data-kind="tool"]').filter({ hasText: /subagent/ }).first();
+    const call = trajectory.locator('[data-kind="tool"]').filter({ hasText: /code ?mode/i }).first();
     await expect(call).toBeVisible();
     await expect(trajectory.locator('[data-kind="context"]').first()).toBeVisible();
     const inspector = trajectory.getByRole('complementary', { name: 'Event details' });
@@ -107,7 +145,7 @@ test('native interrupt and wait capture one activation; the same Agent resumes w
     await expect(call).toHaveAttribute('aria-selected', 'true');
     await inspector.getByRole('tab', { name: 'Result', exact: true }).click();
     const result = inspector.getByRole('tabpanel');
-    await expect(result).toContainText('reviewer_1');
+    await expect(result).toContainText('42');
     await expect(result).not.toContainText(agentId!);
     await page.screenshot({ path: '/tmp/rustx-agent-native-trajectory.png' });
     expect(errors).toEqual([]);

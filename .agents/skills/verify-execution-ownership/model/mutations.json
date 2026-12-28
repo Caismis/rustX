@@ -7,5 +7,12 @@
   ["SiblingIsolation", "caller \\in {\"root\", \"workflow\"}", "caller # \"idle\""],
   ["AdmissionClosed", "parent = \"open\" /\\ job' = \"live\"", "job' = \"live\""],
   ["ParentJoined", "job \\in {\"none\", \"settled\"}", "job # \"live\""],
-  ["lean:isolation", "Access owner (epoch+1) caller", "Access owner (epoch+1) (some epoch)"]
+  ["lean:isolation", "Access owner (epoch+1) caller", "Access owner (epoch+1) (some epoch)"],
+  ["CallLimit", "calls < 100 /\\ calls'", "calls <= 100 /\\ calls'"],
+  ["ReportOnly", "calls = 99", "calls >= 99"],
+  ["DeadlineStopsWork", "~expired /\\ calls < 100", "calls < 100"],
+  ["lean:bounded_charge", "else if used < limit", "else if used ≤ limit"],
+  ["lean:retry_preserves_charge", "charge used limit false true = some used", "charge used limit false true = some (used + 1)"],
+  ["lean:expiry_refuses_charge", "charge used limit true retry = none", "charge used limit true retry = some used"],
+  ["lean:final_report_only", "expired = false ∧ used < limit", "expired = false ∧ used ≤ limit"]
 ]

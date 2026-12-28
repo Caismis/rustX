@@ -721,6 +721,12 @@ pub enum Method {
         target: AttachmentTarget,
         job_id: crate::runtime::identity::ToolExecutionId,
     },
+    #[serde(rename = "agent/answer")]
+    AgentAnswer {
+        target: AttachmentTarget,
+        agent_id: crate::runtime::identity::AgentId,
+        activation_id: crate::runtime::identity::SubagentId,
+    },
     #[serde(rename = "agent/status")]
     AgentStatus {
         target: AttachmentTarget,
@@ -1601,6 +1607,7 @@ impl Method {
             | Self::JobStatus { .. }
             | Self::JobList { .. }
             | Self::JobWait { .. }
+            | Self::AgentAnswer { .. }
             | Self::AgentStatus { .. }
             | Self::AgentList { .. }
             | Self::AgentObserve { .. }
@@ -2228,6 +2235,7 @@ pub enum MethodResult {
     AgentObserve {
         observation: crate::runtime_client::agent_observation::AgentObservation,
     },
+    AgentAnswer { receipt: serde_json::Value },
     AgentStatistics {
         metrics: crate::observation::statistics::AgentStatistics,
     },

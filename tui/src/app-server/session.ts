@@ -70,6 +70,7 @@ import {
   type SessionNodeId,
   type SessionView,
   type AgentId,
+  type SubagentId,
   type ToolExecutionId,
   type UserInputBlock,
 } from "../protocol/app-server.ts";
@@ -793,6 +794,11 @@ export class AppServerSession {
 
   async sendMessage(agentId: AgentId, message: string, attachments: import("../../../protocol/app-server/v105.js").UploadReceipt[] = []) {
     return this.#call("agent/sendMessage", { target: this.#target, agent_id: agentId, message, attachments }, "agent_message");
+  }
+
+  async agentAnswer(agentId: AgentId, activationId: SubagentId) {
+    const { receipt } = await this.#call('agent/answer', { target: this.#target, agent_id: agentId, activation_id: activationId }, 'agent_answer');
+    return receipt;
   }
 
   async waitAgent(agentId: AgentId) {

@@ -326,7 +326,7 @@ async fn plug641_p4_session_patch_preserves_agents_workflows_and_mcp_on_cas() {
         let session = session_target(&fixture, 0);
         let page = list(&connection, &session).await;
         let resources = json!({
-            "agents":{"reviewer":"description='Reviewer'\ninstructions='Review'\nskills=[]\n"},
+            "agents":{"reviewer":"---\ndescription: Reviewer\n---\nReview\n"},
             "workflows":{"review":"description: Review\nblock:\n  input: {type: object, properties: {}, additionalProperties: false}\n  edges: [{from: workflow_start, to: done}]\n  nodes:\n    workflow_start: {type: start}\n    done: {type: return, outputs: []}\n"},
             "mcp":{"internal":"type='http'\nurl='http://localhost:9/mcp'\n"}
         });

@@ -757,10 +757,7 @@ async fn agent_tool_branch_return_uses_committed_typed_binding() {
     definition.block.nodes.insert(
         "agent".into(),
         WorkflowNodeDefinition::Agent {
-            profile: "reviewer".into(),
-            tools: None,
-            skills: None,
-            context: None,
+            profile: Some("reviewer".into()),
             task: vec![text("Return machine-compatible findings")],
             output: WorkflowAgentOutput::JsonSchema {
                 schema: schema(json!({"passed":{"type":"boolean"}}), &["passed"]),

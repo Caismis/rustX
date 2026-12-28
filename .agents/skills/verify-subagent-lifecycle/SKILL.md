@@ -20,6 +20,7 @@ The formal model uses the CI version of TLC and Lean 4.19.0. Set `TLC_JAR` for a
 | Property | What must hold |
 | --- | --- |
 | `ExclusiveName`, `ResumeRequiresCreation` | Two siblings cannot claim the same task name. Rolling back initial preparation grants no resume authority. |
+| `WaiterBeforeLaunch` | For inline delivery the durable binding for that activation must exist when delegation begins. |
 | `StartRequiresOwnership` | The start gate may authorize delegation only after durable ownership for that activation. |
 | `CancelledGateSkipsDelegate` | When cancellation wins the mutex cut, the gate resolves without authorizing delegation. |
 | `InterruptKeepsCapturedActivation` | Applying an already-bound interrupt can affect only the exact activation it captured, including after a newer activation starts. |
@@ -48,10 +49,12 @@ Lean proves the release and reservation implications for any activation identity
 
 Rust witnesses include `reserved_commit_does_not_lock_registry_and_interrupt_captures_exact_reservation`, `cancellation_between_ownership_and_control_publication_is_lossless`, `agent_resume_preserves_identity_and_wait_captures_only_one_activation`, `recovered_physical_receipt_requires_owner_release_and_durable_proof`, and `agent411_resume_reservation_recovery_requires_rollback_containment_proof` under [registry tests](../../../src/runtime/subagent/registry/tests).
 
+The synchronous path binds the script occurrence and child activation in the ownership transaction through `admit_delegation` in [wait.rs](../../../crates/rustx-durable/src/sqlite/wait.rs). Lean checks preservation of the exact waiter across ownership commits. The negative control omits that write before gate release. Check `inline_completion_is_collected_before_the_worker_returns` against the live registry. RecoveryComposition checks the race between detachment and collection.
+
 ## Scope
 
 TLC starts with two siblings competing for one name. Lean checks that the second claim preserves the first winner. TLC follows the winner as slot one and explores up to three distinct activations under one parent. It models a single pending bound interrupt, drain and cancellation as separate actions, and crash plus replay as one transition because the old parent's tasks are gone. It models the recovery proof and its publication separately. Consumed but unreserved allocations and durable resume reservations share the rollback recovery state. The model assumes the native validator checks exact identity and holds the required leases through release. Rust witnesses exercise those concrete boundaries.
 
-This model covers the selected admission and release cuts. Its scope excludes name reuse after rollback, unrelated sibling execution, process and SQLite internals, publication delivery, cancellation reasons, and eventual recovery. Run ExecutionOwnership for sibling job controls and WorkflowComposition for shared workflow budgets. A failed or missing proof can keep an activation unavailable indefinitely. The Lean ledger proves the identity argument over its event rules.
+This model covers the selected admission and release cuts. Its scope excludes name reuse after rollback, unrelated sibling execution, process and SQLite internals, post-launch report delivery, cancellation reasons, and eventual recovery. Run ExecutionOwnership for sibling job controls and WorkflowComposition for shared workflow budgets. A failed or missing proof can keep an activation unavailable indefinitely. The Lean ledger proves the identity argument over its event rules.
 
 Review these mappings when the covered functions change. Advance the sync commit after checking the model against the new code and rerunning the formal checks and affected Rust witnesses. Use pstack's `/maintain-formal-verification-skill` when bringing the skill back in sync.

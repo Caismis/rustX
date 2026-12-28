@@ -840,6 +840,9 @@ pub enum RuntimeClientResult {
     AgentObserve {
         observation: super::agent_observation::AgentObservation,
     },
+    AgentAnswer {
+        receipt: serde_json::Value,
+    },
     AgentStatistics {
         metrics: crate::observation::statistics::AgentStatistics,
     },
@@ -1259,6 +1262,7 @@ mod tests {
     #[test]
     fn interrupted_subagent_projection_serializes_as_the_current_wire_state() {
         let subagent = RuntimeClientAgent {
+            once: false,
             deferred_fields: Vec::new(),
             title: "Explore task".to_owned(),
             activation_id: crate::runtime::identity::SubagentId::new("subagent-1"),

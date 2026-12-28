@@ -332,6 +332,12 @@ pub(super) fn routed_registries(
     let resources = crate::tools::mcp::resource_definitions(grants);
     let mut direct = Vec::new();
     let mut script = Vec::new();
+    // A lazy source can supply its first method after discovery. Source
+    // registrations use the directory directly, outside the script registry.
+    let mut has_methods = routes
+        .sources
+        .values()
+        .any(|source| source.script == RouteStatus::Pending);
     for registration in registrations.into_iter().chain(resources) {
         let definition = &registration.definition;
         if crate::tools::code_mode::is_wrapper(definition) {
@@ -340,6 +346,7 @@ pub(super) fn routed_registries(
         let Some(route) = definition_route(routes, definition) else {
             continue;
         };
+        has_methods |= route.script == RouteStatus::Allowed;
         if route.script == RouteStatus::Allowed && definition.origin.source().is_none() {
             script.push(crate::tools::native::project_bash(
                 registration.clone(),
@@ -355,10 +362,11 @@ pub(super) fn routed_registries(
             ));
         }
     }
-    if routes
-        .native
-        .get(crate::tools::code_mode::NAME)
-        .is_some_and(|route| route.direct == RouteStatus::Allowed)
+    if has_methods
+        && routes
+            .native
+            .get(crate::tools::code_mode::NAME)
+            .is_some_and(|route| route.direct == RouteStatus::Allowed)
     {
         direct.push(crate::tools::code_mode::search_registration());
         direct.push(crate::tools::code_mode::registration());
@@ -549,7 +557,7 @@ mod tests {
     fn resource_existence_grants_no_root_tool_authority() {
         let (available, active) = select_tools(&registrations(), &[], &profile(&[])).unwrap();
         assert_eq!(available.definitions().len(), 3);
-        assert_eq!(names(&active), ["tool_search", WRAPPER]);
+        assert_eq!(names(&active), [] as [&str; 0]);
         assert!(available.script_registry.is_empty());
     }
 
@@ -702,13 +710,10 @@ mod tests {
                 policy(SourceExposure::CodeMode, SourceToolSelection::All),
                 vec!["tool_search", WRAPPER],
             ),
-            (
-                policy(SourceExposure::Disabled, exact),
-                vec!["tool_search", WRAPPER],
-            ),
+            (policy(SourceExposure::Disabled, exact), vec![]),
             (
                 policy(SourceExposure::Disabled, SourceToolSelection::All),
-                vec!["tool_search", WRAPPER],
+                vec![],
             ),
         ] {
             let mut intent = profile(&[]);
@@ -852,7 +857,7 @@ mod tests {
                     PreflightOutcome::Rejected { .. }
                 ));
             } else {
-                assert_eq!(names(&active), ["tool_search", WRAPPER]);
+                assert_eq!(names(&active), [] as [&str; 0]);
             }
         }
     }
@@ -871,7 +876,7 @@ mod tests {
                     .unwrap()
                     .1
             ),
-            ["tool_search", WRAPPER]
+            [] as [&str; 0]
         );
         intent
             .profile
@@ -934,11 +939,11 @@ mod tests {
         assert_eq!(
             names(&active),
             [
-                "subagent",
-                "list_agents",
-                "send_message",
-                "wait_agent",
-                "interrupt_agent",
+                "agent__spawn",
+                "agent__list",
+                "agent__send",
+                "agent__answer",
+                "agent__stop",
                 "review"
             ]
         );

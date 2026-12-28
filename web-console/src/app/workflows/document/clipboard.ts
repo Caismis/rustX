@@ -131,7 +131,7 @@ function node(input: unknown): void {
         for (const path of array(group.variables)) array(path).forEach(text);
       } return;
     case 'agent':
-      keys(record, ['type', 'profile', 'task', 'output', 'routes', 'on_error']); text(record.profile); array(record.task).forEach(value); output(record.output); valueStrategy(record.on_error);
+      keys(record, ['type', 'profile', 'task', 'output', 'routes', 'on_error']); if ('profile' in record) text(record.profile); array(record.task).forEach(value); output(record.output); valueStrategy(record.on_error);
       if (record.routes !== undefined) {
         const ids = new Set<string>();
         for (const item of array(record.routes)) {

@@ -9,7 +9,7 @@ use crate::capabilities::selection::{
 use crate::capabilities::{AvailableToolCatalog, CapabilityAvailability};
 use crate::extensions::NativeAgentExtensions;
 use crate::model::session::SessionModelConfig;
-use crate::runtime::subagent::{SubagentExecutionDeadline, SubagentName};
+use crate::runtime::subagent::SubagentName;
 use crate::runtime::workflow::WorkflowId;
 use crate::skills::SkillSnapshot;
 use crate::tools::types::{TerminalPolicy, ToolDefinition, ToolOrigin};
@@ -66,7 +66,6 @@ pub struct AgentProfile {
     pub description: String,
     pub instructions: String,
     pub model: Option<SessionModelConfig>,
-    pub execution_deadline: Option<SubagentExecutionDeadline>,
     pub tools: ToolSelectionDocument,
     pub skills: AgentSkillSelection,
     pub extensions: NativeAgentExtensions,
@@ -138,6 +137,12 @@ impl ScopeCapability {
     }
 }
 impl AgentProfileDiagnostic {
+    /// Role categories request only available tools. Suppressed entries stay
+    /// inspectable, while explicit workflow tool nodes have separate admission.
+    pub(crate) const fn blocks_delegation(&self) -> bool {
+        !matches!(self, Self::Tool(_) | Self::HostToolSuppressed { .. })
+    }
+
     pub(crate) fn redacted(&self) -> Self {
         match self {
             Self::Tool(reason) => Self::Tool(reason.redacted()),
@@ -170,7 +175,6 @@ pub struct ResolvedAgentProfile {
     pub description: String,
     pub instructions: String,
     pub model: Option<SessionModelConfig>,
-    pub execution_deadline: Option<SubagentExecutionDeadline>,
     pub tools: Vec<ToolDefinition>,
     /// Source-wide Resources authority intersected with validated capability
     /// facts. Exact Tool selection never grants this independent authority.
@@ -426,8 +430,16 @@ fn project_tools(
     let mode = selection.mode;
     for name in BUILTIN_TOOL_NAMES {
         let mut route = selection.native_route(name, ToolOwner::Builtin);
-        if matches!(name, "ask_user_question" | "present") && route.script == RouteStatus::Allowed {
-            route.script = RouteStatus::OutOfScope;
+        if matches!(name, "ask_user_question" | "present") {
+            if name == "ask_user_question" && authority.scope == AgentScope::OneShotChild {
+                route = ToolRoute::blocked(
+                    ToolOwner::Builtin,
+                    route.configured,
+                    RouteStatus::OutOfScope,
+                );
+            } else if route.script == RouteStatus::Allowed {
+                route.script = RouteStatus::OutOfScope;
+            }
         }
         if route.reachable()
             && !authority.tools.definition_refs().any(|tool| {
@@ -556,7 +568,6 @@ pub fn resolve_agent_profile(
         description: profile.description.clone(),
         instructions: profile.instructions.clone(),
         model: profile.model.clone(),
-        execution_deadline: profile.execution_deadline,
         tools: tools.into_values().collect(),
         resource_sources: routes
             .sources
@@ -583,7 +594,7 @@ mod tests {
         CodeMode, SourcePolicyDocument, SourceResolutionFailure, SourceToolSelection,
     };
     use crate::capabilities::{CapabilitySourceState, ToolSourceId};
-    use crate::local_runtime::config::{AgentProfileDocument, NamedAgentProfileDocument};
+    use crate::local_runtime::config::AgentProfileDocument;
     use crate::runtime::identity::{McpServerId, ToolId};
 
     #[test]
@@ -694,18 +705,16 @@ mod tests {
         )
     }
     fn profile(names: &[&str]) -> AgentProfile {
-        (NamedAgentProfileDocument {
-            tools: crate::local_runtime::authoring::ToolsLayer {
-                native: Some(
-                    names
-                        .iter()
-                        .map(|name| ((*name).into(), SourceExposure::Direct))
-                        .collect(),
-                ),
+        AgentProfileDocument {
+            tools: ToolSelectionDocument {
+                native: names
+                    .iter()
+                    .map(|name| ((*name).into(), SourceExposure::Direct))
+                    .collect(),
                 ..Default::default()
             },
             ..Default::default()
-        })
+        }
         .lower()
         .unwrap()
     }
@@ -808,7 +817,7 @@ mod tests {
         assert_eq!(named.tools, same_as_root.tools);
         assert_eq!(named.extensions, same_as_root.extensions);
         assert_eq!(
-            named.routes.native["subagent"].direct,
+            named.routes.native[crate::tools::native::AGENT_CONTROL_TOOL_NAMES[0]].direct,
             RouteStatus::OutOfScope
         );
         assert!(
@@ -938,15 +947,15 @@ mod tests {
             );
             let jobs = resolved.clone().retain_supervision(true, false);
             assert!(jobs.routes.native["job_kill"].reachable());
-            assert!(!jobs.routes.native["interrupt_agent"].reachable());
+            assert!(!jobs.routes.native["agent__stop"].reachable());
             let active = resolved.retain_supervision(false, true);
             for name in [
                 "job_list",
                 "job_output",
                 "job_kill",
-                "list_agents",
-                "wait_agent",
-                "interrupt_agent",
+                "agent__list",
+                "agent__answer",
+                "agent__stop",
             ] {
                 let route = active.routes.native[name];
                 assert_eq!(
@@ -958,7 +967,7 @@ mod tests {
                     mode != CodeMode::Direct
                 );
             }
-            for name in ["bash", "subagent", "send_message"] {
+            for name in ["bash", "agent__spawn", "agent__send"] {
                 assert!(!active.routes.native[name].reachable());
             }
         }
@@ -979,7 +988,7 @@ mod tests {
             .with_root_agents(std::slice::from_ref(&agent), &[agent.clone()].into())
         };
         let automatic = project(&root);
-        for name in ["bash", "job_list", "subagent"] {
+        for name in ["bash", "job_list", "agent__spawn"] {
             assert_eq!(automatic.routes.native[name].direct, RouteStatus::Allowed);
         }
         let child = resolve(
@@ -994,7 +1003,7 @@ mod tests {
             RouteStatus::MissingDependency
         );
         assert_eq!(
-            child.routes.native["subagent"].direct,
+            child.routes.native["agent__spawn"].direct,
             RouteStatus::OutOfScope
         );
     }
@@ -1165,11 +1174,12 @@ mod composition_tests {
     #[test]
     fn agent_controls_cannot_be_authored_in_root_or_named_profiles() {
         for control in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
-            let error = crate::local_runtime::agent_resources::parse(&format!(
-                "description = 'd'\ninstructions = 'i'\n[tools]\nnative = {{read = 'direct', '{control}' = 'direct'}}"
-            ))
-            .expect_err("an authored Agent control is invalid");
-            assert!(error.contains("automatic"), "{control}: {error}");
+            assert!(
+                crate::local_runtime::agent_resources::parse(&format!(
+                    "---\ndescription: Review\ncapabilities: [{control}]\n---\nReview code"
+                ))
+                .is_err()
+            );
             let mut document = crate::local_runtime::config::AgentProfileDocument::default();
             document.tools.native = [
                 ("read".into(), SourceExposure::Direct),
@@ -1186,12 +1196,15 @@ mod composition_tests {
     #[test]
     fn cfg273_delegation_composes_dispatcher_without_granting_child_tools() {
         let reviewer = SubagentName::parse("reviewer").unwrap();
-        let named = crate::local_runtime::agent_resources::parse("description = 'Review'\ninstructions = 'Review code'\n[tools]\nnative = {read = 'direct', grep = 'direct'}").unwrap();
+        let named = crate::local_runtime::agent_resources::parse(
+            "---\ndescription: Review\ncapabilities: [read]\n---\nReview code",
+        )
+        .unwrap();
         let catalog = crate::runtime::subagent::AgentCatalog::new([
             crate::runtime::subagent::NamedAgentDefinition::new(
                 reviewer.clone(),
                 named.lower().unwrap(),
-                "reviewer.toml".into(),
+                "reviewer.md".into(),
             )
             .unwrap(),
         ])
@@ -1203,7 +1216,10 @@ mod composition_tests {
         .into_iter()
         .map(|(definition, _)| definition)
         .collect::<Vec<_>>();
-        let root: AgentProfileDocument = toml::from_str("agents = ['reviewer']").unwrap();
+        let root = AgentProfileDocument {
+            agents: vec![reviewer.clone()],
+            ..crate::local_runtime::config::builtin_root_profile()
+        };
         let activation = crate::capabilities::AgentActivation {
             profile: root,
             admitted_agents: [reviewer].into(),
@@ -1270,11 +1286,8 @@ mod composition_tests {
             })
             .discover();
         let skills = SkillSnapshot::from_discovery(discovered);
-        let document = crate::local_runtime::agent_resources::parse(
-            "skills = ['review', 'missing']\n[tools]\nnative = {read = 'direct'}",
-        )
-        .unwrap();
-        let profile = document.lower().unwrap();
+        let mut profile = AgentProfileDocument::default().lower().unwrap();
+        profile.skills = AgentSkillSelection::Exact(vec!["review".into(), "missing".into()]);
         let tools = AvailableToolCatalog::metadata(
             crate::tools::native::definitions(
                 crate::tools::native::NativeToolPolicies::default(),
@@ -1382,16 +1395,10 @@ mod composition_tests {
             [] as [crate::runtime::agent_profile::AgentProfileDiagnostic; 0]
         );
 
-        let named = resolve_agent_profile(
-            &crate::local_runtime::agent_resources::parse(
-                "description = 'r'\ninstructions = 'i'\n\
-                     skills = ['legacy-java', 'backend-conventions']",
-            )
-            .unwrap()
-            .lower()
-            .unwrap(),
-            &authority,
-        );
+        let mut selected = AgentProfileDocument::default().lower().unwrap();
+        selected.skills =
+            AgentSkillSelection::Exact(vec!["legacy-java".into(), "backend-conventions".into()]);
+        let named = resolve_agent_profile(&selected, &authority);
         assert_eq!(named.skills, ["backend-conventions", "legacy-java"]);
         assert_eq!(
             named.diagnostics,
@@ -1405,15 +1412,8 @@ mod composition_tests {
             "Root selection must never delete a Skill from the generation catalog"
         );
 
-        let ineligible = resolve_agent_profile(
-            &crate::local_runtime::agent_resources::parse(
-                "description = 'r'\ninstructions = 'i'\nskills = ['internal-only']",
-            )
-            .unwrap()
-            .lower()
-            .unwrap(),
-            &authority,
-        );
+        selected.skills = AgentSkillSelection::Exact(vec!["internal-only".into()]);
+        let ineligible = resolve_agent_profile(&selected, &authority);
         assert_eq!(ineligible.skills, [] as [std::string::String; 0]);
         assert_eq!(
             ineligible.diagnostics,
@@ -1476,10 +1476,11 @@ mod composition_tests {
     }
     #[test]
     fn cfg273_known_builtin_unavailable_in_generation_is_suppressed() {
-        let document =
-            crate::local_runtime::agent_resources::parse("[tools]\nnative = {read = 'direct'}")
-                .unwrap();
-        let profile = document.lower().unwrap();
+        let mut profile = AgentProfileDocument::default().lower().unwrap();
+        profile
+            .tools
+            .native
+            .insert("read".into(), SourceExposure::Direct);
         let resolved = resolve_agent_profile(
             &profile,
             &AgentProfileAuthority {

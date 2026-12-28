@@ -79,8 +79,8 @@ pub fn classify_tool_kind(
         "schedule_view" | "schedule_list" => (BuiltinToolKind::ScheduleRead, None),
         "schedule_create" | "schedule_edit" => (BuiltinToolKind::ScheduleMutation, None),
         "job_list" | "job_output" => (BuiltinToolKind::JobObserve, None),
-        "job_kill" | "interrupt_agent" => (BuiltinToolKind::JobControl, None),
-        "list_agents" | "wait_agent" => (BuiltinToolKind::AgentObserve, None),
+        "job_kill" | "agent__stop" => (BuiltinToolKind::JobControl, None),
+        "agent__list" | "agent__answer" => (BuiltinToolKind::AgentObserve, None),
         _ => (BuiltinToolKind::ExternalOrDelegated, None),
     }
 }

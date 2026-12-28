@@ -29,6 +29,9 @@ pub fn subagent_ownership_event_id(subagent_id: &SubagentId) -> EventId {
     EventId::new(format!("subagent-committed-event:{subagent_id}"))
 }
 
+/// Native lifetime of a child activation, before any ancestor cap.
+pub const ACTIVATION_LIFETIME: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+
 /// The durable ownership fact of one subagent child (Issue #60).
 ///
 /// The fact carries exactly the identity a restart needs — the subagent,
@@ -82,6 +85,7 @@ pub fn ownership_event(
         event: RuntimeEvent::SubagentOwnershipCommitted {
             parent_agent_id: parent_agent_id.clone(),
             admitted_authority: None,
+            expires_at: timestamp + ACTIVATION_LIFETIME,
             subagent_id: subagent_id.clone(),
             child_agent_id: child_agent_id.clone(),
             child_conversation_id: child_conversation_id.clone(),
@@ -112,7 +116,7 @@ pub fn terminal_message_id(subagent_id: &SubagentId) -> MessageId {
     MessageId::new(format!("subagent-{subagent_id}-terminal"))
 }
 
-pub(crate) fn archive_guidance(report: &ChildReport) -> Option<UserContentBlock> {
+pub fn archive_guidance(report: &ChildReport) -> Option<UserContentBlock> {
     let archive = report.archive.as_ref()?;
     let continuation = archive.client_path.as_ref().map_or_else(
         || "The full report was archived, but the Execution Client did not confirm a readable file.".to_owned(),

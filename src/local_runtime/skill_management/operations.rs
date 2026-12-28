@@ -785,31 +785,6 @@ fn mutate_bound_skill(endpoint: &LocalExecutionEndpoint, mutation: TreeMutation)
     })
 }
 
-fn bound_skill_copy_selection(
-    manager: &UserConfigManager,
-    endpoint: &LocalExecutionEndpoint,
-    name: &str,
-) -> Result<(), SettingsError> {
-    use crate::local_runtime::{agent_resources, resource_directory::BoundDefinitions};
-    let root = manager.resource_root(&SourceTarget::User).join("agents");
-    let captured =
-        BoundDefinitions::capture_agents(endpoint).map_err(|_| SettingsError::Invalid)?;
-    let (global, _) =
-        agent_resources::load_authorized(None, &root).map_err(|_| SettingsError::Invalid)?;
-    let (project, _) = agent_resources::load(Some(endpoint.workspace()), &root, Some(&captured))
-        .map_err(|_| SettingsError::Invalid)?;
-    let selected = global
-        .definitions()
-        .chain(project.definitions())
-        .any(|agent| agent.skills().iter().any(|selected| selected == name));
-    if selected {
-        return Err(SettingsError::TransferRejected(
-            TransferRejection::NameEnabled,
-        ));
-    }
-    Ok(())
-}
-
 impl UserConfigManager {
     #[allow(clippy::too_many_lines)]
     pub(in crate::local_runtime) fn transfer_bound_skill(
@@ -902,9 +877,6 @@ impl UserConfigManager {
                     TransferRejection::NameTaken,
                 ));
             }
-        }
-        if !moving {
-            bound_skill_copy_selection(self, endpoint, destination_name)?;
         }
         let missing = || SettingsError::Conflict {
             scope: from,
@@ -1543,21 +1515,6 @@ impl UserConfigManager {
                 return Err(SettingsError::TransferRejected(
                     TransferRejection::NameTaken,
                 ));
-            }
-            if !moving {
-                let (agents, _) = crate::local_runtime::agent_resources::load_authorized(
-                    target.workspace(),
-                    &self.resource_root(&SourceTarget::User).join("agents"),
-                )
-                .map_err(|_| SettingsError::Invalid)?;
-                let named_selected = agents
-                    .definitions()
-                    .any(|agent| agent.skills().iter().any(|selected| selected == name));
-                if named_selected {
-                    return Err(SettingsError::TransferRejected(
-                        TransferRejection::NameEnabled,
-                    ));
-                }
             }
         }
         Ok(())

@@ -439,11 +439,13 @@ pub fn own_normal_subagent_with_workspace(
         RuntimeEvent::SubagentOwnershipCommitted {
             parent_agent_id: rustx_types::runtime::identity::AgentId::new("agent-parent"),
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             subagent_id: subagent_id.clone(),
             child_agent_id: child_agent_id.clone(),
             child_conversation_id: child_conversation_id(subagent_id.as_str()),
             task_name: Some(test_task_name()),
             origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-sub"),
                 },
@@ -563,6 +565,7 @@ pub fn workflow_terminal_fixture(
                 RuntimeEvent::SubagentOwnershipCommitted {
                     parent_agent_id: rustx_types::runtime::identity::AgentId::new("agent-parent"),
                     admitted_authority: None,
+                    expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
                     subagent_id: subagent_id.clone(),
                     child_agent_id: child_agent_id.clone(),
                     child_conversation_id: child_conversation_id(subagent_id.as_str()),

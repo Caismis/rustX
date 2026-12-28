@@ -283,7 +283,7 @@ impl Writer {
     pub(crate) async fn publish_report(
         scope: &SessionExecutionScope,
         conversation: &ConversationId,
-        text: &str,
+        reader: crate::durable::artifacts::ArtifactReadHandle,
     ) -> Result<PathBuf, String> {
         let cancellation = ExecutionCancellation::detached(
             CancellationSignal::new(),
@@ -295,7 +295,14 @@ impl Writer {
             &cancellation,
             ContentFormat::NormalizedUtf8V1,
         )?;
-        writer.append(text.as_bytes()).await?;
+        let mut offset = 0;
+        while offset < reader.len {
+            let bytes = reader
+                .read_range(offset, crate::durable::artifacts::seal::CHUNK)
+                .map_err(|error| error.to_string())?;
+            offset += bytes.len() as u64;
+            writer.append(&bytes).await?;
+        }
         writer.finish().await
     }
 

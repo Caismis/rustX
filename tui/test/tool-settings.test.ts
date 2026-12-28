@@ -25,8 +25,7 @@ function root(): AgentInspection {
 async function editor() {
   const h = await harness();
   const main = root();
-  const profile = { instructions: 'Check the report', description: 'Reviewer', skills: ['layout'], timeout_seconds: '0.321',
-    tools: { native: { edit: 'direct' as const } } };
+  const profile = { instructions: 'Check the report', description: 'Reviewer' };
   const source: SourceSettings = {
     target: { kind: 'workspace', directory: '/work' }, user_resource_root: '/user', runtime_root: '/run',
     process_policy_impacts: {}, resource_revisions: {}, absent_resource_revision: 'absent', provenance: {}, repair_sequence: '0',
@@ -35,6 +34,7 @@ async function editor() {
     workspace_mcp: { path: '/work/mcp', revision: 'wm', authored: { notes: {
       definition: { type: 'stdio', command: 'notes' }, retained_env: ['KEY'], retained_headers: [],
     } } },
+    builtin_agents: [{ name: 'explore', profile: { ...profile, capabilities: ['read'] } }],
     agents: [{ scope: 'workspace', name: 'reviewer', source: { path: '/work/agent', revision: 'a', authored: profile } }],
     prospective_resources: { main, agents: {}, workflows: {}, skills: [], sources: {}, definitions: [], resource_diagnostics: [], skill_diagnostics: [] },
   };
@@ -47,35 +47,15 @@ async function editor() {
   return { run, writes, main, profile, source };
 }
 
-it('copies a detached selection into a Profile draft without delegation or authority', async () => {
-  const { run, writes, main, profile } = await editor();
-  const preview = await run('agent', 'reviewer', 'copy', 'root');
-  assert.equal(preview.kind, 'inspect');
-  assert.match(preview.body, /omits Goal/);
-  assert.equal(writes.length, 0);
-  main.tool_selection.native!.read = 'disabled';
-  await run('agent', 'reviewer', 'save');
-  assert.deepEqual(writes, [{ revision: 'a', mutation: { kind: 'agent', name: 'reviewer', authored: { ...profile,
-    tools: { mode: 'code_only', native: { read: 'direct' }, sources: main.tool_selection.sources },
-  } } }]);
-});
-
-it('keeps the global mode and clears Todo across presets and rejects Root-only grants', async () => {
-  for (const action of ['clear', 'readonly']) {
-    const { run, writes, profile } = await editor();
-    for (const edit of [['derived', 'agents', 'direct'], ['native', 'goal', 'direct'], ['native', 'scheduler', 'direct'], ['native', 'job_kill', 'direct']]) {
-      await assert.rejects(run('agent', 'reviewer', ...edit));
-    }
-    await run('agent', 'reviewer', 'copy', 'root');
-    const draft = await run('agent', 'reviewer', action);
-    assert.equal(draft.kind, 'inspect');
-    assert.match(draft.body, /Code Mode · code_only · Todo · disabled/);
+it('keeps built-in roles immutable and separates inherited, empty and read-only selections', async () => {
+  const { run, writes, profile } = await editor();
+  await assert.rejects(run('agent', 'explore', 'clear'), /read-only/);
+  for (const action of ['clear', 'readonly', 'inherit']) {
+    await run('agent', 'reviewer', action);
     await run('agent', 'reviewer', 'save');
-    const native = action === 'clear' ? {} : { read: 'direct', grep: 'direct', find: 'direct', ls: 'direct' };
-    assert.deepEqual(writes, [{ revision: 'a', mutation: { kind: 'agent', name: 'reviewer', authored: {
-      ...profile, tools: { mode: 'code_only', native, sources: {} },
-    } } }]);
   }
+  assert.deepEqual(writes, [{ ...profile, capabilities: [] }, { ...profile, capabilities: ['read'] }, profile]
+    .map(authored => ({ revision: 'a', mutation: { kind: 'agent', name: 'reviewer', authored } })));
 });
 
 it('rejects Root routes and writes MCP selection, pause and resource access with the server revision', async () => {
@@ -129,12 +109,34 @@ it('reads frozen routes and committed declarations without probing a pending MCP
   assert.equal(h.transport.log.count('mcp/probe'), 0);
 });
 
-it('rejects root skill membership without writing while keeping profile skills editable', async () => {
+it('rejects raw tool or skill membership edits without writing', async () => {
   const { run, writes } = await editor();
-  await assert.rejects(run('root', 'skills', 'none'));
-  await assert.rejects(run('root', 'skills', 'inherit'));
+  for (const target of [['root'], ['agent', 'reviewer']]) {
+    await assert.rejects(run(...target, 'skills', 'none'));
+    await assert.rejects(run(...target, 'native', 'bash', 'direct'));
+  }
   assert.equal(writes.length, 0);
-  await run('agent', 'reviewer', 'skills', 'none');
+});
+
+it('a capability draft preserves the role text and commits once against the original revision', async () => {
+  const { run, profile, writes } = await editor();
+  await run('agent', 'reviewer', 'readonly');
+  await run('agent', 'reviewer', 'capabilities', 'terminal', 'background');
+  await run('agent', 'reviewer', 'capabilities', 'edit');
+  assert.equal(writes.length, 0);
   await run('agent', 'reviewer', 'save');
-  assert.equal(writes[0]?.mutation.kind, 'agent');
+  assert.deepEqual(writes, [{ revision: 'a', mutation: { kind: 'agent', name: 'reviewer', authored: { ...profile, capabilities: ['edit'] } } }]);
+  await assert.rejects(run('agent', 'reviewer', 'save'), /No matching draft/);
+});
+
+it('invalid selections and stale drafts cannot overwrite a role', async () => {
+  const { run, source, writes } = await editor();
+  for (const invalid of ['capabilities background', 'capabilities read read', 'capabilities bash', 'mode hybrid', 'skills all', 'time on']) {
+    await assert.rejects(run('agent', 'reviewer', ...invalid.split(' ')));
+  }
+  await run('agent', 'reviewer', 'clear');
+  source.agents[0]!.source.revision = 'changed';
+  await assert.rejects(run('agent', 'reviewer', 'readonly'), /stale draft/);
+  await run('agent', 'reviewer', 'discard');
+  assert.deepEqual(writes, []);
 });

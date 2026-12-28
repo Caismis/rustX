@@ -11,7 +11,7 @@ use crate::local_runtime::{
 use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
 use crate::runtime::capability_inspection::{AgentIdentity, AgentInspection, CapabilityInspection};
 use crate::runtime::resources::ManagedPythonCatalog;
-use crate::runtime::subagent::{AgentCatalog, SubagentInvocationOverride, SubagentName};
+use crate::runtime::subagent::{AgentCatalog, SubagentName};
 use crate::runtime::workflow::WorkflowCatalog;
 use crate::skills::SkillSnapshot;
 use crate::tools::mcp::McpServerBindings;
@@ -57,11 +57,10 @@ impl ProfileMetadata {
     pub(in crate::local_runtime) fn inspect_child(
         &self,
         name: &SubagentName,
-        selection: &SubagentInvocationOverride,
     ) -> Option<AgentInspection> {
         let definition = self.agents.get(name)?;
         let resolved = resolve_agent_profile(
-            &selection.effective_profile(definition),
+            definition.profile(),
             &AgentProfileAuthority {
                 tools: &self.inputs.catalog,
                 availability: &self.inputs.availability,
@@ -72,7 +71,8 @@ impl ProfileMetadata {
         );
         let mut projection = AgentInspection::from_resolved(&resolved, &self.skills);
         projection.identity = AgentIdentity::Named(name.clone());
-        projection.source = Some(definition.instructions_source().to_path_buf());
+        projection.source =
+            (!name.is_builtin()).then(|| definition.instructions_source().to_path_buf());
         projection.bind_policies(Some(&self.config), &self.plugins, &self.python);
         Some(projection)
     }
@@ -110,7 +110,7 @@ impl ProfileMetadata {
         inspection.bind_policies(&self.config, &self.plugins, &self.python);
         for definition in self.agents.definitions() {
             let name = definition.name();
-            if let Some(agent) = self.inspect_child(name, &SubagentInvocationOverride::default()) {
+            if let Some(agent) = self.inspect_child(name) {
                 inspection.agents.insert(name.clone(), agent);
             }
         }
@@ -181,6 +181,7 @@ impl UserConfigManager {
         let mut discovery = self.discover_skills(workspace)?;
         discovery.admit_plugin_packages(plugin_skill_packages(catalogs, bindings));
         let skills = SkillSnapshot::from_discovery(discovery);
+        agent_resources::selection::resolve_root_sources(&mut config, &plugins, &python).ok()?;
         let context = agent_resources::selection::ResourceContext {
             config: &config,
             skills: &skills,
@@ -189,10 +190,10 @@ impl UserConfigManager {
         let (mut agents, _) =
             agent_resources::load_scoped(workspace, &root.join("agents"), None, Some(&context))
                 .ok()?;
-        let plugin_agents = bindings
+        bindings
             .mount_agents(catalogs, &context, &mut agents, &mut Vec::new())
             .ok()?;
-        config.agent.agents.extend(plugin_agents);
+        config.agent.agents = agents.names().into_iter().cloned().collect();
         let inputs = MetadataAdmission::compose(&config, &agents, &workflows, &python, &plugins);
         workflows.admit_metadata(
             &inputs.catalog,

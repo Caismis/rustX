@@ -28,7 +28,7 @@ import type { ExtensionFamily } from './projection';
  * provider    resolved   config/provider                 (not a selection)
  * model       resolved   config/model                    config/root_model
  * mcp         native     mcp                             mcp
- * agent       native     agent                           config/agents
+ * agent       native     agent                           none
  * skill       native     none                            none
  * workflow    native     none                            config/workflows
  * python      native     none                            none
@@ -53,7 +53,7 @@ export interface ResourceCapability {
   /** The `rustx.toml` semantic unit that makes this family available to the
    * root/default Agent, or `none` when the family has no selection concept.
    * It is always an independent mutation from `authoring`. */
-  readonly selection: 'mcp' | 'agents' | 'workflows' | 'none';
+  readonly selection: 'mcp' | 'workflows' | 'none';
   /** Native reports a preparation/runtime status for identities of this family. */
   readonly preparation: boolean;
   /** Native reports per-identity diagnostics for this family. */
@@ -62,7 +62,7 @@ export interface ResourceCapability {
 
 const capabilities: Readonly<Record<ExtensionFamily, ResourceCapability>> = {
   mcp: { family: 'mcp', inventory: 'native', authoring: 'mcp', selection: 'mcp', preparation: true, diagnostics: true },
-  agent: { family: 'agent', inventory: 'native', authoring: 'agent', selection: 'agents', preparation: false, diagnostics: true },
+  agent: { family: 'agent', inventory: 'native', authoring: 'agent', selection: 'none', preparation: false, diagnostics: true },
   skill: { family: 'skill', inventory: 'native', authoring: 'none', selection: 'none', preparation: false, diagnostics: true },
   workflow: { family: 'workflow', inventory: 'native', authoring: 'none', selection: 'workflows', preparation: true, diagnostics: true },
   managed_python: { family: 'managed_python', inventory: 'native', authoring: 'none', selection: 'none', preparation: true, diagnostics: true },

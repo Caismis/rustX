@@ -1,51 +1,35 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useId, useRef } from 'react';
 import clsx from 'clsx';
-import type { NamedAgentProfileDocument, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v105';
-import type { AppServerClient } from '../../../client/app-server';
+import type { NamedAgentProfileDocument, SourceSettings } from '../../../../../protocol/app-server/v105';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Switch } from '@/components/ui/switch';
-import { ChevronRightIcon, SlidersHorizontalIcon, WrenchIcon } from 'lucide-react';
 import { Textarea } from '@/components/ui/textarea';
-import { catalogCss } from '../../../presentation/catalog/catalogCss';
-import { IconPicker } from '../../../presentation/primitives/IconPicker';
 import { SettingsBackButton, SettingsPageShell } from '../../../presentation/settings/SettingsPageShell';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 import { DefinitionNotice, PageTransactionFooter, UnitOutcomeNotice, UnitReset, usePageTransaction, useUnitEditing } from '../../settings/forms/bridge';
-import { SecondsField } from '../../settings/forms/controls';
 import { useNavigationGuard } from '../../settings/forms/guard';
-import { Choice, ConfirmAction } from '../../settings/primitives/aria';
-import { AgentModelOptions, ModelProfileChoice, type ModelProfiles } from '../../settings/models/ModelsPage';
+import { ConfirmAction } from '../../settings/primitives/aria';
 import { SettingsNotice } from '../../settings/SettingsFeedback';
 import { SettingsScopeMenu } from '../../settings/SettingsScopeMenu';
 import type { SettingsTarget } from '../../settings/projection';
 import type { ProductHostWorkspaces } from '../../../../shared/workspaces/host';
 import { extensionEntries } from '../shared/inventory';
-import type { McpCatalog } from '../../tool-catalog';
 import { subagentsCss } from './subagentsCss';
-import { InstanceTools } from '../../settings/tools/InstanceTools';
-import { EffectiveTools } from '../../settings/tools/EffectiveTools';
-import { AgentResources } from './AgentResources';
-import { AgentIcon } from './AgentIcon';
+import { CapabilityEditor } from './Capabilities';
 
-export type AgentDraft = NamedAgentProfileDocument & { name?: string };
+export type AgentDraft = NamedAgentProfileDocument & { filename?: string };
 
 interface Props {
   source: SourceSettings; target: SettingsTarget; host?: ProductHostWorkspaces; name?: string;
-  models: string[]; profiles: ModelProfiles; initialDraft?: AgentDraft;
-  client?: AppServerClient; executionSession?: string; discover?: boolean; editable?: boolean;
-  mcpCatalog?: McpCatalog;
-  listingAuthority?: string;
-  openPermissions?: (name: string, owner: SourceScope) => void;
+  initialDraft?: AgentDraft; editable?: boolean;
   onScopeChange?: (target: SettingsTarget, draft: AgentDraft) => void;
   onClose: () => void;
 }
 
 export function AgentEditor({
-  source, target, host, name, models, profiles, initialDraft, client, executionSession,
-  discover = true, editable = true, mcpCatalog, listingAuthority, openPermissions, onScopeChange, onClose,
+  source, target, host, name, initialDraft, editable = true, onScopeChange, onClose,
 }: Props) {
   const tx = useTranslation();
   const scope = target.kind;
@@ -56,11 +40,12 @@ export function AgentEditor({
     draftKey: creating ? 'create-subagent' : undefined,
     authoredPresent: current !== undefined,
     authored: current?.source.authored ?? undefined,
-    blank: initialDraft ?? {},
+    blank: initialDraft ?? { description: '', instructions: '' },
     revision: current?.source.revision ?? source.absent_resource_revision,
     mutation: value => {
-      const { name: draftName, ...authored } = value ?? {};
-      return { kind: 'agent', name: name ?? draftName?.trim() ?? '', authored: value === null ? null : authored };
+      if (!value) return { kind: 'agent', name: name ?? '', authored: null };
+      const { filename, ...authored } = value;
+      return { kind: 'agent', name: name ?? filename ?? '', authored };
     },
   });
   const form = useRef<HTMLFormElement>(null);
@@ -70,68 +55,54 @@ export function AgentEditor({
   const guard = useNavigationGuard();
   const close = () => guard.guard(onClose);
   const value = unit.displayed;
-  const identity = name ?? value.name?.trim() ?? '';
+  const identity = name ?? value.filename ?? '';
   const validationId = useId();
   const promptId = useId();
-  const resourcesButton = useRef<HTMLButtonElement>(null);
-  const advancedButton = useRef<HTMLButtonElement>(null);
-  const [section, setSection] = useState<'profile' | 'capabilities' | 'advanced'>('profile');
-  const [openedCapabilities, setOpenedCapabilities] = useState(false);
-  const [openedAdvanced, setOpenedAdvanced] = useState(false);
   const invalid = creating && !/^[a-z][a-z0-9_-]{0,63}$/.test(identity);
   const duplicate = creating && !!identity && (
+    source.builtin_agents.some(agent => agent.name === identity) ||
     source.agents.some(agent => agent.name === identity) ||
     extensionEntries(source, scope, 'agent').some(entry => entry.name === identity)
   );
   const nameError = duplicate ? tx('resources:subagents.duplicate')
-    : invalid && value.name ? tx('resources:subagents.name-help') : undefined;
+    : invalid && value.filename ? tx('resources:subagents.name-help') : undefined;
   const busy = unit.busy || unit.awaitingObservation;
   const restoring = scope === 'workspace' && !!unit.shadowed;
   const title = tx(creating ? 'resources:subagents.new' : 'resources:subagents.edit');
-  const resources = tx('resources:subagents.editor.resources');
-  const advanced = tx('resources:subagents.editor.advanced');
-  const inherited = Object.values(value.inherit ?? {}).filter(Boolean).length;
-  const navigate = (next: typeof section) => {
-    setSection(next);
-    if (next === 'advanced') setOpenedAdvanced(true);
-    if (next === 'capabilities') setOpenedCapabilities(true);
-    const trigger = section === 'advanced' ? advancedButton : resourcesButton;
-    requestAnimationFrame(() => {
-      if (next === 'profile') trigger.current?.focus();
-      else {
-        form.current?.focus();
-        form.current?.scrollIntoView?.({ block: 'start' });
-      }
-    });
-  };
   const formName = creating ? title : tx('settings:extension-detail.agent-value', { p0: name ?? '' });
   const canSubmit = editable && unit.admitted && !busy && !unit.reviewNeeded;
-  const saveable = canSubmit && !invalid && !duplicate;
-  const discardRef = useRef(unit.discard);
-  discardRef.current = unit.discard;
+  const currentUnit = useRef(unit);
+  currentUnit.current = unit;
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  const transferred = useRef(initialDraft);
+  const registerForm = useCallback((element: HTMLFormElement | null) => {
+    if (!element) return;
+    form.current = element;
+    // Bind a carried draft once to the destination's revision. A refresh must never reapply it.
+    const draft = transferred.current;
+    transferred.current = undefined;
+    if (creating && draft && !currentUnit.current.draft &&
+      (draft.filename || draft.name || draft.description || draft.instructions || draft.capabilities)) {
+      currentUnit.current.edit(draft);
+    }
+    const unregister = setLocal?.(
+      false,
+      undefined,
+      creating ? () => { currentUnit.current.discard(); closeRef.current(); } : undefined,
+      () => {
+        if (!canSubmit) return false;
+        if (element.checkValidity()) return true;
+        requestAnimationFrame(() => element.reportValidity());
+        return false;
+      },
+    );
+    return () => { form.current = null; unregister?.(); };
+  }, [setLocal, creating, canSubmit]);
 
-  useEffect(() => setLocal?.(
-    false,
-    undefined,
-    creating ? () => { discardRef.current(); closeRef.current(); } : undefined,
-    () => {
-      if (!saveable || !form.current) return false;
-      if (form.current.checkValidity()) return true;
-      requestAnimationFrame(() => form.current?.reportValidity());
-      return false;
-    },
-  ), [setLocal, creating, saveable]);
-
-  const model = value.model ?? undefined;
-  const modelChoices = [...new Set([...models, ...(model?.model ? [model.model] : [])])];
   const update = (changes: Partial<AgentDraft>) => unit.edit({ ...value, ...changes });
-  const guidance = value.agents_md ?? {};
-  const time = value.context?.time;
-  const zone = time?.timezone ?? source.resolved?.agent?.context?.time?.timezone ?? 'UTC';
-  const resourceScope = unit.definition === 'inherited' ? 'user' : scope;
-
+  const path = current?.source.path ?? (unit.definition === 'inherited'
+    ? source.agents.find(agent => agent.scope === 'user' && agent.name === name)?.source.path : undefined);
   const footerLeading = (
     <>
       {unit.authoredPresent && (
@@ -194,22 +165,8 @@ export function AgentEditor({
       bodyDisabled={!editable || busy}
       breadcrumb={(
         <>
-          {section === 'profile'
-            ? <SettingsBackButton label={tx('resources:subagents.title')} onClick={close} />
-            : <SettingsBackButton label={name ?? title} onClick={() => navigate('profile')} />}
-          <div className="flex items-center gap-3">
-            {section === 'profile' && (
-              <IconPicker value={value.icon ?? ''} onChange={icon => update({ icon })}
-                disabled={!editable || busy || !unit.writable} label={tx('resources:subagents.choose-icon')}
-                onReset={() => update({ icon: undefined })}
-                className={clsx(catalogCss.fileTile, subagentsCss.editorIcon)}>
-                <AgentIcon className="text-primary" icon={value.icon} size={18} />
-              </IconPicker>
-            )}
-            <h1 className="text-2xl font-semibold wrap-anywhere">
-              {section === 'profile' ? name ?? title : section === 'advanced' ? advanced : resources}
-            </h1>
-          </div>
+          <SettingsBackButton label={tx('resources:subagents.title')} onClick={close} />
+          <h1 className="text-2xl font-semibold wrap-anywhere">{name ?? title}</h1>
         </>
       )}
       toolbar={<div className="pt-10">{scopeControl}</div>}
@@ -218,7 +175,7 @@ export function AgentEditor({
       <div className={subagentsCss.editor}>
         <UnitReset.Provider value={unit.resets}>
           <form
-            ref={form}
+            ref={registerForm}
             tabIndex={-1}
             aria-label={formName}
             aria-busy={busy}
@@ -229,117 +186,38 @@ export function AgentEditor({
           >
             {(unit.definition === 'inherited' || unit.definition === 'overriding' || unit.unparsed) && <DefinitionNotice unit={unit} />}
             <SettingsNotice text={current?.source.diagnostic ?? undefined} />
-            <div hidden={section !== 'profile'}>
-              <fieldset className={subagentsCss.section} disabled={!unit.writable}>
-                <div className={subagentsCss.identity}>
-                  <div className="min-w-0">
-                    <label className={subagentsCss.fieldLabel}>
-                      {tx('resources:subagents.name')}
-                      <Input
-                        value={name ?? value.name ?? ''}
-                        readOnly={!creating}
-                        maxLength={64}
-                        spellCheck={false}
-                        aria-invalid={nameError ? true : undefined}
-                        aria-describedby={nameError ? validationId : undefined}
-                        onChange={event => update({ name: event.target.value })}
-                      />
-                    </label>
-                    {nameError && <span id={validationId} className={subagentsCss.validation}>{nameError}</span>}
-                  </div>
-                  <Choice
-                    label={tx('settings:models-page.model')}
-                    value={model?.model ?? ''}
-                    options={[['', tx('resources:subagents.inherit-model')], ...modelChoices.map(id => [id, id] as const)]}
-                    onChange={id => {
-                      const { profile: _profile, ...rest } = model ?? {};
-                      update({ model: id ? { ...rest, model: id } : null });
-                    }}
-                  />
-                  {model?.model && (
-                    <ModelProfileChoice
-                      label={tx('settings:models-page.profile')}
-                      profile={model.profile}
-                      profiles={profiles[model.model] ?? []}
-                      onChange={profile => {
-                        const { profile: _profile, ...rest } = model;
-                        update({ model: profile ? { ...rest, profile } : rest });
-                      }}
-                    />
-                  )}
+            <fieldset className={subagentsCss.section} disabled={!unit.writable}>
+              <div className={subagentsCss.identity}>
+                <div className="min-w-0">
+                  <label className={subagentsCss.fieldLabel}>
+                    {tx('resources:subagents.filename')}
+                    <Input value={name ?? value.filename ?? ''} required readOnly={!creating}
+                      ref={field => { field?.setCustomValidity(nameError ?? ''); }} maxLength={64} spellCheck={false} autoCapitalize="none" className="font-mono"
+                      aria-invalid={nameError ? true : undefined} aria-describedby={nameError ? validationId : undefined}
+                      onChange={event => update({ filename: event.target.value })} />
+                  </label>
+                  {nameError && <span id={validationId} className={subagentsCss.validation}>{nameError}</span>}
                 </div>
                 <label className={subagentsCss.fieldLabel}>
-                  {tx('resources:subagents.editor.when')}
-                  <Input value={value.description ?? ''} onChange={event => update({ description: event.target.value })} />
+                  {tx('resources:subagents.display-name')}
+                  <Input value={value.name ?? ''} onChange={event => update({ name: event.target.value || undefined })} />
                 </label>
-                <div className={subagentsCss.prompt}>
-                  <label htmlFor={promptId} className={subagentsCss.fieldLabel}>{tx('resources:subagents.editor.instructions')}</label>
-                  <Textarea id={promptId} rows={5} className="min-h-[120px]"
-                    value={value.instructions ?? ''} onChange={event => update({ instructions: event.target.value })} />
-                </div>
-              </fieldset>
-              <div className="mt-4">
-                <Button ref={resourcesButton} type="button" variant="ghost" className={subagentsCss.link}
-                  aria-label={resources} onClick={() => navigate('capabilities')}>
-                  <WrenchIcon aria-hidden="true" />{resources}
-                  <span className="ml-auto truncate text-muted-foreground">{tx('resources:subagents.editor.inherited', { count: inherited })}</span>
-                  <ChevronRightIcon aria-hidden="true" />
-                </Button>
-                <Button ref={advancedButton} type="button" variant="ghost" className={subagentsCss.link}
-                  aria-label={advanced} onClick={() => navigate('advanced')}>
-                  <SlidersHorizontalIcon aria-hidden="true" />{advanced}
-                  <span className="ml-auto truncate text-muted-foreground">{value.timeout_seconds
-                    ? tx('resources:subagents.editor.seconds', { seconds: value.timeout_seconds })
-                    : tx('resources:subagents.editor.timeout')}</span>
-                  <ChevronRightIcon aria-hidden="true" />
-                </Button>
               </div>
-            </div>
-            <div hidden={section !== 'capabilities'}>
-              {openedCapabilities && <fieldset className={subagentsCss.fields} disabled={!unit.writable}>
-                <AgentResources initialDraft={initialDraft} savedProfile={name} source={source} scope={resourceScope} value={value} change={update} client={client}
-                  executionSession={executionSession} active={discover && section === 'capabilities'}
-                  mcpCatalog={discover && unit.writable ? mcpCatalog : undefined} listingAuthority={listingAuthority}
-                  openPermissions={openPermissions && ((server, owner) => guard.guard(() => openPermissions(server, owner)))}
-                  disabled={!unit.writable || busy || !editable} />
-                {name && <EffectiveTools inspection={source.prospective_resources?.agents[name]} mode={source.prospective_approval_mode} />}
-                {name && client && <InstanceTools client={client} profile={name}
-                  directory={source.target.kind === 'workspace' ? source.target.directory : undefined} />}
-              </fieldset>}
-            </div>
-            <div hidden={section !== 'advanced'}>
-              {openedAdvanced && <fieldset className={subagentsCss.section} disabled={!unit.writable} onInvalid={() => setSection('advanced')}>
-                <fieldset className={subagentsCss.featureGroup}>
-                  <legend className={subagentsCss.featureLegend}>{tx('settings:tools-page.context')}</legend>
-                  <div className={subagentsCss.identity}>
-                    <Choice label={tx('resources:subagents.editor.time')} value={time == null ? 'inherit' : time.enabled ? 'on' : 'off'}
-                      options={[
-                        ['inherit', tx('resources:subagents.grants.inherit')],
-                        ['on', tx('resources:subagents.grants.on')],
-                        ['off', tx('resources:subagents.grants.off')],
-                      ]}
-                      onChange={next => update({ context: next === 'inherit' ? undefined
-                        : { time: next === 'on' ? { enabled: true, timezone: zone } : { enabled: false } } })} />
-                    {time?.enabled && <Choice label={tx('resources:subagents.editor.zone')} value={time.timezone ?? 'UTC'}
-                      options={[...new Set(['UTC', time.timezone ?? 'UTC', ...Intl.supportedValuesOf('timeZone')])].map(id => [id, id] as const)}
-                      onChange={timezone => update({ context: { time: { enabled: true, timezone } } })} />}
-                  </div>
-                </fieldset>
-                <div className={subagentsCss.settingRow}>
-                  <span>{tx('resources:subagents.inject-guidance')}</span>
-                  <Switch
-                    aria-label={tx('resources:subagents.inject-guidance')}
-                    checked={guidance.inherit ?? true}
-                    onCheckedChange={inherit => update({ agents_md: { ...guidance, inherit } })}
-                  />
-                </div>
-                {model && <AgentModelOptions value={model} change={next => update({ model: next })} models={models} profiles={profiles} />}
-                <div className="max-w-[220px]">
-                  <SecondsField profile label={tx('settings:extension-detail.child-timeout-seconds')} value={value.timeout_seconds}
-                    change={seconds => update({ timeout_seconds: seconds || null })} />
-                </div>
-              </fieldset>}
-            </div>
+              <code className="text-[13px] text-muted-foreground wrap-anywhere">{path ?? /* i18n-raw: native role path */ `.agents/agents/${identity || "…"}.md`}</code>
+              <label className={subagentsCss.fieldLabel}>
+                {tx('resources:subagents.editor.when')}
+                <Input required pattern=".*\S.*" value={value.description} onChange={event => update({ description: event.target.value })} />
+              </label>
+              <div className={subagentsCss.prompt}>
+                <label htmlFor={promptId} className={subagentsCss.fieldLabel}>{tx('resources:subagents.editor.instructions')}</label>
+                <Textarea id={promptId} required rows={6}
+                  ref={field => { field?.setCustomValidity(value.instructions.trim() ? '' : tx('resources:subagents.instructions-required')); }} className="min-h-[120px] font-mono text-[13px]"
+                  value={value.instructions} onChange={event => update({ instructions: event.target.value })} />
+              </div>
+              <span className="text-sm text-muted-foreground">{tx('resources:subagents.inherit-model')}</span>
+              <CapabilityEditor value={value.capabilities} disabled={!unit.writable || busy || !editable}
+                change={capabilities => update({ capabilities })} />
+            </fieldset>
             <UnitOutcomeNotice title={formName} outcome={unit.outcome} />
             <SettingsNotice text={unit.reviewNeeded && unit.outcome.kind !== 'conflict' ? tx(unit.committed && !unit.draft ? 'settings:forms.committed-changed-elsewhere' : 'settings:forms.changed-elsewhere') : undefined} />
           </form>

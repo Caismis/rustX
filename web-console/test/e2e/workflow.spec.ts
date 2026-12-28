@@ -15,7 +15,7 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
   let session: string | undefined;
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   const workflowPath = join(fixture.workspaceA, '.agents/workflows/review_pr.yaml');
-  const agentPath = join(fixture.workspaceA, '.agents/agents/reviewer.toml');
+  const agentPath = join(fixture.workspaceA, '.agents/agents/reviewer.md');
   const original = readFileSync(workflowPath, 'utf8');
   const prefix = `${original}\n#`;
   const workflow = prefix + 'x'.repeat(16_777_216 - Buffer.byteLength(prefix));
