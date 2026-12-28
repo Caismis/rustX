@@ -4521,7 +4521,7 @@
         "Harness attachment identity and storage"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "93ff8e63752ed3ac72b5ff7619ee99923a5784ee0f3cc020f3c87f465ffe00d8",
+      "local_sha256": "5620cc356c8f66a0d5728ca727121dabf811d07906e2f9fff893aa6c2f60215c",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/ChatView.tsx",

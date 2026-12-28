@@ -1,5 +1,5 @@
 import { act, cleanup, render } from '@testing-library/react';
-import { useLayoutEffect } from 'react';
+import { createRef, useLayoutEffect } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ChatViewport } from '../src/presentation/layout/ChatViewport';
 
@@ -261,4 +261,29 @@ it('preserves detached scroll across resetKey and memoryKey switches without unm
   view.rerender(tree('s:c1:replay', 's:c1'));
   expect(port.scrollTop).toBe(1900);
   expect(view.queryByRole('button', { name: 'Latest' })).toBeNull();
+});
+
+it('lands a long final turn at the prompt and leaves the bottom action independent', () => {
+  const ref = createRef<ChatViewport>();
+  const active = vi.fn();
+  const ui = render(<div data-testid="port" data-conversation-scroll>
+    <ChatViewport ref={ref} latestLabel="Latest" onActiveTurn={active}>
+      <div data-chat-anchor-key="turn:1" data-chat-turn-owner="turn:1"/>
+      <div data-chat-flow-kind="user" data-testid="prompt"/>
+      <div data-chat-anchor-key="turn:2" data-chat-turn-owner="turn:2"/>
+    </ChatViewport>
+  </div>);
+  const port = ui.getByTestId('port');
+  Object.defineProperties(port, { scrollHeight: { value: 3000 }, clientHeight: { value: 600 } });
+  vi.spyOn(ui.getByTestId('prompt'), 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 1000 - port.scrollTop, 400, 150));
+  vi.spyOn(ui.container.querySelector<HTMLElement>('[data-chat-turn-owner="turn:2"]')!, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 1150 - port.scrollTop, 400, 1850));
+  paint();
+  act(() => ref.current!.returnToLatestTurn());
+  paint();
+  expect(port.scrollTop).toBe(976);
+  expect(active).toHaveBeenLastCalledWith('turn:2');
+  act(() => ui.getByRole('button', { name: 'Latest' }).click());
+  paint();
+  expect(port.scrollTop).toBe(2400);
+  expect(ui.queryByRole('button', { name: 'Latest' })).toBeNull();
 });
