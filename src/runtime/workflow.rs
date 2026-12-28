@@ -11,6 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+#[cfg(all(test, rustx_loom))]
+use loom::sync::Mutex as LatchMutex;
+#[cfg(not(all(test, rustx_loom)))]
+use std::sync::Mutex as LatchMutex;
+
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -442,7 +447,7 @@ impl WorkflowChildTerminal {
 pub struct WorkflowOutputLatch {
     schema: Value,
     validator: jsonschema::Validator,
-    state: std::sync::Mutex<WorkflowOutputState>,
+    state: LatchMutex<WorkflowOutputState>,
 }
 
 impl fmt::Debug for WorkflowOutputLatch {
@@ -476,7 +481,7 @@ impl WorkflowOutputLatch {
         Ok(Self {
             schema,
             validator,
-            state: std::sync::Mutex::new(WorkflowOutputState::Pending),
+            state: LatchMutex::new(WorkflowOutputState::Pending),
         })
     }
 

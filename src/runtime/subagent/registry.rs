@@ -41,8 +41,12 @@
 //! never become another record, and the runtime's durability-failed state
 //! bars new submissions through the ordinary path.
 
+#[cfg(all(test, rustx_loom))]
+use loom::sync::{Mutex as RegistryMutex, atomic::AtomicUsize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(not(all(test, rustx_loom)))]
+use std::sync::{Mutex as RegistryMutex, atomic::AtomicUsize};
 
 use chrono::{DateTime, Utc};
 
@@ -500,14 +504,14 @@ pub struct SubagentRegistryConfig {
 /// contract as the background registry.
 pub struct SubagentRegistry {
     terminal_grants: Arc<Mutex<Option<jobs::TerminalGrants>>>,
-    resume_activity: Arc<std::sync::atomic::AtomicUsize>,
+    resume_activity: Arc<AtomicUsize>,
     recovery_reconciliation: tokio::sync::watch::Sender<bool>,
     config: SubagentRegistryConfig,
     pub(crate) hooks: Option<Arc<crate::runtime::hooks::lifecycle::LifecycleHooks>>,
     pub(super) execution_scope:
         Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
     identities: Arc<dyn crate::runtime::identity::UuidV7Generator>,
-    state: Arc<Mutex<RegistryState>>,
+    state: Arc<RegistryMutex<RegistryState>>,
     state_version: tokio::sync::watch::Sender<u64>,
     #[cfg(test)]
     pub(crate) interaction_published: Arc<tokio::sync::Notify>,
@@ -540,7 +544,7 @@ impl SubagentRegistry {
             hooks: None,
             execution_scope: None,
             identities: Arc::new(crate::runtime::identity::SystemUuidV7Generator),
-            state: Arc::new(Mutex::new(RegistryState {
+            state: Arc::new(RegistryMutex::new(RegistryState {
                 max_active,
                 report_files: BTreeMap::new(),
                 job_owners: BTreeMap::new(),

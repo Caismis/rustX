@@ -7,6 +7,10 @@
 //! causes and compaction authorization live in the host runtime's wrapper —
 //! the physical package owns only the signal mechanics.
 
+#[cfg(all(test, rustx_loom))]
+use loom::sync::Mutex;
+#[cfg(not(all(test, rustx_loom)))]
+use std::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 /// Cancellation signal for one owned physical operation.
@@ -18,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Debug, Default)]
 pub struct ProcessSignal {
     token: CancellationToken,
-    commit_gate: std::sync::Arc<std::sync::Mutex<()>>,
+    commit_gate: std::sync::Arc<Mutex<()>>,
 }
 
 impl ProcessSignal {
@@ -73,4 +77,37 @@ impl ProcessSignal {
     pub async fn cancelled(&self) {
         self.token.cancelled().await;
     }
+}
+
+#[cfg(all(test, rustx_loom))]
+#[test]
+fn loom_parent_cancel_and_child_grant_share_one_gate() {
+    use loom::{cell::Cell, sync::Arc, thread};
+
+    loom::model(|| {
+        let parent = ProcessSignal::new();
+        let child = parent.child();
+        // An unsynchronized callback access is itself a Loom causality violation.
+        let published = Arc::new(Cell::new(false));
+        let cause = published.clone();
+        let cancel = thread::spawn(move || {
+            parent.cancel_with(|| {
+                cause.set(true);
+                thread::yield_now();
+            });
+        });
+        let granted = child.with_active(|| {
+            assert!(!published.get());
+            thread::yield_now();
+            assert!(!published.get());
+            assert!(!child.is_cancelled());
+        });
+        if granted.is_none() {
+            assert!(published.get());
+            assert!(child.is_cancelled());
+        }
+        cancel.join().unwrap();
+        assert!(child.is_cancelled());
+        assert_eq!(child.with_active(|| panic!("late grant")), None::<()>);
+    });
 }

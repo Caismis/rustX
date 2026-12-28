@@ -31,9 +31,9 @@ use crate::durable::ConversationStore;
 use crate::runtime::ToolCallId;
 use crate::runtime::types::{CancellationReason, SystemClock};
 
-struct TestPlane {
+struct TestPlane<R = SubagentRegistry> {
     dir: tempfile::TempDir,
-    registry: SubagentRegistry,
+    registry: R,
     store: Arc<crate::durable::SqliteConversationStore>,
     conversation_id: ConversationId,
     runtime_root: std::path::PathBuf,
@@ -45,6 +45,20 @@ fn plane(max_active: usize) -> TestPlane {
 }
 
 fn plane_with_storage(max_active: usize, on_disk: bool) -> TestPlane {
+    build_plane(max_active, on_disk, SubagentRegistry::new)
+}
+
+#[cfg(rustx_loom)]
+pub(super) fn loom_config() -> (tempfile::TempDir, SubagentRegistryConfig) {
+    let plane = build_plane(2, false, std::convert::identity);
+    (plane.dir, plane.registry)
+}
+
+fn build_plane<R>(
+    max_active: usize,
+    on_disk: bool,
+    build: impl FnOnce(SubagentRegistryConfig) -> R,
+) -> TestPlane<R> {
     let dir = tempfile::tempdir().expect("temp dir");
     let workspace = dir.path().join("workspace");
     let runtime_root = dir.path().join("runtime");
@@ -63,7 +77,7 @@ fn plane_with_storage(max_active: usize, on_disk: bool) -> TestPlane {
     });
     let mailbox = ConversationInboundMailbox::over_store(store.clone());
     let monotonic_clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
-    let registry = SubagentRegistry::new(SubagentRegistryConfig {
+    let registry = build(SubagentRegistryConfig {
         conversation_id: conversation_id.clone(),
         agent_id: AgentId::new("agent-parent"),
         mailbox,
