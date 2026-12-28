@@ -793,7 +793,7 @@
         "./token-format"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "a1b487718660496d766dd655fbc73223e7fdb49ddc566d9d278e0cc3643bf9b8"
+      "local_sha256": "8cd3d1e99c0803e68f261073c0a83f0fb7c4d3ac5c6c90cb4d32da0e869eb7fb"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",

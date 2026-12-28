@@ -123,3 +123,21 @@ for (const locale of ['en', 'zh']) test(`composer follows its pane width with bo
   await expect(page.locator('vite-error-overlay')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+for (const width of [1280, 390]) test(`composer bottom gap stays fixed while statistics load at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 800 });
+  await page.goto(`${origin}/test/fixtures/agent.html?mode=composer`);
+  const card = page.locator('[data-composer-card]:visible');
+  const dock = page.locator('[data-composer-dock]:visible');
+  await expect(card.locator('textarea')).toBeEnabled();
+  await expect(dock).toHaveAttribute('aria-hidden', 'true');
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const bottomGap = () => card.evaluate(element => innerHeight - element.getBoundingClientRect().bottom);
+  const initialGap = await bottomGap();
+  for (const state of ['context', 'full', 'empty'] as const) {
+    await page.evaluate(value => window.composerFixture.metrics(value), state);
+    await expect(dock.getByRole('button')).toHaveCount({ context: 1, full: 3, empty: 0 }[state]);
+    await expect(dock).toHaveCSS('height', '30px');
+    expect(await bottomGap()).toBe(initialGap);
+  }
+});

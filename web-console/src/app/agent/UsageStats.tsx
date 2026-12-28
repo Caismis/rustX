@@ -9,7 +9,7 @@ import { formatCacheHitPercent, formatDuration, formatExactTokens, formatTokens,
 
 const pillClass = 'inline-flex items-center gap-[6px] box-border max-w-full min-w-0 px-[8px] py-[1px] border-none rounded-full bg-transparent text-muted-foreground tabular-nums [line-height:inherit] whitespace-nowrap [&_svg]:w-[14px] [&_svg]:h-[14px] [&_svg]:flex-none [&:is(button)]:cursor-pointer [&:is(button)]:aria-expanded:bg-accent [&:is(button)]:aria-expanded:text-muted-foreground [&:is(button):hover]:bg-accent [&:is(button):hover]:text-muted-foreground focus-visible:[outline:2px_solid_var(--primary)] focus-visible:outline-offset-2';
 const labelClass = 'min-w-0 overflow-hidden text-ellipsis';
-const dockClass = 'flex items-center justify-center gap-[12px] min-w-0 max-w-full box-border px-[8px] py-[4px] text-[12px] leading-[20px] empty:hidden';
+const dockClass = 'flex items-center justify-center gap-[12px] min-w-0 max-w-full box-border px-[8px] py-[4px] text-[12px] leading-[20px] h-[30px] shrink-0';
 
 const count = (tx: Translate, value: TokenCount | null | undefined) => value == null ? tx('agent:usage.not-reported') : tx('agent:usage.count', { count: formatTokens(value, tx) });
 const exact = (tx: Translate, value: TokenCount | null | undefined) => value == null ? tx('agent:usage.not-reported') : tx('agent:usage.count', { count: formatExactTokens(value, tx) });
@@ -139,12 +139,12 @@ function ContextMeter({ occupancy }: { occupancy: RuntimeClientContextOccupancy 
 }
 
 /** The composer dock: native whole-conversation totals and current context reading. */
-export function ConversationStats({ statistics, occupancy, reserveDock }: { statistics?: ConversationStatistics | null; occupancy?: RuntimeClientContextOccupancy | null; reserveDock?: boolean }) {
+export function ConversationStats({ statistics, occupancy }: { statistics?: ConversationStatistics | null; occupancy?: RuntimeClientContextOccupancy | null }) {
   const tx = useTranslation();
   const [{ performanceUsage }] = useConversationPreferences();
   const compact = performanceUsage === 'compact';
-  if (!statistics && !occupancy) return reserveDock ? <div className="h-[30px]" aria-hidden="true" data-composer-dock=""/> : null;
-  return <div className={dockClass} aria-label={tx('agent:usage.session-title')} data-composer-dock="">
+  const empty = !statistics && !occupancy;
+  return <div className={dockClass} aria-hidden={empty || undefined} aria-label={empty ? undefined : tx('agent:usage.session-title')} data-composer-dock="">
     {statistics && <ActivityPill statistics={statistics} compact={compact}/>}
     {statistics && <UsagePill statistics={statistics} compact={compact}/>}
     {occupancy && <ContextMeter occupancy={occupancy}/>}
