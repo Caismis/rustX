@@ -150,6 +150,47 @@ describe('single-anchor Agent Status placement', () => {
     expect(within(note).getByText('code_mode')).toBeTruthy();
   });
 
+  it.each(['2', '3'])('keeps code_mode after its tool at cursor %s through streaming and collapse', cursor => {
+    const annotation = status('code', batch(cursor), [{ type: 'code_mode', changes: [] }]);
+    const base = snapshot();
+    const turn = (completed: boolean): RuntimeClientSnapshot => {
+      const owner = { conversation_id: base.conversation_id, attempt_id: 'attempt-A', attempt_id_source: null,
+        outcome: completed ? 'completed' as const : 'running' as const, control_cursor: '2', message_count: 3, tool_call_count: 2,
+        final_message_id: completed ? 'answer' : null, final_message_locator: null, final_message_id_deferred: false, final_message_id_source: null };
+      const second = assistant('a2', '4');
+      if (second.item.type === 'message' && second.item.message.role === 'assistant') {
+        second.item.message.content[0] = { type: 'reasoning', text: 'Next reasoning' };
+      }
+      const entries = [user('u1', '1'), ...[assistant('a1', '2'), toolResult('t1', '3', 'a1'), second].map(entry => ({ ...entry, turn_process: owner }))];
+      const current = withTranscript(entries, [annotation], base);
+      if (completed) entries.push({ cursor: '5', turn_process: owner, item: { type: 'message', message: { role: 'assistant', id: 'answer', content: [{ type: 'text', text: 'Final answer' }] } } });
+      else current.attempt = { attempt_id: 'attempt-A', turn: 2, phase: { type: 'running' }, in_flight: { message_id: 'answer', blocks: [{ type: 'text', block_index: 0, text: 'Streaming answer' }] } };
+      return current;
+    };
+    const ui = render(<AgentTranscript snapshot={turn(false)}/>);
+    const note = () => ui.container.querySelector('[data-agent-status="code"]')!;
+    const checkOrder = () => {
+      const group = note().closest('[data-step-process-content]');
+      expect(group).toBeTruthy();
+      expect(note().previousElementSibling?.querySelector('[data-tool-call-id="call-a1"]')).toBeTruthy();
+      expect(note().nextElementSibling?.querySelector('[data-tool-call-id="call-a2"]')).toBeTruthy();
+      expect(ui.container.querySelectorAll('[data-agent-status="code"]')).toHaveLength(1);
+    };
+    checkOrder();
+    const liveNote = note();
+    ui.rerender(<AgentTranscript snapshot={turn(true)}/>);
+    expect(note()).toBe(liveNote);
+    checkOrder();
+    const toggle = ui.container.querySelector<HTMLButtonElement>('[data-turn-process]')!;
+    if (toggle.getAttribute('aria-expanded') === 'true') fireEvent.click(toggle);
+    expect(note().closest('[hidden]')).toBeTruthy();
+    expect(screen.getByText('Final answer').closest('[hidden]')).toBeNull();
+    fireEvent.click(toggle);
+    const step = note().closest('[data-step-process]')!;
+    if (note().closest('[hidden]')) fireEvent.click(step.querySelector('button')!);
+    expect(note().closest('[hidden]')).toBeNull();
+  });
+
   it('is a subordinate annotation, not a conversation speaker or a response with actions', () => {
     const ui = render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [status('s1', fresh('u1'))])} />);
     expect(ui.container.querySelectorAll('[aria-label="Your message"]')).toHaveLength(1);
