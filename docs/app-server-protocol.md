@@ -837,7 +837,7 @@ Connection-local subscription delivery still ends with the attachment.
 
 SIGINT/SIGTERM commits server drain, supervises every resident runtime through
 native settlement, and then terminates transport tasks. Stdio EOF only detaches;
-the child awaits an explicit owner signal. One WebSocket client closing never
+the child awaits a signal while its owner lives. One WebSocket client closing never
 shuts down the listener or any other client. A deadline or second signal forces
 host termination without claiming semantic settlement.
 
@@ -1528,9 +1528,13 @@ second termination signal takes the explicit forced host exit (code 3), reports
 unproven residency resources, and bypasses executor destruction. It writes no
 fabricated tool/interaction outcome and does not advertise retained slots as
 unloaded. Recovery in a replacement process remains the native durable recovery
-contract. Unexpected stdio EOF waits for the owner's explicit signal; EOF alone
-is not the shutdown request. #290 will consume this owned-child contract; this
-issue does not migrate the TUI.
+contract.
+
+A stdio launcher should send SIGTERM and wait for the child to exit. The server
+records its direct parent at startup. Only after transport detachment does it
+check for reparenting, immediately and then once per second. If the original
+parent has exited, the server starts the same bounded drain as SIGTERM. A live
+stdio connection remains usable even if the original parent exits.
 
 `server/diagnostics` is a read-only, initialized semantic request. Its
 `diagnostics` result contains lifecycle, configured policy, loaded/loading/
