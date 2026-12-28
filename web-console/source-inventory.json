@@ -720,7 +720,7 @@
         "Harness scroll ownership",
         "Total-sized virtualizer measurement cache"
       ],
-      "local_sha256": "010dae37245c40cc9c6544db3d48bb71972bc74bf65b1fe97efa17bf05118f0b"
+      "local_sha256": "fa4b8e270fb5bf8693455daa0bb8687750a05d5f8ac9c22c24cf18eb444cd7a2"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageIconActions.tsx",

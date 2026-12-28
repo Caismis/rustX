@@ -49,6 +49,7 @@ export function SubagentChat({ client, sessionId, admission, agent, snapshot, wo
       loading={reading.outlineLoading} pending={reading.pending} error={reading.navigationError ?? reading.outlineError}
       attached={visible && !!admission && !!client?.isAttachmentObservationCurrent(sessionId!, admission)} active={active}
       onReload={() => { reader.invalidate(); void reader.refreshTurns(); }}
+      onLatest={() => viewport.current?.returnToBottom()}
       onNavigate={selection => {
         const intent = viewport.current?.beginNavigation(reader.invalidate);
         if (intent) void reader.navigate(selection, intent.current).then(turn => { if (turn) intent.commit(turnAnchor(turn.id), intent.current); });

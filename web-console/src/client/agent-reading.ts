@@ -117,6 +117,7 @@ export class AgentReading {
   }
   returnToLatest = () => {
     this.invalidate();
+    if (this.outlineOffset !== undefined || this.outlineWork) void this.readTurns();
     if (this.live && this.state.history?.window) this.publish({ history: replaceTranscript(this.live.transcript, this.state.history), navigationError: undefined });
     void this.refreshEntries();
   };

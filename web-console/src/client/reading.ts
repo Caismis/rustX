@@ -233,6 +233,7 @@ export class ReadingNavigation {
     if (!this.port.observe(id)) return;
     this.invalidateReading(id);
     const view = this.port.state().views[id];
+    if (view?.turnOutline?.paging?.type === 'page') void this.demandOutline(id, undefined, { type: 'latest' }, () => true);
     if (view?.snapshot && view.history?.window) this.port.setSession(id, { history: replaceTranscript(view.snapshot.transcript, view.history) });
     void this.refreshTranscriptDomain(id);
   }

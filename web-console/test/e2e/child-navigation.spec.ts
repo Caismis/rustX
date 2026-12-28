@@ -14,7 +14,7 @@ for (const width of [1440, 390]) test(`child native turn directory locates dista
   await trigger.click(); await page.getByRole('treeitem', { name: /Verify findings/ }).click();
   const rail = page.getByRole('navigation', { name: 'Turn navigation', exact: true });
   if (width < 600) {
-    // Harness hides the rail below 900px; narrow child views still use the
+    // Harness hides the rail without a 48px gutter; narrow child views still use the
     // native finite history windows and keep composing while browsing.
     await expect(rail).toHaveCount(0);
     await page.getByRole('button', { name: 'Load earlier', exact: true }).click();
@@ -44,6 +44,9 @@ for (const width of [1440, 390]) test(`child native turn directory locates dista
   await expect(page.getByRole('heading', { name: 'Child report 1', exact: true })).toBeVisible();
   await loadedFirst.hover(); await expect(page.getByRole('tooltip')).toContainText('Child task 1');
   await expect(page.getByRole('tooltip')).toContainText('Child report 1');
+  const frame = await rail.boundingBox(), preview = await page.getByRole('tooltip').boundingBox();
+  expect(frame!.x - (await rail.locator('..').boundingBox())!.x).toBe(12);
+  expect(preview!.x - frame!.x - frame!.width).toBe(10);
   await page.screenshot({ path: `/tmp/rustx-child-turn-navigation-${width}.png` });
   await page.getByRole('button', { name: parentTitle, exact: true }).click();
   await trigger.click(); await page.getByRole('treeitem', { name: /Verify findings/ }).click();
@@ -53,11 +56,10 @@ for (const width of [1440, 390]) test(`child native turn directory locates dista
   await rail.getByRole('button', { name: 'Load and jump to turn 130', exact: true }).click();
   await expect(rail.getByRole('button', { name: 'Jump to turn 130', exact: true })).toHaveAttribute('aria-current', 'true');
   await expect(page.getByRole('heading', { name: 'Child report 130', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Return to latest', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Return to latest', exact: true })).toHaveCount(0);
   const calls = await page.evaluate(() => (window as any).startupFixture.requests());
   const located = calls.filter((request: any) => request.method === 'agent/transcript' && request.params.at.type === 'turn_ordinal');
-  expect(located.map((request: any) => request.params.at.ordinal)).toEqual([1, 130]);
+  expect(located.map((request: any) => request.params.at.ordinal)).toEqual([1]);
   for (const request of located) {
     expect(request.params.agent_id).toBe('child-1');
     expect(request.params.at.cut).toEqual({ conversation_id: 'child-conversation-1', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' });

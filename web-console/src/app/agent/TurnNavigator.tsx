@@ -19,15 +19,15 @@ const TurnMark = memo(function TurnMark({ item, index, start, label, active, bus
  onNavigate: (item: TurnRailItem) => void;
  onPreview: (key: string | null) => void; onFocusChange: (key: string | null) => void;
 }) {
- const tick = !item.turn
- ? 'before:[transform:translateY(-50%)_scaleX(0.4)] before:opacity-60'
- : active
+ const tick = active
  ? 'before:[transform:translateY(-50%)_scaleX(1)] before:bg-[var(--foreground)]'
  : previewId !== undefined
  ? 'before:[transform:translateY(-50%)_scaleX(0.9)] before:bg-[var(--muted-foreground)]'
- : '';
+ : !item.turn
+ ? 'before:[transform:translateY(-50%)_scaleX(0.4)] before:opacity-60 before:bg-[var(--input)]'
+ : 'before:[transform:translateY(-50%)_scaleX(0.6)] before:bg-[var(--input)]';
  const busyTick = busy ? ' before:animate-[dsh-turn-mark-busy_1s_ease-in-out_infinite]' : '';
- return <button data-index={index} type="button" className={"tn-mark absolute top-0 right-0 left-0 h-[10px] p-0 border-0 rounded-sm bg-transparent cursor-pointer aria-disabled:cursor-default before:absolute before:top-1/2 before:right-0 before:w-[20px] before:h-[2px] before:rounded-sm before:bg-[var(--input)] before:content-[''] before:[transform:translateY(-50%)_scaleX(0.6)] before:origin-right before:transition-[transform,background-color] before:duration-140 before:ease-in-out focus-visible:outline-none focus-visible:before:[transform:translateY(-50%)_scaleX(1)] focus-visible:before:bg-[var(--link)] focus-visible:after:absolute focus-visible:after:inset-y-0 focus-visible:after:left-auto focus-visible:after:right-0 focus-visible:after:w-[20px] focus-visible:after:rounded-[inherit] focus-visible:after:[outline:1px_solid_var(--link)] focus-visible:after:-outline-offset-1 focus-visible:after:content-[''] motion-reduce:before:transition-none motion-reduce:before:animate-none " + tick + busyTick} style={{ transform: `translateY(${start}px)` }}
+ return <button data-index={index} type="button" className={"tn-mark absolute top-0 right-0 left-0 h-[10px] p-0 border-0 rounded-sm bg-transparent cursor-pointer aria-disabled:cursor-default before:absolute before:top-1/2 before:left-0 before:w-[20px] before:h-[2px] before:rounded-sm before:content-[''] before:origin-left before:transition-[transform,background-color] before:duration-140 before:ease-in-out focus-visible:outline-none focus-visible:before:[transform:translateY(-50%)_scaleX(1)] focus-visible:before:bg-[var(--link)] focus-visible:after:absolute focus-visible:after:inset-y-0 focus-visible:after:right-auto focus-visible:after:left-0 focus-visible:after:w-[20px] focus-visible:after:rounded-[inherit] focus-visible:after:[outline:1px_solid_var(--link)] focus-visible:after:-outline-offset-1 focus-visible:after:content-[''] motion-reduce:before:transition-none motion-reduce:before:animate-none " + tick + busyTick} style={{ transform: `translateY(${start}px)` }}
  data-turn-id={item.id} data-turn-ordinal={item.ordinal || undefined}
  aria-label={label} aria-current={active ? 'true' : undefined} aria-busy={busy ? 'true' : undefined}
  aria-disabled={unavailable ? 'true' : undefined} aria-describedby={previewId}
@@ -40,7 +40,7 @@ const TurnMark = memo(function TurnMark({ item, index, start, label, active, bus
  * scrolls inside the frame with gradient fades at each scrollable end; the
  * active mark centers only outside the fade-free band while the pointer is
  * elsewhere. Previews follow pointer movement or focus, never scrolling. */
-export function TurnNavigator({ client, sessionId, onNavigate, active, previewCurrent }: { previewCurrent?: () => boolean; client: AppServerClient; sessionId: string; onNavigate: (turn: TurnSelection) => void; active?: string | null }) {
+export function TurnNavigator({ client, sessionId, onNavigate, onLatest, active, previewCurrent }: { previewCurrent?: () => boolean; client: AppServerClient; sessionId: string; onLatest?: () => void; onNavigate: (turn: TurnSelection) => void; active?: string | null }) {
  const view = useClientSelector(client, state => {
  const view = state.views[sessionId];
  return { target: view?.target, attachment: view?.attachment, outline: view?.turnOutline, navigation: view?.turnNavigation,
@@ -61,16 +61,16 @@ export function TurnNavigator({ client, sessionId, onNavigate, active, previewCu
  [client, sessionId, missingLocation, view.outline?.loading, view.outline?.error, view.attachment, page?.offset]);
  return <TurnNavigation page={page} currentId={currentId} location={view.location} loading={!!view.outline?.loading}
  pending={view.navigation?.pending} error={view.navigation?.error ?? view.outline?.error}
- previewCurrent={previewCurrent} attached={view.attachment === 'attached'} active={active} onNavigate={onNavigate} readPreview={readPreview}
+ previewCurrent={previewCurrent} attached={view.attachment === 'attached'} active={active} onNavigate={onNavigate} onLatest={onLatest} readPreview={readPreview}
  onReload={() => { client.invalidateReading(sessionId); void client.refreshTurns(sessionId); }}/>;
 }
 
 /** Same Harness navigation surface for parent and child native outlines. */
-export function TurnNavigation({ page, currentId, location, loading = false, pending, error, attached, active, onNavigate, onReload, readPreview, previewCurrent }: {
+export function TurnNavigation({ page, currentId, location, loading = false, pending, error, attached, active, onNavigate, onLatest, onReload, readPreview, previewCurrent }: {
  previewCurrent?: () => boolean;
  page?: ObservedTurnPage; currentId?: ObservedTurnIdentity; location?: string; loading?: boolean;
  pending?: string; error?: string; attached: boolean; active?: string | null;
- onNavigate: (turn: TurnSelection) => void; onReload: () => void; readPreview?: (ordinal: number, current: () => boolean) => Promise<ObservedTurnPage | undefined>;
+ onLatest?: () => void; onNavigate: (turn: TurnSelection) => void; onReload: () => void; readPreview?: (ordinal: number, current: () => boolean) => Promise<ObservedTurnPage | undefined>;
 }) {
  const tx = useTranslation(), previewId = useId();
  const [previewKey, setPreviewKey] = useState<string | null>(null);
@@ -97,20 +97,26 @@ export function TurnNavigation({ page, currentId, location, loading = false, pen
  return () => { clearTimeout(timer); ++previewOwner.current; };
  }, [readPreview, previewKey, attached, pending, page?.cut.mutation_revision, previewCurrent]);
  const isActive = (item: TurnRailItem) => !!item.id && (active !== undefined ? active === `turn:${item.id}` : !!currentId && turnKey(currentId) === item.id);
- const navigate = (item: TurnRailItem) => { ++previewOwner.current; onNavigate(item.turn ? {turn:item.turn,cut:page?.cut} : item.ordinal); };
+ const isLatest = (item: TurnRailItem) => item.ordinal === 0 || item.ordinal === items.count;
+ const canNavigate = (item: TurnRailItem) => attached && (!!onLatest && isLatest(item) || !item.turn || item.turn.cursor != null);
+ const navigate = (item: TurnRailItem) => {
+   ++previewOwner.current;
+   if (onLatest && isLatest(item)) onLatest();
+   else onNavigate(item.turn ? {turn:item.turn,cut:page?.cut} : item.ordinal);
+ };
  if (items.count < 2 && !feedbackError) return null;
- return <div className="absolute inset-x-0 top-0 bottom-[var(--dsh-composer-height,0px)] z-[7] px-[calc(var(--dsh-composer-side-clearance)+16px)] [container-type:inline-size] pointer-events-none" data-turn-navigator>
+ return <div className="absolute left-0 top-0 bottom-[var(--dsh-composer-height,0px)] z-[7] w-[max(0px,calc((100%-var(--dsh-chat-content-width,100%))/2))] [container-type:inline-size] pointer-events-none" data-turn-navigator>
  <TurnRail navigationLabel={tx('agent:reading.turn-navigation')} loading={loading} items={items} activeId={active !== undefined ? active?.slice(5) : currentId && turnKey(currentId)} isActive={isActive}
- isBusy={item => pending === item.key || !!item.id && pending === item.id} attached={attached} onNavigate={navigate}
+ isBusy={item => pending === item.key || !!item.id && pending === item.id} canNavigate={canNavigate} onNavigate={navigate}
  previewKey={previewKey} previewTurn={previewTurn} setPreviewKey={setPreviewKey} focusedKey={focusedKey} setFocusedKey={setFocusedKey} previewId={previewId}
  label={item => item.ordinal === 0 ? tx('agent:reading.current-turn') : tx(item.turn ? 'agent:reading.jump-turn' : 'agent:reading.jump-load-turn', { n: item.ordinal })}
  title={item => item.turn?.prompt || (item.ordinal === 0 ? tx('agent:reading.current-turn') : tx('agent:reading.turn', { n: item.ordinal }))} />
- {feedbackError && <div className="tn-feedback box-border w-[min(300px,calc(100cqw-120px))] px-[12px] py-[10px] border rounded-lg text-foreground bg-card shadow-[var(--shadow-sm)] absolute top-[16px] right-[52px] [font:var(--type-xxs-12)] wrap-anywhere pointer-events-auto [&_p]:mt-0 [&_p]:mb-[8px] [&_button]:px-[10px] [&_button]:py-[4px] [&_button]:[border:1px_solid_var(--input)] [&_button]:rounded-sm [&_button]:[color:inherit] [&_button]:bg-transparent [&_button]:[&_button]:cursor-pointer [&_button:focus-visible]:[outline:2px_solid_var(--link)] [&_button:focus-visible]:outline-offset-1" role="alert"><p>{feedbackError}</p><button type="button" onClick={() => { onReload(); }}>{tx('agent:reading.reload-turns')}</button></div>}
+ {feedbackError && <div className="tn-feedback box-border w-[300px] px-[12px] py-[10px] border rounded-lg text-foreground bg-card shadow-[var(--shadow-sm)] absolute top-[16px] left-[52px] [font:var(--type-xxs-12)] wrap-anywhere pointer-events-auto [&_p]:mt-0 [&_p]:mb-[8px] [&_button]:px-[10px] [&_button]:py-[4px] [&_button]:[border:1px_solid_var(--input)] [&_button]:rounded-sm [&_button]:[color:inherit] [&_button]:bg-transparent [&_button]:[&_button]:cursor-pointer [&_button:focus-visible]:[outline:2px_solid_var(--link)] [&_button:focus-visible]:outline-offset-1" role="alert"><p>{feedbackError}</p><button type="button" onClick={() => { onReload(); }}>{tx('agent:reading.reload-turns')}</button></div>}
  </div>;
 }
 
-function TurnRail({ navigationLabel, loading, items, activeId, isActive, isBusy, attached, onNavigate, previewKey, previewTurn, setPreviewKey, focusedKey, setFocusedKey, previewId, label, title }: {
- navigationLabel: string; loading: boolean; items: ReturnType<typeof turnRail>; activeId?: string | null; isActive: (item: TurnRailItem) => boolean; isBusy: (item: TurnRailItem) => boolean; attached: boolean;
+function TurnRail({ navigationLabel, loading, items, activeId, isActive, isBusy, canNavigate, onNavigate, previewKey, previewTurn, setPreviewKey, focusedKey, setFocusedKey, previewId, label, title }: {
+ navigationLabel: string; loading: boolean; items: ReturnType<typeof turnRail>; activeId?: string | null; isActive: (item: TurnRailItem) => boolean; isBusy: (item: TurnRailItem) => boolean; canNavigate: (item: TurnRailItem) => boolean;
  previewTurn?: ObservedTurn;
  onNavigate: (item: TurnRailItem) => void; previewKey: string | null; setPreviewKey: (key: string | null) => void;
  focusedKey: string | null; setFocusedKey: (key: string | null) => void; previewId: string;
@@ -172,7 +178,7 @@ function TurnRail({ navigationLabel, loading, items, activeId, isActive, isBusy,
  : fadeDown
  ? '[mask-image:linear-gradient(to_bottom,#000_0,#000_calc(100%-24px),transparent_100%)]'
  : '';
- return <nav className="tn-frame [--turn-preview-height:100px] absolute top-1/2 right-[12px] flex flex-col w-[28px] max-h-[min(max(0px,calc(100%-64px)),420px)] contain-layout cursor-pointer pointer-events-auto -translate-y-1/2 @max-[900px]:hidden motion-reduce:transition-none motion-reduce:animate-none" aria-label={navigationLabel} aria-busy={loading || undefined}
+ return <nav className="tn-frame [--turn-preview-height:100px] absolute top-1/2 left-[12px] flex flex-col w-[28px] max-h-[min(max(0px,calc(100%-64px)),420px)] contain-layout cursor-pointer pointer-events-auto -translate-y-1/2 @max-[48px]:hidden motion-reduce:transition-none motion-reduce:animate-none" aria-label={navigationLabel} aria-busy={loading || undefined}
  onPointerEnter={() => { pointerInsideRef.current = true; }}
  onPointerLeave={() => { pointerInsideRef.current = false; setPreviewKey(null); }}>
  <div ref={scrollerRef} className={"tn-scroller relative min-h-0 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden motion-reduce:transition-none motion-reduce:animate-none " + scrollerMask} onScroll={event => { const top = event.currentTarget.scrollTop; setGeometry(value => ({ ...value, top })); }}
@@ -202,7 +208,7 @@ function TurnRail({ navigationLabel, loading, items, activeId, isActive, isBusy,
  if (!gesture?.moved) return;
  suppressClick.current = true;
  const item = gesture.index === undefined ? undefined : items.item(gesture.index);
- if (attached && item && (!item.turn || item.turn.cursor != null)) onNavigate(item);
+ if (item && canNavigate(item)) onNavigate(item);
  setPreviewKey(null);
  }}
  onPointerCancel={() => { drag.current = null; setPreviewKey(null); }}
@@ -214,13 +220,13 @@ function TurnRail({ navigationLabel, loading, items, activeId, isActive, isBusy,
  const item = items.item(index);
  if (item === undefined) return null;
  return <TurnMark key={key} item={item} index={index} start={start} label={label(item)} active={isActive(item)} busy={isBusy(item)}
- unavailable={!!item.turn && (item.turn.cursor == null || !attached) || !item.turn && !attached}
+ unavailable={!canNavigate(item)}
  previewId={item.key === previewKey ? previewId : undefined}
  onNavigate={onNavigate} onPreview={setPreviewKey} onFocusChange={onFocusChange} />;
  })}
  </div>
  </div>
- {preview !== undefined && previewPosition !== undefined && <div id={previewId} role="tooltip" className="box-border w-[min(300px,calc(100cqw-120px))] px-[12px] py-[10px] border rounded-lg text-foreground bg-card shadow-[var(--shadow-sm)] absolute top-[clamp(0px,calc(var(--turn-preview-center)-var(--turn-preview-height)/2),calc(100%-var(--turn-preview-height)))] right-[calc(100%+10px)] max-h-[var(--turn-preview-height)] overflow-hidden pointer-events-none animate-[dsh-turn-preview-enter_120ms_ease-out] transition-[top] duration-140 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none motion-reduce:animate-none"
+ {preview !== undefined && previewPosition !== undefined && <div id={previewId} role="tooltip" className="box-border w-[300px] px-[12px] py-[10px] border rounded-lg text-foreground bg-card shadow-[var(--shadow-sm)] absolute top-[clamp(0px,calc(var(--turn-preview-center)-var(--turn-preview-height)/2),calc(100%-var(--turn-preview-height)))] left-[calc(100%+10px)] max-h-[var(--turn-preview-height)] overflow-hidden pointer-events-none animate-[dsh-turn-preview-enter_120ms_ease-out] transition-[top] duration-140 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none motion-reduce:animate-none"
  style={{ '--turn-preview-center': `${previewPosition.start + previewPosition.size / 2 - scrollTop}px` } as CSSProperties}>
  <div className="[display:-webkit-box] overflow-hidden [-webkit-box-orient:vertical] wrap-anywhere [font:var(--type-xs-strong-13)] line-clamp-1">{previewContent?.prompt || title(preview)}</div>
  {previewContent?.response ? <div className="[display:-webkit-box] overflow-hidden [-webkit-box-orient:vertical] wrap-anywhere mt-[4px] text-muted-foreground [font:var(--type-xxs-12)] line-clamp-3">{previewContent.response}</div> : null}
