@@ -237,7 +237,7 @@ impl SearchIndexStore {
             .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
             .map_err(|error| map_sqlite_error(&error, "disable checkpoint on close"))?;
         configure_busy_and_pragmas(&connection, DEFAULT_BUSY_TIMEOUT, true)?;
-        validate_schema(&connection)?;
+        validate_schema_identity(&connection)?;
         register_functions(&connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -546,6 +546,18 @@ impl SearchIndexStore {
         session_id: &SessionId,
         edges: &[LineageEdge],
     ) -> Result<IndexRevision, SearchError> {
+        self.upsert_conversation_lineages_if_live(session_id, edges, |_| true)
+    }
+
+    pub(crate) fn upsert_conversation_lineages_if_live<F>(
+        &self,
+        session_id: &SessionId,
+        edges: &[LineageEdge],
+        live_session_check: F,
+    ) -> Result<IndexRevision, SearchError>
+    where
+        F: FnOnce(&SessionId) -> bool,
+    {
         self.ensure_writable()?;
 
         let mut conn = self.lock_conn()?;
@@ -554,9 +566,39 @@ impl SearchIndexStore {
             .map_err(|error| map_sqlite_error(&error, "begin upsert_conversation_lineages"))?;
 
         let current_revision = read_revision(&tx)?;
-        if edges.is_empty() || is_session_deleted(&tx, session_id)? {
+        if edges.is_empty()
+            || is_session_deleted(&tx, session_id)?
+            || !live_session_check(session_id)
+        {
             return Ok(current_revision);
         }
+
+        let existing = {
+            let mut query = tx
+                .prepare_cached(
+                    "SELECT conversation_id, parent_conversation_id, parent_through_entry, retired
+                     FROM conversation_lineage
+                     WHERE session_id = ?1",
+                )
+                .map_err(|error| map_sqlite_error(&error, "prepare lineage read"))?;
+            let rows = query
+                .query_map(params![session_id.as_str()], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                })
+                .map_err(|error| map_sqlite_error(&error, "query existing lineage"))?;
+            let mut map = BTreeMap::new();
+            for row in rows {
+                let (conversation_key, parent, through, retired) =
+                    row.map_err(|error| map_sqlite_error(&error, "read existing lineage"))?;
+                map.insert(conversation_key, (parent, through, retired));
+            }
+            map
+        };
 
         let mut stmt = tx
             .prepare_cached(
@@ -570,24 +612,39 @@ impl SearchIndexStore {
             )
             .map_err(|error| map_sqlite_error(&error, "prepare lineage upsert"))?;
 
+        let mut changed = false;
         for edge in edges {
+            let parent_str = edge.parent_conversation_id.as_ref().map(ConversationId::as_str);
             let parent_through = edge
                 .parent_through_entry
                 .map(|value| to_i64(value, "lineage parent_through_entry"))
                 .transpose()?;
+            let retired_int = i64::from(edge.retired);
+            let matches_existing = existing.get(edge.conversation_id.as_str()).is_some_and(
+                |(old_parent, old_through, old_retired)| {
+                    old_parent.as_deref() == parent_str
+                        && *old_through == parent_through
+                        && *old_retired == retired_int
+                },
+            );
+            if matches_existing {
+                continue;
+            }
             stmt.execute(params![
                 session_id.as_str(),
                 edge.conversation_id.as_str(),
-                edge.parent_conversation_id
-                    .as_ref()
-                    .map(ConversationId::as_str),
+                parent_str,
                 parent_through,
-                i64::from(edge.retired),
+                retired_int,
             ])
             .map_err(|error| map_sqlite_error(&error, "upsert lineage edge"))?;
+            changed = true;
         }
         drop(stmt);
 
+        if !changed {
+            return Ok(current_revision);
+        }
         let new_revision = bump_revision(&tx, &current_revision)?;
         tx.commit()
             .map_err(|error| map_sqlite_error(&error, "commit upsert_conversation_lineages"))?;
@@ -1539,7 +1596,7 @@ fn initialize_schema(conn: &Connection) -> Result<(), SearchError> {
     .map_err(|error| map_sqlite_error(&error, "stamp search index header"))
 }
 
-fn validate_schema(conn: &Connection) -> Result<(), SearchError> {
+fn validate_schema_identity(conn: &Connection) -> Result<(), SearchError> {
     let (app_id, version): (i32, i32) = conn
         .query_row(
             "SELECT
@@ -1591,7 +1648,11 @@ fn validate_schema(conn: &Connection) -> Result<(), SearchError> {
         )));
     }
     let _ = read_revision(conn)?;
+    Ok(())
+}
 
+fn validate_schema(conn: &Connection) -> Result<(), SearchError> {
+    validate_schema_identity(conn)?;
     let check: String = conn
         .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
         .map_err(|error| map_sqlite_error(&error, "quick_check search index"))?;
@@ -1694,7 +1755,7 @@ fn read_cursor_or_default(
     }
 }
 
-fn rebuild_atomically(path: &Path) -> Result<(), SearchError> {
+pub(crate) fn rebuild_atomically(path: &Path) -> Result<(), SearchError> {
     ensure_private_parent(path)?;
     let parent = path
         .parent()

@@ -789,6 +789,12 @@ impl SessionRuntimeManager {
             session_id.clone(),
             composition.runtime(),
         );
+        super::super::search::arm_search_indexing(
+            std::sync::Arc::downgrade(&self.sessions.search_index()),
+            session_id.clone(),
+            access.node.conversation_id.clone(),
+            composition.runtime(),
+        );
         match self
             .sessions
             .repair_display_preview_report(&session_id)

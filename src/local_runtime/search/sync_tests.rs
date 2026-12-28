@@ -1,0 +1,1099 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read as _;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use rusqlite::{Connection, OpenFlags};
+use rustx_durable::{
+    CanonicalStore, SqliteConversationStore, conversation_store_opens_on_this_thread,
+};
+use rustx_types::message::content::TextBlock;
+use rustx_types::message::types::{
+    AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock, UserContentBlock,
+    UserMessageBlock, UserSource,
+};
+use rustx_types::runtime::identity::{ConversationId, MessageId, SessionId};
+use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
+
+use crate::local_runtime::configuration::SessionConfigInput;
+use crate::local_runtime::session::deletion::SessionDeleteResult;
+use crate::local_runtime::session::{LineageSide, SessionPersistentState, SessionSnapshot};
+use crate::local_runtime::session_controller::SessionController;
+use crate::observation::content::CanonicalContentLocator;
+use crate::runtime::conversation_runtime::Gate;
+use crate::session_archive::SessionArchiveProducer;
+
+use super::{
+    BackfillBatchConfig, BatchApplyOutcome, CatchUpBudget, ConversationSearchScope,
+    CrossSessionSearchScope, DocumentPartKind, ExtractedSearchDocument, IndexBatch,
+    LineageVisibility, QueryPolicy, RankingMode, RetirementFilter, SearchError, SearchIndexStore,
+    SearchMessageRole, SearchQueryRequest, SearchScope,
+};
+
+fn settings(path: &Path) -> SessionPersistentState {
+    SessionPersistentState::from_input(&SessionConfigInput::new(path.to_path_buf()))
+}
+
+fn user_msg(id: &str, text: &str) -> MessageBlock {
+    MessageBlock::User(UserMessageBlock {
+        id: MessageId::new(id),
+        content: vec![UserContentBlock::Text(TextBlock {
+            text: text.to_owned(),
+        })],
+        source: UserSource::Human,
+        kind: InboundKind::Message,
+        timestamp: Some(Utc::now()),
+    })
+}
+
+fn assistant_msg(id: &str, text: &str) -> MessageBlock {
+    MessageBlock::Assistant(AssistantMessageBlock {
+        id: MessageId::new(id),
+        content: vec![AssistantContentBlock::Text(TextBlock {
+            text: text.to_owned(),
+        })],
+        aborted: false,
+    })
+}
+
+async fn append_to(controller: &SessionController, session: &SessionSnapshot, msg: MessageBlock) {
+    let path = controller.catalog.lock().await.database_path(&session.id);
+    SqliteConversationStore::open(session.active_conversation_id.clone(), &path)
+        .expect("open store")
+        .append_canonical(&msg)
+        .expect("append canonical");
+}
+
+async fn branch_before_position(
+    controller: &SessionController,
+    session: &SessionSnapshot,
+    position: u64,
+) -> SessionSnapshot {
+    let boundary = controller
+        .message_boundary(
+            &session.id,
+            session.active_node.clone(),
+            CanonicalContentLocator::ByLedgerPosition { position },
+        )
+        .await
+        .expect("boundary result")
+        .expect("boundary present");
+    let message_id = controller
+        .resolve_boundary(
+            &session.id,
+            Some(&boundary.node_id),
+            boundary.surface_revision,
+            &boundary.boundary,
+            LineageSide::Before,
+        )
+        .await
+        .expect("resolve boundary");
+    controller
+        .branch_session_node(
+            &session.id,
+            &boundary.node_id,
+            boundary.surface_revision,
+            &message_id,
+        )
+        .await
+        .expect("branch session node")
+        .session
+}
+
+fn sessions_query(authorized_sessions: Vec<SessionId>, query: &str) -> SearchQueryRequest {
+    SearchQueryRequest {
+        query: query.to_owned(),
+        policy: QueryPolicy::Strict,
+        ranking: RankingMode::StrictBm25,
+        scope: SearchScope::Sessions(CrossSessionSearchScope {
+            authorized_sessions,
+            include_tools: true,
+            roles: None,
+            since_ms: None,
+            until_ms: None,
+        }),
+        offset: 0,
+        limit: 20,
+        include_month_buckets: false,
+        expected_revision: None,
+    }
+}
+
+fn conv_scope(
+    session_id: SessionId,
+    history: rustx_durable::history::ConversationHistoryScope,
+) -> ConversationSearchScope {
+    ConversationSearchScope {
+        session_id,
+        history,
+        before_ordinal: None,
+        retirement_filter: RetirementFilter::AllVisible,
+        roles: None,
+        include_tools: true,
+        since_ms: None,
+        until_ms: None,
+        exclude_message_ids: Vec::new(),
+    }
+}
+
+fn manual_doc(
+    session_id: &SessionId,
+    conv_id: &ConversationId,
+    entry_id: u64,
+    text: &str,
+) -> ExtractedSearchDocument {
+    let msg_id = MessageId::new(format!("manual-{entry_id}"));
+    ExtractedSearchDocument {
+        session_id: session_id.clone(),
+        source_conversation_id: conv_id.clone(),
+        entry_id,
+        message_ordinal: entry_id,
+        message_id: msg_id.clone(),
+        anchor_message_id: msg_id,
+        committed_at_ms: 1_700_000_000_000,
+        role: SearchMessageRole::User,
+        part_kind: DocumentPartKind::Text,
+        part_index: 0,
+        tool_name: None,
+        tool_id: None,
+        tool_call_id: None,
+        tool_occurrence: None,
+        plain_text: text.to_owned(),
+    }
+}
+
+fn store_user_version(path: &Path) -> i32 {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .expect("open store readonly");
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("read user_version")
+}
+
+fn file_size_or_zero(path: &Path) -> u64 {
+    fs::metadata(path).map_or(0, |meta| meta.len())
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn format_four_session_backfills_without_activation_and_resolves_lineage_without_store_opens()
+{
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open controller");
+    let original = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create session")
+        .session;
+    let db_path = controller.catalog.lock().await.database_path(&original.id);
+    assert_eq!(store_user_version(&db_path), 4);
+
+    append_to(
+        &controller,
+        &original,
+        user_msg("u1", "shared cedar ancestor prompt"),
+    )
+    .await;
+    append_to(
+        &controller,
+        &original,
+        assistant_msg("a1", "shared cedar ancestor reply"),
+    )
+    .await;
+    append_to(
+        &controller,
+        &original,
+        user_msg("u2", "root branch maple suffix"),
+    )
+    .await;
+
+    let forked = branch_before_position(&controller, &original, 3).await;
+    assert_eq!(forked.id, original.id);
+    assert_ne!(forked.active_conversation_id, original.active_conversation_id);
+    append_to(
+        &controller,
+        &forked,
+        user_msg("u3", "fork branch birch continuation"),
+    )
+    .await;
+
+    let index = controller.search_index();
+    assert!(
+        !index.index_path().exists(),
+        "lazy search index must not exist before first write/backfill"
+    );
+
+    let report = index
+        .run_backfill_pass(&CancellationToken::new(), BackfillBatchConfig::default())
+        .expect("backfill pass");
+    assert!(report.complete);
+    assert!(!report.cancelled);
+    assert_eq!(report.sessions_visited, 1);
+    assert!(report.documents_inserted >= 4);
+    assert!(index.index_path().exists());
+
+    // Idempotent second pass inserts zero docs and does not advance revision.
+    let rev_after_first = report.revision.clone().expect("revision after backfill");
+    let second = index
+        .run_backfill_pass(&CancellationToken::new(), BackfillBatchConfig::default())
+        .expect("second backfill pass");
+    assert!(second.complete);
+    assert_eq!(second.documents_inserted, 0);
+    assert_eq!(second.revision, None);
+    let current_rev = SearchIndexStore::open_readonly(index.index_path())
+        .expect("readonly open")
+        .current_revision()
+        .expect("current rev");
+    assert_eq!(current_rev, rev_after_first);
+
+    // Search sees ancestor, root-branch, and fork-branch content with excerpts.
+    let ancestor_page = index
+        .search(sessions_query(vec![original.id.clone()], "cedar"))
+        .expect("ancestor search");
+    assert_eq!(ancestor_page.total_unique_messages, 2);
+    assert!(
+        ancestor_page
+            .hits
+            .iter()
+            .any(|hit| hit.excerpt.text.contains("cedar"))
+    );
+
+    let fork_page = index
+        .search(sessions_query(vec![original.id.clone()], "birch"))
+        .expect("fork search");
+    assert_eq!(fork_page.total_unique_messages, 1);
+    let root_only_page = index
+        .search(sessions_query(vec![original.id.clone()], "maple"))
+        .expect("root-only search");
+    assert_eq!(root_only_page.total_unique_messages, 1);
+
+    let ancestor_hit = &ancestor_page.hits[0];
+    let fork_hit = &fork_page.hits[0];
+    let root_only_hit = &root_only_page.hits[0];
+
+    // Lineage resolution must open ZERO conversation stores on this thread.
+    let opens_before = conversation_store_opens_on_this_thread();
+    let local_vis = index
+        .resolve_source_hit(
+            &original.id,
+            &fork_hit.source_conversation_id,
+            fork_hit.entry_id,
+        )
+        .expect("resolve local")
+        .expect("local hit visible");
+    assert!(matches!(
+        local_vis.visibility,
+        LineageVisibility::ActiveLocal { .. }
+    ));
+
+    let inherited_vis = index
+        .resolve_source_hit(
+            &original.id,
+            &ancestor_hit.source_conversation_id,
+            ancestor_hit.entry_id,
+        )
+        .expect("resolve inherited")
+        .expect("inherited hit visible");
+    assert!(matches!(
+        inherited_vis.visibility,
+        LineageVisibility::ActiveInherited { .. }
+    ));
+
+    let inactive_vis = index
+        .resolve_source_hit(
+            &original.id,
+            &root_only_hit.source_conversation_id,
+            root_only_hit.entry_id,
+        )
+        .expect("resolve inactive")
+        .expect("inactive hit visible");
+    assert!(matches!(
+        inactive_vis.visibility,
+        LineageVisibility::InactiveBranch { .. }
+    ));
+    assert_eq!(
+        conversation_store_opens_on_this_thread() - opens_before,
+        0,
+        "resolve_source_hit must open zero session stores"
+    );
+
+    // SessionCatalog metadata-only helpers stay consistent without opening stores.
+    let opens_meta = conversation_store_opens_on_this_thread();
+    let catalog = controller.catalog.lock().await;
+    assert!(catalog.is_session_live(&original.id));
+    assert!(!catalog.is_session_deleted_or_retired(&original.id));
+    assert_eq!(catalog.session_database_path(&original.id), Some(db_path));
+    let (active_node, active_conv, conv_map) = catalog
+        .session_active_lineage_info(&original.id)
+        .expect("lineage info");
+    assert_eq!(active_node, forked.active_node);
+    assert_eq!(active_conv, forked.active_conversation_id);
+    assert!(conv_map.contains_key(&original.active_conversation_id));
+    assert!(conv_map.contains_key(&forked.active_conversation_id));
+    assert_eq!(conversation_store_opens_on_this_thread() - opens_meta, 0);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open controller");
+    let s1 = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create s1")
+        .session;
+    let s2 = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create s2")
+        .session;
+    let s3 = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create s3")
+        .session;
+
+    append_to(&controller, &s1, user_msg("m1", "alpha first message")).await;
+    append_to(&controller, &s1, user_msg("m2", "alpha second message")).await;
+    append_to(&controller, &s1, user_msg("m3", "alpha third message")).await;
+    append_to(&controller, &s1, user_msg("m4", "alpha tail lost")).await;
+    append_to(&controller, &s2, user_msg("s2m1", "beta session entry")).await;
+    append_to(&controller, &s3, user_msg("s3m1", "gamma session entry")).await;
+
+    let index = controller.search_index();
+    let pre_cancel = CancellationToken::new();
+    pre_cancel.cancel();
+    let cancelled = index
+        .run_backfill_pass(&pre_cancel, BackfillBatchConfig::default())
+        .expect("cancelled pass");
+    assert!(cancelled.cancelled);
+    assert!(!cancelled.complete);
+    assert_eq!(cancelled.sessions_visited, 0);
+
+    // Run full backfill on s1 via catch-up, then simulate batch edge cases on a synthetic conv.
+    let caught = index
+        .catch_up_conversation(
+            &s1.id,
+            &s1.active_conversation_id,
+            CatchUpBudget::default(),
+        )
+        .expect("catch up s1");
+    assert!(caught.complete);
+    assert!(!caught.rewound);
+    assert_eq!(
+        index
+            .search(sessions_query(vec![s1.id.clone()], "tail"))
+            .expect("search tail")
+            .total_unique_messages,
+        1
+    );
+
+    let synth_conv = ConversationId::generate();
+    let rev = SearchIndexStore::open_readonly(index.index_path())
+        .expect("readonly")
+        .current_revision()
+        .expect("rev");
+    assert!(matches!(
+        index
+            .apply_batch_for_test(&IndexBatch {
+                session_id: s1.id.clone(),
+                conversation_id: synth_conv.clone(),
+                index_epoch: rev.index_epoch.clone(),
+                expected_generation: 0,
+                after_entry_id: 0,
+                examined_through: 5,
+                documents: vec![manual_doc(&s1.id, &synth_conv, 2, "synthetic two")],
+            })
+            .expect("apply initial"),
+        BatchApplyOutcome::Applied {
+            examined_through: 5,
+            inserted_documents: 1,
+            ..
+        }
+    ));
+    // Duplicate batch.
+    assert_eq!(
+        index
+            .apply_batch_for_test(&IndexBatch {
+                session_id: s1.id.clone(),
+                conversation_id: synth_conv.clone(),
+                index_epoch: rev.index_epoch.clone(),
+                expected_generation: 0,
+                after_entry_id: 0,
+                examined_through: 5,
+                documents: vec![manual_doc(&s1.id, &synth_conv, 2, "synthetic two")],
+            })
+            .expect("duplicate"),
+        BatchApplyOutcome::AlreadyCovered { current_through: 5 }
+    );
+    // Out-of-order gap batch.
+    assert_eq!(
+        index
+            .apply_batch_for_test(&IndexBatch {
+                session_id: s1.id.clone(),
+                conversation_id: synth_conv.clone(),
+                index_epoch: rev.index_epoch.clone(),
+                expected_generation: 0,
+                after_entry_id: 7,
+                examined_through: 10,
+                documents: Vec::new(),
+            })
+            .expect("gap"),
+        BatchApplyOutcome::GapRejected { current_through: 5 }
+    );
+    // Overlapping + empty follow-up batches.
+    assert!(matches!(
+        index
+            .apply_batch_for_test(&IndexBatch {
+                session_id: s1.id.clone(),
+                conversation_id: synth_conv.clone(),
+                index_epoch: rev.index_epoch.clone(),
+                expected_generation: 0,
+                after_entry_id: 3,
+                examined_through: 8,
+                documents: vec![manual_doc(&s1.id, &synth_conv, 7, "synthetic seven")],
+            })
+            .expect("overlap"),
+        BatchApplyOutcome::Applied {
+            examined_through: 8,
+            inserted_documents: 1,
+            ..
+        }
+    ));
+    assert!(matches!(
+        index
+            .apply_batch_for_test(&IndexBatch {
+                session_id: s1.id.clone(),
+                conversation_id: synth_conv.clone(),
+                index_epoch: rev.index_epoch.clone(),
+                expected_generation: 0,
+                after_entry_id: 8,
+                examined_through: 12,
+                documents: Vec::new(),
+            })
+            .expect("empty"),
+        BatchApplyOutcome::Applied {
+            examined_through: 12,
+            inserted_documents: 0,
+            ..
+        }
+    ));
+
+    // Simulate a rewound/lost tail directly in s1's SQLite entries table.
+    let s1_db = controller.catalog.lock().await.database_path(&s1.id);
+    let max_entry_id: i64 = {
+        let conn = Connection::open(&s1_db).expect("open s1 sqlite");
+        let max_id: i64 = conn
+            .query_row("SELECT MAX(id) FROM entries", [], |row| row.get(0))
+            .expect("max entry id");
+        conn.execute("DELETE FROM entries WHERE id = ?1", [max_id])
+            .expect("delete tail entry");
+        max_id
+    };
+    let rewound = index
+        .catch_up_conversation(
+            &s1.id,
+            &s1.active_conversation_id,
+            CatchUpBudget::default(),
+        )
+        .expect("catch up after rewind");
+    assert!(rewound.complete);
+    assert!(rewound.rewound);
+    assert_eq!(
+        index
+            .search(sessions_query(vec![s1.id.clone()], "tail"))
+            .expect("search tail after rewind")
+            .total_unique_messages,
+        0
+    );
+
+    // Pre-rewind batch with generation 0 must be rejected with StaleGeneration.
+    let cur_cursor = SearchIndexStore::open_readonly(index.index_path())
+        .expect("readonly")
+        .cursor_state(&s1.id, &s1.active_conversation_id)
+        .expect("cursor")
+        .expect("cursor exists");
+    assert_eq!(cur_cursor.generation, 1);
+    assert_eq!(
+        index
+            .apply_batch_for_test(&IndexBatch {
+                session_id: s1.id.clone(),
+                conversation_id: s1.active_conversation_id.clone(),
+                index_epoch: cur_cursor.index_epoch.clone(),
+                expected_generation: 0,
+                after_entry_id: cur_cursor.examined_through,
+                examined_through: max_entry_id.cast_unsigned(),
+                documents: vec![manual_doc(
+                    &s1.id,
+                    &s1.active_conversation_id,
+                    max_entry_id.cast_unsigned(),
+                    "stale tail",
+                )],
+            })
+            .expect("stale gen apply"),
+        BatchApplyOutcome::StaleGeneration {
+            current_generation: 1
+        }
+    );
+
+    // Restart: drop controller, reopen from disk, verify durable cursors continue incrementally.
+    drop(controller);
+    let reopened = SessionController::open(root.path()).expect("reopen controller");
+    let reopened_index = reopened.search_index();
+    let pass = reopened_index
+        .run_backfill_pass(&CancellationToken::new(), BackfillBatchConfig::default())
+        .expect("post-restart backfill");
+    assert!(pass.complete);
+    assert_eq!(pass.sessions_visited, 3);
+    assert_eq!(
+        reopened_index
+            .search(sessions_query(
+                vec![s1.id.clone(), s2.id.clone(), s3.id.clone()],
+                "beta OR gamma"
+            ))
+            .expect("search s2 and s3")
+            .total_unique_messages,
+        2
+    );
+    append_to(&reopened, &s2, user_msg("s2m2", "postrestart delta token")).await;
+    let delta = reopened_index
+        .catch_up_conversation(
+            &s2.id,
+            &s2.active_conversation_id,
+            CatchUpBudget::default(),
+        )
+        .expect("incremental post-restart catch-up");
+    assert!(delta.complete);
+    assert_eq!(delta.documents_inserted, 1);
+    assert_eq!(
+        reopened_index
+            .search(sessions_query(vec![s2.id.clone()], "postrestart"))
+            .expect("search delta")
+            .total_unique_messages,
+        1
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn deletion_fences_immediately_rejects_delayed_batch_even_after_rebuild_and_retries_failed_purge()
+ {
+    // Subcase C: deleting when index.sqlite does not exist creates zero files under search/.
+    let absent_root = TempDir::new().expect("tempdir");
+    let absent_ctrl = SessionController::open(absent_root.path()).expect("open");
+    let ephemeral = absent_ctrl
+        .create_session(settings(absent_root.path()))
+        .await
+        .expect("create")
+        .session;
+    let SessionDeleteResult::Preview { preview } = absent_ctrl.delete_preview(&ephemeral.id).await
+    else {
+        panic!("expected preview");
+    };
+    let deleted = absent_ctrl
+        .delete_session(&ephemeral.id, &preview.target_revision)
+        .await
+        .expect("delete");
+    assert!(matches!(deleted, SessionDeleteResult::Deleted { .. }));
+    assert!(!absent_root.path().join("search").exists());
+
+    // Subcase A: race deletion against a delayed writer batch AND a full rebuild().
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+    let target = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create target")
+        .session;
+    let survivor = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create survivor")
+        .session;
+    append_to(&controller, &target, user_msg("t1", "secret deleted phoenix")).await;
+    append_to(&controller, &survivor, user_msg("v1", "kept live phoenix")).await;
+
+    let index = controller.search_index();
+    let _ = index
+        .catch_up_conversation(
+            &survivor.id,
+            &survivor.active_conversation_id,
+            CatchUpBudget::default(),
+        )
+        .expect("catch up survivor");
+    let old_epoch = SearchIndexStore::open_readonly(index.index_path())
+        .expect("readonly")
+        .current_revision()
+        .expect("rev")
+        .index_epoch;
+
+    let gate = Arc::new(Gate::default());
+    gate.arm();
+    index.install_before_apply_gate(Some(Arc::clone(&gate)));
+
+    let writer_index = Arc::clone(&index);
+    let writer_session = target.id.clone();
+    let writer_conversation = target.active_conversation_id.clone();
+    let writer_handle = thread::spawn(move || {
+        writer_index.catch_up_conversation(
+            &writer_session,
+            &writer_conversation,
+            CatchUpBudget::default(),
+        )
+    });
+
+    gate.wait_entered_async().await;
+
+    // Immediately fence and verify zero hits leak.
+    index.fence_deleting_session(&target.id);
+    assert_eq!(
+        index
+            .search(sessions_query(
+                vec![target.id.clone(), survivor.id.clone()],
+                "phoenix"
+            ))
+            .expect("search while fenced")
+            .total_unique_messages,
+        1
+    );
+
+    let SessionDeleteResult::Preview { preview } = controller.delete_preview(&target.id).await
+    else {
+        panic!("expected target preview");
+    };
+    let delete_outcome = controller
+        .delete_session(&target.id, &preview.target_revision)
+        .await
+        .expect("delete target");
+    assert!(matches!(
+        delete_outcome,
+        SessionDeleteResult::Deleted { .. }
+    ));
+
+    // Full rebuild wipes deleted_sessions tombstones and rotates index_epoch.
+    let rebuilt_rev = index.rebuild().expect("rebuild");
+    assert_ne!(rebuilt_rev.index_epoch, old_epoch);
+
+    gate.release();
+    let writer_res = writer_handle
+        .join()
+        .expect("join writer")
+        .expect("writer ok");
+    assert!(writer_res.session_deleted || writer_res.documents_inserted == 0);
+    index.install_before_apply_gate(None);
+
+    // Even a delayed batch carrying the POST-rebuild epoch is rejected by live_session_check.
+    assert_eq!(
+        index
+            .apply_batch_for_test(&IndexBatch {
+                session_id: target.id.clone(),
+                conversation_id: target.active_conversation_id.clone(),
+                index_epoch: rebuilt_rev.index_epoch.clone(),
+                expected_generation: 0,
+                after_entry_id: 0,
+                examined_through: 5,
+                documents: vec![manual_doc(
+                    &target.id,
+                    &target.active_conversation_id,
+                    1,
+                    "resurrected phoenix",
+                )],
+            })
+            .expect("post-rebuild delayed batch"),
+        BatchApplyOutcome::SessionDeleted
+    );
+
+    let after_rebuild_backfill = index
+        .run_backfill_pass(&CancellationToken::new(), BackfillBatchConfig::default())
+        .expect("post-rebuild backfill");
+    assert!(after_rebuild_backfill.complete);
+    let page = index
+        .search(sessions_query(
+            vec![target.id.clone(), survivor.id.clone()],
+            "phoenix",
+        ))
+        .expect("post-rebuild search");
+    assert_eq!(page.total_unique_messages, 1);
+    assert_eq!(page.hits[0].session_id, survivor.id);
+
+    // Subcase B: failed search purge keeps CommittedCleanupPending and retries cleanly on restart.
+    {
+        let conn = Connection::open(index.index_path()).expect("open index sqlite");
+        conn.execute_batch(
+            "CREATE TRIGGER fail_doc_delete BEFORE DELETE ON documents BEGIN
+                SELECT RAISE(ABORT, 'injected purge failure');
+             END;",
+        )
+        .expect("install purge fault trigger");
+    }
+    let SessionDeleteResult::Preview { preview: s_preview } =
+        controller.delete_preview(&survivor.id).await
+    else {
+        panic!("expected survivor preview");
+    };
+    let pending = controller
+        .delete_session(&survivor.id, &s_preview.target_revision)
+        .await
+        .expect("delete survivor with fault");
+    assert!(
+        matches!(pending, SessionDeleteResult::CommittedCleanupPending { .. }),
+        "expected CommittedCleanupPending, got {pending:?}"
+    );
+    assert_eq!(
+        index
+            .search(sessions_query(vec![survivor.id.clone()], "phoenix"))
+            .expect("search pending delete")
+            .total_unique_messages,
+        0
+    );
+
+    // Simulate transient failure resolved before restart recovery.
+    {
+        let conn = Connection::open(index.index_path()).expect("open index sqlite");
+        conn.execute_batch("DROP TRIGGER fail_doc_delete;")
+            .expect("drop purge fault trigger");
+    }
+    drop(index);
+    drop(controller);
+
+    let restarted = SessionController::open(root.path()).expect("restart controller");
+    let recovered = restarted.recover_deletion(&survivor.id).await;
+    assert!(
+        matches!(recovered, SessionDeleteResult::Deleted { .. }),
+        "expected Deleted after retry, got {recovered:?}"
+    );
+    let leftover_docs: i64 = Connection::open(restarted.search_index().index_path())
+        .expect("open index")
+        .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))
+        .expect("count docs");
+    assert_eq!(leftover_docs, 0);
+}
+
+#[tokio::test]
+async fn bounded_catch_up_readonly_precheck_and_canonical_read_isolation() {
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+    let session = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create")
+        .session;
+    for i in 0..12 {
+        append_to(
+            &controller,
+            &session,
+            user_msg(&format!("msg-{i}"), &format!("obsidian item {i}")),
+        )
+        .await;
+    }
+
+    let db_path = controller.catalog.lock().await.database_path(&session.id);
+    let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &db_path)
+        .expect("open store");
+    let scope = store.capture_history_scope().expect("capture scope");
+    let search_scope = conv_scope(session.id.clone(), scope.clone());
+
+    let index = controller.search_index();
+    let terms = vec!["obsidian".to_owned(), "missing".to_owned()];
+
+    // Read-only precheck on uninitialized index creates zero files and triggers no backfill.
+    let pre = index
+        .count_term_message_frequencies(&search_scope, &terms)
+        .expect("precheck");
+    assert_eq!(pre.counts.get("obsidian"), Some(&0));
+    assert_eq!(pre.counts.get("missing"), Some(&0));
+    assert!(!index.index_path().exists());
+
+    // Zero duration budget times out immediately without scanning.
+    let timed_out = index
+        .catch_up_conversation(
+            &session.id,
+            &session.active_conversation_id,
+            CatchUpBudget {
+                max_entries: 100,
+                max_bytes: 1024 * 1024,
+                max_duration: Duration::ZERO,
+            },
+        )
+        .expect("timed out catch up");
+    assert!(!timed_out.complete);
+    assert!(timed_out.timed_out);
+    assert_eq!(timed_out.entries_scanned, 0);
+
+    // Entry-bounded catch-up stops cleanly with complete == false.
+    let partial = index
+        .catch_up_conversation(
+            &session.id,
+            &session.active_conversation_id,
+            CatchUpBudget {
+                max_entries: 3,
+                max_bytes: 1024 * 1024,
+                max_duration: Duration::from_secs(5),
+            },
+        )
+        .expect("partial catch up");
+    assert!(!partial.complete);
+    assert!(!partial.timed_out);
+    assert_eq!(partial.entries_scanned, 3);
+
+    // Full lineage catch-up finishes and precheck returns exact counts read-only.
+    let full = index
+        .catch_up_lineage(&session.id, &scope, CatchUpBudget::default())
+        .expect("full lineage catch up");
+    assert!(full.complete);
+    let freqs = index
+        .count_term_message_frequencies(&search_scope, &terms)
+        .expect("term frequencies");
+    assert_eq!(freqs.counts.get("obsidian"), Some(&12));
+    assert_eq!(freqs.counts.get("missing"), Some(&0));
+
+    // Corrupting index.sqlite on disk fails search calls cleanly while canonical reads stay healthy.
+    let index_path = index.index_path().to_path_buf();
+    drop(index);
+    drop(controller);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut os = index_path.as_os_str().to_os_string();
+        os.push(suffix);
+        let _ = fs::remove_file(Path::new(&os));
+    }
+    fs::write(&index_path, b"corrupt search index bytes").expect("corrupt index");
+    let reopened = SessionController::open(root.path()).expect("reopen with corrupt index");
+    let reopened_index = reopened.search_index();
+    let search_err = reopened_index
+        .search(sessions_query(vec![session.id.clone()], "obsidian"))
+        .expect_err("corrupt search must fail");
+    assert!(
+        matches!(search_err, SearchError::IndexCorrupt(_)),
+        "expected IndexCorrupt, got {search_err:?}"
+    );
+    let freq_err = reopened_index
+        .count_term_message_frequencies(&search_scope, &terms)
+        .expect_err("corrupt precheck must fail");
+    assert!(
+        matches!(freq_err, SearchError::IndexCorrupt(_)),
+        "expected IndexCorrupt, got {freq_err:?}"
+    );
+
+    let reopened_scope = store.capture_history_scope().expect("scope still readable");
+    let page = store
+        .read_history_range(&reopened_scope, Some(1), Some(12), None, 20)
+        .expect("canonical range readable");
+    assert_eq!(page.records.len(), 12);
+    let items = store
+        .read_history_items(&reopened_scope, &[MessageId::new("msg-5")], 1)
+        .expect("canonical items readable");
+    assert_eq!(items.len(), 3);
+}
+
+#[tokio::test]
+async fn archive_export_excludes_search_index_and_sidecars() {
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+    let session = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create")
+        .session;
+    append_to(
+        &controller,
+        &session,
+        user_msg("arch-1", "export isolation sentinel"),
+    )
+    .await;
+
+    let index = controller.search_index();
+    let _ = index
+        .run_backfill_pass(&CancellationToken::new(), BackfillBatchConfig::default())
+        .expect("backfill");
+    assert!(index.index_path().exists());
+
+    // Keep a read-only handle open so WAL/SHM sidecars are present during export.
+    let _ro = SearchIndexStore::open_readonly(index.index_path()).expect("open readonly");
+    let cut = SessionArchiveProducer::prepare(root.path(), &session.id, &CancellationToken::new())
+        .expect("prepare archive");
+    let mut stream = cut.stream();
+    let mut zip_bytes = Vec::new();
+    while let Some(chunk) = stream.recv().await {
+        zip_bytes.extend(chunk.expect("zip chunk"));
+    }
+
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).expect("open zip");
+    assert!(!archive.is_empty());
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).expect("zip entry");
+        let name = entry.name().to_owned();
+        let mut sink = Vec::new();
+        entry.read_to_end(&mut sink).expect("read entry");
+        assert!(
+            !name.contains("index.sqlite")
+                && !name.starts_with("search/")
+                && !name.contains("/search/")
+                && !name.ends_with("-wal")
+                && !name.ends_with("-shm"),
+            "archive unexpectedly included search index artifact: {name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn background_worker_indexes_notified_commits_and_stops_cleanly() {
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+    let session = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create")
+        .session;
+    let index = controller.search_index();
+    let worker = index.spawn_background_worker(BackfillBatchConfig::default());
+
+    append_to(
+        &controller,
+        &session,
+        user_msg("bg-1", "asynchronous worker quartz token"),
+    )
+    .await;
+    index.notify_committed(session.id.clone(), session.active_conversation_id.clone());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let page = index
+            .search(sessions_query(vec![session.id.clone()], "quartz"))
+            .expect("poll search");
+        if page.total_unique_messages == 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "background worker did not index notified commit in time"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    worker.join();
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
+async fn benchmark_cold_backfill_hot_query_footprint_and_contention() {
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+
+    let mut sessions = Vec::new();
+    let mut source_bytes = 0_u64;
+    for s_idx in 0..5 {
+        let session = controller
+            .create_session(settings(root.path()))
+            .await
+            .expect("create benchmark session")
+            .session;
+        for m_idx in 0..40 {
+            let text = format!(
+                "Session {s_idx} turn {m_idx}: compiler diagnostics for incremental indexing pipeline latency benchmark token_{s_idx}_{m_idx} commonterm"
+            );
+            append_to(
+                &controller,
+                &session,
+                user_msg(&format!("b-{s_idx}-{m_idx}"), &text),
+            )
+            .await;
+        }
+        let db_path = controller.catalog.lock().await.database_path(&session.id);
+        source_bytes += file_size_or_zero(&db_path);
+        sessions.push(session);
+    }
+    let session_ids: Vec<SessionId> = sessions.iter().map(|s| s.id.clone()).collect();
+    let index = controller.search_index();
+
+    let backfill_start = Instant::now();
+    let report = index
+        .run_backfill_pass(&CancellationToken::new(), BackfillBatchConfig::default())
+        .expect("benchmark backfill");
+    let backfill_elapsed = backfill_start.elapsed();
+    assert!(report.complete);
+    assert_eq!(report.documents_inserted, 200);
+    let msgs_per_sec = 200.0 / backfill_elapsed.as_secs_f64().max(1e-9);
+
+    let mut query_latencies_us = Vec::with_capacity(100);
+    for i in 0..100 {
+        let q = if i % 2 == 0 {
+            "diagnostics commonterm"
+        } else {
+            "pipeline latency"
+        };
+        let t0 = Instant::now();
+        let page = index
+            .search(sessions_query(session_ids.clone(), q))
+            .expect("hot query");
+        query_latencies_us.push(t0.elapsed().as_micros());
+        assert_eq!(page.total_unique_messages, 200);
+    }
+    query_latencies_us.sort_unstable();
+    let p50_us = query_latencies_us[49];
+    let p95_us = query_latencies_us[94];
+
+    let index_path = index.index_path();
+    let mut wal_os = index_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let index_bytes = file_size_or_zero(index_path) + file_size_or_zero(Path::new(&wal_os));
+    let footprint_ratio = if source_bytes > 0 {
+        index_bytes as f64 / source_bytes as f64
+    } else {
+        0.0
+    };
+
+    // Concurrent read/write contention test: reader queries while writer appends and backfills.
+    let done = Arc::new(AtomicBool::new(false));
+    let reader_done = Arc::clone(&done);
+    let reader_index = Arc::clone(&index);
+    let reader_sessions = session_ids.clone();
+    let reader = thread::spawn(move || -> usize {
+        let mut count = 0usize;
+        while !reader_done.load(Ordering::Acquire) {
+            let page = reader_index
+                .search(sessions_query(reader_sessions.clone(), "commonterm"))
+                .expect("concurrent read succeeds");
+            assert!(page.total_unique_messages >= 200);
+            count += 1;
+        }
+        count
+    });
+
+    for m_idx in 0..20 {
+        append_to(
+            &controller,
+            &sessions[0],
+            user_msg(
+                &format!("contend-{m_idx}"),
+                &format!("concurrent update {m_idx} commonterm"),
+            ),
+        )
+        .await;
+        let _ = index
+            .catch_up_conversation(
+                &sessions[0].id,
+                &sessions[0].active_conversation_id,
+                CatchUpBudget::default(),
+            )
+            .expect("concurrent catch up");
+    }
+    done.store(true, Ordering::Release);
+    let concurrent_reads = reader.join().expect("join reader");
+    assert!(concurrent_reads > 0);
+    let _final_counts: BTreeMap<_, _> = index
+        .search(sessions_query(session_ids, "commonterm"))
+        .expect("final search")
+        .by_month;
+
+    eprintln!(
+        "search_bench: msgs=200 backfill_ms={:.2} throughput_msgs_per_s={:.1} query_p50_us={p50_us} query_p95_us={p95_us} source_bytes={source_bytes} index_bytes={index_bytes} ratio={footprint_ratio:.3} concurrent_reads={concurrent_reads}",
+        backfill_elapsed.as_secs_f64() * 1000.0,
+        msgs_per_sec,
+    );
+}

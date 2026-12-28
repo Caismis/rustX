@@ -1,6 +1,7 @@
 //! Backend-independent domain contracts for conversation search indexing and queries.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use rustx_durable::history::ConversationHistoryScope;
 use rustx_types::message::types::ContentBlockIndex;
@@ -344,4 +345,74 @@ pub enum SearchError {
     TransientStorage(String),
     #[error("search index unavailable: {0}")]
     Unavailable(String),
+}
+
+/// Bounds a synchronous catch-up pass before continuing later or falling back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatchUpBudget {
+    pub max_entries: usize,
+    pub max_bytes: usize,
+    pub max_duration: Duration,
+}
+
+impl Default for CatchUpBudget {
+    fn default() -> Self {
+        Self {
+            max_entries: 256,
+            max_bytes: 2 * 1024 * 1024,
+            max_duration: Duration::from_millis(250),
+        }
+    }
+}
+
+/// Outcome of one bounded catch-up pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Explicit domain status flags consumed independently by M2/M3 callers.
+pub struct CatchUpOutcome {
+    pub complete: bool,
+    pub timed_out: bool,
+    pub cancelled: bool,
+    pub rewound: bool,
+    pub session_deleted: bool,
+    pub entries_scanned: usize,
+    pub documents_inserted: usize,
+    pub revision: Option<IndexRevision>,
+}
+
+/// Batch sizing for low-priority historical backfill passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackfillBatchConfig {
+    pub max_entries: usize,
+    pub max_bytes: usize,
+}
+
+impl Default for BackfillBatchConfig {
+    fn default() -> Self {
+        Self {
+            max_entries: 128,
+            max_bytes: 1024 * 1024,
+        }
+    }
+}
+
+/// Outcome of one cancellable backfill pass over dirty and live sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackfillPassReport {
+    pub sessions_visited: usize,
+    pub conversations_scanned: usize,
+    pub entries_scanned: usize,
+    pub documents_inserted: usize,
+    pub rewinds_repaired: usize,
+    pub cancelled: bool,
+    pub complete: bool,
+    pub revision: Option<IndexRevision>,
+}
+
+/// Lineage resolution for a source hit derived from catalog metadata and mirrored index edges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSourceHit {
+    pub session_id: SessionId,
+    pub source_conversation_id: ConversationId,
+    pub source_entry_id: u64,
+    pub visibility: LineageVisibility,
 }

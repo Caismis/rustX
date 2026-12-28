@@ -172,12 +172,16 @@ impl SessionCatalog {
             next_node_ordinal: 2,
             sessions,
         };
+        let live_index = Arc::new(std::sync::RwLock::new(Arc::new(
+            super::CatalogLiveIndex::from_document(&root, &document),
+        )));
         Ok(Self {
             identities,
             product,
             root,
             path,
             node_observation_index: Arc::new(observation::node_index(&document)),
+            live_index,
             document,
             published: None,
             lifecycle: None,
