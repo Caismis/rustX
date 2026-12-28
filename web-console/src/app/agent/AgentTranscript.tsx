@@ -212,7 +212,8 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   const loaded = original.map(entry => {
     if (entry.item.type !== 'message') return entry;
     const message = enrich(entry.item.message);
-    return message === entry.item.message ? entry : { ...entry, item: { ...entry.item, message } };
+    const inbound = entry.inbound ?? receipts.get(message.id);
+    return message === entry.item.message && inbound === entry.inbound ? entry : { ...entry, inbound, item: { ...entry.item, message } };
   });
   const descriptors = deferredToolDescriptors(snapshot.message_descriptors ?? [], page, loaded, !!history?.window).filter(descriptor => (!descriptor.identity || !waitingIds.has(descriptor.identity)) && visibleDescriptor(descriptor) && !isContextInjection(descriptor) && !(descriptor.identity && waitingIds.has(descriptor.identity)));
   const entries = approvalProcessEntries(loaded, descriptors, snapshot.conversation_id);
@@ -472,8 +473,8 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       onToggle={() => toggleSteps(keys)}>
       {piece.group.members.map(member => <Fragment key={'head' in member ? 'message:' + member.head.message.id : entryIdentity(member.entry)}>
         {injections.before.get(member)?.map(status => <AgentStatusAnnotation key={statusIdentity(status)} status={status}/>)}
-        <div>{'head' in member ? headBody(member.head, member.blocks) : member.blocks && member.entry.item.type === 'message'
-        ? <Message message={member.entry.item.message} include={member.blocks} tools={toolsOf(member.entry)}/> : audit(member.entry)}</div>
+        <div>{'head' in member ? headBody(member.head, member.blocks) : member.entry.item.type === 'message'
+        ? <Message message={member.entry.item.message} inbound={member.entry.inbound} include={member.blocks} tools={toolsOf(member.entry)}/> : audit(member.entry)}</div>
         {injections.after.get(member)?.map(status => <AgentStatusAnnotation key={statusIdentity(status)} status={status}/>)}
       </Fragment>)}
     </StepGroup></div>;
@@ -620,7 +621,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     nodes.splice(at < 0 ? nodes.length : at, 0, ...inputs);
   }
   nodes.push(...steers);
-  const pendingLabel = (sending = false) => <span className="self-end text-xs text-muted-foreground" role="status">{tx(sending ? 'inbound:sending' : 'inbound:pending')}</span>;
+  const pendingLabel = (sending = false) => <span className={sending ? "self-end text-xs text-muted-foreground" : "sr-only"} role="status">{tx(sending ? 'inbound:sending' : 'inbound:pending')}</span>;
   const continuation = history?.window?.newer_cursor;
   if (continuation != null && loadLater) {
     const at = flow.findIndex(node => node.kind === 'entry' && BigInt(node.entry.cursor) > BigInt(continuation)
@@ -775,7 +776,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       const body = !!reply || hasBody(entry) && !toldByCall(entry);
       const stepped = reply ? undefined : steps.get(entry.cursor);
       const response = entry.item.type === 'message' && entry.item.message.role === 'assistant' && (stepped ? stepped.some(piece => piece.kind === 'reply') : entry.item.message.content.some(block => block.type === 'text' || block.type === 'refusal'));
-      const inbound = entry.inbound ?? (entry.item.type === 'message' ? receipts.get(entry.item.message.id) : undefined);
+      const inbound = entry.inbound;
       const keepBody = inbound?.followup || final || (foldedReplies === 'all' && response);
       const entrySeat = group?.seat?.kind === 'entry' && group.seat.cursor === entry.cursor && firstHeader(key!);
       const statusSeat = statusRows.some(row => row.header);

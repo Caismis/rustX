@@ -60,7 +60,7 @@ function StatusRow({ status, name, sections, combined }: {
       icon={<IconContextInjectionOutline16 size={14} />} title={tx('agent:agent-status.context-injection')} open={expanded} expandable expandOnRowClick
       keepContentWhenOpen onToggle={() => setExpanded(value => !value)}
       collapsedContent={name && <><span className={`${blockCss.separator} opacity-60`} aria-hidden/><span className={blockCss.summary}>{name}</span></>}>
-      <div data-injection-body className={`${blockCss.code} box-border mt-1 mb-0 ml-(--message-inset) mr-0 max-h-[141px] overflow-auto overscroll-contain rounded-[12px] bg-context-surface pt-[10px] pr-4 pb-3 pl-3 text-muted-foreground wrap-anywhere`}>
+      <div data-injection-body className={`${blockCss.code} ${blockCss.injection}`}>
         {facets.map((facet, index) => <dl key={index} className="m-0 mb-[6px]" data-status-section={facet.kind}>
           <dt className={facet.kind === 'temporal' ? 'sr-only' : undefined}>{facet.label}</dt>
           <dd className="m-0">{facet.kind === 'temporal' ? facet.values.join(' · ') : facet.values.map((value, index) => {

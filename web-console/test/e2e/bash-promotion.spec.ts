@@ -141,9 +141,12 @@ test('default foreground Bash promotes the original process after 120 seconds an
     expect(delivery.match(/settled: cancelled/g)).toHaveLength(1);
     const notice = page.locator('[data-inbound-source="job"]');
     await notice.getByRole('button', { expanded: false }).click();
-    await expect(notice.locator('[data-tool-details]')).toContainText(receipt.job_id);
-    await expect(notice).toContainText('cancelled');
-    await expect(notice).not.toContainText(`after pid=${pid}`);
+    await expect(notice).toHaveAttribute('data-inbound-delivery', 'inject');
+    await expect(notice.locator('[data-injection-body]')).toContainText(`Job ${receipt.job_id} (bash) settled: cancelled`);
+    // The sidebar is a live view. Only the initial model preview counts as observed.
+    expect(delivery).toContain(`after pid=${pid}`);
+    await expect(notice.locator('[data-injection-body]')).toContainText(`after pid=${pid}`);
+    if (preview) await expect(notice).not.toContainText(`before pid=${pid}`);
     expect(await launches()).toBe(`${pid}\n`);
     expect(witnessed).toHaveLength(1);
     await test.info().attach('promotion', { body: JSON.stringify({ pid, elapsedMs }), contentType: 'application/json' });

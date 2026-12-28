@@ -2,6 +2,7 @@
 const result = 'min-w-0 my-1 ml-1';
 
 export const blockCss = {
+  injection: 'box-border mt-1 mb-0 ml-(--message-inset) mr-0 max-h-[141px] overflow-auto overscroll-contain rounded-[12px] bg-context-surface pt-[10px] pr-4 pb-3 pl-3 text-muted-foreground wrap-anywhere',
   bubble: '[font-size:var(--dsh-content-font-size,14px)] leading-[max(1.5em,calc(22px+var(--dsh-content-font-delta)))]',
   prose: '[font-size:var(--dsh-content-font-size,14px)] leading-(--message-row-height)',
   rowText: '[font-size:var(--dsh-content-font-size-secondary)] leading-(--message-row-height)',

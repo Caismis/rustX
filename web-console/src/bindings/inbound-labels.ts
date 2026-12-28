@@ -1,6 +1,13 @@
-import type { ProducerTrigger, UserMessageBlock } from '../../../protocol/app-server/v106';
+import type { ProducerTrigger, RuntimeClientInboundReceipt, UserMessageBlock } from '../../../protocol/app-server/v106';
 import type { Translate } from '../locale/translation';
 import { backgroundNotice } from './jobs';
+
+// Settlement can promote either a result or a steer to a new turn.
+export function inboundDelivery(receipt?: RuntimeClientInboundReceipt | null) {
+  if (!receipt) return undefined;
+  if (receipt.followup) return 'queue';
+  return receipt.trigger === 'actionable' ? 'steer' : 'inject';
+}
 
 export function triggerLabel(tx: Translate, trigger: ProducerTrigger): string {
   return tx(`inbound:${trigger}`);

@@ -349,7 +349,7 @@
         "react"
       ],
       "upstream_sha256": "bb87019d9291d93af6e69ed02ca4f47f040272244af0d023112ec565be9e3427",
-      "local_sha256": "f283f30d7e939ed404062969126f783d190e7acbdc0523effb09168bfd7d263b"
+      "local_sha256": "550695c96443f43b6c2e5c7311fa115768e1f2be21d458de9caf6602cd3abaa8"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",

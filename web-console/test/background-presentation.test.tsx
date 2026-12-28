@@ -177,3 +177,25 @@ it('keeps a Bash command, exit details and short output together in the turn not
   fireEvent.click(ui.getByRole('button', { name: 'Background task status update', expanded: false }));
   expect(ui.container.querySelector('[data-turn-trigger]')?.textContent).toContain(text);
 });
+
+it.each([
+  ['information', false, 'inject'],
+  ['continuation', false, 'inject'],
+  ['continuation', true, 'queue'],
+  ['actionable', false, 'steer'],
+  ['actionable', true, 'queue'],
+] as const)('renders %s with followup=%s as %s using the adopted receipt', (trigger, followup, delivery) => {
+  const text = 'Job 1000 (bash) settled: failed\n\nResult:\nCommand: exit 1\nexit code: 1';
+  const message: Extract<MessageBlock, { role: 'user' }> = {
+    role: 'user', id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal',
+    source: 'runtime', kind: 'message', content: [{ type: 'text', text }],
+  };
+  const ui = render(<InboundMessage message={message} inbound={{ trigger, followup }}/>);
+  const toggle = ui.getByRole('button', { expanded: false });
+  expect(toggle.closest('[data-inbound-delivery]')?.getAttribute('data-inbound-delivery')).toBe(delivery);
+  expect(toggle.textContent).toContain(delivery === 'queue' ? 'Background task status update' : delivery === 'inject' ? 'tool-jobs' : 'Steered');
+  if (!followup) expect(toggle.textContent).toContain('bash · failed · exit 1');
+  fireEvent.click(toggle);
+  expect(ui.container.textContent).toContain(text);
+  expect(!!ui.container.querySelector('[data-turn-trigger]')).toBe(followup);
+});

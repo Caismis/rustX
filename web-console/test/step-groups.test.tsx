@@ -315,3 +315,20 @@ it('two categories join with their shared Chinese prefix once', () => {
   render(<AgentTranscript snapshot={{ ...snapshot(), transcript: { entries: [{ ...assistant('one', { ...process, outcome: 'failed' }, [call('read-1', 'read'), call('grep-1', 'grep'), { type: 'text', text: 'Done.' }]), cursor: '1' }] } }}/>);
   expect(screen.getByRole('button', { name: '已读取文件并搜索代码' })).toBeTruthy();
 });
+
+it.each(['information', 'continuation'] as const)('folds %s between steps only with a confirmed common attempt', trigger => {
+  const process = owner();
+  const first = assistant('1', process, [call('shell', 'bash')]);
+  const receipt: RuntimeClientTranscriptEntry = { cursor: '2', inbound: { trigger, followup: false },
+    item: { type: 'message', message: { role: 'user', id: 'notice', source: 'runtime', content: [{ type: 'text', text: 'Result' }] } } };
+  const next = assistant('3', process, [{ type: 'reasoning', text: 'Review result' }]);
+  const pieces = stepGroups([first, receipt, next], () => true);
+  const piece = pieces.get('1')?.[0];
+  expect(piece?.kind === 'group' && piece.group.members.map(member => member.entry?.cursor)).toEqual(['1', '2', '3']);
+  expect(pieces.get('2')).toEqual([]);
+  expect(stepGroups([first, receipt], () => true).has('2')).toBe(false);
+  expect(stepGroups([first, receipt, { ...next, turn_process: { ...process, attempt_id: 'other' } }], () => true).has('2')).toBe(false);
+  for (const inbound of [{ trigger, followup: true }, { trigger: 'actionable' as const, followup: false }]) {
+    expect(stepGroups([first, { ...receipt, inbound }, next], () => true).has('2')).toBe(false);
+  }
+});

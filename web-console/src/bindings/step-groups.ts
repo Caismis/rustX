@@ -1,3 +1,4 @@
+import { inboundDelivery } from './inbound-labels';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
 import type { AssistantContentBlock, InFlightBlock, MessageBlock, RuntimeClientTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v106';
 import type { StepActivity, StepCounts } from '../presentation/agent/StepGroup';
@@ -62,7 +63,18 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
   const pieces = new Map<string, StepPiece[]>();
   let owner: string | undefined;
   let pending: { members: StepMember[]; calls: Map<string, StepActivity>; seat: StepPiece[] } | undefined;
+  // An unowned receipt can sit between steps. Only fold it into a group
+  // when both sides confirm the same attempt, including on partial pages.
+  const between: RuntimeClientTranscriptEntry[] = [];
+  const join = () => {
+    for (const entry of between) {
+      pieces.set(entry.cursor, []);
+      pending!.members.push({ entry });
+    }
+    between.length = 0;
+  };
   const flush = () => {
+    between.length = 0;
     if (pending) {
       const counts = new Map<StepActivity, number>();
       for (const kind of pending.calls.values()) counts.set(kind, (counts.get(kind) ?? 0) + 1);
@@ -94,6 +106,7 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
       if (head.message.role === 'assistant' && head.message.aborted) { flush(); continue; }
       const key = head.owner && head.message.role === 'assistant' ? attemptOwnerKey(head.owner) : undefined;
       if (head.independentBefore || !key || owner !== key) flush();
+      join();
       owner = key; ownerAttempt = head.owner?.attempt_id ?? undefined;
       if (!key || head.message.role !== 'assistant') continue;
       const seat: StepPiece[] = [];
@@ -126,15 +139,19 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
     const process = entry.turn_process;
     const item = entry.item;
     if (item.type === 'message' && item.message.role === 'assistant' && item.message.aborted) { flush(); continue; }
+    const injection = item.type === 'message' && item.message.role === 'user' && inboundDelivery(entry.inbound) === 'inject' && bodied(entry);
+    if (injection && !process && pending) { between.push(entry); continue; }
     const audit = !process && (item.type === 'interaction_requested' || item.type === 'interaction_settled') && ownerAttempt != null && item.attempt_id === ownerAttempt;
     const key = audit ? owner : process && (SETTLED.has(process.outcome) || process.outcome === 'running') ? attemptOwnerKey(process) : undefined;
     if (key !== owner) { flush(); owner = key; ownerAttempt = key ? process?.attempt_id ?? undefined : undefined; }
     if (!key) continue;
+    join();
     if (item.type === 'attempt_terminal' || item.type === 'message' && item.message.role === 'tool') continue;
     const seat: StepPiece[] = [];
     pieces.set(entry.cursor, seat);
     if (item.type !== 'message') { if (bodied(entry)) add(entry, seat); continue; }
     const message = item.message;
+    if (injection) { add(entry, seat); continue; }
     if (message.role !== 'assistant') { flush(); pieces.delete(entry.cursor); continue; }
     message.content.forEach((block, index) => {
       if (block.type === 'reasoning') { if (block.text?.trim() || hasDeferredText(message.id, index, block.text ?? '')) add(entry, seat, index); return; }

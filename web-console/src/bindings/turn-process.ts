@@ -1,4 +1,5 @@
 import { isPlainMessageKind } from '../../../protocol/app-server/message-kind';
+import { inboundDelivery } from './inbound-labels';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
 import { sameCanonicalLocator, statusIdentity } from '../../../protocol/app-server/projection';
 import { statusesAt, type AgentStatusPlacement } from './agent-status';
@@ -34,7 +35,7 @@ export function approvalProcessEntries(entries: RuntimeClientTranscriptEntry[], 
   });
 }
 
-/** A whole-turn disclosure cannot span a visible human interruption. Match
+/** A whole-turn disclosure cannot span a visible steering message. Match
  * the process on both sides, or its live continuation at the end of the page. */
 export function steeringBoundaries(entries: readonly RuntimeClientTranscriptEntry[], liveOwner?: string) {
   const interrupted = new Set<string>();
@@ -51,7 +52,7 @@ export function steeringBoundaries(entries: readonly RuntimeClientTranscriptEntr
   };
   for (const entry of entries) {
     const item = entry.item;
-    if (item.type === 'message' && item.message.role === 'user' && item.message.source === 'human' && isPlainMessageKind(item.message.kind)) {
+    if (item.type === 'message' && item.message.role === 'user' && (item.message.source === 'human' || inboundDelivery(entry.inbound) === 'steer') && isPlainMessageKind(item.message.kind)) {
       if (owner) inputs.push(item.message.id);
     } else if (entry.turn_process) {
       meet(attemptOwnerKey(entry.turn_process));

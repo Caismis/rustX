@@ -48,7 +48,7 @@ export const zh = {
   session: '会话 · {name}',
   accepted: '已接收',
   queued: '已排队',
-  steered: '已引导',
+  steered: '已插话',
   details: '会话详情',
   restricted: '仅允许回复',
   scope: '本机各工作区的会话都能给你发消息，并查看最近的最终回答，包括其他问题的回答。',
