@@ -164,7 +164,11 @@ fn parse_raw_terms(input: &str) -> Vec<ParsedTerm> {
             raw.push(inner);
             let _ = chars.next();
         }
-        let prefix = raw.ends_with('*') && raw.trim_end_matches('*').chars().any(|c| !c.is_whitespace());
+        let prefix = raw.ends_with('*')
+            && raw
+                .trim_end_matches('*')
+                .chars()
+                .any(|c| !c.is_whitespace());
         let trimmed = if prefix {
             raw.trim_end_matches('*').to_owned()
         } else {

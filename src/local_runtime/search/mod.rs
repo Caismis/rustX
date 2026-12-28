@@ -11,7 +11,9 @@ pub mod text;
 pub mod types;
 
 pub use extract::{extract_documents, is_recall_tool, redact_secrets};
-pub use query::{CompiledQuery, MAX_QUERY_BYTES, MAX_QUERY_TERMS, compile_query, compile_single_term};
+pub use query::{
+    CompiledQuery, MAX_QUERY_BYTES, MAX_QUERY_TERMS, compile_query, compile_single_term,
+};
 pub use store::{APPLICATION_ID, FORMAT_ID, SearchIndexStore, TOKENIZER_ID, USER_VERSION};
 pub use sync::{
     BackgroundSearchWorkerHandle, ConversationSearchIndex, arm_search_indexing,

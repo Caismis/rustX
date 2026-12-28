@@ -371,7 +371,10 @@ fn checkpoint_with_empty_retired_set_is_distinct_from_no_compaction() {
     let scope = store.capture_history_scope().unwrap();
     assert!(scope.is_compacted());
     assert!(!scope.has_retired_messages());
-    assert_eq!(scope.checkpoint_id, Some(CheckpointId::new("cp-empty-retired")));
+    assert_eq!(
+        scope.checkpoint_id,
+        Some(CheckpointId::new("cp-empty-retired"))
+    );
     assert_eq!(scope.retired_before_ordinal(), None);
     assert!(matches!(
         &scope.retirement,
@@ -581,7 +584,10 @@ fn multi_level_tree_fork_enforces_recursive_min_and_excludes_siblings() {
         .read_history_range(&scope_c, None, None, None, 100)
         .unwrap();
     assert_eq!(all_c.records.len(), 30);
-    assert_eq!(all_c.records.last().unwrap().message_id, MessageId::new("a-30"));
+    assert_eq!(
+        all_c.records.last().unwrap().message_id,
+        MessageId::new("a-30")
+    );
     assert!(
         all_c
             .records
@@ -602,7 +608,10 @@ fn multi_level_tree_fork_enforces_recursive_min_and_excludes_siblings() {
             5,
         )
         .unwrap();
-    let item_ids: Vec<&str> = items.iter().map(|record| record.message_id.as_str()).collect();
+    let item_ids: Vec<&str> = items
+        .iter()
+        .map(|record| record.message_id.as_str())
+        .collect();
     assert_eq!(
         item_ids,
         vec!["a-25", "a-26", "a-27", "a-28", "a-29", "a-30"]
@@ -864,11 +873,7 @@ fn concurrent_appends_do_not_alter_captured_scope_reads() {
         .unwrap();
 
     let items = store
-        .read_history_items(
-            &scope,
-            &[MessageId::new("m3"), MessageId::new("m4")],
-            2,
-        )
+        .read_history_items(&scope, &[MessageId::new("m3"), MessageId::new("m4")], 2)
         .unwrap();
     assert_eq!(
         items
@@ -959,8 +964,14 @@ fn scan_physical_messages_handles_indirect_results_gaps_rewind_budgets_and_code_
         ContentBlockIndex::new(0),
         vec![ToolId::new("mcp-alpha"), ToolId::new("mcp-zeta")],
     )]);
-    assert_eq!(full.records[0].programmatic_child_tool_ids, expected_children);
-    assert_eq!(full.records[1].programmatic_child_tool_ids, expected_children);
+    assert_eq!(
+        full.records[0].programmatic_child_tool_ids,
+        expected_children
+    );
+    assert_eq!(
+        full.records[1].programmatic_child_tool_ids,
+        expected_children
+    );
     let MessageBlock::Tool(tool_block) = &full.records[1].message else {
         panic!("expected tool message");
     };
@@ -1011,7 +1022,10 @@ fn scan_physical_messages_excludes_inherited_rows_on_tree_fork() {
     let fork_id = ConversationId::generate();
     let parent = SqliteConversationStore::open(parent_id, &path).unwrap();
     parent
-        .initialize(&[user_message("p1", "parent 1"), user_message("p2", "parent 2")])
+        .initialize(&[
+            user_message("p1", "parent 1"),
+            user_message("p2", "parent 2"),
+        ])
         .unwrap();
     let cut = parent.read_lineage_cut(SurfaceRevision::new(2)).unwrap();
     SqliteConversationStore::create_fork(&path, &fork_id, &cut, 2).unwrap();

@@ -175,7 +175,8 @@ pub fn split_cjk(text: &str) -> String {
             }
             (ClusterKind::Cjk, ClusterKind::Separator) => {
                 let mut lookahead = idx + 1;
-                while lookahead < clusters.len() && clusters[lookahead].kind == ClusterKind::Separator
+                while lookahead < clusters.len()
+                    && clusters[lookahead].kind == ClusterKind::Separator
                 {
                     lookahead += 1;
                 }

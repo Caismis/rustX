@@ -8587,3 +8587,73 @@ workspace identity and batch UUID. Fork publication holds source access and
 atomically installs fresh destination receipts. Private native recovery never
 removes workspace files. Exclusive creation must succeed before the catalog
 grants cleanup authority. Only readiness grants receipt authority.
+
+## Conversation search index invariants (#762)
+
+- **Format and crate boundary.** Session format 4 and canonical write
+  transactions remain unchanged. `crates/rustx-durable` carries no FTS tables,
+  ranking logic, or model budgets.
+- **Canonical membership and integer bounds.** Active and retired membership
+  comes solely from `CheckpointMessage::Original` references in the head
+  checkpoint plus the post-frontier tail. When a fork has no local head
+  checkpoint, the store reads the last inherited fork projection.
+  Non-contiguous retirement uses `RetiredPartition::NonContiguous` with explicit
+  `active_through_base` ordinals. Code never compares logical
+  `PrefixCoverage.retired_through` with physical `entries.id` values or
+  `message_ordinal`. Both `seq_to_i64` in `crates/rustx-durable` and `to_i64` in
+  `src/local_runtime/search/store.rs` reject values above `i64::MAX` instead of
+  writing unrepresentable unsigned sentinels to SQLite.
+- **Extraction allowlist and tool anchors.** `extract_documents` indexes visible
+  user text, uploaded file names, assistant text and refusals, and allowlisted
+  tool-call and tool-result metadata. It excludes
+  `AssistantContentBlock::Reasoning`, `InboundKind::Context`,
+  `UserContentBlock::RuntimeArchive`, images, raw command output, and
+  unreviewed tool fields. Unknown and MCP tools keep only `call.name`. Tool
+  metadata and status summaries pass through `redact_secrets`, which redacts
+  credential headers, key-value secrets, URL userinfo, and known token
+  prefixes. Metadata caps at 512 characters and status summaries cap at 256
+  characters. Direct `conversation_read` and `conversation_search` calls and
+  results are excluded, along with Code Mode calls and results that have
+  programmatic recall children or mention recall, so retrieval feedback cannot
+  re-enter the index. For tool results, `message_id` identifies the tool
+  message, `anchor_message_id` identifies the owning assistant message, and
+  `tool_occurrence` stores the per-block `ToolOccurrenceAnchor`.
+- **Safe queries, CJK phrases, and pre-pagination counts.** `compile_query`
+  sanitizes NUL bytes and internal sentinels, enforces `MAX_QUERY_BYTES` of
+  1,024 bytes and `MAX_QUERY_TERMS` of 32 terms, and compiles quoted phrases
+  bound as SQL parameters without exposing raw FTS5 `MATCH` syntax. `split_cjk`
+  keeps each CJK term intact with `TOKEN_BREAK`, which is `\u{001F}`, and
+  inserts `GAP_TOKEN`, which is `\u{E000}gap\u{E000}`, across punctuation or
+  whitespace gaps between CJK characters. Both `strict_match` and
+  `relaxed_match` reuse those intact phrases, and relaxed fallback uses
+  `RankingMode::StrictBm25`. Scope and `deleted_sessions` filters run before
+  deduplication, month bucketing, and pagination. `total_unique_messages` counts
+  distinct eligible messages before `LIMIT` and `OFFSET`.
+- **Atomic physical ingestion and rewind repair.** Each physical conversation
+  is compared against its own `physical_entry_frontier`. Catalog timestamps are
+  hints only. `apply_batch` commits `documents` rows, `documents_fts` trigger
+  updates from `documents_ai`, `documents_ad`, and `documents_au`, `cursors`,
+  and `revision` in one `IMMEDIATE` transaction. That transaction rechecks
+  `index_epoch`, `expected_generation`, `deleted_sessions` plus live catalog
+  state, and cursor continuity through `AlreadyCovered` and `GapRejected`. When
+  a source store rewinds past `examined_through`, `rewind_conversation` deletes
+  rows above `new_through`, increments `generation`, updates the cursor, and
+  bumps `revision` atomically.
+- **Deletion fencing and rebuild safety.** Deleting a Session installs a fence
+  with `fence_deleting_session` before catalog commit so live queries and
+  catch-up exclude it immediately. `CleanupWork` runs `purge_session`, or
+  `purge_session_if_present` when offline, to delete `documents`, `cursors`, and
+  `conversation_lineage` rows and insert a `deleted_sessions` tombstone before
+  `finish_delete`. Open or purge errors fail closed so incomplete cleanup
+  retries on restart. `rebuild_atomically` writes a fresh `index_epoch` UUID,
+  and `apply_batch` checks `SessionCatalog` liveness through
+  `CatalogLiveIndex` in addition to `deleted_sessions`, so deleted Sessions
+  cannot resurrect after a rebuild.
+- **Operational prohibitions.** `open_or_rebuild_with_timeout` replaces
+  `index.sqlite` only on `SearchError::IncompatibleFormat` or
+  `SearchError::IndexCorrupt`, never on `SearchError::TransientStorage` or
+  `SearchError::Unavailable`. Search never rewrites source Session stores to
+  repair index state. `session/list` never opens Session stores. Canonical
+  commits never block on search indexing. Read-only `search`,
+  `count_term_message_frequencies` for M2 prechecks, and `resolve_source_hit`
+  calls never create `index.sqlite`, take the writer lock, or start backfill.

@@ -496,15 +496,13 @@ const SESSION_FORMAT: i32 = 4;
 pub(super) fn open_readonly_wal_connection(
     path: &Path,
 ) -> Result<Connection, ConversationStoreError> {
-    let connection =
-        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(
-            |error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("open read-only {}: {error}", path.display()),
-                )
-            },
-        )?;
+    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| {
+            crate::sqlite::sqlite_error(
+                &error,
+                format!("open read-only {}: {error}", path.display()),
+            )
+        })?;
     #[cfg(any(test, feature = "test-hooks"))]
     super::commit_counter::install(&connection, path);
     connection

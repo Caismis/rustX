@@ -59,7 +59,8 @@ const PHYSICAL_FRONTIER_SQL: &str = "SELECT COALESCE((
     ORDER BY id DESC LIMIT 1
 ), 0)";
 
-const PROGRAMMATIC_CHILD_TOOL_IDS_SQL: &str = "SELECT DISTINCT json_extract(event_json, '$.event.tool_id')
+const PROGRAMMATIC_CHILD_TOOL_IDS_SQL: &str =
+    "SELECT DISTINCT json_extract(event_json, '$.event.tool_id')
 FROM main.entries INDEXED BY entries_journal_programmatic_parent_idx
 WHERE conversation_id = rustx_conversation_row()
   AND event_kind = 'native_tool_invocation'
@@ -372,7 +373,9 @@ fn load_records_by_ordinals(
                     row.get::<_, Option<String>>(5)?,
                 ))
             })
-            .map_err(|error| sqlite_error(&error, format!("query history ordinal read: {error}")))?;
+            .map_err(|error| {
+                sqlite_error(&error, format!("query history ordinal read: {error}"))
+            })?;
         for row in rows {
             let (conv_key, entry_id, ordinal, msg_id, at, resolved_json) =
                 row.map_err(|error| sqlite_error(&error, format!("read history row: {error}")))?;
@@ -403,8 +406,7 @@ fn programmatic_child_tools(
                     AssistantContentBlock::ToolCall(call) if call.tool_id.as_str() == CODE_MODE_TOOL_ID
                 ) {
                     let block_index = ContentBlockIndex::new(
-                        u32::try_from(index)
-                            .map_err(|_| storage("Tool block index overflow"))?,
+                        u32::try_from(index).map_err(|_| storage("Tool block index overflow"))?,
                     );
                     targets.push((&assistant.id, block_index));
                 }
@@ -431,9 +433,10 @@ fn programmatic_child_tools(
         })?;
     for (assistant_id, block_index) in targets {
         let rows = statement
-            .query_map(rusqlite::params![assistant_id.as_str(), block_index.get()], |row| {
-                row.get::<_, String>(0)
-            })
+            .query_map(
+                rusqlite::params![assistant_id.as_str(), block_index.get()],
+                |row| row.get::<_, String>(0),
+            )
             .map_err(|error| {
                 sqlite_error(&error, format!("query programmatic child tools: {error}"))
             })?;
@@ -456,8 +459,13 @@ fn capture_compaction_retirement(
     segments: &[LineageSegment],
     readable_end_ordinal: u64,
     checkpoint: crate::projection::ProjectionCheckpoint,
-) -> Result<(Option<rustx_types::runtime::identity::CheckpointId>, CompactionRetirement), ConversationStoreError>
-{
+) -> Result<
+    (
+        Option<rustx_types::runtime::identity::CheckpointId>,
+        CompactionRetirement,
+    ),
+    ConversationStoreError,
+> {
     let base_frontier = checkpoint.candidate.base_frontier.0;
     if base_frontier > readable_end_ordinal {
         return Err(ConversationStoreError::InvalidReference(
@@ -490,7 +498,10 @@ fn capture_compaction_retirement(
             ORDER BY m.message_ordinal ASC"
         );
         let mut statement = tx.prepare(&sql).map_err(|error| {
-            sqlite_error(&error, format!("prepare compaction membership scan: {error}"))
+            sqlite_error(
+                &error,
+                format!("prepare compaction membership scan: {error}"),
+            )
         })?;
         let rows = statement
             .query_map(params_from_iter(params), |row| {
@@ -594,9 +605,9 @@ pub(super) fn read_history_items(
         );
         let end_value = Value::Integer(seq_to_i64(scope.readable_end_ordinal)?);
         let mut ranges = Vec::new();
-        let mut lookup = tx
-            .prepare(&sql)
-            .map_err(|error| sqlite_error(&error, format!("prepare history item lookup: {error}")))?;
+        let mut lookup = tx.prepare(&sql).map_err(|error| {
+            sqlite_error(&error, format!("prepare history item lookup: {error}"))
+        })?;
         for id in unique_ids {
             let mut params = base_params.clone();
             params.push(Value::Text(id.to_owned()));
@@ -604,13 +615,13 @@ pub(super) fn read_history_items(
             let mut rows = lookup.query(params_from_iter(params)).map_err(|error| {
                 sqlite_error(&error, format!("query history item lookup: {error}"))
             })?;
-            while let Some(row) = rows
-                .next()
-                .map_err(|error| sqlite_error(&error, format!("read history item ordinal: {error}")))?
-            {
+            while let Some(row) = rows.next().map_err(|error| {
+                sqlite_error(&error, format!("read history item ordinal: {error}"))
+            })? {
                 let ordinal = nonnegative(
-                    row.get::<_, i64>(0)
-                        .map_err(|error| sqlite_error(&error, format!("decode history item ordinal: {error}")))?,
+                    row.get::<_, i64>(0).map_err(|error| {
+                        sqlite_error(&error, format!("decode history item ordinal: {error}"))
+                    })?,
                     "history item ordinal",
                 )?;
                 let lo = ordinal.saturating_sub(around).max(1);
@@ -624,7 +635,9 @@ pub(super) fn read_history_items(
         }
         let mut records = Vec::new();
         for (lo, hi) in merge_ranges(ranges) {
-            records.extend(query_records_in_range(tx, scope, &active, lo, hi, "ASC", None)?);
+            records.extend(query_records_in_range(
+                tx, scope, &active, lo, hi, "ASC", None,
+            )?);
         }
         Ok(records)
     })
@@ -797,7 +810,14 @@ pub(super) fn read_history_tail(
             RetiredPartition::NonContiguous {
                 base_frontier,
                 active_through_base,
-            } => non_contiguous_tail(tx, scope, &active, *base_frontier, active_through_base, count)?,
+            } => non_contiguous_tail(
+                tx,
+                scope,
+                &active,
+                *base_frontier,
+                active_through_base,
+                count,
+            )?,
         };
         Ok(CanonicalHistoryTailPage {
             status: RetiredTailStatus::Available,
@@ -931,7 +951,10 @@ impl SqliteConversationStore {
                  ORDER BY c.id ASC",
             )
             .map_err(|error| {
-                sqlite_error(&error, format!("prepare physical conversation lineages: {error}"))
+                sqlite_error(
+                    &error,
+                    format!("prepare physical conversation lineages: {error}"),
+                )
             })?;
         let rows = statement
             .query_map([], |row| {
@@ -944,13 +967,20 @@ impl SqliteConversationStore {
                 ))
             })
             .map_err(|error| {
-                sqlite_error(&error, format!("query physical conversation lineages: {error}"))
+                sqlite_error(
+                    &error,
+                    format!("query physical conversation lineages: {error}"),
+                )
             })?;
         let mut lineages = Vec::new();
         for row in rows {
-            let (conv_key, parent_key, parent_through, retired, frontier) = row.map_err(|error| {
-                sqlite_error(&error, format!("read physical conversation lineage: {error}"))
-            })?;
+            let (conv_key, parent_key, parent_through, retired, frontier) =
+                row.map_err(|error| {
+                    sqlite_error(
+                        &error,
+                        format!("read physical conversation lineage: {error}"),
+                    )
+                })?;
             lineages.push(PhysicalConversationLineage {
                 conversation_id: ConversationId::new(conv_key),
                 parent_conversation_id: parent_key.map(ConversationId::new),

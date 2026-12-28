@@ -614,7 +614,10 @@ impl SearchIndexStore {
 
         let mut changed = false;
         for edge in edges {
-            let parent_str = edge.parent_conversation_id.as_ref().map(ConversationId::as_str);
+            let parent_str = edge
+                .parent_conversation_id
+                .as_ref()
+                .map(ConversationId::as_str);
             let parent_through = edge
                 .parent_through_entry
                 .map(|value| to_i64(value, "lineage parent_through_entry"))
@@ -737,7 +740,10 @@ impl SearchIndexStore {
             RankingMode::StrictBm25 => None,
             RankingMode::RecencyWeightedBm25 { half_life_days, .. } => {
                 let ms = half_life_days * MILLIS_PER_DAY;
-                if !half_life_days.is_finite() || half_life_days <= 0.0 || !ms.is_finite() || ms <= 0.0
+                if !half_life_days.is_finite()
+                    || half_life_days <= 0.0
+                    || !ms.is_finite()
+                    || ms <= 0.0
                 {
                     return Err(SearchError::InvalidQuery(
                         "half_life_days must be finite and positive".to_owned(),
@@ -770,8 +776,12 @@ impl SearchIndexStore {
             return Ok(empty_page(revision));
         };
 
-        let (strict_total, strict_months) =
-            count_and_bucket(&tx, &compiled.strict_match, &scope_sql, req.include_month_buckets)?;
+        let (strict_total, strict_months) = count_and_bucket(
+            &tx,
+            &compiled.strict_match,
+            &scope_sql,
+            req.include_month_buckets,
+        )?;
 
         let (active_match, ranking, relaxed_applied, total_unique_messages, by_month) =
             if strict_total == 0
@@ -797,7 +807,10 @@ impl SearchIndexStore {
                 )
             };
 
-        let hits = if total_unique_messages > 0 && req.limit > 0 && (req.offset as u64) < total_unique_messages {
+        let hits = if total_unique_messages > 0
+            && req.limit > 0
+            && (req.offset as u64) < total_unique_messages
+        {
             let effective_half_life = match ranking {
                 RankingMode::StrictBm25 => None,
                 RankingMode::RecencyWeightedBm25 { .. } => half_life_ms,
@@ -815,7 +828,8 @@ impl SearchIndexStore {
             Vec::new()
         };
 
-        let has_more = (req.offset as u64).saturating_add(hits.len() as u64) < total_unique_messages;
+        let has_more =
+            (req.offset as u64).saturating_add(hits.len() as u64) < total_unique_messages;
 
         Ok(SearchPage {
             revision,
@@ -938,7 +952,10 @@ fn build_conversation_scope_sql(
         if idx > 0 {
             values_sql.push_str(", ");
         }
-        let conv_p = push_param(&mut params, Value::Text(seg.conversation_id.as_str().to_owned()));
+        let conv_p = push_param(
+            &mut params,
+            Value::Text(seg.conversation_id.as_str().to_owned()),
+        );
         let through_p = push_param(
             &mut params,
             Value::Integer(to_i64(seg.entry_through, "segment entry_through")?),
@@ -948,7 +965,10 @@ fn build_conversation_scope_sql(
     let cte_prefix = format!("seg(conv_id, entry_through) AS (VALUES {values_sql})");
     let join_sql = "JOIN seg ON seg.conv_id = d.source_conversation_id".to_owned();
 
-    let session_p = push_param(&mut params, Value::Text(scope.session_id.as_str().to_owned()));
+    let session_p = push_param(
+        &mut params,
+        Value::Text(scope.session_id.as_str().to_owned()),
+    );
     let end_ord_p = push_param(
         &mut params,
         Value::Integer(to_i64(
@@ -961,7 +981,10 @@ fn build_conversation_scope_sql(
     );
 
     if let Some(before) = scope.before_ordinal {
-        let p = push_param(&mut params, Value::Integer(to_i64(before, "before_ordinal")?));
+        let p = push_param(
+            &mut params,
+            Value::Integer(to_i64(before, "before_ordinal")?),
+        );
         let _ = write!(where_sql, " AND d.message_ordinal < {p}");
     }
 
@@ -981,7 +1004,11 @@ fn build_conversation_scope_sql(
     )?;
 
     if !scope.exclude_message_ids.is_empty() {
-        let excluded: Vec<&str> = scope.exclude_message_ids.iter().map(MessageId::as_str).collect();
+        let excluded: Vec<&str> = scope
+            .exclude_message_ids
+            .iter()
+            .map(MessageId::as_str)
+            .collect();
         let json = serde_json::to_string(&excluded).map_err(|error| {
             SearchError::InvalidQuery(format!("serialize exclude_message_ids: {error}"))
         })?;
@@ -1016,7 +1043,11 @@ fn build_sessions_scope_sql(
     }
 
     let mut params = Vec::new();
-    let sessions: Vec<&str> = scope.authorized_sessions.iter().map(SessionId::as_str).collect();
+    let sessions: Vec<&str> = scope
+        .authorized_sessions
+        .iter()
+        .map(SessionId::as_str)
+        .collect();
     let json = serde_json::to_string(&sessions).map_err(|error| {
         SearchError::InvalidQuery(format!("serialize authorized_sessions: {error}"))
     })?;
@@ -1112,7 +1143,10 @@ fn append_retirement_filter(
                 ..
             },
         ) => {
-            let base_p = push_param(params, Value::Integer(to_i64(*base_frontier, "base_frontier")?));
+            let base_p = push_param(
+                params,
+                Value::Integer(to_i64(*base_frontier, "base_frontier")?),
+            );
             let active_json = serde_json::to_string(active_through_base).map_err(|error| {
                 SearchError::InvalidQuery(format!("serialize active_through_base: {error}"))
             })?;
@@ -1134,7 +1168,10 @@ fn append_retirement_filter(
                 ..
             },
         ) => {
-            let base_p = push_param(params, Value::Integer(to_i64(*base_frontier, "base_frontier")?));
+            let base_p = push_param(
+                params,
+                Value::Integer(to_i64(*base_frontier, "base_frontier")?),
+            );
             let active_json = serde_json::to_string(active_through_base).map_err(|error| {
                 SearchError::InvalidQuery(format!("serialize active_through_base: {error}"))
             })?;
@@ -1158,9 +1195,8 @@ fn append_common_filters(
     until_ms: Option<i64>,
 ) -> Result<(), SearchError> {
     if !include_tools {
-        where_sql.push_str(
-            " AND d.role != 'tool' AND d.part_kind NOT IN ('tool_call', 'tool_result')",
-        );
+        where_sql
+            .push_str(" AND d.role != 'tool' AND d.part_kind NOT IN ('tool_call', 'tool_result')");
     }
     if let Some(role_list) = roles {
         let names: Vec<&str> = role_list.iter().map(|r| r.as_str()).collect();
@@ -1278,8 +1314,7 @@ fn bucket_by_month(
         .map_err(|error| map_sqlite_error(&error, "query month buckets"))?;
     let mut buckets = BTreeMap::new();
     for row in rows {
-        let (month, count) =
-            row.map_err(|error| map_sqlite_error(&error, "read month bucket"))?;
+        let (month, count) = row.map_err(|error| map_sqlite_error(&error, "read month bucket"))?;
         buckets.insert(month, to_u64(count, "month bucket count")?);
     }
     Ok(buckets)
@@ -1315,7 +1350,10 @@ fn fetch_page_hits(
     };
 
     let limit_p = push_param(&mut params, Value::Integer(to_i64(limit as u64, "limit")?));
-    let offset_p = push_param(&mut params, Value::Integer(to_i64(offset as u64, "offset")?));
+    let offset_p = push_param(
+        &mut params,
+        Value::Integer(to_i64(offset as u64, "offset")?),
+    );
 
     let cte_header = if scope_sql.cte_prefix.is_empty() {
         "WITH ".to_owned()
@@ -1376,9 +1414,7 @@ fn fetch_page_hits(
         .prepare(&sql)
         .map_err(|error| map_sqlite_error(&error, "prepare search page query"))?;
     let rows = stmt
-        .query_map(params_from_iter(params), |row| {
-            read_raw_hit_row(row)
-        })
+        .query_map(params_from_iter(params), |row| read_raw_hit_row(row))
         .map_err(|error| map_sqlite_error(&error, "execute search page query"))?;
 
     let mut hits = Vec::new();
@@ -1786,7 +1822,9 @@ pub(crate) fn rebuild_atomically(path: &Path) -> Result<(), SearchError> {
 
         fs::File::open(&temp_path)
             .and_then(|file| file.sync_all())
-            .map_err(|error| SearchError::TransientStorage(format!("fsync rebuild temp: {error}")))?;
+            .map_err(|error| {
+                SearchError::TransientStorage(format!("fsync rebuild temp: {error}"))
+            })?;
 
         for suffix in ["-wal", "-shm", "-journal"] {
             let sidecar = sidecar_path(path, suffix);

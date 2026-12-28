@@ -8,7 +8,9 @@ use rustx_types::message::types::{
     UserContentBlock,
 };
 use rustx_types::runtime::identity::{SessionId, ToolId};
-use rustx_types::tools::types::{CODE_MODE_TOOL_ID, ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
+use rustx_types::tools::types::{
+    CODE_MODE_TOOL_ID, ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
+};
 use serde_json::Value;
 
 use super::types::{
@@ -99,7 +101,9 @@ fn extract_assistant_documents(
         };
         match block {
             AssistantContentBlock::Text(text) => {
-                push_assistant_text(&mut docs, session_id, record, assistant, part_index, &text.text);
+                push_assistant_text(
+                    &mut docs, session_id, record, assistant, part_index, &text.text,
+                );
             }
             AssistantContentBlock::Refusal(refusal) => {
                 push_assistant_text(
@@ -250,9 +254,9 @@ fn json_mentions_recall(value: &Value) -> bool {
 
 fn str_mentions_recall(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    RECALL_TOOL_NAMES.iter().any(|name| {
-        lower.contains(name) || lower.contains(&name.replace('_', "-"))
-    })
+    RECALL_TOOL_NAMES
+        .iter()
+        .any(|name| lower.contains(name) || lower.contains(&name.replace('_', "-")))
 }
 
 fn extract_tool_call_text(call: &ToolCall) -> Option<String> {
@@ -405,7 +409,12 @@ fn extract_tool_result(
     if let Some(workflow) = &tool.result.workflow {
         let wf_summary = workflow.run_id.as_ref().map_or_else(
             || format!("workflow: {}", workflow.workflow_id),
-            |run_id| format!("workflow: {} invocation {}", workflow.workflow_id, run_id.invocation),
+            |run_id| {
+                format!(
+                    "workflow: {} invocation {}",
+                    workflow.workflow_id, run_id.invocation
+                )
+            },
         );
         if let Some(clean) = sanitize_and_cap(&wf_summary, MAX_TOOL_METADATA_CHARS) {
             parts.push(clean);
@@ -612,8 +621,7 @@ fn find_userinfo_at(rest: &str) -> Option<usize> {
             idx += 1;
             continue;
         }
-        if b.is_ascii_whitespace() || matches!(b, b'/' | b'?' | b'#' | b'"' | b'\'' | b',' | b';')
-        {
+        if b.is_ascii_whitespace() || matches!(b, b'/' | b'?' | b'#' | b'"' | b'\'' | b',' | b';') {
             return None;
         }
         idx += 1;
@@ -638,9 +646,8 @@ fn redact_token_prefixes(input: &str) -> String {
     while idx < bytes.len() {
         let rest = &input[idx..];
         if is_token_start(input, idx)
-            && let Some((prefix, min_tail)) = PREFIXES
-                .iter()
-                .find(|(prefix, _)| rest.starts_with(prefix))
+            && let Some((prefix, min_tail)) =
+                PREFIXES.iter().find(|(prefix, _)| rest.starts_with(prefix))
         {
             let mut end = idx + prefix.len();
             while end < bytes.len() && is_secret_token_char(bytes[end]) {

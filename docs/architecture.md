@@ -7889,3 +7889,64 @@ Command hooks use the admitted Session Execution Client. MCP hooks lease the
 published MCP generation and consume the native protocol result. The Hooks
 sidebar reads the configuration catalog, and Trace reads the committed Journal
 facts under the Conversation or fork's observation cut.
+
+## Shared conversation search index (#762)
+
+Each product runtime root owns one derived, rebuildable SQLite FTS5 search index
+at `<runtime_root>/search/index.sqlite`. The implementation lives in
+`src/local_runtime/search/`. On Unix, the directory uses mode `0700` and the
+database file uses mode `0600`. `SessionController::search_index` constructs the
+coordinator lazily without filesystem I/O and opens zero Session stores.
+
+Ownership stays split across three layers.
+
+- `crates/rustx-durable` owns canonical message text, physical row scanning,
+  recursive fork cutoffs, and compaction retirement membership. It contains no
+  FTS tables, ranking logic, or model budgets.
+- `SessionCatalog` and its `CatalogLiveIndex` snapshot own Session identity,
+  active node metadata, database paths, and deletion or retirement state.
+- `src/local_runtime/search/` owns the derived FTS5 index, tokenization,
+  extraction allowlist, query compiler, single-writer coordinator, bounded
+  catch-up, background backfill, and deletion tombstones.
+
+The SQLite adapter stays inside the private `store` module at
+`src/local_runtime/search/store.rs`. Public callers interact through rustX
+domain types only, and no `rusqlite` type appears in the public API. The index
+sets `APPLICATION_ID` to `0x5258_5349` and `USER_VERSION` to `1`, and writes
+`FORMAT_ID` as `rustx-search-index/v1` and `TOKENIZER_ID` as
+`unicode61-cjk-gap-v1` in `index_meta`.
+
+The module exposes these shared contracts for M2 (#763) and M3 (#764).
+
+- `ConversationSearchIndex` coordinates read-only queries, bounded catch-up
+  through `catch_up_conversation` and `catch_up_lineage`, background backfill
+  through `run_backfill_pass` and `spawn_background_worker`, deletion fencing,
+  `purge_session`, and atomic `rebuild`.
+- `SearchQueryRequest` and `SearchScope`, with variants `Conversation` and
+  `Sessions`, carry validated filters, pagination, policy, and ranking choices.
+- `SearchPage` returns the snapshot `IndexRevision`, `total_unique_messages`,
+  optional month buckets, `relaxed_applied`, deduplicated `SearchHit` rows, and
+  `has_more`.
+- `TermFrequencyReport` returns distinct matching message counts per term from
+  `count_term_message_frequencies` for read-only M2 prechecks.
+- `CatchUpBudget` and `CatchUpOutcome` bound and report synchronous catch-up
+  work in entries, bytes, and duration.
+- `ResolvedSourceHit` and `LineageVisibility`, with variants `ActiveLocal`,
+  `ActiveInherited`, and `InactiveBranch`, resolve hit visibility from
+  `CatalogLiveIndex` and the mirrored `conversation_lineage` table without
+  opening Session stores.
+- `IndexRevision` pairs `index_epoch` with a monotonic `revision` counter so
+  callers detect rebuilds and concurrent writes.
+
+`arm_search_indexing` subscribes to
+`ConversationRuntime::session_observation_metadata` and calls
+`ConversationSearchIndex::notify_committed` asynchronously without running
+SQLite I/O on the observation path. `ConversationSearchIndex::search`,
+`count_term_message_frequencies`, and `resolve_source_hit` use a cached
+read-only connection with `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` and reopen it when
+the file identity changes.
+
+`rustx-session-archive/v11` in `src/session_archive.rs` exports only Session
+canonical records, projections, request snapshots, and ArtifactStore bytes. It
+excludes `<runtime_root>/search/index.sqlite` and its `-wal` and `-shm`
+sidecars.

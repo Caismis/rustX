@@ -214,7 +214,10 @@ async fn format_four_session_backfills_without_activation_and_resolves_lineage_w
 
     let forked = branch_before_position(&controller, &original, 3).await;
     assert_eq!(forked.id, original.id);
-    assert_ne!(forked.active_conversation_id, original.active_conversation_id);
+    assert_ne!(
+        forked.active_conversation_id,
+        original.active_conversation_id
+    );
     append_to(
         &controller,
         &forked,
@@ -378,11 +381,7 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
 
     // Run full backfill on s1 via catch-up, then simulate batch edge cases on a synthetic conv.
     let caught = index
-        .catch_up_conversation(
-            &s1.id,
-            &s1.active_conversation_id,
-            CatchUpBudget::default(),
-        )
+        .catch_up_conversation(&s1.id, &s1.active_conversation_id, CatchUpBudget::default())
         .expect("catch up s1");
     assert!(caught.complete);
     assert!(!caught.rewound);
@@ -497,11 +496,7 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
         max_id
     };
     let rewound = index
-        .catch_up_conversation(
-            &s1.id,
-            &s1.active_conversation_id,
-            CatchUpBudget::default(),
-        )
+        .catch_up_conversation(&s1.id, &s1.active_conversation_id, CatchUpBudget::default())
         .expect("catch up after rewind");
     assert!(rewound.complete);
     assert!(rewound.rewound);
@@ -563,11 +558,7 @@ async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
     );
     append_to(&reopened, &s2, user_msg("s2m2", "postrestart delta token")).await;
     let delta = reopened_index
-        .catch_up_conversation(
-            &s2.id,
-            &s2.active_conversation_id,
-            CatchUpBudget::default(),
-        )
+        .catch_up_conversation(&s2.id, &s2.active_conversation_id, CatchUpBudget::default())
         .expect("incremental post-restart catch-up");
     assert!(delta.complete);
     assert_eq!(delta.documents_inserted, 1);
@@ -616,7 +607,12 @@ async fn deletion_fences_immediately_rejects_delayed_batch_even_after_rebuild_an
         .await
         .expect("create survivor")
         .session;
-    append_to(&controller, &target, user_msg("t1", "secret deleted phoenix")).await;
+    append_to(
+        &controller,
+        &target,
+        user_msg("t1", "secret deleted phoenix"),
+    )
+    .await;
     append_to(&controller, &survivor, user_msg("v1", "kept live phoenix")).await;
 
     let index = controller.search_index();

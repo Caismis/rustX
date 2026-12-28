@@ -1219,7 +1219,14 @@ impl CanonicalStore for SqliteConversationStore {
         after_ordinal: Option<u64>,
         limit: usize,
     ) -> Result<crate::history::CanonicalHistoryPage, ConversationStoreError> {
-        super::history::read_history_range(self, scope, from_ordinal, to_ordinal, after_ordinal, limit)
+        super::history::read_history_range(
+            self,
+            scope,
+            from_ordinal,
+            to_ordinal,
+            after_ordinal,
+            limit,
+        )
     }
     fn read_history_tail(
         &self,

@@ -109,11 +109,12 @@ impl WakeSignal {
             return *seq;
         }
         let seq = match timeout {
-            Some(duration) => self
-                .condvar
-                .wait_timeout_while(seq, duration, |current| *current == observed_seq)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0,
+            Some(duration) => {
+                self.condvar
+                    .wait_timeout_while(seq, duration, |current| *current == observed_seq)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
+            }
             None => self
                 .condvar
                 .wait_while(seq, |current| *current == observed_seq)
@@ -311,10 +312,9 @@ impl ConversationSearchIndex {
             } else {
                 let token = CancellationToken::new();
                 token.cancel();
-                state.session_cancels.insert(
-                    session_id.clone(),
-                    SessionCancelEntry { token, waiters: 0 },
-                );
+                state
+                    .session_cancels
+                    .insert(session_id.clone(), SessionCancelEntry { token, waiters: 0 });
             }
         }
         let mut dirty = self.dirty.lock().unwrap_or_else(PoisonError::into_inner);
@@ -427,13 +427,15 @@ impl ConversationSearchIndex {
                     }
                     let mut page = store.search(&current_req)?;
                     let raced_session = match &current_req.scope {
-                        SearchScope::Sessions(s) => {
-                            s.authorized_sessions.iter().any(|id| !self.is_session_live(id))
-                        }
+                        SearchScope::Sessions(s) => s
+                            .authorized_sessions
+                            .iter()
+                            .any(|id| !self.is_session_live(id)),
                         SearchScope::Conversation(_) => unreachable!("matched Sessions"),
                     };
                     let before_len = page.hits.len();
-                    page.hits.retain(|hit| self.is_session_live(&hit.session_id));
+                    page.hits
+                        .retain(|hit| self.is_session_live(&hit.session_id));
                     if !raced_session && page.hits.len() == before_len {
                         return Ok(page);
                     }
@@ -715,7 +717,9 @@ impl ConversationSearchIndex {
         let mut dirty_iter = self.drain_dirty().into_iter();
         while let Some((session_id, conversation_id)) = dirty_iter.next() {
             if ctx.cancel.is_cancelled() {
-                self.requeue_dirty(std::iter::once((session_id, conversation_id)).chain(dirty_iter));
+                self.requeue_dirty(
+                    std::iter::once((session_id, conversation_id)).chain(dirty_iter),
+                );
                 report.cancelled = true;
                 report.complete = false;
                 return Ok(true);
@@ -754,7 +758,9 @@ impl ConversationSearchIndex {
             })?;
             record_backfill_result(report, &res);
             if res.stop == SyncStop::Cancelled {
-                self.requeue_dirty(std::iter::once((session_id, conversation_id)).chain(dirty_iter));
+                self.requeue_dirty(
+                    std::iter::once((session_id, conversation_id)).chain(dirty_iter),
+                );
                 report.cancelled = true;
                 report.complete = false;
                 return Ok(true);
@@ -768,7 +774,10 @@ impl ConversationSearchIndex {
         ctx: &mut BackfillContext<'_>,
         report: &mut BackfillPassReport,
     ) -> Result<(), SearchError> {
-        let live_session_ids = self.live_catalog_snapshot().ordered_live_session_ids().to_vec();
+        let live_session_ids = self
+            .live_catalog_snapshot()
+            .ordered_live_session_ids()
+            .to_vec();
         for session_id in live_session_ids {
             if ctx.cancel.is_cancelled() {
                 report.cancelled = true;
@@ -1115,7 +1124,10 @@ impl ConversationSearchIndex {
             Ok(lineages) => Ok(Some(lineages)),
             Err(error) => {
                 if self.is_session_live(session_id) {
-                    Err(map_store_error(&error, "read physical conversation lineages"))
+                    Err(map_store_error(
+                        &error,
+                        "read physical conversation lineages",
+                    ))
                 } else {
                     Ok(None)
                 }
@@ -1294,7 +1306,10 @@ impl ConversationSearchIndex {
             result.stop = SyncStop::SessionDeleted;
             return Ok(result);
         }
-        if params.outer_cancel.is_some_and(CancellationToken::is_cancelled) {
+        if params
+            .outer_cancel
+            .is_some_and(CancellationToken::is_cancelled)
+        {
             result.stop = SyncStop::Cancelled;
             return Ok(result);
         }
@@ -1317,7 +1332,9 @@ impl ConversationSearchIndex {
                 .max_entries
                 .map(|limit| limit.saturating_sub(result.entries_scanned));
             let batch_limit = remaining
-                .map_or(params.batch_max_entries, |rem| rem.min(params.batch_max_entries))
+                .map_or(params.batch_max_entries, |rem| {
+                    rem.min(params.batch_max_entries)
+                })
                 .max(1);
 
             let Some(page) = self.scan_one_page(params, cursor.through, batch_limit)? else {
@@ -1329,9 +1346,13 @@ impl ConversationSearchIndex {
                 .map_or(page.physical_frontier, |t| t.min(page.physical_frontier));
 
             if page.rewound {
-                if let Some(stop) =
-                    self.handle_rewind_page(params, &mut cursor, page.physical_frontier, effective_target, &mut result)?
-                {
+                if let Some(stop) = self.handle_rewind_page(
+                    params,
+                    &mut cursor,
+                    page.physical_frontier,
+                    effective_target,
+                    &mut result,
+                )? {
                     result.stop = stop;
                     return Ok(result);
                 }
@@ -1344,9 +1365,14 @@ impl ConversationSearchIndex {
             if page.examined_through <= cursor.through {
                 return Ok(result);
             }
-            if let Some(stop) =
-                self.handle_forward_page(params, &mut cursor, &page, batch_limit, effective_target, &mut result)?
-            {
+            if let Some(stop) = self.handle_forward_page(
+                params,
+                &mut cursor,
+                &page,
+                batch_limit,
+                effective_target,
+                &mut result,
+            )? {
                 result.stop = stop;
                 return Ok(result);
             }
@@ -1361,7 +1387,10 @@ impl ConversationSearchIndex {
         params: &ConversationSyncParams<'_>,
         entries_scanned: usize,
     ) -> Option<SyncStop> {
-        if params.outer_cancel.is_some_and(CancellationToken::is_cancelled) {
+        if params
+            .outer_cancel
+            .is_some_and(CancellationToken::is_cancelled)
+        {
             return Some(SyncStop::Cancelled);
         }
         if params.session_cancel.is_cancelled() || !self.is_session_live(params.session_id) {
@@ -1480,8 +1509,12 @@ impl ConversationSearchIndex {
             examined_through: page.examined_through,
             documents,
         };
-        let outcome =
-            self.commit_batch(&batch, cursor.through, cursor.generation, &cursor.index_epoch)?;
+        let outcome = self.commit_batch(
+            &batch,
+            cursor.through,
+            cursor.generation,
+            &cursor.index_epoch,
+        )?;
         if outcome.session_deleted {
             return Ok(Some(SyncStop::SessionDeleted));
         }

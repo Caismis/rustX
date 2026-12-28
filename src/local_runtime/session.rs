@@ -433,7 +433,8 @@ pub(crate) struct CatalogLiveIndex {
 
 impl CatalogLiveIndex {
     fn from_document(sessions_root: &Path, document: &CatalogDocument) -> Self {
-        let mut deleted_or_retired: BTreeSet<SessionId> = document.deletions.keys().cloned().collect();
+        let mut deleted_or_retired: BTreeSet<SessionId> =
+            document.deletions.keys().cloned().collect();
         deleted_or_retired.extend(document.retired.sessions.iter().cloned());
 
         let mut ordered = Vec::new();
@@ -479,7 +480,11 @@ impl CatalogLiveIndex {
 
     pub(crate) fn session_database_path(&self, id: &SessionId) -> Option<&Path> {
         self.is_session_live(id)
-            .then(|| self.live_sessions.get(id).map(|entry| entry.database_path.as_path()))
+            .then(|| {
+                self.live_sessions
+                    .get(id)
+                    .map(|entry| entry.database_path.as_path())
+            })
             .flatten()
     }
 

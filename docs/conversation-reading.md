@@ -597,3 +597,85 @@ input/output selectors seek the complete visit identity before applying sequence
 bounds. Missing facts do not scan later visits or unrelated runs. Deterministic
 query-plan and VM-step regressions cover 3,903 completed visits and an incomplete
 run followed by 4,096 unrelated runs; pagination remains limited to 32 visits.
+
+## Bounded canonical history reads (#762)
+
+`crates/rustx-durable` defines bounded canonical history reads and physical row
+scans in `crates/rustx-durable/src/history.rs` and
+`crates/rustx-durable/src/sqlite/history.rs`. `CanonicalStore` exposes
+`capture_history_scope`, `read_history_items`, `read_history_range`, and
+`read_history_tail`. `SqliteConversationStore` implements those trait methods
+and also provides `open_physical_reader`, `physical_conversation_lineages`, and
+`scan_physical_messages` for derived indexing.
+
+`capture_history_scope` runs one SQLite read transaction and returns a fixed
+`ConversationHistoryScope`. Its `segments` field holds root-to-leaf
+`LineageSegment` entries with the local conversation last. A recursive query
+walks each `parent_id` edge and sets `entry_through` to the recursive minimum of
+ancestor `parent_through` cutoffs. A zero cutoff marks an empty retained prefix.
+The local segment uses the conversation's physical `entries.id` frontier at
+capture time. `readable_end_entry` and `readable_end_ordinal` record the highest
+visible `entries.id` and `message_ordinal` in that clipped lineage.
+
+`CompactionRetirement` records compaction membership from that same snapshot.
+The store reads `CheckpointMessage::Original` references from the head
+checkpoint. When a fork has no local head checkpoint, the store reads the last
+inherited fork projection. It passes every clipped row with
+`message_ordinal <= base_frontier` to `classify_retired_partition`, keeping four
+retirement states distinct.
+
+- `CompactionRetirement::NoCompaction` means no compaction checkpoint exists.
+- `RetiredPartition::Empty` means a checkpoint exists and zero canonical
+  originals are retired.
+- `RetiredPartition::ContinuousPrefix` means every canonical original with
+  `message_ordinal < retired_before_ordinal` is retired when
+  `retired_before_ordinal` is greater than 1.
+- `RetiredPartition::NonContiguous` means compaction kept some originals below
+  `base_frontier` while retiring others, so the store records
+  `active_through_base` explicitly.
+
+`read_history_tail` maps those states to `RetiredTailStatus::NoCompaction`,
+`RetiredTailStatus::EmptyRetiredSet`, and `RetiredTailStatus::Available`. Callers
+can tell an uncompacted conversation apart from a compacted conversation with
+zero retired originals.
+
+All bounded history reads require a `ConversationHistoryScope` owned by the
+queried conversation. Every query filters by each segment's `entry_through` and
+by `readable_end_ordinal`.
+
+- `read_history_items` resolves matching `MessageId` values, expands each match
+  by `around` ordinals within `[1, readable_end_ordinal]`, merges overlapping
+  ranges, and returns ascending `CanonicalHistoryRecord` rows.
+- `read_history_range` returns one ascending `CanonicalHistoryPage` bounded by
+  `from_ordinal`, `to_ordinal`, `after_ordinal`, and `limit`, along with
+  `next_after_ordinal` and `has_more`.
+- `read_history_tail` returns the newest `count` eligible retired originals in
+  ascending order. It scans backward for `ContinuousPrefix` and filters out
+  `active_through_base` for `NonContiguous`.
+
+Every query binds the captured `segments` and `readable_end_ordinal`. Concurrent
+appends after capture cannot alter returned items, neighbors, ranges, or retired
+tails.
+
+`open_physical_reader` opens a Session database read-only with
+`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` and accepts retired ancestor conversations.
+`physical_conversation_lineages` returns one `PhysicalConversationLineage` per
+conversation row with `parent_conversation_id`, `parent_through_entry`,
+`retired`, and `physical_entry_frontier`. `scan_physical_messages` returns a
+`PhysicalMessageScanPage` containing only physically owned canonical rows in
+that conversation's `main.entries` partition. It advances `examined_through`
+across journal-only entries without skipping canonical rows. It respects
+`max_entries`, stops before exceeding `max_bytes` once at least one record is
+collected, and sets `rewound` to true when `after_entry_id > physical_frontier`.
+
+Both canonical history reads and physical scans verify indirect tool results in
+SQL. When `tool_result_position` is non-null, the query joins the referenced
+`tool_execution_completed` row in `main.entries`, checks that its result is a
+JSON object, and compares `rustx_content_digest` against
+`record->>'$.tool_result.digest'`. A missing event or digest mismatch fails the
+read with `ConversationStoreError::InvalidReference`. Physical scans also query
+`entries_journal_programmatic_parent_idx` for Code Mode entries with tool ID
+`CODE_MODE_TOOL_ID`. They populate
+`PhysicalMessageRecord::programmatic_child_tool_ids` with the distinct child
+`ToolId` values recorded by `native_tool_invocation` programmatic events for
+each `(assistant_message_id, block_index)`.
