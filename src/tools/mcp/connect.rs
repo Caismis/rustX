@@ -18,6 +18,7 @@ use rmcp::ClientServiceExt;
 use rmcp::model::ProtocolVersion;
 use rmcp::service::{RoleClient, RunningService};
 
+use crate::mcp_oauth::McpAuth;
 use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::McpServerId;
 use crate::tools::workspace::Workspace;
@@ -619,7 +620,6 @@ impl McpServerRuntime {
                 } else {
                     streamable_http::McpHttpClient::new()?
                 };
-                use crate::mcp_oauth::McpAuth;
                 if let Some(auth @ (McpAuth::Oauth { grant } | McpAuth::StoredBearer { grant })) =
                     &binding.credentials.auth
                 {

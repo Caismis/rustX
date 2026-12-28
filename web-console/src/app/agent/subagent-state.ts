@@ -2,8 +2,6 @@ import type { RuntimeClientAgent, AgentStatistics } from '../../../../protocol/a
 import type { useTranslation } from '../../locale/react';
 import type { StateDotState } from '../../presentation/primitives/StateDot';
 
-// Long titles often contain the entire launch prompt. Keep the stable child
-// number when the same agent definition is used for several tasks.
 export function agentName(agent: RuntimeClientAgent) {
   const title = agent.title.trim();
   if (title && title.length <= 32 && !title.includes('\n')) return title;
@@ -17,8 +15,6 @@ export function childSettlement(tx: ReturnType<typeof useTranslation>, agents: r
   const activation = /^subagent-(.+)-terminal$/.exec(id)?.[1];
   if (!activation) return;
   const exact = agents.find(agent => agent.activation_id === activation);
-  // Only successful reports are child-authored. Runtime notices require the
-  // matching activation, never the outcome of a subsequent run.
   const agent = sender ? agents.find(value => value.agent_id === sender) : exact;
   const name = agent ? agentName(agent) : tx('inbound:childNumber', { id: (sender ?? activation).split('-subagent-').at(-1)! });
   const outcome = exact?.activation_state;

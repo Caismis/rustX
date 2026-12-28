@@ -200,8 +200,6 @@ const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","param
 #[tokio::test]
 async fn detached_stdio_drains_when_its_owner_dies_without_signalling() {
     let f = Fixture::new().await;
-    // Keep the launcher alive until the server acknowledges EOF. Its child
-    // inherits stderr so we can observe drain and final pipe closure.
     let mut owner = Command::new("/bin/sh")
         .current_dir(f.root.path())
         .env("HOME", f.root.path().join("home"))

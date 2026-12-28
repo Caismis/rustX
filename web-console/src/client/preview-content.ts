@@ -306,8 +306,6 @@ export class PreviewContentOwner {
         if (this.current(epoch)) {
           if (intent.kind === 'validate' && mode === 'pages' && !this.observation
             && error instanceof WorkspaceHostError && error.kind === 'workspace_watch_capacity') {
-            // Discard any retained copy. The ordinary page read rechecks access;
-            // explicit refresh or reactivation can acquire notifications again.
             this.manualRefresh = true;
             this.reset(mode);
             return;

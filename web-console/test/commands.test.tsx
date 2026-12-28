@@ -667,7 +667,7 @@ describe('typed native operations and continuation fencing', () => {
     const response = server.commit(request); expect(fixture.committed).toHaveLength(1);
     navigation.invalidate(); const count = server.requests.length;
     server.socket.deliver(response); expect(await work).toBeUndefined();
-    expect(server.requests.slice(count).map(row => row.request.method)).toEqual(action === 'fork' ? ['session/list', 'session/name', 'session/summary', 'session/list'] : ['session/list']); expect(fixture.original).toEqual(fixture.originals);
+    expect(server.requests.slice(count).map(row => row.request.method)).toEqual(action === 'fork' ? ['session/list', 'session/list', 'session/name', 'session/summary', 'session/list'] : ['session/list']); expect(fixture.original).toEqual(fixture.originals);
     expect(server.client.getSnapshot().views.A.target?.conversation_id).toBe('conversation-A');
   });
   it('rejects the exact invalid revision without refreshing or replacing it', async () => {

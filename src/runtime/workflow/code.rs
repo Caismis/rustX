@@ -62,8 +62,6 @@ pub(super) fn validate(
     Ok(())
 }
 
-/// Session startup schedules preparation asynchronously. Avoid racing its
-/// guard, leaving authorization and the actual interpreter choice to Bash.
 pub(super) async fn await_python_preparation(
     context: &super::WorkflowExecutionContext,
     cancellation: &crate::runtime::cancellation::ExecutionCancellation,

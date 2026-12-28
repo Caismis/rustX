@@ -137,8 +137,6 @@ export function AgentControls({ client, view, draft, coldSource, readingWorkspac
  const currentModel = selected?.model;
  const currentProfile = selected?.profile ?? undefined;
  const effectiveProfile = !draft && !queued && model?.unavailable == null && model?.effective?.model === currentModel ? model?.effective?.profile ?? undefined : undefined;
- // The workspace catalog can identify the default effort before the session
- // checkpoint arrives. It must not authorize choices on an attached session.
  const opening = connecting || view?.observationState === 'attached' || view?.observationState === 'checkpointLoading';
  const resolving = !draft && !model && (opening && (!currentModel || !currentProfile && readingWorkspace)
    || !!modelStatus?.body_deferred && blocked && !error);

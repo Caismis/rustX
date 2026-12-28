@@ -1645,8 +1645,6 @@ fn reclassify_queued_row(
 
 const MAX_JOB_WAKES: i64 = 8;
 
-// Tie the count to the latest adopted human message. A normal turn doesn't
-// need to touch the counter, and pending or retracted input can't reset it.
 fn job_wakes(tx: &Connection) -> Result<(i64, i64), ConversationStoreError> {
     tx.query_row_cached(
         "SELECT coalesce((SELECT message_ordinal FROM entries INDEXED BY entries_first_human_idx
@@ -1680,7 +1678,6 @@ pub(super) fn record_job_wake(tx: &Connection) -> Result<(), ConversationStoreEr
     )
     .map_err(|error| crate::sqlite::sqlite_error(&error, "record Job wake"))?;
     if count + 1 >= MAX_JOB_WAKES {
-        // Receipts after the selected watermark may already be queued.
         tx.execute_cached(
             concat!("UPDATE submissions SET record=json_set(record,'$.kind','inject') WHERE ",
                 queued!(), " AND record->>'$.kind'='queued_message' AND correlation GLOB 'background-terminal:*'"),

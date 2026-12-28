@@ -51,7 +51,6 @@ export function InboundDisclosure({ source, messageId, sender, label, inbound, t
   const name = label ?? (source === 'agent' ? tx('common:subagents.list')
     : source === 'runtime' || source === 'fleet' || source === 'external_system' ? tx(`agent:source.${source}`) : tx('agent:message.context'));
   const icon = source === 'job' ? <IconApiOutline14/> : inbound?.trigger === 'scheduled_prompt' ? <IconClockOutline16 size={14}/> : <IconAgentPresetOutline16 size={14}/>;
-  // A producer can steer execution without speaking as the user.
   const delivery = inboundDelivery(inbound);
   const body = child ? <><div className="mb-1">{child.name}</div>{children}</> : children;
   const summary = child ? `${child.name} · ${child.title}` : preview;

@@ -1,4 +1,3 @@
-//! Model-facing Bash receipts. Never open an output file during settlement.
 use super::{
     BackgroundLifecycle, BackgroundRecord, JobId, ToolExecutionResult, ToolResultContent, jobs,
 };
@@ -78,8 +77,6 @@ impl<'a> BashNotice<'a> {
         } else {
             output.strip_prefix(self.observed).unwrap_or(output)
         };
-        // Before spawn there may be no log or exit code. Keep the actual
-        // failure reason and the capture's availability in that case.
         if result.exit_code.is_none()
             && output.is_empty()
             && state != BackgroundLifecycle::Succeeded

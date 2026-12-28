@@ -151,7 +151,6 @@ it('current native identity precedes location; the first durable process locatio
  const mark=()=>ui!.container.querySelector<HTMLButtonElement>('[data-turn-id=\'["conversation-A","live"]\']')!;
  expect(mark().getAttribute('aria-current')).toBe('true');expect(mark().getAttribute('aria-disabled')).toBe('true');
  fireEvent.click(mark());expect(navigate).not.toHaveBeenCalled();
- // The live viewport can resume following before a historical cursor exists.
  const latest = vi.fn();
  ui!.rerender(<TurnNavigator client={server.client} sessionId="A" onNavigate={navigate} onLatest={latest}/>);
  expect(mark().hasAttribute('aria-disabled')).toBe(false);

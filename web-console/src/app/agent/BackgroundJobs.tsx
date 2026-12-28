@@ -156,8 +156,6 @@ export function BackgroundJobsSection({ fold, jobs, following = true, paged = fa
   const [armedKey, setArmedKey] = useState<string>();
 
   const timings = new Map(records?.filter(record => record.kind === 'background').map(record => [record.native_id, record.timing]));
-  // Older tasks can fall outside the loaded trace window. Read their timestamps
-  // by supervision handle without paging the conversation or reading output.
   const missing = jobs.filter(job => (paged || !cleared.has(job.job_id)) && !jobActive(job) && !timings.get(job.job_id)?.ended_at).map(job => job.handle);
   const supervised = useReadSnapshot<Map<string, TraceTiming>>((signal, publish) => {
     if (!client || !sessionId) return;
@@ -180,7 +178,7 @@ export function BackgroundJobsSection({ fold, jobs, following = true, paged = fa
       }
       if (current()) publish(found);
     }
-    void read(client, sessionId).catch(() => {}); // Duration remains available if supervision is offline.
+    void read(client, sessionId).catch(() => {});
   }, [client, sessionId, storeKey], following && !collapsed && !!missing.length, JSON.stringify(missing));
   const timing = (job: RuntimeClientJob) => {
     const trace = timings.get(job.job_id);

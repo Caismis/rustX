@@ -103,8 +103,6 @@ export function statusesAt(placement: AgentStatusPlacement, entry: { messageId?:
   return [...attached, ...standalone].sort((a, b) => a.order - b.order).map(anchored => anchored.status);
 }
 
-/** Place routine input before the first step of its own attempt.
- * A tool observation belongs after the member at its exact transcript cursor. */
 export function stepInjections(entries: readonly RuntimeClientTranscriptEntry[], placement: AgentStatusPlacement, steps: ReadonlyMap<string, StepPiece[]>) {
   const before = new Map<StepMember, AgentStatusView[]>();
   const after = new Map<StepMember, AgentStatusView[]>();
@@ -112,8 +110,6 @@ export function stepInjections(entries: readonly RuntimeClientTranscriptEntry[],
   const pending = new Map<string, AgentStatusView[]>();
   const lastMember = new Map<string, StepMember>();
   const byBlock = new Map<string, StepMember>();
-  // Tool results have a cursor but render inside their originating call.
-  // Index that occurrence even when the group starts in an earlier message.
   if (placement.byCursor.size) for (const pieces of steps.values()) {
     for (const piece of pieces) {
       if (piece.kind !== 'group') continue;

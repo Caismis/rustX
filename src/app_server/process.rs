@@ -552,8 +552,6 @@ async fn run(options: Request) -> Result<(), String> {
                 // The owner may have closed its diagnostics pipe too.
                 let _ = writeln!(io::stderr(), "rustx app-server: stdio detached; awaiting owner shutdown");
             },
-            // EOF alone is detachment. Once reparented, no owner remains
-            // to request drain. Check only while detached, never on a live transport.
             () = async {
                 while nix::unistd::getppid() == owner {
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;

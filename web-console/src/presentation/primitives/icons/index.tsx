@@ -326,7 +326,6 @@ export const IconBrowseOutline16 = ({ size = 16, className }: IconProps) => (
   </svg>
 )
 
-/** Context injection, regular stroke. */
 export const IconContextInjectionOutline16 = ({ size = 16, className }: IconProps) => (
   <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
     <path vectorEffect="non-scaling-stroke" d="M5 2.5H3.5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-10a1 1 0 0 0-1-1H11M8 .5v7M5.5 5 8 7.5 10.5 5M5.5 11h5" />

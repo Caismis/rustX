@@ -37,7 +37,6 @@ function argumentFields(value: Value): Record<string, Value> | undefined {
 }
 
 function argumentKind(schema: Record<string, unknown>): ArgumentKind {
-  // TextInput accepts inline strings or a structured artifact reference.
   if (Array.isArray(schema.anyOf) && schema.anyOf.some(item => schemaObject(item)?.type === 'string')) return 'string';
   const types = (Array.isArray(schema.type) ? schema.type : [schema.type]).filter(type => type !== 'null');
   if (types.length !== 1) return 'json';

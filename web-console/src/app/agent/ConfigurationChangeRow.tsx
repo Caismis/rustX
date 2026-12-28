@@ -6,8 +6,6 @@ import { useTranslation } from '../../locale/react';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconBrowseOutline16 } from '../../presentation/primitives/icons';
 
-// MCP resource access generates a single namespace. Agent Status announces
-// that capability. Keep its individual helper registrations in Trace only.
 const resourceHelpers = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
 function chatNames(list: BoundedNames): BoundedNames {
   const names = list.names.filter(name => !resourceHelpers.has(name));

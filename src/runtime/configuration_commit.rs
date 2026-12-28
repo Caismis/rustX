@@ -123,8 +123,6 @@ pub(crate) fn configuration_change_between(
 ) -> Result<Option<(ConfigurationChange, ConfigurationContent)>, String> {
     let (old, old_model) = before;
     let (new, new_model) = after;
-    // Request assembly pins the directory at the last committed prefix boundary.
-    // Only Agent Status sees live changes until compaction replaces that boundary.
     let directory = store.code_mode_state().map_err(|error| error.to_string())?;
     let prompt = |snapshot: &RuntimeResourceSnapshot| {
         let mut native = snapshot.native_system_input();

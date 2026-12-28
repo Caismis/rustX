@@ -304,8 +304,6 @@ impl SqliteConversationStore {
                 .execute_cached(adopt, params![seq_to_i64(item.sequence.get())?])
                 .map_err(|error| crate::sqlite::sqlite_error(&error, "adopt inbound submission"))?;
         }
-        // A publication retry must match the accepted body, even when the
-        // batch budget replaced its output with a retrieval instruction.
         for (sequence, digest) in shortened {
             transaction
                 .execute_cached(

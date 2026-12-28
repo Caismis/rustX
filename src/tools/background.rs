@@ -3001,7 +3001,6 @@ fn accepted_result(
     }
 }
 
-/// Publish one owner receipt. Terminal model reads claim the same durable delivery.
 fn terminal_inbound_message(
     execution_id: &ToolExecutionId,
     job_id: JobId,
@@ -3430,9 +3429,9 @@ mod tests {
         assert!(render("ok", "ok", BackgroundLifecycle::Succeeded).ends_with("No new output."));
         assert!(render("", "", BackgroundLifecycle::Succeeded).ends_with("No output."));
         let log = format!("{}error", "测".repeat(1500));
-        let long = render(&log, "", BackgroundLifecycle::Succeeded);
-        assert!(long.contains("job_output"));
-        assert!(!long.contains("测"));
+        let receipt = render(&log, "", BackgroundLifecycle::Succeeded);
+        assert!(receipt.contains("job_output"));
+        assert!(!receipt.contains("测"));
         let failed = render(&log, "", BackgroundLifecycle::Failed);
         let (_, tail) = failed.split_once("Output tail (truncated):\n").unwrap();
         assert!(tail.len() <= 1024 && tail.ends_with("error"));

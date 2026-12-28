@@ -82,8 +82,6 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
   const pieces = new Map<string, StepPiece[]>();
   let owner: string | undefined;
   let pending: { members: StepMember[]; calls: Map<string, StepActivity>; seat: StepPiece[] } | undefined;
-  // An unowned receipt can sit between steps. Only fold it into a group
-  // when both sides confirm the same attempt, including on partial pages.
   const between: RuntimeClientTranscriptEntry[] = [];
   const join = () => {
     for (const entry of between) {

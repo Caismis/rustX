@@ -200,8 +200,6 @@ impl AgentExecution<'_> {
                 .into_iter()
                 .map(|tool| (tool.name.clone(), tool))
                 .collect();
-            // Keep withdrawn slots for the provider prefix only. Dispatch still
-            // requires the exact current registration in execution/tools.rs.
             tools = previous
                 .tools
                 .iter()

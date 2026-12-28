@@ -9,17 +9,6 @@ import { StateDot, type StateDotState } from '../presentation/primitives/StateDo
 import { useSessionConfiguration, type SessionConfigurationActor } from './settings/machines/react';
 import { applicationOwners, observedResult, observedUnitLabel, observedUnits, openOwnerLabel, sourceTargetKey, unitApplication } from './settings/projection';
 
-/** The Session-owned configuration status line.
- *
- * Native prepares a saved configuration and commits it automatically at the
- * Session's own safe boundary; nothing here confirms or schedules anything.
- * Preparation, waiting for a safe boundary and success stay silent. Only
- * failures, uncertain commits, restart requirements and read errors need a line.
- *
- * This component issues no read. Native publications and reconnects are
- * transport facts the actor observes from its configuration system, so a
- * Session observation recovers after a reconnect whether or not this
- * presentation renders. */
 export function SessionConfiguration({ client, view, openOwningSettings }: { client: AppServerClient; view: SessionView; openOwningSettings?: (owner: SourceTarget) => void }) {
   const { actor, transport } = useSessionConfiguration(client, view.id);
   return actor ? <ConfigurationObservation actor={actor} client={client} connection={transport.connection} openOwningSettings={openOwningSettings}/> : null;

@@ -302,7 +302,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "27418fa9f97e1f269758a1ea4c84399cdff771c68521aca167fcc34f6c5dcd1b",
+      "local_sha256": "a9e461f3a355efcd1a96970fb1b3a2689bd8142833ab70f910adb640b7539648",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-conversation/src/client/skeleton/InputBar.tsx",
@@ -382,7 +382,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "0eea0a02a07fccb2d214fc4ec23259856528dbd396e9e4bc8dc772422d783d5e"
+      "local_sha256": "53008c063d5a68b3d7f8908bff3ef0705375bff4a0d1070a48491ca4a8daa844"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -412,7 +412,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "2772193115b06ffd8176f2ff87f995ca61e6f4ac27bc7fbaaec9a8d57c10a0c6"
+      "local_sha256": "ab986e3b82adb2f6435e90f3f9e542d8b235bb8cd4c9c806426f0b10cbf95809"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/ContextInjectionRow.tsx",
@@ -432,7 +432,7 @@
         "Harness context injection history, request diffing and runtime authority"
       ],
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
-      "local_sha256": "59b928df4f8514fa11cdbc04c351c6db27c8d7e8d2676857b4fbb9d108f179b1"
+      "local_sha256": "81c7863d627527c58a79fea7a6e600558afb28a88092073480621e7788025d97"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -933,7 +933,7 @@
         "Harness Session manager and Host RPC",
         "Cordis runtime and projection stores"
       ],
-      "local_sha256": "b967ce4743edec26d820632e72366382cf7027b960c1436f58437f98e9a768cf"
+      "local_sha256": "b5dcf2b8d9acbb16db40ccdd60e53eeb71e005fef87c9dce631b8775a2b83991"
     },
     {
       "upstream": "packages/client/ui-primitives/src/rank-by-name.ts",
@@ -3174,7 +3174,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "fbdee509d1c3d974526470f1199ff6b34c8658df9be5ee3cb2fabef598582095"
+      "local_sha256": "013a6c19b0b48c62e49f210369198bced23f0fd99a7d17907ab747f7d00241a5"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3234,7 +3234,7 @@
           "treatment": "Task count, stop confirmation, duration and output disclosure wording follows the Harness job menu."
         }
       ],
-      "local_sha256": "c1ba71f9952df13f2e519a49c3fd793d87de90e90b2ba41b0178eb26eaeaa513"
+      "local_sha256": "ee6aeae961c54d122a5fb22a7b49c4172251d5e3d2ac2232eb79c2bb65153fbc"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",
@@ -3305,7 +3305,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "15411173acadcf5c842de4848d3b9e49bd974791c4b3b188de8f501699662efb"
+      "local_sha256": "477d03057d810a29bb140203269268860c1b0d60e9407ed01378bf9aef863de7"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",
@@ -3581,7 +3581,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "fa897b44a86e2069ce7a9d132df947b3f754a2f2adbf41f88a9cc585ad02ab79",
+      "local_sha256": "2a26cd16e6778b1dd5428626ca176996c61d59335ab79e29ec5e0c1a6dc380dc",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-primitives/src/RiskConfirmation.tsx",
@@ -4521,7 +4521,7 @@
         "Harness attachment identity and storage"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "5620cc356c8f66a0d5728ca727121dabf811d07906e2f9fff893aa6c2f60215c",
+      "local_sha256": "84557d0082282ab775c7278b7bec340a6236262193cff0a5eb2ce1cca0a9f53b",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/ChatView.tsx",
@@ -5466,7 +5466,7 @@
         "@/components/ui/tooltip",
         "react"
       ],
-      "local_sha256": "c82091475337d4670753ebf102b69320a6069de6fd613c53da5bb2484de24c51",
+      "local_sha256": "1e4f67471e195727a645c12ad3ffdf74b233d22b957300c81f4eed45f877d1a3",
       "classification": "A",
       "additional_sources": [
         {
@@ -5609,7 +5609,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "f4271b9a65311d014f5eeb00671e0577abd74600d580b244207b5cfd123b829c",
+      "local_sha256": "86064fd78ee55b23821dc06c03bad70d8e693bea55878b7aa6a7d9de3c30e035",
       "classification": "A",
       "additional_sources": [
         {

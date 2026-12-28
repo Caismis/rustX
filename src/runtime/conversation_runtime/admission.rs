@@ -532,8 +532,6 @@ impl RuntimeInner {
                 return;
             }
         };
-        // A fixed window from the first idle completion, never extended by
-        // later jobs. Human steering bypasses it and adopts the receipts too.
         if batch.items().iter().any(|item| {
             item.message.kind == InboundKind::QueuedMessage
                 && item

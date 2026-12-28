@@ -14,8 +14,6 @@ for (const width of [1440, 390]) test(`child native turn directory locates dista
   await trigger.click(); await page.getByRole('treeitem', { name: /Verify findings/ }).click();
   const rail = page.getByRole('navigation', { name: 'Turn navigation', exact: true });
   if (width < 600) {
-    // Harness hides the rail without a 48px gutter; narrow child views still use the
-    // native finite history windows and keep composing while browsing.
     await expect(rail).toHaveCount(0);
     await page.getByRole('button', { name: 'Load earlier', exact: true }).click();
     const earlierReport = page.getByRole('heading', { name: 'Child report 126', exact: true });

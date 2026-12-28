@@ -148,7 +148,7 @@ async fn fleet_steering_selects_first_delegation_and_only_humans_get_grants() {
         }
         fleet("last");
         execution.stage_step(mailbox.select_steering_batch().unwrap().unwrap());
-        let Ok(prepared) = execution.prepare_model_turn(0).await else {
+        let Ok(prepared) = Box::pin(execution.prepare_model_turn(0)).await else {
             panic!("prepare Fleet steering");
         };
         assert_eq!(
@@ -205,7 +205,7 @@ async fn edited_inbound_rejects_stale_start_and_preserves_post_tool_opportunity(
             opportunity: crate::context::PostToolBatchOpportunity {},
             transcript_anchor: None,
         });
-    let Ok(prepared) = execution.prepare_model_turn(0).await else {
+    let Ok(prepared) = Box::pin(execution.prepare_model_turn(0)).await else {
         panic!("prepare selected steering input");
     };
     mailbox

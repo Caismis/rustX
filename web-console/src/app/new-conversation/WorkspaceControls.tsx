@@ -53,8 +53,6 @@ export function WorkspacePermission({ source, approval, disabled = false }: { so
   const blocked = disabled || !source?.prospective_approval_mode || !unit.admitted || unit.busy || unit.awaitingObservation || unit.reviewNeeded;
   const outcome = unit.outcome;
   const saving = unit.busy || outcome.kind === 'committed';
-  // Reattaching a session revalidates the workspace. Keep its last label
-  // for display only while the current read still gates edits and submission.
   const previous = useSelector(actor, state => state.context.staleObservation);
   const display = approval.loading ? previous : source;
   const value = saving && unit.draft ? unit.displayed : display?.prospective_approval_mode ?? undefined;

@@ -2,7 +2,6 @@ import type { ProducerTrigger, RuntimeClientInboundReceipt, UserMessageBlock } f
 import type { Translate } from '../locale/translation';
 import { backgroundNotice } from './jobs';
 
-// Settlement can promote either a result or a steer to a new turn.
 export function inboundDelivery(receipt?: RuntimeClientInboundReceipt | null) {
   if (!receipt) return undefined;
   if (receipt.followup) return 'queue';

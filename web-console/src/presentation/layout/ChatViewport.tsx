@@ -123,8 +123,6 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
         this.landed = navigation;
       }
     } else if (this.explicitLatest === 'turn' && !this.props.historical) {
-      // Wait for the live transcript to replace a historical window. A short
-      // final turn can stay pinned, but a long one must start at its prompt.
       const row = this.rows().reverse().find(row => row.dataset.chatAnchorKey?.startsWith('turn:'));
       desired = row ? el.scrollTop + turnStart(row).getBoundingClientRect().top - el.getBoundingClientRect().top - TURN_TOP_INSET : floor;
       this.following = floor - desired <= FOLLOW_THRESHOLD;

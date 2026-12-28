@@ -299,8 +299,6 @@ pub(crate) fn select_lane(
             return true;
         }
         if join_jobs && is_job(item) {
-            // The human owns this turn. Keep the producer trigger but show
-            // these receipts as context instead of separate turn starters.
             if human {
                 item.message.kind = InboundKind::Inject;
             }
@@ -320,8 +318,6 @@ pub(crate) fn is_job(item: &PendingInboundItem) -> bool {
             .is_some_and(|key| key.starts_with("background-terminal:"))
 }
 
-// Selection, request validation and transactional adoption all use this same
-// projection. Reserve room for failure diagnostics without reordering messages.
 fn budget_job_output(items: &mut [PendingInboundItem]) -> Vec<(InboundSequence, String)> {
     use rustx_types::message::types::ProducerTrigger;
     let mut remaining = 8192;

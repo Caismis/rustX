@@ -29,8 +29,6 @@ export async function finishForkSession(client: AppServerClient, fork: Extract<M
   let warning: string | undefined;
   try {
     if (!current()) throw new Error('Connection changed before automatic naming.');
-    // The sidebar may be filtered or paged. Search without changing its
-    // active query, and ignore the newly created child until it is named.
     let title = increasedForkTitle(sourceTitle);
     let offset = 0;
     while (true) {

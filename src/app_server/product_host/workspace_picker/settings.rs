@@ -129,8 +129,6 @@ impl Upload {
         if format!("{:x}", Sha256::digest(&self.bytes)) != self.digest {
             return Err(invalid());
         }
-        // The browser sends the App Server wire representation, including
-        // decimal strings for u64 fields such as model.context_window.
         let mut value = serde_json::from_slice(&self.bytes).map_err(|_| invalid())?;
         crate::observation::structural_json::codec::<SourceMutation>()
             .root()
@@ -252,7 +250,7 @@ mod tests {
         let (_, mutation) = uploads.take(id, workspace).unwrap().decode(false).unwrap();
         assert_eq!(
             serde_json::to_value(mutation).unwrap()["mutation"]["authored"]["context_window"],
-            128000
+            128_000
         );
     }
 

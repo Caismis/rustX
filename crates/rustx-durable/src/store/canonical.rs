@@ -329,9 +329,6 @@ impl LineageSeed {
                     "raw Tool source block unavailable".into(),
                 ));
             };
-            // Publication retains the exact streamed fragment for a proposal
-            // interrupted before ToolCallCompleted. Its null placeholder is
-            // never executable and the fragment need not be complete JSON.
             let interrupted =
                 assistant.aborted && call.arguments.is_null() && call.arguments_error.is_none();
             let matches = if interrupted {

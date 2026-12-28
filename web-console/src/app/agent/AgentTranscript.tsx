@@ -539,8 +539,6 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   // annotation): only a not-yet-durable Goal continuation remains here.
   const currentContext = messages.filter(message => message.role === 'user' && !isPlainMessageKind(message.kind) && !durableIds.has(message.id) && !isContextInjection(message));
   const latestTurn = snapshot.transcript.statistics?.latest_turn;
-  // The live attempt can end before the transcript publishes its actions.
-  // Keep the same space until the open turn closes, without announcing activity.
   const holdingTail = (() => {
     if (history?.window || runningAttempt || retrying) return false;
     const phase = snapshot.attempt?.phase;

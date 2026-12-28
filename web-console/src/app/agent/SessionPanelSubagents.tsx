@@ -41,7 +41,6 @@ export function SubagentsRunningIndicator({ sessionId, panelShown }: { sessionId
   );
 }
 
-// Finished jobs cost less to hide than child conversations. Keep up to four live rows per folded group.
 export function panelFolds(agents: number, running: number, jobs: number, live: number) {
   const limit = Math.min(4, running);
   const hiddenAgents = agents - limit;

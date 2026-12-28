@@ -50,11 +50,6 @@ const noopSubscribe = () => () => {};
 const FALLBACK_STATE = initialState();
 const fallbackSnapshot = () => FALLBACK_STATE;
 
-/**
- * Per-Session UI state for background jobs (cleared rows, disclosure,
- * fold, and accepted pending stop), retained while switching
- * subagents, views, or sessions under the same AppServerClient.
- */
 export function useJobsSessionStore(client: AppServerClient | undefined, sessionKey: string | undefined) {
   const subscribe = client && sessionKey
     ? (listener: () => void) => {

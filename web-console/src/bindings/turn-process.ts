@@ -34,8 +34,6 @@ export function approvalProcessEntries(entries: RuntimeClientTranscriptEntry[], 
   });
 }
 
-/** A whole-turn disclosure cannot span a visible steering message. Match
- * the process on both sides, or its live continuation at the end of the page. */
 export function steeringBoundaries(entries: readonly RuntimeClientTranscriptEntry[], liveOwner?: string) {
   const interrupted = new Set<string>();
   const rows = new Map<string, 'start' | 'member'>();
