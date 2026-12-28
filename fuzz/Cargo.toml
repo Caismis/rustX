@@ -1,0 +1,58 @@
+[package]
+name = "rustx-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+futures-util = "0.3"
+http = "1"
+libfuzzer-sys = "0.4"
+reqwest = { version = "0.13", default-features = false, features = ["stream"] }
+serde_json = "1"
+rustx-code-mode-protocol = { path = "../crates/rustx-code-mode-protocol" }
+rustx-confined-fs = { path = "../crates/confined-fs" }
+rustx-execution-protocol = { path = "../crates/execution-protocol" }
+rustx-process-supervisor = { path = "../crates/process-supervisor" }
+rustx-text-edit = { path = "../crates/text-edit" }
+rustx-types = { path = "../crates/rustx-types" }
+
+[[bin]]
+name = "incremental_utf8"
+path = "fuzz_targets/incremental_utf8.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "code_mode_wire"
+path = "fuzz_targets/code_mode_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "execution_protocol"
+path = "fuzz_targets/execution_protocol.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text_edits"
+path = "fuzz_targets/text_edits.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_response"
+path = "fuzz_targets/model_response.rs"
+test = false
+doc = false
+bench = false

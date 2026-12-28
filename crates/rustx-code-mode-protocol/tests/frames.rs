@@ -8,6 +8,26 @@ use rustx_code_mode_protocol::{
 use serde_json::json;
 
 #[test]
+fn fuzz_replay_console_record() {
+    let data = include_str!("../../../fuzz/corpus/code_mode_wire/console");
+    let chunk = json!({"offset": 0, "data": data, "last": true});
+    let mut frame = Vec::new();
+    rustx_execution_protocol::transport::write_record(&mut frame, &chunk).unwrap();
+    assert_eq!(
+        read_worker(&mut frame.as_slice()).unwrap(),
+        Some(WorkerMessage::Output {
+            id: 7,
+            output: Output::Console { line: "λ".into() },
+        })
+    );
+    frame.pop();
+    assert_eq!(
+        read_worker(&mut frame.as_slice()).unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+}
+
+#[test]
 fn complete_replies_span_records_without_rounding_or_splitting_scalars() {
     let reply = HostMessage::Reply(rustx_code_mode_protocol::Delivery {
         sequence: 1,

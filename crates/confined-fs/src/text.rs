@@ -341,6 +341,19 @@ mod tests {
     }
 
     #[test]
+    fn fuzz_replay_page_and_invalid_tail() {
+        let page = include_bytes!("../../../fuzz/corpus/text_edits/page");
+        let result = scan_byte_at_a_time(page, 2, Some(3)).unwrap();
+        assert_eq!(result.text, "b\n🌍\n");
+        assert_eq!(result.end, PageEnd::Complete);
+        let bad = include_bytes!("../../../fuzz/corpus/text_edits/incomplete");
+        assert_eq!(
+            scan_bytes(bad, 1, Some(1)).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
     fn an_empty_source_is_one_addressable_line() {
         let page = scan_bytes(b"", 1, None).unwrap();
         assert_eq!(
