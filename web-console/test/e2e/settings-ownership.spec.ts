@@ -1,4 +1,6 @@
-import { readSource } from './source-reading';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { readApplication, readSource } from './source-reading';
 import { openEmptySession, savePage } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { AppServerHost } from '../../../tui/src/app-server/host';
@@ -115,9 +117,9 @@ test('C13 C15 real native automatic commit waits for Session work and preserves 
    const source = await readSource(remote,{kind:'user'});
    await remote.client.call('configuration/sourceWrite', { target: { kind: 'user' }, expected_revision: source.global_guidance!.revision,
      mutation: { kind: 'global_guidance', document: 'New instructions apply at the next safe boundary.' } }, 'sources_written');
-   const waiting = page.getByText('Configuration changes will apply automatically after the current work settles.');
-   await expect(waiting).toBeVisible();
-   await page.screenshot({ path: '/tmp/rustx-configuration-waiting.png' });
+   const instructions = async () => (await readApplication(remote, id)).units.instructions?.status;
+   await expect.poll(instructions).toBe('ready');
+   await expect(page.getByLabel('Session configuration', { exact: true })).toHaveCount(0);
    await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();
    const requestBoundary = page.locator('[data-request-owner]').first();
    const recordId = await requestBoundary.getAttribute('data-request-owner');
@@ -132,7 +134,7 @@ test('C13 C15 real native automatic commit waits for Session work and preserves 
    const oldTrace = await readTrace();
    expect(oldTrace?.id).toBe(recordId);
    await f.release('finish-a');
-   await expect(waiting).toHaveCount(0);
+   await expect.poll(instructions).toBe('applied');
    await expect(page.getByLabel('Session configuration', { exact: true })).toHaveCount(0);
    expect(await remote.client.call('session/settings', { session_id: id }, 'settings')).toEqual(selection);
    expect(await readTrace()).toEqual(oldTrace);
@@ -140,4 +142,41 @@ test('C13 C15 real native automatic commit waits for Session work and preserves 
    await expect(page.locator('[data-configuration-change]')).toHaveCount(0);
    expect((await f.control('requests')).requests).toHaveLength(1);
  } finally { await remote.shutdown(); await stopDogfoodPage(page, f, false); }
+});
+
+test('MCP resource access during a reply reaches Chat through Code Mode only', async ({ page }) => {
+  const f = await startDogfood(undefined, undefined, { imageMcp: true });
+  const remote = await AppServerHost.connectRemote({ endpoint: f.endpoint, token: f.token });
+  try {
+    await routeWorkspaceHost(page, f);
+    await page.goto('/');
+    await connectRemote(page, f.endpoint, f.token);
+    await openEmptySession(page, f, 'Workspace A');
+    const message = page.getByRole('textbox', { name: 'Message', exact: true });
+    const id = (await remote.client.call('session/list', { offset: 0, limit: 32 }, 'sessions')).sessions[0].id;
+    const capabilities = async () => (await readApplication(remote, id)).units.capabilities?.status;
+    await message.fill('Long action in A');
+    await message.press('Enter');
+    await f.gate('finish-a');
+    const path = join(f.fixtureHome, 'rustx/.agents/mcp.toml');
+    writeFileSync(path, readFileSync(path, 'utf8') + 'resources = true\n');
+    await remote.client.call('configuration/reconcile', { target: { kind: 'user' } }, 'configuration_receipt');
+    await expect.poll(capabilities).toBe('ready');
+    await f.release('finish-a');
+    await expect.poll(capabilities).toBe('applied');
+    await message.fill('Use B while A runs');
+    await message.press('Enter');
+    await expect(page.getByText('B stayed responsive.', { exact: true })).toBeVisible();
+    const [before, after] = (await f.control('requests')).requests;
+    expect(after.body.tools).toEqual(before.body.tools);
+    expect(after.body.messages.slice(0, before.body.messages.length)).toEqual(before.body.messages);
+    expect(JSON.stringify(after.body.messages).match(/Added namespace mcp_resources/g)).toHaveLength(1);
+    await expect(page.locator('[data-configuration-change]')).toHaveCount(0);
+    const turn = page.locator('[data-turn-process][aria-expanded]').last();
+    if (await turn.getAttribute('aria-expanded') === 'false') await turn.click();
+    await expect(page.getByText('code_mode', { exact: true })).toBeVisible();
+  } finally {
+    await remote.shutdown();
+    await stopDogfoodPage(page, f, false);
+  }
 });

@@ -213,6 +213,35 @@ for (const width of [1440, 390]) test(`MCP connectivity indicators match across 
   expect(errors).toEqual([]);
 });
 
+test('MCP direct bearer is masked, omitted from JSON and retained on edit', async ({page}) => {
+  await page.goto(`http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}/test/fixtures/settings.html?scenario=mcp`);
+  const surface = await openResourceModule(page, 'mcp', 'Global');
+  const button = (name: string) => surface.getByRole('button', {name, exact:true});
+  await button('＋ New MCP server').click();
+  await surface.getByLabel('Name', {exact:true}).fill('docs');
+  await button('URL').click();
+  await surface.getByLabel('URL', {exact:true}).fill('https://example.com/mcp');
+  await button('Bearer token').click();
+  const token = surface.getByLabel('Token or environment variable');
+  await token.fill('fake-test-secret');
+  await expect(token).toHaveAttribute('type','password');
+  await button('JSON').click();
+  await expect(surface).toContainText('stored_bearer');
+  await expect(surface).not.toContainText('fake-test-secret');
+  await button('Form').click();
+  await expect(token).toHaveValue('fake-test-secret');
+  await button('Save').click();
+  await editMcpConnection(surface.getByRole('listitem', {name:'docs'}), 'docs');
+  await expect(token).toHaveValue('');
+  await expect(token).toHaveAttribute('placeholder','••••••••');
+  await surface.getByLabel('URL', {exact:true}).fill('https://other.example.com/mcp');
+  await button('Save').click();
+  await expect(surface.getByRole('alert')).toContainText('Enter a token for this server address');
+  await token.fill('replacement');
+  await button('Save').click();
+  await expect(surface.getByRole('listitem', {name:'docs'})).toBeVisible();
+});
+
 test('MCP card shows the saved description, falls back to its URL and keeps policy off the row', async ({page}) => {
   await page.goto(`http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}/test/fixtures/settings.html?scenario=mcp`);
   const surface = await openResourceModule(page, 'mcp', 'Global');
@@ -254,10 +283,11 @@ for (const width of [1440,390]) test(`MCP authentication and remote sign-in at $
   await url.fill('https://docs.example.org/mcp');
   await expect(button('None')).toHaveAttribute('aria-pressed','true');
   await button('Bearer token').click();
-  const token=surface.getByLabel('Token environment variable');
-  await token.fill('invalid');
+  const token=surface.getByLabel('Token or environment variable');
+  await token.fill('$invalid-name');
   await expect(token).toHaveAttribute('aria-invalid','true');
   await token.fill('$MCP_TOKEN');
+  await expect(token).toHaveAttribute('type','text');
   await button('OAuth').click();
   await expect(token).toHaveCount(0);
   await expect(button('Connect and authorize')).toHaveCount(0);

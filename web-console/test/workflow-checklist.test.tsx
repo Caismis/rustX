@@ -89,3 +89,18 @@ it('counts the problems on its button and goes to the one chosen', async () => {
   fireEvent.click(screen.getByRole('button', { name: /Input is required/ }));
   expect(go).toHaveBeenCalledWith(items[1], items[1].messages[0]);
 });
+
+it('points to the exact missing builtin argument even when another input is already set', () => {
+  const example: WorkflowDocument = { description: 'Write', block: {
+    nodes: {
+      start: { type: 'start' },
+      write: { type: 'tool', selector: { origin: 'builtin', name: 'write' },
+        arguments: { type: 'object', fields: { path: { type: 'literal', value: 'out.txt' } } }, result: { type: 'text' } },
+      done: { type: 'return', outputs: [] },
+    },
+    edges: [{ from: 'start', to: 'write' }, { from: 'write', to: 'done' }],
+  } };
+  const issues = checklist(example, undefined, [{ name: 'write', description: '', input_schema: { required: ['path', 'content'] }, result: { type: 'text' } }]);
+  expect(issues).toMatchObject([{ node: 'write', messages: [{ field: 'arguments.content',
+    address: { node: 'write', path: ['arguments', 'fields', { key: 'content' }] } }] }]);
+});

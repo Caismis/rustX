@@ -15,7 +15,7 @@ export type StepActivity = 'read' | 'readImage' | 'search' | 'write' | 'edit' | 
  | 'webSearch' | 'webFetch' | 'subagents' | 'plan' | 'questions' | 'tools';
 export type StepCounts = readonly { readonly kind: StepActivity; readonly count: number }[];
 
-const ICONS: Record<StepActivity | 'thinking', ReactNode> = {
+export const stepIcons: Record<StepActivity | 'thinking', ReactNode> = {
  thinking: <IconThinkOutline14/>,
  read: <IconBrowseOutline16 size={14}/>,
  readImage: <IconBrowseOutline16 size={14}/>,
@@ -117,10 +117,10 @@ export function StepGroup({ id, counts, open, onToggle, onReveal, hidden = false
   }, [initialize, onToggle, open, running]);
 
   return <div className="min-w-0" hidden={hidden} data-step-process={id} data-group-expanded-mode={direct || undefined}>
-    <button ref={titleRef} hidden={direct} type="button" className={clsx(blockCss.row, blockCss.rowText, 'group/step max-w-full cursor-pointer text-left transition-colors duration-100 motion-reduce:transition-none focus-visible:text-foreground hover:text-foreground aria-expanded:mb-2')} aria-expanded={open} aria-controls={bodyId}
+    <button ref={titleRef} hidden={direct} type="button" className={clsx(blockCss.row, blockCss.prose, 'group/step max-w-full cursor-pointer text-left transition-colors duration-100 motion-reduce:transition-none focus-visible:text-foreground hover:text-foreground aria-expanded:mb-2')} aria-expanded={open} aria-controls={bodyId}
       data-process-activity={activity} onClick={event => { event.currentTarget.focus(); handleToggle(); }}>
       <span className={blockCss.leading} aria-hidden="true">
-        <span className="absolute inset-0 inline-flex items-center justify-center transition-opacity duration-100 motion-reduce:transition-none opacity-100 group-hover/step:opacity-0 group-focus-visible/step:opacity-0 group-aria-[expanded=true]/step:opacity-0" data-step-process-icon>{ICONS[activity]}</span>
+        <span className="absolute inset-0 inline-flex items-center justify-center transition-opacity duration-100 motion-reduce:transition-none opacity-100 group-hover/step:opacity-0 group-focus-visible/step:opacity-0 group-aria-[expanded=true]/step:opacity-0" data-step-process-icon>{stepIcons[activity]}</span>
         <span className="absolute inset-0 inline-flex items-center justify-center transition-opacity duration-100 motion-reduce:transition-none opacity-0 group-hover/step:opacity-100 group-focus-visible/step:opacity-100 group-aria-[expanded=true]/step:opacity-100" data-step-process-chevron>{open ? <IconChevronUpOutline14/> : <IconChevronDownOutline14/>}</span>
       </span>
       <TextShimmer active={running}>

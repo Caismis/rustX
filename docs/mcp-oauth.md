@@ -4,9 +4,14 @@ In **MCP servers**, open **Connection settings** or create a server. Choose
 **URL** and select an authentication method.
 
 - **None** sends no automatic Authorization header.
-- **Bearer token** takes a variable reference such as `$MCP_TOKEN`. The Server
-  adds the Bearer prefix. Workspace variables still require explicit Client
-  grants. Never paste the token itself into the editor.
+- **Bearer token** accepts a token without the Bearer prefix or an environment
+  variable reference such as `$MCP_TOKEN`. The Server adds the prefix. Workspace
+  variables still require explicit Client grants. The password field masks
+  pasted tokens. After saving, the editor shows a placeholder and the JSON
+  view contains only a reference. Enter a new token to replace it or select
+  **None** and save to remove it. Changing the server URL requires a new token.
+  The Server stores tokens in its private credentials file described below.
+  Connections with stored tokens cannot be copied or moved across scopes.
 - **OAuth** lets you sign in after saving the server. New OAuth servers
   open directly in **Connection settings**. Under **Account**, choose
   **Connect and authorize**. If the browser blocks the popup, use **Open
@@ -39,10 +44,13 @@ The same recovery applies to calls initiated from the terminal.
 
 ## Client registration
 
-An explicit public client ID takes priority. When the authorization server
-advertises `client_id_metadata_document_supported`, rustX uses
+An explicit public client ID takes priority. Otherwise rustX uses dynamic
+registration when the provider advertises a registration endpoint. This
+registers the exact loopback callback without requiring the provider to
+fetch a hosted document. If only `client_id_metadata_document_supported`
+is advertised, rustX uses
 [its public client metadata](https://caismis.github.io/rustX/oauth/client.json)
-as the client ID. Otherwise it uses dynamic registration when advertised.
+as the client ID. This requires the document to be publicly available.
 If neither is available, supply a public client ID from the provider.
 If the provider advertises token endpoint authentication methods, it must
 include `none` for public clients.

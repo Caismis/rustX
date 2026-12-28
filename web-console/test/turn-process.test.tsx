@@ -201,3 +201,32 @@ it('a settled Turn first shown from its canonical head folds behind its disclosu
   fireEvent.click(step);
   expect(screen.getByText('Answer call').closest('[hidden]')).toBeNull();
 });
+
+it('folds an actionable subagent report in the process without creating a human steering break', () => {
+  const owner = process();
+  const first: RuntimeClientTranscriptEntry = { cursor: '1', turn_process: owner, item: { type: 'message',
+    message: { role: 'assistant', id: 'start', content: [{ type: 'reasoning', text: 'Waiting' }] } } };
+  const report: RuntimeClientTranscriptEntry = { cursor: '2', inbound: { trigger: 'actionable', followup: false },
+    item: { type: 'message', message: { role: 'user', id: 'report', source: { agent: { agent_id: 'reviewer' } },
+      content: [{ type: 'text', text: 'Review failed' }] } } };
+  const entries = [first, report, row('final', owner, true)];
+  const ui = render(<AgentTranscript snapshot={{ ...snapshot(), transcript: { entries } }}/>);
+  expect(ui.container.querySelector('[data-chat-steering-batch]')).toBeNull();
+  expect(screen.queryByRole('button', { name: /Context injection/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Worked' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Analysis completed' }));
+  fireEvent.click(screen.getByRole('button', { name: /Context injection.*reviewer/ }));
+  expect(ui.container.querySelector('[data-inbound-delivery="steer"] [data-injection-body]')?.textContent).toBe('Review failed');
+});
+
+it('keeps live steps inline and adds a single turn disclosure on completion', () => {
+  const owner = { ...process(), outcome: 'running' as const };
+  const frame = (entries: RuntimeClientTranscriptEntry[]) => <AgentTranscript snapshot={{ ...snapshot(), conversation_id: 'c', transcript: { entries } }}/>;
+  const ui = render(frame([row('1', owner, true)]));
+  expect(ui.container.querySelector('[data-turn-process]')).toBeNull();
+  ui.rerender(frame([row('1', owner, true), row('2', owner, true)]));
+  expect(ui.container.querySelector('[data-turn-process]')).toBeNull();
+  expect(screen.getByText('Answer 2').closest('[hidden], [inert]')).toBeNull();
+  ui.rerender(frame([row('1', process(), true), row('2', process(), true)]));
+  expect(screen.getByRole('button', { name: 'Worked' }).getAttribute('aria-expanded')).toBe('false');
+});

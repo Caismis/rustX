@@ -18,7 +18,7 @@ export function recordedToolDetails(toolId: string | null | undefined, content: 
     return { ...details,
       summary: toolId === 'tool-job_list' ? tx('common:activity.job-count', { count: items.length }) : first ? `${first.jobId} · ${jobStateLabel(tx, first.state)}` : undefined,
       expandedSummary: toolId === 'tool-job_list' ? undefined : first?.jobId,
-      caption: [data?.timed_out === true && tx('tools:wait.job-timed-out'), data?.truncated === true && tx('common:activity.job-output-truncated'),
+      caption: [data?.timed_out === true && tx('tools:wait.job-timed-out'), data?.truncated === true && (!data.full_output_error || data.output) && tx('common:activity.job-output-truncated'),
         data?.outcome === 'already_finished' && tx('tools:job.already-finished'), data?.outcome === 'stopped' && tx('tools:job.stopped')].filter(Boolean).join(' · ') || undefined };
   }
   if (['native.create_goal', 'native.get_goal', 'native.update_goal'].includes(toolId ?? '')) {

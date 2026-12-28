@@ -664,7 +664,10 @@ impl LocalConversationCore {
                 binding.credentials.capture_from(credentials);
                 if matches!(
                     binding.credentials.auth,
-                    Some(crate::mcp_oauth::McpAuth::Oauth { .. })
+                    Some(
+                        crate::mcp_oauth::McpAuth::Oauth { .. }
+                            | crate::mcp_oauth::McpAuth::StoredBearer { .. }
+                    )
                 ) {
                     binding
                         .credentials

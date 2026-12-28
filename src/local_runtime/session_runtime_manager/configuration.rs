@@ -1574,6 +1574,7 @@ impl SessionRuntimeManager {
                 SourceMutation::Mcp { id, .. } => Some(id.clone()),
                 _ => None,
             };
+            let mut staged = None;
             let candidate = match mutation {
                 SourceMutation::Config {
                     mutation: ConfigMutation::AppServer { .. },
@@ -1610,7 +1611,15 @@ impl SessionRuntimeManager {
                             Ok(current),
                         );
                     }
-                    Some(settings::mcp_candidate(bytes, id, authored)?)
+                    let (candidate, account) = settings::prepare_mcp(
+                        bytes,
+                        id,
+                        authored,
+                        owner.mcp_home(),
+                        Some(&endpoint),
+                    )?;
+                    staged = account;
+                    Some(candidate)
                 }
                 SourceMutation::Agent { name, authored } => authored
                     .as_ref()
@@ -1641,6 +1650,9 @@ impl SessionRuntimeManager {
                 .as_ref()
                 .is_some_and(|bytes| bytes.len() as u64 > byte_limit)
             {
+                if let Some(account) = staged {
+                    let _ = account.retire();
+                }
                 return Err(SettingsError::Invalid);
             }
             let original = source
@@ -1672,6 +1684,12 @@ impl SessionRuntimeManager {
                 }
                 Err(directory::source_io(error))
             });
+            if let Some(account) = staged
+                && write.is_err()
+                && !matches!(write, Err(SettingsError::Committed))
+            {
+                account.retire().map_err(|_| SettingsError::Invalid)?;
+            }
             let mut application = owner.applications.lock();
             if write.is_ok() || matches!(write, Err(SettingsError::Committed)) {
                 if let Some(id) = &mcp_id

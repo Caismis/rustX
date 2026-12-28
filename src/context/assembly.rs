@@ -1213,7 +1213,13 @@ pub(crate) fn native_system_sections(
         .skill_guidance
         .iter()
         .cloned()
-        .chain(native.code_mode.as_ref().map(CodeModeDirectory::render))
+        .chain(
+            native
+                .code_mode
+                .as_ref()
+                .filter(|d| !d.direct_only)
+                .map(CodeModeDirectory::render),
+        )
         .collect::<Vec<_>>();
     if !guidance.is_empty() {
         let text = guidance.join("\n");

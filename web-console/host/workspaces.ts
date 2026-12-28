@@ -375,7 +375,12 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       const value = await probe(signal);
       if (!value.preview) throw new Error('Workspace file observation unavailable');
       return value.preview.version;
-    }, 'session_id' in call.target ? call.target.session_id : undefined, changed, signal);
+    }, 'session_id' in call.target ? call.target.session_id : undefined, changed, signal).catch((error: NodeJS.ErrnoException) => {
+      if (error?.syscall === 'watch' && (error.code === 'EMFILE' || error.code === 'ENFILE' || error.code === 'ENOSPC')) {
+        throw new WorkspaceHostError('File notifications unavailable', 'workspace_watch_capacity');
+      }
+      throw error;
+    });
   }
   private async observeAuthorizedFile(scope: WorkspaceAuthorityScope, locate: (signal: AbortSignal) => Promise<{ path: string; authority?: import('../shared/file-observation.ts').PreviewObservation }>, probe: (signal: AbortSignal) => Promise<string>, nativeOwnership: string | undefined, changed: () => void, signal: AbortSignal) {
     this.mutationScope(scope); signal.throwIfAborted();

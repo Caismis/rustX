@@ -70,6 +70,25 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
       return text;
     };
     await expect(usageButton).toBeVisible();
+    const tail = page.locator('[data-turn-tail]').filter({ has: usageButton });
+    const setReadingSize = (value: string) => page.evaluate(size => document.body.style.setProperty('--dsh-content-font-size', size), value);
+    const originalSize = await page.evaluate(() => document.body.style.getPropertyValue('--dsh-content-font-size'));
+    for (const [size, text, glyph] of [[14, 12, 16], [16, 13, 18]] as const) {
+      await setReadingSize(`${size}px`);
+      for (const element of [tail.locator('time'), usageButton]) {
+        await expect(element).toHaveCSS('font-size', `${text}px`);
+        await expect(element).toHaveCSS('line-height', `${size + 10}px`);
+      }
+      const actions = tail.locator(':scope > button svg');
+      await expect(actions).toHaveCount(3);
+      for (const icon of await actions.all()) {
+        await expect(icon).toHaveCSS('width', `${glyph}px`);
+        await expect(icon).toHaveCSS('height', `${glyph}px`);
+      }
+      await expect(usageButton.locator('svg')).toHaveCSS('width', `${glyph - 1}px`);
+      await expect(usageButton.locator('svg')).toHaveCSS('height', `${glyph - 1}px`);
+    }
+    await setReadingSize(originalSize);
     await usageButton.click();
     const usageDetail = page.getByRole('dialog', { name: 'Turn usage', exact: true });
     await expect(usageDetail.getByText('Output', { exact: true })).toBeVisible();

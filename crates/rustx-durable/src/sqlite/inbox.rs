@@ -1033,20 +1033,28 @@ pub(super) fn insert_inbound_tx(
                 });
             }
         };
+        let (same_intent, original_digest): (bool, Option<String>) = transaction.query_row_cached(
+            "SELECT json_extract(record,'$.intent')=json_extract(?1,'$'),record->>'$.original_text_digest'
+             FROM submissions WHERE conversation_id=rustx_conversation_row() AND channel='inbound' AND inbound_sequence=?2",
+            params![encode(&draft.kind, "inbound intent")?, sequence], |row| Ok((row.get(0)?, row.get(1)?))
+        ).map_err(|error| crate::sqlite::sqlite_error(&error, "compare inbound intent"))?;
+        let same_content = match original_digest {
+            Some(digest) => matches!(draft.content.first(), Some(UserContentBlock::Text(text))
+                if blake3::hash(text.text.as_bytes()).to_string() == digest && draft.content[1..] == message.content[1..]),
+            None => draft.content == message.content,
+        };
         if draft
             .message_id
             .as_ref()
             .is_some_and(|id| id != &message_id)
             || message.id != message_id
             || draft.source != message.source
-            || !transaction.query_row_cached(
-                "SELECT json_extract(record,'$.intent')=json_extract(?1,'$') FROM submissions
-                 WHERE conversation_id=rustx_conversation_row() AND channel='inbound' AND inbound_sequence=?2",
-                params![encode(&draft.kind, "inbound intent")?, sequence], |row| row.get::<_,bool>(0)
-            ).map_err(|error| crate::sqlite::sqlite_error(&error, "compare inbound intent"))?
-            || draft.content != message.content
+            || !same_intent
+            || !same_content
             || (message.timestamp != Some(draft.timestamp)
-                && !(draft.kind == InboundKind::Actionable && matches!(draft.source, UserSource::Agent { .. }) && draft.message_id.is_none()))
+                && !(draft.kind == InboundKind::Actionable
+                    && matches!(draft.source, UserSource::Agent { .. })
+                    && draft.message_id.is_none()))
         {
             return Err(ConversationStoreError::CorrelationConflict {
                 correlation: correlation.to_owned(),
@@ -1123,7 +1131,15 @@ fn insert_new_inbound(
                 |row| row.get(0),
             )
             .map_err(|error| crate::sqlite::sqlite_error(&error, "read active attempt"))?;
-        if !busy {
+        if draft.source == UserSource::Runtime
+            && draft
+                .correlation
+                .as_deref()
+                .is_some_and(|key| key.starts_with("background-terminal:"))
+            && job_wakes(transaction)?.1 >= MAX_JOB_WAKES
+        {
+            kind = InboundKind::Inject;
+        } else if !busy {
             kind = InboundKind::QueuedMessage;
         } else if kind == InboundKind::Actionable {
             kind = InboundKind::Message;
@@ -1623,6 +1639,50 @@ fn reclassify_queued_row(
         return Err(ConversationStoreError::InvalidReference(
             "pending steer changed a different row".into(),
         ));
+    }
+    Ok(())
+}
+
+const MAX_JOB_WAKES: i64 = 8;
+
+fn job_wakes(tx: &Connection) -> Result<(i64, i64), ConversationStoreError> {
+    tx.query_row_cached(
+        "SELECT coalesce((SELECT message_ordinal FROM entries INDEXED BY entries_first_human_idx
+                          WHERE conversation_id=rustx_conversation_row() AND ordinary_human=1
+                          ORDER BY message_ordinal DESC LIMIT 1),-1),
+                record->>'$.job_wake_human',coalesce(record->>'$.job_wakes',0)
+         FROM conversations WHERE rowid=rustx_conversation_row()",
+        [],
+        |row| {
+            let human = row.get(0)?;
+            let previous: Option<i64> = row.get(1)?;
+            Ok((
+                human,
+                if previous == Some(human) {
+                    row.get(2)?
+                } else {
+                    0
+                },
+            ))
+        },
+    )
+    .map_err(|error| crate::sqlite::sqlite_error(&error, "read Job wakes"))
+}
+
+pub(super) fn record_job_wake(tx: &Connection) -> Result<(), ConversationStoreError> {
+    let (human, count) = job_wakes(tx)?;
+    tx.execute_cached(
+        "UPDATE conversations SET record=json_set(record,'$.job_wake_human',?1,'$.job_wakes',?2)
+         WHERE rowid=rustx_conversation_row()",
+        params![human, count + 1],
+    )
+    .map_err(|error| crate::sqlite::sqlite_error(&error, "record Job wake"))?;
+    if count + 1 >= MAX_JOB_WAKES {
+        tx.execute_cached(
+            concat!("UPDATE submissions SET record=json_set(record,'$.kind','inject') WHERE ",
+                queued!(), " AND record->>'$.kind'='queued_message' AND correlation GLOB 'background-terminal:*'"),
+            [],
+        ).map_err(|error| crate::sqlite::sqlite_error(&error, "defer remaining Job wakes"))?;
     }
     Ok(())
 }

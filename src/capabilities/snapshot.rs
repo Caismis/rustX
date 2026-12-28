@@ -355,13 +355,14 @@ impl CapabilitySnapshot {
     /// Effective System Prompt; it is not canonical conversation history.
     #[must_use]
     pub fn skill_catalog(&self) -> Option<String> {
-        self.skill_catalog_for(self.tool_registry().model_definition_refs())
+        self.skill_reader(self.tool_registry().model_definition_refs())
+            .map(|reader| crate::skills::render_skill_catalog(self.model_skill_entries(), reader))
     }
 
-    pub(crate) fn skill_catalog_for(
+    fn skill_reader(
         &self,
         tools: &[crate::tools::types::ModelToolDefinition],
-    ) -> Option<String> {
+    ) -> Option<crate::skills::SkillReadTool> {
         use super::selection::SourceExposure::Direct;
         use crate::skills::SkillReadTool;
         let entries = self.model_skill_entries();
@@ -377,7 +378,25 @@ impl CapabilitySnapshot {
             _ if self.code_mode_enabled() => SkillReadTool::Discovery,
             _ => return None,
         };
-        Some(crate::skills::render_skill_catalog(entries, reader))
+        Some(reader)
+    }
+
+    pub(crate) fn capability_directory(
+        &self,
+        scripts: Option<rustx_types::context::code_mode::CodeModeDirectory>,
+        tools: &[crate::tools::types::ModelToolDefinition],
+    ) -> rustx_types::context::code_mode::CodeModeDirectory {
+        let mut directory =
+            scripts.unwrap_or_else(|| rustx_types::context::code_mode::CodeModeDirectory {
+                direct_only: true,
+                ..Default::default()
+            });
+        directory.reader = self.skill_reader(tools);
+        if directory.reader.is_some() {
+            directory.skills = self.model_skill_entries().to_vec();
+            directory.skills.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        directory
     }
 
     pub(crate) fn native_route(&self, name: &str) -> super::selection::SourceExposure {

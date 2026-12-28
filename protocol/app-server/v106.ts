@@ -2979,6 +2979,10 @@ export type McpAuth =
     }
   | {
       grant: string;
+      kind: 'stored_bearer';
+    }
+  | {
+      grant: string;
       kind: 'oauth';
     };
 /**
@@ -6180,6 +6184,34 @@ export type RuntimeClientStatusSection =
 export type CodeModeChange =
   | {
       name: string;
+      kind: 'withdrawn_direct';
+    }
+  | {
+      name: string;
+      kind: 'restored_direct';
+    }
+  | {
+      name: string;
+      kind: 'pending_direct';
+    }
+  | {
+      name: string;
+      kind: 'cancelled_direct';
+    }
+  | {
+      reader?: SkillReadTool | null;
+      kind: 'skill_reader';
+    }
+  | {
+      entry: SkillCatalogEntry;
+      kind: 'available_skill';
+    }
+  | {
+      name: string;
+      kind: 'removed_skill';
+    }
+  | {
+      name: string;
       summary: string;
       contract?: string | null;
       kind: 'added_namespace';
@@ -6206,6 +6238,13 @@ export type CodeModeChange =
       omitted: boolean;
       kind: 'omitted';
     };
+/**
+ * How to find a reader for Skill instructions.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillReadTool".
+ */
+export type SkillReadTool = 'read' | 'bash' | 'discovery';
 /**
  * Model-visible role of one projected source occurrence.
  *
@@ -12146,6 +12185,7 @@ export interface PluginRefresh {
  * via the `definition` "McpWrite".
  */
 export interface McpWrite {
+  bearer_token?: string | null;
   definition: McpAuthoring;
   retained_env?: string[];
   retained_headers?: string[];
@@ -23632,6 +23672,7 @@ export interface WorkflowFileSummary {
    * Root-block node count of a parseable document.
    */
   nodes?: number | null;
+  exposure?: ToolExposure | null;
   /**
    * Why this file is not a valid Workflow program.
    */

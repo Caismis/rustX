@@ -198,6 +198,49 @@ async fn expect_clean_stdio_shutdown(mut child: Child) {
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":106,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
+async fn detached_stdio_drains_when_its_owner_dies_without_signalling() {
+    let f = Fixture::new().await;
+    let mut owner = Command::new("/bin/sh")
+        .current_dir(f.root.path())
+        .env("HOME", f.root.path().join("home"))
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env("TEST_KEY", "fixture")
+        .args(["-c", r#": | "$@" & echo $!; read -r stop"#, "owner"])
+        .arg(server_program())
+        .args(["app-server", "--listen", "stdio", "--runtime-root"])
+        .arg(f.root.path().join("runtime"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(owner.stdout.take().unwrap()).lines();
+    let pid = bounded(output.next_line()).await.unwrap().unwrap();
+    let mut diagnostics = BufReader::new(owner.stderr.take().unwrap()).lines();
+    let detached = bounded(diagnostics.next_line()).await.unwrap().unwrap();
+    assert!(detached.contains("stdio detached"), "{detached}");
+    owner.kill().await.unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let mut lines = Vec::new();
+        while let Some(line) = diagnostics.next_line().await.unwrap() {
+            lines.push(line);
+        }
+        lines
+    })
+    .await;
+    let Ok(lines) = result else {
+        let _ = kill(Pid::from_raw(pid.parse().unwrap()), Signal::SIGTERM);
+        panic!("detached server outlived its owner");
+    };
+    assert!(
+        lines.iter().any(|line| line.contains("Draining")),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test]
 async fn app_server_stdio_real_process_shared_conformance() {
     bounded(Box::pin(async {
         let f = Fixture::new().await;

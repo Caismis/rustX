@@ -31,9 +31,6 @@ export interface CodeBlockProps {
  /** Show a numbered gutter without adding numbers to copied source. Defaults to false. */
  lineNumbers?: boolean | undefined
  firstLine?: number
- /** Copy-button idle label; the owner passes localized copy (this package is cordis-free, so copy arrives via props). */
- /** Use the document viewer toolbar; the owner supplies its localized language fallback. */
- toolbarLabel?: string
  viewToggle?: ReactNode
  preview?: ReactNode
  copyLabel: string
@@ -66,7 +63,7 @@ function renderLine(line: readonly HighlightSpan[], index: number): ReactNode {
  )
 }
 
-export function CodeBlock({ code, lang, streaming, className, contentRef, lineNumbers = false, firstLine = 1, copyLabel, copiedLabel, toolbarLabel, viewToggle, preview }: CodeBlockProps) {
+export function CodeBlock({ code, lang, streaming, className, contentRef, lineNumbers = false, firstLine = 1, copyLabel, copiedLabel, viewToggle, preview }: CodeBlockProps) {
  const trimmed = code.endsWith('\n') ? code.slice(0, -1) : code
  const sourceLines = lineNumbers ? trimmed.split('\n') : undefined
  const rootRef = useRef<HTMLDivElement>(null)
@@ -125,6 +122,7 @@ export function CodeBlock({ code, lang, streaming, className, contentRef, lineNu
  : undefined),
  [streaming, highlighting, trimmed, lang, loaded],
  )
+ const [wrapped, setWrapped] = useState(true)
  const [copied, setCopied] = useState(false)
 
  const onCopy = useCallback(() => {
@@ -153,23 +151,21 @@ export function CodeBlock({ code, lang, streaming, className, contentRef, lineNu
  )
 
  return (
- <div ref={rootRef} className={clsx('relative mx-0 my-[16px] text-foreground bg-[var(--dsl-code-block-background)] rounded-[12px] [--dsl-code-block-banner-background-color:var(--muted)] [--dsl-code-block-border-radius:12px] [--dsl-code-block-banner-font:11px/18px_var(--font-sans)] [--dsl-code-block-content-font:var(--type-markdown-code-block)] [--dsl-code-block-background:var(--muted)] [&:not(:last-child)]:mb-[11px] [&_pre]:[font:var(--dsl-code-block-content-font)] [&_pre]:p-[16px] [&_pre]:m-0! [&_pre]:overflow-x-auto [&_pre]:whitespace-pre-wrap [&_pre]:break-all [&_pre]:bg-[var(--dsl-code-block-background)] [&_pre]:rounded-b-[12px] [&_pre.shiki]:bg-[var(--dsl-code-block-background)]! [&_pre_code]:[font:inherit] [&_pre_code]:bg-none! [&_pre_code]:p-0', 'md-code-block', lineNumbers && '[&_pre_code]:block [&_pre_code]:[counter-reset:source-line_var(--source-line-base)] [&_pre_code]:whitespace-normal [&_pre_code_.line]:relative [&_pre_code_.line]:block [&_pre_code_.line]:min-h-[1lh] [&_pre_code_.line]:ps-[calc(var(--dsl-code-block-line-number-width)+12px)] [&_pre_code_.line]:[counter-increment:source-line] [&_pre_code_.line]:[white-space:var(--dsl-code-block-line-white-space,pre-wrap)] [&_pre_code_.line]:before:absolute [&_pre_code_.line]:before:start-0 [&_pre_code_.line]:before:w-[var(--dsl-code-block-line-number-width)] [&_pre_code_.line]:before:text-muted-foreground [&_pre_code_.line]:before:text-end [&_pre_code_.line]:before:content-[counter(source-line)] [&_pre_code_.line]:before:select-none', className)}
+ <div ref={rootRef} className={clsx(
+ 'relative mx-0 my-4 min-w-0 rounded-[16px] bg-context-surface text-foreground [&:not(:last-child)]:mb-[11px]',
+ '[&_pre]:[font:var(--type-code-card)] [&_pre]:pt-[6px] [&_pre]:px-[22px] [&_pre]:pb-5 [&_pre]:m-0! [&_pre]:overflow-x-auto [&_pre]:bg-transparent! [&_pre]:rounded-b-[16px] [&_pre_code]:[font:inherit] [&_pre_code]:bg-transparent! [&_pre_code]:p-0',
+ wrapped ? '[&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere' : '[&_pre]:whitespace-pre [--dsl-code-block-line-white-space:pre]',
+ 'md-code-block', lineNumbers && '[&_pre_code]:block [&_pre_code]:[counter-reset:source-line_var(--source-line-base)] [&_pre_code]:whitespace-normal [&_pre_code_.line]:relative [&_pre_code_.line]:block [&_pre_code_.line]:min-h-[1lh] [&_pre_code_.line]:ps-[calc(var(--dsl-code-block-line-number-width)+12px)] [&_pre_code_.line]:[counter-increment:source-line] [&_pre_code_.line]:[white-space:var(--dsl-code-block-line-white-space,pre-wrap)] [&_pre_code_.line]:before:absolute [&_pre_code_.line]:before:start-0 [&_pre_code_.line]:before:w-[var(--dsl-code-block-line-number-width)] [&_pre_code_.line]:before:text-muted-foreground [&_pre_code_.line]:before:text-end [&_pre_code_.line]:before:content-[counter(source-line)] [&_pre_code_.line]:before:select-none', className)}
+ data-code-wrap={wrapped}
  data-line-numbers={lineNumbers || undefined}
  style={sourceLines === undefined ? undefined : {
  '--source-line-base': firstLine - 1,
  '--dsl-code-block-line-number-width': `${Math.max(2, String(firstLine + sourceLines.length - 1).length)}ch`,
  } as CSSProperties}>
  {/* These paired attributes are stable semantic hooks for owner styling and DOM tests. */}
- <div className="sticky top-0 z-[6] bg-background rounded-t-[12px]">
- <>{toolbarLabel !== undefined ? <CodeToolbar lang={lang} label={toolbarLabel} copied={copied} copyLabel={copyLabel} copiedLabel={copiedLabel} onCopy={onCopy}/> : <div className="bg-[var(--dsl-code-block-banner-background-color)] px-[14px] py-[9px] flex justify-between items-center gap-[12px] [font:var(--dsl-code-block-banner-font)] rounded-t-[12px]" data-code-block-banner>
- <div className="text-foreground font-mono text-[11px] leading-[18px] min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{lang ?? ''}</div>
- <div className="flex items-center gap-2 shrink-0">
- {viewToggle}
- <button type="button" className="bg-transparent border-none p-0 m-0 [color:inherit] cursor-pointer" onClick={onCopy} aria-label={copied ? copiedLabel : copyLabel} title={copied ? copiedLabel : copyLabel}>
- {copied ? copiedLabel : copyLabel}
- </button>
- </div>
- </div>}</>
+ <div className="sticky top-0 z-[6] bg-background rounded-t-[inherit]">
+   <CodeToolbar lang={lang} copied={copied} copyLabel={copyLabel} copiedLabel={copiedLabel} onCopy={onCopy}
+     wrapped={wrapped} onWrap={preview == null ? () => setWrapped(value => !value) : undefined} viewToggle={viewToggle}/>
  </div>
  <div ref={contentRef} className="contents" data-code-block-content>{preview ?? body}</div>
  </div>

@@ -4,7 +4,7 @@ import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Button } from '../../components/ui/button';
 import { blockCss } from './blockCss';
 import { DisclosureRow } from '../primitives/DisclosureRow';
-import { IconInspectOutline12, IconApiOutline14, IconBrowseOutline16, IconCodeOutline16, IconEditOutline16, IconGlobeOutline14, IconSearchOutline16, IconSparkle16 } from '../primitives/icons';
+import { IconInspectOutline12, IconInfoOutline14, IconApiOutline14, IconBrowseOutline16, IconCodeOutline16, IconEditOutline16, IconGlobeOutline14, IconSearchOutline16, IconSparkle16 } from '../primitives/icons';
 import { toolCss } from './toolCss';
 import { TerminalBlock } from '../primitives/TerminalBlock';
 import { DiffBlock, diffTotals, type DiffHunk } from '../primitives/DiffBlock';
@@ -21,7 +21,7 @@ export interface ToolCardView {
   artifacts?: ReactNode; path?: string; filePathLine?: number; href?: string; imageResult?: boolean; exitCode?: number | null; truncated?: boolean; diffs?: DiffHunk[];
   background?: boolean; jobId?: string;
   launch?: { promoted: boolean; outputPath?: string; outputError?: string; truncated: boolean };
-  jobStatus?: string;
+  jobStatus?: string; jobControls?: ReactNode;
   details?: ToolDetailsModel; icon?: ReactNode;
 }
 const icons = {
@@ -44,6 +44,7 @@ function summaryLinkKeyDown(event: KeyboardEvent<HTMLElement>) {
 export function ToolCard({ tool, children, inspect, onOpenAgent, onOpenPath, onExpand, body, disclosure }: { disclosure?: { open: boolean; toggle: () => void }; onExpand?: () => void; body?: ReactNode; tool: ToolCardView; children?: ReactNode; inspect?: () => Promise<void>; onOpenAgent?: (id: string) => void; onOpenPath?: () => void }) {
   const tx = useTranslation();
   const labels = { copy: tx('tools:tool-card.copy'), copied: tx('tools:tool-card.copied'), collapseAria: tx('tools:tool-card.collapse-output'), collapse: tx('tools:tool-card.collapse'), expandAria: (n: number) => tx('tools:tool-card.show-value-more-lines', { p0: n }), expand: (n: number) => tx('tools:tool-card.show-value-more-lines', { p0: n }) };
+  const [showLaunch, setShowLaunch] = useState(false);
   const [localOpen, setOpen] = useState(false), open = disclosure?.open ?? localOpen;
   const toggle = () => { if (disclosure) { disclosure.toggle(); return; } if (!open) onExpand?.(); setOpen(value => !value); };
   const Icon = icons[tool.variant];
@@ -74,7 +75,7 @@ export function ToolCard({ tool, children, inspect, onOpenAgent, onOpenPath, onE
             : exitLabel === null && linkHref ? <a className={toolCss.fileLink} href={linkHref} target="_blank" rel="noopener noreferrer"
               onClick={event => event.stopPropagation()} onKeyDown={summaryLinkKeyDown}><TextShimmer>{summary}</TextShimmer></a>
               : <span className={toolCss.summary} data-error={exitLabel === null && state === 'error' || undefined} data-stopped={exitLabel === null && state === 'stopped' || undefined}><TextShimmer>{summary}</TextShimmer></span>}
-        </>}{exitLabel !== null && <ExitCodeBadge label={exitLabel}/>}{!settledWithCue && tool.details?.summarySuffix && <TextShimmer className={toolCss.summarySuffix}>{tool.details.summarySuffix}</TextShimmer>}{totals !== null && <TextShimmer className={toolCss.diffStat}><span className={toolCss.diffAdded}>{`+${totals.added}`}</span>{' '}<span className={toolCss.diffRemoved}>{`-${totals.removed}`}</span></TextShimmer>}{tool.background && <span className={toolCss.summary}><TextShimmer>{backgroundLabel}</TextShimmer></span>}</>}>
+        </>}{exitLabel !== null && <ExitCodeBadge label={exitLabel}/>}{!settledWithCue && tool.details?.summarySuffix && <TextShimmer className={toolCss.summarySuffix}>{tool.details.summarySuffix}</TextShimmer>}{totals !== null && <TextShimmer className={toolCss.diffStat}><span className={toolCss.diffAdded}>{`+${totals.added}`}</span>{' '}<span className={toolCss.diffRemoved}>{`-${totals.removed}`}</span></TextShimmer>}</>}>
         <div className={toolCss.bodyWrap}>
           {body ?? (tool.details ? <ToolDetails model={tool.details} onOpenAgent={onOpenAgent}/>
             : tool.variant === 'bash' ? <TerminalBlock command={tool.input ?? ''} output={tool.output} exitCode={tool.exitCode} background={tool.background}
@@ -93,14 +94,20 @@ export function ToolCard({ tool, children, inspect, onOpenAgent, onOpenPath, onE
                           {tool.input && tool.output && !tool.background && <span className={toolCss.ioDivider} aria-hidden data-io-divider/>}
                           {tool.output && !tool.background && <div className={toolCss.ioSection} data-io-section=""><span className={toolCss.ioLabel}>{tx('tools:tool-card.out')}</span><span className={toolCss.ioText} data-error={state === 'error' || undefined}>{tool.output}</span></div>}
                         </div>)}
-          {tool.launch && <div className={toolCss.handoff}>
+          {!tool.imageResult && tool.artifacts}
+          {(inspect || tool.launch) && <div className="flex items-center gap-1">
+            {inspect && <ToolInspectionButton inspect={inspect}/>}
+            {tool.launch && <Button variant="ghost" size="xs" className="text-muted-foreground" aria-expanded={showLaunch}
+              aria-label={tx('common:activity.job-label', { name: tool.jobId ?? '' })} title={backgroundLabel}
+              onClick={() => setShowLaunch(value => !value)}><IconInfoOutline14/></Button>}
+          </div>}
+          {tool.launch?.outputError && <span role="alert">{tool.launch.outputError}</span>}
+          {tool.launch?.truncated && <span className={blockCss.caption}>{tx('common:activity.job-output-truncated')}</span>}
+          {showLaunch && tool.launch && <div className={toolCss.handoff}>
             <span>{tx('common:activity.job-title', { id: tool.jobId ?? '' })} · {tool.jobStatus}</span>
             {tool.launch.outputPath && <code title={tool.launch.outputPath}>{tool.launch.outputPath}</code>}
-            {tool.launch.outputError && <span role="alert">{tool.launch.outputError}</span>}
-            {tool.launch.truncated && <span>{tx('common:activity.job-output-truncated')}</span>}
+            {tool.jobControls}
           </div>}
-          {!tool.imageResult && tool.artifacts}
-          {inspect && <ToolInspectionButton inspect={inspect}/>}
         </div></DisclosureRow>
       <span className="sr-only" aria-label={tx('tools:tool-card.tool-status')}>{tool.background ? backgroundLabel : tx(`common:state.${tool.state}`)}</span>
     </div>{children && <div className="flex flex-col gap-1 mt-1 mb-0.5 ml-(--message-inset) pl-2 border-l">{children}</div>}</div>;

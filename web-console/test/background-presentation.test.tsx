@@ -31,6 +31,8 @@ it('renders a successful background launch with its recorded Job identity, witho
   expect(ui.container.textContent).toContain('sleep 5');
   expect(ui.container.textContent).not.toContain(receipt.note);
   expect(ui.getByRole('button', { name: 'Copy' })).toBeTruthy();
+  expect(ui.container.textContent).not.toContain('Job · job-one');
+  fireEvent.click(ui.getByRole('button', { name: 'Job job-one', expanded: false }));
   expect(ui.container.textContent).toContain('Job · job-one');
 });
 
@@ -64,7 +66,8 @@ it('keeps ordered, progressively disclosed Bash Job controls after a script fail
     expect(order()).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
     fireEvent.click(ui.getByRole('button', { name: 'Show 1 more' }));
     expect(order().at(-1)).toBe(21);
-    fireEvent.click(ui.getByRole('button', { name: /^bash/, expanded: false }));
+    fireEvent.click(ui.getByRole('button', { name: /^Run command/, expanded: false }));
+    fireEvent.click(ui.getByRole('button', { name: 'Job job-one', expanded: false }));
     fireEvent.click(ui.getByRole('button', { name: 'Load task details' }));
     expect(await ui.findByText('still working')).toBeTruthy();
     expect((await server.waitFor('job/output', 1)).params).toMatchObject({ target: source.target, job_id: job.id, wait: false });
@@ -97,6 +100,7 @@ it('shows output at promotion without claiming that Bash exited', () => {
   expect(terminal?.textContent).toContain('first line');
   expect(terminal?.textContent).toContain('second line');
   expect(terminal?.querySelector('[data-state]')).toBeNull();
+  fireEvent.click(ui.getByRole('button', { name: 'Job job-one', expanded: false }));
   expect(ui.getByText('/workspace/output.txt', { exact: true })).toBeTruthy();
   expect(ui.getByText('Earlier output was truncated.')).toBeTruthy();
   expect(ui.queryByText(receipt.note)).toBeNull();
@@ -148,7 +152,7 @@ it('recognizes only exact runtime terminal notices and preserves terminal output
   expect(backgroundNotice({ ...message, content: [{ type: 'text', text: 'Job 1000 (bash) settled: publishing_terminal' }] })).toBeUndefined();
 });
 
-it('uses a matching native Trace start for the open-menu clock and freezes at terminal result duration', async () => {
+it('uses a matching native Trace start for the open-menu clock and switches to relative time at completion', async () => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-19T12:00:05Z'));
   const job = { handle: '1000', job_id: 'job-one', tool_name: 'bash', state: 'running' as const };
   const records = [traceRecord(1, { kind: 'background', native_id: job.job_id, timing: { started_at: '2026-10-19T12:00:00Z' } })];
@@ -156,7 +160,47 @@ it('uses a matching native Trace start for the open-menu clock and freezes at te
   expect(screen.getByText('5s')).toBeTruthy();
   await act(async () => vi.advanceTimersByTime(2000));
   expect(screen.getByText('7s')).toBeTruthy();
-  ui.rerender(<BackgroundJobsSection jobs={[{ ...job, state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '6000' } }]} records={records}/>);
+  ui.rerender(<BackgroundJobsSection jobs={[{ ...job, state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '6000' } }]} records={[traceRecord(1, { kind: 'background', native_id: job.job_id, timing: { started_at: '2026-10-19T12:00:00Z', ended_at: '2026-10-19T12:00:06Z' } })]}/>);
   await act(async () => vi.advanceTimersByTime(3000));
-  expect(screen.getByText('6s')).toBeTruthy();
+  expect(screen.getByText('now')).toBeTruthy();
+  await act(async () => vi.advanceTimersByTime(60000));
+  expect(screen.getByText('1min ago')).toBeTruthy();
+});
+
+it('keeps a Bash command, exit details and short output together in the turn notification', () => {
+  const text = 'Job 1000 (bash) settled: succeeded\n\nResult:\nCommand: sleep 3 && echo $RANDOM\nexit code: 0, duration: 3.012s\nOutput:\n3074\n';
+  const message: Extract<MessageBlock, { role: 'user' }> = {
+    role: 'user', id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal',
+    source: 'runtime', kind: 'message', content: [{ type: 'text', text }],
+  };
+  const ui = render(<InboundMessage message={message} inbound={{ trigger: 'continuation', followup: true }}/>);
+  fireEvent.click(ui.getByRole('button', { name: 'Background task status update', expanded: false }));
+  expect(ui.container.querySelector('[data-turn-trigger]')?.textContent).toContain(text);
+});
+
+it.each([
+  ['information', false, 'inject'],
+  ['continuation', false, 'inject'],
+  ['continuation', true, 'queue'],
+  ['actionable', false, 'steer'],
+  ['actionable', true, 'queue'],
+] as const)('renders %s with followup=%s as %s using the adopted receipt', (trigger, followup, delivery) => {
+  const text = 'Job 1000 (bash) settled: failed\n\nResult:\nCommand: exit 1\nexit code: 1';
+  const message: Extract<MessageBlock, { role: 'user' }> = {
+    role: 'user', id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal',
+    source: 'runtime', kind: 'message', content: [{ type: 'text', text }],
+  };
+  const ui = render(<InboundMessage message={message} inbound={{ trigger, followup }}/>);
+  const toggle = ui.getByRole('button', { expanded: false });
+  expect(toggle.closest('[data-inbound-delivery]')?.getAttribute('data-inbound-delivery')).toBe(delivery);
+  if (followup) expect(toggle.textContent).toContain('Background task status update');
+  else {
+    expect(toggle.textContent).toContain('Context injection');
+    expect(toggle.textContent).toContain('tool-jobs');
+    expect(toggle.textContent).toContain('bash · failed · exit 1');
+  }
+  expect(toggle.textContent).not.toContain('Steered');
+  fireEvent.click(toggle);
+  expect(ui.container.textContent).toContain(text);
+  expect(!!ui.container.querySelector('[data-turn-trigger]')).toBe(followup);
 });

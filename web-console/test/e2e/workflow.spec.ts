@@ -76,6 +76,9 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     await expect(canvas).toBeHidden();
     const childView = page.locator('[data-agent-id][data-view="chat"]:visible');
     await expect(childView).toHaveCount(1);
+    const parentTask = childView.getByRole('button', { name: 'Turn started by Parent agent' });
+    await expect(parentTask).toHaveAttribute('aria-expanded', 'false');
+    await parentTask.click();
     await expect(childView).toContainText('Review the request and commit the result.');
     await expect(childView.getByRole('textbox')).toHaveCount(0);
     await expect(childView.locator('[data-composer-card]')).toHaveCount(0);

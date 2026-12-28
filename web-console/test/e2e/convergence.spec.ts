@@ -183,6 +183,7 @@ test('Harness New Conversation, permission, model, native process and Models con
     await expect(page.getByRole('note', { name: 'Agent Status' })).toHaveCount(0);
     await shot('07-process-folded');
     await process.focus(); await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: 'Analysis completed', expanded: false }).click();
     for (const reasoning of await page.getByRole('button', { name: /^Reasoning/ }).all()) await reasoning.click();
     await expect(page.getByRole('note', { name: 'Agent Status' }).first()).toBeVisible();
     expect(await page.locator('[aria-label="Canonical conversation"]').evaluate(root => { const disclosure = root.querySelector('[data-turn-process]')!; return [...root.querySelectorAll('[role="note"]')].every(note => !!(disclosure.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING)); })).toBe(true);

@@ -6,11 +6,14 @@ import { useTranslation } from '../../locale/react';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconBrowseOutline16 } from '../../presentation/primitives/icons';
 
-/** Whether a committed configuration change has a Chat row. Chat shows only
- * Tool additions and removals; instruction, Skill, policy and same-name Tool
- * definition changes stay in Trace and inspection, as in Harness. */
+const resourceHelpers = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
+function chatNames(list: BoundedNames): BoundedNames {
+  const names = list.names.filter(name => !resourceHelpers.has(name));
+  return { names, total: list.total - (list.names.length - names.length) };
+}
+
 export function hasConfigurationChangeRow(change: ConfigurationChange): boolean {
-  return change.tools.added.total > 0 || change.tools.removed.total > 0;
+  return chatNames(change.tools.added).total > 0 || chatNames(change.tools.removed).total > 0;
 }
 
 /** One committed Session configuration change, rendered with the Tool-change
@@ -21,11 +24,11 @@ export function hasConfigurationChangeRow(change: ConfigurationChange): boolean 
 export function ConfigurationChangeRow({ change }: { change: ConfigurationChange }) {
   const tx = useTranslation();
   const [open, setOpen] = useState(false);
-  const { added, removed } = change.tools;
+  const added = chatNames(change.tools.added), removed = chatNames(change.tools.removed);
   const only = added.total + removed.total === 1 ? (added.total ? added : removed).names[0] : undefined;
   const single = only !== undefined;
   const expandable = !single && added.names.length + removed.names.length > 0;
-  if (!hasConfigurationChangeRow(change)) return null;
+  if (!added.total && !removed.total) return null;
   const names = (list: BoundedNames) => list.total > list.names.length
     ? tx('agent:tools.more', { names: list.names.join(', '), count: list.total - list.names.length })
     : list.names.join(', ');

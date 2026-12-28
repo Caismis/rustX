@@ -122,7 +122,7 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
     return () => clearTimeout(timer);
   }, [unchecked, saving, generation, editor]);
   const report = check?.generation === generation ? check.report : undefined;
-  const items = useMemo(() => document ? checklist(document, report) : [], [document, report]);
+  const items = useMemo(() => document ? checklist(document, report, base?.source.vocabulary.builtin_tools) : [], [document, report, base?.source.vocabulary.builtin_tools]);
   const problems = useMemo(() => {
     const located: { location: DiagnosticLocation; severity: 'error' | 'warning' }[] = items.map(item => ({ location: { block: item.block, node: item.node }, severity: 'warning' }));
     if (notice?.kind === 'failure' && notice.failure.kind === 'invalid') located.push({ location: locate(notice.failure.diagnostic.path), severity: 'error' });
@@ -133,7 +133,7 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
     const container = owner && blockAt(owner, item.block);
     navigate(item.block);
     setSelection(!item.node ? { kind: 'block', path: item.block } : container && startOf(container) === item.node ? { kind: 'start', path: item.block } : { kind: 'node', id: item.node, path: item.block });
-    setFieldFocus(current => ({ field: message.field, epoch: (current?.epoch ?? 0) + 1 }));
+    setFieldFocus(current => ({ address: message.address, field: message.field, epoch: (current?.epoch ?? 0) + 1 }));
   }, [editor, navigate]);
   const show = useCallback((address: FieldAddress) => {
     const current = editor.getSnapshot().context.document;

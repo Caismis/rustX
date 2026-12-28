@@ -440,6 +440,7 @@ impl RuntimeInner {
             .checked_add(1)
             .expect("Session binding revision exhausted");
         let change = configuration_change_between(
+            self.store.as_ref(),
             reason,
             (previous_binding, binding_revision),
             (&state.config.resources, &state.config.model),
@@ -488,12 +489,12 @@ impl RuntimeInner {
     fn record_effective_change(
         &self,
         state: &mut CoordinatorState,
-        change: Option<(ConfigurationChange, ConfigurationContent)>,
+        change: Result<Option<(ConfigurationChange, ConfigurationContent)>, String>,
     ) -> StagedOutcome {
-        let Some((change, content)) = change else {
-            return StagedOutcome::Committed;
-        };
-        match self.record_configuration_change(change, &content) {
+        match change.and_then(|change| match change {
+            Some((change, content)) => self.record_configuration_change(change, &content),
+            None => Ok(()),
+        }) {
             Ok(()) => StagedOutcome::Committed,
             Err(diagnostic) => {
                 let _ = self.unrecorded_configuration.set(diagnostic.clone());
@@ -951,6 +952,7 @@ impl ConversationRuntime {
                 .with_revision(state.config.resources.revision().next()),
         );
         let change = configuration_change_between(
+            self.inner.store.as_ref(),
             crate::runtime::configuration_commit::ConfigurationChangeReason::Source,
             (state.config.binding_revision, state.config.binding_revision),
             (&state.config.resources, &state.config.model),

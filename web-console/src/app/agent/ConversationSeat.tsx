@@ -113,7 +113,7 @@ export function ConversationSeat({ visible = true, client, host, authority, sess
           },
         } : undefined}/>
       {error && <Toast key={failure?.sequence} text={error} holdMs={6000} icon={<IconWarningOutline16/>} onDone={() => setFailure('')}/>}
-      {view && <ConversationTotals client={client} sessionId={view.id}/>}
+      {sessionId && <ConversationTotals client={client} sessionId={sessionId}/>}
     </div>
     <div hidden={!!panels?.record}>{sessionId && <LiveInteractions key={owner} client={client} sessionId={sessionId}/>}</div>
     <RecordedQuestionPanel/>

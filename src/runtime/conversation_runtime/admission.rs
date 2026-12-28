@@ -532,6 +532,33 @@ impl RuntimeInner {
                 return;
             }
         };
+        if batch.items().iter().any(|item| {
+            item.message.kind == InboundKind::QueuedMessage
+                && item
+                    .delivery
+                    .as_ref()
+                    .and_then(|d| d.correlation.as_deref())
+                    .is_some_and(|key| key.starts_with("background-terminal:"))
+        }) && !batch
+            .items()
+            .iter()
+            .any(|item| item.message.source == crate::message::types::UserSource::Human)
+        {
+            let now = tokio::time::Instant::now();
+            let until = state.foreground.job_batch_until.get_or_insert_with(|| {
+                let deadline = now + std::time::Duration::from_millis(500);
+                let wake = self.mailbox.wake();
+                self.executor.spawn(async move {
+                    tokio::time::sleep_until(deadline).await;
+                    wake.notify_one();
+                });
+                deadline
+            });
+            if now < *until {
+                return;
+            }
+        }
+        state.foreground.job_batch_until = None;
         {
             let conversation = match state.foreground.slot.hydrate(self.store.as_ref()) {
                 Ok(conversation) => {

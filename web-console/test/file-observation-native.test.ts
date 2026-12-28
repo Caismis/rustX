@@ -3,17 +3,41 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-const boundary = vi.hoisted(() => ({ watchers: [] as FSWatcher[] }));
+const boundary = vi.hoisted(() => ({ watchers: [] as FSWatcher[], error: undefined as Error | undefined }));
 vi.mock('node:fs', async original => {
   const fs = await original<typeof import('node:fs')>();
-  return { ...fs, watch: (...args: Parameters<typeof fs.watch>) => { const watcher = fs.watch(...args); boundary.watchers.push(watcher); return watcher; } };
+  return { ...fs, watch: (...args: Parameters<typeof fs.watch>) => {
+    if (boundary.error) throw boundary.error;
+    const watcher = fs.watch(...args); boundary.watchers.push(watcher); return watcher; } };
 });
 import { observeFile } from '../host/file-observation';
 import { readWorkspacePreview } from '../host/workspace-preview';
 import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 const directories: string[] = [];
-afterEach(() => { boundary.watchers.splice(0); for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true }); });
+afterEach(() => { boundary.error = undefined; boundary.watchers.splice(0); for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true }); });
 function gate<T = void>() { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; }
+it('reports OS watch exhaustion separately from unavailable files and permission errors', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'rustx-watch-capacity-')));
+  directories.push(root);
+  writeFileSync(join(root, 'guide.md'), '# Guide');
+  const host = new LocalWorkspaceHost({ endpoint: 'ws://localhost:8080', nativeFilesystem: 'shared',
+    registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], metadataFile: join(root, 'registry.json'), transportToken: 'fixture' },
+    undefined, async () => ({ cwd: root, ownershipGeneration: '1' }), async () => async () => {});
+  try {
+    const scope = await host.listWorkspaces();
+    const observe = () => host.observeWorkspaceFile(scope, { target: { session_id: 'A', active_node: 'node-A' },
+      request: { kind: 'preview', path: 'guide.md', read: { kind: 'bytes' } } }, vi.fn(), new AbortController().signal);
+    for (const code of ['EMFILE', 'ENFILE', 'ENOSPC']) {
+      boundary.error = Object.assign(new Error(code), { code, syscall: 'watch' });
+      await expect(observe()).rejects.toMatchObject({ kind: 'workspace_watch_capacity' });
+    }
+    for (const code of ['ENOENT', 'EACCES']) {
+      boundary.error = Object.assign(new Error(code), { code, syscall: 'watch' });
+      await expect(observe()).rejects.toBe(boundary.error);
+    }
+  } finally { await host.close(); }
+});
+
 it('a real native watcher error without close settles the observation, frees admission and permits Host shutdown', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'rustx-watch-error-'))); directories.push(root); writeFileSync(join(root, 'file.txt'), 'one');
   const host = new LocalWorkspaceHost({ endpoint: 'ws://localhost:8080', nativeFilesystem: 'shared', registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], metadataFile: join(root, 'registry.json'), transportToken: 'fixture' }, undefined,

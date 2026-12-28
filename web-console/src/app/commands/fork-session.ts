@@ -29,7 +29,18 @@ export async function finishForkSession(client: AppServerClient, fork: Extract<M
   let warning: string | undefined;
   try {
     if (!current()) throw new Error('Connection changed before automatic naming.');
-    await client.renameSession(fork.session.id, increasedForkTitle(sourceTitle));
+    let title = increasedForkTitle(sourceTitle);
+    let offset = 0;
+    while (true) {
+      const page = await client.request({ method: 'session/list', params: { query: title, offset, limit: 32 } }, 'sessions', undefined, current);
+      if (!current()) throw new Error('Connection changed before automatic naming.');
+      if (page.sessions.some(row => row.id !== fork.session.id && (row.name ?? row.generated_title?.text ?? row.preview) === title)) {
+        title = increasedForkTitle(title);
+        offset = 0;
+      } else if (page.next_offset != null && page.next_offset > offset) offset = page.next_offset;
+      else break;
+    }
+    await client.renameSession(fork.session.id, title);
   } catch (cause) {
     warning = `Session ${fork.session.id} was created, but automatic naming failed: ${String(cause)}. Open the created Session to rename it; do not repeat the fork.`;
   }

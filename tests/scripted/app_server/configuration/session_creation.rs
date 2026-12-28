@@ -5746,6 +5746,7 @@ async fn mcp_oauth_edit_publishes_during_an_unrelated_refresh_on_the_same_stripe
                 &target,
                 before.user_mcp.revision,
                 edit(Some(McpWrite {
+                    bearer_token: None,
                     definition: serde_json::from_value(serde_json::json!({
                         "url": url, "auth": {"kind":"oauth","grant":grant}
                     }))

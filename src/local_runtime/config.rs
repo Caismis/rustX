@@ -807,7 +807,8 @@ impl McpServerDocument {
                     "Authentication cannot be combined with Authorization or Host headers".into(),
                 );
             }
-            if let crate::mcp_oauth::McpAuth::Oauth { grant } = auth
+            if let crate::mcp_oauth::McpAuth::Oauth { grant }
+            | crate::mcp_oauth::McpAuth::StoredBearer { grant } = auth
                 && !crate::mcp_oauth::valid(url, grant)
             {
                 return Err("Invalid MCP OAuth connection".into());

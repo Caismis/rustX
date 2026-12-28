@@ -1128,3 +1128,54 @@ fn lineage_replays_inline_and_deferred_producer_followups_after_reopen() {
         assert_eq!(deferred, expected);
     }
 }
+
+#[test]
+fn lineage_retains_interrupted_proposal_bytes_without_relaxing_settled_arguments() {
+    use rustx_types::message::types::ContentBlockIndex;
+    let seed = |aborted, arguments| {
+        crate::LineageSeed::history(vec![MessageBlock::Assistant(AssistantMessageBlock {
+            aborted,
+            id: MessageId::new("partial"),
+            content: vec![AssistantContentBlock::ToolCall(ToolCall {
+                id: ToolCallId::new("proposal"),
+                tool_id: ToolId::new("tool-write"),
+                name: "write".into(),
+                arguments,
+                arguments_error: None,
+            })],
+        })])
+    };
+    let raw = crate::CanonicalRawToolArguments {
+        message_id: MessageId::new("partial"),
+        block_index: ContentBlockIndex::new(0),
+        bytes: br#"{"path":"#.to_vec(),
+    };
+    let partial = || seed(true, serde_json::Value::Null);
+    let copy = partial()
+        .with_raw_tool_arguments(vec![raw.clone()])
+        .unwrap();
+    assert_eq!(copy.raw_tool_arguments(), std::slice::from_ref(&raw));
+    assert!(
+        seed(false, serde_json::Value::Null)
+            .with_raw_tool_arguments(vec![raw.clone()])
+            .is_err()
+    );
+    assert!(
+        seed(true, serde_json::json!({}))
+            .with_raw_tool_arguments(vec![raw.clone()])
+            .is_err()
+    );
+    assert!(
+        partial()
+            .with_raw_tool_arguments(vec![raw.clone(), raw.clone()])
+            .is_err()
+    );
+    assert!(
+        partial()
+            .with_raw_tool_arguments(vec![crate::CanonicalRawToolArguments {
+                bytes: vec![0xff],
+                ..raw
+            }])
+            .is_err()
+    );
+}

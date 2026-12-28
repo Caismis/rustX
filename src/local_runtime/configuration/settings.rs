@@ -145,6 +145,14 @@ pub struct AgentSourceView {
     pub name: crate::runtime::subagent::SubagentName,
     pub source: SourceView<super::super::config::NamedAgentProfileDocument>,
 }
+#[derive(Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct BearerToken(String);
+impl std::fmt::Debug for BearerToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct McpView {
     pub definition: McpAuthoring,
@@ -154,6 +162,8 @@ pub struct McpView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpWrite {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_token: Option<BearerToken>,
     pub definition: McpAuthoring,
     #[serde(default)]
     pub retained_env: Vec<String>,
@@ -629,7 +639,47 @@ pub(in crate::local_runtime) fn repair_candidate(
     encode(repaired)
 }
 
-pub(in crate::local_runtime) fn mcp_candidate(
+pub(in crate::local_runtime) fn prepare_mcp(
+    original: Option<&[u8]>,
+    id: crate::runtime::identity::McpServerId,
+    authored: Option<McpWrite>,
+    home: &Path,
+    endpoint: Option<&crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
+) -> Result<(Vec<u8>, Option<crate::mcp_oauth::Grant>), SettingsError> {
+    use crate::mcp_oauth::{Grant, McpAuth};
+    let mut pending = None;
+    if let Some(edit) = &authored
+        && let Some(BearerToken(value)) = &edit.bearer_token
+    {
+        let Some(McpAuth::StoredBearer { grant }) = &edit.definition.auth else {
+            return Err(SettingsError::Invalid);
+        };
+        let url = edit
+            .definition
+            .url
+            .as_deref()
+            .ok_or(SettingsError::Invalid)?;
+        if value.is_empty() || value.len() > 16384 || !value.bytes().all(|c| c.is_ascii_graphic()) {
+            return Err(SettingsError::Invalid);
+        }
+        let account = Grant::new(home, id.as_str(), url, grant, endpoint)
+            .map_err(SettingsError::Io)?
+            .stored_bearer();
+        pending = Some((account, value.clone()));
+    }
+    let bytes = mcp_candidate(original, id, authored)?;
+    let staged = pending
+        .map(|(account, token)| {
+            account
+                .save_bearer(token)
+                .map_err(|_| SettingsError::Invalid)?;
+            Ok::<_, SettingsError>(account)
+        })
+        .transpose()?;
+    Ok((bytes, staged))
+}
+
+fn mcp_candidate(
     original: Option<&[u8]>,
     id: crate::runtime::identity::McpServerId,
     authored: Option<McpWrite>,
@@ -642,6 +692,16 @@ pub(in crate::local_runtime) fn mcp_candidate(
             return Err(SettingsError::Invalid);
         }
         let old = document.mcp_servers.get(&id);
+        if matches!(
+            authored.definition.auth,
+            Some(crate::mcp_oauth::McpAuth::StoredBearer { .. })
+        ) && authored.bearer_token.is_none()
+            && !old.is_some_and(|entry| {
+                entry.url == authored.definition.url && entry.auth == authored.definition.auth
+            })
+        {
+            return Err(SettingsError::Invalid);
+        }
         for (keys, target, previous) in [
             (
                 authored.retained_env,
@@ -1750,6 +1810,7 @@ impl UserConfigManager {
                 });
             }
 
+            let mut staged = None;
             let candidate = match mutation {
                 SourceMutation::GlobalGuidance { document } => Some(document.into_bytes()),
                 SourceMutation::WorkspaceGuidance { document } => document.map(String::into_bytes),
@@ -1767,7 +1828,22 @@ impl UserConfigManager {
                     {
                         return Err(SettingsError::Invalid);
                     }
-                    Some(mcp_candidate(original.as_deref(), id, authored)?)
+                    if scope == SourceScope::Workspace
+                        && authored
+                            .as_ref()
+                            .is_some_and(|edit| edit.bearer_token.is_some())
+                    {
+                        return Err(SettingsError::Invalid);
+                    }
+                    let (bytes, account) = prepare_mcp(
+                        original.as_deref(),
+                        id,
+                        authored,
+                        &self.sources.home_directory,
+                        None,
+                    )?;
+                    staged = account;
+                    Some(bytes)
                 }
                 SourceMutation::Config { mutation, .. } => {
                     if (scope == SourceScope::Workspace
@@ -1826,6 +1902,12 @@ impl UserConfigManager {
                 candidate.as_deref(),
                 original.is_some(),
             );
+            if let Some(account) = staged
+                && publication.is_err()
+                && !matches!(publication, Err(SettingsError::Committed))
+            {
+                account.retire().map_err(|_| SettingsError::Invalid)?;
+            }
             if let Some(id) = &mcp_id
                 && committed_revision != actual
                 && (publication.is_ok() || matches!(publication, Err(SettingsError::Committed)))

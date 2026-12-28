@@ -6,6 +6,7 @@ import { IconChevronDownOutline14 } from '../primitives/icons/index.tsx';
 interface Anchor { key: string; top: number }
 interface ReadingPosition { anchors: Anchor[]; top: number }
 const FOLLOW_THRESHOLD = 25;
+const TURN_TOP_INSET = 24;
 const TOP_LOAD_THRESHOLD = 160;
 const SCROLL_SAMPLE_MS = 500;
 const SCROLL_MEMORY_LIMIT = 200;
@@ -59,13 +60,13 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
   private retireGesture?: () => void;
   private retireNavigation = () => {
     const retire = this.retireGesture; this.retireGesture = undefined;
-    this.explicitLatest = false;
+    this.explicitLatest = undefined;
     this.intent++; this.navigation = undefined; this.landed = undefined; retire?.();
   };
   private navigation?: { intent: number; anchor: string; current: () => boolean };
   private landed?: { anchor: string; current: () => boolean };
   private active?: string | null;
-  private explicitLatest = false;
+  private explicitLatest?: 'turn' | 'bottom';
   private topLoadAnchor?: string;
   private checkTopLoad = () => {
     const el = this.scroller();
@@ -120,6 +121,17 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
       if (row) {
         desired = el.scrollTop + turnStart(row).getBoundingClientRect().top - el.getBoundingClientRect().top;
         this.landed = navigation;
+      }
+    } else if (this.explicitLatest === 'turn' && !this.props.historical) {
+      const row = this.rows().reverse().find(row => row.dataset.chatAnchorKey?.startsWith('turn:'));
+      desired = row ? el.scrollTop + turnStart(row).getBoundingClientRect().top - el.getBoundingClientRect().top - TURN_TOP_INSET : floor;
+      this.following = floor - desired <= FOLLOW_THRESHOLD;
+      this.explicitLatest = this.following ? 'bottom' : undefined;
+      if (this.following) desired = floor;
+      else if (row) {
+        const intent = this.intent;
+        this.landed = { anchor: row.dataset.chatAnchorKey!, current: () => this.intent === intent };
+        this.setState({ detached: true });
       }
     } else if (this.following) desired = floor;
     else if (this.reading) {
@@ -208,12 +220,14 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
     this.publishActive();
   };
   /** Explicit action changes intent; positioning still belongs to the frame. */
-  returnToBottom = () => {
+  returnToBottom = () => this.resumeLatest('bottom');
+  returnToLatestTurn = () => this.resumeLatest('turn');
+  private resumeLatest(destination: 'bottom' | 'turn') {
     this.cancelScrollSample();
     this.pendingRestore = undefined;
     this.writtenTop = this.scroller()?.scrollTop ?? this.writtenTop;
     this.retireNavigation();
-    this.explicitLatest = true;
+    this.explicitLatest = destination;
     this.following = true; this.reading = undefined;
     this.setState({ detached: false }); this.markLayoutDirty();
     this.props.onLatest?.();

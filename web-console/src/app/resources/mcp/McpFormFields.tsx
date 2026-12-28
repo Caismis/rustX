@@ -71,7 +71,7 @@ export function McpFormFields({ value, change, invalidFields, validity, identity
           <DraftText field="args" invalidText={invalidFields.args} label={tx('settings:mcp.arguments')} value={definition.args ?? []} format={formatArguments} parse={parseArguments}
             change={args => patch({args})} validity={validity} error={tx('settings:mcp.args-error')} placeholder={tx('settings:mcp.args-placeholder')}/>
         </>}
-      {http && <McpAuthentication value={value} patch={patch} />}
+      {http && <McpAuthentication value={value} change={change} />}
       <ReferenceFields key={http ? 'headers' : 'env'} http={http}
         value={(http ? definition.sensitive_headers : definition.sensitive_env) ?? {}}
         invalid={http ? invalidFields.headers : invalidFields.env}

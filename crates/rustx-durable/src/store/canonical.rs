@@ -306,7 +306,7 @@ impl LineageSeed {
 
     /// Validates exact original JSON against its immutable canonical Tool payload.
     /// # Errors
-    /// Rejects an absent/repeated source, invalid UTF-8/JSON, or different arguments.
+    /// Rejects absent/repeated sources, invalid UTF-8 and mismatched settled JSON.
     pub fn with_raw_tool_arguments(
         mut self,
         raw: Vec<CanonicalRawToolArguments>,
@@ -329,12 +329,17 @@ impl LineageSeed {
                     "raw Tool source block unavailable".into(),
                 ));
             };
-            if !seen.insert((item.message_id.clone(), item.block_index))
-                || serde_json::from_slice::<serde_json::Value>(&item.bytes)
-                    .ok()
+            let interrupted =
+                assistant.aborted && call.arguments.is_null() && call.arguments_error.is_none();
+            let matches = if interrupted {
+                !item.bytes.is_empty() && std::str::from_utf8(&item.bytes).is_ok()
+            } else {
+                serde_json::from_slice::<serde_json::Value>(&item.bytes)
                     .as_ref()
-                    != Some(&call.arguments)
-            {
+                    .ok()
+                    == Some(&call.arguments)
+            };
+            if !matches || !seen.insert((item.message_id.clone(), item.block_index)) {
                 return Err(ConversationStoreError::InvalidReference(
                     "raw Tool representation differs from canonical arguments".into(),
                 ));

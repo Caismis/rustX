@@ -245,15 +245,18 @@ impl SqliteConversationStore {
         let context_only = items
             .iter()
             .all(|item| matches!(item.message.kind, InboundKind::Context(_)));
-        if at_request_start || !context_only {
-            crate::inbox::select_lane(&mut items, attempt_id.is_some());
-        }
+        let mut shortened = if at_request_start || !context_only {
+            crate::inbox::select_lane(&mut items, attempt_id.is_some())
+        } else {
+            Vec::new()
+        };
         if !at_request_start
             && items.iter().any(|item| {
                 item.delivery.is_some() && item.message.kind != InboundKind::QueuedMessage
             })
         {
             items.clear();
+            shortened.clear();
         }
         if let Some(attempt) = &attempt_id
             && items
@@ -301,12 +304,31 @@ impl SqliteConversationStore {
                 .execute_cached(adopt, params![seq_to_i64(item.sequence.get())?])
                 .map_err(|error| crate::sqlite::sqlite_error(&error, "adopt inbound submission"))?;
         }
+        for (sequence, digest) in shortened {
+            transaction
+                .execute_cached(
+                    "UPDATE submissions SET record=json_set(record,'$.original_text_digest',?1)
+                 WHERE conversation_id=rustx_conversation_row() AND channel='inbound'
+                 AND inbound_sequence=?2 AND status='adopted'",
+                    params![digest, seq_to_i64(sequence.get())?],
+                )
+                .map_err(|error| {
+                    crate::sqlite::sqlite_error(&error, "retain Job receipt identity")
+                })?;
+        }
         if adopted_count != items.len() {
             return Err(ConversationStoreError::InvalidReference(
                 "pending adoption updated a different set of rows".into(),
             ));
         }
         if !items.is_empty() {
+            if attempt_id.is_none()
+                && items.iter().any(|item| {
+                    crate::inbox::is_job(item) && item.message.kind == InboundKind::QueuedMessage
+                })
+            {
+                super::inbox::record_job_wake(transaction)?;
+            }
             transaction.execute_cached("UPDATE conversations SET record=json_set(record,'$.pending_count',(record->>'$.pending_count')-?1,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()",[items.len() as u64]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         }
         let mut adoption = None;

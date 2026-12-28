@@ -115,19 +115,26 @@ pub(crate) struct ConfigurationContent {
 }
 
 pub(crate) fn configuration_change_between(
+    store: &dyn crate::durable::ConversationStore,
     reason: ConfigurationChangeReason,
     (previous_binding_revision, binding_revision): (u64, u64),
     before: (&RuntimeResourceSnapshot, &SessionModelState),
     after: (&RuntimeResourceSnapshot, &SessionModelState),
-) -> Option<(ConfigurationChange, ConfigurationContent)> {
+) -> Result<Option<(ConfigurationChange, ConfigurationContent)>, String> {
     let (old, old_model) = before;
     let (new, new_model) = after;
+    let directory = store.code_mode_state().map_err(|error| error.to_string())?;
     let prompt = |snapshot: &RuntimeResourceSnapshot| {
+        let mut native = snapshot.native_system_input();
+        if let (Some(current), Some(state)) = (&mut native.code_mode, &directory) {
+            native.skill_guidance = state.initial.skill_guidance();
+            current.clone_from(&state.initial);
+        }
         snapshot
             .context_assembly()
-            .system_sections(&snapshot.native_system_input())
+            .system_sections(&native)
             .map(|sections| crate::context::render_effective_system_prompt(&sections))
-            .ok()
+            .map_err(|error| error.to_string())
     };
     let configuration = |snapshot: &RuntimeResourceSnapshot| {
         snapshot.configuration().map(|configuration| {
@@ -150,8 +157,8 @@ pub(crate) fn configuration_change_between(
     let tools = NamedChanges::between(&old_tools, &new_tools);
     let skills = NamedChanges::between(&old_skills, &new_skills);
     let mut domains = Vec::new();
-    let instructions = prompt(new);
-    if prompt(old) != instructions {
+    let instructions = prompt(new)?;
+    if prompt(old)? != instructions {
         domains.push(ConfigurationDomain::Instructions);
     }
     let (old_configuration, new_configuration) = (configuration(old), configuration(new));
@@ -169,8 +176,7 @@ pub(crate) fn configuration_change_between(
     {
         domains.push(ConfigurationDomain::ExecutionPolicy);
     }
-    let instructions = instructions.unwrap_or_default();
-    (!domains.is_empty()).then_some((
+    Ok((!domains.is_empty()).then_some((
         ConfigurationChange {
             reason,
             previous_binding_revision,
@@ -185,7 +191,7 @@ pub(crate) fn configuration_change_between(
             instructions,
             catalog,
         },
-    ))
+    )))
 }
 
 #[derive(Debug, PartialEq, serde::Serialize)]

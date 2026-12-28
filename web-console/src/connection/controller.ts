@@ -57,6 +57,10 @@ export class ConnectionController {
     const generation = this.client.getSnapshot().generation;
     try {
       const response = await this.fetchBootstrap('/__rustx/bootstrap', { credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+      if (response.status === 401 || response.status === 403) {
+        if (epoch === this.epoch) this.publish({ busy: false, error: message('settings:connection.auth-required') });
+        return;
+      }
       if (this.recovery.active && response.status >= 500) this.retry(epoch);
       if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error('No local managed connection is available. Reopen the launcher URL or configure a Remote App Server in Settings.');
       const material: unknown = await response.json();

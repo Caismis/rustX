@@ -18,6 +18,18 @@ it('has a Chat row only for Tool additions and removals, as in the Harness hidde
   expect(container.textContent).toBe('');
 });
 
+it('leaves generated MCP resource helpers to Agent Status and preserves unrelated Tool changes', () => {
+  const resources = { names: ['list_mcp_resource_templates', 'list_mcp_resources', 'read_mcp_resource'], total: 3 };
+  expect(hasConfigurationChangeRow(change(resources, none))).toBe(false);
+  expect(hasConfigurationChangeRow(change(none, resources))).toBe(false);
+  const { rerender } = render(<ConfigurationChangeRow change={change(resources, none)}/>);
+  expect(document.querySelector('[data-configuration-change]')).toBeNull();
+  rerender(<ConfigurationChangeRow change={change({ names: [...resources.names, 'search'], total: 4 }, none)}/>);
+  expect(screen.getByText('Tool added: search')).toBeTruthy();
+  rerender(<ConfigurationChangeRow change={change({ names: resources.names, total: 5 }, none)}/>);
+  expect(screen.getByText('2 added')).toBeTruthy();
+});
+
 it('a single Tool is one compact row with no pointless expansion', () => {
   render(<ConfigurationChangeRow change={change(none, { names: ['read'], total: 1 })}/>);
   expect(screen.getByText('Tool removed: read')).toBeTruthy();

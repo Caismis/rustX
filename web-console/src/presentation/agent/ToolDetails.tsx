@@ -41,7 +41,7 @@ export function ToolDetails({ model, onOpenAgent }: { model: ToolDetailsModel; o
  {item.subtitle && <div className="mt-[3px] text-muted-foreground wrap-anywhere">{item.subtitle}</div>}
  {item.description && <p className="my-[6px] mx-0 text-muted-foreground whitespace-pre-wrap wrap-anywhere">{item.description}</p>}
  {!!item.fields?.length && <dl className="m-0 mt-[6px]">{item.fields.map(field => <div className="grid grid-cols-[min(5.5em,35%)_minmax(0,1fr)] gap-[12px] [&+div]:mt-[4px] [&_dt]:text-muted-foreground [&_dd]:m-0 [&_dd]:whitespace-pre-wrap [&_dd]:wrap-anywhere" key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>)}</dl>}
- {item.code !== undefined && <CodeBlock className="[&.md-code-block]:mt-2 [&.md-code-block]:mb-0 max-w-full max-h-[240px] overflow-auto [&.md-code-block]:[--dsl-code-block-content-font:var(--type-markdown-code-block-small)]" code={item.code} copyLabel={tx('tools:tool-card.copy')} copiedLabel={tx('tools:tool-card.copied')}/>}
+ {item.code !== undefined && <CodeBlock className="[&.md-code-block]:mt-2 [&.md-code-block]:mb-0 max-w-full max-h-[240px] overflow-auto" code={item.code} copyLabel={tx('tools:tool-card.copy')} copiedLabel={tx('tools:tool-card.copied')}/>}
  </li>)}
  </ul>}
  </div>;

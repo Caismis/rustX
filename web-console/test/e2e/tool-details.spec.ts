@@ -28,7 +28,7 @@ for (const theme of ['light', 'dark'] as const) test(`Harness tool details: inde
     return { font: getComputedStyle(output).fontSize, lineHeight: line.lineHeight, minHeight: line.minHeight, margin: style.marginTop, indent: style.marginLeft, radius: style.borderRadius,
       bannerHeight: banner.clientHeight, outputHeight: output.clientHeight, bannerScroll: banner.scrollHeight > banner.clientHeight, outputScroll: output.scrollHeight > output.clientHeight };
   });
-  expect(metrics).toMatchObject({ font: '13px', lineHeight: '20px', minHeight: '20px', margin: '4px', indent: '4px', radius: '10px', bannerScroll: true, outputScroll: true });
+  expect(metrics).toMatchObject({ font: '11px', lineHeight: '16px', minHeight: '18px', margin: '4px', indent: '4px', radius: '10px', bannerScroll: true, outputScroll: true });
   expect(metrics.bannerHeight).toBeLessThanOrEqual(150);
   expect(metrics.outputHeight).toBeLessThanOrEqual(224);
   await banner.evaluate(node => node.scrollTop = node.scrollHeight);
@@ -55,6 +55,8 @@ for (const theme of ['light', 'dark'] as const) test(`Harness tool details: inde
   await generic.getByRole('button', { name: /^exa_search/ }).click();
   const sections = generic.locator('[data-io-section]');
   expect(await sections.count()).toBe(2);
+  await expect(sections.first()).toHaveCSS('font-size', '11px');
+  await expect(sections.last()).toHaveCSS('line-height', '16px');
   for (const section of await sections.all()) expect(await section.evaluate(node => node.clientHeight <= 150 && node.scrollHeight > node.clientHeight)).toBe(true);
   await expect(generic.locator('[data-io-divider]')).toHaveCount(1);
   for (const id of ['read', 'edit', 'search']) {

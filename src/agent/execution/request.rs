@@ -192,7 +192,10 @@ impl AgentExecution<'_> {
         })?;
         self.capability.refresh_code_directory();
         let mut tools = self.admitted_tools();
-        if let Some(previous) = previous.filter(|previous| previous.mode == native.tool_mode) {
+        let previous =
+            previous.filter(|p| p.mode == native.tool_mode && !self.logical_step.report_only());
+        let mut withdrawn = std::collections::BTreeSet::new();
+        if let Some(previous) = &previous {
             let mut admitted: std::collections::HashMap<_, _> = tools
                 .into_iter()
                 .map(|tool| (tool.name.clone(), tool))
@@ -200,44 +203,44 @@ impl AgentExecution<'_> {
             tools = previous
                 .tools
                 .iter()
-                .filter_map(|old| admitted.remove(&old.name))
+                .map(|old| {
+                    admitted.remove(&old.name).unwrap_or_else(|| {
+                        withdrawn.insert(old.name.clone());
+                        old.clone()
+                    })
+                })
                 .collect();
             if let Some(output) =
                 admitted.remove(crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME)
             {
                 tools.push(output);
             }
-            if !admitted.is_empty() {
-                if native.tool_mode == crate::capabilities::selection::CodeMode::Direct {
-                    input.pending_direct = admitted.into_keys().collect();
-                    input.pending_direct.sort();
-                }
-                let snapshot = self.capability.snapshot();
-                native.skill_guidance = snapshot.skill_catalog_for(&tools);
+            if native.tool_mode == crate::capabilities::selection::CodeMode::Direct {
+                input.pending_direct = admitted.into_keys().collect();
+                input.pending_direct.sort();
             }
         }
-        // Background discovery can finish between model requests without a profile change.
-        native.code_mode = self.code_directory(&tools);
-        let code_mode = if let Some(current) = &native.code_mode {
-            let state = self
-                .store
-                .code_mode_state()
-                .map_err(|error| {
-                    Self::context_failure_terminal(&ContextError::new(
-                        ContextErrorKind::Internal,
-                        error.to_string(),
-                    ))
-                })?
-                .unwrap_or_else(|| crate::durable::CodeModeState {
-                    initial: current.clone(),
-                    communicated: current.clone(),
-                });
-            input.code_mode = Some((state.communicated.clone(), current.clone()));
-            native.code_mode = Some(state.initial.clone());
-            Some(state)
+        let mut current = self.code_directory(&tools);
+        current.withdrawn = withdrawn;
+        current.pending.extend(input.pending_direct.iter().cloned());
+        let state = if previous.is_some() {
+            self.store.code_mode_state().map_err(|error| {
+                Self::context_failure_terminal(&ContextError::new(
+                    ContextErrorKind::Internal,
+                    error.to_string(),
+                ))
+            })?
         } else {
             None
-        };
+        }
+        .unwrap_or_else(|| crate::durable::CodeModeState {
+            initial: current.clone(),
+            communicated: current.clone(),
+        });
+        input.code_mode = Some((state.communicated.clone(), current));
+        native.skill_guidance = state.initial.skill_guidance();
+        native.code_mode = Some(state.initial.clone());
+        let code_mode = Some(state);
         native.permission_reminder = self.permission_reminder.pending_text();
         let mut accepted = self
             .context_runtime
@@ -977,11 +980,14 @@ impl AgentExecution<'_> {
     pub(super) fn code_directory(
         &self,
         tools: &[ModelToolDefinition],
-    ) -> Option<rustx_types::context::code_mode::CodeModeDirectory> {
-        tools
+    ) -> rustx_types::context::code_mode::CodeModeDirectory {
+        let scripts = tools
             .iter()
             .any(|tool| crate::tools::code_mode::is_wrapper_id(&tool.id))
-            .then(|| self.capability.model_directory(tools))
+            .then(|| self.capability.model_directory(tools));
+        self.capability
+            .snapshot()
+            .capability_directory(scripts, tools)
     }
 
     pub(super) fn admitted_tools(&self) -> Vec<ModelToolDefinition> {

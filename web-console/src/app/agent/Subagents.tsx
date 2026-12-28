@@ -8,7 +8,7 @@ import { useAgentCatalog } from './useAgentCatalog';
 import { SubagentMenu } from './SubagentCatalog';
 import { SubagentObservationNotice } from './SubagentObservationNotice';
 import { AgentCard } from '../components/ActivityCards';
-import { agentDot, agentStatus } from './subagent-state';
+import { agentName, agentDot, agentStatus } from './subagent-state';
 import { StateDot } from '../../presentation/primitives/StateDot';
 import { blockCss } from '../../presentation/agent/blockCss';
 import { conversationCss } from '../../presentation/agent/conversationCss';
@@ -171,7 +171,7 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
     } : undefined,
     close, selected: inventory.find(agent => agent.agent_id === id), openAside: openAside ? (id: string) => {
       const agent = navigationAgents.find(agent => agent.agent_id === id);
-      if (agent && !(selection?.owner === owner && selection.oneShot?.has(id))) openAside(agent.agent_id, agent.title);
+      if (agent && !(selection?.owner === owner && selection.oneShot?.has(id))) openAside(agent.agent_id, agentName(agent));
     } : undefined, opened: residents.map(value => inventory.find(agent => agent.agent_id === value.agent_id) ?? value), open }}>{children}</Context>;
 }
 export function SubagentHeader({ title }: { title: string }) {
@@ -192,8 +192,8 @@ export function SubagentHeader({ title }: { title: string }) {
   const countLabel = limited && count === 0 ? tx('common:subagents.records') : tx(limited ? 'common:subagents.count-at-least' : 'common:subagents.count', { count });
   return <div className="flex flex-1 items-center gap-[10px] min-w-0">
     {selected ? <><button type="button" className="overflow-hidden text-ellipsis whitespace-nowrap max-w-[min(360px,40%)] max-[640px]:max-w-[35%] inline-flex items-center min-w-0 min-h-[28px] px-[2px] py-[3px] border-0 bg-transparent text-muted-foreground cursor-pointer hover:text-foreground" onClick={() => open()}>{title}</button><span className="text-muted-foreground">/</span>
-      {ancestors.map(agent => <span key={agent.agent_id} className="inline-flex items-center gap-[10px] min-w-0"><SubagentMenu agents={agents.filter(sibling => sibling.parent_agent_id === agent.parent_agent_id)} selected={agent.agent_id} label={agent.title} openTitle={() => open(agent.agent_id)} openChild={open}/><span className="text-muted-foreground">/</span></span>)}
-      <SubagentMenu agents={scope.oneShot?.has(selected.agent_id) ? [] : siblings} workflowChildren={workflowSiblings} selected={selected.agent_id} label={selected.title} openChild={open}/>
+      {ancestors.map(agent => <span key={agent.agent_id} className="inline-flex items-center gap-[10px] min-w-0"><SubagentMenu agents={agents.filter(sibling => sibling.parent_agent_id === agent.parent_agent_id)} selected={agent.agent_id} label={agentName(agent)} openTitle={() => open(agent.agent_id)} openChild={open}/><span className="text-muted-foreground">/</span></span>)}
+      <SubagentMenu agents={scope.oneShot?.has(selected.agent_id) ? [] : siblings} workflowChildren={workflowSiblings} selected={selected.agent_id} label={agentName(selected)} openChild={open}/>
       {!!children.length && <SubagentMenu agents={children} label={tx('common:subagents.count', { count: children.length })} openChild={open}/>}</>
       : <><span id="session-title" aria-label={tx(scope.sessionId ? 'agent:conversation-header.session-title' : 'agent:conversation-header.product-title')} className="overflow-hidden text-ellipsis whitespace-nowrap max-w-[360px] max-[640px]:max-w-[150px]">{title}</span>
         {(count > 0 || limited) && <SubagentMenu catalog={scope.catalog} agents={siblings} workflowChildren={workflowEntries} limited={limited} label={countLabel} openChild={open}/>}</>}

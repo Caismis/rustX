@@ -146,6 +146,7 @@ pub struct WorkflowFileSummary {
     pub display: Option<crate::workflow_file::WorkflowDisplay>,
     /// Root-block node count of a parseable document.
     pub nodes: Option<usize>,
+    pub exposure: Option<crate::capabilities::selection::ToolExposure>,
     /// Why this file is not a valid Workflow program.
     pub diagnostic: Option<WorkflowDiagnostic>,
     /// Informational: a Workspace file whose id also names a User (Global)
@@ -419,6 +420,7 @@ fn summary_row(
         description: None,
         display: None,
         nodes: None,
+        exposure: None,
         diagnostic: None,
         shadows_global,
     })
@@ -463,6 +465,11 @@ fn fill_summary(
                 .map(|text| bounded(&text, MAX_LISTED_DESCRIPTION_BYTES));
             display
         });
+    summary.exposure = definition.as_ref().map(|document| {
+        document
+            .exposure
+            .unwrap_or(crate::capabilities::selection::ToolExposure::Direct)
+    });
     summary.nodes = definition
         .as_ref()
         .map(|definition| definition.definition.block.nodes.len());

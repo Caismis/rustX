@@ -222,7 +222,7 @@ impl AgentExecution<'_> {
         })?;
         context.tools = self.admitted_tools();
         let mut native = self.context_runtime.native_system.clone();
-        native.code_mode = self.code_directory(&context.tools);
+        native.code_mode = Some(self.code_directory(&context.tools));
         context.system_sections = self
             .context_runtime
             .assembly

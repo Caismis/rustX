@@ -35,6 +35,9 @@ for (const locale of ['en', 'zh'] as const) test(`native workflow review and nod
     const parentTitle = await page.locator('#session-title').innerText();
     await run.getByRole('button', { name: copy('View review', '查看 review'), exact: true }).click();
     const childView = page.locator('[data-agent-id][data-view="chat"]:visible');
+    const parentTask = childView.getByRole('button', { name: copy('Turn started by Parent agent', '由父智能体启动回合') });
+    await expect(parentTask).toHaveAttribute('aria-expanded', 'false');
+    await parentTask.click();
     await expect(childView).toContainText('Review the request and commit the result.');
     await expect(childView.getByRole('textbox')).toHaveCount(0);
     await expect(childView).toContainText(copy('One-shot subagent record', '一次性子智能体记录'));

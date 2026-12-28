@@ -1,3 +1,4 @@
+import { markdownMarkup } from './markdown-markup';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -26,9 +27,9 @@ for (const loadBeforeSettlement of [true, false]) it(`canonical Rust settlement 
   expect(live.container.querySelector('pre.shiki')).not.toBeNull();
   live.rerender(<CodeBlock {...props} />);
   const cold = render(<CodeBlock {...props} />);
-  expect(live.container.innerHTML).toBe(cold.container.innerHTML);
+  expect(markdownMarkup(live.container)).toBe(markdownMarkup(cold.container));
   const ready = render(<CodeBlock {...props} streaming />);
   expect(ready.container.querySelector('pre.shiki')).not.toBeNull();
   ready.rerender(<CodeBlock {...props} />);
-  expect(ready.container.innerHTML).toBe(cold.container.innerHTML);
+  expect(markdownMarkup(ready.container)).toBe(markdownMarkup(cold.container));
 });

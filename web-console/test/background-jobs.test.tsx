@@ -1,3 +1,4 @@
+import { jobResultItems } from '../src/bindings/jobs';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { RuntimeClientJob } from '../../protocol/app-server/v106';
@@ -169,36 +170,57 @@ it('docks automatically when probe fits, flips pinned storage, and marks toggle 
   } finally { server.client.disconnect(); }
 });
 
-it('moves settled tasks out of activity, folds their output, and clears only ended identities', async () => {
+it('keeps settled tasks visible, folds their output, and clears only ended identities', async () => {
   const jobs = ['one', 'two', 'three'].map(running);
   const source = { ...snapshot(), jobs };
   const ui = render(<><BackgroundJobsSection jobs={jobs}/><RuntimeFacts snapshot={source}/></>);
   expect(screen.queryByRole('region', { name: 'Current activity' })).toBeNull();
   expect(screen.getAllByRole('region', { name: /^Job / })).toHaveLength(3);
   ui.rerender(<BackgroundJobsSection jobs={[ended(jobs[0]), ...jobs.slice(1)]}/>);
-  expect(screen.queryByRole('region', { name: 'Job one' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Finished 1' }));
+  expect(screen.getByRole('region', { name: 'Job one' })).toBeTruthy();
+
   fireEvent.click(within(screen.getByRole('region', { name: 'Job one' })).getByRole('button', { expanded: false }));
   expect(screen.getByText('Output one')).toBeTruthy();
   expect(within(screen.getByRole('region', { name: 'Job one' })).getByText('2s')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Clear finished jobs' }));
-  expect(screen.queryByRole('button', { name: 'Finished 1' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Job one' })).toBeNull();
   expect(screen.getAllByRole('region', { name: /^Job / })).toHaveLength(2);
   ui.rerender(<BackgroundJobsSection jobs={jobs.map(ended)}/>);
-  expect(screen.getByRole('button', { name: 'Finished 2' }).getAttribute('aria-expanded')).toBe('true');
+  expect(document.querySelector('[data-activity-badge="total"]')?.textContent).toBe('2');
   expect(screen.getAllByRole('region', { name: /^Job / })).toHaveLength(2);
   fireEvent.click(screen.getByRole('button', { name: 'Clear finished jobs' }));
   expect(screen.queryByRole('list')).toBeNull();
   ui.unmount();
   render(<BackgroundJobsSection jobs={jobs.map(ended)}/>);
-  expect(screen.getByRole('button', { name: 'Finished 3' }).getAttribute('aria-expanded')).toBe('true');
+  expect(document.querySelector('[data-activity-badge="total"]')?.textContent).toBe('3');
+});
+
+it('dates older finished rows by supervision handle when their traces are outside the loaded page', async () => {
+  const server = new Server();
+  try {
+    const job = { ...ended(running('native-id')), handle: '1000' };
+    server.snapshots.set('A', { ...snapshot(), jobs: [job] });
+    server.handlers.set('job/supervised', () => ({
+      type: 'supervised_jobs',
+      jobs: [{ id: job.handle, owner_agent_id: 'root', kind: 'bash', label: 'task', status: 'completed',
+        started_at: new Date(Date.now() - 93000).toISOString(), finished_at: new Date(Date.now() - 90000).toISOString() }],
+    }));
+    await server.attached('A');
+    renderPanel(server);
+    fireEvent.click(toggleButton());
+    expect(await screen.findByText('1min ago')).toBeTruthy();
+    expect(screen.getByText('Run native-id')).toBeTruthy();
+  } finally { server.client.disconnect(); }
 });
 
 it('keeps cancellation and terminal publication active, and treats every absorbing outcome as ended', async () => {
   const states: RuntimeClientJob['state'][] = ['starting', 'running', 'cancelling', 'publishing_terminal', 'succeeded', 'failed', 'denied', 'cancelled', 'timed_out', 'outcome_unknown'];
   render(<BackgroundJobsSection jobs={states.map(state => ({ ...running(state), state }))}/>);
-  expect(screen.getAllByRole('region', { name: /^Job / })).toHaveLength(4);
-  fireEvent.click(screen.getByRole('button', { name: 'Finished 6' }));
+  expect(Array.from(document.querySelectorAll('[data-job-state]'), row => row.getAttribute('data-job-state'))).toEqual(states);
+  const heading = screen.getByRole('button', { name: 'Background jobs' });
+  fireEvent.click(heading);
+  expect(screen.queryByRole('list')).toBeNull();
+  fireEvent.click(heading);
   expect(screen.getAllByRole('region', { name: /^Job / })).toHaveLength(10);
 });
 
@@ -234,7 +256,7 @@ it('subscribes to native job updates and scopes cleared identities to their conv
     await act(async () => server.update('A', { ...snapshot(), jobs: [ended(jobs[0]), jobs[1]] }));
     fireEvent.click(screen.getByRole('button', { name: 'Clear finished jobs' }));
     await act(async () => server.update('A', { ...snapshot(), jobs: jobs.map(ended) }));
-    expect(screen.getByRole('button', { name: 'Finished 1' })).toBeTruthy();
+    expect(document.querySelector('[data-activity-badge="total"]')?.textContent).toBe('1');
     await server.attached('B');
     server.snapshots.set('B', { ...snapshot('B'), jobs: jobs.map(ended) });
     await act(async () => server.client.refresh('B'));
@@ -245,7 +267,7 @@ it('subscribes to native job updates and scopes cleared identities to their conv
       </SessionPanelProvider>,
     );
     fireEvent.click(toggleButton());
-    expect(screen.getByRole('button', { name: 'Finished 2' })).toBeTruthy();
+    expect(document.querySelector('[data-activity-badge="total"]')?.textContent).toBe('2');
   } finally { server.client.disconnect(); }
 });
 
@@ -297,19 +319,19 @@ it('offers one command panel at a time, and keeps a pending stop across hiding t
     server.handlers.set('job/cancel', () => ({ type: 'job_cancellation_accepted', job_id: 'one' }));
     renderPanel(server, 'A', true);
     fireEvent.click(toggleButton());
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Show live output of echo one' })));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Show live output of Run one' })));
     expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy();
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Show live output of echo two' })));
-    expect(screen.getByRole('button', { name: 'Show live output of echo one' })).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Show live output of Run two' })));
+    expect(screen.getByRole('button', { name: 'Show live output of Run one' })).toBeTruthy();
     expect(document.querySelectorAll('[data-terminal]')).toHaveLength(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Stop task echo one' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Stop task Run one' }));
     expect(server.requests.filter(row => row.request.method === 'job/cancel')).toHaveLength(0);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Click again to confirm' })); await server.waitFor('job/cancel', 1); });
     fireEvent.click(toggleButton());
     fireEvent.click(toggleButton());
-    expect((screen.getByRole('button', { name: 'Stop task echo one' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Stop task Run one' }) as HTMLButtonElement).disabled).toBe(true);
     await act(async () => server.reply(await server.waitFor('job/cancel', 1)));
-    expect((screen.getByRole('button', { name: 'Stop task echo one' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Stop task Run one' }) as HTMLButtonElement).disabled).toBe(true);
     expect(document.querySelector('[data-job-id="one"]')?.getAttribute('data-job-state')).toBe('running');
     expect(screen.getByText('Stopping…')).toBeTruthy();
     await act(async () => server.update('A', { ...snapshot(), jobs: [{ ...jobs[0], state: 'cancelled' }, jobs[1]] }));
@@ -332,12 +354,12 @@ it('orders live newest-started first and settled newest-finished first with star
     t('done-newest', '2026-10-19T12:00:03Z', '2026-10-19T12:00:20Z'),
   ];
   render(<BackgroundJobsSection jobs={jobs} records={records}/>);
-  fireEvent.click(screen.getByRole('button', { name: 'Finished 3' }));
+
   const labels = [...document.querySelectorAll('[data-job-label]')].map(el => el.textContent);
   expect(labels).toEqual(['live-new', 'live-old', 'done-newest', 'done-a', 'done-b']);
 });
 
-it('folds groups past five rows and persists fold and clear choices per session across remount', async () => {
+it('folds the combined list past ten rows and persists fold and clear choices per session across remount', async () => {
   const server = new Server();
   try {
     const live = Array.from({ length: 7 }, (_, i) => running(`live-${i}`));
@@ -348,15 +370,11 @@ it('folds groups past five rows and persists fold and clear choices per session 
     expect(document.querySelector('[data-jobs-running]')).toBeTruthy();
     fireEvent.click(toggleButton());
     expect(document.querySelector('[data-jobs-running]')).toBeNull();
-    expect(screen.getAllByRole('region', { name: /^Job / })).toHaveLength(5);
-    const liveMore = screen.getByRole('button', { name: 'Show 2 more running (running background jobs)' });
+    expect(screen.getAllByRole('region', { name: /^Job / })).toHaveLength(4);
+    const liveMore = screen.getByRole('button', { name: 'Show 10 more jobs' });
     expect(liveMore.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(liveMore);
-    expect(screen.getAllByRole('region', { name: /^Job / })).toHaveLength(7);
-    expect(screen.getByRole('button', { name: 'Show less (running background jobs)' }).getAttribute('aria-expanded')).toBe('true');
-    fireEvent.click(screen.getByRole('button', { name: 'Finished 7' }));
-    expect(screen.getAllByRole('region', { name: /^Job / })).toHaveLength(12);
-    fireEvent.click(screen.getByRole('button', { name: 'Show 2 more finished (finished background jobs)' }));
+    expect(screen.getByRole('button', { name: 'Show less' }).getAttribute('aria-expanded')).toBe('true');
     expect(screen.getAllByRole('region', { name: /^Job / })).toHaveLength(14);
     ui.unmount();
     renderPanel(server, 'A', true);
@@ -378,7 +396,7 @@ it('marks nonzero exit codes with warning dot and keeps outputless settled rows 
   expect(within(cleanRegion).queryByRole('button')).toBeNull();
 });
 
-it('streams live job output with gap/error notices and reveals hover card and marquee', async () => {
+it('streams live job output with gap/error notices and reveals the hover card without moving the task label', async () => {
   vi.useFakeTimers({ now: 1_700_000_010_000 });
   vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: query === '(any-hover: hover)' })));
   const server = new Server();
@@ -399,19 +417,19 @@ it('streams live job output with gap/error notices and reveals hover card and ma
     Object.defineProperty(label, 'scrollWidth', { value: 300, configurable: true });
     Object.defineProperty(label, 'clientWidth', { value: 180, configurable: true });
     fireEvent.pointerEnter(row, { pointerType: 'mouse' });
-    expect(label.hasAttribute('data-marquee')).toBe(true);
-    expect(label.style.getPropertyValue('--dsh-marquee-range')).toBe('120px');
+    expect(label.hasAttribute('data-marquee')).toBe(false);
     act(() => { vi.advanceTimersByTime(500); });
     const card = document.querySelector('[data-session-panel-details]') as HTMLElement;
     expect(card).toBeTruthy();
-    expect(card.textContent).toContain('stream');
+    expect(card.textContent).toContain('Run stream');
+    expect(card.querySelector('code')?.textContent).toBe('echo stream');
     expect(card.textContent).toContain('running');
-    const stop = screen.getByRole('button', { name: 'Stop task echo stream' });
+    const stop = screen.getByRole('button', { name: 'Stop task Run stream' });
     fireEvent.pointerEnter(stop, { pointerType: 'mouse' });
     expect(document.querySelector('[data-session-panel-details]')).toBeNull();
     fireEvent.pointerLeave(row, { pointerType: 'mouse' });
     expect(label.hasAttribute('data-marquee')).toBe(false);
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Show live output of echo stream' })));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Show live output of Run stream' })));
     expect(screen.getByText('streamed-line')).toBeTruthy();
     expect(screen.getByText('… earlier output dropped …')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
@@ -437,7 +455,7 @@ it.each([true, false])('retains a terminal output receipt across stale checkpoin
     });
     renderPanel(server, 'A', true);
     fireEvent.click(toggleButton());
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Show live output of echo native-id' })));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Show live output of Run native-id' })));
     expect(screen.getByText(available ? 'Output native-id' : 'done')).toBeTruthy();
     if (!available) {
       expect(screen.getByRole('alert').textContent).toContain('details interrupted');
@@ -447,7 +465,7 @@ it.each([true, false])('retains a terminal output receipt across stale checkpoin
     expect(document.querySelector('[data-job-id="native-id"]')?.getAttribute('data-job-state')).toBe('succeeded');
     expect(server.requests.filter(row => row.request.method === 'job/output')).toHaveLength(1);
     expect(server.requests.filter(row => row.request.method === 'job/status')).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: 'Stop task echo native-id' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Stop task Run native-id' })).toBeNull();
   } finally { server.client.disconnect(); }
 });
 
@@ -463,7 +481,7 @@ it('keeps each accepted stop pending until its own settlement', async () => {
     });
     renderPanel(server);
     fireEvent.click(toggleButton());
-    const stop = (id: string) => screen.getByRole('button', { name: 'Stop task echo ' + id }) as HTMLButtonElement;
+    const stop = (id: string) => screen.getByRole('button', { name: 'Stop task Run ' + id }) as HTMLButtonElement;
     for (const id of ['one', 'two']) {
       fireEvent.click(stop(id));
       await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Click again to confirm' })));
@@ -477,4 +495,10 @@ it('keeps each accepted stop pending until its own settlement', async () => {
     expect(screen.queryByText('Stopping…')).toBeNull();
     expect(server.requests.filter(row => row.request.method === 'job/cancel')).toHaveLength(2);
   } finally { server.client.disconnect(); }
+});
+
+it('keeps observer failures out of command output', () => {
+  const error = 'execution connection is busy';
+  expect(jobResultItems({ job: { id: '1000', kind: 'bash', status: 'running' }, output: '', full_output_error: error })?.[0])
+    .toMatchObject({ state: 'running', output: undefined, outputError: error });
 });

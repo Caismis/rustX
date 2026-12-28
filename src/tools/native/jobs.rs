@@ -294,14 +294,19 @@ async fn observe_job(
         },
         () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
     };
-    collect_job(
+    let pending = claim.is_none();
+    let observed = collect_job(
         registry,
         input.job_id,
         owner.as_ref(),
         result,
         claim,
         cancellation,
-    )
+    );
+    if pending {
+        registry.remember_model_output(input.job_id, &observed);
+    }
+    observed
 }
 
 fn collect_job(

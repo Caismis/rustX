@@ -16,7 +16,7 @@ import { toolCard } from '../../bindings/tools';
 import { useConversationPreferences } from '../conversation-preferences';
 import { LiveContinuation } from './LiveContinuation';
 import { useTranslation } from '../../locale/react';
-import { cloneElement, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Fragment, cloneElement, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { modelRecovery, retryMessageId, stoppedDraft, stoppedTurn } from '../../bindings/model-retry';
 import { useModelRetryFeedback } from './ModelRetry';
 import { turnPresentation } from '../../bindings/turn-presentation';
@@ -29,7 +29,7 @@ import { PausedStatus, RunningStatus } from '../../presentation/agent/RunningSta
 import { TurnProcess } from '../../presentation/agent/TurnProcess';
 import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v106';
 import { conversation } from '../../bindings/projection';
-import { agentStatusPlacement, isContextInjection, isRoutineStatus, statusesAt } from '../../bindings/agent-status';
+import { agentStatusPlacement, isContextInjection, isRoutineStatus, statusesAt, stepInjections } from '../../bindings/agent-status';
 import { TranscriptContinuation } from './TranscriptContinuation';
 import { AgentStatusAnnotation } from './AgentStatus';
 import { Message, Content } from './Message';
@@ -212,7 +212,8 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   const loaded = original.map(entry => {
     if (entry.item.type !== 'message') return entry;
     const message = enrich(entry.item.message);
-    return message === entry.item.message ? entry : { ...entry, item: { ...entry.item, message } };
+    const inbound = entry.inbound ?? receipts.get(message.id);
+    return message === entry.item.message && inbound === entry.inbound ? entry : { ...entry, inbound, item: { ...entry.item, message } };
   });
   const descriptors = deferredToolDescriptors(snapshot.message_descriptors ?? [], page, loaded, !!history?.window).filter(descriptor => (!descriptor.identity || !waitingIds.has(descriptor.identity)) && visibleDescriptor(descriptor) && !isContextInjection(descriptor) && !(descriptor.identity && waitingIds.has(descriptor.identity)));
   const entries = approvalProcessEntries(loaded, descriptors, snapshot.conversation_id);
@@ -429,11 +430,12 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       return !!binding && binding.content_ref.readable_end > 0
         && (binding.deferred || new TextEncoder().encode(text).length !== binding.content_ref.readable_end);
     }, heads);
+  const injections = stepInjections(entries, placement, steps);
   const toolsOf = (entry: RuntimeClientTranscriptEntry) => (entry.tool_calls ?? []).map(tool => history?.window || tool.state.type === 'settled' ? tool : snapshot.attempt?.foreground?.find(live => sameToolOccurrence(live, tool) && (tool.metadata_ref == null || live.metadata_ref == null || live.metadata_ref.conversation_id === tool.metadata_ref.conversation_id)) ?? tool);
   const liveGroup = (tools: readonly ForegroundToolExecution[], reasoning?: string) => {
     if (!liveAttempt) return {};
     const active = tools.filter(tool => tool.state.type !== 'settled').at(-1);
-    const kind: StepActivity | 'thinking' = active ? stepActivity(active.name) : 'thinking';
+    const kind: StepActivity | 'thinking' = active ? stepActivity(active.name, active.code_mode) : 'thinking';
     return {
       running: true,
       liveActivity: kind,
@@ -469,8 +471,12 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       {...(!entry && snapshot.attempt?.phase.type === 'running' || entry?.turn_process?.outcome === 'running' ? liveGroup(piece.group.members.flatMap(memberTools), piece.group.members.flatMap(member => 'head' in member ? (member.head.blocks ?? (member.head.message.role === 'assistant' ? member.head.message.content : [])).filter(block => block.type === 'reasoning').map(block => block.text ?? '') : member.entry.item.type === 'message' && member.entry.item.message.role === 'assistant' ? member.entry.item.message.content.filter(block => block.type === 'reasoning').map(block => block.text ?? '') : []).at(-1)) : {})}
       onReveal={() => openSteps(keys)}
       onToggle={() => toggleSteps(keys)}>
-      {piece.group.members.map(member => <div key={'head' in member ? 'message:' + member.head.message.id : entryIdentity(member.entry)}>{'head' in member ? headBody(member.head, member.blocks) : member.blocks && member.entry.item.type === 'message'
-        ? <Message message={member.entry.item.message} include={member.blocks} tools={toolsOf(member.entry)}/> : audit(member.entry)}</div>)}
+      {piece.group.members.map(member => <Fragment key={'head' in member ? 'message:' + member.head.message.id : entryIdentity(member.entry)}>
+        {injections.before.get(member)?.map(status => <AgentStatusAnnotation key={statusIdentity(status)} status={status}/>)}
+        <div key="body">{'head' in member ? headBody(member.head, member.blocks) : member.entry.item.type === 'message'
+        ? <Message message={member.entry.item.message} inbound={member.entry.inbound} include={member.blocks} tools={toolsOf(member.entry)}/> : audit(member.entry)}</div>
+        {injections.after.get(member)?.map(status => <AgentStatusAnnotation key={statusIdentity(status)} status={status}/>)}
+      </Fragment>)}
     </StepGroup></div>;
   });
   const messageSegments = (value: MessageBlock, blocks: (InFlightBlock | AssistantContentBlock)[], tools: ForegroundToolExecution[], { streaming = false, actions }: { streaming?: boolean; actions?: ReactNode; } = {}) => {
@@ -491,7 +497,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
         {segment.process ? <StepGroup id={key} counts={[]} open={stepsOpen.has(key)} direct={!groupedLive}
           {...(streaming ? liveGroup(tools, blocks.filter((block,index)=>segment.indices.includes('block_index' in block ? block.block_index : index)&&block.type==='reasoning').map(block=>'text' in block ? block.text ?? '' : '').at(-1)) : {})}
           onReveal={()=>openSteps([key])}
-          onToggle={()=>toggleSteps([key])}><div key={'message:' + value.id}>{message}</div></StepGroup> : message}
+          onToggle={()=>toggleSteps([key])}><Fragment key={'message:' + value.id}><div key="body">{message}</div></Fragment></StepGroup> : message}
       </div>;
     });
   };
@@ -533,6 +539,18 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   // annotation): only a not-yet-durable Goal continuation remains here.
   const currentContext = messages.filter(message => message.role === 'user' && !isPlainMessageKind(message.kind) && !durableIds.has(message.id) && !isContextInjection(message));
   const latestTurn = snapshot.transcript.statistics?.latest_turn;
+  const holdingTail = (() => {
+    if (history?.window || runningAttempt || retrying) return false;
+    const phase = snapshot.attempt?.phase;
+    const needsActions = (owner: Parameters<typeof attemptOwnerKey>[0]) =>
+      !latestResponse || attemptOwnerKey(latestResponse.origin) !== attemptOwnerKey(owner);
+    if (phase?.type === 'settled') return phase.outcome.type === 'completed' && activeOwner && needsActions(activeOwner);
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const turn = entries[i].turn_process;
+      if (turn) return turn.outcome === 'running' && needsActions(turn);
+    }
+    return false;
+  })();
   const startedAt = runningAttempt && (latestTurn?.attempt_id != null && latestTurn.attempt_id === runningAttempt.attempt_id ? latestTurn.started_at
     : entries.find(entry => entry.turn_process?.conversation_id === snapshot.conversation_id && attemptOwnerKey(entry.turn_process)===attemptOwnerKey({conversation_id:snapshot.conversation_id,...runningAttempt}))?.turn_process?.started_at);
   const startTime = startedAt ? Date.parse(startedAt) : undefined;
@@ -615,7 +633,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     nodes.splice(at < 0 ? nodes.length : at, 0, ...inputs);
   }
   nodes.push(...steers);
-  const pendingLabel = (sending = false) => <span className="self-end text-xs text-muted-foreground" role="status">{tx(sending ? 'inbound:sending' : 'inbound:pending')}</span>;
+  const pendingLabel = (sending = false) => <span className={sending ? "self-end text-xs text-muted-foreground" : "sr-only"} role="status">{tx(sending ? 'inbound:sending' : 'inbound:pending')}</span>;
   const continuation = history?.window?.newer_cursor;
   if (continuation != null && loadLater) {
     const at = flow.findIndex(node => node.kind === 'entry' && BigInt(node.entry.cursor) > BigInt(continuation)
@@ -762,14 +780,15 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       const statusRows = statuses.map(status => {
         const owner = statusOwner(status), seat = owner ? process.groups.get(owner)?.seat : undefined;
         const header = seat?.kind === 'status' && seat.statusId === statusIdentity(status) && firstHeader(owner!);
-        const bodyHidden = isRoutineStatus(status) && !!owner && process.groups.get(owner)?.owner.outcome === 'completed' && !processExpanded(owner);
-        return { status, owner, header, bodyHidden, hidden: bodyHidden && !header };
+        const grouped = injections.grouped.has(status);
+        const bodyHidden = grouped || isRoutineStatus(status) && !!owner && process.groups.get(owner)?.owner.outcome === 'completed' && !processExpanded(owner);
+        return { status, owner, header, grouped, bodyHidden, hidden: bodyHidden && !header };
       });
       const visibleStatus = statusRows.some(row => !row.bodyHidden);
       const body = !!reply || hasBody(entry) && !toldByCall(entry);
       const stepped = reply ? undefined : steps.get(entry.cursor);
       const response = entry.item.type === 'message' && entry.item.message.role === 'assistant' && (stepped ? stepped.some(piece => piece.kind === 'reply') : entry.item.message.content.some(block => block.type === 'text' || block.type === 'refusal'));
-      const inbound = entry.inbound ?? (entry.item.type === 'message' ? receipts.get(entry.item.message.id) : undefined);
+      const inbound = entry.inbound;
       const keepBody = inbound?.followup || final || (foldedReplies === 'all' && response);
       const entrySeat = group?.seat?.kind === 'entry' && group.seat.cursor === entry.cursor && firstHeader(key!);
       const statusSeat = statusRows.some(row => row.header);
@@ -797,7 +816,8 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
         {...(entry.item.type === 'message' && userControls(entry.item.message))}
         tools={toolsOf(entry)}
         other={withTurnMentions(turnKey, seatContent)}
-        suffix={<>{statusRows.map(({ status, owner, header, bodyHidden, hidden }) => {
+        suffix={<>{statusRows.map(({ status, owner, header, grouped, bodyHidden, hidden }) => {
+          if (grouped) return header ? <div className={chatCss.flow} key={statusIdentity(status)}>{disclosure(owner!)}</div> : null;
           // Keep the native anchor, while sharing its exact completed Attempt's
           // disclosure. Never borrow the adjacent row's ownership for a status.
           return <div className={chatCss.flow} hidden={hidden} key={statusIdentity(status)}>{header && disclosure(owner!)}<div hidden={bodyHidden}><AgentStatusAnnotation status={status}/></div></div>;
@@ -811,6 +831,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     {!!workflows?.omitted_runs && <p>{tx('common:workflow.omitted-runs', { count: workflows.omitted_runs })}</p>}
     {snapshot.attempt && <LiveContinuation/>}
     {contextActivity}
+    {holdingTail && <RunningStatus holding/>}
     {retrying && <RunningStatus/>}
     {runningAttempt && (pause ? <PausedStatus label={pause}/> : <RunningStatus key={attemptOwnerKey({conversation_id:snapshot.conversation_id,...runningAttempt})} startTime={startTime !== undefined && Number.isFinite(startTime) ? startTime : undefined}/>)}
   </div><div className={chatCss.turnSpacer} data-chat-turn-spacer="" aria-hidden="true"/></ToolDisclosureContext.Provider></McpToolsProvider>;
@@ -856,8 +877,8 @@ function DescriptorContent({ descriptor, stopped, editor, actions }: { descripto
       </SourceContent>}
       <BlockPages pages={native.pages}/>
     </>;
-    if (descriptor.peer) return <PeerMessage peer={descriptor.peer} messageId={descriptor.identity}>{content}</PeerMessage>;
-    const disclosure = <InboundDisclosure source={descriptor.source_label} inbound={descriptor.inbound} label={label}>{content}</InboundDisclosure>;
+    if (descriptor.peer) return <PeerMessage inbound={descriptor.inbound} peer={descriptor.peer} messageId={descriptor.identity}>{content}</PeerMessage>;
+    const disclosure = <InboundDisclosure messageId={descriptor.identity} sender={descriptor.agent_id} source={descriptor.source_label} inbound={descriptor.inbound} label={label}>{content}</InboundDisclosure>;
     return parent ? <article aria-label={tx('common:subagents.parent-message')}>
       {disclosure}
       {source && hasBlocks && <CopyMessage text={current => originalMessageText(source, request, current)}/>}

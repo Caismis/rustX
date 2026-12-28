@@ -4,7 +4,7 @@
 //! (composition), the durable journal (observation descriptors) and runtime
 //! read projections — not engine state.
 
-use super::code_mode::CodeModeDirectory;
+use super::code_mode::{CodeModeDirectory, SkillCatalogEntry, SkillReadTool};
 use chrono::{DateTime, Utc};
 
 /// The stable semantic identity of the active Todo reminder.
@@ -26,6 +26,27 @@ use crate::tools::types::ToolProgress;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CodeModeChange {
+    WithdrawnDirect {
+        name: String,
+    },
+    RestoredDirect {
+        name: String,
+    },
+    PendingDirect {
+        name: String,
+    },
+    CancelledDirect {
+        name: String,
+    },
+    SkillReader {
+        reader: Option<SkillReadTool>,
+    },
+    AvailableSkill {
+        entry: SkillCatalogEntry,
+    },
+    RemovedSkill {
+        name: String,
+    },
     AddedNamespace {
         name: String,
         summary: String,
@@ -55,6 +76,64 @@ pub enum CodeModeChange {
 impl core::fmt::Display for CodeModeChange {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::WithdrawnDirect { name } => write!(
+                f,
+                "- Direct tool {name} is unavailable. Do not call it even if still declared."
+            ),
+            Self::RestoredDirect { name } => write!(f, "- Direct tool {name} is available again."),
+            Self::PendingDirect { name } => write!(
+                f,
+                "- Direct tool {name} is pending until context compaction. Do not call it yet."
+            ),
+            Self::CancelledDirect { name } => write!(
+                f,
+                "- Direct tool {name} is no longer pending and is unavailable."
+            ),
+            Self::SkillReader { reader } => f.write_str(match reader {
+                Some(SkillReadTool::Read) => {
+                    "- Load matching skills with read at the listed location."
+                }
+                Some(SkillReadTool::Bash) => {
+                    "- Load matching skills with bash at the listed location."
+                }
+                Some(SkillReadTool::Discovery) => {
+                    "- Use tool_search to find a reader for matching skills."
+                }
+                None => "- No skills are available. Ignore the previous skill catalog.",
+            }),
+            Self::AvailableSkill { entry } => {
+                let encode = |skill: &SkillCatalogEntry| {
+                    serde_json::to_string(skill)
+                        .map(|text| text.replace('<', r"\u003c").replace('>', r"\u003e"))
+                        .map_err(|_| core::fmt::Error)
+                };
+                let prefix = "- Available skill (metadata only, supersedes earlier entries): ";
+                let budget = GLOBAL_AGENT_STATUS_BYTE_CAP
+                    - render_sections(&[]).len()
+                    - CAPABILITY_HEADING.len()
+                    - 1
+                    - prefix.len();
+                let mut metadata = encode(entry)?;
+                if metadata.len() > budget {
+                    metadata = encode(&SkillCatalogEntry {
+                        name: entry.name.clone(),
+                        location: entry.location.clone(),
+                        description: "See SKILL.md for the description.".into(),
+                    })?;
+                }
+                if metadata.len() <= budget {
+                    write!(f, "{prefix}{metadata}")
+                } else {
+                    write!(
+                        f,
+                        "- Skill {} is available. Metadata exceeds the status limit.",
+                        entry.name
+                    )
+                }
+            }
+            Self::RemovedSkill { name } => {
+                write!(f, "- Skill {name} is unavailable. Do not load it.")
+            }
             Self::AddedNamespace { name, summary, .. }
             | Self::UpdatedNamespace { name, summary, .. } => {
                 let action = if matches!(self, Self::AddedNamespace { .. }) {
@@ -82,6 +161,29 @@ impl core::fmt::Display for CodeModeChange {
 impl CodeModeChange {
     fn apply(&self, directory: &mut CodeModeDirectory) {
         match self {
+            Self::WithdrawnDirect { name } => {
+                directory.withdrawn.insert(name.clone());
+            }
+            Self::RestoredDirect { name } => {
+                directory.withdrawn.remove(name);
+            }
+            Self::PendingDirect { name } => {
+                directory.pending.insert(name.clone());
+            }
+            Self::CancelledDirect { name } => {
+                directory.pending.remove(name);
+            }
+            Self::SkillReader { reader } => directory.reader = *reader,
+            Self::AvailableSkill { entry } => {
+                match directory
+                    .skills
+                    .binary_search_by(|old| old.name.cmp(&entry.name))
+                {
+                    Ok(index) => directory.skills[index] = entry.clone(),
+                    Err(index) => directory.skills.insert(index, entry.clone()),
+                }
+            }
+            Self::RemovedSkill { name } => directory.skills.retain(|entry| &entry.name != name),
             Self::AddedNamespace {
                 name,
                 summary,
@@ -115,6 +217,26 @@ impl CodeModeChange {
 }
 
 pub const CODE_MODE_HEADING: &str = "Code Mode";
+pub const CAPABILITY_HEADING: &str = "Capabilities";
+
+pub fn directory_heading(changes: &[CodeModeChange]) -> &'static str {
+    if changes.iter().any(|change| {
+        matches!(
+            change,
+            CodeModeChange::SkillReader { .. }
+                | CodeModeChange::AvailableSkill { .. }
+                | CodeModeChange::RemovedSkill { .. }
+                | CodeModeChange::WithdrawnDirect { .. }
+                | CodeModeChange::RestoredDirect { .. }
+                | CodeModeChange::PendingDirect { .. }
+                | CodeModeChange::CancelledDirect { .. }
+        )
+    }) {
+        CAPABILITY_HEADING
+    } else {
+        CODE_MODE_HEADING
+    }
+}
 
 /// Remove the final directory section from a replacement history. A false
 /// result means this message has no remaining status and should be dropped.
@@ -134,6 +256,11 @@ pub fn strip_code_mode(
     let Some((prefix, _)) = block
         .text
         .rsplit_once(&format!("\n\n{CODE_MODE_HEADING}\n"))
+        .or_else(|| {
+            block
+                .text
+                .rsplit_once(&format!("\n\n{CAPABILITY_HEADING}\n"))
+        })
     else {
         return false;
     };
@@ -556,7 +683,7 @@ pub fn render_sections(sections: &[AgentStatusSection]) -> String {
                 if !lines.is_empty() {
                     lines.push(String::new());
                 }
-                lines.push(CODE_MODE_HEADING.to_owned());
+                lines.push(directory_heading(changes).to_owned());
                 lines.extend(changes.iter().map(ToString::to_string));
             }
             AgentStatusSectionData::Todo { presentation, .. } => {
@@ -631,6 +758,32 @@ pub const fn effective_status_timezone(timezone: Option<Tz>) -> Tz {
 mod tests {
     use super::*;
     use crate::message::content::TextBlock;
+
+    #[test]
+    fn skill_reminders_keep_the_location_and_use_the_full_byte_budget() {
+        for repeats in [105, 125] {
+            let entry = SkillCatalogEntry {
+                name: "html".into(),
+                description: "<i>示例</i>".repeat(repeats),
+                location: "/workspace/.agents/skills/html/SKILL.md".into(),
+            };
+            let text = render_sections(&[AgentStatusSection {
+                id: AgentStatusSectionId::new("code_mode"),
+                data: AgentStatusSectionData::CodeMode {
+                    changes: vec![CodeModeChange::AvailableSkill {
+                        entry: entry.clone(),
+                    }],
+                },
+            }]);
+            assert!(text.len() <= GLOBAL_AGENT_STATUS_BYTE_CAP);
+            assert!(text.contains(&entry.location));
+            assert_eq!(
+                text.matches("示例").count(),
+                if repeats == 105 { repeats } else { 0 }
+            );
+            assert!(!text.contains("<i>"));
+        }
+    }
 
     #[test]
     fn replacement_history_preserves_typed_reminder_evidence() {

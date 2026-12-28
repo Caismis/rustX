@@ -118,6 +118,7 @@ it('a Code Mode call opens its original report after a successor starts and reje
       metrics: {}, metricErrors: {}, opened: [], close: vi.fn() }}><Tool tool={tool}/></SubagentContext>);
     fireEvent.click(ui.getByRole('button', { name: /Code Mode/ }));
     fireEvent.click(ui.getByRole('button', { name: /Create Agent/ }));
+    fireEvent.click(ui.getByRole('button', { name: 'Source code' }));
     expect(ui.container.textContent).toContain('Output: 42');
     expect(ui.container.textContent).not.toContain('native_receipts');
     expect(ui.queryByRole('button', { name: 'explore_1' })).toBeNull();

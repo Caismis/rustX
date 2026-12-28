@@ -680,17 +680,14 @@ test('Session configuration banner: preparing, waiting and failed, compact and o
   expect(errors).toEqual([]);
 
   errors = await start(page, '?session=ready');
-  const waiting = banner(page).locator('[data-state="waiting"]');
-  await expect(waiting).toContainText('Configuration changes will apply automatically after the current work settles.');
-  await expect(banner(page).getByRole('button')).toHaveCount(0);
-  await expectAccessible(page, '[aria-label="Session configuration"]');
-  await expectStableScreenshot(page.locator('#session-view > header'), 'session-banner-waiting-light.png');
+  await expect(banner(page)).toHaveCount(0);
   expect((await nativeRequests(page)).filter(request => ['configuration/reconcile', 'turn/interrupt'].includes(request.method))).toEqual([]);
   expect(errors).toEqual([]);
 
   errors = await start(page, '?session=failed');
   const failed = banner(page).locator('[data-state="failed"]');
   await expect(failed).toContainText('previous configuration');
+  await expectAccessible(page, '[aria-label="Session configuration"]');
   await expect(failed).toContainText('Capabilities: failed — MCP server repository-index failed to start');
   await expect(failed.getByRole('button')).toHaveText(['Open User Settings', 'Open Workspace Settings — /workspace/B', 'Retry']);
   await expectStableScreenshot(page.locator('#session-view > header'), 'session-banner-failed-light.png');
@@ -701,27 +698,28 @@ test('Session configuration banner: preparing, waiting and failed, compact and o
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(failed.getByRole('button', { name: 'Open Workspace Settings — /workspace/B' })).toBeVisible();
   await expectNoHorizontalOverflow(page);
+  await page.mouse.move(200, 500);
+  await expect(page.getByRole('tooltip')).toHaveCount(0);
   await expectStableScreenshot(page.locator('#session-view > header'), 'session-banner-failed-mobile-dark.png');
   await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
 });
 
 test('Session configuration banner neither flickers nor rereads configuration while an answer streams', async ({ page }) => {
   const errors = await start(page, '?session=ready');
-  const waiting = banner(page).locator('[data-state="waiting"]');
-  await expect(waiting).toContainText('Configuration changes will apply automatically after the current work settles.');
+  await expect(banner(page)).toHaveCount(0);
   await page.evaluate(() => {
-    const record = window as unknown as { rustxUnavailableFrames: number };
-    record.rustxUnavailableFrames = 0;
+    const record = window as unknown as { rustxBannerFrames: number };
+    record.rustxBannerFrames = 0;
     new MutationObserver(() => {
-      if (document.querySelector('[aria-label="Session configuration"] [data-state="unavailable"]')) record.rustxUnavailableFrames++;
+      if (document.querySelector('[aria-label="Session configuration"]')) record.rustxBannerFrames++;
     }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
   });
   const reads = async () => (await nativeRequests(page)).filter(request => request.method === 'session/configuration').length;
   const before = await reads();
   await page.evaluate(() => (window as unknown as { rustxStream: (deltas: number) => Promise<void> }).rustxStream(200));
-  expect(await page.evaluate(() => (window as unknown as { rustxUnavailableFrames: number }).rustxUnavailableFrames)).toBe(0);
+  expect(await page.evaluate(() => (window as unknown as { rustxBannerFrames: number }).rustxBannerFrames)).toBe(0);
   expect(await reads()).toBe(before);
-  await expect(waiting).toBeVisible();
+  await expect(banner(page)).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 

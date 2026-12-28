@@ -60,7 +60,7 @@ function RetryNotice({ entries, latest, attached, deadline, anchor, open, onTogg
   const label = seconds ? tx('agent:retry.countdown', { n: seconds }) : latest.state === 'scheduled' ? tx('agent:retry.waiting')
     : latest.state === 'started' ? tx('agent:retry.active')
       : latest.started_request_id ? tx('agent:retry.started') : tx('agent:retry.cancelled');
-  return <details className={`group/retry text-muted-foreground ${blockCss.detail}`} open={open} data-chat-anchor-key={anchor} data-model-retry data-active={active || undefined}
+  return <details className={`group/retry text-muted-foreground ${blockCss.rowText}`} open={open} data-chat-anchor-key={anchor} data-model-retry data-active={active || undefined}
     onToggle={event => onToggle(event.currentTarget.open)}>
     <summary className="inline-flex items-center w-fit max-w-full min-h-(--message-row-height) px-0 py-[2px] gap-[7px] rounded-sm [color:inherit] cursor-pointer list-none select-none [&::-webkit-details-marker]:hidden hover:text-muted-foreground focus-visible:[outline:2px_solid_var(--ring)] focus-visible:outline-offset-2 after:flex-none after:w-[6px] after:h-[6px] after:mr-[2px] after:[border-right:1.5px_solid_currentcolor] after:[border-bottom:1.5px_solid_currentcolor] after:content-[''] after:-rotate-45 after:transition-transform after:duration-120 motion-reduce:after:transition-none group-open/retry:after:rotate-45"><span className="min-w-0 wrap-anywhere" role="status" data-retry-countdown={seconds ? true : undefined}>
       <TextShimmer active={active}>{label + tx('agent:retry.ordinal', { n: latest.retry_index, max: latest.retry_max })}</TextShimmer>

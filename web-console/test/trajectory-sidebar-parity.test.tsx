@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, it, vi } from 'vitest';
 import { trajectoryDurationStore, trajectoryStringWrappingStore } from '../src/app/trajectory/preferences';
 import { WorkspaceFiles, fileTabView, type WorkbenchCall } from '../src/app/components/WorkbenchFiles';
-import { SubagentsRunningIndicator, SubagentsSection } from '../src/app/agent/SessionPanelSubagents';
+import { SubagentsRunningIndicator, SubagentsSection, usePanelActivities } from '../src/app/agent/SessionPanelSubagents';
 import { SubagentContext } from '../src/app/agent/subagent-context';
 import type { RuntimeClientAgent } from '../../protocol/app-server/v106';
 
@@ -85,6 +85,11 @@ it('SubagentsSection lists running agents first, opens on click, and SubagentsRu
     agent('a1', 'Done Agent', 'inactive'),
     agent('a2', 'Live Agent', 'active'),
   ];
+  const state = { views: {} };
+  const client = { getSnapshot: () => state, subscribe: () => () => {} } as never;
+  function Panel() {
+    return <SubagentsSection activities={usePanelActivities(client, 's1')} onOpened={onOpened}/>;
+  }
   const scope = {
     client: {} as never,
     sessionId: 's1',
@@ -100,7 +105,7 @@ it('SubagentsSection lists running agents first, opens on click, and SubagentsRu
   const ui = render(
     <SubagentContext value={scope}>
       <SubagentsRunningIndicator sessionId="s1" panelShown={false} />
-      <SubagentsSection sessionId="s1" onOpened={onOpened} />
+      <Panel/>
     </SubagentContext>,
   );
 

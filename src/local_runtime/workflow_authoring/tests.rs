@@ -1384,6 +1384,7 @@ fn one_listing_entry_is_reduced_to_its_share_without_losing_its_identity() {
         description: Some(escaped(MAX_LISTED_DESCRIPTION_BYTES)),
         display: None,
         nodes: None,
+        exposure: None,
         diagnostic: Some(WorkflowDiagnostic {
             detail: Some(escaped(MAX_WORKFLOW_DIAGNOSTIC_BYTES)),
             ..WorkflowDiagnostic::new(

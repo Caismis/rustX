@@ -315,6 +315,16 @@ impl ConversationBackgroundRegistry {
             .settle_observation(wait, result, claim)
     }
 
+    pub(crate) fn remember_model_output(&self, job: JobId, result: &ToolExecutionResult) {
+        let mut state = self.state();
+        if let Some(&index) = state.jobs.get(&job) {
+            let record = &mut state.records[index];
+            if record.lifecycle.is_active() {
+                super::notice::remember_prefix(&mut record.observed_prefix, result);
+            }
+        }
+    }
+
     pub(crate) fn consume_job(&self, job: JobId) -> Result<(), JobControlError> {
         self.resources
             .mailbox
@@ -520,7 +530,7 @@ impl ConversationBackgroundRegistry {
             Ok((output, truncated)) => (output, truncated, None),
             Err(error) => {
                 job.full_output_path = None;
-                (String::new(), true, Some(error.to_string()))
+                (String::new(), false, Some(error.to_string()))
             }
         };
         Ok(JobOutput {
@@ -729,10 +739,21 @@ fn job_snapshot(
     }
 }
 
-fn bash_value(result: &ToolExecutionResult) -> Option<&serde_json::Value> {
+pub(super) fn bash_value(result: &ToolExecutionResult) -> Option<&serde_json::Value> {
     match &result.content[..] {
         [ToolResultContent::Json { value }] => Some(value),
         _ => None,
+    }
+}
+
+pub(super) fn bash_output(result: &ToolExecutionResult) -> &str {
+    match &result.content[..] {
+        [ToolResultContent::Json { value }] => value["output"]
+            .as_str()
+            .or_else(|| value["combined"].as_str())
+            .unwrap_or_default(),
+        [ToolResultContent::Text(block)] => &block.text,
+        _ => "",
     }
 }
 
@@ -745,11 +766,7 @@ fn terminal_output(job: JobSnapshot, result: &ToolExecutionResult) -> JobOutput 
         _ => None,
     };
     let output = match &result.content[..] {
-        [ToolResultContent::Json { value }] if job.kind == "bash" => value["output"]
-            .as_str()
-            .or_else(|| value["combined"].as_str())
-            .unwrap_or_default()
-            .to_owned(),
+        [ToolResultContent::Json { .. }] if job.kind == "bash" => bash_output(result).to_owned(),
         [ToolResultContent::Text(block)] => block.text.clone(),
         [] => String::new(),
         _ => result.model_facing_projection().as_text(),

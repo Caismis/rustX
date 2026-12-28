@@ -517,7 +517,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
             nodeId: version.node_id, conversationId: version.conversation_id, messageId: version.message_id ?? undefined } });
         }}/>
       </AppDraft>
-      <ConversationSeat visible={conversationVisible} intakeCommitted={center.kind !== 'session-draft'} draftOwner={composerDraft} client={client} host={workspaceHost} authority={workspaceAuthority} sessionId={view?.id}
+      <ConversationSeat visible={conversationVisible} intakeCommitted={center.kind !== 'session-draft'} draftOwner={composerDraft} client={client} host={workspaceHost} authority={workspaceAuthority} sessionId={activeSessionId}
         initialWorkspace={workspace ?? (center.kind === 'new-conversation' ? center.workspaceId : undefined)}
         workspacePicked={id => { if (newConversationCurrent()) { shell.send({ type: 'DRAFT.WORKSPACE', workspaceId: id }); rememberWorkspace(id); } }}
         transitioning={!!routeState.context.retry} binding={String(draftBinding)} current={center.kind !== 'session' && routeState.context.draftSession ? startupCurrent : newConversationCurrent} executable={home && center.kind === 'session'} consumed={consumed} restored={restored}

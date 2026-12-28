@@ -445,6 +445,41 @@ async function invokeNew() {
   fireEvent.change(input, { target: { value: '/new' } });
   await act(async () => fireEvent.keyDown(input, { key: 'Enter' }));
 }
+it.each([true, false])('revalidates permissions on session switch without borrowing another workspace label (same workspace: %s)', async same => {
+  const host = hostFixture();
+  if (same) {
+    server.summaries.set('B', { cwd: '/workspace/A' });
+    server.handlers.set('session/settings', () => settingsReceipt({ cwd: '/workspace/A' }, '0'));
+  }
+  const target = { kind: 'workspace' as const, directory: '/workspace/A' };
+  let source: SourceSettings = { ...cfg3Source(), target, prospective_approval_mode: 'plan' };
+  const nextRead = deferred<SourceSettings>();
+  let held = false;
+  host.configureWorkspace = async (id, _, operation) => {
+    expect(id).toBe(held && !same ? 'wB' : 'wA');
+    if (operation.kind === 'read') return { kind: 'read', projection: held ? await nextRead.promise : source };
+    if (operation.kind !== 'write') throw Error('Unexpected configuration operation');
+    expect(operation.mutation).toEqual({ kind: 'config', mutation: { unit: 'approval', authored: 'automatic' } });
+    const revision = 'workspace-2';
+    source = { ...source, prospective_approval_mode: 'automatic', workspace: { ...source.workspace!, revision, authored: { approval_mode: 'automatic' } } };
+    return { kind: 'write', commit: { acknowledgement: { target, revision }, reread: { status: 'observed', projection: source } } };
+  };
+  await mount(host);
+  const open = (id: string) => act(async () => fireEvent.click(screen.getByRole('button', { name: `Open Session ${id}` })));
+  const permission = () => screen.getByRole('button', { name: 'Workspace permissions' });
+  await open('A');
+  await act(async () => fireEvent.click(permission()));
+  await act(async () => fireEvent.click(screen.getByText('Automatic')));
+  expect(permission().textContent).toBe('Automatic');
+  expect(permission()).toHaveProperty('disabled', false);
+  held = true;
+  await open('B');
+  expect(permission().textContent).toBe(same ? 'Automatic' : 'Permissions');
+  expect(permission()).toHaveProperty('disabled', true);
+  await act(async () => nextRead.resolve({ ...cfg3Source(), target: same ? target : { kind: 'workspace', directory: '/workspace/B' }, prospective_approval_mode: 'plan' }));
+  expect(permission().textContent).toBe('Plan');
+  expect(permission()).toHaveProperty('disabled', false);
+});
 it('Sidebar selection synchronizes Workspace context and /new drafts in A after visiting B without creation', async () => {
   await mount();
   server.handlers.set('thread/start', request => {

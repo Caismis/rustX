@@ -621,7 +621,10 @@ impl RuntimeResourceSnapshot {
                 crate::capabilities::selection::CodeMode::default,
                 |profile| profile.tool_selection.mode,
             ),
-            code_mode: self.capability.code_mode_directory(),
+            code_mode: Some(self.capability.capability_directory(
+                self.capability.code_mode_directory(),
+                self.capability.tool_registry().model_definition_refs(),
+            )),
             permission_reminder: None,
         }
     }

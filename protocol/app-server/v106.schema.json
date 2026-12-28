@@ -4608,6 +4608,131 @@
             "name": {
               "type": "string"
             },
+            "kind": {
+              "type": "string",
+              "const": "withdrawn_direct"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "restored_direct"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "pending_direct"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "cancelled_direct"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reader": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SkillReadTool"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "skill_reader"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entry": {
+              "$ref": "#/$defs/SkillCatalogEntry"
+            },
+            "kind": {
+              "type": "string",
+              "const": "available_skill"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entry"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "removed_skill"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
             "summary": {
               "type": "string"
             },
@@ -4724,6 +4849,38 @@
             "omitted"
           ]
         }
+      ]
+    },
+    "SkillReadTool": {
+      "description": "How to find a reader for Skill instructions.",
+      "type": "string",
+      "enum": [
+        "read",
+        "bash",
+        "discovery"
+      ]
+    },
+    "SkillCatalogEntry": {
+      "description": "One model-visible Skill catalog entry: standard metadata plus the host\nlocation of the primary instructions file.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The validated standard Skill name.",
+          "type": "string"
+        },
+        "description": {
+          "description": "The validated standard Skill description.",
+          "type": "string"
+        },
+        "location": {
+          "description": "The canonical absolute host path of the Skill instruction file. The\nmodel passes it to Read, and resolves the Skill's own relative\nreferences against its parent directory.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "location"
       ]
     },
     "TodoTask": {
@@ -13942,29 +14099,6 @@
         "metadata_revision",
         "disable_model_invocation",
         "enabled_by_default"
-      ]
-    },
-    "SkillCatalogEntry": {
-      "description": "One model-visible Skill catalog entry: standard metadata plus the host\nlocation of the primary instructions file.",
-      "type": "object",
-      "properties": {
-        "name": {
-          "description": "The validated standard Skill name.",
-          "type": "string"
-        },
-        "description": {
-          "description": "The validated standard Skill description.",
-          "type": "string"
-        },
-        "location": {
-          "description": "The canonical absolute host path of the Skill instruction file. The\nmodel passes it to Read, and resolves the Skill's own relative\nreferences against its parent directory.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "description",
-        "location"
       ]
     },
     "SkillProvenance": {
@@ -35308,6 +35442,23 @@
             },
             "kind": {
               "type": "string",
+              "const": "stored_bearer"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "grant"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "grant": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
               "const": "oauth"
             }
           },
@@ -37156,6 +37307,16 @@
           "format": "uint",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "diagnostic": {
           "description": "Why this file is not a valid Workflow program.",
@@ -50529,6 +50690,12 @@
     "McpWrite": {
       "type": "object",
       "properties": {
+        "bearer_token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "definition": {
           "$ref": "#/$defs/McpAuthoring"
         },
