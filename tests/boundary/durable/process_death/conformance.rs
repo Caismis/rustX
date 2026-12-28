@@ -1600,7 +1600,8 @@ fn cold_resume_uses_current_resources_and_preserves_history() {
     assert!(snapshots.len() >= 2);
     let fresh = system_prompt(&durable, 1);
     assert!(fresh.contains("R2 project instructions."));
-    assert!(fresh.contains("R2 alpha summary"));
+    assert!(fresh.contains("R1 alpha summary"));
+    assert!(!fresh.contains("R2 alpha summary"));
 
     assert_eq!(
         snapshots[0].effective_system_prompt,
@@ -1612,6 +1613,15 @@ fn cold_resume_uses_current_resources_and_preserves_history() {
     );
 
     let ledger = durable.canonical();
+    let updates = status_texts(&ledger[historical_ledger.len()..]);
+    assert_eq!(
+        updates
+            .iter()
+            .filter(|text| text.contains("R2 alpha summary"))
+            .count(),
+        1,
+        "the resumed conversation announces the changed Skill once"
+    );
     assert_eq!(&ledger[..historical_ledger.len()], &historical_ledger[..]);
     let transcript = durable.transcript();
     assert_eq!(

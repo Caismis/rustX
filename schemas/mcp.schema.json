@@ -31,6 +31,23 @@
               "type": "string"
             },
             "kind": {
+              "const": "stored_bearer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "grant"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "grant": {
+              "type": "string"
+            },
+            "kind": {
               "const": "oauth",
               "type": "string"
             }
