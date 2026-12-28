@@ -173,8 +173,6 @@ impl ConnectionOwner {
             && Instant::now() < inner.clamp_cutoff(deadline)
         {
             inner.settlement = PhysicalSettlement::Confirmed;
-            #[cfg(test)]
-            crate::tests::observe("confirm", connection);
             if let Some(proof) = &mut inner.recovery {
                 proof.deadline = None;
             }
@@ -807,11 +805,6 @@ impl Binding {
             .control
             .as_ref()
             .map(|control| control.handle.clone())
-    }
-
-    #[cfg(test)]
-    pub(super) fn control_connection(&self) -> ConnectionId {
-        self.inner().control.as_ref().unwrap().connection.clone()
     }
 
     /// Whether the detached live instance still has time to prove recovery.

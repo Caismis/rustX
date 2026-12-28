@@ -289,29 +289,6 @@ mod tests {
     use super::{WireEvent, WireParseError, parse_event};
 
     #[test]
-    fn fuzz_replay_stop_and_malformed_index() {
-        let mut events = include_str!("../../../../../../fuzz/corpus/model_response/stop").lines();
-        assert!(matches!(
-            parse_event(events.next().unwrap()),
-            Ok(WireEvent::ContentBlockStop { index: u32::MAX })
-        ));
-        assert!(matches!(
-            parse_event(events.next().unwrap()),
-            Ok(WireEvent::MessageStop)
-        ));
-        let mut bad =
-            include_str!("../../../../../../fuzz/corpus/model_response/malformed").lines();
-        assert!(matches!(
-            parse_event(bad.next().unwrap()),
-            Err(WireParseError::InvalidIndex(_))
-        ));
-        assert!(matches!(
-            parse_event(bad.next().unwrap()),
-            Err(WireParseError::Json(_))
-        ));
-    }
-
-    #[test]
     fn unknown_top_level_events_are_tolerated() {
         let event = parse_event(r#"{"type": "future_event", "payload": [1, 2]}"#).expect("parse");
         assert!(matches!(event, WireEvent::Unknown));

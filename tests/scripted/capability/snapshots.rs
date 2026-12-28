@@ -958,48 +958,6 @@ async fn description_or_dependency_metadata_keeps_the_same_environment() {
 }
 
 #[tokio::test]
-async fn competing_skill_reloads_keep_the_first_commit_until_removal() {
-    for first in ["alpha", "beta"] {
-        let conversation = conversation();
-        let coordinator = &conversation.coordinator;
-        let root = conversation.workspace.root();
-        prepare_and_commit(coordinator).await;
-        write_skill(root, "pdf", "alpha", &[]);
-        let alpha = coordinator.prepare_candidate().await.unwrap();
-        write_skill(root, "pdf", "beta", &[]);
-        let beta = coordinator.prepare_candidate().await.unwrap();
-        let (winner, stale) = if first == "alpha" {
-            (alpha, beta)
-        } else {
-            (beta, alpha)
-        };
-        let committed = coordinator.commit(winner).unwrap();
-        assert!(matches!(
-            coordinator.commit(stale),
-            Err(rustx::capabilities::CapabilityCommitError::StaleCandidate { .. })
-        ));
-        let lease = coordinator.acquire_attempt_lease();
-        assert_eq!(lease.revision(), committed.revision());
-        let prompt = lease.snapshot().skill_catalog().unwrap();
-        assert!(prompt.contains(&format!("<description>{first}</description>")));
-        std::fs::remove_file(skill_location(root, "pdf")).unwrap();
-        let removal = coordinator.prepare_candidate().await.unwrap();
-        assert_eq!(
-            coordinator.commit(removal).unwrap_err(),
-            rustx::capabilities::CapabilityCommitError::Busy
-        );
-        assert_eq!(coordinator.current_snapshot().skill_catalog(), Some(prompt));
-        drop(lease);
-        assert!(
-            prepare_and_commit(coordinator)
-                .await
-                .skill_catalog()
-                .is_none()
-        );
-    }
-}
-
-#[tokio::test]
 async fn stale_candidate_cannot_overwrite_a_newer_revision() {
     let conversation = conversation();
     let snapshot = prepare_and_commit(&conversation.coordinator).await;

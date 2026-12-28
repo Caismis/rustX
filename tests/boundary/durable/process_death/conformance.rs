@@ -2764,12 +2764,6 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, reopen_again: bool)
     use crate::goal::GoalPhase;
     let lab = Lab::new();
     let mut process = lab.spawn(initial, Some("after:adopt_pending_batch"));
-    if initial == child::GOAL_ROUND {
-        let created = process.wait_note_prefixed("created:");
-        let snapshot: crate::goal::GoalSnapshot =
-            serde_json::from_str(&created["created:".len()..]).unwrap();
-        crate::trace_observation("created", snapshot);
-    }
     process.wait_reached("after:adopt_pending_batch");
     process.sigkill();
     let before = {
@@ -2796,16 +2790,6 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, reopen_again: bool)
                 goal: goal.as_ref().map(|g| g.reference.clone()),
             }
         );
-        for event in &events {
-            match &event.event {
-                RuntimeEvent::Goal { fact } => crate::trace_observation("goal", fact),
-                RuntimeEvent::InboundTurnAdopted { message_ids } => {
-                    crate::trace_observation("adopt", message_ids);
-                }
-                _ => {}
-            }
-        }
-        crate::trace_observation("recovered_after_kill", &goal);
         goal
     };
     let mut process = lab.spawn(resumed, None);
@@ -2838,7 +2822,6 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, reopen_again: bool)
         .count();
     if let Some(before) = before {
         assert_eq!(rounds, 1);
-        crate::trace_observation("interrupt", &after);
         assert_eq!(
             after.autonomous_rounds_consumed,
             before.autonomous_rounds_consumed

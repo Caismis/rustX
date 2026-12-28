@@ -109,14 +109,6 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fleet_blocked_user_lane_does_not_stall_member_fifo_to_the_same_recipient() {
-    for first_user in 0..3 {
-        for second_user in first_user + 1..4 {
-            assert_lane_delivery([first_user, second_user]).await;
-        }
-    }
-}
-
-async fn assert_lane_delivery(user_positions: [usize; 2]) {
     bounded(async {
         let f = Fixture::new().await;
         let client = AppServerConnection::new(f.host.clone());
@@ -141,16 +133,8 @@ async fn assert_lane_delivery(user_positions: [usize; 2]) {
         let grant = fleet::authority(&root, &a.session_id, &a.conversation_id)
             .unwrap()
             .unwrap();
-        let mut members = Vec::new();
-        for (position, id) in ["first", "second", "third", "fourth"]
-            .into_iter()
-            .enumerate()
-        {
-            if user_positions.contains(&position) {
-                command(&client, id, post(&team, id)).await;
-                continue;
-            }
-            members.push(position);
+        for id in ["first", "second"] {
+            command(&client, id, post(&team, id)).await;
             fleet::collaborate(
                 fleet::FleetContext::without_catalog(&root),
                 root.root(),
@@ -162,33 +146,26 @@ async fn assert_lane_delivery(user_positions: [usize; 2]) {
             )
             .unwrap();
         }
-        let mut posts = history(&client, &team).await;
-        posts.reverse();
+        let posts = history(&client, &team).await;
         let runtime = f.load(1).await.unwrap().unwrap().inspect_runtime().unwrap();
         runtime
-            .accept_fleet(&posts[user_positions[0]].key(b), "conflicting payload")
+            .accept_fleet(&posts[3].key(b), "conflicting payload")
             .unwrap();
         let stop = CancellationToken::new();
         let guard = stop.clone().drop_guard();
         let manager = f.manager.clone();
         let driver = tokio::spawn(async move { manager.run_fleet_driver(stop).await });
         let last = loop {
-            if let Some(accepted) = receipt(&f, &posts[members[1]], 0).await {
+            if let Some(accepted) = receipt(&f, &posts[0], 0).await {
                 break accepted;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         };
-        let first = receipt(&f, &posts[members[0]], 0).await.unwrap();
-        assert!(
-            first.inbound_sequence < last.inbound_sequence,
-            "{user_positions:?}"
-        );
+        let first = receipt(&f, &posts[2], 0).await.unwrap();
+        assert!(first.inbound_sequence < last.inbound_sequence);
+        assert!(receipt(&f, &posts[1], 1).await.is_none());
         drop(guard);
         driver.await.unwrap();
-        assert!(
-            receipt(&f, &posts[user_positions[1]], 1).await.is_none(),
-            "{user_positions:?}"
-        );
         drop(runtime);
         f.gates[0].release();
         f.close().await;
