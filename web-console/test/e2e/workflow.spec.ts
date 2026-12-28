@@ -37,7 +37,7 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     const child = page.locator('[data-workflow-activation-id]');
     const run = page.locator('[data-workflow-run-id]');
     const openChild = async () => {
-      await run.getByRole('button', { name: 'View review', exact: true }).click();
+      await run.getByRole('button', { name: 'View review', exact: true }).click({ timeout: 10_000 });
     };
     await expect(child).toHaveCount(1); await expect(run).toHaveCount(1);
     const childId = await child.getAttribute('data-workflow-activation-id');
@@ -133,17 +133,19 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     await page.keyboard.press('Escape');
     await expect(canvas).toBeHidden();
     await expect(catalog).toHaveText('1 subagents');
-    await run.getByRole('button').first().click();
-    await openChild();
+    const openCompletedChild = async () => {
+      await run.getByRole('button', { expanded: false }).click({ timeout: 10_000 });
+      await openChild();
+    };
+    await openCompletedChild();
     await expect(childView).toContainText('One-shot subagent record');
     await expect(childView.getByRole('textbox')).toHaveCount(0);
     await page.getByRole('button', { name: 'Close Child view', exact: true }).click();
-    await openChild();
+    await openCompletedChild();
     await expect(childView).toContainText('One-shot subagent record');
     await page.getByRole('button', { name: parentTitle, exact: true }).click();
     await page.reload(); await connect();
-    await run.getByRole('button').first().click();
-    await openChild();
+    await openCompletedChild();
     await expect(childView).toContainText('One-shot subagent record');
     await page.getByRole('button', { name: parentTitle, exact: true }).click();
     await page.getByRole('button', { name: 'Settings', exact: true }).click();

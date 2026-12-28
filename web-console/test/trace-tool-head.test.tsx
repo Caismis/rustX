@@ -6,7 +6,7 @@ import {TrajectoryInspector,type TrajectoryInspectorProps} from '../src/app/traj
 import {ArtifactContext} from '../src/app/components/Artifact';
 import {PreviewContext} from '../src/app/components/ArtifactPreview';
 import {ArtifactResources} from '../src/client/artifacts';
-import {traceTool,toolDetail,requestDetail} from './trace-fixture';
+import {traceRecord,traceTool,toolDetail,requestDetail} from './trace-fixture';
 import {checkpoint,Server,snapshot} from './fixture';
 import {AgentTraceReader} from '../src/client/agent-trace';
 import {inlineTraceDetail,type TraceDetailEntry} from '../src/client/trace';
@@ -98,6 +98,20 @@ it.each(['absent','unavailable'] as const)('keeps proven Schema %s distinct with
 it('does not overwrite current live lifecycle with durable-only content-head state',()=>{
  const record=row();record.state='running';const durable={...record,state:'incomplete' as const};const page=toolPage(checkpoint(snapshot()).read_cut,durable);
  render(<TrajectoryInspector {...props(record)} detailPage={page}/>);expect(screen.getByText('Pending')).toBeTruthy();expect(screen.queryByText('Incomplete')).toBeNull();
+});
+it('keeps a programmatic Workflow tied to its parent occurrence and child sequence', () => {
+ const cut = checkpoint(snapshot()).read_cut;
+ const record = traceRecord(295, { kind: 'workflow', request: null });
+ const page = toolPage(cut, record);
+ const origin = { type: 'programmatic', attempt_id: 'attempt', parent: { assistant_message_id: 'message', block_index: 0 }, child_sequence: 1 };
+ const run = { conversation_id: cut.conversation_id, origin, invocation: '1' };
+ const content = { type: 'workflow', workflow_id: 'review', run_id: run };
+ page.items[0].value = { id: record.id, kind: record.kind, record, content };
+ expect(traceInspectionHead(page, record.id)?.content).toEqual(content);
+ for (const invalid of [{ parent: null }, { parent: { ...origin.parent, block_index: -1 } }, { child_sequence: 1.5 }, { attempt_id: '' }]) {
+   page.items[0].value = { id: record.id, kind: record.kind, record, content: { ...content, run_id: { ...run, origin: { ...origin, ...invalid } } } };
+   expect(() => traceInspectionHead(page, record.id)).toThrow('Original Workflow inspection head changed');
+ }
 });
 it('keeps original indexed Request headers separate and rejects a malformed Tool head',()=>{
  const cut=checkpoint(snapshot()).read_cut,record=row(),page=toolPage(cut,record);const requestPage={...page,items:[{...page.items[0],value:{id:record.id,kind:'request',request:{model:'original-model'}}}]};

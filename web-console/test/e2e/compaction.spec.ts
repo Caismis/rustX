@@ -13,6 +13,7 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     const draft = 'Draft survives native maintenance ' + 'Keep these additional historical facts. '.repeat(512);
+    let retainedCount = 0;
     let holdCompact = false;
     let failInput: 'messages' | 'block' | undefined;
     let releaseCompact: (() => void) | undefined;
@@ -33,6 +34,10 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       });
       server.onMessage(message => {
         const response = JSON.parse(String(message));
+        const batch = response.result?.page;
+        if (batch?.domain?.endsWith('.detail.request.messages') && batch.items[0]?.value?.compaction_summary) {
+          retainedCount = batch.items[0].value.retained_count;
+        }
         if (response.error?.data?.kind === 'request_capacity') {
           requestCapacityErrors.push({ method: methods.get(response.id), error: response.error });
         }
@@ -184,8 +189,12 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       const retryButton = page.getByRole('button', { name: copy('Retry loading details', '重新加载详情') });
       const retryInput = frozenInput.locator(retryButton);
       await expect(frozenInput).toContainText(copy('Request input unavailable', '无法读取本次输入'));
+      retainedCount = 0;
       await retryInput.click();
-      const history = frozenInput.getByText(copy('Retained history · 5', '保留的历史 · 5 条'), { exact: true });
+      await expect.poll(() => retainedCount).toBeGreaterThan(0);
+      const label = copy(`Retained history · ${retainedCount}`, `保留的历史 · ${retainedCount} 条`);
+      const retained = frozenInput.locator('details').filter({ has: page.getByText(label, { exact: true }) });
+      const history = retained.getByText(label, { exact: true });
       await expect(history).toBeVisible();
       await expect(frozenInput.locator('[data-input-role="tool"]')).toHaveCount(0);
       failInput = 'block';
@@ -195,7 +204,8 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       const failedOrdinal = await frozenInput.locator('[data-input-ordinal]').filter({ has: retryButton }).getAttribute('data-input-ordinal');
       await retryInput.click();
       await expect(retryInput).toHaveCount(0);
-      await expect(frozenInput.locator('[data-input-role="tool"]')).toContainText(
+      await expect(retained.locator('[data-input-ordinal]')).toHaveCount(retainedCount);
+      await expect(retained.locator('[data-input-role="tool"]')).toContainText(
         JSON.stringify({ answers: [{ id: 'continuation', selected: ['Continue'] }] }),
       );
       await expect(frozenInput.locator(`[data-input-ordinal="${failedOrdinal}"]`)).toContainText('Continue after compaction?');

@@ -28,7 +28,10 @@ impl SessionRuntimeManager {
         let status = Arc::downgrade(&self.status);
         FleetObserver(Some(Arc::new(move |session, id, detail| {
             let registry = registry.upgrade()?;
-            let observation = status.upgrade()?.capture(&registry, id).ok()?;
+            let observation = status
+                .upgrade()?
+                .capture(&registry, id, StatusRead::Immediate)
+                .ok()?;
             if !detail || observation.status == ThreadRuntimeStatus::NotLoaded {
                 return Some((observation.status, None));
             }
@@ -75,6 +78,11 @@ pub(crate) struct ThreadStatusObservation {
 pub(crate) enum ThreadStatusEvent {
     Changed(ThreadStatusObservation),
     ResyncRequired,
+}
+#[derive(Clone, Copy)]
+pub(crate) enum StatusRead {
+    Immediate,
+    AfterCommit,
 }
 #[derive(Debug, Default)]
 struct Projection {
@@ -164,6 +172,7 @@ impl StatusPublisher {
         &self,
         registry: &RuntimeRegistry,
         id: &ConversationId,
+        read: StatusRead,
     ) -> Result<ThreadStatusObservation, super::RuntimeManagerError> {
         for _ in 0..2 {
             let candidate = {
@@ -173,12 +182,23 @@ impl StatusPublisher {
                     _ => None,
                 }
             };
-            let capture_guard = candidate
-                .as_ref()
-                .and_then(|resident| resident.status_read.try_lock().ok());
-            let activity = capture_guard
-                .as_ref()
-                .and_then(|_| candidate.as_ref()?.try_observation_runtime()?.activity());
+            let capture_guard = candidate.as_ref().and_then(|resident| match read {
+                StatusRead::Immediate => resident.status_read.try_lock().ok(),
+                StatusRead::AfterCommit => Some(resident.status_read.blocking_lock()),
+            });
+            let activity = capture_guard.as_ref().and_then(|_| {
+                let resident = candidate.as_ref()?;
+                match read {
+                    StatusRead::Immediate => resident.try_observation_runtime()?.activity(),
+                    StatusRead::AfterCommit => {
+                        let runtime = resident.shutdown_runtime()?;
+                        runtime.activity().or_else(|| {
+                            runtime.wait_activity_ready();
+                            runtime.activity()
+                        })
+                    }
+                }
+            });
             let registry = registry.0.lock().expect("registry mutex");
             let (status, incarnation) = match (registry.entries.get(id), candidate.as_ref()) {
                 (Some(Entry::Loaded(current)), Some(observed))
@@ -370,7 +390,11 @@ impl SessionRuntimeManager {
                 let id = runtime.identity.conversation_id().clone();
                 drop(runtime);
                 let publisher = status.clone();
-                match tokio::task::spawn_blocking(move || publisher.capture(&registry, &id)).await {
+                match tokio::task::spawn_blocking(move || {
+                    publisher.capture(&registry, &id, StatusRead::Immediate)
+                })
+                .await
+                {
                     Err(_) => return,
                     Ok(Err(_)) => {
                         #[cfg(test)]
@@ -403,6 +427,17 @@ impl SessionRuntimeManager {
             }
         })
     }
+    pub(crate) async fn thread_status(
+        &self,
+        id: ConversationId,
+        read: StatusRead,
+    ) -> Result<ThreadStatusObservation, super::RuntimeManagerError> {
+        let registry = self.registry.clone();
+        let status = self.status.clone();
+        tokio::task::spawn_blocking(move || status.capture(&registry, &id, read))
+            .await
+            .map_err(super::error)?
+    }
     async fn capture_thread_statuses(
         &self,
         ids: Vec<ConversationId>,
@@ -417,7 +452,7 @@ impl SessionRuntimeManager {
         let status = self.status.clone();
         tokio::task::spawn_blocking(move || {
             ids.into_iter()
-                .map(|id| status.capture(&registry, &id))
+                .map(|id| status.capture(&registry, &id, StatusRead::Immediate))
                 .collect()
         })
         .await

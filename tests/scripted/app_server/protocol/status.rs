@@ -270,6 +270,44 @@ async fn thread_status_busy_metadata_lock_recovers_without_a_semantic_wake() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thread_status_after_rename_waits_for_an_in_progress_observation() {
+    bounded(async {
+        let f = Fixture::with_session_count(None, 1).await;
+        let id = f.id(0).await;
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let managed = f.load(0).await.unwrap().unwrap();
+        let resident = managed.resident.upgrade().unwrap();
+        let reading = resident.status_read.lock().await;
+        let rename = call(
+            &connection,
+            705,
+            Method::ThreadName {
+                thread_id: id.clone(),
+                name: Some("Committed".into()),
+            },
+        );
+        tokio::pin!(rename);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut rename)
+                .await
+                .is_err()
+        );
+        drop(reading);
+        let MethodResult::Thread { thread } = rename.await else {
+            panic!("rename")
+        };
+        assert_eq!(thread.id, id);
+        assert_eq!(thread.name.as_deref(), Some("Committed"));
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        drop(resident);
+        drop(managed);
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unload_waits_for_native_status_recovery_to_release_the_writer() {
     bounded(async {
         let f = Fixture::with_session_count(None, 1).await;

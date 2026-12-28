@@ -66,6 +66,9 @@ export function traceInspectionHead(page:CheckpointPage,recordId:string):TraceIn
   const run=content.run_id;
   if(!object(run)||typeof run.conversation_id!=='string'||!run.conversation_id||!object(run.origin)||!count(run.invocation)
    ||!(run.origin.type==='tool'&&typeof run.origin.attempt_id==='string'&&run.origin.attempt_id.length>0
+    ||run.origin.type==='programmatic'&&typeof run.origin.attempt_id==='string'&&run.origin.attempt_id.length>0
+     &&object(run.origin.parent)&&typeof run.origin.parent.assistant_message_id==='string'&&run.origin.parent.assistant_message_id.length>0
+     &&coordinate(run.origin.parent.block_index)&&coordinate(run.origin.child_sequence)
     ||run.origin.type==='scheduled'&&typeof run.origin.start_id==='string'&&run.origin.start_id.length>0)
    ||typeof content.workflow_id!=='string'||!content.workflow_id)throw Error('Original Workflow inspection head changed.');
  }

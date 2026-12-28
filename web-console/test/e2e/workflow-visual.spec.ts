@@ -125,7 +125,9 @@ test('adds parallel next nodes from the inspector and keeps every existing conne
     await panel(page).getByRole('button', { name: 'Add condition', exact: true }).click();
     await page.getByRole('dialog', { name: 'Choose a variable' }).getByRole('button', { name: /^args \/ flag ·/ }).click();
     await chooseExistingNext(page, 'done', 'IF'); await chooseExistingNext(page, 'done', 'ELSE');
-    await expect(page.getByRole('button', { name: 'Checklist', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Checklist (2)', exact: true }).click();
+    await expect(page.getByText('The workflow will expire before this Review can take its timeout branch.', { exact: true })).toHaveCount(2);
+    await page.keyboard.press('Escape');
     await saveFile(page);
     const saved = parse(readFileSync(file, 'utf8'));
     expect(saved.block).not.toHaveProperty('entry'); expect(saved.block.nodes.start.type).toBe('start');

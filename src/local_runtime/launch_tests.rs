@@ -2818,7 +2818,7 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
     );
     assert!(matches!(
         facts.workflows.values().next().unwrap(),
-        WorkflowInspection::Disabled(_)
+        WorkflowInspection::Unprepared(reasons) if reasons.len() == 1 && reasons[0].path == "block.nodes.inspect.selector"
     ));
     let named = &facts.agents[&crate::runtime::subagent::SubagentName::parse("reviewer").unwrap()];
     assert!(named.tools.iter().any(|tool| tool.name == "read"));

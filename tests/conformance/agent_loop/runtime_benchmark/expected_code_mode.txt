@@ -5,4 +5,5 @@ Namespaces
 - goal — Manage the active conversation goal.
 - jobs — Inspect and control background jobs.
 - scheduler — Manage scheduled tasks.
+- session — Find local sessions, send messages or read recent final answers.
 - todo — Track the current task list.

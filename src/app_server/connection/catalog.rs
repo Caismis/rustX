@@ -3,6 +3,7 @@ use crate::app_server::host::ServerOperation;
 use crate::app_server::protocol::{ErrorData, Method, MethodResult, RpcError};
 use crate::app_server::rpc_error::{domain, manager_error, rpc_error, session_error};
 use crate::local_runtime::session_controller::SessionController;
+use crate::local_runtime::session_runtime_manager::status::StatusRead;
 
 impl AppServerConnection {
     #[allow(clippy::too_many_lines)]
@@ -42,6 +43,7 @@ impl AppServerConnection {
                     thread: crate::app_server::thread_status::Thread::project(
                         metadata,
                         self.host.manager(),
+                        StatusRead::Immediate,
                     )
                     .await?,
                 })
@@ -88,6 +90,7 @@ impl AppServerConnection {
                     thread: crate::app_server::thread_status::Thread::project(
                         metadata,
                         self.host.manager(),
+                        StatusRead::AfterCommit,
                     )
                     .await
                     .map_err(|_| domain(ErrorData::OutcomeUnknown))?,
@@ -110,7 +113,9 @@ impl AppServerConnection {
                             .map_err(manager_error)?;
                         Ok(MethodResult::Thread {
                             thread: crate::app_server::thread_status::Thread::project(
-                                metadata, &manager,
+                                metadata,
+                                &manager,
+                                StatusRead::AfterCommit,
                             )
                             .await
                             .map_err(|_| domain(ErrorData::OutcomeUnknown))?,
@@ -560,6 +565,7 @@ pub(super) async fn transition(
                 .await
                 .map_err(|_| domain(ErrorData::OutcomeUnknown))?,
             manager,
+            StatusRead::AfterCommit,
         )
         .await
         .map_err(|_| domain(ErrorData::OutcomeUnknown))?,
