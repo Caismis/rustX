@@ -7,6 +7,7 @@ import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconAgentPresetOutline16, IconContextInjectionOutline16, IconApiOutline14, IconChevronDownOutline14, IconClockOutline16 } from '../../presentation/primitives/icons';
 import { PeerActions, PeerId } from './PeerSession';
 import { Content } from './Message';
+import { agentName, childSettlement } from './subagent-state';
 import { useSubagents } from './subagent-context';
 import { toolCss } from '../../presentation/agent/toolCss';
 import { backgroundNotice } from '../../bindings/jobs';
@@ -40,31 +41,36 @@ function TurnTrigger({ title, icon, time, children }: {
   </section>;
 }
 
-export function InboundDisclosure({ source, label, inbound, time, preview, children }: {
-  source: string; label?: string; inbound?: Receipt; time?: string | null; preview?: string; children: ReactNode;
+export function InboundDisclosure({ source, messageId, sender, label, inbound, time, preview, children }: {
+  source: string; messageId?: string | null; sender?: string | null; label?: string; inbound?: Receipt; time?: string | null; preview?: string; children: ReactNode;
 }) {
   const tx = useTranslation(), [expanded, setExpanded] = useState(false);
+  const scope = useSubagents();
+  const child = inbound && messageId && (source === 'agent' || source === 'runtime')
+    ? childSettlement(tx, scope?.agents ?? [], messageId, sender ?? undefined) : undefined;
   const name = label ?? (source === 'agent' ? tx('common:subagents.list')
     : source === 'runtime' || source === 'fleet' || source === 'external_system' ? tx(`agent:source.${source}`) : tx('agent:message.context'));
   const icon = source === 'job' ? <IconApiOutline14/> : inbound?.trigger === 'scheduled_prompt' ? <IconClockOutline16 size={14}/> : <IconAgentPresetOutline16 size={14}/>;
   // A producer can steer execution without speaking as the user.
   const delivery = inboundDelivery(inbound);
+  const body = child ? <><div className="mb-1">{child.name}</div>{children}</> : children;
+  const summary = child ? `${child.name} · ${child.title}` : preview;
   if (inbound && !inbound.followup) return <div className="min-w-0 text-muted-foreground" data-inbound-source={source} data-inbound-trigger={inbound?.trigger} data-inbound-delivery={delivery}>
     <DisclosureRow className="data-[open]:pb-1" icon={<IconContextInjectionOutline16 size={14}/>}
       title={tx('agent:agent-status.context-injection')} open={expanded} expandable expandOnRowClick keepContentWhenOpen
       onToggle={() => setExpanded(value => !value)}
       collapsedContent={<>
         <span className={`${blockCss.separator} opacity-60`} aria-hidden/>
-        <span className="min-w-0 truncate">{source === 'job' ? 'tool-jobs' : name}</span>
-        {preview && <><span className={blockCss.separator} aria-hidden/><span className={blockCss.summary}>{preview}</span></>}
+        <span className="min-w-0 truncate">{child ? 'subagent-settled' : source === 'job' ? 'tool-jobs' : name}</span>
+        {summary && <><span className={blockCss.separator} aria-hidden/><span className={blockCss.summary}>{summary}</span></>}
       </>}>
-      <div data-injection-body className={`${blockCss.injection} ${blockCss.code} whitespace-pre-wrap`}><div className="text-tool-foreground">{children}</div></div>
+      <div data-injection-body className={`${blockCss.injection} ${blockCss.code} whitespace-pre-wrap`}><div className="text-tool-foreground">{body}</div></div>
     </DisclosureRow>
   </div>;
   if (inbound) return <div className="min-w-0" data-inbound-source={source} data-inbound-trigger={inbound.trigger} data-inbound-delivery={delivery}>
-    <TurnTrigger title={source === 'job' ? tx('inbound:jobUpdate') : tx('inbound:started', { source: name })} icon={icon} time={time}>
-      {inbound.trigger === 'actionable' && <div>{triggerLabel(tx, inbound.trigger)}</div>}
-      {children}
+    <TurnTrigger title={child?.title ?? (source === 'job' ? tx('inbound:jobUpdate') : tx('inbound:started', { source: name }))} icon={icon} time={time}>
+      {!child && inbound.trigger === 'actionable' && <div>{triggerLabel(tx, inbound.trigger)}</div>}
+      {body}
     </TurnTrigger>
   </div>;
   return <div className="min-w-0 text-muted-foreground" data-inbound-source={source}>
@@ -106,14 +112,14 @@ export function InboundMessage({ message, inbound, label: sourceName }: { label?
   }
   const agentId = typeof message.source === 'object' && 'agent' in message.source ? message.source.agent.agent_id : undefined;
   const agent = scope?.agents.find(agent => agent.agent_id === agentId);
-  const title = sourceName ?? (agentId ? tx('common:subagents.message', { name: agent?.title ?? agentId }) : label);
+  const title = sourceName ?? (agentId ? tx('common:subagents.message', { name: agent ? agentName(agent) : agentId }) : label);
   const text = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n');
   if (typeof message.source === 'object' && 'session' in message.source) {
     return <PeerMessage inbound={inbound} time={message.timestamp} peer={message.source.session} messageId={message.id} preview={text}>
       <Content messageId={message.id} blocks={message.content} markdown/>
     </PeerMessage>;
   }
-  return <InboundDisclosure source={agentId ? 'agent' : 'context'} label={title} inbound={inbound} time={message.timestamp} preview={text}>
+  return <InboundDisclosure source={agentId ? 'agent' : message.source === 'runtime' ? 'runtime' : 'context'} messageId={message.id} sender={agentId} label={title} inbound={inbound} time={message.timestamp} preview={text}>
     {inbound ? <Content messageId={message.id} blocks={message.content}/>
       : <div className={blockCss.panel}><Content messageId={message.id} blocks={message.content} markdown/></div>}
   </InboundDisclosure>;

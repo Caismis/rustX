@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest';
 import type { AssistantContentBlock, ForegroundToolExecution, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v106';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
-import { stepGroups } from '../src/bindings/step-groups';
+import { stepActivity, stepGroups } from '../src/bindings/step-groups';
 import { localeController } from '../src/locale/controller';
 import { conversationPreferences } from '../src/app/conversation-preferences';
 import { Server, snapshot } from './fixture';
@@ -330,4 +330,13 @@ it.each(['information', 'continuation', 'actionable'] as const)('folds %s betwee
   expect(stepGroups([first, receipt, { ...next, turn_process: { ...process, attempt_id: 'other' } }], () => true).has('2')).toBe(false);
   const queued = { ...receipt, inbound: { trigger, followup: true } };
   expect(stepGroups([first, queued, next], () => true).has('2')).toBe(false);
+});
+
+it('describes only fully observed agent-only Code Mode runs as subagent work', () => {
+  const spawn = { sequence: 1, tool_id: 'tool-agent__spawn', name: 'agent__spawn', state: { type: 'running' as const } };
+  const read = { ...spawn, sequence: 2, tool_id: 'tool-read', name: 'read' };
+  expect(stepActivity('codemode', { total: 1, children: [spawn] })).toBe('subagents');
+  expect(stepActivity('codemode', { total: 2, children: [spawn] })).toBe('tools');
+  expect(stepActivity('codemode', { total: 2, children: [spawn, read] })).toBe('tools');
+  expect(stepActivity('codemode', { total: 0, children: [] })).toBe('tools');
 });

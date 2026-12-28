@@ -5,7 +5,7 @@ import { StateDot } from '../../presentation/primitives/StateDot';
 import { Tooltip } from '../../presentation/primitives/Tooltip';
 import { IconChevronDownOutline14, IconChevronRightOutline14, IconChevronUpOutline14 } from '../../presentation/primitives/icons';
 import { useSubagents } from './subagent-context';
-import { agentDot, agentRunning, agentStatus } from './subagent-state';
+import { agentName, agentDot, agentRunning, agentStatus } from './subagent-state';
 import { blockCss } from '../../presentation/agent/blockCss';
 import css from './SessionPanelSubagents.module.css';
 
@@ -72,7 +72,7 @@ export function SubagentsSection({ sessionId, onOpened }: { sessionId: string; o
             type="button"
             data-row-part="body"
             aria-current={scope.selected?.agent_id === agent.agent_id || undefined}
-            aria-label={`${agent.title} ${agentStatus(agent, tx)}`}
+            aria-label={`${agentName(agent)} ${agentStatus(agent, tx)}`}
             onClick={() => {
               scope.open(agent.agent_id);
               onOpened?.();
@@ -81,15 +81,15 @@ export function SubagentsSection({ sessionId, onOpened }: { sessionId: string; o
             <span data-row-part="icon">
               <StateDot state={agentDot(agent)} size={14} />
             </span>
-            <span data-row-part="content" className={blockCss.summary} title={agent.title}>{agent.title}</span>
+            <span data-row-part="content" className={blockCss.summary} title={agent.title}>{agentName(agent)}</span>
             <span className={`${blockCss.caption} ${css.rowStatus}`}>{agentStatus(agent, tx)}</span>
           </button>
           {scope.openAside && (
-            <Tooltip label={tx('common:subagents.open-aside', { name: agent.title })} side="bottom" delayMs={500}>
+            <Tooltip label={tx('common:subagents.open-aside', { name: agentName(agent) })} side="bottom" delayMs={500}>
               <button
                 type="button"
                 className={css.asideButton}
-                aria-label={tx('common:subagents.open-aside', { name: agent.title })}
+                aria-label={tx('common:subagents.open-aside', { name: agentName(agent) })}
                 onClick={event => {
                   event.stopPropagation();
                   scope.openAside?.(agent.agent_id);

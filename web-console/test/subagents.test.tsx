@@ -590,3 +590,33 @@ it('counts only confirmed successful roots and preserves waiting reasons when op
   fireEvent.click(ui.getByRole('button', { name: 'Review Waiting for approval' }));
   expect(open).toHaveBeenCalledExactlyOnceWith('waiting');
 });
+
+it.each([
+  ['succeeded', 'Subagent completed the task'],
+  ['cancelled', 'Subagent task stopped'],
+  ['failed', 'Subagent failed'],
+  ['timed_out', 'Subagent timed out'],
+  ['limit_exceeded', 'Subagent reached its limit'],
+  ['interrupted', 'Subagent interrupted'],
+] as const)('labels a %s terminal report in both delivery positions', (state, title) => {
+  const child = { ...agent, activation_state: state, title: 'Check build: run a very long task with private details' };
+  const message: MessageBlock = { ...report, id: 'subagent-activation-terminal', source: state === 'succeeded' ? report.source : 'runtime' };
+  const draw = (followup: boolean, activation = 'activation') =>
+    <SubagentContext value={{ client: {} as never, agents: [{ ...child, activation_id: activation }], open: vi.fn(), close: vi.fn(), opened: [], metrics: {}, metricErrors: {} }}>
+      <Message message={message} inbound={{ trigger: 'actionable', followup }}/>
+    </SubagentContext>;
+  const ui = render(draw(false));
+  expect(ui.container.textContent).toContain('subagent-settled');
+  expect(ui.container.textContent).toContain('Check build');
+  expect(ui.container.textContent).not.toContain('private details');
+  expect(ui.container.querySelector('[data-turn-trigger]')).toBeNull();
+  fireEvent.click(ui.getByRole('button', { expanded: false }));
+  expect(ui.container.querySelector('[data-injection-body]')?.textContent).toContain('Research result');
+  ui.rerender(draw(true));
+  fireEvent.click(ui.getByRole('button', { name: title }));
+  expect(ui.container.textContent).toContain('Check build');
+  expect(ui.container.textContent).toContain('Research result');
+  expect(ui.container.textContent).not.toContain('Action required');
+  ui.rerender(draw(true, 'later'));
+  expect(ui.getByRole('button', { name: state === 'succeeded' ? title : 'Subagent task ended' })).toBeTruthy();
+});

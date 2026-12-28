@@ -435,7 +435,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   const liveGroup = (tools: readonly ForegroundToolExecution[], reasoning?: string) => {
     if (!liveAttempt) return {};
     const active = tools.filter(tool => tool.state.type !== 'settled').at(-1);
-    const kind: StepActivity | 'thinking' = active ? stepActivity(active.name) : 'thinking';
+    const kind: StepActivity | 'thinking' = active ? stepActivity(active.name, active.code_mode) : 'thinking';
     return {
       running: true,
       liveActivity: kind,
@@ -865,7 +865,7 @@ function DescriptorContent({ descriptor, stopped, editor, actions }: { descripto
       <BlockPages pages={native.pages}/>
     </>;
     if (descriptor.peer) return <PeerMessage inbound={descriptor.inbound} peer={descriptor.peer} messageId={descriptor.identity}>{content}</PeerMessage>;
-    const disclosure = <InboundDisclosure source={descriptor.source_label} inbound={descriptor.inbound} label={label}>{content}</InboundDisclosure>;
+    const disclosure = <InboundDisclosure messageId={descriptor.identity} sender={descriptor.agent_id} source={descriptor.source_label} inbound={descriptor.inbound} label={label}>{content}</InboundDisclosure>;
     return parent ? <article aria-label={tx('common:subagents.parent-message')}>
       {disclosure}
       {source && hasBlocks && <CopyMessage text={current => originalMessageText(source, request, current)}/>}

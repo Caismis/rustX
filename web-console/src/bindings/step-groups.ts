@@ -1,5 +1,5 @@
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { AssistantContentBlock, InFlightBlock, MessageBlock, RuntimeClientTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v106';
+import type { CodeModeObservation, AssistantContentBlock, InFlightBlock, MessageBlock, RuntimeClientTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v106';
 import type { StepActivity, StepCounts } from '../presentation/agent/StepGroup';
 
 /** One member of a step group: an Assistant message's listed blocks, or a whole bodied entry. */
@@ -30,7 +30,9 @@ export const stepMemberKey = (member: StepMember) => 'head' in member ? messageS
 export type StepPiece = { readonly kind: 'reply'; readonly blocks: readonly number[] } | { readonly kind: 'group'; readonly group: StepGroup };
 
 /** Harness's tool-name classification, over rustX's native Tool names. */
-export function stepActivity(name: string): StepActivity {
+export function stepActivity(name: string, run?: CodeModeObservation | null): StepActivity {
+  if (run && run.total > 0 && run.children.length === run.total
+    && run.children.every(child => child.tool_id.startsWith('tool-agent__'))) return 'subagents';
   if (name === 'read') return 'read';
   if (name === 'grep' || name === 'find' || name === 'ls') return 'search';
   if (name === 'write') return 'write';
@@ -154,7 +156,12 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
     if (message.role !== 'assistant') { flush(); pieces.delete(entry.cursor); continue; }
     message.content.forEach((block, index) => {
       if (block.type === 'reasoning') { if (block.text?.trim() || hasDeferredText(message.id, index, block.text ?? '')) add(entry, seat, index); return; }
-      if (block.type === 'tool_call') { add(entry, seat, index); pending!.calls.set(block.id, stepActivity(block.name)); return; }
+      if (block.type === 'tool_call') {
+        add(entry, seat, index);
+        const run = block.name === 'codemode' ? entry.tool_calls?.find(tool => tool.block_index === index && tool.call_id === block.id)?.code_mode : undefined;
+        pending!.calls.set(block.id, stepActivity(block.name, run));
+        return;
+      }
       if (block.type === 'text' && !block.text.trim() && !hasDeferredText(message.id, index, block.text)) return;
       flush();
       const reply = seat.at(-1);

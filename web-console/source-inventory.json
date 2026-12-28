@@ -635,7 +635,7 @@
       ],
       "excluded_dependencies": [],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "local_sha256": "6b35371f961a176bed457734dfc3e781cbaed1bb81aa946e93282906fbdef663",
+      "local_sha256": "80aff5bf4cfab2f1b86d3dc5ceedfe7f761c241972714ea80c206c9aed433772",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-subagent/src/client/SubagentHeaderLineage.tsx",
@@ -694,7 +694,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "bb5e3765e4abd08d471cdeebaae68dc4971c44b6eb8e87d68ac2f773f7045e4a"
+      "local_sha256": "9f701c629fd6ef0b4759ce22203a1ee6bd8db7693e0e0772b0cc95147e3d1e2d"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
