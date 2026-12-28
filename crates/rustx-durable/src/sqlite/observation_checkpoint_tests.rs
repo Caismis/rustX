@@ -159,7 +159,7 @@ fn boundary_failure(target: usize) -> Option<String> {
             return Some("deferred message descriptor has no value".into());
         };
         let descriptor: RuntimeClientMessageDescriptor =
-            crate::observation::bounded::decode_domain_value(value.clone()).unwrap();
+            serde_json::from_value(value.clone()).unwrap();
         let descriptor_blocks = descriptor.collections.iter().any(|frontier| {
             frontier.domain.ends_with(".blocks") || frontier.domain == "display/content"
         });

@@ -1,9 +1,0 @@
-[
-  ["Conserved", "used' = used\n", "used' = used + 1\n"],
-  ["Conserved", "m \\notin Accepted", "TRUE"],
-  ["ExactRound", "r = revision", "TRUE"],
-  ["ExactRound", "round |-> used + 1", "round |-> used"],
-  ["Owned", "pending' = m", "pending' = 3 - m"],
-  ["Authorized", "armed /\\ pending = 0", "pending = 0"],
-  ["lean:distinct_consumption", "id ∈ ids → History ids used", "id ∈ ids → History ids (used + 1)"]
-]

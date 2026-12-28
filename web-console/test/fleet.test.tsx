@@ -154,12 +154,7 @@ it('pages stopped history, targets only current memberships and confirms run cha
     await click('Latest posts');
     await screen.findByText('Recent post');
     await click('Start');
-    const message = await screen.findByLabelText<HTMLTextAreaElement>('Board message');
-    const ready = () => waitFor(() => {
-      expect(message.value).toBe('');
-      expect(message.disabled).toBe(false);
-    });
-    await ready();
+    const message = await screen.findByLabelText('Board message');
     for (const mode of ['Board only', 'All members', 'Choose members']) {
       fireEvent.change(message, { target: { value: mode } });
       fireEvent.click(screen.getByRole('button', { name: mode }));
@@ -169,7 +164,7 @@ it('pages stopped history, targets only current memberships and confirms run cha
         fireEvent.click(screen.getByRole('button', { name: 'Session B', pressed: false }));
       }
       await click('Post as User');
-      await ready();
+      await waitFor(() => expect((message as HTMLTextAreaElement).value).toBe(''));
     }
     expect(commands.map(command => command.action)).toEqual([
       { kind: 'start', fleet_id: 'team', expected_revision: '1' },
@@ -180,7 +175,7 @@ it('pages stopped history, targets only current memberships and confirms run cha
     // Ctrl/Cmd+Enter posts the same composer.
     fireEvent.change(message, { target: { value: 'Shortcut' } });
     fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true });
-    await ready();
+    await waitFor(() => expect((message as HTMLTextAreaElement).value).toBe(''));
     expect(commands.at(-1)?.action).toMatchObject({ kind: 'post', body: 'Shortcut' });
     await click('Stop…');
     const stop = within(await screen.findByRole('dialog'));

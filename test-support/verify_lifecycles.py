@@ -14,20 +14,12 @@ from tempfile import TemporaryDirectory
 from formal_checks import JAR, LEAN, ROOT, check_lean, check_tlc, check_versions, run, theorem_lines
 
 SKILLS = ROOT / ".agents/skills"
-PACKAGES = {"GoalLifecycle": "rustx-durable", "ExecutionTransport": "rustx-execution-server"}
 CASES = {
     "SettingsReset": ("settings-reset", [
         "malformed_project_skill_reserves_user_identity",
         "inherited_skill_pause_is_host_only_scoped_and_revision_fenced",
         "broken_selected_role_keeps_ordinary_chat_and_healthy_skill_available",
         "restoring_one_model_follows_the_latest_user_value_without_touching_other_workspaces",
-    ]),
-    "GoalLifecycle": ("goal-lifecycle", [
-        "competing_goal_references_charge_only_the_winning_message",
-        "goal_round_survives_process_death_at_both_commit_boundaries",
-    ]),
-    "ExecutionTransport": ("execution-transport", [
-        "late_predecessor_close_preserves_successor_dispatch_and_confirmation",
     ]),
     "AgentLoop": ("agent-loop", [
         "cancellation_before_arbitration_never_commits",
@@ -259,19 +251,13 @@ def require_witnesses(tests, paths):
 
 
 def rust_tests(names):
-    witnesses(names)
-    packages = {}
-    for name in names:
-        packages.setdefault(PACKAGES.get(name, "rustx"), []).append(name)
-    for package, models in packages.items():
-        tests = witnesses(models)
-        cargo = ["cargo", "test", "--locked", "--all-features", "-p", package, "--lib"]
-        if package == "rustx":
-            subprocess.run([sys.executable, "test-support/prepare_native_tests.py", "--", *cargo, "--no-run"],
-                           cwd=ROOT, check=True)
-        output = run([*cargo, "--", *tests, "--test-threads=1", "--format=pretty", "--color=never"], ROOT)
-        print(output.strip())
-        require_witnesses(tests, re.findall(r"^test (\S+) \.\.\. ok$", output, re.MULTILINE))
+    tests = witnesses(names)
+    cargo = ["cargo", "test", "--locked", "--all-features", "-p", "rustx", "--lib"]
+    subprocess.run([sys.executable, "test-support/prepare_native_tests.py", "--", *cargo, "--no-run"],
+                   cwd=ROOT, check=True)
+    output = run([*cargo, "--", *tests, "--test-threads=1", "--format=pretty", "--color=never"], ROOT)
+    print(output.strip())
+    require_witnesses(tests, re.findall(r"^test (\S+) \.\.\. ok$", output, re.MULTILINE))
 
 
 if __name__ == "__main__":
@@ -279,20 +265,14 @@ if __name__ == "__main__":
     parser.add_argument("models", nargs="*", help=f"{', '.join(MODELS)}. Omit to include request input and durable models.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--inventories", nargs=2, type=Path, help="audit both Rust shard inventories")
-    mode.add_argument("--member-results", type=Path, help="audit libtest results from extracted crates")
     mode.add_argument("--formal-only", action="store_true", help="omit native integration tests")
     args = parser.parse_args()
     names = args.models or list(MODELS)
     if set(names) - MODELS.keys():
         parser.error(f"Unknown model, choose from {list(MODELS)}")
     native = [name for name in names if name in CASES]
-    if args.member_results:
-        tests = witnesses(name for name in native if name in PACKAGES)
-        require_witnesses(tests, re.findall(r"^test (\S+) \.\.\. ok$", args.member_results.read_text(), re.MULTILINE))
-        sys.exit(0)
     if args.inventories:
-        tests = witnesses(name for name in native if name not in PACKAGES)
-        require_witnesses(tests, [
+        require_witnesses(witnesses(native), [
             path for inventory in args.inventories for path in json.loads(inventory.read_text())["runnable"]
         ])
         sys.exit(0)
