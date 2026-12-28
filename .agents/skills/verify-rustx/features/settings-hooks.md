@@ -1,35 +1,16 @@
-# Settings and Hooks configuration
+# Settings and Hooks
 
-Settings and Hooks configuration lets users navigate User (global) and Workspace CFG3 settings, edit structured configuration units (Agent, Models, Tools & Permissions, Extensions, Advanced), inspect the read-only Hooks catalog, save through revision-fenced CAS writes, and verify state consistency after reopening.
+Open global Settings from the primary rail. For Workspace settings, return Home, hover `Select Workspace Workspace A`, open `Workspace actions for Workspace A` and choose `Workspace settings`.
 
-## Sub-features
+## Verify Workspace instructions
 
-- `settings-nav`: enter Global Settings from the primary rail (`Settings`) and Workspace Settings from `Workspace actions for <label>` -> `Workspace settings`.
-- `settings-read-edit-save`: toggle `Follow global settings`, modify an Agent/Tools/Extensions setting, wait for CAS commit settlement, and verify `rustx.toml` on disk.
-- `settings-reopen-consistency`: navigate away (`Home`), reload/reconnect, reopen the same Settings page, and verify the persisted value renders unchanged.
-- `hooks-catalog`: open `Hooks` from the primary navigation rail, switch `User` / `Workspace` scope, and verify configured hook rules or empty/diagnostic states render strictly read-only.
+1. Launch `web_config_repair`, run doctor and replace the invalid `<workspaceA>/rustx.toml` with `# Workspace A`. Leave it invalid only when testing source repair.
+2. Connect to the App Server and open Workspace A settings. Select `Agent` in Settings pages or use the page menu on narrow screens.
+3. Fill the textbox in `form[name="Workspace instructions"]` with `Check workspace changes.`. Click the page footer Save and wait for it to become disabled. Check that `<workspaceA>/AGENTS.md` contains the exact text.
+4. Return Home, reload, reconnect and reopen the same form. Check the saved value. Capture the form before and after reload.
 
-## How to get to it (user POV)
+The Agent page writes instructions directly. On pages with `Follow global settings`, switching it off opens the editor. Save commits the overrides. Restoring inheritance asks for confirmation before clearing them.
 
-- **Global Settings:** click `Settings` in the primary rail, then select a tab in `Settings pages` or use the `Settings page:` menu on narrow screens (`General`, `Models`, `Agent`, `Tools & Permissions`, `Extensions`, `Advanced`).
-- **Workspace Settings:** on `Home`, hover `Select Workspace Workspace A`, click `Workspace actions for Workspace A`, and choose `Workspace settings`.
-- **Hooks:** click `Hooks` in the primary navigation rail and select `User` in the `Resource scope` group. Workspace scope requires an active session.
+## Inspect Hooks
 
-## Driving it with Playwright
-
-Preconditions:
-
-- Stack launched via `scripts/launch.ts --scenario web_config_repair`.
-- `scripts/doctor.ts` exits `0`. Replace the deliberately invalid fixture `<workspaceA>/rustx.toml` with `# Workspace A` before opening Workspace Settings. Leaving the fixture unchanged exercises source repair.
-
-- **Open Workspace Settings.** Connect, return `Home`, hover `button[name="Select Workspace Workspace A"]`, click `button[name="Workspace actions for Workspace A"]`, click `menuitem[name="Workspace settings"]`. `region[name="Settings"]` becomes visible.
-- **Edit and commit a setting.** Select tab `Agent`, enable customization via `switch[name="Follow global settings"]`, then uncheck `switch[name="Automatically load project guidance"]` inside `form[name="Project guidance"]`. Click `Save` in `[data-settings-footer]` and wait for `button[aria-busy="false"]:disabled` on that Save control (`savePage`).
-- **Verify disk side effect and reopen consistency.** Read `<workspaceA>/rustx.toml` and assert `inherit = false` is persisted. Return `Home`, reload and reconnect, reopen `Workspace A` -> `Agent`, and confirm the switch remains unchecked.
-- **Inspect Hooks catalog.** Click `button[name="Hooks"]` in `navigation[name="Primary navigation"]`. Inside `region[name="Hooks"]`, click `button[name="User"]` and confirm either configured hook rule rows or `No hooks configured in this scope.` appears with zero write RPCs.
-- **Proof.** Capture screenshots of the saved Settings form, the reopened Settings form, and the Hooks page, plus the persisted `rustx.toml` snippet.
-
-## Gotchas
-
-- The inheritance switch commits immediately. Project guidance stays staged until page Save.
-- Clicking `Rescan configuration files` under `Advanced` triggers an authoritative reread that re-derives `Follow global settings`; wait for `[data-lifecycle="ready"]` before toggling customization.
-- Restoring workspace inheritance via `Follow global settings` prompts for explicit confirmation (`Clear workspace overrides`).
+Open `Hooks` in the primary rail. Click `Global` inside the Hooks region. Check the rules or `No hooks configured in this scope.` and capture the page. Browsing calls `hooks/list`. Watch for unexpected `hooks/write` requests. The page also supports editing rules, which requires a separate write test.

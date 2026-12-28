@@ -1,7 +1,8 @@
 #!/usr/bin/env -S node --experimental-transform-types
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { chooseWorkspace, connectRemote } from '../../../../web-console/test/e2e/shell-actions.ts';
+import { chooseWorkspace, connectRemote, openExistingSession } from '../../../../web-console/test/e2e/shell-actions.ts';
+import { AppServerHost } from '../../../../tui/src/app-server/host.ts';
 import { createRequire } from 'node:module';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -58,16 +59,24 @@ try {
   await connectRemote(page, state.endpoint, token);
   steps.push({ step: 'connect-remote', detail: `connected to ${state.endpoint}` });
   await chooseWorkspace(page, 'Workspace A');
+  const remote = await AppServerHost.connectRemote({ endpoint: state.endpoint, token });
+  let sessionId: string;
+  try {
+    sessionId = (await remote.createSession({ cwd: state.workspaceA })).session.id;
+    await remote.renameSession(sessionId, 'Native report');
+  } finally {
+    await remote.shutdown();
+  }
+  await openExistingSession(page, sessionId);
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
   await composer.fill('Write the native report file and summarize it.');
   await page.screenshot({ path: join(evidenceDir, '01-action-draft.png') });
   await page.getByRole('button', { name: 'Send', exact: true }).click();
-  steps.push({ step: 'send-message', detail: 'submitted prompt from draft composer in Workspace A' });
+  steps.push({ step: 'send-message', detail: 'submitted prompt in the named Workspace A session' });
 
   await page.getByText('Large write finished.', { exact: true }).waitFor({ state: 'visible', timeout: 30_000 });
   const sessionButton = page.locator('button[data-session-id][aria-current="page"]');
-  const sessionId = await sessionButton.getAttribute('data-session-id');
-  if (!sessionId) throw new Error('Expected active session ID in sidebar after first submit');
+  if (await sessionButton.getAttribute('data-session-id') !== sessionId) throw new Error('Expected the named session to remain active');
   steps.push({ step: 'settled-reply', detail: `sessionId=${sessionId}, final reply visible` });
 
   async function inspectWrite() {
@@ -97,6 +106,7 @@ try {
   const providerReport = await providerRes.json() as { requests?: unknown[] };
   writeFileSync(join(evidenceDir, 'provider-report.json'), JSON.stringify(providerReport, null, 2) + '\n', 'utf8');
 
+  const provider = await (await fetch(`${state.providerControl}/state`)).json() as { ok: boolean; stepsSettled: number };
   const writtenFile = join(state.workspaceA, 'large-write.md');
   const writtenExists = existsSync(writtenFile);
   const writtenText = writtenExists ? readFileSync(writtenFile, 'utf8') : '';
@@ -107,8 +117,8 @@ try {
 
   const catalogPath = join(state.runtimeRoot, 'sessions/catalog.json');
   const catalog = existsSync(catalogPath) ? JSON.parse(readFileSync(catalogPath, 'utf8')) : null;
-  const sessionDir = join(state.runtimeRoot, 'sessions');
-  const dbFiles = existsSync(sessionDir) ? readdirSync(sessionDir).filter(f => f.includes(sessionId)) : [];
+  const database = join(state.runtimeRoot, 'sessions', sessionId, 'store.sqlite');
+  const storage = statSync(database, { throwIfNoEntry: false });
 
   const sideEffects = {
     sessionId,
@@ -118,7 +128,10 @@ try {
     writtenLines,
     matchesExpectedReport: writtenText === expectedText,
     catalogHasSession: Boolean(catalog?.sessions?.[sessionId]),
-    sessionStorageEntries: dbFiles,
+    sessionDatabase: database,
+    databaseBytes: storage?.isFile() ? storage.size : 0,
+    settledRequests: provider.stepsSettled,
+    providerOk: provider.ok,
     providerRequestCount: Array.isArray(providerReport.requests) ? providerReport.requests.length : 0,
     consoleErrors,
   };
@@ -129,6 +142,10 @@ try {
   }
   if (!sideEffects.catalogHasSession) {
     throw new Error(`Expected session ${sessionId} in ${catalogPath}`);
+  }
+  if (!sideEffects.databaseBytes) throw new Error(`Missing or empty session database at ${database}`);
+  if (!provider.ok || provider.stepsSettled !== 3) {
+    throw new Error(`Expected web_large_write to settle successfully, got ${provider.stepsSettled} settled requests`);
   }
   if (sideEffects.providerRequestCount !== 3) {
     throw new Error(`Expected 3 provider requests for web_large_write, got ${sideEffects.providerRequestCount}`);
