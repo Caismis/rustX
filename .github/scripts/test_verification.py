@@ -442,7 +442,7 @@ class Gate(unittest.TestCase):
 
     def test_full_without_a_selected_lane_fails(self):
         planned = v.plan("push", [])
-        for job in ("rust-contracts", "formal-verification"):
+        for job in v.FULL_JOBS:
             for result in ("skipped", "cancelled", "failure", None):
                 with self.subTest(job=job, result=result):
                     results = passing(planned)
@@ -480,14 +480,21 @@ class Workflow(unittest.TestCase):
     def test_formal_changes_require_models_and_witnesses(self):
         for path in (".agents/skills/verify-settings-reset/model/SettingsReset.tla",
                      ".agents/skills/verify-agent-loop/model/AgentLoop.lean",
+                     "docs/fleet/verification/FleetLanes.tla", "docs/fleet/verification/check.sh",
                      "test-support/verify_lifecycles.py", "web-console/src/app/settings/forms/bridge.tsx"):
             with self.subTest(path=path):
                 run = v.plan("pull_request", modified(path))["run"]
-                for job in ("formal-verification", "rust-contracts-report", "rust-boundaries-report", "web-client"):
+                for job in ("formal-verification", "production-proofs", "native-conformance",
+                            "rust-contracts-report", "rust-boundaries-report", "web-client"):
                     self.assertTrue(run[job], job)
         jobs = self.jobs()
         self.assertIn("test-support/verify_lifecycles.py --formal-only", jobs["formal-verification"])
         self.assertIn("test-support/verify_lifecycles.py --inventories", jobs["rust-boundaries-report"])
+        self.assertIn("test-support/verify_lifecycles.py --member-results", jobs["rust-contracts-post"])
+        self.assertIn("docs/fleet/verification/check.sh", jobs["formal-verification"])
+        self.assertIn("test-support/verify_verus.sh", jobs["production-proofs"])
+        for check in ("verify_traces.py", "verify_loom.py"):
+            self.assertIn(f"test-support/{check}", jobs["native-conformance"])
 
     def test_every_selected_job_exists_and_is_gated_by_its_own_plan_entry(self):
         jobs = self.jobs()

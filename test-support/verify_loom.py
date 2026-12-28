@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Run only the synchronization models in the dedicated Loom test build."""
 
 import os
 from pathlib import Path

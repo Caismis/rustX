@@ -536,6 +536,17 @@ class ValidationAndStagingTests(unittest.TestCase):
         )
 
 
+    def test_member_results_exclude_build_records_and_replace_stale_evidence(self):
+        log = self.root / "members.log"
+        finished = {"reason": "build-finished", "success": True}
+        for output in ("test suite::admit ... ok\n", ""):
+            result = mock.Mock(returncode=0, stdout=json.dumps(finished) + "\n" + output)
+            with mock.patch.object(subprocess, "run", return_value=result):
+                records = prep.run_cargo_json(["cargo", "test"], self.root, test_output=log)
+            self.assertEqual(records, [finished])
+            self.assertEqual(log.read_text(), output)
+
+
 class RealCargoIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()

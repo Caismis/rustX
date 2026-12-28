@@ -302,17 +302,14 @@ def write_receipt(records: list[dict]) -> None:
             print(json.dumps(row), file=stream)
 
 
-def run_cargo_json(cmd: list[str], cwd: Path, *, running_tests: bool = False) -> list[dict]:
+def run_cargo_json(cmd: list[str], cwd: Path, *, test_output: Path | None = None) -> list[dict]:
     """Execute Cargo with ``--message-format=json``, relaying diagnostics cleanly."""
     start = time.monotonic()
     proc = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=None, text=True, check=False)
     print(f"{time.monotonic() - start:.2f}s {' '.join(cmd)}")
     records: list[dict] = []
-    for line_no, raw in enumerate(proc.stdout.splitlines(), start=1):
-        # Cargo switches from JSON to ordinary libtest output after build-finished.
-        if running_tests and records and records[-1].get("reason") == "build-finished":
-            print(raw)
-            continue
+    lines = iter(proc.stdout.splitlines())
+    for line_no, raw in enumerate(lines, start=1):
         stripped = raw.strip()
         if not stripped:
             continue
@@ -328,6 +325,12 @@ def run_cargo_json(cmd: list[str], cwd: Path, *, running_tests: bool = False) ->
             ) from exc
         records.append(row)
         _relay_diagnostic(row)
+        if test_output is not None and row.get("reason") == "build-finished":
+            with test_output.open("w", encoding="utf-8") as stream:
+                for line in lines:
+                    print(line, file=stream)
+                    print(line)
+            break
 
     if proc.returncode != 0:
         raise PreparationError(
