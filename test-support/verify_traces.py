@@ -14,18 +14,8 @@ from tempfile import TemporaryDirectory
 
 from formal_checks import JAR, ROOT
 from prepare_native_tests import prepare
-from verify_lifecycles import CASES, PACKAGES, SKILLS
-
-TESTS = {
-    "AgentLoop": ["parallel_tool_results_commit_in_canonical_call_order",
-                  "transient_and_overflow_recovery_share_ordinal_and_budgets",
-                  "cancellation_at_retry_start_frontier_uses_normal_arbitration"],
-    "FleetLanes": ["fleet_workers_confirm_delivery_after_unavailable_lookup"],
-    "BackgroundJob": ["first_publication_failure_is_retried_by_the_production_runner",
-                      "exhausted_publication_budget_retains_candidate_and_reports_failure"],
-    "GoalLifecycle": ["goal350_process_death_after_adoption_interrupt_pauses_without_refund"],
-    "ExecutionTransport": CASES["ExecutionTransport"][1],
-}
+from trace_artifacts import PACKAGES_BY_ROLE, TESTS, prepared_harnesses, role_for
+from verify_lifecycles import CASES, SKILLS
 
 
 def replay(model, steps):
@@ -305,19 +295,21 @@ def negative_control(model, test, events, steps):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('models', nargs='*', metavar='MODEL')
-    models = parser.parse_args().models or list(TESTS)
+    parser.add_argument('--prepared', type=Path, help='directory containing the extracted root, member and helpers archives')
+    args = parser.parse_args()
+    models = args.models or list(TESTS)
     for model in models:
         if model not in TESTS:
             parser.error(f'unknown model {model}')
-    harnesses = {}
+    harnesses = prepared_harnesses(args.prepared) if args.prepared else {}
     for model in models:
-        package = PACKAGES['ExecutionTransport'] if model == 'ExecutionTransport' else 'rustx'
-        if package not in harnesses:
-            cargo = ['cargo', 'test', '--locked', '--all-features', '-p', package, '--lib', '--no-run']
+        role = role_for(model)
+        if args.prepared is None and role not in harnesses:
+            cargo = ['cargo', 'test', '--locked', '--all-features', '-p', PACKAGES_BY_ROLE[role], '--lib', '--no-run']
             _, (harness,) = prepare([sys.argv[0], *cargo], ROOT)
-            harnesses[package] = harness
+            harnesses[role] = harness
         for test in TESTS[model]:
-            output = subprocess.run([harnesses[package], test, '--nocapture', '--test-threads=1'],
+            output = subprocess.run([harnesses[role], '--exact', test, '--nocapture', '--test-threads=1'],
                                     env=dict(os.environ, RUSTX_TLC_TRACE='1'), cwd=ROOT,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             if output.returncode or 'test result: ok. 1 passed;' not in output.stdout:

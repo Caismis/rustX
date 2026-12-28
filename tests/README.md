@@ -285,7 +285,7 @@ re-proven there.
 
 Every one of these is platform-sensitive (process groups, signals, unix
 sockets, shell supervision), so the `boundary_suites::` prefix runs in the
-`rust-boundaries` lane. Scripted boundary suites are compiled on Linux only;
+`rust-boundaries-shard` lane. Scripted boundary suites are compiled on Linux only;
 the macOS lanes cover the platform-sensitive boundary tests natively. When a
 change touches a primitive that differs across operating systems, run the
 suite locally on each affected platform.
@@ -457,33 +457,33 @@ summarizes them and the lane check below verifies them against Cargo:
 
 | Suite / group | Class | Linux lane | macOS |
 | --- | --- | --- | --- |
-| source-module unit tests (`src/**`) | unit | rust-contracts | full |
-| `scripted_suites::` | deterministic contracts | rust-contracts | not compiled (`cfg(target_os = "linux")`) |
-| `local_runtime::session_runtime_manager::tests::` | deterministic contracts | rust-contracts | skipped |
-| `boundary_suites::` | boundary conformance | rust-boundaries | full (required) |
-| bin and example harnesses | unit (examples: workload checkers, lane checker) | rust-contracts | bins only |
-| `contracts`, `provider` targets | pure contracts / adapter translation | rust-contracts | no |
-| `durable`, `process`, `subagent`, `tools`, `conformance`, `cfg3_catalog`, `cfg3_managed_output` | boundary conformance | rust-boundaries | core and full (required) |
-| `rustx-execution-client:test bootstrap` | execution-boundary integration | rust-boundaries | full (required) |
-| `rustx-execution-client:test websocket` | execution-boundary WebSocket transport | rust-boundaries | full (required) |
+| source-module unit tests (`src/**`) | unit | rust-contracts-shard | full |
+| `scripted_suites::` | deterministic contracts | rust-contracts-shard | not compiled (`cfg(target_os = "linux")`) |
+| `local_runtime::session_runtime_manager::tests::` | deterministic contracts | rust-contracts-shard | skipped |
+| `boundary_suites::` | boundary conformance | rust-boundaries-shard | full (required) |
+| bin and example harnesses | unit (examples include workload checkers and the lane checker) | rust-contracts-shard | bins only |
+| `contracts`, `provider` targets | pure contracts / adapter translation | rust-contracts-shard | no |
+| `durable`, `process`, `subagent`, `tools`, `conformance`, `cfg3_catalog`, `cfg3_managed_output` | boundary conformance | rust-boundaries-shard | core and full (required) |
+| `rustx-execution-client:test bootstrap` | execution-boundary integration | rust-contracts-post | full (required) |
+| `rustx-execution-client:test websocket` | execution-boundary WebSocket transport | rust-contracts-post | full (required) |
 | `rustx-execution-client:bins` | execution-boundary unit | rust-contracts-post | full (required) |
-| `test-support/fake-provider` pytest | emulator's own tests | rust-boundaries | no |
+| `test-support/fake-provider` pytest | emulator's own tests | rust-contracts-post | no |
 
 - **quality** (ubuntu) — `cargo fmt --all -- --check`, both default-feature and
   `--all-features` workspace `--all-targets --locked` Clippy (`-D warnings`),
   strict `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked`,
   and the Python benchmark and native-test-preparation controller suites
   (`benchmarks/runtime`, `test-support`).
-- **rust-contracts** and **rust-boundaries** (Ubuntu) each prepare a
-  library harness and their assigned targets, stage executable siblings,
-  and dispatch three shards. Contracts runs the library with
-  `--skip boundary_suites::`, bins, examples, contracts and provider.
-  Boundaries runs the complementary library filter, external integration
-  tests and the emulator suite. The boundary builder also runs the
-  execution-client bootstrap and WebSocket tests.
-- **rust-contracts-post** runs independently of the shard builders. It owns
-  workspace doctests, extracted member tests, and the staged supervisor and
-  client harnesses. See [Rust test shards](../test-support/rust-lanes/README.md)
+- **rust-contracts** prepares the root targets and executable siblings once.
+  Three contracts shards run the library with `--skip boundary_suites::`,
+  bins, examples, contracts and provider. Three boundary shards run the
+  complementary library filter and external integration tests.
+- **rust-contracts-post** independently runs workspace doctests, extracted
+  member tests, supervisor and client tests including bootstrap and WebSocket,
+  and the emulator suite. It supplies the ExecutionTransport harness.
+- **native-conformance** replays eight histories and their negative controls
+  from both producers alongside the shards. **native-schedules** runs Loom
+  and **production-proofs** runs Verus. See [Rust test shards](../test-support/rust-lanes/README.md)
   for evidence and report ownership.
 - **rust-platform-core**, **rust-platform-boundaries** and **desktop-macos**
   are suspended. Their declarations retain platform-specific selection.
@@ -906,7 +906,7 @@ cargo test --lib --bins --examples --all-features --locked -- --skip boundary_su
 cargo test --test contracts --test provider --all-features --locked
 cargo test --doc --workspace --all-features --locked
 
-# Boundary lane (CI: rust-boundaries); uv is mandatory:
+# Boundary tests (CI runs rust-boundaries-shard). Install uv first.
 BOUNDARY_TARGETS='--test durable --test process --test subagent --test tools
   --test conformance --test cfg3_catalog --test cfg3_managed_output'
 python3 test-support/prepare_native_tests.py -- \
@@ -923,7 +923,7 @@ RUSTX_REQUIRE_PROVIDER_EMULATOR=1 cargo test --lib --bins --all-features --locke
 
 # Lane coverage for one CI job on its own platform, or every target here
 # (--all-features reuses the library the test targets already compiled):
-cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts
+cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts-shard
 cargo run --profile test --all-features --locked --example check_test_lanes
 
 # Everything, the safety net (it does not prove the CI lanes' selection or `--doc`):

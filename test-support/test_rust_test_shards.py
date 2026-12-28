@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -73,58 +74,69 @@ class ShardToolCase(unittest.TestCase):
         write_harness(self.prepared, "lib-harness")
         self.spec = self.tmp / "spec.json"
         self.spec.write_text(json.dumps([
-            {"name": "lib", "harness": "lib-harness", "libtest_args": []},
+            {"name": "lib", "harness": "lib:fixture", "libtest_args": []},
         ]))
         self.root = self.tmp / "repo"
         self.root.mkdir()
         (self.root / "Cargo.lock").write_text("lock")
         self.manifest = self.tmp / "manifest.json"
-        self.manifest.write_text(json.dumps({
-            "git_head": "current",
-            "runner_os": __import__("platform").system(),
-            "runner_arch": __import__("platform").machine(),
-            "cargo_lock_sha256": self._lock_sha(),
-            "features": "all-features",
-            "profile": "test",
-        }))
+        self.env = os.environ.copy()
+        self.env.pop('GITHUB_SHA', None)
+        subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
+        subprocess.run(['git', '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+                        'commit', '--allow-empty', '-qm', 'fixture'], cwd=self.root, check=True)
+        result = self.tool('manifest', '--root', str(self.root), '--features', 'all-features',
+                           '--out', str(self.manifest))
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.inventory_dir = self.tmp / "inventory"
 
-    def test_pack_preserves_executable_aliases_without_linking_to_build(self) -> None:
-        target = self.root / "target"
-        target.mkdir()
-        harness = write_harness(target, "test-binary")
-        sibling = target / "alias"
-        os.link(harness, sibling)
-        records = self.tmp / "artifacts.json"
-        records.write_text(json.dumps({
-            "reason": "compiler-artifact", "profile": {"test": True},
-            "target": {"kind": ["test"], "name": "example"}, "executable": str(harness),
-        }))
-        result = self.tool("pack", "--root", str(self.root), "--target-dir", str(target),
-                           "--cargo-json", str(records), "--out", str(self.prepared))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        packed = self.prepared / "target/test-binary"
-        self.assertTrue(packed.samefile(self.prepared / "target/alias"))
-        self.assertFalse(packed.samefile(harness))
-        self.assertEqual(packed.read_bytes(), harness.read_bytes())
-        self.assertTrue(os.access(packed, os.X_OK))
+        self.receipt = self.tmp / 'cargo.json'
+        self.write_receipt()
 
-    def _lock_sha(self) -> str:
-        import hashlib
-        return hashlib.sha256(b"lock").hexdigest()
+    def write_receipt(self, binaries=None):
+        harness = self.prepared / 'lib-harness'
+        row = {'reason': 'compiler-artifact', 'profile': {'test': True},
+               'target': {'kind': ['lib'], 'name': 'fixture'}, 'executable': str(harness),
+               'rustx_sha256': hashlib.sha256(harness.read_bytes()).hexdigest()}
+        finish = {'reason': 'build-finished', 'success': True, 'rustx_binaries': binaries or {},
+                  'rustx_head': json.loads(self.manifest.read_text())['git_head']}
+        self.receipt.write_text(json.dumps(row) + '\n' + json.dumps(finish))
+
+    def test_archive_contains_only_selected_harnesses_and_their_companions(self):
+        debug = self.prepared / 'target/debug'
+        debug.mkdir(parents=True)
+        original = write_harness(debug, 'companion')
+        sibling = self.prepared / 'companion'
+        os.link(original, sibling)
+        write_harness(debug, 'unrelated')
+        self.write_receipt({'companion': hashlib.sha256(original.read_bytes()).hexdigest()})
+        self.make_inventory()
+        archive = self.tmp / 'lane.tar'
+        subprocess.run(['tar', 'cf', archive, '-T', self.inventory_dir / 'paths'], cwd=self.prepared, check=True)
+        unpacked = self.tmp / 'restored'
+        unpacked.mkdir()
+        subprocess.run(['tar', 'xf', archive], cwd=unpacked, check=True)
+        packed = unpacked / 'companion'
+        self.assertTrue(packed.samefile(unpacked / 'target/debug/companion'))
+        self.assertFalse(packed.samefile(original))
+        self.assertFalse((unpacked / 'target/debug/unrelated').exists())
+        self.assertTrue(os.access(packed, os.X_OK))
+        self.prepared = unpacked
+        self.assertEqual(self.run_shard(0, self.tmp / 'runs').returncode, 0)
+        packed.write_text('changed')
+        self.assertIn('sha256 mismatch', self.run_shard(1, self.tmp / 'runs').stderr)
 
     def tool(self, *argv: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
-        env = dict(os.environ, RUSTX_SOURCE_HEAD="current", PATH="/usr/bin:/bin")
         return subprocess.run(
             [sys.executable, str(TOOL), *argv],
             cwd=cwd or self.tmp,
             capture_output=True, text=True,
-            env=env,
+            env=self.env,
         )
 
     def make_inventory(self, shards: int = 2) -> dict:
         result = self.tool(
-            "inventory",
+            "inventory", "--cargo-json", str(self.receipt),
             "--manifest", str(self.manifest),
             "--prepared", str(self.prepared),
             "--spec", str(self.spec),
@@ -201,12 +213,12 @@ class ShardToolCase(unittest.TestCase):
 
     def test_package_selection_change_is_rejected(self) -> None:
         self.spec.write_text(json.dumps([
-            {"name": "lib", "harness": "lib-harness", "libtest_args": []},
+            {"name": "lib", "harness": "lib:fixture", "libtest_args": []},
             {"name": "removed", "harness": "test:removed-target",
              "libtest_args": []},
         ]))
         result = self.tool(
-            "inventory",
+            "inventory", "--cargo-json", str(self.receipt),
             "--manifest", str(self.manifest),
             "--prepared", str(self.prepared),
             "--spec", str(self.spec),
@@ -214,6 +226,29 @@ class ShardToolCase(unittest.TestCase):
             "--out", str(self.inventory_dir),
         )
         self.assertEqual(result.returncode, 1)
+
+    def test_incompatible_flags_and_target_are_rejected(self):
+        self.make_inventory()
+        self.env['RUSTFLAGS'] = '--cfg rustx_loom'
+        self.assertIn('different flags', self.run_shard(0, self.tmp / 'runs').stderr)
+        self.env = {k: v for k, v in os.environ.items() if k != 'GITHUB_SHA'}
+        manifest = json.loads(self.manifest.read_text())
+        manifest['target_triple'] += '-foreign'
+        self.manifest.write_text(json.dumps(manifest))
+        self.assertIn('different target_triple', self.run_shard(0, self.tmp / 'runs').stderr)
+
+    def test_changed_spec_or_lost_assignment_is_rejected_before_execution(self):
+        self.make_inventory()
+        self.spec.write_text('[]')
+        self.assertIn('inventory identity mismatch', self.run_shard(0, self.tmp / 'runs').stderr)
+        self.assertFalse((self.tmp / 'runs').exists())
+
+    def test_lost_assignment_is_rejected_before_execution(self):
+        inventory = self.make_inventory()
+        inventory['shards'][1].pop()
+        (self.inventory_dir / 'inventory.json').write_text(json.dumps(inventory))
+        self.assertIn('partition', self.run_shard(0, self.tmp / 'runs').stderr)
+        self.assertFalse((self.tmp / 'runs').exists())
 
     def test_tampered_harness_is_rejected(self) -> None:
         self.make_inventory()
@@ -234,6 +269,7 @@ class ShardToolCase(unittest.TestCase):
     def test_duplicate_execution_in_one_process_fails(self) -> None:
         write_harness(self.prepared, "lib-harness",
                       FAKE_HARNESS.replace("for n in selected:", "for n in selected * 2:"))
+        self.write_receipt()
         self.make_inventory(shards=1)
         result = self.run_shard(0, self.tmp / "runs")
         self.assertEqual(result.returncode, 1)
@@ -266,8 +302,7 @@ class ShardToolCase(unittest.TestCase):
     def test_shard_failure_is_reported_and_recorded(self) -> None:
         self.make_inventory(shards=1)
         runs = self.tmp / "runs"
-        env = dict(os.environ, FAIL_SLOW="1", RUSTX_SOURCE_HEAD="current",
-                   PATH="/usr/bin:/bin")
+        env = dict(self.env, FAIL_SLOW="1")
         result = subprocess.run(
             [sys.executable, str(TOOL), "run",
              "--manifest", str(self.manifest),
@@ -296,6 +331,7 @@ class ShardToolCase(unittest.TestCase):
             'selected = [n for n in NAMES if n in names and n != "alpha::two"]'
             ' if exact else NAMES',
         ))
+        self.write_receipt()
         self.inventory_dir = self.tmp / "inventory2"
         self.make_inventory(shards=1)
         result = self.tool(

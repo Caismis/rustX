@@ -156,12 +156,12 @@ def selected_jobs(profile, surfaces, native_step=True):
         "formal-verification": full,
         "production-proofs": full,
         "native-conformance": full,
+        "native-schedules": full,
         "documentation-contracts": not full and "documentation" in s,
         "rust-contracts": full,
         "rust-contracts-shard": full,
         "rust-contracts-report": full,
         "rust-contracts-post": full,
-        "rust-boundaries": full,
         "rust-boundaries-shard": full,
         "rust-boundaries-report": full,
         # macOS lanes are suspended for now: the two free macos-15 slots make

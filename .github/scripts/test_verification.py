@@ -485,7 +485,7 @@ class Workflow(unittest.TestCase):
             with self.subTest(path=path):
                 run = v.plan("pull_request", modified(path))["run"]
                 for job in ("formal-verification", "production-proofs", "native-conformance",
-                            "rust-contracts-report", "rust-boundaries-report", "web-client"):
+                            "native-schedules", "rust-contracts-report", "rust-boundaries-report", "web-client"):
                     self.assertTrue(run[job], job)
         jobs = self.jobs()
         self.assertIn("test-support/verify_lifecycles.py --formal-only", jobs["formal-verification"])
@@ -493,8 +493,25 @@ class Workflow(unittest.TestCase):
         self.assertIn("test-support/verify_lifecycles.py --member-results", jobs["rust-contracts-post"])
         self.assertIn("docs/fleet/verification/check.sh", jobs["formal-verification"])
         self.assertIn("test-support/verify_verus.sh", jobs["production-proofs"])
-        for check in ("verify_traces.py", "verify_loom.py"):
-            self.assertIn(f"test-support/{check}", jobs["native-conformance"])
+        self.assertIn('test-support/verify_loom.py', jobs['native-schedules'])
+        self.assertIn('test-support/verify_traces.py --prepared', jobs['native-conformance'])
+
+    def test_native_consumers_share_the_root_build_and_do_not_wait_for_shards(self):
+        jobs = self.jobs()
+        producers = {'root': 'rust-contracts', 'member': 'rust-contracts-post'}
+        for role, producer in producers.items():
+            self.assertIn(f'test-support/trace_artifacts.py {role} ', jobs[producer])
+            self.assertIn(f'name: trace-harness-{role}', jobs[producer])
+        self.assertIn('needs: [plan, rust-contracts, rust-contracts-post]', jobs['native-conformance'])
+        for lane in ('contracts', 'boundaries'):
+            job = jobs[f'rust-{lane}-shard']
+            self.assertIn('needs: [plan, rust-contracts, rust-contracts-post]', job)
+            self.assertIn('test-support/native_companions.py', job)
+            self.assertIn(f'name: rust-{lane}-prepared', job)
+            self.assertIn(f'--spec test-support/rust-lanes/{lane}.json', job)
+        self.assertIn('name: trace-harness-helpers', jobs['rust-contracts-post'])
+        self.assertEqual(jobs['rust-contracts'].count('record_cargo_tests.py --'), 1)
+        self.assertIn('inventory --cargo-json "$RUNNER_TEMP/root-artifacts.json"', jobs['rust-contracts'])
 
     def test_every_selected_job_exists_and_is_gated_by_its_own_plan_entry(self):
         jobs = self.jobs()
@@ -555,10 +572,9 @@ class Workflow(unittest.TestCase):
         jobs = self.jobs()
         self.assertNotIn("rust-fast", jobs)
         self.assertIn("VERIFICATION_PROFILE: fast\n", jobs["rust-platform-core"])
-        for job in ("rust-contracts", "rust-boundaries", "rust-platform-boundaries"):
+        for job in ("rust-contracts", "rust-platform-boundaries"):
             self.assertIn("VERIFICATION_PROFILE: full", jobs[job])
-        for job in ("rust-contracts", "rust-boundaries"):
-            self.assertIn('CARGO_BUILD_JOBS: "1"', jobs[job])
+        self.assertIn('CARGO_BUILD_JOBS: "1"', jobs['rust-contracts'])
         self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-contracts-post"])
         # macOS lanes overlap two codegen workers; one rustX compilation peaks
         # near 3.5 GB RSS, so -j2 stays under the 7 GB runner (see ci.yml).
