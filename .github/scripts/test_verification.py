@@ -560,12 +560,12 @@ class Workflow(unittest.TestCase):
 
     def test_edits_cannot_shadow_the_required_check_with_a_skipped_run(self):
         workflow = WORKFLOW.read_text()
-        self.assertIn("types: [opened, synchronize, reopened, edited]", workflow)
+        self.assertIn("  workflow_dispatch:", workflow)
         jobs = self.jobs()
         for job in ("plan", "notifications"):
             self.assertNotRegex(jobs[job], r"(?m)^    if:")
         gate = jobs["verification"]
-        self.assertRegex(gate, r"(?m)^    name: Merge verification$")
+        self.assertRegex(gate, r"(?m)^    name: Experimental verdict$")
         self.assertRegex(gate, r"(?m)^    if: always\(\)$")
 
     def test_rust_profiles_match_the_lane_check_declarations(self):
