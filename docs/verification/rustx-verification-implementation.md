@@ -99,6 +99,52 @@ Prove the production Rust body. When I/O surrounds a decision, extract a synchro
 
 Use a pinned Verus toolchain and a separate target directory. The local experiment used Verus `0.2026.12.20.7c69201` with Rust `1.100.1` alongside the project’s `1.100.0`. Verify the selected crate roots with `--no-cheating` and run ordinary Rust builds too. Review the stated postconditions and external assumptions. A successful dependency proof says nothing about an omitted application function.
 
+## Comparative study
+
+Use the [plan’s acceptance criteria](rustx-verification-plan.md#assessing-the-upgrade) to compare the original suite with v2.0. Record the production revision, suite revisions, tool versions, seeds, budgets, runner type and cache state for each comparison. Keep the original suite available through Phase 3. Compare it with the final suite after redundant tests have been removed as well as with the combined suite during integration.
+
+### 1. Defect detection
+
+Sample historical fixes across the module groups, inject targeted behavioral faults and reserve an independent set of defects prepared without access to the new checks. Record severity and the expected failure before execution. Keep these three sources separate. Include a clean control for each fault and run both suites on the same production inputs. Count a detection only when the clean control passes and the fault causes the expected violation. Report equivalent mutations, broken builds, timeouts and infrastructure failures separately. Resolve missing results before claiming preservation.
+
+| Baseline result | v2.0 detects | v2.0 misses |
+|---|---|---|
+| Detects | A · shared | B · lost |
+| Misses | C · gained | D · missed by both |
+
+Report retention `A / (A + B)`, new detections `C` and detection `(A + C) / (A + B + C + D)`. Inspect every B by severity and owner. For a proposed deletion, replay the failure that distinguishes its assertion with the old assertion disabled. Confirm that the replacement observes the same effect in the required environment. Save and rerun critical counterexamples from the recorded inputs and schedules.
+
+### 2. Automation and evolution
+
+Freeze representative changes spanning a new Goal operation, permission mode, async event, synchronization operation, SQLite write, protocol variant, UI control and equivalent refactor of a proved function. Define the expected objects, reachable behaviors, applicable existing properties and hidden faults for each task before the change. Count distinct behaviors exercised, including relevant input boundaries, event orders and fault locations. Repeated draws of the same case count once.
+
+| Run | Permitted verification changes |
+|---|---|
+| V0 | Freeze all verification code and change production only. |
+| V1 | Adapt types and expose required inputs or observations. |
+| V2 | Add independent properties for new business semantics. |
+| V3 | Allow new hand-written scenarios. |
+
+At each run, report discovered objects, exercised behaviors, inherited properties and detected faults against their respective frozen totals. Record code changes and the earliest run satisfying all applicable expectations. A compile error can expose a missing case but earns no execution credit. Compare distinct generator-covered behaviors with all eligible behaviors. Count new hand-written scenarios separately and report how many minimized failures replay successfully.
+
+### 3. Paired AI development tasks
+
+Reconstruct historical feature requests from their pre-change state. Give isolated AI sessions the same approved requirement, production starting point, model, reasoning budget and time limit. Vary only the verification environment. Withhold the original solution and independent acceptance cases. Randomize run order and repeat tasks with fresh sessions. Score the final implementation against the same hidden acceptance checks in both arms, including submissions that fail CI.
+
+Report independent acceptance, CI pass rate, unfinished attempts and **false confidence** — the number of CI-passing implementations that fail independent acceptance divided by all CI-passing implementations. Report unscored submissions separately. Leave the rate unresolved if a passing submission lacks an independent result. A lower false-confidence rate accompanied by fewer completed tasks needs explanation.
+
+For each task record total development time and tokens, verification-specific time and tokens, repair iterations, files touched and lines added plus deleted. Include generators, properties, fixtures, harnesses and proofs. Use the same task logs and attribution rules in both arms. Mark mixed work as unallocated when it cannot be separated. Report total verification size and churn per task, plus verification churn divided by production churn. Separate test-only changes. Use median and P95 for comparable tasks.
+
+### 4. CI cost and tool contribution
+
+Compare FAST and FULL separately on matched revisions with cold and warm caches. Record wall time, total runner minutes, time to the first actionable failure, peak memory and distinct faults detected per runner minute on the same defect set. Measure flakiness as the fraction of repeated-run groups with conflicting outcomes. Group by revision, inputs and configuration and use the same repeat count in both arms. Keep infrastructure failures separate. Account for scheduled fuzzing and corpus replay separately.
+
+Run the full system, then omit one contribution at a time — Proptest, fast-check, cargo-fuzz, Loom, Verus, and the new protocol models with trace alignment. Use the affected execution environment for each comparison. For fuzzing, compare equal search budgets and record discoveries separately from saved regressions. Report changes in detection, latency and runner cost, including shared detections. The individual differences cannot be summed when tools overlap.
+
+### 5. Interpret the results
+
+Publish raw counts and denominators by sample source and module group. Mark zero denominators as unavailable. Before opening the held-out set, fix the sample size, repetition count, cost budgets and decision thresholds. Estimate paired differences with 95% confidence intervals by resampling whole tasks or defect families, keeping their repeated runs together. Claim an improvement only when the interval supports the stated direction. Report uncertain results explicitly. Check the preservation requirements case by case regardless of the aggregate result.
+
 ## CI implementation
 
 1. **Preserve the baseline.** Use `.github/scripts/verification.py`, the existing Rust and browser reports and `.github/workflows/ci.yml`. Compare FAST and FULL selections and durations on the same revision. Explicitly identify suspended macOS lanes. Linux results cannot establish macOS behavior.

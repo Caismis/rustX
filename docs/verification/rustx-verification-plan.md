@@ -73,6 +73,28 @@ The phases organize CI delivery. The scope above applies to the finished system 
 
 There is no test deletion quota. If a replacement misses a behavior, retain the corresponding assertion. If it adds excessive cost, reduce redundant exploration or schedule deeper searches while keeping required regressions in the merge path.
 
+## Assessing the upgrade
+
+Judge v2.0 by the defects it catches, the work it saves during real changes and the cost of running it. Run the [comparative study](rustx-verification-implementation.md#comparative-study) within the three CI phases. Use the existing reports and targeted experiments. These experiments add no per-PR jobs.
+
+| Phase | Deliverable | Decision |
+|---|---|---|
+| 1 · Baseline report | Refresh the inventory and CI measurements on the implementation baseline. Freeze the defect samples, evolution tasks, budgets and scoring rules. | Agree on what must be preserved and how to measure a gain before revealing held-out results. |
+| 2 · Comparative study | Run both systems against the same faults, replay AI development tasks, measure automatic adaptation and isolate each tool’s contribution. | Identify lost checks, redundant examples and sources of cost. Keep independent acceptance cases hidden from implementers. |
+| 3 · Final assessment | Repeat the comparison on the consolidated suite after removals. Include observed PR costs, remaining gaps and the revisions and commands needed to reproduce results. | Confirm preservation, report gains and trade-offs, and restore any lost protection. |
+
+**Required for acceptance.** Retain detection of every known high-severity defect caught by the baseline and every distinct failure protected by a retired assertion. Reproduce every critical counterexample. A missing observation or an unresolved failure leaves the affected decision open. Cost savings cannot compensate for lost protection.
+
+**Targets to calibrate in Phase 1.** Freeze the final comparison thresholds before running the held-out study. These are engineering targets for the upgrade, independent of the merge gate.
+
+| Dimension | Target relative to the baseline |
+|---|---|
+| Defect detection | Higher detection on independent samples and a lower share of CI-passing implementations that fail hidden acceptance, with statistical support for both claims |
+| Automation | At least 60% fewer new hand-written scenarios per comparable business change |
+| Evolvability | Most evolution tasks reach the required behavior and detection by V2, without new hand-written scenarios |
+| Maintenance | At least 30% less verification code churn and 20% fewer verification-related AI tokens per comparable change |
+| CI economics | No increase in median wall time, median runner minutes or flaky rate. Report tail latency and scheduled search costs separately. |
+
 ## Evidence behind the choices
 
 At `fe465d2e6`, a repository inventory counted 15,073 test declarations. State, decision, wire and projection checks accounted for 8,151. In eight local experiments, generated checks detected 42 of the 48 injected faults found by existing tests and 35 additional faults. Six faults were unique to existing checks. These selected samples support comparing individual assertions before retirement. They cannot predict a deletion rate or CI savings.
