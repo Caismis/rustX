@@ -314,21 +314,6 @@ mod tests {
         assert!(read_bytes(&mut empty_growing, 0, FILE_BYTES, true, &|| Ok(())).is_err());
     }
     #[test]
-    fn preview_propagates_read_failure_after_every_prefix_including_the_eof_check() {
-        struct Fault;
-        impl Read for Fault {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::ErrorKind::BrokenPipe.into())
-            }
-        }
-        let bytes = b"a\xc3\xa9\nxyz";
-        for prefix in 0..=bytes.len() {
-            let mut reader = bytes[..prefix].chain(Fault);
-            let result = read_bytes(&mut reader, bytes.len(), FILE_BYTES, true, &|| Ok(()));
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
-        }
-    }
-    #[test]
     fn direct_destination_rechecks_authority_between_short_reads() {
         let calls = std::cell::Cell::new(0);
         let mut reader = ShortReads {

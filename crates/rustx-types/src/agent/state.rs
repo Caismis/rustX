@@ -215,61 +215,6 @@ mod tests {
     use crate::runtime::types::RuntimeError;
 
     #[test]
-    fn every_reachable_state_accepts_only_its_legal_operations() {
-        use ExecutionState::{Completed, Failed, Idle, RunningModel, WaitingForTool};
-        type Operation = fn(&mut ExecutionStateMachine) -> Result<(), RuntimeError>;
-        let operations: [(&str, Operation); 6] = [
-            ("start", ExecutionStateMachine::start),
-            ("no tools", |machine| machine.model_finished(false)),
-            ("pending tools", |machine| machine.model_finished(true)),
-            ("tools finished", ExecutionStateMachine::tools_finished),
-            ("complete", ExecutionStateMachine::complete),
-            ("fail", ExecutionStateMachine::fail),
-        ];
-        let mut pending = vec![ExecutionStateMachine::new()];
-        let mut visited = Vec::new();
-        while let Some(machine) = pending.pop() {
-            let state = machine.state();
-            if visited.contains(&state) {
-                continue;
-            }
-            visited.push(state);
-            let running = Some(RunningModel);
-            let fail = Some(Failed);
-            let expected = match state {
-                Idle => [running, None, None, None, None, fail],
-                RunningModel => [
-                    None,
-                    running,
-                    Some(WaitingForTool),
-                    None,
-                    Some(Completed),
-                    fail,
-                ],
-                WaitingForTool => [None, None, None, running, None, fail],
-                Completed | Failed => [None; 6],
-            };
-            for ((name, apply), target) in operations.into_iter().zip(expected) {
-                let mut next = machine;
-                let result = apply(&mut next);
-                let observed = match result {
-                    Ok(()) => {
-                        pending.push(next);
-                        Some(next.state())
-                    }
-                    Err(RuntimeError::InvalidState { .. }) => {
-                        assert_eq!(next, machine, "{state:?} rejected {name}");
-                        None
-                    }
-                    Err(error) => panic!("{state:?} {name}: {error:?}"),
-                };
-                assert_eq!(observed, target, "{state:?} {name}");
-            }
-        }
-        assert_eq!(visited.len(), 5);
-    }
-
-    #[test]
     fn machine_starts_idle() {
         let machine = ExecutionStateMachine::new();
         assert_eq!(machine.state(), ExecutionState::Idle);

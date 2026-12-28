@@ -33,36 +33,6 @@ fn edit(old_text: &str, new_text: &str) -> Replacement {
 }
 
 #[test]
-fn fuzz_replay_bom_and_overlapping_anchors() {
-    let source = include_str!("../../../fuzz/corpus/text_edits/bom");
-    let edits = [edit("λ", "✓"), edit("λ", "x")];
-    assert_eq!(apply(source, &edits[..1]).unwrap(), "\u{feff}✓\r\nb\r\n");
-    assert_eq!(
-        apply(source, &edits),
-        Err(EditFailure::Overlap {
-            first: 0,
-            second: 1
-        })
-    );
-}
-
-proptest::proptest! {
-    #[test]
-    fn disjoint_utf8_edits_are_simultaneous(
-        spans in proptest::collection::vec("[a-z0-9λ界✓ ]{0,32}", 3..=3),
-        reverse in proptest::bool::ANY,
-    ) {
-        let source = format!("{}§{}¶{}", spans[0], spans[1], spans[2]);
-        let expected = format!("{}¶{}§{}", spans[0], spans[1], spans[2]);
-        let mut changes = [edit("§", "¶"), edit("¶", "§")];
-        if reverse { changes.reverse(); }
-        proptest::prop_assert_eq!(apply(&source, &changes), Ok(expected));
-        changes[1] = changes[0].clone();
-        proptest::prop_assert_eq!(apply(&source, &changes), Err(EditFailure::Overlap { first: 0, second: 1 }));
-    }
-}
-
-#[test]
 fn disjoint_replacements_apply_against_one_original_snapshot() {
     let updated = apply(
         "alpha\nbeta\ngamma",

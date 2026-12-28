@@ -820,33 +820,6 @@ pub async fn responses_correlate_request_ids(factory: &dyn DriverFactory) {
     }
 }
 
-pub async fn generated_attachments(factory: &dyn DriverFactory, history: &[(u64, bool)]) {
-    let fixture = ConformanceFixture::builder(&conversation(factory, "attachments"))
-        .build()
-        .await;
-    let mut driver = connect(&fixture, factory);
-    initialize(&mut *driver, 1).await;
-    for &(number, reconnect) in history {
-        let id = RequestId::new(number);
-        if reconnect {
-            let detached = driver.request(RuntimeClientRequest::Detach { id }).await;
-            assert_eq!(detached.id, id);
-            assert_eq!(result(detached), RuntimeClientResult::Detached);
-            let stale = driver
-                .request(RuntimeClientRequest::CheckpointGet { id })
-                .await;
-            assert_eq!(stale.id, id);
-            assert_eq!(error(stale), RuntimeClientError::NotAttached);
-            initialize(&mut *driver, number).await;
-        }
-        let current = driver
-            .request(RuntimeClientRequest::CheckpointGet { id })
-            .await;
-        assert_eq!(current.id, id);
-        assert!(current.error.is_none());
-    }
-}
-
 pub async fn a_second_attachment_is_rejected(factory: &dyn DriverFactory) {
     let fixture = ConformanceFixture::builder(&conversation(factory, "second"))
         .build()

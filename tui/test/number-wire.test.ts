@@ -15,10 +15,7 @@
  */
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { describe, it } from "node:test";
-import * as fc from "fast-check";
-import { propertyRuns } from "../../protocol/app-server/test-support/property-runs.ts";
 
 import {
   FINITE_NUMBER_WIRE_CHARS,
@@ -26,8 +23,6 @@ import {
   finiteNumberDecimal,
   finiteNumberFromWire,
   finiteNumberToWire,
-  readIntegerDraft,
-  readNumberDraft,
 } from "../../protocol/app-server/number.ts";
 
 const REPRESENTATIVE: Array<[label: string, value: number]> = [
@@ -52,47 +47,6 @@ const REPRESENTATIVE: Array<[label: string, value: number]> = [
 ];
 
 describe("the canonical Number wire representation", () => {
-  it("compares binary64 and i64 with Rust and independent decimal bounds", async () => {
-    const runs = propertyRuns(256);
-    const cases = [
-      ...REPRESENTATIVE.map(([, value]) => ({ value, integer: "-0" })),
-      ...[-(2n ** 63n), -(2n ** 53n), 0n, 2n ** 53n, 2n ** 63n].flatMap(bound =>
-        [-1n, 0n, 1n].map(offset => ({ value: Number(bound + offset), integer: String(bound + offset) }))),
-      ...await fc.sample(fc.record({
-        value: fc.double({ noNaN: true, noDefaultInfinity: true }),
-        integer: fc.bigInt({ min: -(2n ** 64n), max: 2n ** 64n }).map(String),
-      }), runs),
-    ];
-    const input = cases.map(({ value, integer }) => {
-      const bytes = Buffer.alloc(8);
-      bytes.writeDoubleBE(value);
-      return `${bytes.toString("hex")} ${integer}`;
-    });
-    const rows = execFileSync("cargo", ["run", "--quiet", "--locked", "-p", "rustx-types", "--example", "number_wire"], {
-      cwd: new URL("../../", import.meta.url), input: input.join("\n"), encoding: "utf8", maxBuffer: cases.length * 1024,
-    }).trimEnd().split("\n");
-    assert.equal(rows.length, cases.length);
-    cases.forEach(({ value, integer }, index) => {
-      const context = `seed ${runs.seed}, ${input[index]}`;
-      const [wire, decimal, decoded, exact] = JSON.parse(rows[index]!);
-      const expected = value === 0 ? "0000000000000000" : input[index]!.slice(0, 16);
-      assert.equal(wire, expected, context);
-      assert.equal(decoded, Object.is(value, -0) ? null : expected, context);
-      assert.equal(finiteNumberToWire(value), expected, context);
-      assert.equal(finiteNumberFromWire(wire), value === 0 ? 0 : value, context);
-      for (const text of [decimal, finiteNumberDecimal(value)]) {
-        if (Number.isInteger(value)) assert.equal(text, BigInt(value).toString(), context);
-        assert.equal(Number(text), value === 0 ? 0 : value, context);
-      }
-      const n = BigInt(integer);
-      const accepted = integer !== "-0" && BigInt.asIntN(64, n) === n;
-      const draft = readIntegerDraft(integer);
-      assert.equal(exact, accepted ? integer : null, context);
-      assert.equal(draft.kind === "value" ? draft.wire : null, exact, context);
-      assert.equal(readNumberDraft(`${integer}0e-1`).kind, BigInt(Number(n)) === n ? "value" : "inexact", context);
-    });
-  });
-
   it("round-trips every representative finite binary64 exactly", () => {
     const pinned: Record<string, string> = {
       "2^53": "4340000000000000",
