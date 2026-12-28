@@ -35,9 +35,9 @@ function JobControls({ client, sessionId, jobId }: { client: AppServerClient; se
       const row = jobResultItems(result)?.[0];
       if (!row || row.jobId !== jobId) throw Error('Job identity changed.');
       if (observation) client.observeJobRows(sessionId, [{ ...observation, state: row.state }], current);
-      if (stop && shown?.row.output && !row.output) row.output = shown.row.output;
+      if ((stop || row.outputError) && shown?.row.output && !row.output) row.output = shown.row.output;
       const caption = 'outcome' in result ? tx(result.outcome === 'stopped' ? 'tools:job.stopped' : 'tools:job.already-finished')
-        : result.truncated ? tx('common:activity.job-output-truncated') : undefined;
+        : result.truncated && result.output ? tx('common:activity.job-output-truncated') : undefined;
       if (current()) setDetail(previous => previous?.current() && regressesJob(previous.row.state, row.state) ? previous : { row, caption, current });
     }, false);
   }

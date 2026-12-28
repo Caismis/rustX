@@ -16,6 +16,8 @@ export function ConnectionSettings({ connection, client }: { connection: Connect
   const tx = useTranslation();
   const selection = useSyncExternalStore(connection.subscribe, connection.getSnapshot);
   const transport = useSyncExternalStore(client.subscribe, client.getSnapshot);
+  const failure = selection.error || transport.error;
+  const technical = typeof failure === 'string' && failure.startsWith('WebSocket') ? failure : undefined;
   const [endpoint, setEndpoint] = useState('');
   const [token, setToken] = useState('');
   const modeId = useId();
@@ -113,7 +115,8 @@ export function ConnectionSettings({ connection, client }: { connection: Connect
         </div>
       </SettingsGroup>
 
-      <SettingsNotice text={displayText(tx, selection.error || transport.error || '')} />
+      <SettingsNotice text={technical ? tx(selection.mode === 'local' ? 'settings:connection.local-unavailable' : 'settings:connection.failed') : displayText(tx, failure || '')} />
+      {technical && <details className="text-xs text-muted-foreground"><summary>{tx('settings:connection.details')}</summary>{technical}</details>}
 
       {hasDiagnostics && (
         <SettingsGroup>

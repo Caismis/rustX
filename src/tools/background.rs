@@ -3873,6 +3873,7 @@ mod tests {
             assert_eq!(view.job.detail.as_deref(), Some("containment unavailable"));
             assert!(view.job.finished_at.is_none());
             assert!(view.full_output_error.is_some());
+            assert!(!view.truncated);
             assert!(view.full_output_path.is_none());
             assert!(registry.snapshot(&id).unwrap().result.is_none());
             assert_eq!(registry.abandoned_publications(), std::slice::from_ref(&id));

@@ -62,6 +62,8 @@ export function CodeModeTool({ tool: projected, disclosure }: {
     inline: tool.code_mode, read: reader });
   const rows = run.value?.rows.length ? run.value.rows : tool.code_mode?.children ?? [];
   const header = result?.content?.[0];
+  const wall = header?.type === 'text' ? header.text.match(/(?:^|\n)Wall time: (\d+\.\d+) seconds\nOutput:$/)?.[1] : undefined;
+  const duration = Number(result?.duration_ms) === 0 && wall ? Math.round(Number(wall) * 1000) : result?.duration_ms;
   const covered = header?.type === 'json' && header.value.native_receipts && !header.value.omitted &&
     Object.entries(header.value.native_receipts).every(([sequence, receipt]) => rows.some(row =>
       row.sequence === Number(sequence) && row.tool_id?.startsWith('tool-agent__') &&
@@ -96,7 +98,7 @@ export function CodeModeTool({ tool: projected, disclosure }: {
   const activity = programActivity(rows, total ?? 0);
   const description = result?.status.type === 'denied' ? undefined : code?.trimStart().match(/^\/\/(?![ \t]*@options:)([^\r\n]+)/)?.[1].trim();
   const title = !total && description ? description : tx(`tools:code-mode.${activity}`);
-  const showState = failed || view.state === 'cancelled';
+  const showState = duration != null || failed || view.state === 'cancelled';
   const sourceOpen = sourceChoice ?? failed;
   return <div data-tool-call-id={view.id} data-tool-renderer="code" data-tool-name={tool.name}>
     <DisclosureRow icon={activity === 'tools' ? <IconCodeOutline16 size={14}/> : stepIcons[activity]} title={title}
@@ -109,7 +111,7 @@ export function CodeModeTool({ tool: projected, disclosure }: {
         <span className="sr-only">{tx('tools:code-mode.title')}</span>
         {showState && <span className={blockCss.separator} data-shimmer-decoration aria-hidden/>}
         <span className={showState ? 'flex-none' : 'sr-only'}>
-          <CodeModeStatus state={control != null ? 'failure' : view.state} label={status} duration={result?.duration_ms}/>
+          <CodeModeStatus state={control != null ? 'failure' : view.state} label={status} duration={duration}/>
         </span>
       </>}>
       <div ref={commitAutomatic} className={`${toolCss.bodyWrap} mt-1 mb-0.5 ml-(--message-inset) gap-1 border-l border-border pl-2`}>

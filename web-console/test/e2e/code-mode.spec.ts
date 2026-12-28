@@ -45,6 +45,7 @@ test('Code Mode renders the native child tree and restores it from history', asy
     await expect(failed).toContainText('program-error');
     await expect(failed.locator('[data-code-mode-child]')).toHaveCount(1);
     const toggle = success.getByRole('button', { name: /Code Mode/ }).first();
+    await expect(toggle.getByTitle(/^[1-9]\d* ms$/)).toBeVisible();
     await expect(children).toHaveCount(0);
     await toggle.click();
     await expect(children).toHaveCount(20);

@@ -19,7 +19,7 @@ export function Checklist({ items, onGo }: { items: readonly ChecklistItem[]; on
   const text = ({ text }: ChecklistMessage) => text.kind === 'required'
     ? tx('workflows:checklist.required', { p0: tx(text.field === 'if' ? 'workflows:branch.if' : text.field === 'elif' ? 'workflows:branch.elif' : `workflows:checklist.field-${text.field}`) })
     : text.kind === 'review_timeout' ? tx('workflows:review.total-warning')
-    : text.kind === 'unconnected' ? tx('workflows:checklist.unconnected') : text.kind === 'dependency' ? dependency(tx, text.failure) : text.reason;
+    : text.kind === 'unconnected' ? tx('workflows:checklist.unconnected') : text.kind === 'dependency' ? dependency(tx, text.failure) : text.reason === 'Workflow graph, control structure, or configured bound is invalid' ? tx('workflows:checklist.graph-invalid') : text.reason;
   const title = (item: ChecklistItem) => item.node === undefined ? tx('workflows:checklist.workflow')
     : item.type === 'start' ? item.title || tx(item.block.length ? 'workflows:canvas.nested-start' : 'workflows:canvas.start-title') : item.title || item.node;
   return <Popover open={open} onOpenChange={next => { if (next) going.current = false; setOpen(next); }}>
@@ -42,6 +42,7 @@ export function Checklist({ items, onGo }: { items: readonly ChecklistItem[]; on
           </div>
           {item.messages.map((message, index) => <button key={index} type="button" className={editorCss.checklistMessage} title={text(message)} onClick={() => { going.current = true; setOpen(false); onGo(item, message); }}>
             <span className={editorCss.checklistDot} aria-hidden /><span className={editorCss.checklistText}>
+              {message.field && item.node && <code className="block text-muted-foreground">{item.node}.{message.field}</code>}
               {message.text.kind === 'dependency' && <code className="block text-muted-foreground">{message.text.path}</code>}
               {text(message)}
             </span>

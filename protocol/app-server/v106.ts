@@ -23672,6 +23672,7 @@ export interface WorkflowFileSummary {
    * Root-block node count of a parseable document.
    */
   nodes?: number | null;
+  exposure?: ToolExposure | null;
   /**
    * Why this file is not a valid Workflow program.
    */

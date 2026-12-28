@@ -530,7 +530,7 @@ impl ConversationBackgroundRegistry {
             Ok((output, truncated)) => (output, truncated, None),
             Err(error) => {
                 job.full_output_path = None;
-                (String::new(), true, Some(error.to_string()))
+                (String::new(), false, Some(error.to_string()))
             }
         };
         Ok(JobOutput {

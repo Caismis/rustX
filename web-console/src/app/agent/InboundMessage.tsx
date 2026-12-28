@@ -61,7 +61,7 @@ export function InboundDisclosure({ source, messageId, sender, label, inbound, t
       onToggle={() => setExpanded(value => !value)}
       collapsedContent={<>
         <span className={`${blockCss.separator} opacity-60`} aria-hidden/>
-        <span className="min-w-0 truncate">{child ? 'subagent-settled' : source === 'job' ? 'tool-jobs' : name}</span>
+        <span className="min-w-0 truncate">{child ? /* i18n-raw: context contribution id */ 'subagent-settled' : source === 'job' ? /* i18n-raw: context contribution id */ 'tool-jobs' : name}</span>
         {summary && <><span className={blockCss.separator} aria-hidden/><span className={blockCss.summary}>{summary}</span></>}
       </>}>
       <div data-injection-body className={`${blockCss.injection} ${blockCss.code} whitespace-pre-wrap`}><div className="text-tool-foreground">{body}</div></div>

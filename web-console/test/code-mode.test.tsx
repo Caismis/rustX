@@ -91,3 +91,9 @@ it('groups matching commands under the program description and discloses source 
   fireEvent.click(source);
   expect(command.getAttribute('aria-expanded')).toBe('true');
 });
+
+it('shows the recorded wall time for a zero-duration script receipt', () => {
+  render(<Tool tool={{ ...script, committed_result: { status: { type: 'success' }, duration_ms: '0',
+    content: [{ type: 'text', text: 'Wall time: 0.246 seconds\nOutput:' }] } }}/>);
+  expect(screen.getByTitle('246 ms')).toBeTruthy();
+});

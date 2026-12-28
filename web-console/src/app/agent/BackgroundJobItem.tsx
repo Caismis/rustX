@@ -4,7 +4,7 @@ import { useReadSnapshot } from '../useReadSnapshot';
 import { useEffect, useId, useMemo, useState } from 'react';
 import type { RuntimeClientJob, TraceTiming } from '../../../../protocol/app-server/v106';
 import type { AppServerClient } from '../../client/app-server';
-import { jobResultOutput } from '../../bindings/jobs';
+import { jobResultOutput, outputErrorText } from '../../bindings/jobs';
 import { jobStateLabel } from '../../bindings/status-labels';
 import { useTranslation } from '../../locale/react';
 import { displayText } from '../../locale/translation';
@@ -170,7 +170,7 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
       {detailError && <div className={backgroundJobsCss.notice}><span role="alert">{detailError}</span><button type="button" className={backgroundJobsCss.sectionClear} onClick={() => setRetry(value => value + 1)}>{tx('common:activity.job-details')}</button></div>}
       {deferred && !tail?.text ? !detailError && <div className={backgroundJobsCss.notice}>{tx('common:activity.loading')}</div> : <>
         {!value.result && tail?.truncated && <div className={backgroundJobsCss.notice}>{tx('common:activity.job-output-gap')}</div>}
-        {!value.result && tail?.error && <div className={`${backgroundJobsCss.notice} ${backgroundJobsCss.noticeError}`} role="alert">{tx('common:activity.job-output-error', { error: tail.error })}</div>}
+        {!value.result && tail?.error && <div className={`${backgroundJobsCss.notice} ${backgroundJobsCss.noticeError}`} role="alert">{tx('common:activity.job-output-error', { error: outputErrorText(tx, tail.error) })}</div>}
         <TerminalBlock command={command} output={output} running={!stale && jobActive(value)} copyText={command} runStateDot={false} maxLines={Infinity} lifecycle={{ state: dot, label: status }} labels={{
           copy: tx('tools:tool-card.copy'), copied: tx('tools:tool-card.copied'), signal: signal => tx('tools:copy.signal-value', { p0: signal }), exitCode: code => tx('tools:copy.exit-value', { p0: code }), noExitCode: tx('tools:tool-card.exit-status-unavailable'),
           running: tx('tools:tool-card.running'), failed: tx('tools:tool-card.failed'), done: tx('tools:tool-card.done'), noOutput: tx(value.result?.managed_output ? 'common:activity.job-output-retained' : 'tools:tool-card.no-output'), collapseAria: tx('tools:tool-card.collapse-output'), collapse: tx('tools:tool-card.collapse'), expandAria: n => tx('tools:tool-card.show-value-more-lines', { p0: n }), expand: n => tx('tools:tool-card.show-value-more-lines', { p0: n }),

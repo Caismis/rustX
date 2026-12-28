@@ -198,6 +198,7 @@ const WorkflowRow = memo(function WorkflowRow({ file, library, scope, view, sett
     description={file.display?.description || file.description || (view === 'list' ? '' : file.relative_path)}
     onOpen={open} disabled={!settled || !file.id || !file.revision}
     controls={<CardMenu label={tx('workflows:library.actions', { p0: file.file_name })} items={actions} onSelect={act} />}>
+    {file.nodes != null && <Badge variant="secondary" size="sm">{tx(`workflows:dialog.${file.exposure ?? 'direct'}`)}</Badge>}
     <FileFacts file={file} />
     {view === 'list' && <div className="mt-1 flex items-center justify-between gap-2 ps-12 text-xs text-muted-foreground">
       <span className="wrap-anywhere font-mono">{file.relative_path}</span>

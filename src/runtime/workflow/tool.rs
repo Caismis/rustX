@@ -128,6 +128,14 @@ impl WorkflowToolProjection {
         context: &WorkflowExecutionContext,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
+        if matches!(self, Self::Code { .. }) && result.exit_code == Some(127) {
+            return Err(WorkflowRunError::ToolFailed {
+                node: node.to_string(),
+                status: ToolExecutionStatus::Failed {
+                    error: "Code runner exited with code 127. For Python, check the workspace .venv or install uv >= 0.10.0 on the execution host PATH and reopen the session. For JavaScript, check that node is on the execution host PATH.".into(),
+                },
+            });
+        }
         if result.status != ToolExecutionStatus::Success {
             return Err(WorkflowRunError::ToolFailed {
                 node: node.to_string(),

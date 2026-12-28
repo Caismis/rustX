@@ -16,6 +16,7 @@ export function PermissionSelect({ value, disabled, choose }: { value?: Approval
   return <>
     <Menu open={open && !disabled} side="top" autoFocus selectedId={value} onClose={() => setOpen(false)}
       items={[
+        { type: 'label', id: 'scope', text: tx('agent:permission-select.scope') },
         { id: 'plan', label: tx('agent:permission-select.plan'), icon: <PermissionIcon value="plan" /> },
         { id: 'automatic', label: tx('agent:permission-select.automatic'), icon: <PermissionIcon value="automatic" /> },
         { id: 'full_access', label: tx('agent:permission-select.full-access'), icon: <PermissionIcon value="full_access" /> },

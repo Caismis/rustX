@@ -90,6 +90,7 @@ function CodeEditor(props:PanelProps) {
     });
   };
   return <div ref={expand.anchor} style={expand.expanded?{height:expand.collapsedHeight}:undefined}>
+    {node.code_language === 'python3' && <p className={editorCss.noteCls}>{tx('workflows:code.python-env')}</p>}
     <section className={clsx(workflowCodeCss.editor,expand.expanded&&workflowCodeCss.expanded)} style={expand.expanded?expand.bounds:undefined} aria-label={tx('workflows:code.editor')} data-code-expanded={expand.expanded||undefined} onKeyDown={event=>{if(expand.expanded&&event.key==='Escape'&&!event.defaultPrevented){event.preventDefault();event.stopPropagation();expand.setExpanded(false);}}}>
       <header><EnumSelect label={tx('workflows:code.language')} value={node.code_language} onChange={changeLanguage} options={[{value:'python3',label:/* i18n-raw: programming language name */ 'Python3'},{value:'javascript',label:/* i18n-raw: programming language name */ 'JavaScript'}]}/><div>
         <button type="button" className={editorCss.promptTool} aria-label={tx(copy.copied?'workflows:prompt.copied':'workflows:prompt.copy')} title={tx('workflows:prompt.copy')} onClick={copy.onCopy} disabled={!field.text}>{copy.copied?<IconCheckOutline16/>:<IconCopyOutline16/>}</button>

@@ -276,12 +276,12 @@ export function AgentComposer({ placeholder, messageLabel, busyEnterBehavior, mo
               running session does the same only while the message waits for
               acceptance, so Stop is not replaced by the sending spinner. */}
           {active && (separateStop || sending) && <button type="button" className={composerCss.primary} data-composer-stop aria-label={tx('agent:submission.stop')} title={tx('agent:submission.stop-double-escape')}
-            disabled={!cancellationAvailable} onMouseDown={event => event.preventDefault()} onClick={onCancel}>
+            disabled={!cancellationAvailable} onMouseDown={event => event.preventDefault()} onClick={event => { if (event.detail < 2) onCancel(); }}>
             <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden><rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor"/></svg>
           </button>}
           <button type="button" className={composerCss.primary} data-composer-primary={primary.kind} aria-label={tx(primaryLabel)} title={tx(primaryTitle)}
             aria-busy={sending || preparing || undefined} data-sending={sending || undefined} data-preparing={preparing || undefined}
-            disabled={primary.disabled} onMouseDown={event => event.preventDefault()} onClick={() => { if (primary.kind === 'stop') onCancel(); else void submit(); }}>
+            disabled={primary.disabled} onMouseDown={event => event.preventDefault()} onClick={event => { if (event.detail > 1) return; if (primary.kind === 'stop') onCancel(); else void submit(); }}>
             {primary.kind === 'stop'
               ? <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden><rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor"/></svg>
               : sending || preparing ? <svg className={composerCss.sendingSpinner} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">

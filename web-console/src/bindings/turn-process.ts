@@ -92,7 +92,7 @@ export function turnProcesses(entries: readonly RuntimeClientTranscriptEntry[], 
   }
   for (const entry of entries) {
     const key = membership.get(entry.cursor);
-    if (key && groups.get(key)!.owner.outcome === 'completed') {
+    if (key && ['completed', 'running'].includes(groups.get(key)!.owner.outcome)) {
       const group = groups.get(key)!;
       group.seat ??= { kind: 'entry', cursor: entry.cursor };
     }
@@ -101,7 +101,7 @@ export function turnProcesses(entries: readonly RuntimeClientTranscriptEntry[], 
       const owner = attempts.get(JSON.stringify([conversationId, status.attempt_id]));
       if (!owner) continue;
       const spec = groups.get(owner)?.owner ?? entries.find(entry => entry.turn_process && attemptOwnerKey(entry.turn_process) === owner)!.turn_process!;
-      if (spec.outcome !== 'completed') continue;
+      if (spec.outcome !== 'completed' && spec.outcome !== 'running') continue;
       const group: { seat?: ProcessSeat; tools: number; messages: number; owner: TurnProcessView } = groups.get(owner) ?? { tools: spec.tool_call_count, messages: spec.message_count, owner: spec };
       group.seat ??= { kind: 'status', cursor: entry.cursor, statusId: statusIdentity(status) };
       groups.set(owner, group);

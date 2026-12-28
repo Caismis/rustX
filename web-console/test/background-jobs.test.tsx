@@ -1,3 +1,4 @@
+import { jobResultItems } from '../src/bindings/jobs';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { RuntimeClientJob } from '../../protocol/app-server/v106';
@@ -494,4 +495,10 @@ it('keeps each accepted stop pending until its own settlement', async () => {
     expect(screen.queryByText('Stopping…')).toBeNull();
     expect(server.requests.filter(row => row.request.method === 'job/cancel')).toHaveLength(2);
   } finally { server.client.disconnect(); }
+});
+
+it('keeps observer failures out of command output', () => {
+  const error = 'execution connection is busy';
+  expect(jobResultItems({ job: { id: '1000', kind: 'bash', status: 'running' }, output: '', full_output_error: error })?.[0])
+    .toMatchObject({ state: 'running', output: undefined, outputError: error });
 });

@@ -37,6 +37,8 @@ function argumentFields(value: Value): Record<string, Value> | undefined {
 }
 
 function argumentKind(schema: Record<string, unknown>): ArgumentKind {
+  // TextInput accepts inline strings or a structured artifact reference.
+  if (Array.isArray(schema.anyOf) && schema.anyOf.some(item => schemaObject(item)?.type === 'string')) return 'string';
   const types = (Array.isArray(schema.type) ? schema.type : [schema.type]).filter(type => type !== 'null');
   if (types.length !== 1) return 'json';
   if (types[0] === 'string') return Array.isArray(schema.enum) && schema.enum.every(item => typeof item === 'string') ? 'enum' : 'string';
@@ -162,7 +164,7 @@ function ToolInputs(props: PanelProps & { tool: ToolNode; choice: WorkflowToolCh
 function ToolArgument({ name, schema, required, value, set, tool, edit }: PanelProps & {
   tool: ToolNode; name: string; schema: Record<string, unknown>; required: boolean; value?: Value; set: (name: string, value: Value | undefined, session?: string) => void;
 }) {
-  const tx = useTranslation(), address = tool.at('arguments', 'fields', { key: name }), kind = argumentKind(schema);
+  const tx = useTranslation(), address = tool.at('arguments', 'fields', { key: name }), kind = value?.type === 'literal' && typeof value.value === 'object' ? 'json' : argumentKind(schema);
   const deadline = fixedBash(tool.node.selector) && name === 'timeout_seconds';
   const description = deadline ? tx('workflows:tool.bash-timeout') : typeof schema.description === 'string' ? schema.description : undefined;
   const constant = value?.type === 'literal' ? value.value : undefined;
@@ -175,7 +177,7 @@ function ToolArgument({ name, schema, required, value, set, tool, edit }: PanelP
     {value && value.type !== 'literal' && value.type !== 'reference' && !(kind === 'string' && value.type === 'template')
       ? <ValueEditor label={name} address={address} value={value} edit={edit} />
       : kind === 'string' ? <TemplateInput parts={templateParts(value)} address={address} edit={edit} label={name} badge={tx('workflows:tool.type-string')} invalid={required && !value}
-      multiline={name==='command' && fixedBash(tool.node.selector)}
+      multiline={name === 'content' || name === 'command' && fixedBash(tool.node.selector)}
       onChange={(parts, session) => set(name, templateValue(parts), `${encodeField(address)}:${session}`)} />
       // As Dify's FormInputItem: a JSON constant's editor sits under the switch.
       : <div className={kind === 'json' && !variable ? editorCss.toolArgumentStack : editorCss.toolArgumentRow}>

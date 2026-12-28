@@ -4,10 +4,10 @@ import { blockCss } from './blockCss';
 import { IconChevronDownOutline14 } from '../primitives/icons';
 export function TurnProcess({ id, open, toggle, tools, messages, start, end, outcome, stopped, durationMs }: { id: string; open: boolean; toggle?: () => void; tools: number; messages: number; start?: string; end?: string; outcome?: string; stopped?: boolean; durationMs?: number }) {
  const tx = useTranslation();
- if (outcome === 'running') return null;
+ if (outcome === 'running' && !toggle) return null;
  const seconds = outcome === 'incomplete_at_cut' ? undefined : durationMs !== undefined ? Math.max(1, Math.floor(durationMs / 1000)) : start && end ? Math.max(1, Math.floor((Date.parse(end) - Date.parse(start)) / 1000)) : undefined;
  const duration = seconds === undefined ? undefined : seconds < 60 ? tx('agent:duration.seconds', { n: seconds }) : tx('agent:duration.minutes-seconds', { m: Math.floor(seconds / 60), s: seconds % 60 });
- const status = stopped ? tx('agent:turn-process.stopped')
+ const status = outcome === 'running' ? tx('agent:turn-process.running') : stopped ? tx('agent:turn-process.stopped')
  : outcome === 'cancelled' ? tx('agent:turn-process.cancelled') : outcome === 'incomplete_at_cut' ? tx('agent:turn-process.incomplete')
  : outcome && outcome !== 'completed' ? tx('agent:turn-process.failed') : tx('agent:turn-process.worked');
  const label = (!outcome || outcome === 'completed') && duration ? tx('agent:copy.took-value', { p0: duration }) : status;

@@ -128,3 +128,13 @@ it('publishes a post-commit naming warning through the sidebar navigation owner'
   expect(navigation.actor.getSnapshot().context.route).toEqual({ kind: 'session', sessionId: 'A' });
   expect(server.requests.filter(row => row.request.method === 'thread/fork')).toHaveLength(1);
 });
+
+it('skips existing sibling names in the session catalog', async () => {
+  await setup();
+  server.summaries.set('A', { name: '乙组今日' });
+  server.snapshots.set('B', snapshot('B'));
+  server.summaries.set('B', { name: '乙组今日 (1)' });
+  await server.client.listSessions(0, 'no matches');
+  await forkLatestSession(server.client, 'A', () => true);
+  expect(server.summary('child').name).toBe('乙组今日 (2)');
+});

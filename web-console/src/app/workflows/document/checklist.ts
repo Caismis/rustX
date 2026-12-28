@@ -1,4 +1,6 @@
-import type { WorkflowCheckReport, WorkflowDependencyFailure } from '../../../../../protocol/app-server/v106';
+import { nodeField, type FieldAddress } from './fields';
+import { schemaObject } from './schema';
+import type { WorkflowCheckReport, WorkflowDependencyFailure, WorkflowToolChoice } from '../../../../../protocol/app-server/v106';
 import { locate } from './diagnostics';
 import { nodePresentation } from './geometry';
 import { blockAt, blockKey, childSteps, edgesOf, isContainer, nodeAt, startOf, type Block, type BlockPath, type NodeDefinition, type Value, type WorkflowDocument } from './model';
@@ -10,6 +12,7 @@ export interface ChecklistMessage {
    * or a typed dependency failure the editor words. */
   readonly text: { kind: 'review_timeout' } | { kind: 'required'; field: ChecklistField } | { kind: 'unconnected' } | { kind: 'native'; reason: string } | { kind: 'dependency'; path: string; failure: WorkflowDependencyFailure };
   readonly field?: string;
+  readonly address?: FieldAddress;
 }
 export type ChecklistField = 'model' | 'prompt' | 'agent' | 'task' | 'tool' | 'source' | 'offset' | 'input' | 'output' | 'assigned' | 'variable' | 'value' | 'if' | 'elif';
 
@@ -76,7 +79,7 @@ function reachable(block: Block): Set<string> {
 /** Dify's checklist of one document: every node's own problems, then the
  * native check's, each node once and in canvas order. `report` is the
  * native check of exactly this document, when it has completed. */
-export function checklist(document: WorkflowDocument, report?: WorkflowCheckReport): ChecklistItem[] {
+export function checklist(document: WorkflowDocument, report?: WorkflowCheckReport, tools: readonly WorkflowToolChoice[] = []): ChecklistItem[] {
   const items = new Map<string, { block: BlockPath; node?: string; type?: NodeDefinition['type']; title?: string; messages: ChecklistMessage[] }>();
   const keyOf = (block: BlockPath, node?: string) => `${blockKey(block)}:${node ?? ''}`;
   const itemFor = (block: BlockPath, node?: string) => {
@@ -93,6 +96,23 @@ export function checklist(document: WorkflowDocument, report?: WorkflowCheckRepo
     const live = reachable(block);
     for (const [id, node] of Object.entries(block.nodes)) {
       const own = nodeProblems(node);
+      if (node.type === 'tool' && node.selector.origin === 'builtin') {
+        const schema = schemaObject(tools.find(tool => tool.name === node.selector.name)?.input_schema);
+        const args = node.arguments;
+        const fields = args.type === 'object' ? args.fields : args.type === 'literal' ? args.value : undefined;
+        if (fields && typeof fields === 'object' && Array.isArray(schema?.required)) {
+          for (const name of schema.required) {
+            if (typeof name !== 'string') continue;
+            if (!Object.hasOwn(fields, name) || args.type === 'object' && empty(args.fields[name])) {
+              own.push({
+                text: { kind: 'required', field: 'input' },
+                field: `arguments.${name}`,
+                address: nodeField(path, id, ['arguments', 'fields', { key: name }]),
+              });
+            }
+          }
+        }
+      }
       if (node.type === 'review' && reviewReachesDeadline(document, node)) {
         own.push({ text: { kind: 'review_timeout' }, field: 'timeout_seconds' });
       }

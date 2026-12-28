@@ -1,5 +1,5 @@
 export const runCanvasCss = {
- backdrop: 'fixed inset-0 z-80 flex items-stretch justify-center p-[16px] box-border bg-[color-mix(in_srgb,var(--foreground)_54%,transparent)] max-[820px]:p-0',
+ backdrop: 'fixed inset-0 z-[100] flex items-stretch justify-center p-[16px] box-border bg-[color-mix(in_srgb,var(--foreground)_54%,transparent)] max-[820px]:p-0',
  dialog: 'flex flex-col w-full max-w-[1380px] min-w-0 min-h-0',
  dialogSurface: 'flex flex-col flex-1 w-full min-w-0 min-h-0 overflow-auto rounded-lg bg-background text-foreground shadow-md max-[820px]:rounded-none',
  header: 'flex items-start justify-between gap-3 px-4 py-3 border-b bg-card',

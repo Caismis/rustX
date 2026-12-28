@@ -37308,6 +37308,16 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "diagnostic": {
           "description": "Why this file is not a valid Workflow program.",
           "anyOf": [

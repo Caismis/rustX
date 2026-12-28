@@ -129,7 +129,14 @@ impl Upload {
         if format!("{:x}", Sha256::digest(&self.bytes)) != self.digest {
             return Err(invalid());
         }
-        let mutation = serde_json::from_slice(&self.bytes).map_err(|_| invalid())?;
+        // The browser sends the App Server wire representation, including
+        // decimal strings for u64 fields such as model.context_window.
+        let mut value = serde_json::from_slice(&self.bytes).map_err(|_| invalid())?;
+        crate::observation::structural_json::codec::<SourceMutation>()
+            .root()
+            .convert_wire(&mut value, false)
+            .map_err(|_| invalid())?;
+        let mutation = serde_json::from_value(value).map_err(|_| invalid())?;
         if matches!(mutation, SourceMutation::ResourceTransfer { .. }) != resource_transfer {
             return Err(invalid());
         }
@@ -229,6 +236,23 @@ mod tests {
                 .take(id, workspace)
                 .and_then(|upload| upload.decode(false))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn workspace_model_upload_decodes_context_window_from_wire() {
+        let uploads = Uploads::default();
+        let workspace = Uuid::new_v4();
+        let data = br#"{"kind":"config","mutation":{"unit":"model","id":"example","authored":{
+          "provider":"example","id":"flash","context_window":"128000","max_output_tokens":64000,
+          "capabilities":{"input_modalities":["text"],"output_modalities":["text"]}
+        }}}"#;
+        let id = start(&uploads, workspace, data);
+        uploads.write(id, 0, &STANDARD.encode(data)).unwrap();
+        let (_, mutation) = uploads.take(id, workspace).unwrap().decode(false).unwrap();
+        assert_eq!(
+            serde_json::to_value(mutation).unwrap()["mutation"]["authored"]["context_window"],
+            128000
         );
     }
 

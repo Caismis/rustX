@@ -218,3 +218,17 @@ it('folds an actionable subagent report in the process without creating a human 
   fireEvent.click(screen.getByRole('button', { name: /Context injection.*reviewer/ }));
   expect(ui.container.querySelector('[data-inbound-delivery="steer"] [data-injection-body]')?.textContent).toBe('Review failed');
 });
+
+it('allows working steps to collapse and reopen across live updates', () => {
+  const owner = { ...process(), outcome: 'running' as const };
+  const frame = (entries: RuntimeClientTranscriptEntry[]) => <AgentTranscript snapshot={{ ...snapshot(), conversation_id: 'c', transcript: { entries } }}/>;
+  const first = row('1', owner, true);
+  const ui = render(frame([first]));
+  const control = screen.getByRole('button', { name: 'Working…' });
+  expect(control.closest('[inert]')).toBeNull();
+  fireEvent.click(control);
+  ui.rerender(frame([first, row('2', owner, true)]));
+  expect(control.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(control);
+  expect(control.getAttribute('aria-expanded')).toBe('true');
+});
