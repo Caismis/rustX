@@ -4,7 +4,7 @@ import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted ContextInjectionRow chrome; native status semantics. See PROVENANCE.md. */
 import { useState } from 'react';
 import type { AgentStatusView } from '../../../../protocol/app-server/v106';
-import { agentStatusFacets, agentStatusSummary } from '../../bindings/agent-status';
+import { agentStatusFacets } from '../../bindings/agent-status';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconContextInjectionOutline16 } from '../../presentation/primitives/icons';
 
@@ -31,13 +31,12 @@ export function AgentStatusAnnotation({ status }: { status: AgentStatusView }) {
   const tx = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const facets = agentStatusFacets(tx, status);
-  const summary = agentStatusSummary(facets);
   const scope = useSubagents();
-  return <div className="self-start max-w-full min-w-0 text-muted-foreground" role="note" aria-label={tx('agent:agent-status.agent-status')} data-agent-status={statusIdentity(status)}>
+  return <div className="w-full min-w-0 text-muted-foreground" role="note" aria-label={tx('agent:agent-status.agent-status')} data-agent-status={statusIdentity(status)}>
     <DisclosureRow
-      icon={<IconContextInjectionOutline16 size={14} />} title={tx('agent:agent-status.agent-status')} open={expanded} expandable expandOnRowClick
+      icon={<IconContextInjectionOutline16 size={14} />} title={tx('agent:agent-status.context-injection')} open={expanded} expandable expandOnRowClick
       keepContentWhenOpen onToggle={() => setExpanded(value => !value)}
-      collapsedContent={summary ? <><span className={blockCss.separator} aria-hidden/><span className={blockCss.summary}>{summary}</span></> : undefined}>
+      collapsedContent={<><span className={blockCss.separator} aria-hidden/><span className={blockCss.summary}>agent-status</span></>}>
       <dl className={`${blockCss.inset} ${blockCss.detail} flex flex-col gap-1 m-0`}>{facets.map(facet => <div key={facet.kind} className="flex gap-[8px] min-w-0" data-status-section={facet.kind}>
         <dt className="flex-none min-w-[72px] text-muted-foreground">{facet.label}</dt>
         <dd className="flex flex-col min-w-0 m-0 wrap-anywhere">{facet.values.map((value, index) => {

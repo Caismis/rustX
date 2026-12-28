@@ -163,7 +163,9 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       await expect(statuses).toHaveCount(2);
       expect(await gap(user, statuses.first())).toBe(4);
       expect(await gap(page.locator('[data-tool-call-id="flow-bash"]'), statuses.last())).toBe(4);
-      const toggle = statuses.last().locator('[data-disclosure-row]'); await toggle.press('Enter');
+      const toggle = statuses.last().getByRole('button', { name: 'Context injection agent-status' });
+      await toggle.press('Enter');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
       await expect(statuses.last().locator('[data-status-section]')).toBeVisible();
       await toggle.press('Enter');
       await page.evaluate(() => window.chatFlowFixture.settle());

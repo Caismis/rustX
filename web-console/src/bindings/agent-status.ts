@@ -131,8 +131,6 @@ export function isRuntimeStatusContext(message: { role: string; kind?: unknown }
  * section identity so a caller styles by section without re-deciding which it is. */
 export interface AgentStatusFacet {
   kind: RuntimeClientStatusSection['type'];
-  /** The one-line compact form: `10:42 CST`, `todo 1/3`, `background 2`. */
-  compact: string;
   label: string;
   /** Detail lines, already bounded. Never empty. */
   values: string[];
@@ -149,7 +147,7 @@ export function agentStatusFacets(tx: Translate, status: AgentStatusView): Agent
 function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatusFacet | undefined {
   if (section.type === 'temporal') {
     const time = formatStatusTime(tx, section.current_time, section.timezone ?? undefined);
-    return { kind: 'temporal', compact: time, label: tx('agent:agent-status.time'), values: [time, ...section.reasons.map(reason => tx(`agent:agent-status.${reason}`))] };
+    return { kind: 'temporal', label: tx('agent:agent-status.time'), values: [time, ...section.reasons.map(reason => tx(`agent:agent-status.${reason}`))] };
   }
   if (section.type === 'background_executions') {
     const { total, visible, hidden } = backgroundWork(section, Infinity);
@@ -166,7 +164,7 @@ function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatu
       return parts.join(' · ');
     });
     if (hidden > 0) values.push(tx('agent:copy.and-value-more', { p0: hidden }));
-    return { kind: 'background_executions', compact: tx('agent:status.background', { n: total }), label: tx('agent:agent-status.background'), tasks: visible, values };
+    return { kind: 'background_executions', label: tx('agent:agent-status.background'), tasks: visible, values };
   }
   if (section.type !== 'todo') return undefined;
   const values = [tx(`agent:agent-status.todo-${section.reason}`)];
@@ -174,12 +172,7 @@ function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatu
   const counts = [tx('agent:copy.value-active', { p0: section.active_count })];
   if (section.completed_count > 0) counts.push(tx('agent:copy.value-completed', { p0: section.completed_count }));
   values.push(counts.join(' · '));
-  return { kind: 'todo', compact: tx('agent:status.todo', { done: section.completed_count, total: section.completed_count + section.active_count }), label: tx('agent:agent-status.todo'), values };
-}
-
-/** The compact one-line annotation body, without styling. */
-export function agentStatusSummary(facets: AgentStatusFacet[]): string {
-  return facets.map(facet => clip(facet.compact, VALUE_LIMIT)).join(' · ');
+  return { kind: 'todo', label: tx('agent:agent-status.todo'), values };
 }
 
 /** The sampled runtime clock, in the timezone the runtime configured. Both the

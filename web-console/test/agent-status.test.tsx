@@ -118,12 +118,14 @@ describe('single-anchor Agent Status placement', () => {
     expect(annotations(ui.container)).toEqual([['s1', 'message:u1']]);
   });
 
-  it('summarizes typed sections and reveals the original model input and reasons', () => {
+  it('names the injection source and reveals the original model input and reasons', () => {
     const ui = render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [status('s1', fresh('u1'), [todoSection('Ship the dock'), { type: 'background_executions', evidence: { jobs: [], delegates: [] }, executions: [{ job_id: 'e1', tool_name: 'bash', state: 'running' }], omitted_count: 1 }])])} />);
     const note = screen.getByRole('note', { name: 'Agent Status' });
-    expect(note.textContent).toContain('todo 0/1 · background 2');
+    const toggle = within(note).getByRole('button', { expanded: false });
+    expect(within(toggle).getByText('Context injection')).toBeTruthy();
+    expect(within(toggle).getByText('agent-status')).toBeTruthy();
     expect(ui.container.textContent).not.toContain('rendered prose');
-    fireEvent.click(within(note).getByRole('button', { expanded: false }));
+    fireEvent.click(toggle);
     const sections = [...note.querySelectorAll('[data-status-section]')].map(node => node.getAttribute('data-status-section'));
     expect(sections).toEqual(['todo', 'background_executions']);
     expect(note.textContent).toContain('Doing Ship the dock');
