@@ -97,6 +97,7 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await choose(rules, 'Full Access', 'Deny');
     await settings.getByRole('button', { name: 'Save', exact: true }).click();
     await expect.poll(() => readFileSync(workspaceMcpFile, 'utf8')).toContain('full_access = "deny"');
+    await expect(settings.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
     await expect(settings.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
     expect(readFileSync(globalMcpFile, 'utf8')).not.toContain('full_access = "deny"');
     await settings.getByRole('button', { name: 'MCP servers', exact: true }).click();
