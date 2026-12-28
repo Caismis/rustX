@@ -208,9 +208,12 @@ async fn t04_every_resident_session_commits_and_t09_policy_and_healthy_rescan_ar
         assert_eq!(changes.len(), 1, "{changes:?}");
         assert_eq!(
             changes[0].domains,
-            [crate::runtime::configuration_commit::ConfigurationDomain::Instructions]
+            [
+                crate::runtime::configuration_commit::ConfigurationDomain::Instructions,
+                crate::runtime::configuration_commit::ConfigurationDomain::Tools
+            ]
         );
-        assert!(changes[0].tools.is_empty());
+        assert_eq!(changes[0].tools.changed.names, ["agent__spawn"]);
         assert_eq!(
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(runtime)
                 .unwrap()
@@ -1366,7 +1369,14 @@ async fn skill_resources_stay_inert_and_frontmatter_changes_are_recorded() {
         let versions = catalogs[before..]
             .iter()
             .map(|catalog| {
-                assert!(catalog["tools"].as_array().unwrap().is_empty(), "{catalog}");
+                let [spawn] = catalog["tools"].as_array().unwrap().as_slice() else {
+                    panic!("expected one inherited role change: {catalog}");
+                };
+                assert_eq!(spawn["name"], "agent__spawn");
+                assert_ne!(
+                    spawn["before"]["agents"]["general-purpose"]["skills"]["guide"],
+                    spawn["after"]["agents"]["general-purpose"]["skills"]["guide"]
+                );
                 let [skill] = catalog["skills"].as_array().unwrap().as_slice() else {
                     panic!("one affected Skill: {catalog}");
                 };
@@ -1389,11 +1399,11 @@ async fn workflow_program_only_change_records_one_changed_fact() {
         let fixture = Fixture::with_tool(Some("review")).await;
         let id = fixture.sessions[0].id.clone();
         let workspace = fixture.workspaces[0].clone();
-        let agent = workspace.join(".agents/agents/reviewer.toml");
+        let agent = workspace.join(".agents/agents/reviewer.md");
         let workflow = workspace.join(".agents/workflows/review.yaml");
         std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
         std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
-        std::fs::write(&agent, "description='Review'\ninstructions='reviewer'\n").unwrap();
+        std::fs::write(&agent, "---\ndescription: Review\ncapabilities: []\n---\nreviewer\n").unwrap();
         let program = |task: &str| {
             let schema = serde_json::json!({"type":"object","properties":{},"required":[],"additionalProperties":false});
             serde_json::to_string(&serde_json::json!({
@@ -1483,10 +1493,10 @@ async fn named_agent_edits_change_exactly_the_tools_that_run_them() {
         std::fs::create_dir_all(&agents).unwrap();
         std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
         let profile = |instructions: &str| {
-            format!("description='Review'\ninstructions='{instructions}'\n")
+            format!("---\ndescription: Review\ncapabilities: []\n---\n{instructions}\n")
         };
-        std::fs::write(agents.join("reviewer.toml"), profile("reviewer A")).unwrap();
-        std::fs::write(agents.join("unused.toml"), profile("unused A")).unwrap();
+        std::fs::write(agents.join("reviewer.md"), profile("reviewer A")).unwrap();
+        std::fs::write(agents.join("unused.md"), profile("unused A")).unwrap();
         let schema = serde_json::json!({"type":"object","properties":{},"required":[],"additionalProperties":false});
         std::fs::write(&workflow, serde_json::to_string(&serde_json::json!({
             "description": "Review",
@@ -1497,7 +1507,7 @@ async fn named_agent_edits_change_exactly_the_tools_that_run_them() {
         })).unwrap()).unwrap();
         std::fs::write(
             workspace.join("rustx.toml"),
-            "[agent]\nworkflows=['review']\nagents=['reviewer']\n",
+            "[agent]\nworkflows=['review']\n",
         )
         .unwrap();
         fixture.manager.load(&id, None).await.unwrap();
@@ -1523,15 +1533,16 @@ async fn named_agent_edits_change_exactly_the_tools_that_run_them() {
             applied(&fixture, 0).await;
         };
         let facts = configuration_changes(&runtime).len();
-        std::fs::write(agents.join("unused.toml"), profile("unused B")).unwrap();
+        std::fs::write(agents.join("unused.md"), profile("unused B")).unwrap();
         reconcile().await;
-        assert_eq!(configuration_changes(&runtime).len(), facts, "nothing runs unused");
-        std::fs::write(agents.join("reviewer.toml"), profile("reviewer B")).unwrap();
+        assert_eq!(configuration_changes(&runtime).len(), facts + 1, "every valid role is available for delegation");
+        let facts = facts + 1;
+        std::fs::write(agents.join("reviewer.md"), profile("reviewer B")).unwrap();
         reconcile().await;
         assert_eq!(declarations(&runtime), before, "declarations are unchanged");
         let changes = configuration_changes(&runtime);
         assert_eq!(changes.len(), facts + 1, "{changes:?}");
-        assert_eq!(changes[facts].tools.changed.names, ["review", "subagent"]);
+        assert_eq!(changes[facts].tools.changed.names, ["agent__spawn", "review"]);
         assert!(changes[facts].tools.added.is_empty() && changes[facts].tools.removed.is_empty());
         let catalog = configuration_catalogs(&runtime.tool_runtime().durable_store())
             .pop()
@@ -1557,7 +1568,7 @@ async fn named_agent_edits_change_exactly_the_tools_that_run_them() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_child_only_skill_version_changes_the_tool_that_runs_it() {
+async fn disabled_skills_are_excluded_from_inherited_extensions() {
     bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
@@ -1578,13 +1589,13 @@ async fn a_child_only_skill_version_changes_the_tool_that_runs_it() {
         skill("guide", "body A");
         skill("idle", "body A");
         std::fs::write(
-            agents.join("reviewer.toml"),
-            "description='Review'\ninstructions='Review the task'\nskills=['guide']\n",
+            agents.join("reviewer.md"),
+            "---\ndescription: Review\ncapabilities: [extensions]\n---\nReview the task\n",
         )
         .unwrap();
         std::fs::write(
             workspace.join("rustx.toml"),
-            "[agent]\nagents=['reviewer']\n",
+            "[agent]\n",
         )
         .unwrap();
         fixture.manager.load(&id, None).await.unwrap();
@@ -1613,21 +1624,8 @@ async fn a_child_only_skill_version_changes_the_tool_that_runs_it() {
             facts,
             "nothing runs idle"
         );
-        let version = |runtime: &crate::runtime::ConversationRuntime| {
-            runtime
-                .runtime_resources()
-                .capability()
-                .skills()
-                .packages()
-                .iter()
-                .find(|package| package.name() == "guide")
-                .map(|package| package.version_id().clone())
-                .unwrap()
-        };
-        let before = version(&runtime);
         skill("guide", "body B");
         reconcile().await;
-        assert_ne!(version(&runtime), before, "the child runs the new version");
         let resources = runtime.runtime_resources();
         assert_eq!(resources.capability().model_skill_entries(), []);
         assert_eq!(
@@ -1635,38 +1633,17 @@ async fn a_child_only_skill_version_changes_the_tool_that_runs_it() {
             declarations
         );
         assert_eq!(system_prompt(&runtime), prompt);
-        let changes = configuration_changes(&runtime);
-        assert_eq!(changes.len(), facts + 1, "{changes:?}");
-        assert_eq!(changes[facts].tools.changed.names, ["subagent"]);
-        assert_eq!(
-            changes[facts].skills.changed.names,
-            [] as [std::string::String; 0]
-        );
-        let catalog = configuration_catalogs(&runtime.tool_runtime().durable_store())
-            .pop()
-            .unwrap();
-        let tool = &catalog["tools"][0];
-        assert_eq!(tool["name"], "subagent");
-        let (old, new) = (
-            &tool["before"]["agents"]["reviewer"],
-            &tool["after"]["agents"]["reviewer"],
-        );
-        assert_eq!(
-            old["definition"], new["definition"],
-            "the definition is unchanged"
-        );
-        assert_ne!(old["skills"]["guide"], new["skills"]["guide"], "{tool}");
+        assert_eq!(configuration_changes(&runtime).len(), facts);
         fixture.close().await;
     })
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unselected_skill_catalog_updates_future_overrides_without_preparation_or_facts() {
+async fn unselected_skills_cannot_be_injected_into_a_role_after_catalog_refresh() {
     bounded(async {
         use crate::runtime::subagent::{
-            SubagentInvocationOverride, SubagentName, SubagentResolution,
-            SubagentResolutionError, SubagentResolver,
+            SubagentName, SubagentResolution, SubagentResolver,
         };
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
@@ -1675,13 +1652,13 @@ async fn unselected_skill_catalog_updates_future_overrides_without_preparation_o
         let skills = workspace.join(".agents/skills");
         std::fs::create_dir_all(&agents).unwrap();
         std::fs::write(
-            agents.join("reviewer.toml"),
-            "description='Review'\ninstructions='Review the task'\nskills=[]\n",
+            agents.join("reviewer.md"),
+            "---\ndescription: Review\ncapabilities: []\n---\nReview the task\n",
         )
         .unwrap();
         std::fs::write(
             workspace.join("rustx.toml"),
-            "[agent]\nagents=['reviewer']\n",
+            "[agent]\n",
         )
         .unwrap();
         let skill = |name: &str, description: &str, disabled: bool, pin: &str| {
@@ -1696,19 +1673,14 @@ async fn unselected_skill_catalog_updates_future_overrides_without_preparation_o
         let old = runtime.runtime_resources();
         let capability_revision = old.capability().revision();
         let facts = configuration_changes(&runtime).len();
-        let resolve = |resources: &crate::runtime::RuntimeResourceSnapshot, name: &str| {
+        let resolve = |resources: &crate::runtime::RuntimeResourceSnapshot| {
             let agent = SubagentName::parse("reviewer").unwrap();
-            let invocation = SubagentInvocationOverride {
-                skills: Some(vec![name.into()]),
-                ..Default::default()
-            };
             let model = runtime.model_state_for_test();
             SubagentResolver::resolve(&SubagentResolution {
                 resources,
                 agent: &agent,
                 attempt_model: model.config(),
                 models: &resources.configuration().unwrap().models,
-                invocation: Some(&invocation),
             })
         };
         let reconcile = || async {
@@ -1719,7 +1691,7 @@ async fn unselected_skill_catalog_updates_future_overrides_without_preparation_o
             ).await.unwrap();
             settled(&fixture, 0).await
         };
-        assert_eq!(resolve(&old, "idle").unwrap().skills[0].catalog_entry.description, "Original");
+        assert_eq!(resolve(&old).unwrap().skills, [] as [crate::runtime::subagent::ResolvedSubagentSkill; 0]);
         runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         skill("idle", "Updated", false, "2.0");
@@ -1737,21 +1709,17 @@ async fn unselected_skill_catalog_updates_future_overrides_without_preparation_o
         settlement.wait().await;
         applied(&fixture, 0).await;
         let updated = runtime.runtime_resources();
-        let idle = resolve(&updated, "idle").unwrap();
-        assert_eq!(idle.skills[0].catalog_entry.description, "Latest");
-        assert_eq!(resolve(&updated, "new-skill").unwrap().skills[0].catalog_entry.description, "New");
-        assert_eq!(resolve(&old, "idle").unwrap().skills[0].catalog_entry.description, "Original");
-        assert!(matches!(resolve(&old, "new-skill"), Err(SubagentResolutionError::UnknownSkill { .. })));
+        assert_eq!(resolve(&updated).unwrap().skills, [] as [crate::runtime::subagent::ResolvedSubagentSkill; 0]);
+        assert_eq!(resolve(&old).unwrap().skills, [] as [crate::runtime::subagent::ResolvedSubagentSkill; 0]);
         assert_eq!(runtime.capability().current_snapshot().skills(), updated.capability().skills());
         runtime.refresh_runtime_catalogs().await.unwrap();
-        assert_eq!(resolve(&runtime.runtime_resources(), "idle").unwrap().skills, idle.skills);
+        assert_eq!(resolve(&runtime.runtime_resources()).unwrap().skills, [] as [crate::runtime::subagent::ResolvedSubagentSkill; 0]);
         skill("idle", "Disabled", true, "3.0");
         std::fs::remove_dir_all(skills.join("new-skill")).unwrap();
         reconcile().await;
         applied(&fixture, 0).await;
         let removed = runtime.runtime_resources();
-        assert!(matches!(resolve(&removed, "idle"), Err(SubagentResolutionError::SkillNotModelVisible { .. })));
-        assert!(matches!(resolve(&removed, "new-skill"), Err(SubagentResolutionError::UnknownSkill { .. })));
+        assert_eq!(resolve(&removed).unwrap().skills, [] as [crate::runtime::subagent::ResolvedSubagentSkill; 0]);
         assert_eq!(removed.capability().revision(), capability_revision);
         assert_eq!(configuration_changes(&runtime).len(), facts);
         assert_eq!(
@@ -1774,8 +1742,7 @@ async fn unselected_skill_catalog_updates_future_overrides_without_preparation_o
         applied(&fixture, 0).await;
         let reloaded = fixture.manager.configuration_runtime(&id).unwrap();
         let cold = reloaded.runtime_resources();
-        assert_eq!(resolve(&cold, "cold-skill").unwrap().skills[0].catalog_entry.description, "Added while cold");
-        assert!(matches!(resolve(&cold, "idle"), Err(SubagentResolutionError::SkillNotModelVisible { .. })));
+        assert_eq!(resolve(&cold).unwrap().skills, [] as [crate::runtime::subagent::ResolvedSubagentSkill; 0]);
         assert_eq!(configuration_changes(&reloaded).len(), facts);
         assert_eq!(
             cold.capability().effective_environment(),
@@ -1796,15 +1763,11 @@ async fn model_facts_follow_the_invocations_that_run() {
         let agents = workspace.join(".agents/agents");
         std::fs::create_dir_all(&agents).unwrap();
         std::fs::write(
-            agents.join("reviewer.toml"),
-            "description='Review'\ninstructions='Review'\n[model]\nmodel='local/b'\n",
+            agents.join("reviewer.md"),
+            "---\ndescription: Review\n---\nReview\n",
         )
         .unwrap();
-        std::fs::write(
-            workspace.join("rustx.toml"),
-            "[agent]\nagents=['reviewer']\n",
-        )
-        .unwrap();
+        std::fs::write(workspace.join("rustx.toml"), "[agent]\n").unwrap();
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let view = runtime.model_view();
@@ -1850,8 +1813,7 @@ async fn model_facts_follow_the_invocations_that_run() {
         applied(&fixture, 0).await;
         assert_eq!(runtime.model_view(), view, "the Session view is unchanged");
         let changes = configuration_changes(&runtime);
-        assert_eq!(changes.len(), facts + 1, "{changes:?}");
-        assert_eq!(changes[facts].domains, [ConfigurationDomain::Model]);
+        assert_eq!(changes.len(), facts, "roles inherit the session model");
         write(
             &fixture,
             0,
@@ -1874,8 +1836,8 @@ async fn model_facts_follow_the_invocations_that_run() {
         applied(&fixture, 0).await;
         assert_eq!(runtime.model_view(), view, "the Session view is unchanged");
         let changes = configuration_changes(&runtime);
-        assert_eq!(changes.len(), facts + 2, "{changes:?}");
-        assert_eq!(changes[facts + 1].domains, [ConfigurationDomain::Model]);
+        assert_eq!(changes.len(), facts + 1, "{changes:?}");
+        assert_eq!(changes[facts].domains, [ConfigurationDomain::Model]);
         fixture.close().await;
     })
     .await;
@@ -2040,14 +2002,14 @@ async fn an_environment_value_change_is_recorded_without_its_value() {
         let agents = workspace.join(".agents/agents");
         std::fs::create_dir_all(&agents).unwrap();
         std::fs::write(
-            agents.join("reviewer.toml"),
-            "description='Review'\ninstructions='Review'\n[tools]\nnative = {bash = 'direct'}\n",
+            agents.join("reviewer.md"),
+            "---\ndescription: Review\ncapabilities: [terminal]\n---\nReview\n",
         )
         .unwrap();
         let config = |mode: &str| {
             std::fs::write(
                 workspace.join("rustx.toml"),
-                format!("[agent]\nagents=['reviewer']\n[environment]\nMODE = \"{mode}\"\n"),
+                format!("[agent]\n[environment]\nMODE = \"{mode}\"\n"),
             )
             .unwrap();
         };
@@ -2086,7 +2048,7 @@ async fn an_environment_value_change_is_recorded_without_its_value() {
         );
         let changes = configuration_changes(&runtime);
         assert_eq!(changes.len(), facts + 1, "{changes:?}");
-        assert_eq!(changes[facts].tools.changed.names, ["subagent"]);
+        assert_eq!(changes[facts].tools.changed.names, ["agent__spawn"]);
         assert!(
             changes[facts]
                 .domains
@@ -2097,7 +2059,7 @@ async fn an_environment_value_change_is_recorded_without_its_value() {
             .pop()
             .unwrap();
         let tool = &catalog["tools"][0];
-        assert_eq!(tool["name"], "subagent");
+        assert_eq!(tool["name"], "agent__spawn");
         assert_eq!(
             tool["after"]["agents"]["reviewer"]["environment"],
             serde_json::json!(["MODE"])
@@ -2148,8 +2110,15 @@ async fn an_authorized_environment_change_is_execution_policy() {
             "the same environment is no change"
         );
         let (fact, content) = change(&first, &second).expect("a new authorized entry changes");
-        assert_eq!(fact.domains, [ConfigurationDomain::ExecutionPolicy]);
-        assert!(fact.tools.is_empty() && fact.skills.is_empty(), "{fact:?}");
+        assert_eq!(
+            fact.domains,
+            [
+                ConfigurationDomain::Tools,
+                ConfigurationDomain::ExecutionPolicy
+            ]
+        );
+        assert_eq!(fact.tools.changed.names, ["agent__spawn"]);
+        assert!(fact.skills.is_empty(), "{fact:?}");
         assert!(
             !content.catalog.contains("value-alpha") && !content.catalog.contains("value-bravo"),
             "{}",

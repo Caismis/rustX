@@ -91,6 +91,10 @@ pub enum ConversationStoreError {
     /// (Issue #108). The durable store — not only Agent Loop control flow —
     /// rejects impossible publication state combinations.
     PublicationViolation(String),
+    /// Child activation lifetime ended before model admission.
+    ActivationExpired,
+    /// No logical model decisions remain for the child.
+    ActivationExhausted,
     /// A cancellable Store scope stopped its operation.
     OperationCancelled,
     /// The owning transaction cannot safely continue, including failed savepoint cleanup.
@@ -154,6 +158,8 @@ impl core::fmt::Display for ConversationStoreError {
             Self::PublicationViolation(message) => {
                 write!(f, "invalid publication transition: {message}")
             }
+            Self::ActivationExpired => write!(f, "the activation deadline expired"),
+            Self::ActivationExhausted => write!(f, "the activation model call budget is exhausted"),
             Self::OperationCancelled => write!(f, "the Store operation was cancelled"),
             Self::TransactionInvalid(message) => write!(f, "invalid Store transaction: {message}"),
             Self::Storage(message) => write!(f, "durable ConversationStore failed: {message}"),

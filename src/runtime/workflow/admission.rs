@@ -42,104 +42,9 @@ pub(super) fn agent_entry_authorize_arguments(
     task: &str,
 ) -> serde_json::Value {
     serde_json::json!({
-        "agent": profile.to_string(),
+        "profile": profile.to_string(),
         "task": task,
     })
-}
-
-/// Check both routes, including future names selected by an All policy.
-pub(crate) fn validate_agent_limits(
-    base: &crate::runtime::agent_profile::AgentProfile,
-    requested: &crate::runtime::agent_profile::AgentProfile,
-    skills: Option<&crate::skills::SkillSnapshot>,
-) -> Result<(), String> {
-    use crate::capabilities::selection::{CodeMode, SourceExposure, SourceToolSelection};
-    let parent = &base.tools;
-    let child = &requested.tools;
-    let permits = |before: SourceExposure, after: SourceExposure| {
-        let routes = |mode, exposure| {
-            (
-                mode != CodeMode::CodeOnly && exposure == SourceExposure::Direct,
-                mode != CodeMode::Direct && exposure != SourceExposure::Disabled,
-            )
-        };
-        let (direct, script) = routes(parent.mode, before);
-        let (want_direct, want_script) = routes(child.mode, after);
-        (!want_direct || direct)
-            && (!want_script || script)
-            && (after == SourceExposure::Disabled || before != SourceExposure::Disabled)
-    };
-    if parent.mode == CodeMode::Direct && child.mode != CodeMode::Direct {
-        return Err("Workflow cannot enable Code Mode for this agent".into());
-    }
-    // Jobs and resource helpers use the automatic route, which is script-only in Hybrid.
-    let exposes_helpers = child.mode == CodeMode::Direct && parent.mode != CodeMode::Direct;
-    if exposes_helpers && child.native.get("background") == Some(&SourceExposure::Direct) {
-        return Err("Workflow exceeds agent access to job controls".into());
-    }
-    for (name, exposure) in &child.native {
-        if !permits(
-            parent
-                .native
-                .get(name)
-                .copied()
-                .unwrap_or(SourceExposure::Disabled),
-            *exposure,
-        ) {
-            return Err(format!("Workflow exceeds agent access to {name}"));
-        }
-    }
-    for (id, policy) in child
-        .sources
-        .iter()
-        .filter(|(_, policy)| policy.is_enabled())
-    {
-        let denied = || format!("Workflow exceeds agent access to {id}");
-        let limit = parent
-            .sources
-            .get(id)
-            .filter(|p| p.is_enabled())
-            .ok_or_else(denied)?;
-        if policy.allows_resources()
-            && (!limit.allows_resources()
-                || !permits(limit.exposure, policy.exposure)
-                || exposes_helpers && policy.exposure == SourceExposure::Direct)
-        {
-            return Err(denied());
-        }
-        let within = |name: &String| permits(limit.exposure_for(name), policy.exposure_for(name));
-        let valid = match &policy.selection {
-            SourceToolSelection::Exact(names) => names.as_slice().iter().all(within),
-            SourceToolSelection::All => {
-                limit.selection == SourceToolSelection::All
-                    && permits(limit.exposure, policy.exposure)
-                    && limit
-                        .tool_exposure
-                        .keys()
-                        .chain(policy.tool_exposure.keys())
-                        .all(within)
-            }
-        };
-        if !valid {
-            return Err(denied());
-        }
-    }
-    for name in requested.skills.names() {
-        use crate::runtime::agent_profile::AgentSkillSelection;
-        let allowed = match &base.skills {
-            AgentSkillSelection::Exact(names) => names.contains(name),
-            AgentSkillSelection::All => skills.is_none_or(|catalog| {
-                catalog
-                    .packages()
-                    .iter()
-                    .any(|package| package.name() == name && base.skills.selects_package(package))
-            }),
-        };
-        if !allowed {
-            return Err(format!("Workflow exceeds agent access to skill {name}"));
-        }
-    }
-    Ok(())
 }
 
 impl WorkflowCatalog {
@@ -279,28 +184,23 @@ fn admit_block(
             }
             WorkflowNodeProgram::Agent(agent) => {
                 if let Some(definition) = agents.get(&agent.profile) {
-                    let profile = agent.selection.effective_profile(definition);
-                    if let Err(detail) = validate_agent_limits(
-                        definition.profile(),
-                        &profile,
-                        Some(authority.skills),
-                    ) {
-                        diagnostics.push(WorkflowAdmissionDiagnostic {
-                            path,
-                            reason: WorkflowDependencyFailure::Materialization {
-                                detail: bound_workflow_diagnostic(detail),
-                            },
-                        });
-                        continue;
-                    }
-                    let resolved = resolve_agent_profile(&profile, authority);
-                    diagnostics.extend(resolved.diagnostics.iter().cloned().map(|reason| {
-                        WorkflowAdmissionDiagnostic {
-                            path: path.clone(),
-                            reason: WorkflowDependencyFailure::Agent(reason),
-                        }
-                    }));
-                    if resolved.diagnostics.is_empty() {
+                    let resolved = resolve_agent_profile(definition.profile(), authority);
+                    diagnostics.extend(
+                        resolved
+                            .diagnostics
+                            .iter()
+                            .filter(|reason| reason.blocks_delegation())
+                            .cloned()
+                            .map(|reason| WorkflowAdmissionDiagnostic {
+                                path: path.clone(),
+                                reason: WorkflowDependencyFailure::Agent(reason),
+                            }),
+                    );
+                    if !resolved
+                        .diagnostics
+                        .iter()
+                        .any(AgentProfileDiagnostic::blocks_delegation)
+                    {
                         match crate::runtime::subagent::resolver::FrozenAgentComposition::freeze(
                             definition,
                             &resolved,
@@ -430,9 +330,9 @@ mod tests {
             first, second,
             "two different rendered tasks must yield different authorize payloads"
         );
-        assert_eq!(first["agent"], "reviewer");
+        assert_eq!(first["profile"], "reviewer");
         assert_eq!(first["task"], "Review change A.");
-        assert_eq!(second["agent"], "reviewer");
+        assert_eq!(second["profile"], "reviewer");
         assert_eq!(second["task"], "Review change B.");
     }
 }

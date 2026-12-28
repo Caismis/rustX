@@ -3958,6 +3958,7 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
             child_agent_id: crate::runtime::identity::AgentId::new("agent-child"),
             child_conversation_id: ConversationId::new("conv_1d5e2a90-7b41-7c38-8a02-64f0be93c175"),
             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-subagent"),
                 },
@@ -3966,6 +3967,7 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
             definition_digest: "digest".into(),
             profile_digest: "profile".into(),
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             parent_agent_id: crate::runtime::identity::AgentId::new("agent-parent"),
             ownership: crate::events::types::SubagentOwnershipKind::Normal,
             workspace: std::path::PathBuf::from("/workspace"),
@@ -4002,6 +4004,7 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
     {
         *subagent_id = next_activation.clone();
         *origin = crate::runtime::subagent::AgentActivationOrigin::MessageTool {
+            delivery: None,
             invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-message"),
             },

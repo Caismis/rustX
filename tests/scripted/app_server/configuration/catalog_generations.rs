@@ -364,7 +364,7 @@ async fn issue459_publication_selection_race(selection_first: bool) {
             "{observed:?}"
         );
         applied(&fixture, 0).await;
-        assert_eq!(reviewers(), ["reviewer"]);
+        assert_eq!(reviewers(), ["explore", "general-purpose", "reviewer"]);
         assert_eq!(runtime.model_view().configured, marker);
     } else {
         issue459_edit(&fixture, generation).await;
@@ -413,7 +413,7 @@ async fn issue459_publication_selection_race(selection_first: bool) {
             "{observed:?}"
         );
         applied(&fixture, 0).await;
-        assert_eq!(reviewers(), ["reviewer"]);
+        assert_eq!(reviewers(), ["explore", "general-purpose", "reviewer"]);
         assert_eq!(runtime.model_view().configured, marker);
     }
     assert_eq!(
@@ -654,6 +654,14 @@ async fn issue459_failed_capability_preparation_keeps_published_catalog_and_retr
             .manager
             .probe(&fixture.sessions[0].active_conversation_id);
         issue459_pin_fast(&fixture).await;
+        let expected_agents = runtime
+            .runtime_resources()
+            .configuration()
+            .unwrap()
+            .config
+            .agent
+            .agents
+            .clone();
         let tools = runtime
             .runtime_resources()
             .capability()
@@ -720,7 +728,7 @@ async fn issue459_failed_capability_preparation_keeps_published_catalog_and_retr
                 .config
                 .agent
                 .agents,
-            [] as [crate::runtime::subagent::catalog::SubagentName; 0]
+            expected_agents
         );
 
         fixture
@@ -759,7 +767,7 @@ async fn issue459_failed_capability_preparation_keeps_published_catalog_and_retr
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>(),
-            ["reviewer"]
+            ["explore", "general-purpose", "reviewer"]
         );
         fixture.close().await;
     }))

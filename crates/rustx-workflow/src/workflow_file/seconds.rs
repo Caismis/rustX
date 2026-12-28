@@ -40,9 +40,7 @@ impl Field<'_> {
                     ..
                 }),
                 "arguments",
-            ) if matches!(name.as_str(), "bash" | "job_output" | "wait_agent") => {
-                Some(Self::Arguments)
-            }
+            ) if matches!(name.as_str(), "bash" | "job_output") => Some(Self::Arguments),
             (Self::Arguments, "fields") => Some(Self::Fields),
             (Self::Arguments, "value") => Some(Self::LiteralObject),
             (Self::Fields, "timeout_seconds") => Some(Self::Literal),

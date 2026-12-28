@@ -44,7 +44,7 @@ function nodeProblems(node: NodeDefinition): ChecklistMessage[] {
       const index = node.messages.findIndex(message => message.role !== 'system' && !message.content?.length);
       return index < 0 ? [] : [required('prompt', `messages.${index}.content`)];
     }
-    case 'agent': return !node.profile ? [required('agent', 'profile')] : !node.task.length ? [required('task', 'task')] : [];
+    case 'agent': return node.profile !== undefined && !node.profile?.trim() ? [required('agent', 'profile')] : !node.task.length ? [required('task', 'task')] : [];
     case 'tool': return !node.selector.name || node.selector.origin === 'source' && !node.selector.source_id ? [required('tool', 'selector')] : [];
     case 'branch': {
       const index = node.cases.findIndex(item => (item.condition.type === 'and' || item.condition.type === 'or') && !item.condition.predicates.length);

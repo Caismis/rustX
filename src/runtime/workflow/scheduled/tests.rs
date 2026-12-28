@@ -239,7 +239,6 @@ chat_reasoning_replay = "omit"
             description: "Reviewer".into(),
             instructions: input.instructions.into(),
             model: Some(model.clone()),
-            execution_deadline: None,
             tools: crate::capabilities::selection::ToolSelectionDocument::default(),
             skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
             hooks: std::collections::BTreeMap::new(),

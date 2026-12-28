@@ -100,6 +100,7 @@ it('DA-03 a malformed rustx.toml leaves the independent MCP and named Agent docu
   expect(screen.queryByRole('form', { name: 'Repair invalid source' })).toBeNull();
   await newSubagent('helper');
   const agent = within(screen.getByRole('form', { name: 'New subagent' }));
+  fireEvent.change(agent.getByLabelText('Instructions'), { target: { value: 'Review changes.' } });
   fireEvent.change(agent.getByLabelText('When to use'), { target: { value: 'independent' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(2));
@@ -148,10 +149,10 @@ async function reachableModels() {
   await openResourceModule('subagents');
   await newSubagent('helper');
   const agent = screen.getByRole('form', { name: 'New subagent' });
-  const named = options(agent, /Model$/);
+  expect(within(agent).queryByRole('combobox', { name: /Model$/ })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   const selectable = (list: string[]) => list.filter(option => option !== 'Select model' && option !== 'Inherit default');
-  return { catalog, root: selectable(root), named: selectable(named) };
+  return { catalog, root: selectable(root) };
 }
 
 it('ID-03 Workspace-authored models stay reachable in every selector when a malformed User document leaves resolution unavailable', async () => {
@@ -163,7 +164,7 @@ it('ID-03 Workspace-authored models stay reachable in every selector when a malf
   s.source.prospective_diagnostic = 'Source cannot be resolved; repair the diagnosed authored document.';
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
-  expect(await reachableModels()).toEqual({ catalog: ['workspace-model'], root: ['workspace-model'], named: ['workspace-model'] });
+  expect(await reachableModels()).toEqual({ catalog: ['workspace-model'], root: ['workspace-model'] });
   open('Agent');
   const rootForm = within(screen.getByRole('form', { name: 'Default model' }));
   expect(screen.getByRole('form', { name: 'Default model' }).getAttribute('data-effective')).toBe('invalid');
@@ -184,11 +185,11 @@ it('ID-04 a resolved Workspace reaches inherited effective models in every selec
   const view = render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
   expect(await reachableModels()).toEqual({
-    catalog: ['user-model', 'workspace-model'], root: ['user-model', 'workspace-model'], named: ['user-model', 'workspace-model'],
+    catalog: ['user-model', 'workspace-model'], root: ['user-model', 'workspace-model'],
   });
   view.unmount();
   render(<SettingsSurface client={s.client} target={userSettingsTarget} />);
   await waitForSettingsRevision('user-1');
-  expect(await reachableModels()).toEqual({ catalog: ['user-model'], root: ['user-model'], named: ['user-model'] });
+  expect(await reachableModels()).toEqual({ catalog: ['user-model'], root: ['user-model'] });
   expect(writes(s)).toHaveLength(0);
 });

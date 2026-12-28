@@ -866,10 +866,6 @@ fn semantic_diagnostics_never_echo_authored_values_or_identities() {
             "[environment]\n\"SECRET=ENV\" = \"SECRET_LITERAL\"\n".to_owned(),
             "environment",
         ),
-        (
-            "[agent]\nagents = [\"sentinelagent\", \"sentinelagent\"]\n".to_owned(),
-            "agent.agents",
-        ),
     ];
     for (source, location) in &cases {
         let fixture = Fixture::new();
@@ -4760,6 +4756,13 @@ fn standalone_hooks_cfg3_capture_rejects_discovery_changes_after_policy_snapshot
         let after = resolved(&fixture).unwrap();
         assert_ne!(before, after, "{mutation}");
     }
+}
+
+#[test]
+fn obsolete_role_allowlist_is_never_repaired_away() {
+    let source = "[agent]\nagents = ['reviewer']\n";
+    let error = plan(source.as_bytes()).expect_err("never widen a legacy grant");
+    assert!(matches!(error, Uneditable::RemovedPolicy("agent.agents")));
 }
 
 #[test]

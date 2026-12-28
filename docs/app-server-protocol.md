@@ -368,12 +368,10 @@ binding path; the isolation, resource-state and handoff object is gone, and
 `subagent/disposeWorkspace` with its `workspace_disposed` result is removed.
 Workflow views carry no Candidate or handoff fields, Review subjects are Plan
 only, the `review_invalidated` settlement is removed, and Session deletion
-reports no `workspace` blocker. The five Agent controls (`subagent`,
-`list_agents`, `send_message`, `wait_agent`, `interrupt_agent`) are composed
-automatically for the Root Agent whenever it admits at least one Agent profile;
-capability inspection reports them as `agent_controls`, and authoring them as
-ordinary tool selections is refused.
-
+reports no `workspace` blocker. The five [Agent controls](tool-reference.md#agents)
+require a live registry. `agent/answer` takes the attachment target, native
+`agent_id` and native `activation_id`. The `agent_answer` result carries the
+original receipt for that pair. It never consumes a pending notice.
 
 The protocol includes complete child turn directories and cut-bound history positioning in
 both the native RuntimeAttachment and App Server. WebUI parent/child views share

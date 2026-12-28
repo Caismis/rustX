@@ -35,7 +35,6 @@ pub(crate) fn admit_agent(
                     crate::runtime::subagent::NamedAgentDefinitionDigest,
                 >(serde_json::json!(definition_digest))
                 .unwrap(),
-                execution_deadline: None,
                 instructions: "fixture".into(),
                 model: crate::model::frozen::test_frozen_model_spec(
                     serde_json::from_value(serde_json::json!("local/model")).unwrap(),
@@ -90,6 +89,7 @@ pub(crate) fn child(
             &id,
             Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new(format!("call-{id}")),
                 },
@@ -465,6 +465,7 @@ fn deletion_duplicate_and_cyclic_child_identity_fail_closed() {
             &node.conversation_id,
             Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("cycle"),
                 },
@@ -805,6 +806,7 @@ fn deletion_snapshot_freezes_native_ownership_commits_but_not_ordinary_events() 
             &ConversationId::generate(),
             Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call"),
                 },
@@ -857,6 +859,7 @@ fn deletion_cross_session_child_claim_is_ambiguous_not_a_revision_change() {
             &owned_child,
             Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call"),
                 },

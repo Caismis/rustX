@@ -201,6 +201,13 @@ fn pending_grants(
 }
 
 impl Directory {
+    pub(crate) fn has_methods(snapshot: &crate::capabilities::CapabilitySnapshot) -> bool {
+        snapshot
+            .script_definitions()
+            .any(|tool| Tool::prepared_names(tool).is_some())
+            || pending_grants(snapshot).next().is_some()
+    }
+
     pub(crate) fn from_snapshot(
         snapshot: &crate::capabilities::CapabilitySnapshot,
         slots: Arc<Semaphore>,

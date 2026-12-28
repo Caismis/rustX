@@ -33,8 +33,8 @@ function Surface({ actor, kind }: { actor: ReturnType<typeof settingsAuthority>[
     target={userSettingsTarget} focus={{ kind: 'provider', id: 'transport' }} onFocus={() => {}} />;
   else if (kind === 'mcp') editor = <McpEditor source={source} scope="user" focus={{ kind: 'mcp' }}
     close={close} />;
-  else editor = <AgentEditor source={source} target={userSettingsTarget} models={[]} profiles={{}}
-    name={kind === 'edit-agent' ? 'helper' : undefined} discover={false} onClose={close} />;
+  else editor = <AgentEditor source={source} target={userSettingsTarget}
+    name={kind === 'edit-agent' ? 'helper' : undefined} onClose={close} />;
   return <InSettings actor={actor} source={source}><SettingsFeedback><PageTransactionProvider>{editor}{kind === 'mcp' ? <PageTransactionFooter /> : null}</PageTransactionProvider></SettingsFeedback></InSettings>;
 }
 
@@ -107,7 +107,7 @@ it.each<Editor>(['model', 'new-agent', 'edit-agent', 'mcp'])('%s keeps a newer d
 async function exercise(kind: Editor, exact: boolean, newerDraft = false) {
   const source = cfg3Source();
   if (kind === 'edit-agent') source.agents.push({ name: 'helper', scope: 'user', source: {
-    path: '/agents/helper.toml', revision: 'agent-1', authored: { description: 'Before' },
+    path: '/agents/helper.md', revision: 'agent-1', authored: { description: 'Before', instructions: 'Review changes.' },
   } });
   const acknowledgement = deferred<void>(), observation = deferred<SourceSettings>();
   const delayedObservation = deferred<SourceSettings>();
@@ -126,7 +126,10 @@ async function exercise(kind: Editor, exact: boolean, newerDraft = false) {
     fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'helper' } });
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'helper-server' } });
   } else {
-    if (kind === 'new-agent') fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'helper' } });
+    if (kind === 'new-agent') {
+      fireEvent.change(await screen.findByLabelText('File name without .md'), { target: { value: 'helper' } });
+      fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Review changes.' } });
+    }
     fireEvent.change(await screen.findByLabelText('When to use'), { target: { value: 'After' } });
   }
   const form = kind === 'model' ? screen.getByRole('dialog', { name: 'Add Model' }) : screen.getByRole('form');
@@ -143,7 +146,7 @@ async function exercise(kind: Editor, exact: boolean, newerDraft = false) {
       next.user.revision = 'r2';
       next.user.authored!.models![mutation.mutation.id] = mutation.mutation.authored!;
     } else if (mutation?.kind === 'agent') {
-      next.agents = [{ name: mutation.name, scope: 'user', source: { path: '/agents/helper.toml', revision: 'r2', authored: mutation.authored } }];
+      next.agents = [{ name: mutation.name, scope: 'user', source: { path: '/agents/helper.md', revision: 'r2', authored: mutation.authored } }];
     } else if (mutation?.kind === 'mcp') {
       next.user_mcp.revision = 'r2';
       next.user_mcp.authored![mutation.id] = { ...mutation.authored!,
@@ -163,7 +166,7 @@ async function exercise(kind: Editor, exact: boolean, newerDraft = false) {
     if (newerDraft) {
       const label = kind === 'model' ? 'Model ID' : kind === 'mcp' ? 'Command' : 'When to use';
       const value = kind === 'model' ? 'newer-model' : kind === 'mcp' ? 'newer-server' : 'Newer description';
-      if (kind === 'new-agent') fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'helper' } });
+      if (kind === 'new-agent') fireEvent.change(screen.getByLabelText('File name without .md'), { target: { value: 'helper' } });
       fireEvent.change(screen.getByLabelText(label), { target: { value } });
       const unit = Object.values(authority.context().units)[0];
       expect(unit.getSnapshot().matches({ intent: 'dirty' })).toBe(true);

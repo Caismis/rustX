@@ -145,8 +145,7 @@ impl PluginBindingSet {
         context: &ResourceContext<'_>,
         agents: &mut AgentCatalog,
         definitions: &mut Vec<ResourceDefinition>,
-    ) -> Result<Vec<SubagentName>, String> {
-        let mut names = Vec::new();
+    ) -> Result<(), String> {
         for Mounted {
             package,
             resource,
@@ -179,10 +178,7 @@ impl PluginBindingSet {
                 location,
                 valid,
             });
-            if valid && !context.config.agent.agents.contains(&name) {
-                names.push(name);
-            }
         }
-        Ok(names)
+        Ok(())
     }
 }

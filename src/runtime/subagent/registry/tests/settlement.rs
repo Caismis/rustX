@@ -358,7 +358,7 @@ async fn semantic_success_with_unresolved_nested_containment_is_failed() {
 async fn unresolved_nested_containment_keeps_the_agent_unavailable_through_recovery() {
     let plane = plane(4);
     let child = stage_with_unresolved_anchor(&plane);
-    let spec = deadline_spec("nested containment", 100);
+    let spec = start_spec("nested containment");
     let accepted = start(&plane, &spec).await;
 
     child

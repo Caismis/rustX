@@ -248,7 +248,7 @@ async fn retired_names_cannot_reach_direct_or_script_dispatch() {
 async fn deferred_groups_expose_only_admitted_members_under_their_real_names() {
     let groups = [
         ("jobs", "job_output"),
-        ("agent", "list_agents"),
+        ("agent", "agent__list"),
         ("goal", "get_goal"),
         ("scheduler", "schedule_create"),
         ("todo", "todo_write"),
@@ -264,7 +264,7 @@ async fn deferred_groups_expose_only_admitted_members_under_their_real_names() {
                 .unwrap()
                 .contains(&format!("tools.{name}("))
         );
-        let path = [group.to_owned(), name.to_owned()];
+        let path = [name.to_owned()];
         let (registration, _) = directory.resolve(&path, &cancel()).await.unwrap();
         assert_eq!(registration.definition.name, name);
     }

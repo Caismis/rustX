@@ -852,20 +852,17 @@ selection = ["run_python", "inspect_dataframe"]
         }
     }
     #[test]
-    fn only_named_agent_documents_keep_source_all() {
+    fn root_and_named_documents_reject_explicit_source_selectors() {
         let selection = "[tools.sources.github]\nexposure = 'direct'\nselection = 'all'\n";
         let root = toml::from_str::<crate::local_runtime::config::CurrentRuntimeConfig>(
             "[agent.model]\nmodel = 'local/test'\n[agent.tools.sources.github]\nexposure = 'direct'\nselection = 'all'\n",
         );
         assert!(root.is_err());
-        let named: crate::local_runtime::config::NamedAgentProfileDocument = toml::from_str(
-            &format!("description = 'Review'\ninstructions = 'Review code'\n{selection}"),
-        )
-        .unwrap();
-        let source = ToolSourceId::Mcp(McpServerId::new("github"));
-        assert_eq!(
-            named.tools.sources.as_ref().unwrap()[&source],
-            SourcePolicyDocument::DIRECT_ALL
+        assert!(
+            crate::local_runtime::agent_resources::parse(&format!(
+                "description = 'Review'\ninstructions = 'Review code'\n{selection}"
+            ))
+            .is_err()
         );
     }
 

@@ -383,9 +383,32 @@ impl AgentExecution<'_> {
         }
     }
 
+    fn reject_truncated(call: &ToolCall, outcome: PreflightOutcome) -> PreflightOutcome {
+        let error = format!(
+            "Tool call {:?} was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.",
+            call.name
+        );
+        match outcome {
+            PreflightOutcome::Ready(prepared) => PreflightOutcome::Rejected {
+                tool_id: prepared.invocation.tool_id,
+                origin: prepared.origin,
+                error,
+            },
+            PreflightOutcome::Rejected {
+                tool_id, origin, ..
+            } => PreflightOutcome::Rejected {
+                tool_id,
+                origin,
+                error,
+            },
+            PreflightOutcome::Undeclared { .. } => PreflightOutcome::Undeclared { error },
+        }
+    }
+
     pub(super) fn preflight_tool_calls(
         &self,
         calls: &[ToolCall],
+        recovery: Option<&[crate::message::types::ToolCallOccurrenceRef]>,
         finish_reason: &crate::model::finish::ModelFinishReason,
     ) -> Result<Vec<PreflightOutcome>, RuntimeError> {
         let truncated = *finish_reason == crate::model::finish::ModelFinishReason::Length;
@@ -406,7 +429,7 @@ impl AgentExecution<'_> {
                 .unwrap_or_default();
             &resumed.tools
         };
-        for call in calls {
+        for (slot, call) in calls.iter().enumerate() {
             if !declared.iter().any(|tool| {
                 (tool.name == call.name || tool.id == call.tool_id)
                     && self.tool_registry().model_definition_refs().contains(tool)
@@ -432,29 +455,20 @@ impl AgentExecution<'_> {
                 }
             })?;
             if truncated {
-                let error = format!(
-                    "Tool call {:?} was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.",
-                    call.name
-                );
-                outcome = match outcome {
-                    PreflightOutcome::Ready(prepared) => PreflightOutcome::Rejected {
-                        tool_id: prepared.invocation.tool_id,
-                        origin: prepared.origin,
-                        error,
-                    },
-                    PreflightOutcome::Rejected {
-                        tool_id, origin, ..
-                    } => PreflightOutcome::Rejected {
-                        tool_id,
-                        origin,
-                        error,
-                    },
-                    PreflightOutcome::Undeclared { .. } => PreflightOutcome::Undeclared { error },
-                };
+                outcomes.push(Self::reject_truncated(call, outcome));
+                continue;
             }
             if let PreflightOutcome::Ready(prepared) = &mut outcome {
                 match crate::tools::native::agents::resolve_agent_target(
                     prepared,
+                    recovery.map(|occurrences| {
+                        crate::runtime::wait::NativeWait::direct(
+                            self.store.clone(),
+                            self.request.attempt_id.clone(),
+                            prepared.invocation.id.clone(),
+                            &occurrences[slot],
+                        )
+                    }),
                     self.subagent_context.as_ref(),
                 ) {
                     Ok(target) => prepared.agent_target = target,
@@ -1586,7 +1600,7 @@ impl AgentExecution<'_> {
         let direct_wait = prepared.origin == ToolOrigin::Builtin
             && matches!(
                 invocation.tool_name.as_str(),
-                "ask_user_question" | "wait_agent" | "job_output" | "job_kill"
+                "ask_user_question" | "agent__spawn" | "agent__send" | "job_output" | "job_kill"
             );
         let review = if is_code_mode || direct_wait {
             match self.admit_resumable(occurrence, invocation, review, post) {

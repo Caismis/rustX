@@ -43,7 +43,7 @@ const params = new URLSearchParams(location.search);
 const workflowRefresh = params.has('workflow-refresh') ? workflowTraceRefreshFixture() : undefined;
 if (workflowRefresh) window.workflowTraceRefresh = workflowRefresh.controls;
 const agentInteractions = params.has('agent-interactions');
-const agentCall = traceTool(30, { tool: { ...traceTool(30).tool!, name: 'subagent', tool_id: 'tool-subagent', arguments: text('{"agent":"explore","prompt":"Review the parser"}') }, preview: text('Started background agent parser-review') });
+const agentCall = traceTool(30, { tool: { ...traceTool(30).tool!, name: 'agent__spawn', tool_id: 'tool-agent__spawn', arguments: text('{"profile":"explore","task":"Review the parser"}') }, preview: text('Started background agent parser-review') });
 const agentRecords = [
   records[0]!, agentCall,
   ...['running', 'completed', 'cancelled', 'failed'].map((state, n) => traceRecord(n + 31, {

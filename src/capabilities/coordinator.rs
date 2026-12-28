@@ -4435,10 +4435,7 @@ mod mcp_race_tests {
             .unwrap();
         assert!(candidate.mcp_runtimes.is_empty());
         let inert = coordinator.commit(candidate).unwrap();
-        assert_eq!(
-            inert.tool_registry().names(),
-            ["tool_search", crate::tools::code_mode::NAME]
-        );
+        assert_eq!(inert.tool_registry().names(), [] as [&str; 0]);
         let candidate = coordinator
             .prepare_candidate_with_inputs(demanded)
             .await

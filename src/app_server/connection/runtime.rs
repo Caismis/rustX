@@ -328,6 +328,11 @@ pub(super) async fn dispatch_runtime(
                 }
             }
         }
+        Method::AgentAnswer {
+            agent_id,
+            activation_id,
+            ..
+        } => native_result(authority.agent_answer(&agent_id, &activation_id).await),
         Method::AgentStatus { agent_id, .. } => native_result(
             tokio::task::spawn_blocking(move || authority.agent_status(&agent_id))
                 .await
@@ -845,6 +850,7 @@ pub(super) fn native_result(
         RuntimeClientResult::AgentObserve { observation } => {
             MethodResult::AgentObserve { observation }
         }
+        RuntimeClientResult::AgentAnswer { receipt } => MethodResult::AgentAnswer { receipt },
         RuntimeClientResult::AgentStatistics { metrics } => {
             MethodResult::AgentStatistics { metrics }
         }

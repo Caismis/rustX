@@ -730,12 +730,6 @@
         "hash": "7c00732c8b69"
       }
     ],
-    "src/app/resources/subagents/AgentEditor.tsx": [
-      {
-        "owner": "AgentEditor",
-        "hash": "ce623a8ce3bc"
-      }
-    ],
     "src/app/scheduler/SessionTasks.tsx": [
       {
         "owner": "SessionTasks",

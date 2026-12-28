@@ -98,11 +98,13 @@ fn report(tool: bool, phases: &BTreeMap<(&'static str, String), PhaseWork>) {
 
 #[test]
 fn warmed_turn_write_work_is_fixed() {
+    // Reading owner_conversation_id with step_seq adds one SQLite Column
+    // instruction per model start (one for text, two for a tool turn).
     let expected = [
         TurnWork {
             calls: 246,
             prepares: 37,
-            steps: 11_952,
+            steps: 11_953,
             commits: 7,
             wal_frames: 141,
             event_index_entries: 31,
@@ -110,7 +112,7 @@ fn warmed_turn_write_work_is_fixed() {
         TurnWork {
             calls: 645,
             prepares: 71,
-            steps: 27_769,
+            steps: 27_771,
             commits: 13,
             wal_frames: 321,
             event_index_entries: 63,

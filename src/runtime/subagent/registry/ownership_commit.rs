@@ -208,7 +208,7 @@ impl SubagentRegistry {
             profile_digest,
             terminal,
             delegation,
-            execution_deadline,
+            ancestor_deadline_millis,
             profile,
             staged,
         } = prepared;
@@ -223,6 +223,11 @@ impl SubagentRegistry {
         let mut capacity_changes = self.state_version.subscribe();
         let decision = loop {
             capacity_changes.borrow_and_update();
+            if ancestor_deadline_millis
+                .is_some_and(|due| self.config.monotonic_clock.now_millis() >= due)
+            {
+                break Decision::Failed(SubagentStartError::Cancelled);
+            }
             let ownership_admission = match self
                 .config
                 .spawn
@@ -347,6 +352,13 @@ impl SubagentRegistry {
                                 if attempt_cancellation.is_cancelled() {
                                     return Decision::RolledBack;
                                 }
+                                let now = config.monotonic_clock.now_millis();
+                                let lifetime = rustx_durable::subagent_facts::ACTIVATION_LIFETIME;
+                                let native_deadline = now.saturating_add(lifetime.num_milliseconds().unsigned_abs());
+                                let deadline_at_millis = ancestor_deadline_millis.map_or(native_deadline, |due| due.min(native_deadline));
+                                if deadline_at_millis <= now {
+                                    return Decision::Failed(SubagentStartError::Cancelled);
+                                }
                                 let started_at = config.clock.now();
                                 let mut ownership = ownership_event(
                                     &config.agent_id, &config.conversation_id, &subagent_id,
@@ -358,13 +370,14 @@ impl SubagentRegistry {
                                         SubagentTerminalMode::WorkflowOutput { .. } => SubagentOwnershipKind::Workflow,
                                     }, &workspace, started_at,
                                 );
-                                if first_admission
-                                    && let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { admitted_authority, .. } = &mut ownership.event
-                                { *admitted_authority = Some(child_agent_id.clone()); }
+                                if let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { admitted_authority, expires_at, .. } = &mut ownership.event {
+                                    *admitted_authority = first_admission.then(|| child_agent_id.clone());
+                                    *expires_at = started_at + chrono::TimeDelta::milliseconds(i64::try_from(deadline_at_millis - now).expect("bounded activation lifetime"));
+                                }
                                 match mailbox.commit_subagent_ownership(&ownership_admission, ownership, first_admission.then_some(&authority)) {
                                     Ok(committed) => Decision::Accepted {
                                         started_at,
-                                        deadline_at_millis: execution_deadline.map(|deadline| config.monotonic_clock.now_millis().saturating_add(deadline.as_millis())),
+                                        deadline_at_millis,
                                         committed: Box::new(committed),
                                     },
                                     Err(error) => Decision::Failed(SubagentStartError::Durability { detail: error.to_string() }),
@@ -511,6 +524,13 @@ impl SubagentRegistry {
                 tokio::select! {
                     biased;
                     () = attempt_cancellation.cancelled() => break Decision::RolledBack,
+                    () = async {
+                        if let Some(due) = ancestor_deadline_millis {
+                            self.config.monotonic_clock.wait_until_millis(due).await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => break Decision::Failed(SubagentStartError::Cancelled),
                     changed = capacity_changes.changed() => {
                         if changed.is_err() { break Decision::Failed(SubagentStartError::ConversationInactive); }
                     }
@@ -556,7 +576,7 @@ impl SubagentRegistry {
                 );
                 let execution = driver.execution();
                 let (commands, start_gate, task) = driver.split();
-                let deadline_task = deadline_at_millis.map(|deadline_at_millis| {
+                let deadline_task = {
                     let clock = self.config.monotonic_clock.clone();
                     let registry = self.clone_for_task();
                     let deadline_id = subagent_id.clone();
@@ -576,7 +596,7 @@ impl SubagentRegistry {
                             let _ = completion.send(());
                         }
                     })
-                });
+                };
                 #[cfg(test)]
                 let control_handoff_hook = {
                     self.state
@@ -604,10 +624,17 @@ impl SubagentRegistry {
                     if matches!(record.lifecycle, SubagentLifecycle::Starting) {
                         record.lifecycle = SubagentLifecycle::Running;
                     }
-                    record.deadline_task = deadline_task;
+                    record.deadline_task = Some(deadline_task);
                     #[cfg(test)]
                     if let Some(hook) = gate_release_hook {
                         hook.wait();
+                    }
+                    if record.lifecycle == SubagentLifecycle::Running
+                        && self.config.monotonic_clock.now_millis() >= deadline_at_millis
+                    {
+                        record.lifecycle = SubagentLifecycle::Cancelling;
+                        record.cancel_reason =
+                            Some(CancellationReason::SubagentExecutionDeadlineExceeded);
                     }
                     let cancel_before_start =
                         matches!(record.lifecycle, SubagentLifecycle::Cancelling).then(|| {

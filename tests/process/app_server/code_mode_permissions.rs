@@ -167,13 +167,13 @@ impl Run {
         }
         let mut resource = None;
         if matches!(scenario, Scenario::Agent | Scenario::AgentResource { .. }) {
-            config["agent"]
-                .as_table_mut()
-                .unwrap()
-                .insert("agents".into(), vec![toml::Value::from("writer")].into());
             let profiles = home.join(".agents/agents");
             fs::create_dir_all(&profiles).unwrap();
-            fs::write(profiles.join("writer.toml"), "description = 'Workspace writer'\ninstructions = 'Carry out the delegated task.'\n").unwrap();
+            fs::write(
+                profiles.join("writer.md"),
+                "---\ndescription: Workspace writer\n---\n\nCarry out the delegated task.\n",
+            )
+            .unwrap();
         }
         match scenario {
             Scenario::Files
@@ -893,9 +893,8 @@ async fn a_delegated_activation_gets_its_own_review_and_cannot_inherit_the_paren
     bounded(async {
         let mut run = Run::start(ApprovalMode::Automatic, Scenario::Agent).await;
         let parent = r"
-            const writer = await tools.subagent({agent:'writer', prompt:'Write the delegated file'});
-            const done = await tools.wait_agent({agent_id:writer.agent_id});
-            if (done.reason !== 'agent_completed' || done.agent_id !== writer.agent_id || !done.activation_id) throw Error('wrong activation');
+            const done = await tools.agent__spawn({profile:'writer', task:'Write the delegated file', wait:true});
+            if (done.status !== 'completed' || !done.agent_id || !done.activation_id) throw Error('wrong activation');
             return 'activation settled';
         ";
         let turn = run.begin("Delegate a write", [script("parent", parent, None), review(ALLOW), script("child", WRITE, None), review(DENY)]).await;
@@ -919,9 +918,8 @@ async fn a_delegated_activation_gets_its_own_review_and_cannot_inherit_the_paren
 #[ignore = "requires extracted release archives and the process harness"]
 async fn delegated_mcp_deny_survives_parent_approval_in_every_mode() {
     const PARENT: &str = r"
-        const child = await tools.subagent({agent:'writer', prompt:'Call the fixture echo tool'});
-        const outcome = await tools.wait_agent({agent_id:child.agent_id});
-        if (outcome.agent_id !== child.agent_id || !outcome.activation_id) throw Error('wrong activation');
+        const outcome = await tools.agent__spawn({profile:'writer', task:'Call the fixture echo tool', wait:true});
+        if (!outcome.agent_id || !outcome.activation_id) throw Error('wrong activation');
         return 'delegation finished';
     ";
     for mode in [

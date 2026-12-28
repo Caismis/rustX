@@ -153,8 +153,8 @@ timezone = "UTC"
     }
     if (['web_agent_continuation', 'web_child_capabilities'].includes(scenario)) {
       mkdirSync(join(workspaceA, '.agents/agents'), { recursive: true });
-      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Continuable reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_child_capabilities' ? '[tools]\nnative = { read = "direct", write = "direct", present = "direct" }\n[tools.sources.image_fixture]\nexposure = "direct"\nselection = ["render_image"]\n' : ''));
-      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n');
+      writeFileSync(join(workspaceA, '.agents/agents/reviewer.md'), '---\ndescription: Continuable reviewer\n---\n\nReview requests carefully.\n');
+      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n');
     }
     if (scenario === 'web_large_write') {
       writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n');
@@ -163,7 +163,7 @@ timezone = "UTC"
       mkdirSync(join(workspaceA, '.agents/agents'), { recursive: true });
       mkdirSync(join(workspaceA, '.agents/workflows'), { recursive: true });
       mkdirSync(join(workspaceA, '.agents/skills/acceptance'), { recursive: true });
-      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Workflow-only reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_workflow_observation' ? '[tools]\nnative = { read = "direct" }\n' : ''));
+      writeFileSync(join(workspaceA, '.agents/agents/reviewer.md'), '---\ndescription: Workflow-only reviewer\ncapabilities: [read]\n---\n\nReview requests carefully.\n');
       writeFileSync(join(workspaceA, '.agents/workflows/review_pr.yaml'), readFileSync(resolve(root, scenario === 'web_workflow_review' ? 'web-console/test/e2e/workflow_review.yaml' : 'web-console/test/e2e/review_pr.yaml')));
       writeFileSync(join(workspaceA, '.agents/skills/acceptance/SKILL.md'), '---\nname: acceptance\ndescription: Inspect the native acceptance fixture.\n---\nUse native authority.\n');
       writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nworkflows = ["review_pr"]\n');

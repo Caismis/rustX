@@ -130,7 +130,6 @@ use super::session::{
     SessionCatalog, SessionError, SessionId, SessionNodeId, SessionNodeOrigin,
     SessionPersistentState,
 };
-use resources::validate_subagent_catalog;
 use resources::validate_workflow_tool_name_collisions;
 
 mod resources;
@@ -976,11 +975,6 @@ impl LocalConversationCore {
                             authored: paths.authored(),
                         },
                     );
-                    validate_subagent_catalog(&prepared, &registry).map_err(|error| {
-                        LocalRuntimeError::Capability {
-                            detail: error.to_string(),
-                        }
-                    })?;
                     let (candidate, resource_data) = prepared.into_parts();
                     match capability.commit(candidate) {
                         Ok(snapshot) => break (snapshot, resource_data),

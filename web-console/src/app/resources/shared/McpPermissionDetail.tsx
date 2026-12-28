@@ -7,7 +7,7 @@ import { ConfigUnavailable } from '../../settings/forms/ConfigUnavailable';
 import { ResourcePermissionFields, blankResourcePermissions } from '../../settings/forms/ResourcePermissionFields';
 import { mcpCss } from '../mcp/mcpCss';
 import { McpAccess } from './AvailabilityDetail';
-import type { SourceCatalogRead } from './SourcePolicyFields';
+import type { SourceCatalogRead } from './CatalogLoader';
 
 function permissionsCleared(permissions: ResourcePermissionSet | null | undefined): boolean {
   if (permissions == null) return true;

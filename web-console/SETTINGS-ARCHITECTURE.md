@@ -770,10 +770,8 @@ document that does not parse admits no MCP editing at all.
 
 ## Identity discovery
 
-Enumerating an identity is a native fact, not an authored one. One rule,
-`catalogIdentities`, serves every surface that lists or selects a catalog
-identity — the Providers & Models catalog, the Root model selector and a named
-Agent's explicit-model selector — so they can never disagree:
+The Providers & Models catalog and Root model selector use the same
+`catalogIdentities` rule. Subagents inherit the parent's model.
 
 ```text
 User       identities = exactly the User-authored identities
@@ -905,8 +903,9 @@ adopted authoritative projection, so a save that completes after its editor
 unmounts still retires exactly its own submitted intent and never a newer draft.
 Actor identity is endpoint, client authority and the exact Settings target
 (`user` or `workspace:<id>`), not source revision or focused Session. Base
-revision is independent. Workspace A drafts never become Workspace B or User
-drafts. No draft, credential, configuration or runtime
+revision is independent. Changing scope in a new role form discards the source
+transaction and binds the carried fields to the destination revision. Existing
+roles stay with their owner. No draft, credential, configuration or runtime
 snapshot goes into browser storage. Clean forms follow authoritative source
 updates; dirty forms require review.
 
@@ -915,17 +914,13 @@ is a union of names for input assistance, never a browser overlay or claim of
 availability. Adding a new identity is offered only for one the catalog does not
 already reach, so an inherited identity is overridden rather than re-created. Provider/Model editors are separate detail views. Model replacement
 preserves the generated capabilities, Model Profiles, request params and
-compatibility fields. Named Agents write complete independent profiles, including
-delegation fields; Rust validates scope applicability. Description and instructions
-remain optional, including when replacing another part of an existing profile.
-Native definition construction accepts their schema defaults and enforces their
-existing byte bounds; the Web does not invent validation rules. Native source
-projections and serialization omit empty text defaults, so an independent profile
-edit does not materialize description/instructions in the outgoing mutation.
-Root and named-Agent model controls share the native independent explicit Summary
-selection (model, profile, output limit and request params). Changing its
-identity preserves the other authored fields; choosing Session deliberately replaces
-it with `{ mode: "session" }`. Rendering never materializes native defaults.
+compatibility fields. The Subagents catalog displays native built-ins separately.
+Only custom roles have an editor. The filename sets the identity in the selected
+scope. The Markdown body and routing description are required. Display name and
+capabilities are optional. Omission inherits the delegated tool set, while an
+empty list requests no tools. Native policy limits every role and the parent
+supplies the model. Workflow Agent nodes select the same roles and preserve an
+omitted profile when editing another field.
 
 ## Mutation and recovery
 

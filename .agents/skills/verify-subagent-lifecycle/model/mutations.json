@@ -68,5 +68,7 @@
     "DrainBlocksCreation",
     "PrepareFirst(candidate) ==\n  /\\ drainCut = 0",
     "PrepareFirst(candidate) ==\n  /\\ TRUE"
-  ]
+  ],
+  ["WaiterBeforeLaunch", "pinned' = pinned \\cup {a}", "pinned' = pinned"],
+  ["lean:launch_has_exact_waiter", "fun a => s.waiter a ∨ a = id", "fun a => s.waiter a ∨ a ≠ id"]
 ]

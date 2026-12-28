@@ -58,7 +58,7 @@ fn route_native_tools(
             reply(
                 "subagent",
                 "codemode",
-                &json!({"code":"return await tools.subagent({description:'Exercise native file tools', agent:'explore', prompt:'CHILD-NATIVE-TOOLS'});"}),
+                &json!({"code":"return await tools.agent__spawn({profile:'editor',task:'CHILD-NATIVE-TOOLS'});"}),
             )
         } else {
             assert!(
@@ -68,7 +68,7 @@ fn route_native_tools(
             assert_eq!(results[0]["tool_call_id"], "shared-subagent");
             let receipt = results[0]["content"].as_str().unwrap();
             assert!(
-                receipt.contains("explore_1") && receipt.contains("running"),
+                receipt.contains("editor_1") && receipt.contains("running"),
                 "{receipt}"
             );
             match results.as_slice() {
@@ -116,17 +116,29 @@ fn route_native_tools(
     for key in ["run_in_background", "job_intent", "job_kind"] {
         assert!(!properties.contains_key(key));
     }
-    let mut tools: Vec<_> = request["tools"]
+    let tools: Vec<_> = request["tools"]
         .as_array()
         .unwrap()
         .iter()
         .map(|tool| tool["function"]["name"].as_str().unwrap())
         .collect();
-    tools.sort_unstable();
-    assert_eq!(
-        tools,
-        ["bash", "codemode", "edit", "read", "tool_search", "write"],
-        "child scope has no Root controls"
+    for required in ["bash", "codemode", "edit", "read", "tool_search", "write"] {
+        assert!(tools.contains(&required), "missing {required}: {tools:?}");
+    }
+    assert!(
+        tools.iter().all(|name| matches!(
+            *name,
+            "bash"
+                | "codemode"
+                | "edit"
+                | "find"
+                | "grep"
+                | "ls"
+                | "read"
+                | "tool_search"
+                | "write"
+        )),
+        "unexpected child controls: {tools:?}"
     );
     match results.len() {
         0 => tool_reply("write", &json!({"path":"child.txt", "content":"before\n"})),
@@ -290,16 +302,10 @@ async fn a_real_child_executes_native_tools_in_the_frozen_nested_workspace() {
     let worktrees = git(&repository, &["worktree", "list", "--porcelain"]);
     let refs = git(&repository, &["show-ref"]);
     let identity = std::fs::metadata(&workspace).unwrap();
-    let session = SHARED_SUBDIRECTORY_SESSION_TOML
-        .replace(
-            "[agent.context.time]\nenabled = true",
-            "[agent.context.time]\nenabled = false",
-        )
-        .replacen(
-            "native = {read = 'direct'}",
-            "mode = 'hybrid'\nnative = {read = 'direct', write = 'direct', edit = 'direct', bash = 'direct'}",
-            1,
-        );
+    let session = SHARED_SUBDIRECTORY_SESSION_TOML.replace(
+        "[agent.context.time]\nenabled = true",
+        "[agent.context.time]\nenabled = false",
+    );
     // The Client starts a real preparation before Bash's FIFO reader
     // completes. Session drain must reap the physical probe.
     let bin = root.path().join("probe-bin");
@@ -345,6 +351,10 @@ with socket.socket(socket.AF_UNIX) as peer:
     );
     let models = models_json(&server.url("/v1"));
     write_parent_fixture(root.path(), physical, &models, &session);
+    std::fs::write(
+        physical.join(".agents/agents/editor.md"),
+        "---\ndescription: Exercise foreground file tools.\ncapabilities: [edit, terminal]\n---\nEdit and verify the workspace files.\n",
+    ).unwrap();
     let workflows = physical.join(".agents/workflows");
     std::fs::create_dir(&workflows).unwrap();
     std::fs::write(
@@ -360,7 +370,7 @@ with socket.socket(socket.AF_UNIX) as peer:
     std::fs::write(physical.join("root.txt"), b"client-root-read\n").unwrap();
     std::fs::write(physical.join("workflow.txt"), b"client-workflow-read\n").unwrap();
     if private.is_some() {
-        assert!(!workspace.join(".agents/agents/explore.toml").exists());
+        assert!(!workspace.join(".agents/agents/editor.md").exists());
         assert!(
             !workspace
                 .join(".agents/workflows/inspect_shared_mount.yaml")
@@ -428,11 +438,11 @@ with socket.socket(socket.AF_UNIX) as peer:
     );
     let tools = process.capability_tools().await;
     for control in [
-        "subagent",
-        "list_agents",
-        "send_message",
-        "wait_agent",
-        "interrupt_agent",
+        "agent__spawn",
+        "agent__list",
+        "agent__send",
+        "agent__answer",
+        "agent__stop",
     ] {
         assert_eq!(tools.iter().filter(|tool| tool.name == control).count(), 0);
     }

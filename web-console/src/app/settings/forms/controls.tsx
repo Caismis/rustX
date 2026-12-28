@@ -21,24 +21,24 @@ export function TextField({ label, value, change, required = false, secret = fal
     onChange={event => change(event.target.value)} autoComplete={secret ? 'new-password' : undefined} /></label>;
 }
 
-export function SecondsField({ label, value, change, required = false, profile = false }: {
-  label: string; value?: string | null; change: (value: string) => void; required?: boolean; profile?: boolean;
+export function SecondsField({ label, value, change, required = false }: {
+  label: string; value?: string | null; change: (value: string) => void; required?: boolean;
 }) {
   const tx = useTranslation(), errorId = useId();
   const [editing, setEditing] = useState<{ text: string; value: string }>();
   const current = value ?? '';
   const shown = editing?.value === current ? editing.text : current;
-  const max = profile ? 86_400_000n : undefined;
-  const seconds = positiveSeconds(current, max);
+
+  const seconds = positiveSeconds(current);
   const invalid = current === '' ? required : !seconds || (seconds.includes('.') && String(Number(seconds)) !== seconds);
-  const error = invalid ? tx(profile ? 'settings:advanced.profile-seconds-invalid' : 'settings:advanced.seconds-invalid') : '';
+  const error = invalid ? tx('settings:advanced.seconds-invalid') : '';
   return <div className="min-w-0">
     <label className={fieldLabel}>{label}
       <Input inputMode="decimal" value={shown} required={required}
         ref={input => { input?.setCustomValidity(error); }} aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined}
         onChange={event => {
           const text = event.target.value;
-          const next = positiveSeconds(text, max) ?? text;
+          const next = positiveSeconds(text) ?? text;
           setEditing({ text, value: next });
           change(next);
         }} onBlur={() => setEditing(undefined)} />

@@ -508,13 +508,13 @@ it('S1-15 global MCP and named Agent cards are reachable from the Workspace and 
     definitions: [
       { family: 'mcp', name: 'search', valid: true, location: { scope: 'user', path: '/home/user/rustx/.agents/mcp.toml' } },
       { family: 'mcp', name: 'local', valid: true, location: { scope: 'workspace', path: '/workspace/.agents/mcp.toml' } },
-      { family: 'agent', name: 'reviewer', valid: true, location: { scope: 'user', path: '/home/user/rustx/.agents/agents/reviewer.toml' } },
+      { family: 'agent', name: 'reviewer', valid: true, location: { scope: 'user', path: '/home/user/rustx/.agents/agents/reviewer.md' } },
     ],
     resource_diagnostics: [], agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [],
   } as never;
   s.source.workspace_mcp!.authored = { local: { definition: { type: 'stdio', command: 'local-server' }, retained_env: [], retained_headers: [] } };
   s.source.agents = [{ scope: 'user', name: 'reviewer', source: {
-    path: '/home/user/rustx/.agents/agents/reviewer.toml', revision: 'reviewer-1', authored: { description: 'Global reviewer' },
+    path: '/home/user/rustx/.agents/agents/reviewer.md', revision: 'reviewer-1', authored: { description: 'Global reviewer', instructions: 'Review carefully.' },
   } }];
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await settingsReady();

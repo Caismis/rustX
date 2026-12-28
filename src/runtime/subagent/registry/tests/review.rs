@@ -80,6 +80,7 @@ async fn resume_success_requires_exact_child_canonical_input_acknowledgement() {
             .unwrap();
         let mut child = stage_exit0(&plane);
         let message_origin = AgentActivationOrigin::MessageTool {
+            delivery: None,
             invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("send-call"),
             },
@@ -268,19 +269,18 @@ async fn list_agents_reports_all_identities_and_isolates_unavailable_stores() {
     let list = || {
         let value =
             crate::tools::native::agents::list_agents(registry, &serde_json::json!({})).unwrap();
-        assert_eq!(value.as_object().unwrap().len(), 2);
+        assert!(value.get("next_cursor").is_none());
         assert_eq!(value["agents"].as_array().unwrap().len(), 2);
         assert_eq!(
             value["agents"][0]["agent_id"],
             current.task_name.as_ref().unwrap().as_str()
         );
         assert_eq!(value["agents"][1]["agent_id"], "explore_1");
-        assert_eq!(value["agents"][1]["status"], "unavailable");
+        assert!(value["agents"][1]["status"].is_string());
         assert_eq!(value["agents"][1]["error"]["code"], "agent_unavailable");
         value
     };
     let running = list();
-    assert_eq!(running["running"], 1);
     assert_eq!(running["agents"][0]["status"], "running");
     assert_eq!(
         running["agents"][0]["activation_id"],
@@ -296,12 +296,14 @@ async fn list_agents_reports_all_identities_and_isolates_unavailable_stores() {
         .await
         .unwrap();
     let done = list();
-    assert_eq!(done["running"], 0);
-    assert_eq!(done["agents"][0]["status"], "inactive");
-    assert_eq!(done["agents"][0]["last_result"]["status"], "completed");
+    assert_eq!(done["agents"][0]["status"], "completed");
     assert_eq!(
-        done["agents"][0]["last_result"]["activation_id"],
+        done["agents"][0]["activation_id"],
         registry.activation_ref(&current.subagent_id)
+    );
+    assert_eq!(
+        done["agents"][0]["instance_id"],
+        serde_json::json!(current.child_agent_id)
     );
     let restored = recovered_registry(&plane).list_agents(usize::MAX);
     assert_eq!(restored.agents[0].0.agent_id, current.child_agent_id);

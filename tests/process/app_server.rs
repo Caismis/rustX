@@ -3779,9 +3779,9 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         assert!(mcp["diagnostic"].is_string(), "{confirmed}");
         assert_eq!(view["resource_revisions"][mcp["path"].as_str().unwrap()], mcp["revision"]);
         std::fs::write(mcp_path, original).unwrap();
-        let agent_path = b.join(".agents/agents/new.toml");
+        let agent_path = b.join(".agents/agents/new.md");
         std::fs::create_dir_all(agent_path.parent().unwrap()).unwrap();
-        std::fs::write(&agent_path, "description='New'\ninstructions='Review.'").unwrap();
+        std::fs::write(&agent_path, "---\ndescription: New\n---\n\nReview.").unwrap();
         let changed = request(json!({
             "operation": "read-settings", "workspace_id": b_id, "approval_revision": approval["Ok"]["revision"]
         })).await;
@@ -3810,11 +3810,11 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
             assert_eq!(source["revision"], revision);
             assert_eq!(source["authored"]["instructions"], instructions);
         }
-        // A valid instructions field cannot authorize an oversized final TOML file.
-        let profile = a.join(".agents/agents/boundary.toml");
+        // A valid instructions field cannot authorize an oversized Markdown file.
+        let profile = a.join(".agents/agents/boundary.md");
         let before = std::fs::read(&profile).unwrap();
         let mut oversized_file = agent("valid", &revision);
-        oversized_file["mutation"]["authored"]["skills"] = json!(["s".repeat(1024 * 1024)]);
+        oversized_file["mutation"]["authored"]["description"] = json!("s".repeat(1024 * 1024));
         assert_eq!(request(oversized_file).await["Err"]["code"], "invalid");
         assert_eq!(std::fs::read(&profile).unwrap(), before);
         let a_bytes = std::fs::read_to_string(a.join("rustx.toml")).unwrap();
@@ -4078,7 +4078,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         assert!(updated["Ok"]["agents"].as_array().unwrap().iter().any(|entry| {
             entry["name"] == "reviewer" && entry["source"]["authored"]["description"] == "Client agent"
         }), "{updated}");
-        assert!(physical.join(".agents/agents/reviewer.toml").is_file());
+        assert!(physical.join(".agents/agents/reviewer.md").is_file());
         let transfer = |from, operation, family, source, destination, revision: serde_json::Value| {
             request(json!({
                 "workspace_id": id, "expected_revision": revision,
@@ -4089,13 +4089,13 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         let user_agents = fixture.root.path().join("home/rustx/.agents/agents");
         let copied = transfer("workspace", "copy", "agent", "reviewer", "user-reviewer", wrote_agent["Ok"]["revision"].clone()).await;
         assert!(copied.get("Ok").is_some(), "{copied}");
-        assert!(std::fs::read_to_string(user_agents.join("user-reviewer.toml")).unwrap().contains("Client agent"));
+        assert!(std::fs::read_to_string(user_agents.join("user-reviewer.md")).unwrap().contains("Client agent"));
         let stale = transfer("user", "move", "agent", "user-reviewer", "moved-reviewer", json!("stale")).await;
         assert_eq!(stale["Err"]["code"], "source_conflict", "{stale}");
         let moved = transfer("user", "move", "agent", "user-reviewer", "moved-reviewer", copied["Ok"]["revision"].clone()).await;
         assert!(moved.get("Ok").is_some(), "{moved}");
-        assert!(physical.join(".agents/agents/moved-reviewer.toml").is_file());
-        assert!(!user_agents.join("user-reviewer.toml").exists());
+        assert!(physical.join(".agents/agents/moved-reviewer.md").is_file());
+        assert!(!user_agents.join("user-reviewer.md").exists());
 
         let user_skills = fixture.root.path().join("home/rustx/.agents/skills");
         let package = user_skills.join("transfer-source");

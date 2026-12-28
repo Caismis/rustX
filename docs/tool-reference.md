@@ -182,46 +182,43 @@ RRULEs, pinned versions, and delivery across Sessions.
 
 ## Agents
 
-| Tool | Fields | Result |
+An eligible parent with a live registry can call these methods in Code Mode.
+Omit `profile` for `general-purpose`. Use `explore` for authorized read and
+search operations, or the filename stem of an installed [role](agent-profiles.md).
+
+| Method | Inputs | Result |
 | --- | --- | --- |
-| `subagent` | `agent, prompt, task_name?, context?, description?` | `{agent_id,status}` at admission |
-| `list_agents` | `{}` | `{running,agents: AgentSnapshot[]}` |
-| `send_message` | `agent_id, message` | `{agent_id,activation_id?,activation_started}` |
-| `interrupt_agent` | `agent_id` | `{agent_id,activation_id?,outcome,background_job_ids?}` |
-| `wait_agent` | `agent_id?, timeout_seconds?` | A wakeup with `reason` and the corresponding details below |
+| `agent__spawn` | `task, profile?, wait?, once?` | A new conversation and activation receipt |
+| `agent__send` | `agent_id, message, activation_id?, wait?` | Ordered guidance or a new activation in the same conversation |
+| `agent__answer` | `agent_id, activation_id?` | State and any recorded answer for that activation |
+| `agent__list` | `archived?, cursor?` | `agents` and an optional `next_cursor` |
+| `agent__stop` | `agent_id, activation_id` | Settlement outcome and remaining `background_job_ids` |
 
-`agent` names an admitted Profile. `task_name` requests a unique child name
-under the caller. Use lowercase ASCII letters, digits and underscores. An
-explicit duplicate fails. Omit the name to get one such as `explore_1`.
-Use the returned `agent_id` or the full path, such as `/root/explore_1`,
-for follow-ups. An `activation_id` such as `a2` identifies one run in a
-report. Controls accept only the Agent address as their target.
-An `AgentSnapshot` contains `agent_id`, `agent`, `description?`, `status`,
-`error?` (`code`, `message`), `activation_id?`, `last_result?`, and
-`background_job_ids?`. Only `running` counts toward `running`. Other states are
-`admitting`, `stopping`, `inactive`, and `unavailable`. A committed `last_result`
-contains `activation_id`, `status`, and optional `summary` and `result_path`.
+```js
+const first = await tools.agent__spawn({profile: "explore", task: "Locate the loader.", wait: true})
+if (first.status !== "completed") return first
+return await tools.agent__send({
+  agent_id: first.agent_id, activation_id: first.activation_id,
+  message: "Which tests cover the loader?", wait: true
+})
+```
 
-`send_message` steers a running Activation or starts one on a resumable instance.
-The receipt confirms delivery. `interrupt_agent` settles the captured Activation
-and reports `stopped`, `already_inactive`, or `no_activation`. The activation ID
-can be null. Transferred Jobs remain under their Conversation owner.
+Supply nonblank task text or a sealed text reference. The registry assigns
+`agent_id` and `activation_id`. Each receipt identifies the profile, `once`
+and status. Check `status` before using `report`. A successful method call
+can describe a failed, cancelled or unfinished activation.
 
-With an ID, `wait_agent` captures the current or latest Activation. A later
-Activation cannot change that target. Without an ID it waits for new inbox
-input or completion. Both waits default to 30 seconds. Positive timeouts affect
-only the waiter. A completed wait collects the pending `report` once. If the
-encoded result would exceed the model limit, the summary says that the full
-report remains in the inbox for the next request. Archived results expose
-runtime-authored access instructions in `runtime_archive`. The child preview
-stays in the inbox.
+By default the parent receives one terminal notice. `wait: true` returns the
+answer inline. `once: true` waits and retires the child after cleanup. Choose
+at most one. If user input or the wait deadline ends observation, the receipt
+includes `reason` (`user_input` or `wait_expired`) and work continues. The
+answer then goes to the inbox. Avoid polling.
 
-| `reason` | Details |
-| --- | --- |
-| `agent_completed` | `agent_id`, `activation_id`, terminal `status` (`completed`, `cancelled`, `timed_out`, `limit_exceeded`, or `failed`), optional `summary`, `report` and `runtime_archive` |
-| `message` | Short summary and available `agent_id` and `message_id` |
-| `user_input` or `timed_out` | Targeted waits include `agent_id`, `activation_id`, and observed `state`. User input can end either wait early |
-| `no_activation` | The specified `agent_id` has no waitable Activation |
+Active tasks accept guidance without waiting. A resumed task returns
+`activation_started: true` and a fresh activation ID. One-shots reject
+follow-ups. Include `archived: true` to list retired tasks. Read a previous
+answer by passing both IDs. Repeated reads leave pending notices untouched.
+Large results include the native prefix and archive guidance when available.
 
 ## Fleet
 

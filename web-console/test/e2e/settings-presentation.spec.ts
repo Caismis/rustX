@@ -327,11 +327,8 @@ test('390 × 844: section menu, list → detail → back, long identities and no
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await expectAccessible(page, '[data-resource-module="subagents"]');
   await expectStableScreenshot(page,'subagent-narrow-dark.png');
-  await agents.getByRole('button', { name: 'Advanced', exact: true }).click();
-  await expect(agents.getByRole('heading', { name: 'Advanced' })).toBeVisible();
-  await agents.getByRole('button', { name: 'reviewer', exact: true }).click();
-  await agents.getByRole('button', { name: 'Resources', exact: true }).click();
-  await expect(agents.getByRole('switch', { name: 'review', exact: true })).toBeChecked();
+  await agents.getByRole('button', { name: 'Capabilities', exact: true }).click();
+  await expect(agents.getByRole('checkbox', { name: 'Read and search files', exact: true })).toBeChecked();
   await expect(agents.getByText('Delegated Agents', { exact: true })).toHaveCount(0);
   await expect(agents.getByText('Workspace instructions files', { exact: true })).toHaveCount(0);
   await openSettingsPage(page,'Tools & Permissions');

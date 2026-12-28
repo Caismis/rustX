@@ -54,17 +54,21 @@ it('disabling a partially granted MCP source preserves the tool selection', asyn
   expect(writes(s)[0]?.mutation).toMatchObject({ kind: 'mcp', id: 'search', authored: { definition: { paused: true, selection: ['lookup'] } } });
 });
 
-it('agent quick selection preserves other names and writes the workspace override', async () => {
+it('shows immutable built-ins separately and never writes while inspecting one', async () => {
   const s = cfg3Client();
-  s.source.workspace!.authored!.agent = { agents: ['existing'] };
-  s.source.prospective_resources = { ...s.effective.resources, definitions: [{ family: 'agent', name: 'helper', valid: true, location: { scope: 'workspace', path: '/workspace/.agents/helper' } }] };
   render(<SettingsSurface client={s.client} target={{ kind: 'workspace', id: 'A', displayName: 'A' }} host={cfg3Host(s)}/>);
   await settingsReady();
-  await openSettingsPage('Tools & Permissions');
   await openResourceModule('subagents');
-  fireEvent.click(within(screen.getByRole('listitem', { name: 'helper' })).getByRole('switch'));
-  await waitFor(() => expect(writes(s)).toHaveLength(1));
-  expect(writes(s)[0]).toMatchObject({ target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'agents', authored: ['existing', 'helper'] } } });
+  expect(screen.getByRole('heading', { name: 'Installed 0' })).toBeTruthy();
+  const builtins = within(screen.getByRole('group', { name: 'Built-in' }));
+  expect(builtins.getByRole('heading', { name: 'Built-in 2' })).toBeTruthy();
+  expect(builtins.getByText('Default')).toBeTruthy();
+  expect(builtins.getByText('Read-only')).toBeTruthy();
+  fireEvent.click(builtins.getByRole('button', { name: 'Explore' }));
+  expect(builtins.getByText('Search the workspace.')).toBeTruthy();
+  expect(builtins.getAllByRole('button')).toHaveLength(2);
+  expect(builtins.queryByRole('switch')).toBeNull();
+  expect(writes(s)).toHaveLength(0);
 });
 
 it.each(['saved', 'rejected'])('keeps a quick MCP change visible until %s', async result => {

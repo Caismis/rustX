@@ -812,3 +812,62 @@ fn trace_and_occupancy_read_the_frozen_summary_without_opening_the_body() {
     assert_eq!(serde_json::to_value(trace).unwrap(), expected);
     assert_eq!(serde_json::to_value(occupancy).unwrap(), expected);
 }
+
+#[test]
+fn activation_budget_survives_reopen_retries_and_failed_starts() {
+    use crate::sqlite::test_support::{child_conversation_id, own_normal_subagent};
+    use rustx_types::runtime::identity::{AgentId, SubagentId};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.sqlite");
+    let parent = SqliteConversationStore::open(
+        ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
+        &path,
+    )
+    .unwrap();
+    let activation = SubagentId::for_conversation(parent.conversation_id(), 1);
+    own_normal_subagent(&parent, &activation, &AgentId::new("agent-budget"));
+    assert_eq!(parent.activation_budget().unwrap(), None);
+    let id = child_conversation_id(activation.as_str());
+    let child = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    child.initialize(&[]).unwrap();
+    let initial = child.activation_budget().unwrap().unwrap();
+    assert_eq!(initial.activation, activation);
+    assert_eq!(initial.calls, 0);
+    let first = selected(&child, "initial");
+    start(&child, &first);
+    drop(child);
+    let child = SqliteConversationStore::open(id, &path).unwrap();
+    let replay = start(&child, &first);
+    assert_eq!(
+        replay.disposition,
+        crate::ModelTurnStartCommitDisposition::IdempotentReplay
+    );
+    start(&child, &retry(&first));
+    let second = selected(&child, "second");
+    child.arm_request_start_fault_script([RequestStartFaultOperation::AfterCompletionInsert]);
+    assert!(
+        child
+            .commit_model_turn_start(&[], &second, Utc::now())
+            .is_err()
+    );
+    let observed = child.activation_budget().unwrap().unwrap();
+    assert_eq!(observed.calls, 1);
+    assert_eq!(observed.expires_at, initial.expires_at);
+    for ordinal in 2..=100 {
+        let request = selected(&child, &format!("fresh-{ordinal}"));
+        start(&child, &request);
+        if ordinal == 99 {
+            assert!(child.activation_budget().unwrap().unwrap().report_only());
+        }
+        if ordinal == 100 {
+            start(&child, &retry(&request));
+        }
+    }
+    assert!(child.activation_budget().unwrap().unwrap().exhausted());
+    let forbidden = selected(&child, "forbidden");
+    assert!(matches!(
+        child.commit_model_turn_start(&[], &forbidden, Utc::now()),
+        Err(ConversationStoreError::ActivationExhausted)
+    ));
+    assert!(document(&child, &forbidden).is_none());
+}

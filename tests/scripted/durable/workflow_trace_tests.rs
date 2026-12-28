@@ -248,6 +248,7 @@ mod tests {
             task_name: None,
             parent_agent_id: AgentId::new("parent"),
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             subagent_id: subagent_1.clone(),
             child_agent_id: child_agent_1.clone(),
             child_conversation_id: crate::durable::sqlite::test_support::child_conversation_id(
@@ -290,6 +291,7 @@ mod tests {
             task_name: None,
             parent_agent_id: AgentId::new("parent"),
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             subagent_id: subagent_2.clone(),
             child_agent_id: child_agent_2.clone(),
             child_conversation_id: crate::durable::sqlite::test_support::child_conversation_id(

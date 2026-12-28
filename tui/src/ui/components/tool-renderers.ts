@@ -627,8 +627,8 @@ const RENDERERS: ReadonlyMap<ToolId, ToolPresentationRenderer> = new Map([
     job_list: "List Jobs", job_output: "Job output", job_kill: "Stop Job", ls: "List directory",
     list_mcp_resources: "List MCP resources", list_mcp_resource_templates: "List MCP resource templates", read_mcp_resource: "Read MCP resource",
     schedule_list: "List schedules", schedule_create: "Create schedule", schedule_edit: "Edit schedule", schedule_view: "View schedule",
-    subagent: "Create Agent", list_agents: "List Agents", send_message: "Message Agent",
-    wait_agent: "Wait for Agent", interrupt_agent: "Interrupt Agent activation",
+    agent__spawn: "Create Agent", agent__list: "List Agents", agent__send: "Message Agent",
+    agent__answer: "Read Agent answer", agent__stop: "Stop Agent activation",
   }).map(([name, title]): [ToolId, ToolPresentationRenderer] => [
     name.startsWith("schedule_") ? `native.${name}` : `tool-${name}`,
     {
@@ -637,20 +637,26 @@ const RENDERERS: ReadonlyMap<ToolId, ToolPresentationRenderer> = new Map([
         if (!fields) return undefined;
         return {
           title,
-          subject: text(fields["agent_id"]) ?? text(fields["job_id"]) ?? text(fields["agent"]) ?? text(fields["server"]) ?? text(fields["path"])
-            ?? text(fields["title"]) ?? text(fields["id"]) ?? (name === "wait_agent" ? "any Agent" : undefined),
+          subject: text(fields["agent_id"]) ?? text(fields["job_id"]) ?? text(fields["profile"]) ?? text(fields["server"]) ?? text(fields["path"])
+            ?? text(fields["title"]) ?? text(fields["id"]) ?? (name === "agent__spawn" ? "general-purpose" : undefined),
           detail: toLines(JSON.stringify(fields, null, 2)),
         };
       },
       renderResult(result) {
         const payload = record(resultJson(result));
         if (!payload) return undefined;
-        if (name === 'wait_agent') {
+        if (name.startsWith('agent__')) {
           const reason = text(payload['reason']);
-          if (!reason) return undefined;
-          const summary = [reason, text(payload['agent_id']), text(payload['activation_id']),
-            reason === 'agent_completed' ? text(payload['status']) : undefined].filter(Boolean).join(' · ');
-          return { summary: [summary, ...(reason === 'timed_out' ? ['Observation ended. The Agent continues.'] : [])], ...genericResultLines(result) };
+          const summary = [reason, text(payload['agent_id']), text(payload['activation_id']), text(payload['status'])].filter(Boolean).join(' · ');
+          if (!summary) return undefined;
+          const instance = text(payload['instance_id']);
+          const activation = text(payload['native_activation_id']);
+          const lines = [summary];
+          if (reason === 'wait_expired' || reason === 'user_input') lines.push('Inline wait ended. Check the inbox for the report.');
+          if (instance && activation && !/\s/.test(instance + activation)) {
+            lines.push(`/agent-read ${instance}`, `/agent-answer ${instance} ${activation}`);
+          }
+          return { ...genericResultLines(result), summary: lines };
         }
         if (name !== 'job_list' && name !== 'job_output' && name !== 'job_kill') return undefined;
         const jobs = name === 'job_list' && Array.isArray(payload['jobs']) ? payload['jobs'] : [payload['job']];

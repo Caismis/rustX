@@ -125,7 +125,7 @@ export function showSettings() { act(()=>resourceNavigation?.(undefined)); }
 export async function newSubagent(name: string) {
  fireEvent.click(screen.getByRole('button', { name: 'New subagent' }));
  const form = await screen.findByRole('form', { name: 'New subagent' });
- fireEvent.change(within(form).getByLabelText('Name'), { target: { value: name } });
+ fireEvent.change(within(form).getByLabelText('File name without .md'), { target: { value: name } });
 }
 
 export async function openResourceModule(module:ResourceModule, lifecycle: 'ready' | 'failed' = 'ready') {

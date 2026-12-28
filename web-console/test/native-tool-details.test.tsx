@@ -13,7 +13,7 @@ import { traceTool, toolDetail } from './trace-fixture';
 afterEach(cleanup);
 const tx = translator('en');
 it('covers every fixed native registration, optional Todo and the discovered Workflow family', () => {
-  const names = new Set(['ask_user_question', 'present', 'subagent', 'todo_write']);
+  const names = new Set(['ask_user_question', 'present', 'agent__spawn', 'todo_write']);
   for (const module of ['read', 'write', 'edit', 'find', 'ls', 'grep', 'bash']) {
     const source = readFileSync(resolve(process.cwd(), `../src/tools/native/${module}${['find', 'ls'].includes(module) ? '' : '/mod'}.rs`), 'utf8');
     const name = source.match(/const NAME: &str = "([^"]+)"/u)?.[1];

@@ -61,6 +61,7 @@ impl Family<'_> {
             | Method::JobList { target, .. }
             | Method::JobWait { target, .. }
             | Method::JobCancel { target, .. }
+            | Method::AgentAnswer { target, .. }
             | Method::AgentStatus { target, .. }
             | Method::AgentList { target, .. }
             | Method::AgentObserve { target, .. }

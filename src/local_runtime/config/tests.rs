@@ -68,12 +68,10 @@ fn retired_agent_worktree_authoring_is_refused() {
         r#"{"require_clean_parent": true}"#,
         "{}",
     ] {
-        let mut document =
-            serde_json::json!({"description":"worker", "instructions":"Worker instructions"});
-        document["worktree"] = serde_json::from_str(worktree).unwrap();
-        let error =
-            crate::local_runtime::agent_resources::parse(&toml::to_string(&document).unwrap())
-                .expect_err("a named Agent cannot author worktree");
+        let document =
+            format!("---\ndescription: worker\nworktree: {worktree}\n---\nWorker instructions");
+        let error = crate::local_runtime::agent_resources::parse(&document)
+            .expect_err("a named Agent cannot author worktree");
         assert!(error.contains("worktree"), "{error}");
         let root = MINIMAL.replace(
             r#"agent_id = "agent-a""#,
@@ -113,41 +111,16 @@ model_timeout_policy = { "response_start_timeout_seconds" = 0.007, "stream_idle_
     );
 }
 
-fn worker_config(timeout: &str) -> Result<super::NamedAgentProfileDocument, String> {
-    crate::local_runtime::agent_resources::parse(&format!(
-        "description = \"worker\"\ninstructions = \"Worker\"\ntimeout_seconds = {timeout}\n"
-    ))
-}
-
 #[test]
-fn named_subagent_execution_deadline_is_optional_and_typed_at_admission() {
-    let absent = crate::local_runtime::agent_resources::parse(
-        r#"description = "worker"
-instructions = "Worker""#,
-    )
-    .unwrap();
-    assert_eq!(absent.execution_deadline().unwrap(), None);
-    assert_eq!(
-        worker_config("30")
-            .unwrap()
-            .execution_deadline()
-            .unwrap()
-            .unwrap()
-            .as_millis(),
-        30_000
-    );
-}
-
-#[test]
-fn named_subagent_execution_deadline_rejects_zero_and_values_above_maximum() {
-    for (raw, expected) in [
-        ("0", "must be positive"),
-        ("86400.001", "must not exceed 86400 seconds"),
-    ] {
-        let error = worker_config(raw).unwrap_err();
-        assert!(error.contains(expected), "{error}");
+fn named_role_lifecycle_is_native_only() {
+    for seconds in ["0", "30", "86400.001"] {
+        assert!(
+            crate::local_runtime::agent_resources::parse(&format!(
+                "---\ndescription: Work\ntimeout_seconds: {seconds}\n---\nWork"
+            ))
+            .is_err()
+        );
     }
-    assert!(worker_config("\"30s\"").is_err());
 }
 
 #[test]
@@ -428,46 +401,24 @@ model = "p/m"
 }
 
 #[test]
-fn subagent_definition_and_admission_domains_are_independent() {
-    let json = MINIMAL.replace(
-        r#"agent_id = "agent-a""#,
-        r#"agent_id = "agent-a"
-subagents = {  "max_concurrent" = 4 }"#,
-    );
-    let config = CurrentRuntimeConfig::from_toml_slice(json.as_bytes()).expect("valid");
+fn role_discovery_is_separate_from_authored_concurrency() {
+    let doc = format!("{MINIMAL}\n[subagents]\nmax_concurrent = 7\n");
+    let config = CurrentRuntimeConfig::from_toml_slice(doc.as_bytes()).unwrap();
+    assert_eq!(config.subagents.max_concurrent, 7);
     assert_eq!(
         config.agent.agents,
-        [] as [crate::runtime::subagent::catalog::SubagentName; 0]
+        [] as [crate::runtime::subagent::SubagentName; 0]
     );
-    assert_eq!(
-        config.agent.agents,
-        [] as [crate::runtime::subagent::catalog::SubagentName; 0]
-    );
-
-    let defined_but_unadmitted = MINIMAL.replace(
-        r#"agent_id = "agent-a""#,
-        r#"agent_id = "agent-a"
-subagents = {  "max_concurrent" = 4 }"#,
-    );
-    assert!(CurrentRuntimeConfig::from_toml_slice(defined_but_unadmitted.as_bytes()).is_ok());
+    let legacy = MINIMAL.replace("[agent]", "[agent]\nagents = []");
+    assert!(CurrentRuntimeConfig::from_toml_slice(legacy.as_bytes()).is_err());
 }
 
 #[test]
-fn selection_identity_resolution_is_deferred_but_duplicates_are_rejected() {
-    let unknown = MINIMAL.replace(
-        r"[agent]",
-        r#"[agent]
-agents = ["missing"]"#,
-    );
-    assert!(CurrentRuntimeConfig::from_toml_slice(unknown.as_bytes()).is_ok());
-
-    let duplicate = MINIMAL.replace(
-        r"[agent]",
-        r#"[agent]
-agents = ["worker", "worker"]"#,
-    );
-    let error = CurrentRuntimeConfig::from_toml_slice(duplicate.as_bytes()).expect_err("duplicate");
-    assert!(error.to_string().contains("duplicate profile"));
+fn authored_role_allowlists_are_rejected() {
+    for list in ["[]", "['missing']", "['worker', 'worker']"] {
+        let config = MINIMAL.replace("[agent]", &format!("[agent]\nagents = {list}"));
+        assert!(CurrentRuntimeConfig::from_toml_slice(config.as_bytes()).is_err());
+    }
 }
 
 #[test]

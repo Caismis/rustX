@@ -2,15 +2,15 @@
 # requires-python = "==3.12.*"
 # dependencies = ["tiktoken==0.12.0", "websockets==15.0.1"]
 # ///
-"""Issue #670 model-reference evidence: real rustX App Server, scripted Fake Provider.
+"""Measure model references with a real rustX App Server and scripted Fake Provider.
 
   uv run --script benchmarks/runtime/model-references/run.py \\
-      --bin-dir /tmp/670-baseline/bin --output /tmp/670-baseline/run
+      --bin-dir target/debug --output /tmp/model-references
 
 Each scenario starts a fresh App Server and an in-process repository Fake
 Provider (`AdaptiveScenario`). The scripted model never hard-codes a runtime
 reference. It copies agent, job and path values out of the previous tool
-result, as a model would, so the same script measures any revision.
+result. Use the harness from the same revision as the binary.
 """
 import argparse
 import asyncio
@@ -182,23 +182,20 @@ def keep(key, field, then):
 
 
 def agents_scenario():
-    """(1) spawn -> list -> wait -> message (resume) -> wait."""
+    """(1) wait for an answer, list the task, resume it and wait for the follow-up."""
     parent = Actor('parent', [('agents-1', [
-        call('subagent', {'agent': 'explore', 'description': 'Inspect settings latency',
-                          'prompt': '[[actor:child]] Inspect the settings write path.'}),
-        keep('agent', lambda r: r['agent_id'], call('list_agents', {})),
-        lambda model, messages: (model.release('child-first'), call(
-            'wait_agent', {'agent_id': model.values['agent'], 'timeout_seconds': 30})(model, messages))[1],
-        call('send_message', lambda model, _: {'agent_id': model.values['agent'],
-                                                'message': '[[turn:child-2]] Check Workflow toggles too.'}),
-        call('wait_agent', lambda model, _: {'agent_id': model.values['agent'], 'timeout_seconds': 30}),
+        call('agent__spawn', {'profile': 'explore', 'wait': True,
+                              'task': '[[actor:child]] Inspect the settings write path.'}),
+        keep('agent', lambda r: r['agent_id'], call('agent__list', {})),
+        call('agent__send', lambda model, _: {'agent_id': model.values['agent'], 'wait': True,
+                                               'message': '[[turn:child-2]] Check Workflow toggles too.'}),
         say('Settings review complete.'),
     ])])
     child = Actor('child', [
-        (None, [say('Settings writes go through one atomic rename.', 'child-first')]),
+        (None, [say('Settings writes go through one atomic rename.')]),
         ('child-2', [say('Workflow toggles use the same write path.')]),
     ])
-    return ScriptedModel([parent, child], gates=['child-first'])
+    return ScriptedModel([parent, child])
 
 
 def jobs_scenario():
@@ -250,24 +247,22 @@ def compaction_scenario():
     """(4) two same-profile children, interrupt with a surviving job, compaction, then follow-ups."""
     parent = Actor('parent', [
         ('compaction-1', [
-            call('subagent', {'agent': 'explore', 'description': 'Settings watcher',
-                              'prompt': '[[actor:worker-a]] Start the settings watcher job and keep watching.'}),
-            keep('a', lambda r: r['agent_id'], call('subagent', {
-                'agent': 'explore', 'description': 'Workflow toggles',
-                'prompt': '[[actor:worker-b]] Summarize the Workflow toggles.'})),
+            call('agent__spawn', {'task': '[[actor:worker-a]] Start the settings watcher job and keep watching.'}),
+            keep('activation', lambda r: r['activation_id'],
+                 keep('a', lambda r: r['agent_id'], call('agent__spawn', {
+                     'wait': True, 'task': '[[actor:worker-b]] Summarize the Workflow toggles.'}))),
             keep('b', lambda r: r['agent_id'],
-                 call('wait_agent', lambda model, _: {'agent_id': model.values['b'], 'timeout_seconds': 30})),
-            call('interrupt_agent', lambda model, _: {'agent_id': model.values['a']}, 'a-parked'),
+                 call('agent__stop', lambda model, _: {'agent_id': model.values['a'],
+                                                      'activation_id': model.values['activation']}, 'a-parked')),
             keep('job', lambda r: r['background_job_ids'][0],
                  say('Paused the watcher.', then=lambda model, _: model.release('a-hold'))),
         ]),
         ('compaction-2', [
-            lambda model, messages: (visible(model, messages, 'a', 'b', 'job'), ('call', 'list_agents', {}))[1],
+            lambda model, messages: (visible(model, messages, 'a', 'b', 'job'), ('call', 'agent__list', {}))[1],
             call('job_output', lambda model, _: {'job_id': model.values['job']}),
             call('job_kill', lambda model, _: {'job_id': model.values['job'], 'reason': 'No longer needed'}),
-            call('send_message', lambda model, _: {'agent_id': model.values['a'],
+            call('agent__send', lambda model, _: {'wait': True, 'agent_id': model.values['a'],
                                                     'message': '[[turn:worker-a-2]] Report the watcher result.'}),
-            call('wait_agent', lambda model, _: {'agent_id': model.values['a'], 'timeout_seconds': 30}),
             say('Watcher review complete.'),
         ]),
     ])
@@ -300,8 +295,6 @@ SCENARIOS = {
 
 def config(base):
     return f'''approval_mode = "full_access"
-[agent]
-agents = ["explore"]
 [agent.model]
 model = "fixture/{MODEL}"
 [providers.fixture]
@@ -322,16 +315,6 @@ chat_reasoning_replay = "omit"
 max_resident_runtimes = 8
 idle_grace_seconds = 1
 shutdown_deadline_seconds = 30
-'''
-
-
-EXPLORE = '''description = "Read-only repository exploration."
-instructions = "Answer the delegated task from the shared workspace."
-[tools]
-mode = "direct"
-[tools.native]
-read = "direct"
-bash = "direct"
 '''
 
 
@@ -391,8 +374,7 @@ async def scenario(binary, name, out):
     out.mkdir(parents=True)
     owner = tempfile.TemporaryDirectory(prefix='rustx-670-')
     workspace = Path(owner.name) / 'workspace'
-    (workspace / '.agents/agents').mkdir(parents=True)
-    (workspace / '.agents/agents/explore.toml').write_text(EXPLORE)
+    workspace.mkdir()
     factory, plan = SCENARIOS[name]
     model = factory()
     run = ScenarioRun(AdaptiveScenario(f'model_references_{name}', model.select, model.gates))

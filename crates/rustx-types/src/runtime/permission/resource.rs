@@ -135,7 +135,7 @@ pub fn effective_invocation_resource_permission(
             .unwrap_or_default()
             .for_mode(mode);
     }
-    if let Some(agent) = arguments.get("agent").and_then(serde_json::Value::as_str) {
+    if let Some(agent) = arguments.get("profile").and_then(serde_json::Value::as_str) {
         return targets
             .get(agent)
             .copied()
@@ -271,7 +271,7 @@ mod tests {
             effective_invocation_resource_permission(
                 None,
                 &targets,
-                &serde_json::json!({"agent": "reviewer"}),
+                &serde_json::json!({"profile": "reviewer"}),
                 ExecutionPermissionMode::Plan,
             ),
             ResourcePermissionValue::Allow

@@ -281,11 +281,11 @@ async fn every_native_non_success_survives_the_actual_outer_adapter_once() {
 async fn fixed_admission_rejects_orchestration_background_and_composite_leaves() {
     use crate::capabilities::selection::ExactToolSelector;
     for name in [
-        "subagent",
-        "list_agents",
-        "send_message",
-        "wait_agent",
-        "interrupt_agent",
+        "agent__spawn",
+        "agent__list",
+        "agent__send",
+        "agent__answer",
+        "agent__stop",
         "job_list",
         "job_output",
         "job_kill",

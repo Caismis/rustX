@@ -46,8 +46,8 @@ model = "a"
         )
         .unwrap();
         std::fs::write(
-            home.join("rustx/.agents/agents/reviewer.toml"),
-            "description = \"Review.\"\ninstructions = \"Review the input.\"\n\n[tools.native]\nread = \"direct\"\n",
+            home.join("rustx/.agents/agents/reviewer.md"),
+            "---\ndescription: Review.\ncapabilities: [read, edit]\n---\nReview the input.\n",
         )
         .unwrap();
         let manager = manager_at(&home, &a);
@@ -1158,7 +1158,10 @@ fn workflow_agent_routes_use_the_exact_saved_or_draft_selection() {
     use crate::runtime::permission::ResourcePermissionValue;
 
     let roots = Roots::new();
-    let draft = AGENT_PROGRAM.replace("profile: reviewer", "profile: reviewer\n      tools: {mode: code_only, native: {grep: direct}}\n      permissions: {plan: deny, automatic: ask, full_access: default}");
+    let draft = AGENT_PROGRAM.replace(
+        "profile: reviewer",
+        "profile: explore\n      permissions: {plan: deny, automatic: ask, full_access: default}",
+    );
     for target in [SourceTarget::User, workspace(&roots.a)] {
         let directory = roots.manager.resource_root(&target).join("workflows");
         std::fs::create_dir_all(&directory).unwrap();
@@ -1198,14 +1201,15 @@ fn workflow_agent_routes_use_the_exact_saved_or_draft_selection() {
         let selected = candidate.inspection.as_ref().unwrap();
         assert_eq!(
             selected.identity,
-            AgentIdentity::Named(saved.profile.clone())
+            AgentIdentity::Named(crate::runtime::subagent::SubagentName::parse("explore").unwrap())
         );
-        assert_eq!(selected.routes.native["read"].direct, RouteStatus::Disabled);
+        assert_eq!(selected.routes.native["read"].direct, RouteStatus::Allowed);
+        assert_eq!(selected.routes.native["grep"].direct, RouteStatus::Allowed);
+        assert_eq!(selected.routes.native["edit"].direct, RouteStatus::Disabled);
         assert_eq!(
-            selected.routes.native["grep"].direct,
-            RouteStatus::HiddenByOnly
+            saved.inspection.as_ref().unwrap().routes.native["edit"].direct,
+            RouteStatus::Allowed
         );
-        assert_eq!(selected.routes.native["grep"].script, RouteStatus::Allowed);
         assert_eq!(roots.read(&target, "review").revision, source.revision);
     }
 }
@@ -2183,13 +2187,9 @@ fn issue527_incomplete_unused_tree_keeps_startup_and_settings_usable_with_comple
     .unwrap();
     let mut asset = std::fs::File::create(skill.join("asset.bin")).unwrap();
     asset.set_len(2 * 1024 * 1024).unwrap();
-    let agent = roots.a.join(".agents/agents/named.toml");
+    let agent = roots.a.join(".agents/agents/named.md");
     std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
-    std::fs::write(
-        &agent,
-        "description = \"Named agent\"\ninstructions = \"Review\"\n",
-    )
-    .unwrap();
+    std::fs::write(&agent, "---\ndescription: Named agent\n---\nReview\n").unwrap();
     let root = roots.a.join(".agents");
     std::fs::write(root.join("AGENTS.md"), "instructions").unwrap();
     let first = roots.manager.capture_source_settings(&target).unwrap();

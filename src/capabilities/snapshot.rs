@@ -351,6 +351,26 @@ impl CapabilitySnapshot {
         }
     }
 
+    /// Permission mode is known at attempt admission. A denied source may
+    /// have been the only reason to publish discovery and execution.
+    pub(crate) fn restrict_code_mode(&mut self) {
+        use crate::tools::code_mode::{Directory, SEARCH_ID, is_wrapper};
+        if self.code_mode_enabled() && !Directory::has_methods(self) {
+            self.tool_registry = Arc::new(
+                ToolRegistry::from_registrations(
+                    self.tool_registry
+                        .registrations()
+                        .into_iter()
+                        .filter(|entry| {
+                            !is_wrapper(&entry.definition)
+                                && entry.definition.id.as_str() != SEARCH_ID
+                        }),
+                )
+                .expect("a subset of registered tools remains valid"),
+            );
+        }
+    }
+
     fn code_mode_enabled(&self) -> bool {
         self.tool_registry()
             .definition_refs()

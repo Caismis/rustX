@@ -327,7 +327,9 @@ fn agent_authority_documents_reopen_from_private_capture_without_journal_secrets
             child_agent_id: agent_id.clone(),
             child_conversation_id: child_id,
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("private-call"),
                 },
@@ -443,6 +445,7 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
                 child_agent_id: agent.clone(),
                 child_conversation_id: child.clone(),
                 admitted_authority: None,
+                expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
                 origin,
                 agent: "explore".into(),
                 definition_digest: "sha256:definition".into(),
@@ -458,6 +461,7 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
     let (creation, authority) = admit_agent(admission(
         1,
         AgentActivationOrigin::CreationTool {
+            delivery: None,
             invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("create-call"),
             },
@@ -512,6 +516,7 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
     resume(
         2,
         AgentActivationOrigin::MessageTool {
+            delivery: None,
             invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("message-call"),
             },
@@ -542,11 +547,13 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
         origins,
         vec![
             AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("create-call")
                 }
             },
             AgentActivationOrigin::MessageTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("message-call")
                 }
@@ -681,12 +688,14 @@ fn subagent_terminal_publication_is_atomic_idempotent_and_ordered() {
         RuntimeEvent::SubagentOwnershipCommitted {
             parent_agent_id: rustx_types::runtime::identity::AgentId::new("agent-parent"),
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             subagent_id: other.clone(),
             child_agent_id: other_child,
             child_conversation_id: crate::sqlite::test_support::child_conversation_id(
                 other.as_str(),
             ),
             origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-other"),
                 },
@@ -992,6 +1001,7 @@ fn programmatic_agent_ownership_requires_the_exact_committed_parent_occurrence()
     let activation = SubagentId::for_conversation(store.conversation_id(), 1);
     let child = ConversationId::generate();
     let origin = |attempt_id, block| AgentActivationOrigin::CreationTool {
+        delivery: None,
         invocation_id: ToolInvocationId::Programmatic {
             attempt_id,
             parent: ToolCallOccurrenceRef::new(
@@ -1213,12 +1223,14 @@ fn subagent_ownership_rejects_a_relative_session_workspace_binding() {
             RuntimeEvent::SubagentOwnershipCommitted {
                 parent_agent_id: rustx_types::runtime::identity::AgentId::new("agent-parent"),
                 admitted_authority: None,
+                expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
                 subagent_id: subagent_id.clone(),
                 child_agent_id: AgentId::new(format!("agent-{subagent_id}")),
                 child_conversation_id: crate::sqlite::test_support::child_conversation_id(
                     subagent_id.as_str(),
                 ),
                 origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
+                    delivery: None,
                     invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                         call_id: rustx_types::runtime::identity::ToolCallId::new("call-sub"),
                     },
@@ -1254,12 +1266,14 @@ fn subagent_ownership_rejects_a_mismatched_event_identity() {
         RuntimeEvent::SubagentOwnershipCommitted {
             parent_agent_id: rustx_types::runtime::identity::AgentId::new("agent-parent"),
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             subagent_id: s1.clone(),
             child_agent_id: AgentId::new("agent-a"),
             child_conversation_id: rustx_types::runtime::identity::ConversationId::new(
                 "conv_4761f81f-3cff-7c88-84c5-21410a0b63f3",
             ),
             origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: rustx_types::runtime::identity::ToolCallId::new("call-a"),
                 },
@@ -1294,12 +1308,14 @@ fn subagent_ownership_rejects_a_mismatched_event_identity() {
         RuntimeEvent::SubagentOwnershipCommitted {
             parent_agent_id: rustx_types::runtime::identity::AgentId::new("agent-parent"),
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             subagent_id: s1.clone(),
             child_agent_id: AgentId::new("agent-a"),
             child_conversation_id: rustx_types::runtime::identity::ConversationId::new(
                 "conv_4761f81f-3cff-7c88-84c5-21410a0b63f3",
             ),
             origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: rustx_types::runtime::identity::ToolCallId::new("call-a"),
                 },
@@ -1334,12 +1350,14 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
         RuntimeEvent::SubagentOwnershipCommitted {
             parent_agent_id: rustx_types::runtime::identity::AgentId::new("agent-parent"),
             admitted_authority: None,
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             subagent_id: s2.clone(),
             child_agent_id: AgentId::new("agent-b"),
             child_conversation_id: rustx_types::runtime::identity::ConversationId::new(
                 "conv_027fd54f-460d-7e47-84f4-ffff3ee8af4a",
             ),
             origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
+                delivery: None,
                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                     call_id: rustx_types::runtime::identity::ToolCallId::new("call-b"),
                 },

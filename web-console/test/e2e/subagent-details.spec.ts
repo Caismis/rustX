@@ -13,9 +13,9 @@ for (const width of [1440, 390]) test(`subagent receipts, list, inspection and c
   const calls = page.locator('[data-activity-domain="agent"]');
   await expect(calls).toHaveCount(3);
   for (const call of await calls.all()) await call.getByRole('button').first().click();
-  await expect(calls.nth(0)).toContainText('Started');
+  await expect(calls.nth(0)).toContainText('Running');
   await expect(calls.nth(1)).toContainText('Running');
-  await expect(calls.nth(1)).toContainText('Inactive');
+  await expect(calls.nth(1)).toContainText('succeeded');
   await expect(calls.nth(2)).toContainText('succeeded');
   const receipt = calls.nth(1).locator('[data-agent-receipt]');
   await expect(receipt.getByRole('listitem')).toHaveCount(3);
@@ -23,7 +23,12 @@ for (const width of [1440, 390]) test(`subagent receipts, list, inspection and c
   await expect(calls.locator('pre')).toHaveCount(0);
   await expect(calls.nth(0).getByRole('button', { name: 'Inspect', exact: true })).toBeVisible();
   await page.screenshot({ path: `/tmp/rustx-subagent-details-${width}.png`, fullPage: true });
-  await calls.nth(0).getByRole('button', { name: 'Verify findings', exact: true }).click();
+  const reportLink = calls.nth(0).getByRole('button', { name: 'View report for explore_2 · a2' });
+  await reportLink.press('Enter');
+  await expect(page.getByRole('dialog')).toContainText('The original sources agree.');
+  await page.keyboard.press('Escape');
+  await expect(reportLink).toBeFocused();
+  await calls.nth(0).getByRole('button', { name: 'explore_2', exact: true }).click();
   const composer = page.locator('[data-agent-id="child-1"] [data-composer-card]');
   await expect(composer.getByRole('textbox')).toHaveAttribute('placeholder', 'Give this Session a task…');
   await expect(composer.getByRole('status')).toHaveCount(0);

@@ -247,6 +247,7 @@ export function renderSubagentDetail(subagent: RuntimeClientAgent): string {
     `- Agent ID: \`${subagent.agent_id}\``,
     `- current activation: ${subagent.current_activation ?? "none"}`,
     `- latest activation: \`${subagent.activation_id}\` (${subagent.activation_state})`,
+    `- result: \`/agent-answer ${subagent.agent_id} ${subagent.activation_id}\``,
     `- parent Agent: \`${subagent.parent_agent_id}\``,
     `- child conversation: \`${subagent.child_conversation_id}\``,
     `- state: ${subagent.state}`,

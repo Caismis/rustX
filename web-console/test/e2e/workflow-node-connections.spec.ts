@@ -42,7 +42,7 @@ async function open(page: Page, fixture: Awaited<ReturnType<typeof startDogfood>
   const directory = join(fixture.workspaceA, '.agents/workflows'); mkdirSync(directory, { recursive: true });
   const file = join(directory, 'connections.yaml'); writeFileSync(file, JSON.stringify(document));
   mkdirSync(join(fixture.workspaceA, '.agents/agents'), { recursive: true });
-  writeFileSync(join(fixture.workspaceA, '.agents/agents/reviewer.toml'), 'description = "Reviewer"\ninstructions = "Check the request."\n');
+  writeFileSync(join(fixture.workspaceA, '.agents/agents/reviewer.md'), '---\ndescription: Reviewer\n---\n\nCheck the request.\n');
   await routeWorkspaceHost(page, fixture); await page.goto('/');
   await connectRemote(page, fixture.endpoint, fixture.token); await openEmptySession(page, fixture, 'Workspace A');
   await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Workflows', exact: true }).click();

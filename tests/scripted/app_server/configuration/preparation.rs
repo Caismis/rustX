@@ -722,7 +722,8 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         change.reason,
         crate::runtime::configuration_commit::ConfigurationChangeReason::Reallocation
     );
-    assert!(change.tools.is_empty(), "{change:?}");
+    assert!(change.tools.added.is_empty() && change.tools.removed.is_empty());
+    assert_eq!(change.tools.changed.names, ["agent__spawn"], "{change:?}");
     let catalog = configuration_catalogs(&second_runtime.tool_runtime().durable_store())
         .pop()
         .unwrap();

@@ -215,7 +215,12 @@ async fn finish_script(
         let _ = authority.control_failure.set(reason.to_owned());
     };
     let mut overlay = None;
+    let user_input = matches!(terminal, Stop::UserInput);
     let status = match terminal {
+        Stop::UserInput => {
+            overlay = Some(rustx_code_mode_protocol::StoreChanges::default());
+            ToolExecutionStatus::Success
+        }
         Stop::Finished(changes) => {
             overlay = Some(changes);
             ToolExecutionStatus::Success
@@ -242,7 +247,9 @@ async fn finish_script(
     {
         result.status = ToolExecutionStatus::Failed { error };
     }
-    let header = if result.status == ToolExecutionStatus::Success {
+    let header = if user_input {
+        "Script stopped for user input. Pending waits detached.\n".to_owned()
+    } else if result.status == ToolExecutionStatus::Success {
         String::new()
     } else {
         let summary = match controller.summary() {

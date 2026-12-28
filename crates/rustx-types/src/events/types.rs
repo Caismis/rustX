@@ -750,6 +750,8 @@ pub enum RuntimeEvent {
         /// creation. Must match `child_agent_id`; no configuration or secrets
         /// are serializable through this public Event Journal fact.
         admitted_authority: Option<AgentId>,
+        /// Absolute lifetime fixed by native acceptance and all enclosing deadlines.
+        expires_at: DateTime<Utc>,
         /// The allocated subagent identity.
         subagent_id: SubagentId,
         /// The child agent identity (the provenance of the child's later

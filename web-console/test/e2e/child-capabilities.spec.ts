@@ -27,7 +27,7 @@ test('native child live cuts, independent title, active and file-only resume upl
     expect(childIndex).toBeDefined();
     const childGate = childIndex - 1, parentGate = 1 - childGate;
     const parentTitle = await page.locator('#session-title').innerText();
-    const open = async () => { await page.getByRole('button', { name: 'Subagents', exact: true }).click(); await page.getByRole('treeitem', { name: /Research UI capabilities/ }).click(); };
+    const open = async () => { await page.getByRole('button', { name: 'Subagents', exact: true }).click(); await page.getByRole('treeitem', { name: /CHILD_CAPABILITIES_TASK/ }).click(); };
     await open();
     const child = page.locator('section[data-agent-id]');
     const id = await child.getAttribute('data-agent-id');
@@ -41,7 +41,7 @@ test('native child live cuts, independent title, active and file-only resume upl
     await fixture.release(`child-first-${childGate}`); await fixture.gate(`child-second-${childGate}`);
     await expect(child.getByText('Live child first chunk. Second live chunk.', { exact: true })).toBeVisible();
     await page.screenshot({ path: '/tmp/rustx-native-child-streaming.png' });
-    const input = child.getByRole('textbox', { name: 'Message Agent Research UI capabilities', exact: true });
+    const input = child.getByRole('textbox', { name: 'Message Agent CHILD_CAPABILITIES_TASK', exact: true });
     await child.getByLabel('Attach files', { exact: true }).setInputFiles({ name: 'active.txt', mimeType: 'text/plain', buffer: Buffer.from('Active child attachment') });
     await input.fill('ACTIVE_CHILD_UPLOAD');
     await child.getByRole('button', { name: 'Steer', exact: true }).click();

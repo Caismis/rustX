@@ -382,16 +382,16 @@ async fn active_profile_selection_is_durable_and_reconnect_preserves_frozen_atte
 pub(crate) async fn live_model_child_inheritance_boundary_scenario() {
     bounded(Box::pin(async {
         let f = Fixture::with_tool(Some("delivery-child")).await;
-        let profile = f.workspaces[0].join(".agents/agents/reviewer.toml");
+        let profile = f.workspaces[0].join(".agents/agents/reviewer.md");
         std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
         std::fs::write(
             &profile,
-            "description='Model inheritance child'\ninstructions='Report success'\n",
+            "---\ndescription: Model inheritance child\n---\n\nReport success\n",
         )
         .unwrap();
         std::fs::write(
             f.workspaces[0].join("rustx.toml"),
-            "approval_mode = \"full_access\"\n[agent]\nagents=['reviewer']\n",
+            "approval_mode = \"full_access\"\n",
         )
         .unwrap();
         let connection = AppServerConnection::new(f.host.clone());

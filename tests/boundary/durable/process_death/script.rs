@@ -88,7 +88,6 @@ fn kill_script(emulator: &ProviderEmulator, gate: &str) -> Lab {
     let lab = Lab::new();
     let mut doc: toml::Value = toml::from_str(&runtime_json(false)).unwrap();
     doc["providers"]["fixture"]["base_url"] = emulator.openai_base_url().into();
-    doc["agent"]["agents"] = toml::Value::Array(vec![]);
     crate::launch_fixture::write_document(
         &lab.root().join("rustx.toml"),
         &toml::to_string_pretty(&doc).unwrap(),

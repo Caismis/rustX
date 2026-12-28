@@ -15,9 +15,12 @@ import { conversationCss } from '../../presentation/agent/conversationCss';
 
 import { SubagentContext as Context, useSubagents } from './subagent-context';
 import { meterDemand, type MeterScope } from '../../client/agent-meters';
+import { domainValue } from '../../../../protocol/app-server/domain-observation';
+import type { Activation } from '../../bindings/subagent-tool-details';
 import { workflowChildren } from '../../bindings/workflow-children';
 import { sameWorkflowView, useWorkflowContent } from './useWorkflowContent';
 
+type TaskLease = { once?: boolean };
 const NO_AGENTS: RuntimeClientAgent[] = [];
 const WORKFLOW_ASIDE = 'workflow-child:';
 
@@ -56,7 +59,7 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
   const headerReads = useRef<{owner:string;seen:Map<string,{revision:string;lease?:object}>;flight?:object}>({owner,seen:new Map()});
   const currentOwner = useRef(owner); currentOwner.current = owner;
   if(headerReads.current.owner !== owner) { headerReads.current.owner=owner; headerReads.current.seen.clear(); }
-  const [selection, setSelection] = useState<{ owner: string; id?: string; opened: RuntimeClientAgent[]; leases?:Map<string,object>; oneShot?: Set<string>; full?: boolean }>();
+  const [selection, setSelection] = useState<{ owner: string; id?: string; opened: RuntimeClientAgent[]; leases?: Map<string, TaskLease>; oneShot?: Set<string>; full?: boolean }>();
   const [observations, setObservations] = useState<{ owner: string; leases: Map<object, RuntimeClientAgent> }>();
   const observeWorkflow = useCallback((agent: RuntimeClientAgent) => {
     if (currentOwner.current !== owner || !scope.current()) return;
@@ -72,7 +75,10 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
   const id = selection?.owner === owner ? selection.id : undefined;
   const residents = selection?.owner === owner ? selection.opened : NO_AGENTS;
   const residentLeases = useRef(selection); residentLeases.current=selection;
-  const inventory = [...agents, ...residents.filter(value => !agents.some(agent => agent.agent_id === value.agent_id))];
+  // A receipt can narrow controls before the next native header arrives.
+  const inventory = [...agents, ...residents.filter(value => !agents.some(agent => agent.agent_id === value.agent_id))]
+    .map(agent => selection?.owner === owner && selection.leases?.get(agent.agent_id)?.once && !agent.once
+      ? { ...agent, once: true } : agent);
   const navigationAgents = catalog ? [...new Map([...catalog.agents, ...inventory].map(agent => [agent.agent_id, agent])).values()] : inventory;
   const observedAgents = observations?.owner === owner ? [...observations.leases.values()] : NO_AGENTS;
   const meterInventory = [...new Map([...observedAgents, ...inventory].map(agent => [agent.agent_id, agent])).values()];
@@ -80,16 +86,39 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
   const navigation = useRef(0);
   const open = (id?: string, source?: RuntimeClientAgent, inspection = false) => { navigation.current++; setSelection(previous => {
     const opened = previous?.owner === owner ? previous.opened : [];
-    const leases=previous?.owner===owner ? previous.leases??new Map<string,object>() : new Map<string,object>();
+    const leases=previous?.owner===owner ? previous.leases??new Map<string, TaskLease>() : new Map<string, TaskLease>();
     const oneShot = new Set(previous?.owner === owner ? previous.oneShot : []);
     if (inspection && id) oneShot.add(id);
     if (!id) return { owner, opened, leases, oneShot };
     const agent = source ?? navigationAgents.find(value => value.agent_id === id) ?? opened.find(value => value.agent_id === id);
     if (!agent) return previous;
-    if (opened.some(value => value.agent_id === id)) return { owner, id, opened, leases, oneShot };
+    if (opened.some(value => value.agent_id === id)) return { owner, id, opened, oneShot,
+      leases: agent.once && !leases.get(id)?.once ? new Map(leases).set(id, { once: true }) : leases };
     if (opened.length === 8) return { owner, id: previous?.id, opened, leases, oneShot, full: true };
-    return { owner, id, opened: [...opened, agent], oneShot, leases:new Map([...leases,[id,{}]]) };
+    return { owner, id, opened: [...opened, agent], oneShot, leases: new Map(leases).set(id, { once: agent.once }) };
   }); };
+  const openTask = async (activation: Activation, once: boolean) => {
+    if (!target || !scope.current()) return;
+    const id = activation.instance;
+    const intent = ++navigation.current;
+    const current = () => currentOwner.current === owner && navigation.current === intent && scope.current();
+    let agent = navigationAgents.find(value => value.agent_id === id);
+    if (!agent) {
+      const { page } = await client.request({ method: 'agent/status', params: { target, agent_id: id } }, 'domain_page', undefined, current);
+      if (!current()) return;
+      if (page.domain !== `agents.${id}` || page.items.length !== 1 || page.read_cut.conversation_id !== target.conversation_id) {
+        throw new Error('Agent source changed.');
+      }
+      agent = await domainValue<RuntimeClientAgent>(page, client.reads.domainReader(target, current));
+      if (!current()) return;
+    }
+    const matches = (value: RuntimeClientAgent) => value.agent_id === id && value.child_conversation_id === activation.conversation
+      && value.activation_id === activation.nativeId;
+    const live = inventoryRef.current.find(value => value.agent_id === id);
+    if (!agent || !matches(agent) || (live && !matches(live))) throw new Error('Agent activation changed.');
+    open(id, once ? { ...agent, once: true } : agent);
+    onMode?.('chat');
+  };
   const openWorkflow = async (id: string, activation: string, title: string) => {
     if (!target || !scope.current()) return;
     const intent = ++navigation.current;
@@ -137,14 +166,14 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
       if (reading.error) metricErrors[agent.agent_id] = reading.error;
     } else if (readings.blocked) metricErrors[agent.agent_id] = tx('agent:usage.reads-unresolved');
   }
-  return <Context value={{ owner, client, sessionId, onMode, catalog, agents: navigationAgents, workflows, workflowChildren: workflowCatalog, metrics, metricErrors, observeWorkflow, full: selection?.owner === owner && selection.full, headerError: headerError?.owner===owner&&selection?.leases?.get(headerError.id)===headerError.lease?headerError.message:undefined, oneShot: selection?.owner === owner ? selection.oneShot : undefined, openWorkflow: target && scope.current() ? openWorkflow : undefined,
+  return <Context value={{ owner, client, sessionId, onMode, catalog, agents: navigationAgents, workflows, workflowChildren: workflowCatalog, metrics, metricErrors, observeWorkflow, full: selection?.owner === owner && selection.full, headerError: headerError?.owner===owner&&selection?.leases?.get(headerError.id)===headerError.lease?headerError.message:undefined, oneShot: selection?.owner === owner ? selection.oneShot : undefined, openTask: target && scope.current() ? openTask : undefined, openWorkflow: target && scope.current() ? openWorkflow : undefined,
     openWorkflowAside: openAside && target && scope.current() ? child => {
       openAside(WORKFLOW_ASIDE + JSON.stringify([child.agentId, child.activationId]), child.title);
     } : undefined,
     close, selected: inventory.find(agent => agent.agent_id === id), openAside: openAside ? (id: string) => {
       const agent = navigationAgents.find(agent => agent.agent_id === id);
       if (agent && !(selection?.owner === owner && selection.oneShot?.has(id))) openAside(agent.agent_id, agent.title);
-    } : undefined, opened: residents.map(value => agents.find(agent => agent.agent_id === value.agent_id) ?? value), open }}>{children}</Context>;
+    } : undefined, opened: residents.map(value => inventory.find(agent => agent.agent_id === value.agent_id) ?? value), open }}>{children}</Context>;
 }
 export function SubagentHeader({ title }: { title: string }) {
   const tx = useTranslation(), scope = useSubagents();

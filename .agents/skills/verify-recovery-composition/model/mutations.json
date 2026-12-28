@@ -5,5 +5,11 @@
   ["CleanupAfterSync", "s.durable /\\ ~s.cleaned", "~s.cleaned"],
   ["lean:exact_confirmation", "p.durable && k == p.key", "(!p.durable) && k == p.key"],
   ["lean:foreign_events_ignored", "p.durable || k == p.key", "p.durable || k == k"],
-  ["lean:duplicate_replay", "replay (replay p e) e = replay p e", "replay (replay p e) e = p"]
+  ["lean:duplicate_replay", "replay (replay p e) e = replay p e", "replay (replay p e) e = p"],
+  ["OneDelivery", "IF ~s.terminal /\\ s.waiting THEN @ + 1", "IF s.waiting THEN @ + 1"],
+  ["WaiterWins", "/\\ ~s.terminal /\\ s.waiting", "/\\ s.waiting"],
+  ["lean:delivery_survives_reopen", "| settled => settled", "| settled => match settled with | .inlineResult => .notice | other => other"],
+  ["lean:detach_selects_notice", "finish (detach .waiting) = .notice", "finish (detach .waiting) = .inlineResult"],
+  ["RecoveryPreservesBudget", "!.offline = FALSE, !.terminal = TRUE", "!.offline = FALSE, !.terminal = TRUE, !.charged = 0"],
+  ["lean:reopen_preserves_budget", "{ a with route := finish a.route }", "{ a with route := finish a.route, charged := 0 }"]
 ]

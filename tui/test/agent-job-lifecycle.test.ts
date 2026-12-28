@@ -57,6 +57,21 @@ for (const state of ["active", "inactive"] as const) {
   });
 }
 
+test('agent-answer reads an older activation without changing the current selection', async () => {
+  const resumed = subagent('worker', 'frozen', 'active', { activation_id: 'activation-b', current_activation: 'activation-b' });
+  const h = await harness(snapshot({ agents: [resumed] }));
+  const pending = h.dispatcher.submit('/agent-answer agent-child activation-a');
+  const request = await nextRequest(h, 'agent/answer');
+  assert.deepEqual(request.params, { target: h.target, agent_id: 'agent-child', activation_id: 'activation-a' });
+  h.transport.respond(request.id, { type: 'agent_answer', receipt: { status: 'completed', report: 'First answer' } });
+  const result = await pending;
+  assert.equal(result.kind, 'inspect');
+  assert.match(result.body, /First answer/);
+  assert.equal(h.session.state.agents[0]?.current_activation, 'activation-b');
+  assert.equal(h.transport.transportCount('inbound/queue'), 0);
+  h.client.close();
+});
+
 test("wait-agent retains the returned captured activation while an Agent has resumed", async () => {
   const h = await harness();
   const waiting = h.session.waitAgent("agent-child");

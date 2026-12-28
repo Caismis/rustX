@@ -6,13 +6,11 @@ exists before selection; a higher malformed duplicate shadows the lower source.
 Unused invalid definitions produce bounded ordered diagnostics. Admission of a
 selected invalid profile fails with its typed diagnostic.
 
-Root controls delegation through `agent.agents`. The child profile selects
-native tools, standalone MCP servers, skills, hooks and plugins independently
-or [inherits each group](agent-profiles.md#resource-inheritance) from Root. Missing child
-model selection inherits the invoking Attempt's frozen effective model. Child
-resolution never rereads current files, and preparation materializes only finite
-admitted demand. Exact model/Tool/source/Skill bindings freeze before child
-ownership commits. Global invocation policies remain global, not profile prose.
+The two built-ins and every valid discovered role are available to Root.
+A child inherits the invoking Attempt’s frozen model. Its role can narrow tool
+access using [capability categories](agent-profiles.md#resource-inheritance).
+The parent freezes effective tool, source and Skill bindings before committing
+ownership. Source policies and runtime permissions remain authoritative.
 
 Skill versions identify normalized frontmatter definitions. The child receives
 only selected catalog metadata, dependency declarations, versions and effective
@@ -27,21 +25,13 @@ missing rule blocks startup. The child tracks hook claims and asks the parent
 to run handlers through the private job channel. The parent retains credentials
 and checks the admitted tool identity and hook grants.
 
-## Invocation overrides and frozen child contracts
+## Frozen child contracts
 
-`ResolvedSubagentSpec` is the complete immutable child contract. An invocation
-may replace the Tool, Skill or context dimensions as a whole, including
-with an explicit empty selection. Missing dimensions use the named profile.
-Workflow tool and skill selections must stay within the named profile. Root tool selection does not limit independent child grants.
-Unknown references, unsupported child scope, invalid selections and impossible
-materialization fail before ownership commits. Overrides cannot change global
-execution/approval policies or create a persistent configuration layer.
-
-The profile digest covers effective execution semantics. Canonical Tool identity,
-model binding, Skill version and closed Plugin behavior are frozen before process
-staging. Equivalent resolved profiles have the same digest; routing prose and
-unselected definitions do not create execution authority. A `send_message` input is
-ordinary inbound task content, never a way to change that admitted profile.
+`ResolvedSubagentSpec` carries the immutable child contract. Both native spawn
+and workflow Agent nodes resolve an omitted profile to `general-purpose`.
+An explicit profile must resolve exactly. A follow-up supplies task content
+and retains the admitted contract. The profile digest covers execution
+semantics, including the resolved model, tools and source versions.
 
 ## Durable ownership
 
@@ -58,13 +48,13 @@ no workspace resource (Issue #462). See [Session deletion ownership](session-del
 
 The resolved contract freezes at Agent creation, not each resume. The durable
 Agent owns the same child ConversationId and frozen Session workspace binding
-across multiple finite activation IDs. `send_message` to an inactive Agent reuses that admitted
+across multiple finite activation IDs. `agent__send` to an inactive Agent reuses that admitted
 profile, model, Tools, Skills, resources and policies; it does not consult current
 settings or reread a named definition. Parent resource/configuration reload cannot
 mutate existing Agent authority. See [Jobs and continuable Agents](jobs-and-agents.md).
 
 Resume also requires proven physical containment of the prior activation. An
-explicit `interrupt_agent` settles as Cancelled after native physical settlement
+explicit `agent__stop` settles as Cancelled after native physical settlement
 and leaves the Agent resumable. Crash reconciliation records Interrupted without
 proof that the old direct child and nested processes settled. It preserves the
 same Agent identity and history, projects Unavailable, and refuses another physical activation;

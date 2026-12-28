@@ -1,32 +1,5 @@
 {
   "$defs": {
-    "AgentContextDocument": {
-      "additionalProperties": false,
-      "properties": {
-        "time": {
-          "$ref": "#/$defs/TimePreference",
-          "default": {
-            "enabled": false
-          }
-        }
-      },
-      "type": "object"
-    },
-    "AllTools": {
-      "enum": [
-        "all"
-      ],
-      "type": "string"
-    },
-    "CodeMode": {
-      "description": "Global projection is applied after composing the principal's dependencies.",
-      "enum": [
-        "direct",
-        "hybrid",
-        "code_only"
-      ],
-      "type": "string"
-    },
     "ResourcePermissionSet": {
       "additionalProperties": false,
       "description": "Complete three-mode permission object for one resource or exact tool.\n\nAn authored object must supply all three entries. Omission of the whole\nobject inherits the winning source default or product defaults.",
@@ -76,87 +49,6 @@
         }
       ]
     },
-    "SourceExposure": {
-      "enum": [
-        "disabled",
-        "direct",
-        "code_mode"
-      ],
-      "type": "string"
-    },
-    "SourcePolicyDocument": {
-      "additionalProperties": false,
-      "description": "One authored Agent policy. A higher layer replaces this value as a unit.",
-      "properties": {
-        "exposure": {
-          "$ref": "#/$defs/SourceExposure"
-        },
-        "resources": {
-          "description": "Explicit resource access remains independent of subsequent tool edits.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "resume_code_mode": {
-          "description": "A paused source remembers its script restriction across sessions.",
-          "type": "boolean"
-        },
-        "resume_code_tools": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        "selection": {
-          "$ref": "#/$defs/SourceToolSelection"
-        },
-        "tool_exposure": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceExposure"
-          },
-          "type": "object"
-        }
-      },
-      "required": [
-        "exposure",
-        "selection"
-      ],
-      "type": "object"
-    },
-    "SourceToolSelection": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/AllTools"
-        },
-        {
-          "items": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "type": "array",
-          "uniqueItems": true
-        }
-      ],
-      "description": "Source-wide authority or an exact set of original tool names."
-    },
-    "TimePreference": {
-      "additionalProperties": false,
-      "properties": {
-        "enabled": {
-          "default": false,
-          "type": "boolean"
-        },
-        "timezone": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
     "ToolExposure": {
       "description": "A preference cannot enable or disable its owning group.",
       "enum": [
@@ -164,31 +56,6 @@
         "code_mode"
       ],
       "type": "string"
-    },
-    "ToolSelectionDocument": {
-      "additionalProperties": false,
-      "description": "Complete tool selection shared by Root, Named and Workflow Agents.",
-      "properties": {
-        "mode": {
-          "$ref": "#/$defs/CodeMode",
-          "default": "hybrid"
-        },
-        "native": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceExposure"
-          },
-          "default": {},
-          "type": "object"
-        },
-        "sources": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SourcePolicyDocument"
-          },
-          "default": {},
-          "type": "object"
-        }
-      },
-      "type": "object"
     },
     "WorkflowAgentOutput": {
       "description": "The authored output contract of a Workflow Agent node, as Dify's Agent:\nthe final reply is the `text` variable, or a declared schema adds the\nreserved `workflow_output` terminal and its fields are the variables.",
@@ -1316,9 +1183,6 @@
           "additionalProperties": false,
           "description": "One execution of an admitted named Subagent profile.",
           "properties": {
-            "context": {
-              "$ref": "#/$defs/AgentContextDocument"
-            },
             "on_error": {
               "$ref": "#/$defs/WorkflowValueErrorStrategy",
               "description": "What a failed or timed-out child run leaves behind. Agents are not\nretried: a workflow child writes the shared Session workspace\ndirectly, and termination must be proven before it is handled."
@@ -1339,19 +1203,13 @@
               "description": "Effective resource permission for this Agent entry only."
             },
             "profile": {
-              "description": "The native named profile to resolve at `AgentRun` admission.",
+              "description": "Omission selects general-purpose. Explicit IDs resolve exactly.",
               "type": "string"
             },
             "routes": {
               "description": "As Dify's Agent output routes: the child picks one of these\nexits through its required `switch` value.",
               "items": {
                 "$ref": "#/$defs/WorkflowAgentRoute"
-              },
-              "type": "array"
-            },
-            "skills": {
-              "items": {
-                "type": "string"
               },
               "type": "array"
             },
@@ -1362,10 +1220,6 @@
               },
               "type": "array"
             },
-            "tools": {
-              "$ref": "#/$defs/ToolSelectionDocument",
-              "description": "Each present dimension replaces the Profile's whole selection, including an empty selection."
-            },
             "type": {
               "const": "agent",
               "type": "string"
@@ -1373,7 +1227,6 @@
           },
           "required": [
             "type",
-            "profile",
             "task",
             "output"
           ],

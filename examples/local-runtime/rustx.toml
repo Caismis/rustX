@@ -16,7 +16,6 @@ max_concurrent = 4
 RUSTX_EXAMPLE_MODE = "local-runtime"
 
 [agent]
-agents = ["navigator"]
 workflows = ["parallel_review", "implement_and_review"]
 
 [agent.model]

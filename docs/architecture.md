@@ -2880,13 +2880,13 @@ zero or one current activation. The model addresses the child by name or path.
 The runtime resolves the address within the caller's authority and binds the
 canonical identity before authorization. A targeted wait or interrupt keeps
 the selected activation across approval and dispatch.
-`subagent` creates the identity; `send_message` atomically admits to Active or
+`agent__spawn` creates the identity; `agent__send` atomically admits to Active or
 reserves a fresh activation of Inactive; Stopping rejects transiently. The child
 must request admission closure before sealing its guidance inbox. The same owner
 mutex decides send versus closure, and already-admitted FIFO input precedes seal
-grant. A targeted `wait_agent` captures one Activation. Without an ID the
-wait observes inbox activity. `interrupt_agent` ends only the captured
-Activation. The Agent remains resumable. See [Jobs and Agents](jobs-and-agents.md)
+grant. A synchronous spawn or resume binds a waiter before launch.
+`agent__answer` inspects one activation. `agent__stop` requires both IDs.
+One-shots retire after physical cleanup. See [Jobs and Agents](jobs-and-agents.md)
 for ownership, canonical history, Event Journal and replay contracts.
 
 The Todo extension gives each Conversation an independent ordered list.
@@ -6309,7 +6309,7 @@ projected User with `ProjectedUserKind::CompactionContext`, scoped checkpoint
 provenance, and independently validated cumulative file metadata. It receives
 neither a canonical MessageId nor an execution ownership inferred from position.
 
-Agent-to-agent communication uses a durable mailbox model. A `send_message` tool result reports only whether delivery was durably accepted or rejected. The recipient later receives the content as a `UserMessageBlock`.
+Agent-to-agent communication uses a durable mailbox model. A `agent__send` tool result reports only whether delivery was durably accepted or rejected. The recipient later receives the content as a `UserMessageBlock`.
 
 ## 5. Turn model
 

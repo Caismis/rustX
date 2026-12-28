@@ -71,7 +71,7 @@ pub(super) fn runtime_json(force_ask: bool) -> String {
         "agent_id": "agent-fnd06",
         "providers": {"fixture": {"protocol":"openai_chat_completions","base_url": "https://fixture.invalid/v1", "api_key": "fixture-key-fixture"}},
         "models": {MODEL: {"provider": "fixture", "id": "fnd06", "context_window": 1_000_000, "max_output_tokens": 4096, "capabilities": {"input_modalities": ["text"], "output_modalities": ["text"]}, "compat": {"chat_reasoning_replay": "omit"}}},
-        "agent": {"model": {"model": MODEL}, "context":{"time":{"enabled":true}}, "agents": ["explore"]},
+        "agent": {"model": {"model": MODEL}, "context":{"time":{"enabled":true}}},
         "approval_mode": if force_ask { "plan" } else { "full_access" },
         "subagents": {"max_concurrent": 4}
     }))
@@ -89,13 +89,13 @@ pub(crate) fn write_emulator_workflow_config(
     let workflows = lab.workspace().join(".agents/workflows");
     std::fs::create_dir_all(&workflows).expect("workflows directory");
     std::fs::write(workflows.join(format!("{id}.yaml")), yaml).expect("write workflow yaml");
-    let reviewer_dir = lab.workspace().join(".agents/agents/reviewer");
+    let reviewer_dir = lab.workspace().join(".agents/agents");
     std::fs::create_dir_all(&reviewer_dir).expect("reviewer profile directory");
     std::fs::write(
-        lab.workspace().join(".agents/agents/reviewer.toml"),
-        "description = \"The Workflow-only reviewer.\"\ninstructions = \"Review requests carefully.\\n\"\n",
+        lab.workspace().join(".agents/agents/reviewer.md"),
+        "---\ndescription: Review a request\ncapabilities: []\n---\n\nReview requests carefully.\n",
     )
-    .expect("reviewer profile toml");
+    .expect("reviewer profile");
     let mut document: serde_json::Value =
         rustx::toml_authoring::parse(runtime_json(false).as_bytes()).unwrap();
     document["providers"] = serde_json::json!({
@@ -119,7 +119,6 @@ pub(crate) fn write_emulator_workflow_config(
         }
     });
     document["agent"]["model"]["model"] = serde_json::json!("emulator/workflow-model");
-    document["agent"]["agents"] = serde_json::json!([]);
     document["agent"]["workflows"] = serde_json::json!([]);
     crate::launch_fixture::write_document(
         &lab.root().join("rustx.toml"),
@@ -141,13 +140,6 @@ impl Lab {
         let lab = Self { dir };
         std::fs::create_dir_all(lab.workspace().join(".agents/skills/alpha"))
             .expect("skill directory");
-        std::fs::create_dir_all(lab.workspace().join(".agents/agents/explore"))
-            .expect("subagent resources");
-        std::fs::write(
-            lab.workspace().join(".agents/agents/explore.toml"),
-            "description = 'Read-only exploration'\ninstructions = 'Answer the delegated task with your own capabilities.'\n[tools]\nnative = {read = 'direct'}\n",
-        )
-        .expect("explore instructions");
         std::fs::create_dir_all(lab.root().join("private")).expect("runtime-private root");
         lab.write_runtime_config(false);
         lab.write_project_instructions("R1 project instructions.");

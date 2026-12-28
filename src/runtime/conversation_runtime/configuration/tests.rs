@@ -104,6 +104,7 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
                             task: "hold the committed configuration".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                                delivery: None,
                                 invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
                                     call_id: ToolCallId::new("call-busy-subagent"),
                                 },

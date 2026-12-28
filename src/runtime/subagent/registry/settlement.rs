@@ -244,16 +244,7 @@ impl SubagentRegistry {
         )
         .map_err(|error| error.to_string())?;
         let artifact_id = report::seal(&store, &answer)?;
-        let client_path = match &self.execution_scope {
-            Some(scope) => crate::tools::managed_import::Writer::publish_report(
-                scope,
-                &self.config.conversation_id,
-                &answer,
-            )
-            .await
-            .ok(),
-            None => None,
-        };
+        let client_path = self.report_file(&artifact_id).await;
         let report = ChildReport {
             source,
             archive: Some(rustx_types::runtime::subagent::ReportArchive {

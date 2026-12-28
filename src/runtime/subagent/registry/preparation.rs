@@ -1,6 +1,5 @@
 use super::super::activity::SubagentExecutionProfile;
 use super::super::catalog::NamedAgentDefinitionDigest;
-use super::super::catalog::SubagentExecutionDeadline;
 use super::super::catalog::{AgentTaskName, SubagentName};
 use super::super::input::{ActivationContext, ActivationTask};
 use super::super::ipc::DelegationFrame;
@@ -85,9 +84,26 @@ pub struct PreparedSubagent {
     pub(super) profile_digest: SubagentExecutionProfileDigest,
     pub(super) terminal: SubagentTerminalMode,
     pub(super) delegation: DelegationFrame,
-    pub(super) execution_deadline: Option<SubagentExecutionDeadline>,
+    pub(super) ancestor_deadline_millis: Option<u64>,
     pub(super) profile: SubagentExecutionProfile,
     pub(super) staged: StagedChild,
+}
+
+impl SubagentRegistry {
+    /// Freeze the enclosing deadline before waiting for ownership capacity.
+    pub(crate) fn cap_activation(
+        &self,
+        prepared: &mut PreparedSubagent,
+        remaining: std::time::Duration,
+    ) {
+        let millis = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
+        prepared.ancestor_deadline_millis = Some(
+            self.config
+                .monotonic_clock
+                .now_millis()
+                .saturating_add(millis),
+        );
+    }
 }
 
 /// The outcome of a successful ownership commit.
@@ -306,6 +322,18 @@ impl SubagentRegistry {
         )>,
     ) -> Result<PreparedSubagent, SubagentStartError> {
         let (resume, permissions) = reactivation.unzip();
+        let mut restricted;
+        let resolved = if let Some(permissions) = permissions {
+            restricted = spec.authority.resolved.clone();
+            if !permissions.restrict_resume(&mut restricted) {
+                return Err(SubagentStartError::Spawn {
+                    detail: "The original role is no longer available".into(),
+                });
+            }
+            &restricted
+        } else {
+            &spec.authority.resolved
+        };
         if preparation_cancellation.is_cancelled() {
             return Err(SubagentStartError::Cancelled);
         }
@@ -495,21 +523,18 @@ impl SubagentRegistry {
                     stage(runtime_root),
                 );
             }
-            let mut child_spec = self.config.spawn.child_spec(
+            let child_spec = self.config.spawn.child_spec(
                 &subagent_id,
                 &child_conversation_id,
                 &child_agent_id,
                 &self.config.agent_id,
-                &spec.authority.resolved,
+                resolved,
                 spec.admission.approval_mode,
                 spec.authority.execution_policy,
                 &runtime_root,
                 &workspace,
                 &spec.admission.terminal,
             );
-            if let Some(permissions) = permissions {
-                permissions.apply(&mut child_spec.resolved);
-            }
             let staged = super::super::process::spawn_staged(
                 &self.config.spawn,
                 &child_spec,
@@ -560,7 +585,7 @@ impl SubagentRegistry {
             profile_digest: spec.authority.resolved.profile_digest(),
             terminal: spec.admission.terminal.clone(),
             delegation,
-            execution_deadline: spec.authority.resolved.execution_deadline,
+            ancestor_deadline_millis: None,
             profile,
             staged,
         })

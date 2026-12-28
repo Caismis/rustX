@@ -63,10 +63,15 @@ pub(crate) fn files(
     extension: &str,
 ) -> Result<PathIndex, RuntimeResourceLoadError> {
     matching_entries(boundary, root, |name| {
-        Path::new(name)
-            .extension()
-            .is_some_and(|ext| ext == extension)
+        matches_definition(Path::new(name), extension)
     })
+}
+
+fn matches_definition(path: &Path, extension: &str) -> bool {
+    // Include obsolete TOML roles so discovery can report them and an invalid
+    // Workspace shadow cannot accidentally reactivate a lower User definition.
+    path.extension()
+        .is_some_and(|ext| ext == extension || (extension == "md" && ext == "toml"))
 }
 
 pub(crate) fn read_resource(

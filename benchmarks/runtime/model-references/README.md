@@ -2,22 +2,20 @@
 
 `run.py` starts an isolated App Server for each scenario. A scripted OpenAI Chat Completions provider copies references from real tool responses into its next calls. It drives two child activations, observes and stops a live shell, reads the end of a spilled UTF-8 log and resumes a child after manual compaction. The compaction case also stops the interrupted child's surviving Job from the parent.
 
-Build both checkouts with `cargo build --workspace --bins --locked`. Keep the sibling executables beside each `rustx`. Run the following from this checkout with `BASE` set to the baseline checkout at `1a0b148fa` and `OUT` set to an empty directory.
+Run from the checkout under test. Use each revision’s own harness and binaries because the role format and tool calls changed. The output directory must be new.
 
 ```sh
 set -eu
 bench=benchmarks/runtime/model-references
-for n in 1 2 3 4 5; do
-  uv run --script "$bench/run.py" --protocol-version 91 --bin-dir "$BASE/target/debug" --output "$OUT/before-$n"
-  uv run --script "$bench/run.py" --bin-dir target/debug --output "$OUT/after-$n"
-  uv run --script "$bench/measure.py" "$OUT/before-$n" > "$OUT/before-$n.json"
-  uv run --script "$bench/measure.py" --candidate "$OUT/after-$n" > "$OUT/after-$n.json"
-done
+out=$(mktemp -d)/capture
+cargo build --workspace --bins --locked
+uv run --script "$bench/run.py" --bin-dir target/debug --output "$out"
+uv run --script "$bench/measure.py" --candidate "$out"
 ```
 
-Each directory includes binary and harness hashes, App Server logs, local Session data and the captured provider bodies. Keep raw captures local. `measure.py` checks settlement, tool call/result pairing, handle continuity, distinct resumed activations, the surviving Job's owner, the manual summary and the actual last three lines of the spill. The candidate checks also reject UUIDs in these fixture requests.
+Keep raw captures local. They include server logs, Session data and request bodies. The check verifies tool calls against results, in-place resume with a new activation, Job ownership across compaction and the last three lines of the spill. Candidate checks allow UUIDs only in recorded native identity fields and check the public task and Job handles.
 
-## Results
+## Historical results for #670
 
 Five runs per build on Linux with Python 3.12.3 and rustX 0.1.0. Each cell reports the median before and after. The measurements used the implementation before the App Server version increment, with both binaries speaking v91. The provider exchange uses the same model and tools across protocol versions.
 

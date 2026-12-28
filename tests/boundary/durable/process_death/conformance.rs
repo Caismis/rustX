@@ -2104,7 +2104,7 @@ fn assert_copied_references(source: &Durable, history: &[MessageBlock]) -> Strin
     assert!(results.iter().any(
         |value| value["native_receipts"].as_object().is_some_and(|rows| {
             rows.values().any(|row| {
-                row["tool_id"] == "tool-subagent" && row["result"]["agent_id"] == name.as_str()
+                row["tool_id"] == "tool-agent__spawn" && row["result"]["agent_id"] == name.as_str()
             })
         })
     ));

@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, expect, it, vi } from 'vitest';
 import { SubagentsProgress, SubagentsSection } from '../src/app/agent/SessionPanelSubagents';
 import { AgentConversationContext, SubagentContext } from '../src/app/agent/subagent-context';
+import { Tool } from '../src/app/agent/Tool';
+import { nativeTool } from './native-tool-cases';
 import { Message } from '../src/app/agent/Message';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
@@ -52,6 +54,61 @@ it('agents move out of the message footer and open through the header without lo
   fireEvent.click(ui.getByRole('button', { name: 'Parent' }));
   expect((ui.getByRole('textbox', { name: 'Root draft' }) as HTMLInputElement).value).toBe('keep me');
 });
+function showDispatch(server: Server, once = false) {
+  const activation = { agent_id: 'explore_1', activation_id: 'a1', instance_id: agent.agent_id,
+    child_conversation_id: agent.child_conversation_id, native_activation_id: agent.activation_id,
+    profile: 'explore', once, status: once ? 'running' : 'completed', ...(once ? { reason: 'user_input' } : {}) };
+  const tool = nativeTool('tool-codemode', 'codemode', { code: 'return 42' }, [{ type: 'text', text: '42' }]);
+  tool.code_mode = { total: 1, children: [{ sequence: 1, tool_id: 'tool-agent__spawn', name: 'agent__spawn',
+    arguments: JSON.stringify({ task: 'Research', profile: 'explore', once }), state: { type: 'settled', status: { type: 'success' } },
+    result: { status: { type: 'success' }, duration_ms: '1', content: [{ type: 'json', value: activation }] } }] };
+  const ui = render(<SubagentScope client={server.client} sessionId="A"><SubagentHeader title="Parent"/>
+    <SubagentSurface><Tool tool={tool}/></SubagentSurface></SubagentScope>);
+  fireEvent.click(ui.getByRole('button', { name: /Code Mode/ }));
+  fireEvent.click(ui.getByRole('button', { name: /Create Agent/ }));
+  fireEvent.click(ui.getByRole('button', { name: activation.agent_id }));
+  return ui;
+}
+
+it.each([false, true])('opens a receipt outside the first 32 agents only for the recorded activation (successor: %s)', async successor => {
+  const server = new Server(); servers.push(server);
+  const head = server.snapshots.get('A')!;
+  head.agents = Array.from({ length: 32 }, (_, index) => ({ ...agent, agent_id: `worker-${index}`, title: `Worker ${index}` }));
+  const cut = checkpoint(head);
+  cut.read_cut.collection_cuts.agents = { generation: '1', total: 33 };
+  cut.collections.push({ domain: 'agents', revision: '1', loaded: '32', total: '33', next_offset: '32' });
+  server.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: cut }));
+  server.handlers.set('agent/status', () => domainReceipt('agents.child', [successor ? { ...agent, activation_id: 'successor' } : agent]));
+  server.handlers.set('agent/statistics', () => ({ type: 'agent_statistics', metrics: agentMetrics }));
+  server.handlers.set('agent/observe', () => childConversation({ entries: [] }, agent.agent_id, agent.activation_id, agent.child_conversation_id));
+  await server.attached('A');
+  const ui = showDispatch(server);
+  if (successor) {
+    expect(await ui.findByRole('alert')).toBeTruthy();
+    expect(ui.queryByLabelText('Agent Research')).toBeNull();
+    expect(ui.getByRole('button', { name: 'View report for explore_1 · a1' })).toBeTruthy();
+  } else {
+    expect(await ui.findByLabelText('Agent Research')).toBeTruthy();
+  }
+  expect(server.requests.find(row => row.request.method === 'agent/status')?.request.params).toMatchObject({ agent_id: agent.agent_id });
+  expect(server.requests.some(row => row.request.method === 'conversation/checkpointPage')).toBe(false);
+});
+
+it.each(['receipt', 'native'])('allows Stop but no steering on a detached one-shot from the %s', async source => {
+  const server = new Server(); servers.push(server);
+  server.snapshots.get('A')!.agents = [{ ...agent, state: 'active', activation_state: 'running', current_activation: agent.activation_id, once: source === 'native' }];
+  server.handlers.set('agent/statistics', () => ({ type: 'agent_statistics', metrics: agentMetrics }));
+  server.handlers.set('agent/observe', () => childConversation({ entries: [] }, agent.agent_id, agent.activation_id, agent.child_conversation_id));
+  server.handlers.set('agent/interrupt', () => ({ type: 'agent_interruption_accepted', agent_id: agent.agent_id, activation_id: agent.activation_id }));
+  await server.attached('A');
+  const ui = showDispatch(server, source === 'receipt');
+  expect(await ui.findByLabelText('Agent Research')).toBeTruthy();
+  expect(ui.queryByRole('textbox', { name: 'Message Agent Research' })).toBeNull();
+  expect(ui.queryByRole('button', { name: /^(Send|Steer)$/ })).toBeNull();
+  await act(async () => { fireEvent.click(ui.getByRole('button', { name: 'Stop' })); await server.waitFor('agent/interrupt', 1); });
+  expect(server.requests.some(row => row.request.method === 'agent/sendMessage')).toBe(false);
+});
+
 it('opens an unseen terminal agent beyond the active window and rediscovers it after reconnect', async () => {
   const server = new Server(); servers.push(server);
   const head = server.snapshots.get('A')!;

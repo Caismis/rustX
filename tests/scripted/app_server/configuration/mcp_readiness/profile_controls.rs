@@ -1,19 +1,7 @@
 use super::*;
 
 fn admit_reviewer(fixture: &Fixture) {
-    issue459_write_reviewer(fixture, "runtime catalog reviewer", None);
-    let path = fixture.workspaces[0].join("rustx.toml");
-    let mut document: toml::Value =
-        toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let agent = document
-        .as_table_mut()
-        .unwrap()
-        .entry("agent")
-        .or_insert_with(|| toml::Value::Table(toml::Table::default()))
-        .as_table_mut()
-        .unwrap();
-    agent.insert("agents".into(), vec![toml::Value::from("reviewer")].into());
-    std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
+    issue459_write_reviewer(fixture, "runtime catalog reviewer");
 }
 
 fn assert_agent_controls(resources: &crate::runtime::resources::RuntimeResourceSnapshot) {

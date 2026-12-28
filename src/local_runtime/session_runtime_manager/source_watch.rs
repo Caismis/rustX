@@ -1381,14 +1381,14 @@ mod tests {
         let aliases = |_: &Path, _: &Path| true;
         assert_eq!(
             owners(
-                Path::new("/home/u/RustX/.agents/agents/reviewer.toml"),
+                Path::new("/home/u/RustX/.agents/agents/reviewer.md"),
                 &user,
                 &workspaces,
                 &aliases
             ),
             [(
                 SourceTarget::User,
-                PathBuf::from("/home/u/rustx/.agents/agents/reviewer.toml")
+                PathBuf::from("/home/u/rustx/.agents/agents/reviewer.md")
             )]
         );
         assert_eq!(

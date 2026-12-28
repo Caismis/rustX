@@ -651,6 +651,14 @@ export type Request1 =
       };
     }
   | {
+      method: 'agent/answer';
+      params: {
+        target: AttachmentTarget;
+        agent_id: AgentId;
+        activation_id: SubagentId;
+      };
+    }
+  | {
       method: 'agent/status';
       params: {
         target: AttachmentTarget;
@@ -2720,7 +2728,7 @@ export type SourceFieldName =
   | 'user_models'
   | 'workspace_models'
   | 'resolved_models'
-  | 'agent_resources';
+  | 'builtin_agents';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorkflowModelChoicesQuery".
@@ -2995,10 +3003,6 @@ export type ConfigMutation =
       unit: 'time';
     }
   | {
-      authored?: SubagentName[] | null;
-      unit: 'agents';
-    }
-  | {
       id: WorkflowId;
       enabled: boolean;
       unit: 'workflow_enabled';
@@ -3169,19 +3173,6 @@ export type AuxiliaryProfileAuthoring =
       mode: 'explicit';
     };
 /**
- * The canonical typed name of one admitted subagent definition.
- *
- * The keyspace is deliberately narrow: lowercase ASCII letters, digits,
- * `-`, and `_`, starting with a letter. A name is the model-facing routing
- * token, the durable ownership identity, and the Runtime Client projection
- * identity, so an ambiguous or shell-shaped spelling is rejected at the
- * configuration boundary rather than normalized later.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SubagentName".
- */
-export type SubagentName = string;
-/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "IdleLiveness".
  */
@@ -3205,36 +3196,23 @@ export type IdleLiveness =
  */
 export type ExecutionPermissionMode = 'plan' | 'automatic' | 'full_access';
 /**
- * Prompt visibility within a frozen Skill catalog; never filesystem authority.
+ * The canonical typed name of one admitted subagent definition.
+ *
+ * The keyspace is deliberately narrow: lowercase ASCII letters, digits,
+ * `-`, and `_`, starting with a letter. A name is the model-facing routing
+ * token, the durable ownership identity, and the Runtime Client projection
+ * identity, so an ambiguous or shell-shaped spelling is rejected at the
+ * configuration boundary rather than normalized later.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentSkillSelection".
+ * via the `definition` "SubagentName".
  */
-export type AgentSkillSelection = 'all' | string[];
+export type SubagentName = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SourceExposure".
+ * via the `definition` "RoleCapability".
  */
-export type SourceExposure = 'disabled' | 'direct' | 'code_mode';
-/**
- * Global projection is applied after composing the principal's dependencies.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CodeMode".
- */
-export type CodeMode = 'direct' | 'hybrid' | 'code_only';
-/**
- * Source-wide authority or an exact set of original tool names.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SourceToolSelection".
- */
-export type SourceToolSelection = AllTools | string[];
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AllTools".
- */
-export type AllTools = 'all';
+export type RoleCapability = 'read' | 'edit' | 'terminal' | 'background' | 'extensions';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SkillIconMediaType".
@@ -3764,6 +3742,10 @@ export type MethodResult =
   | {
       observation: AgentObservation;
       type: 'agent_observe';
+    }
+  | {
+      receipt: unknown;
+      type: 'agent_answer';
     }
   | {
       metrics: AgentStatistics;
@@ -4966,10 +4948,12 @@ export type TraceToolCatalogState = 'initial' | 'changed' | 'unchanged' | 'previ
 export type AgentActivationOrigin =
   | {
       invocation_id: ToolInvocationId;
+      delivery?: AgentDelivery | null;
       kind: 'creation_tool';
     }
   | {
       invocation_id: ToolInvocationId;
+      delivery?: AgentDelivery | null;
       kind: 'message_tool';
     }
   | {
@@ -4979,6 +4963,13 @@ export type AgentActivationOrigin =
       node_id: WorkflowNodeInstance;
       kind: 'workflow';
     };
+/**
+ * How the parent requested the report for one activation.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ReportMode".
+ */
+export type ReportMode = 'inbox' | 'wait' | 'once';
 /**
  * Why the Session's configuration changed.
  *
@@ -6261,6 +6252,30 @@ export type ToolOrigin =
         package: string;
       };
     };
+/**
+ * Global projection is applied after composing the principal's dependencies.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CodeMode".
+ */
+export type CodeMode = 'direct' | 'hybrid' | 'code_only';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SourceExposure".
+ */
+export type SourceExposure = 'disabled' | 'direct' | 'code_mode';
+/**
+ * Source-wide authority or an exact set of original tool names.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SourceToolSelection".
+ */
+export type SourceToolSelection = AllTools | string[];
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AllTools".
+ */
+export type AllTools = 'all';
 /**
  * Native ownership and route decisions are frozen together. An unavailable route
  * remains inspectable without authorizing discovery or invocation.
@@ -8860,12 +8875,9 @@ export type WorkflowNodeDefinition =
     }
   | {
       /**
-       * The native named profile to resolve at `AgentRun` admission.
+       * Omission selects general-purpose. Explicit IDs resolve exactly.
        */
-      profile: string;
-      tools?: ToolSelectionDocument1;
-      skills?: string[];
-      context?: AgentContextDocument;
+      profile?: string;
       /**
        * The task instruction for this `AgentRun`: fixed text and explicit
        * references, as a Model message's content.
@@ -12319,137 +12331,14 @@ export interface AppServerPolicy {
   shutdown_deadline_seconds?: number;
 }
 /**
- * A complete named Agent resource profile.
- *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "NamedAgentProfileDocument".
  */
 export interface NamedAgentProfileDocument {
-  /**
-   * Skill descriptions advertised in the prompt: "all", exact names, or [].
-   */
-  skills?: AgentSkillSelection | null;
-  agents_md?: AgentProjectInstructionsDocument;
-  inherit?: AgentInheritance | null;
-  exceptions?: AgentExceptions | null;
-  hooks?: string[];
-  plugins?: string[];
-  code_mode_plugins?: string[];
-  paused_code_native?: string[];
-  /**
-   * Presentation-only Iconify identifier (for example `lucide:shield-check`).
-   */
-  icon?: string | null;
-  context?: ContextLayer;
-  tools?: ToolsLayer;
-  /**
-   * The bounded model-facing routing description. Empty defaults stay omitted
-   * in native source projections and complete-resource serialization.
-   */
-  description?: string;
-  /**
-   * Explicit primary Agent instructions authored as TOML data.
-   */
-  instructions?: string;
-  /**
-   * The explicit model this agent runs on. Omit to inherit the invoking
-   * attempt's frozen effective model configuration.
-   */
-  model?: ModelLayer | null;
-  /**
-   * The optional maximum wall-clock duration of the complete child
-   * lifecycle, in seconds. The model cannot override or extend it.
-   */
-  timeout_seconds?: string | null;
-  /**
-   * Source-default three-mode permission object (Issue #544).
-   */
-  permissions?: ResourcePermissionSet | null;
-}
-/**
- * The project-instruction policy of this agent.
- */
-export interface AgentProjectInstructionsDocument {
-  inherit?: boolean;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentInheritance".
- */
-export interface AgentInheritance {
-  native?: boolean;
-  mcp?: boolean;
-  skills?: boolean;
-  hooks?: boolean;
-  plugins?: boolean;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentExceptions".
- */
-export interface AgentExceptions {
-  native?: {
-    [k: string]: SourceExposure;
-  };
-  mcp?: {
-    [k: string]: SourceExposure;
-  };
-  skills?: {
-    [k: string]: boolean;
-  };
-  hooks?: {
-    [k: string]: boolean;
-  };
-  plugins?: {
-    [k: string]: SourceExposure;
-  };
-  mcp_tools?: {
-    [k: string]: {
-      [k: string]: SourceExposure;
-    };
-  };
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ContextLayer".
- */
-export interface ContextLayer {
-  time?: TimePreference | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolsLayer".
- */
-export interface ToolsLayer {
-  mode?: CodeMode | null;
-  native?: {
-    [k: string]: SourceExposure;
-  } | null;
-  sources?: {
-    [k: string]: SourcePolicyDocument;
-  } | null;
-}
-/**
- * One authored Agent policy. A higher layer replaces this value as a unit.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SourcePolicyDocument".
- */
-export interface SourcePolicyDocument {
-  exposure: SourceExposure;
-  selection: SourceToolSelection;
-  /**
-   * Explicit resource access remains independent of subsequent tool edits.
-   */
-  resources?: boolean | null;
-  /**
-   * A paused source remembers its script restriction across sessions.
-   */
-  resume_code_mode?: boolean;
-  resume_code_tools?: string[];
-  tool_exposure?: {
-    [k: string]: SourceExposure;
-  };
+  name?: string;
+  description: string;
+  instructions: string;
+  capabilities?: RoleCapability[];
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -14325,6 +14214,15 @@ export interface TraceToolCall {
   name?: string | null;
   occurrence: RuntimeClientToolOccurrence;
   fields: TraceFieldSource[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentDelivery".
+ */
+export interface AgentDelivery {
+  mode: ReportMode;
+  attempt: AttemptId;
+  direct?: ToolCallOccurrenceRef | null;
 }
 /**
  * The typed semantic summary of one actual configuration commit.
@@ -18150,6 +18048,7 @@ export interface QuestionnaireSpecification2 {
  * via the `definition` "RuntimeClientAgent".
  */
 export interface RuntimeClientAgent {
+  once?: boolean;
   deferred_fields?: string[][];
   title: string;
   parent_agent_id: AgentId;
@@ -18974,6 +18873,28 @@ export interface ToolSelectionDocument {
   };
   sources?: {
     [k: string]: SourcePolicyDocument;
+  };
+}
+/**
+ * One authored Agent policy. A higher layer replaces this value as a unit.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SourcePolicyDocument".
+ */
+export interface SourcePolicyDocument {
+  exposure: SourceExposure;
+  selection: SourceToolSelection;
+  /**
+   * Explicit resource access remains independent of subsequent tool edits.
+   */
+  resources?: boolean | null;
+  /**
+   * A paused source remembers its script restriction across sessions.
+   */
+  resume_code_mode?: boolean;
+  resume_code_tools?: string[];
+  tool_exposure?: {
+    [k: string]: SourceExposure;
   };
 }
 /**
@@ -21855,6 +21776,7 @@ export interface RuntimeClientJob1 {
  * the stable Agent identity. Activity is bounded observation, never authority.
  */
 export interface RuntimeClientAgent1 {
+  once?: boolean;
   deferred_fields?: string[][];
   title: string;
   parent_agent_id: AgentId;
@@ -22703,8 +22625,14 @@ export interface AgentProfileLayer {
   description?: string | null;
   model?: ModelLayer | null;
   context?: ContextLayer | null;
-  agents?: SubagentName[] | null;
   workflows?: WorkflowId[] | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ContextLayer".
+ */
+export interface ContextLayer {
+  time?: TimePreference | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -22720,7 +22648,6 @@ export interface McpStartupPolicyLayer {
  * via the `definition` "AgentProfileDocument".
  */
 export interface AgentProfileDocument {
-  agents?: SubagentName[];
   workflows?: WorkflowId[];
   context?: AgentContextDocument;
   /**
@@ -22733,15 +22660,9 @@ export interface AgentProfileDocument {
    */
   instructions?: string;
   /**
-   * The explicit model this agent runs on. Omit to inherit the invoking
-   * attempt's frozen effective model configuration.
+   * Default model for new Sessions.
    */
   model?: ModelLayer | null;
-  /**
-   * The optional maximum wall-clock duration of the complete child
-   * lifecycle, in seconds. The model cannot override or extend it.
-   */
-  timeout_seconds?: string | null;
   /**
    * Source-default three-mode permission object (Issue #544).
    */
@@ -23151,7 +23072,7 @@ export interface BoundedSourceSettings {
  * via the `definition` "SourceSettings".
  */
 export interface SourceSettings {
-  agent_resources?: AgentResourceChoices | null;
+  builtin_agents: BuiltinAgent[];
   target: SourceTarget;
   process_policy_impacts: {
     [k: string]: ProcessPolicyImpact;
@@ -23218,33 +23139,11 @@ export interface SourceSettings {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentResourceChoices".
+ * via the `definition` "BuiltinAgent".
  */
-export interface AgentResourceChoices {
-  hooks: AgentHookChoice[];
-  plugins: AgentPluginChoice[];
-  skills: string[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentHookChoice".
- */
-export interface AgentHookChoice {
-  id: string;
-  enabled: boolean;
-  workspace: boolean;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentPluginChoice".
- */
-export interface AgentPluginChoice {
-  binding: string;
-  enabled: boolean;
-  workspace: boolean;
-  skills: string[];
-  mcp: string[];
-  hooks: string[];
+export interface BuiltinAgent {
+  name: SubagentName;
+  profile: NamedAgentProfileDocument;
 }
 /**
  * The safe public catalog view served to Runtime Clients.
@@ -24191,18 +24090,6 @@ export interface WorkflowAssignment {
 export interface WorkflowReviewAction {
   id: string;
   title: string;
-}
-/**
- * Complete tool selection shared by Root, Named and Workflow Agents.
- */
-export interface ToolSelectionDocument1 {
-  mode?: CodeMode;
-  native?: {
-    [k: string]: SourceExposure;
-  };
-  sources?: {
-    [k: string]: SourcePolicyDocument;
-  };
 }
 /**
  * One exit an Agent may choose, as Dify's Agent output route. The child
@@ -25546,15 +25433,6 @@ export interface RuntimeClientToolCall2 {
   name: string;
   arguments?: unknown;
   metadata_ref?: ContentRef | null;
-}
-/**
- * Whether to include the automatically discovered AGENTS.md guidance chain.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentProjectInstructionsDocument".
- */
-export interface AgentProjectInstructionsDocument1 {
-  inherit?: boolean;
 }
 /**
  * The identity one upload candidate belongs to. The Server callback

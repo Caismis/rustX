@@ -577,10 +577,8 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
       assert.equal(read.kind, "inspect");
       const workspace = isolated.workspace("explicit-workspace");
       mkdirSync(join(workspace, '.agents/agents'), { recursive: true });
-      writeFileSync(join(workspace, '.agents/agents/reviewer.toml'), [
-        'description = "Code reviewer"', 'instructions = "Inspect changes"', 'skills = []',
-        '[tools]', 'mode = "direct"', '[tools.native]', 'read = "direct"', 'bash = "disabled"',
-        'todo = "direct"',
+      writeFileSync(join(workspace, '.agents/agents/reviewer.md'), [
+        '---', 'description: Code reviewer', 'capabilities: [read]', '---', 'Inspect changes',
       ].join('\n'));
       mkdirSync(join(workspace, '.agents/workflows'), { recursive: true });
       writeFileSync(join(workspace, '.agents/workflows/review.yaml'), JSON.stringify({ description: 'Review', block: {
@@ -603,14 +601,14 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
         assert.equal(result.kind, 'inspect', JSON.stringify(result));
         return result.body;
       };
-      assert.match(await settings('agent reviewer'), /Code Mode · direct/);
-      assert.match(await settings('agent reviewer copy root'), /Code Mode · hybrid · Todo · code_mode/);
+      assert.match(await settings('agent reviewer'), /Read-only/);
+      assert.match(await settings('agent reviewer inherit'), /Inherited capabilities/);
       assert.match(await settings('agent reviewer save'), /Saved revision/);
-      assert.match(await settings('agent reviewer'), /Code Mode · hybrid[\s\S]*Inspect changes/);
-      assert.match(await settings('workflow review 1 clear'), /Candidate[\s\S]*Builtin Tools · \{\}/);
+      assert.match(await settings('agent reviewer'), /Inspect changes[\s\S]*Inherited capabilities/);
+      assert.match(await settings('workflow review 1 profile explore'), /Candidate/);
       assert.match(await settings('workflow review 1 save'), /Saved revision/);
-      assert.match(await settings('workflow review 1'), /Saved · reviewer[\s\S]*Builtin Tools · \{\}/);
-      assert.match(await settings('workflow review 1 inherit tools'), /Candidate[\s\S]*direct allowed · script allowed/);
+      assert.match(await settings('workflow review 1'), /Saved · explore/);
+      assert.match(await settings('workflow review 1 inherit'), /Candidate/);
       assert.match(await settings('workflow review 1 discard'), /Draft discarded/);
       assert.equal((await host.client.call("session/list", { offset: 0, limit: 32 }, "sessions")).sessions.length, 0);
       assert.equal(host.attached.length, 0);
@@ -1291,15 +1289,15 @@ describe("bounded product lifecycle", { skip: SKIP }, () => {
   });
 });
 
-for (const carrier of ["stdio", "websocket"] as const) it(`native child transcript ${carrier}: exact ownership, running/waiting/terminal, tools, metadata and reconnect`, { skip: SKIP, timeout: 120_000 }, async t => {
+for (const carrier of ["stdio", "websocket"] as const) it(`native child transcript ${carrier}: exact ownership, running/terminal, tools, metadata and reconnect`, { skip: SKIP, timeout: 120_000 }, async t => {
   const provider = await ProviderEmulator.start("tui_subagent_inspection");
   const server = ServerFixture.create("rustx-child-transcript-", provider.url());
   const workspace = server.workspace("parent");
   const config = join(server.home, "rustx/rustx.toml");
   writeFileSync(config, 'approval_mode = "full_access"\n' + readFileSync(config, 'utf8'));
-  writeFileSync(join(workspace, "rustx.toml"), '[agent]\nagents = ["researcher"]\n');
   mkdirSync(join(workspace, ".agents/agents"), { recursive: true });
-  writeFileSync(join(workspace, ".agents/agents/researcher.toml"), 'description = "Research history"\ninstructions = "Inspect canonical child history"\n[tools]\nnative = { ask_user_question = "direct" }\n');
+  writeFileSync(join(workspace, ".agents/agents/researcher.md"), '---\ndescription: Research history\ncapabilities: [read]\n---\nInspect canonical child history\n');
+  writeFileSync(join(workspace, "notes.md"), "Canonical file content\n");
   const launch = server.launch('parent', 'unrelated');
   const external = carrier === "websocket" ? await ExternalAppServer.start(server, ...launch.localSessionRoots) : undefined;
   let host = external ? await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN }) : await AppServerHost.spawnLocal({ binary: BINARY, launch, env: server.env });
@@ -1315,7 +1313,7 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
       const unsubscribe = session.onState(() => { if (predicate()) { unsubscribe(); resolve(); } });
     });
     await session.submitInbound([{ type: "text", text: "Delegate a canonical history inspection" }]);
-    await Promise.all([provider.awaitGate("inspection-request-0"), provider.awaitGate("inspection-request-1")]);
+    await provider.awaitGate("inspection-request");
     await session.resync();
     const child = session.state.agents[0]!;
     assert.ok(child); assert.equal(child.state, "active");
@@ -1336,15 +1334,7 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
     const unrelated = await openSession(host, server.settings("unrelated"));
     await assert.rejects(unrelated.agentTranscriptPage(child.agent_id), error => error instanceof Error && "kind" in error && error.kind === "unknown_agent");
     await unrelated.detach();
-    await provider.releaseGate("inspection-request-0"); await provider.releaseGate("inspection-request-1");
-    await stateWhen(() => session.state.pendingInteractions.length === 2);
-    const routed = session.state.pendingInteractions.find(item => item.interaction.conversation_id === child.child_conversation_id)!;
-    const primary = session.state.pendingInteractions.find(item => item.interaction.conversation_id === session.target.conversation_id)!;
-    assert.ok(routed); assert.ok(primary); assert.equal(routed.source.type, "subagent");
-    const waiting = await session.agentTranscriptPage(child.agent_id);
-    assert.ok(waiting); assert.equal(session.state.pendingInteractions.length, 2, "reading creates no second waiter or answer");
-    const answer = { type: "questionnaire", response: { type: "submitted", value: { answers: [{ question_index: 0, answer: { type: "option", value: { option_index: 0 } } }] } } } as const;
-    await session.respondInteraction(routed.interaction, { ...answer, response: { type: "submitted", value: { answers: [...answer.response.value.answers] } } });
+    await provider.releaseGate("inspection-request");
     await provider.awaitGate("child-completion");
     const withTool = await session.agentTranscriptPage(child.agent_id);
     assert.ok(withTool);
@@ -1373,7 +1363,7 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
       assert.equal(inspection.error,undefined);assert.ok(inspection.content);assert.equal(inspection.content.next,undefined);
       const original:unknown=JSON.parse(inspection.content.text);
       assert.ok(original&&typeof original==='object'&&'name' in original&&'input_schema' in original);
-      assert.equal(original.name,'ask_user_question');
+      assert.equal(original.name,'read');
       const schema=original.input_schema;assert.ok(schema&&typeof schema==='object'&&'truncated' in schema&&'value' in schema);assert.equal(schema.truncated,false);
       const value=schema.value;assert.ok(value&&typeof value==='object'&&'properties' in value);
       const resultField=inspection.traceFields.findIndex(field=>field.field==='result'&&field.type==='content'&&field.binding.content_ref.source.type==='canonical_message_block'&&field.binding.content_ref.source.component==='message_metadata');assert.ok(resultField>=0,'the genuine Tool C advertises original result metadata');
@@ -1388,7 +1378,7 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
       const resultPayload=resultPage.items.flatMap(item=>item.content).find(binding=>binding.content_ref.source.type==='canonical_message_block'&&binding.content_ref.source.component==='payload');assert.ok(resultPayload);
       const resultPayloadIndex=inspection.collectionSources.findIndex(source=>source.type==='content'&&JSON.stringify(source.binding)===JSON.stringify(resultPayload));assert.ok(resultPayloadIndex>=0);
       await inspection.loadContent(toolBase+inspection.traceFields.length+resultPayloadIndex);assert.equal(inspection.error,undefined);assert.ok(inspection.content);assert.equal(inspection.content.next,undefined);
-      assert.deepEqual(JSON.parse(inspection.content.text),{answers:[{id:'inspection',selected:['Continue']}]});
+      assert.match(inspection.content.text, /Canonical file content/);
       const toolMessage=inspection.inspectionMessage;assert.equal(toolMessage,undefined,'a Tool result does not manufacture a Message inspection head');
       assert.equal(session.state.agents.find(agent=>agent.agent_id===child.agent_id)?.state,'active','Tool C result access never claims Child settlement');
       const assistantRecord=childTrace.page.records.find(record=>record.kind==='assistant'&&record.message_id===proposal.id);
@@ -1427,7 +1417,6 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
     assert.equal(newest.window.page.entries!.length, 1); assert.ok(newest.window.page.next_cursor);
     const older = await host.client.call("agent/transcript", { target: session.target, agent_id: child.agent_id, at: { type: "older", before: newest.window.page.next_cursor!, cut: newest.window.cut }, limit: 1 }, "transcript_window");
     assert.ok(BigInt(older.window.page.entries![0]!.cursor) < BigInt(newest.window.page.entries![0]!.cursor));
-    await session.respondInteraction(primary.interaction, { ...answer, response: { type: "submitted", value: { answers: [...answer.response.value.answers] } } });
     await stateWhen(() => session.state.attempt?.phase.type === "settled");
     const id = session.sessionId; const node = session.nodeId;
     await session.detach();
@@ -1454,7 +1443,7 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
       assert.equal(existsSync(allocation), false, "inspection never recreates the child allocation");
     } finally { renameSync(`${allocation}.held`, allocation); }
     assert.equal(sent.filter(method => method === "inbound/queue").length, 1);
-    assert.equal(sent.filter(method => method === "server-reply").length, 2);
+    assert.equal(sent.filter(method => method === "server-reply").length, 0);
     for (const method of ["turn/steer", "agent/interrupt"]) assert.equal(sent.includes(method), false);
   } catch (error) {
     t.diagnostic(`${error instanceof Error ? error.stack : String(error)}\n${JSON.stringify(error)}\n${host.stderrTail().text}\n${external?.diagnostics ?? ""}`);
@@ -1471,9 +1460,8 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native Agent interrup
   const workspace = server.workspace("parent");
   const config = join(server.home, "rustx/rustx.toml");
   writeFileSync(config, 'approval_mode = "full_access"\n' + readFileSync(config, 'utf8'));
-  writeFileSync(join(workspace, "rustx.toml"), '[agent]\nagents = ["reviewer"]\n');
   mkdirSync(join(workspace, ".agents/agents"), { recursive: true });
-  writeFileSync(join(workspace, ".agents/agents/reviewer.toml"), 'description = "Review"\ninstructions = "Inspect the workspace"\n[tools]\nnative = { read = "direct" }\n');
+  writeFileSync(join(workspace, ".agents/agents/reviewer.md"), '---\ndescription: Review\ncapabilities: [read]\n---\nInspect the workspace\n');
   const launch = server.launch('parent');
   const external = carrier === "websocket" ? await ExternalAppServer.start(server, ...launch.localSessionRoots) : undefined;
   const host = external ? await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN }) : await AppServerHost.spawnLocal({ binary: BINARY, launch, env: server.env });
@@ -1534,11 +1522,18 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native Agent interrup
     await session.resync();
     assert.equal(session.state.agents[0]?.agent_id, first.agent_id);
     assert.equal(session.state.agents[0]?.child_conversation_id, first.child_conversation_id);
+    const previous = await session.agentAnswer(first.agent_id, first.activation_id);
+    assert.ok(previous && typeof previous === 'object' && 'status' in previous);
+    assert.equal(previous.status, 'cancelled');
     const waiting = session.waitAgent(first.agent_id);
     await provider.releaseGate("interrupt-resumed");
     const completed = await waiting;
     assert.equal(completed.activation_id, resumed.activation_id);
     assert.equal(completed.outcome, "succeeded");
+    assert.deepEqual(await session.agentAnswer(first.agent_id, first.activation_id), previous);
+    const current = await session.agentAnswer(first.agent_id, resumed.activation_id);
+    assert.ok(current && typeof current === 'object' && 'report' in current);
+    assert.equal(current.report, 'Resumed child report.');
     const inactive = await session.interruptAgent(first.agent_id);
     assert.equal(inactive.activation_id, null);
     assert.equal("outcome" in inactive, false);

@@ -11,8 +11,8 @@ import { Choice, Toggle } from '../../settings/primitives/aria';
 import { ConfigUnavailable } from '../../settings/forms/ConfigUnavailable';
 import { useMcpCatalog, type McpCatalog } from '../../tool-catalog';
 import { FailedIntentRecovery } from './ResourceAvailability';
-import { ResourceChoices } from '../subagents/ScopedChoices';
-import { CatalogLoader, type SourceCatalogRead } from './SourcePolicyFields';
+import { McpToolChoices } from './McpToolChoices';
+import { CatalogLoader, type SourceCatalogRead } from './CatalogLoader';
 
 export type QuickPolicy = { open: boolean; close: () => void; valid?: boolean };
 type Access = { selection?: string[] | null; resources?: boolean };
@@ -44,7 +44,7 @@ export function McpAccess({ value, change, tools, catalog, disabled, global }: {
         const options = [...names.values()].filter(tool => !global?.selection || global.selection.includes(tool.name) || exact.includes(tool.name));
         return <>
           <span className="text-xs text-muted-foreground">{tx('resources:source-policy.exact-count', { count: exact.length })}</span>
-          {!!options.length && <ResourceChoices compactTools label={label} options={options} selected={exact}
+          {!!options.length && <McpToolChoices label={label} options={options} selected={exact}
             change={selection => change({ ...value, selection })} />}
         </>;
       }}</CatalogLoader>

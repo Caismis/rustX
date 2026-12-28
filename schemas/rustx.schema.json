@@ -7,14 +7,6 @@
     "AgentProfileLayer": {
       "additionalProperties": false,
       "properties": {
-        "agents": {
-          "items": {
-            "$ref": "#/$defs/SubagentName"
-          },
-          "type": [
-            "array"
-          ]
-        },
         "context": {
           "anyOf": [
             {
@@ -914,10 +906,6 @@
           "type": "string"
         }
       ]
-    },
-    "SubagentName": {
-      "description": "The canonical typed name of one admitted subagent definition.\n\nThe keyspace is deliberately narrow: lowercase ASCII letters, digits,\n`-`, and `_`, starting with a letter. A name is the model-facing routing\ntoken, the durable ownership identity, and the Runtime Client projection\nidentity, so an ambiguous or shell-shaped spelling is rejected at the\nconfiguration boundary rather than normalized later.",
-      "type": "string"
     },
     "SubagentsLayer": {
       "additionalProperties": false,

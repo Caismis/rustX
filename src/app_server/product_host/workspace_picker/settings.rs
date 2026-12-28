@@ -157,7 +157,7 @@ mod tests {
         let uploads = Uploads::default();
         let workspace = Uuid::new_v4();
         let bytes = serde_json::to_vec(&serde_json::json!({
-            "kind": "agent", "name": "boundary", "authored": {"instructions": "\u{1}".repeat(CHUNK)}
+            "kind": "agent", "name": "boundary", "authored": {"description": "Boundary", "instructions": "\u{1}".repeat(CHUNK)}
         }))
         .unwrap();
         let id = start(&uploads, workspace, &bytes);

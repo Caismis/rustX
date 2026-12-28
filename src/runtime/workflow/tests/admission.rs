@@ -19,10 +19,22 @@ fn workflow_agent_with(overrides: serde_json::Value) -> WorkflowProgram {
 
 fn cfg274_agents(document: &str) -> crate::runtime::subagent::AgentCatalog {
     let document = crate::local_runtime::agent_resources::parse(document).unwrap();
+    let mut role = document.lower().unwrap();
+    if document.capabilities.as_ref().is_some_and(|list| {
+        list.contains(&crate::local_runtime::config::RoleCapability::Extensions)
+    }) {
+        use crate::capabilities::selection::{SourcePolicyDocument, SourceToolSelection};
+        role.tools.sources.insert(
+            crate::capabilities::ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new(
+                "github",
+            )),
+            SourcePolicyDocument::direct(SourceToolSelection::All),
+        );
+    }
     crate::runtime::subagent::AgentCatalog::new([NamedAgentDefinition::new(
         profile("reviewer"),
-        document.lower().unwrap(),
-        "reviewer.toml".into(),
+        role,
+        "reviewer.md".into(),
     )
     .unwrap()])
     .unwrap()
@@ -71,8 +83,7 @@ fn cfg274_reasons(catalog: &WorkflowCatalog) -> &[WorkflowAdmissionDiagnostic] {
 }
 
 #[test]
-fn cfg274_missing_role_and_required_child_exact_tool_disable_instead_of_suppression() {
-    use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
+fn missing_roles_block_admission_but_offline_optional_extensions_do_not() {
     let skills = SkillSnapshot::new(Vec::new());
     let available = crate::capabilities::AvailableToolCatalog::default();
     let availability = crate::capabilities::CapabilityAvailability::new();
@@ -89,36 +100,7 @@ fn cfg274_missing_role_and_required_child_exact_tool_disable_instead_of_suppress
             crate::runtime::agent_profile::AgentProfileDiagnostic::AgentUnavailable { .. }
         )
     ));
-    let agents = cfg274_agents(
-        "description='Review'\ninstructions='Review'\n[tools.sources.github]\nexposure='direct'\nselection=['missing']",
-    );
-    let ready = [(
-        crate::capabilities::ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new(
-            "github",
-        )),
-        crate::capabilities::CapabilitySourceState::Ready,
-    )]
-    .into();
-    let ordinary = resolve_agent_profile(
-        agents.get(&profile("reviewer")).unwrap().profile(),
-        &AgentProfileAuthority {
-            tools: &available,
-            availability: &ready,
-            skills: &skills,
-            workflows: &BTreeMap::new(),
-            scope: AgentScope::OneShotChild,
-        },
-    );
-    assert_eq!(
-        ordinary.tools,
-        [] as [crate::tools::types::ToolDefinition; 0]
-    );
-    assert_eq!(ordinary.diagnostics.len(), 1);
-    let disabled = cfg274_admit_child(cfg274_agent_source(), &agents, &available, &ready, &skills);
-    assert_eq!(
-        cfg274_reasons(&disabled)[0].reason,
-        WorkflowDependencyFailure::Agent(ordinary.diagnostics[0].clone())
-    );
+    let agents = cfg274_agents("---\ndescription: Review\ncapabilities: [extensions]\n---\nReview");
     let offline = cfg274_admit_child(
         cfg274_agent_source(),
         &agents,
@@ -126,103 +108,33 @@ fn cfg274_missing_role_and_required_child_exact_tool_disable_instead_of_suppress
         &availability,
         &skills,
     );
-    assert!(matches!(
-        cfg274_reasons(&offline)[0].reason,
-        WorkflowDependencyFailure::Agent(
-            crate::runtime::agent_profile::AgentProfileDiagnostic::Tool(
-                crate::capabilities::selection::ToolSelectionError::SourceUnavailable { .. }
-            )
-        )
-    ));
+    assert!(
+        offline
+            .executable(&WorkflowId::parse("review").unwrap())
+            .is_ok()
+    );
 }
 
 #[test]
-fn workflow_cannot_promote_script_only_helpers_to_direct_calls() {
-    let agents = cfg274_agents(
-        "description='Review'\n[tools]\nmode='hybrid'\n[tools.native]\nbash='direct'\nbackground='direct'\n[tools.sources.github]\nexposure='direct'\nselection='all'",
-    );
-    let base = agents.get(&profile("reviewer")).unwrap().profile();
-    for jobs in [true, false] {
-        let mut requested = base.clone();
-        requested.tools.mode = crate::capabilities::selection::CodeMode::Direct;
-        if jobs {
-            requested.tools.sources.clear();
-        } else {
-            requested.tools.native.clear();
-        }
-        assert!(crate::runtime::workflow::validate_agent_limits(base, &requested, None).is_err());
-        if jobs {
-            requested.tools.native.remove("background");
-            crate::runtime::workflow::validate_agent_limits(base, &requested, None).unwrap();
-        }
-    }
-}
-
-#[test]
-fn workflow_cannot_expand_a_named_agent_selection() {
-    let agents = cfg274_agents(
-        "description='Review'\nskills=[]\n[tools.native]\nread='code_mode'\n[tools.sources.github]\nexposure='direct'\nselection=['inspect']",
-    );
-    for overrides in [
-        json!({"tools":{"native":{"bash":"direct"}}}),
-        json!({"tools":{"native":{"read":"direct"}}}),
-        json!({"skills":["unexpected"]}),
-        json!({"tools":{"sources":{"github":{"exposure":"direct","selection":"all"}}}}),
-        json!({"tools":{"sources":{"github":{"exposure":"direct","selection":["inspect"],"resources":true}}}}),
-    ] {
-        let catalog = cfg274_admit_child(
-            workflow_agent_with(overrides),
-            &agents,
-            &crate::capabilities::AvailableToolCatalog::default(),
-            &crate::capabilities::CapabilityAvailability::new(),
-            &SkillSnapshot::new(Vec::new()),
+fn agent_profiles_preserve_omission_and_reject_old_overrides() {
+    let mut document = json!({"type":"agent","task":[{"type":"literal","value":"Review"}],"output":{"type":"text"}});
+    let node: WorkflowNodeDefinition = serde_json::from_value(document.clone()).unwrap();
+    assert!(serde_json::to_value(node).unwrap().get("profile").is_none());
+    for field in ["tools", "skills", "context", "agent", "profile"] {
+        document[field] = serde_json::Value::Null;
+        assert!(
+            serde_json::from_value::<WorkflowNodeDefinition>(document.clone()).is_err(),
+            "{field}"
         );
-        assert!(matches!(&cfg274_reasons(&catalog)[0].reason,
-            WorkflowDependencyFailure::Materialization { detail } if detail.contains("exceeds agent access")));
+        document.as_object_mut().unwrap().remove(field);
     }
-}
-
-#[test]
-fn workflow_dimensions_inherit_or_replace_the_whole_named_selection() {
-    let agents = cfg274_agents(
-        "description='Review'\nskills=['missing']\n[tools.sources.github]\nexposure='direct'\nselection=['missing']\n[tools.native]\ntodo='direct'",
-    );
-    let admit = |overrides| {
-        cfg274_admit_child(
-            workflow_agent_with(overrides),
-            &agents,
-            &crate::capabilities::AvailableToolCatalog::default(),
-            &crate::capabilities::CapabilityAvailability::new(),
-            &SkillSnapshot::new(Vec::new()),
-        )
-    };
-    assert_eq!(cfg274_reasons(&admit(json!({}))).len(), 2);
-    assert_eq!(cfg274_reasons(&admit(json!({"tools":{}}))).len(), 1);
-    let cleared = admit(json!({"tools":{},"skills":[],"context":{}}));
-    let WorkflowAdmission::Enabled(program) = &cleared.entries().values().next().unwrap().admission
-    else {
-        panic!("empty selections clear missing defaults")
-    };
-    let node = program.agent_nodes().into_iter().next().unwrap();
-    let effective = node
-        .selection
-        .effective_profile(agents.get(&node.profile).unwrap());
-    assert!(effective.tools.is_empty());
-    assert!(effective.extensions.todo().is_none());
-    assert!(!effective.extensions.agent_status().unwrap().time.enabled);
-    assert_eq!(
-        effective.tools.mode,
-        crate::capabilities::selection::CodeMode::Hybrid
-    );
 }
 
 #[test]
 fn cfg274_all_freezes_exact_source_set_and_recovery_readmits_only_new_catalog() {
     let plane = workflow_test_plane(1);
     let context = workflow_test_context(&plane);
-    let agents = cfg274_agents(
-        "description='Review'\ninstructions='Review'\n[tools.sources.github]\nexposure='direct'\nselection='all'",
-    );
+    let agents = cfg274_agents("---\ndescription: Review\ncapabilities: [extensions]\n---\nReview");
     let source = crate::capabilities::ToolSourceId::Mcp(
         crate::runtime::identity::McpServerId::new("github"),
     );
@@ -282,7 +194,7 @@ fn cfg274_all_freezes_exact_source_set_and_recovery_readmits_only_new_catalog() 
         &crate::capabilities::CapabilityAvailability::new(),
         &skills,
     );
-    assert_eq!(cfg274_reasons(&lost).len(), 1);
+    assert_eq!(frozen(&lost).tools.len(), 0);
     assert_eq!(frozen(&r1).tools.len(), 2);
     let recovered = cfg274_admit_child(
         program(),
@@ -400,7 +312,7 @@ async fn cfg274_disabled_direct_start_runs_zero_nodes_tools_and_children() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn cfg274_child_skills_use_merged_catalog_explicitly_and_remain_lazy() {
+fn named_children_do_not_inherit_automatic_skill_visibility() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let workspace_root = dir.path().join("workspace");
@@ -448,7 +360,7 @@ fn cfg274_child_skills_use_merged_catalog_explicitly_and_remain_lazy() {
     );
     let available = crate::capabilities::AvailableToolCatalog::default();
     let availability = crate::capabilities::CapabilityAvailability::new();
-    let agents = cfg274_agents("description='Review'\ninstructions='Review'");
+    let agents = cfg274_agents("---\ndescription: Review\ncapabilities: []\n---\nReview");
     let plane = workflow_test_plane(1);
     let context = workflow_test_context(&plane);
     let frozen = |catalog: &WorkflowCatalog| {
@@ -476,31 +388,6 @@ fn cfg274_child_skills_use_merged_catalog_explicitly_and_remain_lazy() {
         frozen(&child).skills.is_empty(),
         "root automatic visibility must not enter a named child"
     );
-    let selected = cfg274_admit_child(
-        cfg274_agent_source(),
-        &cfg274_agents("description='Review'\ninstructions='Review'\nskills=['review']"),
-        &available,
-        &availability,
-        &skills,
-    );
-    let selected = frozen(&selected);
-    assert_eq!(selected.skills.len(), 1);
-    assert_eq!(selected.skills[0].catalog_entry.description, "workspace");
-    assert!(!format!("{selected:?}").contains("SECRET_LAZY_BODY"));
-    for name in ["absent", "invalid", "excluded"] {
-        let catalog = cfg274_admit_child(
-            cfg274_agent_source(),
-            &cfg274_agents(&format!(
-                "description='Review'\ninstructions='Review'\nskills=['{name}']"
-            )),
-            &available,
-            &availability,
-            &skills,
-        );
-        assert!(
-            matches!(&cfg274_reasons(&catalog)[0].reason, WorkflowDependencyFailure::Agent(crate::runtime::agent_profile::AgentProfileDiagnostic::SkillUnavailable { name: selected }) if selected == name)
-        );
-    }
 }
 
 #[tokio::test]
@@ -859,9 +746,7 @@ fn resource_authority_follows_effective_workflow_agent_selection_and_frozen_gene
     ]
     .into();
     let skills = SkillSnapshot::new(Vec::new());
-    let agents = cfg274_agents(
-        "description='Review'\ninstructions='Review'\n[tools.sources.github]\nexposure='direct'\nselection='all'",
-    );
+    let agents = cfg274_agents("---\ndescription: Review\ncapabilities: [extensions]\n---\nReview");
     let bind = |catalog: &WorkflowCatalog| {
         context
             .agent
@@ -900,7 +785,7 @@ fn resource_authority_follows_effective_workflow_agent_selection_and_frozen_gene
     );
     let replaced = cfg274_admit_child(
         cfg274_agent_source(),
-        &cfg274_agents("description='Review'\ninstructions='Review'"),
+        &cfg274_agents("---\ndescription: Review\ncapabilities: []\n---\nReview"),
         &resources,
         &availability,
         &skills,
@@ -920,14 +805,12 @@ fn resource_authority_follows_effective_workflow_agent_selection_and_frozen_gene
         .with_resource_sources([source].into());
     let exact = cfg274_admit_child(
         cfg274_agent_source(),
-        &cfg274_agents(
-            "description='Review'\ninstructions='Review'\n[tools.sources.github]\nexposure='direct'\nselection=['lookup']",
-        ),
+        &cfg274_agents("---\ndescription: Review\ncapabilities: []\n---\nReview"),
         &with_tool,
         &availability,
         &skills,
     );
-    assert_eq!(bind(&exact).tools.len(), 1);
+    assert_eq!(bind(&exact).tools.len(), 0);
     assert!(bind(&exact).resource_sources.is_empty());
 
     let later = cfg274_admit_child(

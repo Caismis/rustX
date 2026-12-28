@@ -739,24 +739,86 @@ async fn t15_source_fields_and_many_small_revisions_page_with_exact_cut_evidence
             model: crate::model::catalog::ModelRef::parse("local/b").unwrap(),
             profile: crate::local_runtime::authoring::AuxiliaryProfileAuthoring::ModelDefault {},
             request_params: crate::toml_authoring::AuthoredRequestParams::default(),
-            max_output_tokens: Some(crate::local_runtime::authoring::ModelOutput::Limit { tokens: 128 }),
+            max_output_tokens: Some(crate::local_runtime::authoring::ModelOutput::Limit {
+                tokens: 128,
+            }),
         };
-        native.user.authored.as_mut().unwrap().agent.as_mut().unwrap().model.as_mut().unwrap().auxiliary = Some(title.clone());
+        native
+            .user
+            .authored
+            .as_mut()
+            .unwrap()
+            .agent
+            .as_mut()
+            .unwrap()
+            .model
+            .as_mut()
+            .unwrap()
+            .auxiliary = Some(title.clone());
         let inline = source::bounded(&native).unwrap().inline.unwrap();
-        assert_eq!(inline.user.authored.as_ref().unwrap().agent.as_ref().unwrap().model.as_ref().unwrap().auxiliary, Some(title.clone()));
-        let mut authored = native.user.authored.as_ref().unwrap().agent.as_ref().unwrap().model.clone().unwrap();
-        let crate::local_runtime::authoring::AuxiliaryModelAuthoring::Explicit { request_params, .. } = authored.auxiliary.as_mut().unwrap() else { unreachable!() };
-        request_params.0.insert("exact_title_payload".into(), serde_json::Value::String("é\n".repeat(20_000)));
-        native.user.authored.as_mut().unwrap().agent.as_mut().unwrap().model = Some(authored.clone());
+        assert_eq!(
+            inline
+                .user
+                .authored
+                .as_ref()
+                .unwrap()
+                .agent
+                .as_ref()
+                .unwrap()
+                .model
+                .as_ref()
+                .unwrap()
+                .auxiliary,
+            Some(title.clone())
+        );
+        let mut authored = native
+            .user
+            .authored
+            .as_ref()
+            .unwrap()
+            .agent
+            .as_ref()
+            .unwrap()
+            .model
+            .clone()
+            .unwrap();
+        let crate::local_runtime::authoring::AuxiliaryModelAuthoring::Explicit {
+            request_params,
+            ..
+        } = authored.auxiliary.as_mut().unwrap()
+        else {
+            unreachable!()
+        };
+        request_params.0.insert(
+            "exact_title_payload".into(),
+            serde_json::Value::String("é\n".repeat(20_000)),
+        );
+        native
+            .user
+            .authored
+            .as_mut()
+            .unwrap()
+            .agent
+            .as_mut()
+            .unwrap()
+            .model = Some(authored.clone());
         let title_agent_index = u64::try_from(native.agents.len()).unwrap();
-        native.agents.push(crate::local_runtime::configuration::settings::AgentSourceView {
-            scope: crate::runtime::resources::SourceScope::User,
-            name: crate::runtime::subagent::SubagentName::parse("title-reader").unwrap(),
-            source: crate::local_runtime::configuration::settings::SourceView {
-                path: "/fixture/title-reader.toml".into(), revision: "title-source-v1".into(), diagnostic: None,
-                authored: Some(crate::local_runtime::config::NamedAgentProfileDocument { model: Some(authored.resolve().unwrap()), ..Default::default() }),
+        native.agents.push(
+            crate::local_runtime::configuration::settings::AgentSourceView {
+                scope: crate::runtime::resources::SourceScope::User,
+                name: crate::runtime::subagent::SubagentName::parse("title-reader").unwrap(),
+                source: crate::local_runtime::configuration::settings::SourceView {
+                    path: "/fixture/title-reader.md".into(),
+                    revision: "title-source-v1".into(),
+                    diagnostic: None,
+                    authored: Some(crate::local_runtime::config::NamedAgentProfileDocument {
+                        description: "Inspect".into(),
+                        instructions: "é\n".repeat(20_000),
+                        ..Default::default()
+                    }),
+                },
             },
-        });
+        );
         native.prospective_diagnostic = Some("é\n".repeat(140_000));
         for index in 0..3000 {
             native.resource_revisions.insert(
@@ -877,21 +939,52 @@ async fn t15_source_fields_and_many_small_revisions_page_with_exact_cut_evidence
             seen,
             u64::try_from(native.resource_revisions.len()).unwrap()
         );
-        let page = source::page(&native, &projection.revision, source::SourceFieldName::Agents, title_agent_index, 1).unwrap();
+        let page = source::page(
+            &native,
+            &projection.revision,
+            source::SourceFieldName::Agents,
+            title_agent_index,
+            1,
+        )
+        .unwrap();
         let title_reference = page.items[0].reference.as_ref().unwrap();
         let mut title_bytes = Vec::new();
         let mut title_offset = 0;
         loop {
-            let chunk = source::read(&native, title_reference, title_offset, source::READ_BYTES).unwrap();
-            title_bytes.extend(base64::engine::general_purpose::STANDARD.decode(chunk.data_base64).unwrap());
-            let Some(next) = chunk.next_offset else { break; };
+            let chunk =
+                source::read(&native, title_reference, title_offset, source::READ_BYTES).unwrap();
+            title_bytes.extend(
+                base64::engine::general_purpose::STANDARD
+                    .decode(chunk.data_base64)
+                    .unwrap(),
+            );
+            let Some(next) = chunk.next_offset else {
+                break;
+            };
             assert!(next > title_offset);
             title_offset = next;
         }
         let title_entry: serde_json::Value = serde_json::from_slice(&title_bytes).unwrap();
-        assert_eq!(title_entry["source"]["authored"]["model"]["auxiliary"]["request_params"]["exact_title_payload"], "é\n".repeat(20_000));
-        native.user.authored.as_mut().unwrap().agent.as_mut().unwrap().model.as_mut().unwrap().auxiliary = Some(title);
-        assert_eq!(source::read(&native, title_reference, 0, 1).unwrap_err(), "source read cut expired");
+        assert_eq!(
+            title_entry["source"]["authored"]["instructions"],
+            "é\n".repeat(20_000)
+        );
+        native
+            .user
+            .authored
+            .as_mut()
+            .unwrap()
+            .agent
+            .as_mut()
+            .unwrap()
+            .model
+            .as_mut()
+            .unwrap()
+            .auxiliary = Some(title);
+        assert_eq!(
+            source::read(&native, title_reference, 0, 1).unwrap_err(),
+            "source read cut expired"
+        );
         native.prospective_diagnostic.as_mut().unwrap().push('x');
         assert_eq!(
             source::read(&native, reference, 0, 1).unwrap_err(),

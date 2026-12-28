@@ -477,3 +477,172 @@ async fn oversized_wait_json_leaves_the_complete_child_report_in_the_inbox() {
     let mut another = Box::pin(observe(&plane, registry, None, 2));
     assert!(futures_util::poll!(&mut another).is_pending());
 }
+
+#[allow(clippy::too_many_lines)]
+async fn delivery_race(detach: bool, late: bool) {
+    use crate::durable::wait::{DeliveryState, NativeWaitStore, Observation};
+    use crate::tools::types::ToolResultContent;
+    use rustx_types::runtime::subagent::{AgentActivationOrigin, ReportMode};
+    let plane = plane_with_storage(4, true);
+    let child = stage_exit0(&plane);
+    let mut request = spec("immediate completion");
+    let wait = crate::runtime::wait::NativeWait::direct(
+        plane.store.clone(),
+        crate::runtime::identity::AttemptId::new("agent-wait"),
+        request.admission.origin.invocation_id().unwrap().clone(),
+        &crate::message::types::ToolCallOccurrenceRef::new(
+            MessageId::new("owner"),
+            crate::message::types::ContentBlockIndex::new(0),
+        ),
+    );
+    request.admission.origin = AgentActivationOrigin::CreationTool {
+        invocation_id: wait.owner.invocation.clone(),
+        delivery: crate::tools::native::agents::delivery(
+            (!late).then_some(&wait),
+            ReportMode::Once,
+        ),
+    };
+    let admitted = start(&plane, &request).await;
+    let id = &admitted.subagent_id;
+    let owner = &wait.owner;
+    if late {
+        child
+            .complete(ChildResultStatus::Succeeded, Some("final evidence"))
+            .await;
+        plane.registry.wait_until_settled(id).await.unwrap();
+        wait.observe(
+            TIMEOUT,
+            Observation::Delegation {
+                activation: id.clone(),
+                delivery: DeliveryState::Waiting,
+            },
+        )
+        .unwrap();
+        assert!(
+            plane
+                .registry
+                .config
+                .mailbox
+                .select_pending_batch()
+                .unwrap()
+                .is_none(),
+            "fast completion reached the inbox before waiter registration"
+        );
+        return;
+    }
+    assert!(
+        matches!(plane.store.observation_wait(owner).unwrap().map(|w|w.subject),
+        Some(Observation::Delegation {activation, delivery: DeliveryState::Waiting}) if activation == *id)
+    );
+    if detach {
+        plane
+            .store
+            .detach_delegation(owner, DeliveryState::UserInput)
+            .unwrap();
+    }
+    child
+        .complete(ChildResultStatus::Succeeded, Some("final evidence"))
+        .await;
+    let settled = plane.registry.wait_until_settled(id).await.unwrap();
+    assert!(settled.is_settled());
+    let reopened = Arc::new(
+        crate::durable::SqliteConversationStore::open(
+            plane.conversation_id.clone(),
+            &plane.dir.path().join("parent.sqlite"),
+        )
+        .unwrap(),
+    );
+    let mut config = plane.registry.config.clone();
+    config.mailbox = ConversationInboundMailbox::over_store(reopened.clone());
+    let registry = SubagentRegistry::new(config);
+    registry.restore_agents(reopened.as_ref()).unwrap();
+    let state = if detach {
+        DeliveryState::UserInput
+    } else {
+        DeliveryState::Collected
+    };
+    reopened
+        .detach_delegation(owner, DeliveryState::Expired)
+        .unwrap();
+    assert!(
+        matches!(reopened.observation_wait(owner).unwrap().unwrap().subject,
+        Observation::Delegation {activation, delivery} if activation == *id && delivery == state)
+    );
+    let cancellation =
+        crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+    let mut replay = wait.clone();
+    replay.store = reopened.clone();
+    let result = crate::tools::native::agents::replay(
+        &registry,
+        Some(&replay),
+        &cancellation.execution_cancellation(),
+    )
+    .await
+    .unwrap();
+    let [ToolResultContent::Json { value }] = result.content.as_slice() else {
+        panic!("{result:?}")
+    };
+    assert_eq!(value.get("report").is_some(), !detach);
+    let original = reopened
+        .agent_answer(id)
+        .unwrap()
+        .unwrap()
+        .report
+        .unwrap()
+        .source
+        .message_id;
+    for _ in 0..2 {
+        let answer = crate::tools::native::agents::answer(&registry, &admitted.child_agent_id, id)
+            .await
+            .unwrap();
+        assert_eq!(answer["message_id"], serde_json::json!(original));
+        assert_eq!(answer["report"], "final evidence");
+        assert_eq!(
+            registry
+                .config
+                .mailbox
+                .select_pending_batch()
+                .unwrap()
+                .map_or(0, |batch| batch.items.len()),
+            usize::from(detach)
+        );
+    }
+    assert_eq!(registry.agent_page(None, false, 10).agents.len(), 0);
+    assert_eq!(registry.agent_page(None, true, 10).agents.len(), 1);
+    assert_eq!(
+        events(&plane)
+            .iter()
+            .filter(|event| matches!(
+                event,
+                crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events(&plane)
+            .iter()
+            .filter(|event| matches!(
+                event,
+                crate::events::types::RuntimeEvent::SubagentTerminalPublished { .. }
+            ))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn inline_completion_is_collected_before_the_worker_returns() {
+    delivery_race(false, false).await;
+}
+
+#[tokio::test]
+async fn detached_delivery_survives_reopen_once() {
+    delivery_race(true, false).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "fast completion reached the inbox before waiter registration")]
+async fn opening_the_start_gate_before_registration_loses_the_inline_report() {
+    delivery_race(false, true).await;
+}

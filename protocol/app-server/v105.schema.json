@@ -656,21 +656,8 @@
           "type": "object",
           "properties": {
             "profile": {
-              "description": "The native named profile to resolve at `AgentRun` admission.",
+              "description": "Omission selects general-purpose. Explicit IDs resolve exactly.",
               "type": "string"
-            },
-            "tools": {
-              "description": "Each present dimension replaces the Profile's whole selection, including an empty selection.",
-              "$ref": "#/$defs/ToolSelectionDocument"
-            },
-            "skills": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "context": {
-              "$ref": "#/$defs/AgentContextDocument"
             },
             "task": {
               "description": "The task instruction for this `AgentRun`: fixed text and explicit\nreferences, as a Model message's content.",
@@ -713,7 +700,6 @@
           "additionalProperties": false,
           "required": [
             "type",
-            "profile",
             "task",
             "output"
           ]
@@ -1771,139 +1757,6 @@
           ]
         }
       ]
-    },
-    "ToolSelectionDocument": {
-      "description": "Complete tool selection shared by Root, Named and Workflow Agents.",
-      "type": "object",
-      "properties": {
-        "mode": {
-          "$ref": "#/$defs/CodeMode",
-          "default": "hybrid"
-        },
-        "native": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceExposure"
-          },
-          "default": {}
-        },
-        "sources": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/SourcePolicyDocument"
-          },
-          "default": {}
-        }
-      },
-      "additionalProperties": false
-    },
-    "CodeMode": {
-      "description": "Global projection is applied after composing the principal's dependencies.",
-      "type": "string",
-      "enum": [
-        "direct",
-        "hybrid",
-        "code_only"
-      ]
-    },
-    "SourceExposure": {
-      "type": "string",
-      "enum": [
-        "disabled",
-        "direct",
-        "code_mode"
-      ]
-    },
-    "SourcePolicyDocument": {
-      "description": "One authored Agent policy. A higher layer replaces this value as a unit.",
-      "type": "object",
-      "properties": {
-        "exposure": {
-          "$ref": "#/$defs/SourceExposure"
-        },
-        "selection": {
-          "$ref": "#/$defs/SourceToolSelection"
-        },
-        "resources": {
-          "description": "Explicit resource access remains independent of subsequent tool edits.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "resume_code_mode": {
-          "description": "A paused source remembers its script restriction across sessions.",
-          "type": "boolean"
-        },
-        "resume_code_tools": {
-          "type": "array",
-          "uniqueItems": true,
-          "items": {
-            "type": "string"
-          }
-        },
-        "tool_exposure": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceExposure"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "exposure",
-        "selection"
-      ]
-    },
-    "SourceToolSelection": {
-      "description": "Source-wide authority or an exact set of original tool names.",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/AllTools"
-        },
-        {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true
-        }
-      ]
-    },
-    "AllTools": {
-      "type": "string",
-      "enum": [
-        "all"
-      ]
-    },
-    "AgentContextDocument": {
-      "type": "object",
-      "properties": {
-        "time": {
-          "$ref": "#/$defs/TimePreference",
-          "default": {
-            "enabled": false
-          }
-        }
-      },
-      "additionalProperties": false
-    },
-    "TimePreference": {
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": false
-        },
-        "timezone": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "additionalProperties": false
     },
     "WorkflowAgentOutput": {
       "description": "The authored output contract of a Workflow Agent node, as Dify's Agent:\nthe final reply is the `text` variable, or a declared schema adds the\nreserved `workflow_output` terminal and its fields are the variables.",
@@ -6911,6 +6764,16 @@
             "invocation_id": {
               "$ref": "#/$defs/ToolInvocationId"
             },
+            "delivery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AgentDelivery"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "kind": {
               "type": "string",
               "const": "creation_tool"
@@ -6927,6 +6790,16 @@
           "properties": {
             "invocation_id": {
               "$ref": "#/$defs/ToolInvocationId"
+            },
+            "delivery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AgentDelivery"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "kind": {
               "type": "string",
@@ -7204,6 +7077,40 @@
       "required": [
         "assistant_message_id",
         "block_index"
+      ]
+    },
+    "AgentDelivery": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/ReportMode"
+        },
+        "attempt": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "direct": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolCallOccurrenceRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "attempt"
+      ]
+    },
+    "ReportMode": {
+      "description": "How the parent requested the report for one activation.",
+      "type": "string",
+      "enum": [
+        "inbox",
+        "wait",
+        "once"
       ]
     },
     "ConfigurationChange": {
@@ -11490,6 +11397,21 @@
           "required": [
             "type",
             "observation"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "receipt": true,
+            "type": {
+              "type": "string",
+              "const": "agent_answer"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "receipt"
           ]
         },
         {
@@ -23413,6 +23335,9 @@
       "description": "One durable child Agent, keyed by `agent_id` across every activation.\n\nThe registry owns lifecycle arbitration. Journal ownership facts rebuild\nidentity and activation correlation; canonical child history owns content.\n`activation_id` identifies the latest activation, while `current_activation`\nis absent when inactive or reserving the next activation. Neither replaces\nthe stable Agent identity. Activity is bounded observation, never authority.",
       "type": "object",
       "properties": {
+        "once": {
+          "type": "boolean"
+        },
         "deferred_fields": {
           "type": "array",
           "items": {
@@ -24858,6 +24783,111 @@
         "id",
         "name",
         "origin"
+      ]
+    },
+    "ToolSelectionDocument": {
+      "description": "Complete tool selection shared by Root, Named and Workflow Agents.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/CodeMode",
+          "default": "hybrid"
+        },
+        "native": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          },
+          "default": {}
+        },
+        "sources": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SourcePolicyDocument"
+          },
+          "default": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "CodeMode": {
+      "description": "Global projection is applied after composing the principal's dependencies.",
+      "type": "string",
+      "enum": [
+        "direct",
+        "hybrid",
+        "code_only"
+      ]
+    },
+    "SourceExposure": {
+      "type": "string",
+      "enum": [
+        "disabled",
+        "direct",
+        "code_mode"
+      ]
+    },
+    "SourcePolicyDocument": {
+      "description": "One authored Agent policy. A higher layer replaces this value as a unit.",
+      "type": "object",
+      "properties": {
+        "exposure": {
+          "$ref": "#/$defs/SourceExposure"
+        },
+        "selection": {
+          "$ref": "#/$defs/SourceToolSelection"
+        },
+        "resources": {
+          "description": "Explicit resource access remains independent of subsequent tool edits.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "resume_code_mode": {
+          "description": "A paused source remembers its script restriction across sessions.",
+          "type": "boolean"
+        },
+        "resume_code_tools": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "tool_exposure": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "exposure",
+        "selection"
+      ]
+    },
+    "SourceToolSelection": {
+      "description": "Source-wide authority or an exact set of original tool names.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllTools"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      ]
+    },
+    "AllTools": {
+      "type": "string",
+      "enum": [
+        "all"
       ]
     },
     "EffectiveToolRoutes": {
@@ -33940,15 +33970,6 @@
             }
           ]
         },
-        "agents": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "$ref": "#/$defs/SubagentName"
-          }
-        },
         "workflows": {
           "type": [
             "array",
@@ -34192,6 +34213,22 @@
       },
       "additionalProperties": false
     },
+    "TimePreference": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "timezone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "TimeoutLayer": {
       "type": "object",
       "properties": {
@@ -34302,13 +34339,6 @@
       "description": "Root Agent profile. Only the root can delegate to named Agents.",
       "type": "object",
       "properties": {
-        "agents": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/SubagentName"
-          },
-          "default": []
-        },
         "workflows": {
           "type": "array",
           "items": {
@@ -34333,7 +34363,7 @@
           "type": "string"
         },
         "model": {
-          "description": "The explicit model this agent runs on. Omit to inherit the invoking\nattempt's frozen effective model configuration.",
+          "description": "Default model for new Sessions.",
           "anyOf": [
             {
               "$ref": "#/$defs/ModelLayer"
@@ -34342,14 +34372,6 @@
               "type": "null"
             }
           ]
-        },
-        "timeout_seconds": {
-          "description": "The optional maximum wall-clock duration of the complete child\nlifecycle, in seconds. The model cannot override or extend it.",
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
         },
         "permissions": {
           "description": "Source-default three-mode permission object (Issue #544).",
@@ -34361,6 +34383,18 @@
               "type": "null"
             }
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentContextDocument": {
+      "type": "object",
+      "properties": {
+        "time": {
+          "$ref": "#/$defs/TimePreference",
+          "default": {
+            "enabled": false
+          }
         }
       },
       "additionalProperties": false
@@ -35805,7 +35839,7 @@
         "user_models",
         "workspace_models",
         "resolved_models",
-        "agent_resources"
+        "builtin_agents"
       ]
     },
     "SourcePageItem": {
@@ -35946,15 +35980,11 @@
     "SourceSettings": {
       "type": "object",
       "properties": {
-        "agent_resources": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentResourceChoices"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "builtin_agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BuiltinAgent"
+          }
         },
         "target": {
           "$ref": "#/$defs/SourceTarget"
@@ -36144,6 +36174,7 @@
         }
       },
       "required": [
+        "builtin_agents",
         "target",
         "process_policy_impacts",
         "absent_resource_revision",
@@ -36157,91 +36188,54 @@
         "agents"
       ]
     },
-    "AgentResourceChoices": {
+    "BuiltinAgent": {
       "type": "object",
       "properties": {
-        "hooks": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/AgentHookChoice"
-          }
+        "name": {
+          "$ref": "#/$defs/SubagentName"
         },
-        "plugins": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/AgentPluginChoice"
-          }
-        },
-        "skills": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
+        "profile": {
+          "$ref": "#/$defs/NamedAgentProfileDocument"
         }
       },
       "required": [
-        "hooks",
-        "plugins",
-        "skills"
+        "name",
+        "profile"
       ]
     },
-    "AgentHookChoice": {
+    "NamedAgentProfileDocument": {
       "type": "object",
       "properties": {
-        "id": {
+        "name": {
           "type": "string"
         },
-        "enabled": {
-          "type": "boolean"
+        "description": {
+          "type": "string"
         },
-        "workspace": {
-          "type": "boolean"
+        "instructions": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RoleCapability"
+          }
         }
       },
+      "additionalProperties": false,
       "required": [
-        "id",
-        "enabled",
-        "workspace"
+        "description",
+        "instructions"
       ]
     },
-    "AgentPluginChoice": {
-      "type": "object",
-      "properties": {
-        "binding": {
-          "type": "string"
-        },
-        "enabled": {
-          "type": "boolean"
-        },
-        "workspace": {
-          "type": "boolean"
-        },
-        "skills": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "mcp": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "hooks": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "required": [
-        "binding",
-        "enabled",
-        "workspace",
-        "skills",
-        "mcp",
-        "hooks"
+    "RoleCapability": {
+      "type": "string",
+      "enum": [
+        "read",
+        "edit",
+        "terminal",
+        "background",
+        "extensions"
       ]
     },
     "ProcessPolicyImpact": {
@@ -36631,268 +36625,6 @@
         "path",
         "revision"
       ]
-    },
-    "NamedAgentProfileDocument": {
-      "description": "A complete named Agent resource profile.",
-      "type": "object",
-      "properties": {
-        "skills": {
-          "description": "Skill descriptions advertised in the prompt: \"all\", exact names, or [].",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentSkillSelection"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "agents_md": {
-          "description": "The project-instruction policy of this agent.",
-          "$ref": "#/$defs/AgentProjectInstructionsDocument",
-          "default": {
-            "inherit": true
-          }
-        },
-        "inherit": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentInheritance"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "exceptions": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentExceptions"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "hooks": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "plugins": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "code_mode_plugins": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "paused_code_native": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "icon": {
-          "description": "Presentation-only Iconify identifier (for example `lucide:shield-check`).",
-          "type": [
-            "string",
-            "null"
-          ],
-          "maxLength": 128
-        },
-        "context": {
-          "$ref": "#/$defs/ContextLayer",
-          "default": {}
-        },
-        "tools": {
-          "$ref": "#/$defs/ToolsLayer",
-          "default": {}
-        },
-        "description": {
-          "description": "The bounded model-facing routing description. Empty defaults stay omitted\nin native source projections and complete-resource serialization.",
-          "type": "string"
-        },
-        "instructions": {
-          "description": "Explicit primary Agent instructions authored as TOML data.",
-          "type": "string"
-        },
-        "model": {
-          "description": "The explicit model this agent runs on. Omit to inherit the invoking\nattempt's frozen effective model configuration.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ModelLayer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "timeout_seconds": {
-          "description": "The optional maximum wall-clock duration of the complete child\nlifecycle, in seconds. The model cannot override or extend it.",
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
-        },
-        "permissions": {
-          "description": "Source-default three-mode permission object (Issue #544).",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ResourcePermissionSet"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "AgentSkillSelection": {
-      "description": "Prompt visibility within a frozen Skill catalog; never filesystem authority.",
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "all"
-          ]
-        },
-        {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      ]
-    },
-    "AgentProjectInstructionsDocument": {
-      "description": "Whether to include the automatically discovered AGENTS.md guidance chain.",
-      "type": "object",
-      "properties": {
-        "inherit": {
-          "type": "boolean",
-          "default": true
-        }
-      },
-      "additionalProperties": false
-    },
-    "AgentInheritance": {
-      "type": "object",
-      "properties": {
-        "native": {
-          "type": "boolean",
-          "default": false
-        },
-        "mcp": {
-          "type": "boolean",
-          "default": false
-        },
-        "skills": {
-          "type": "boolean",
-          "default": false
-        },
-        "hooks": {
-          "type": "boolean",
-          "default": false
-        },
-        "plugins": {
-          "type": "boolean",
-          "default": false
-        }
-      },
-      "additionalProperties": false
-    },
-    "AgentExceptions": {
-      "type": "object",
-      "properties": {
-        "native": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceExposure"
-          },
-          "default": {}
-        },
-        "mcp": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceExposure"
-          },
-          "default": {}
-        },
-        "skills": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "boolean"
-          },
-          "default": {}
-        },
-        "hooks": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "boolean"
-          },
-          "default": {}
-        },
-        "plugins": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceExposure"
-          },
-          "default": {}
-        },
-        "mcp_tools": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "object",
-            "additionalProperties": {
-              "$ref": "#/$defs/SourceExposure"
-            }
-          },
-          "default": {}
-        }
-      },
-      "additionalProperties": false
-    },
-    "ToolsLayer": {
-      "type": "object",
-      "properties": {
-        "mode": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CodeMode"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "native": {
-          "type": [
-            "object",
-            "null"
-          ],
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceExposure"
-          }
-        },
-        "sources": {
-          "type": [
-            "object",
-            "null"
-          ],
-          "additionalProperties": {
-            "$ref": "#/$defs/SourcePolicyDocument"
-          }
-        }
-      },
-      "additionalProperties": false
     },
     "SourceField": {
       "type": "object",
@@ -43294,6 +43026,39 @@
               "required": [
                 "target",
                 "job_id"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "agent/answer"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "$ref": "#/$defs/AttachmentTarget"
+                },
+                "agent_id": {
+                  "$ref": "#/$defs/AgentId"
+                },
+                "activation_id": {
+                  "$ref": "#/$defs/SubagentId"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target",
+                "agent_id",
+                "activation_id"
               ]
             }
           },
@@ -50533,28 +50298,6 @@
             "unit": {
               "type": "string",
               "const": "time"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "unit"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "authored": {
-              "type": [
-                "array",
-                "null"
-              ],
-              "items": {
-                "$ref": "#/$defs/SubagentName"
-              }
-            },
-            "unit": {
-              "type": "string",
-              "const": "agents"
             }
           },
           "additionalProperties": false,

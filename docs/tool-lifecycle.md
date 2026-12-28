@@ -232,13 +232,12 @@ correlation prevents duplicate inbound messages. The separate `job_list`,
 can wait on one ID. Timing out ends observation only. A stop requires physical
 settlement. Terminal Jobs cannot resume.
 
-Native `subagent` creates a durable Agent and its first finite activation.
-`send_message` atomically chooses Active delivery or Inactive activation admission;
+Native `agent__spawn` creates a durable Agent and its first finite activation.
+`agent__send` atomically chooses Active delivery or Inactive activation admission;
 Admitting/Stopping reject transiently while their owner can settle. Unavailable
-returns a non-retryable typed Agent settlement error. A targeted `wait_agent`
-captures one Activation. An untargeted wait observes inbox activity.
-`interrupt_agent` settles only its captured Activation. The Agent remains
-resumable. Workflow finite
+returns a non-retryable typed Agent settlement error. A synchronous invocation binds
+one waiter before launch. `agent__answer` reads a result without consuming it.
+`agent__stop` settles only the specified activation. Workflow finite
 AgentRuns retain their Workflow-owned input/output contract. Logical terminal,
 durable terminal/value publication and physical proof are separate; valid output
 with unproven containment fails closed with a physical-settlement diagnostic.

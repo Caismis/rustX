@@ -52,7 +52,7 @@ effective.resources.definitions.push({ family: 'skill', name: 'repository-wide-a
 effective.resources.resource_diagnostics = [{ subject: { kind: 'resource', family: 'skill', name: 'incomplete' }, file: '/workspace/.agents/skills/incomplete/SKILL.md', field: 'description', reason: 'Missing package description: the SKILL.md front matter must declare a non-empty description before this package can be advertised in the prompt (/workspace/.agents/skills/incomplete/SKILL.md:1:1)' }];
 effective.resources.sources = { 'python:analysis': { status: 'unprepared' } };
 source.prospective_resources = effective.resources;
-source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/workspace/.agents/agents/reviewer.toml', revision: 'agent-1', authored: { description: 'Independent code review', instructions: 'Inspect changed boundaries and report findings.', tools: { native: { read: 'direct', grep: 'direct' } }, skills: ['review'] } } }];
+source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/workspace/.agents/agents/reviewer.md', revision: 'agent-1', authored: { description: 'Independent code review', instructions: 'Inspect changed boundaries and report findings.', capabilities: ['read'] } } }];
 source.resolved = { ...source.user.authored, ...source.workspace!.authored };
 server.handlers.set('configuration/sourcesRead', () => {
   if (variant.get('scenario') === 'read-error') throw new RpcFailure({ code: -32000, message: '/bound/rustx.toml is not readable by the App Server process (permission denied while opening the canonical configuration directory /bound)', data: { kind: 'operation_failed' } });

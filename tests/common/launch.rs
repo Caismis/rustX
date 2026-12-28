@@ -2,40 +2,6 @@
 use rustx::local_runtime::{AdmittedSessionConfig, HostEnvironment, LaunchRequest, StartupSession};
 use std::path::{Path, PathBuf};
 
-/// Write canonical TOML Agent fixtures from an in-memory fixture builder.
-pub fn write_roles(workspace: &Path, subagents: &mut serde_json::Value) {
-    let Some(roles) = subagents.as_object_mut().and_then(|s| s.remove("roles")) else {
-        return;
-    };
-    let roles = roles.as_object().expect("fixture Agents");
-    let directory = workspace.join(".agents/agents");
-    std::fs::create_dir_all(&directory).unwrap();
-    for entry in std::fs::read_dir(&directory).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|ext| ext == "toml")
-            && !roles.contains_key(path.file_stem().unwrap().to_str().unwrap())
-        {
-            std::fs::remove_file(path).unwrap();
-        }
-    }
-    for (name, metadata) in roles {
-        let path = directory.join(format!("{name}.toml"));
-        let existing =
-            std::fs::read_to_string(&path).unwrap_or_else(|_| "Role instructions.\n".into());
-        let body = toml::from_str::<serde_json::Value>(&existing)
-            .ok()
-            .and_then(|v| {
-                v.get("instructions")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned)
-            })
-            .unwrap_or(existing);
-        let mut document = metadata.clone();
-        document["instructions"] = body.into();
-        std::fs::write(path, toml::to_string_pretty(&document).unwrap()).unwrap();
-    }
-}
-
 pub fn write_mcp(workspace: &Path, definitions: &serde_json::Value) {
     std::fs::create_dir_all(workspace.join(".agents")).unwrap();
     std::fs::write(

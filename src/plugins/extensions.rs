@@ -45,11 +45,23 @@ pub(super) fn read(
     let mut result = Vec::new();
     let declarations = &manifest.rustx;
     for (kind, dir, suffix, names) in [
-        (Agent, "agents", "toml", &declarations.agents),
+        (Agent, "agents", "md", &declarations.agents),
         (Workflow, "workflows", "yaml", &declarations.workflows),
         (Hook, "hooks", "toml", &declarations.hooks),
     ] {
         for name in names {
+            if kind == Agent && SubagentName::parse(name).is_ok_and(|id| id.is_builtin()) {
+                diagnostics.push(
+                    PluginDiagnostic::new(
+                        PluginBoundary::Manifest,
+                        PluginDiagnosticCode::Invalid,
+                        "plugin.json",
+                        "Rename the plugin role. Its name is reserved by a built-in role.",
+                    )
+                    .at_field("extensions.rustx.agents"),
+                );
+                continue;
+            }
             let identity = format!("plugin_{}__{name}", manifest.name.replace('.', "_"));
             if SubagentName::parse(name).is_err() || SubagentName::parse(&identity).is_err() {
                 diagnostics.push(

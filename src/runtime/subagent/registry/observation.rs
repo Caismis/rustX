@@ -361,6 +361,8 @@ fn publish_activity_snapshot(
 /// Borrowed fields of the native durable Agent owner and its exact activation.
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct AgentObservationValue<'a> {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
     pub title: &'a str,
     pub parent_agent_id: &'a AgentId,
     pub activation_id: &'a SubagentId,
@@ -381,6 +383,7 @@ pub(crate) struct AgentObservationValue<'a> {
 
 #[derive(Clone)]
 pub(crate) struct AgentObservationSource {
+    once: bool,
     pub(super) layout: rustx_durable::read_layout::ObservationLayoutCache,
     pub(super) authority: Arc<agents::DurableAgentAuthority>,
     profile: Option<Arc<SubagentExecutionProfile>>,
@@ -435,6 +438,7 @@ impl AgentObservationSource {
 
     pub(crate) fn with_value<R>(&self, read: impl FnOnce(&AgentObservationValue<'_>) -> R) -> R {
         read(&AgentObservationValue {
+            once: self.once,
             title: &self.authority.title,
             parent_agent_id: &self.parent_agent_id,
             activation_id: &self.activation_id,
@@ -568,6 +572,7 @@ impl SubagentRegistry {
                     .then(|| agent.latest_activation.clone())
             });
         AgentObservationSource {
+            once: activation.origin.once(),
             layout: state.observation_layouts[id].clone(),
             authority: agent.authority.clone(),
             profile: activation.profile.clone(),

@@ -71,6 +71,7 @@ impl<const INLINE: usize> ActivationText<INLINE> {
         self,
         store: Option<&ArtifactStore>,
         cancel: &CancellationSignal,
+        allow_blank: bool,
     ) -> Result<WireText, String> {
         if let Some(text) = self.text().filter(|_| !self.needs_store()) {
             return Ok(DelegationText::Inline(text.to_owned()));
@@ -80,9 +81,12 @@ impl<const INLINE: usize> ActivationText<INLINE> {
         let mut writer = store.open_writer(&artifact_id).map_err(|e| e.to_string())?;
         let source = match self.0 {
             Source::Artifact(source, owner) => {
-                source
+                let nonblank = source
                     .copy_verified(&owner, &mut writer, || cancel.is_cancelled())
                     .map_err(|e| e.to_string())?;
+                if !nonblank && !allow_blank {
+                    return Err("task must contain nonblank text".into());
+                }
                 TextRef {
                     artifact_id,
                     ..source
@@ -179,8 +183,10 @@ impl DelegationFrame {
             task.needs_store() || context.as_ref().is_some_and(ActivationText::needs_store);
         let frame = move |store: Option<&ArtifactStore>| {
             let frame = Self {
-                task: task.stage(store, &cancel)?,
-                context: context.map(|text| text.stage(store, &cancel)).transpose()?,
+                task: task.stage(store, &cancel, !attachments.is_empty())?,
+                context: context
+                    .map(|text| text.stage(store, &cancel, true))
+                    .transpose()?,
                 attachments,
                 interaction_provider_available: false,
             };

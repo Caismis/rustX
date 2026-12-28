@@ -397,7 +397,7 @@ async fn issue402_workspace_session_models_are_the_created_session_catalog() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn deleting_a_model_releases_creation_when_a_named_agent_depends_on_it() {
+async fn discovered_roles_follow_new_session_models_after_catalog_deletion() {
     use crate::local_runtime::configuration::settings::{SessionModelsView, SourceTarget};
     use crate::runtime::subagent::SubagentName;
     Box::pin(bounded(async {
@@ -411,22 +411,21 @@ async fn deleting_a_model_releases_creation_when_a_named_agent_depends_on_it() {
         let agent_directory = directory.join(".agents/agents");
         std::fs::create_dir_all(&agent_directory).unwrap();
         std::fs::write(
-            agent_directory.join("reviewer.toml"),
-            "instructions = 'Review changes'\n[model]\nmodel = 'local/a'\n",
+            agent_directory.join("reviewer.md"),
+            "---\ndescription: Review\n---\nReview changes",
         )
         .unwrap();
         std::fs::write(
-            agent_directory.join("stable.toml"),
-            "instructions = 'Review changes'\n[model]\nmodel = 'local/b'\n",
+            agent_directory.join("stable.md"),
+            "---\ndescription: Review\n---\nReview changes",
         )
         .unwrap();
-        let settings = directory.join("rustx.toml");
-        let before = std::fs::read_to_string(&settings).unwrap();
-        std::fs::write(
-            &settings,
-            format!("{before}\n[agent]\nagents = ['reviewer', 'stable']\n"),
-        )
-        .unwrap();
+        let expected = [
+            SubagentName::parse("explore").unwrap(),
+            SubagentName::general_purpose(),
+            agent.clone(),
+            stable.clone(),
+        ];
 
         let create = || {
             fixture.manager.create_session(SessionPersistentState {
@@ -445,10 +444,7 @@ async fn deleting_a_model_releases_creation_when_a_named_agent_depends_on_it() {
             .lock()
             .unwrap()[&old]
             .clone();
-        assert_eq!(
-            old_binding.config.agent.agents,
-            [agent.clone(), stable.clone()]
-        );
+        assert_eq!(old_binding.config.agent.agents, expected);
         assert!(fixture.manager.configuration_runtime(&old).is_none());
 
         let original_model = issue459_authored_a(&fixture).await;
@@ -496,7 +492,7 @@ async fn deleting_a_model_releases_creation_when_a_named_agent_depends_on_it() {
             .lock()
             .unwrap()[&created]
             .clone();
-        assert_eq!(binding.config.agent.agents, std::slice::from_ref(&stable));
+        assert_eq!(binding.config.agent.agents, expected);
         assert!(binding.subagents.get(&agent).is_some());
         assert_eq!(old_binding.session_model().model.as_str(), "local/a");
 
@@ -547,12 +543,9 @@ async fn deleting_a_model_releases_creation_when_a_named_agent_depends_on_it() {
             .unwrap()[&restored]
             .clone();
         assert_eq!(restored.session_model().model.as_str(), "local/a");
-        assert_eq!(
-            restored.config.agent.agents,
-            [agent.clone(), stable.clone()]
-        );
+        assert_eq!(restored.config.agent.agents, expected);
         let main = restored.inspection.main.as_ref().unwrap();
-        assert_eq!(main.agents, [agent, stable]);
+        assert_eq!(main.agents, expected);
         assert_ne!(
             main.agent_controls,
             [] as [crate::runtime::capability_inspection::ToolInspection; 0]
@@ -701,15 +694,11 @@ async fn hidden_default_models_and_providers_recover_creation_without_reselectin
             let agents = directory.join(".agents/agents");
             std::fs::create_dir_all(&agents).unwrap();
             std::fs::write(
-                agents.join("reviewer.toml"),
-                "instructions = 'Review'\n[model]\nmodel = 'local/a'\nprofile = 'missing'\n",
+                agents.join("reviewer.md"),
+                "---\ndescription: Review\nmodel: local/a\n---\nReview",
             )
             .unwrap();
-            std::fs::write(
-                directory.join("rustx.toml"),
-                "[agent]\nagents = ['reviewer']\n",
-            )
-            .unwrap();
+            std::fs::write(directory.join("rustx.toml"), "[agent]\n").unwrap();
             write(&fixture, 0, toggle(false)).await;
             let restored = fixture.manager.source_settings(&target).await.unwrap();
             let Some(SessionModelsView::Available {
@@ -734,9 +723,17 @@ async fn hidden_default_models_and_providers_recover_creation_without_reselectin
                     .unwrap();
                 assert_eq!(
                     bindings[&restored].config.agent.agents,
-                    [] as [rustx_types::runtime::subagent::SubagentName; 0]
+                    [
+                        rustx_types::runtime::subagent::SubagentName::parse("explore").unwrap(),
+                        rustx_types::runtime::subagent::SubagentName::general_purpose()
+                    ]
                 );
-                assert!(bindings[&restored].subagents.is_empty());
+                assert!(
+                    bindings[&restored]
+                        .subagents
+                        .get(&rustx_types::runtime::subagent::SubagentName::general_purpose())
+                        .is_some()
+                );
             }
             fixture.manager.load(&restored, None).await.unwrap();
             assert_eq!(
@@ -1809,7 +1806,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         let write_config = |millis| {
             let deadline = rustx_execution_protocol::Seconds::from_millis(millis);
             std::fs::write(&document, format!(
-                "[agent]\nagents=['reviewer']\nworkflows=['client-resource']\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
+                "[agent]\nworkflows=['client-resource']\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
             )).unwrap();
         };
         write_config(23_456);
@@ -1817,10 +1814,10 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         let workflow_dir = physical.join(".agents/workflows");
         std::fs::create_dir_all(&agent_dir).unwrap();
         std::fs::create_dir_all(&workflow_dir).unwrap();
-        let role = agent_dir.join("reviewer.toml");
+        let role = agent_dir.join("reviewer.md");
         let workflow = workflow_dir.join("client-resource.yaml");
         let write_agent = |instructions| {
-            std::fs::write(&role, format!("description='Review'\ninstructions='{instructions}'\nskills=[]\n")).unwrap();
+            std::fs::write(&role, format!("---\ndescription: Review\ncapabilities: []\n---\n{instructions}")).unwrap();
         };
         let write_workflow = |description| {
             std::fs::write(&workflow, format!(
@@ -2005,7 +2002,7 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         let write_policy = |millis| {
             let deadline = rustx_execution_protocol::Seconds::from_millis(millis);
             std::fs::write(&document, format!(
-                "[agent]\nagents=['reviewer']\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
+                "[agent]\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
             )).unwrap();
         };
         write_policy(23_456);
@@ -2014,7 +2011,7 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         let server_decoy = workspace.join(".agents/agents");
         let write_role = |root: &std::path::Path, label| {
             std::fs::create_dir_all(root).unwrap();
-            std::fs::write(root.join("reviewer.toml"), format!("description='Review'\ninstructions='{label}'\nskills=[]\n")).unwrap();
+            std::fs::write(root.join("reviewer.md"), format!("---\ndescription: Review\ncapabilities: []\n---\n{label}")).unwrap();
         };
         write_role(&user_agents, "User reviewer");
         write_role(&workspace_agents, "Workspace reviewer");
@@ -2118,7 +2115,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
 
         let (revision, _) = fixture.manager.sessions.read_settings(&id).await.unwrap();
         let inputs = SessionResources {
-            agents: BTreeMap::from([(helper.clone(), "description='Review'\ninstructions='session-only sentinel'\nskills=[]\n".into())]),
+            agents: BTreeMap::from([(helper.clone(), "---\ndescription: Review\ncapabilities: []\n---\nsession-only sentinel".into())]),
             workflows: BTreeMap::from([(review.clone(), workflow_document("Session review"))]),
             ..SessionResources::default()
         };
@@ -2138,7 +2135,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         assert_eq!(description(), "Session review");
         assert!(!ready(), "the Session Workflow cannot inherit its lower definition's grant");
 
-        let config = SessionConfigContent("[agent]\nagents=['reviewer']\nworkflows=['review']\n[tool_deadline_policy]\nhard_deadline_seconds=23.456\n".into());
+        let config = SessionConfigContent("[agent]\nworkflows=['review']\n[tool_deadline_policy]\nhard_deadline_seconds=23.456\n".into());
         let MethodResult::SessionInputsWritten { revision: second } = call(
             &connection, 31, request(first, Some(SessionInputChange::Replace(config.clone())), None),
         ).await else { panic!("saved Session config"); };

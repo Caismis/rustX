@@ -146,13 +146,14 @@ Every Agent and Workflow runs in the Session's workspace. Agents see the
 parent's uncommitted state and their own effects in place; failure,
 cancellation and a rejected Review never roll anything back. rustX allocates
 no Git worktree, branch or copy for an Agent or Workflow, and Session deletion
-never removes project files. The five Agent controls (`subagent`,
-`list_agents`, `send_message`, `wait_agent`, `interrupt_agent`) are composed
-automatically for the Root Agent when `agent.agents` admits at least one Agent.
+never removes project files. Root can delegate without installing profiles.
+Use `agent__spawn({task})` for general-purpose work or set `profile: "explore"`
+for read-only searches. The [Agent tools](docs/tool-reference.md#agents)
+return a task handle for follow-ups, inspection and cancellation.
 See [the shared-workspace contract](docs/agent-workflow-shared-workspace.md).
 
 Native extensions default off. Root can enable Todo, Goal, Scheduler, and
-Agent Status. Named and Workflow Agents select their own Todo and Agent Status.
+Agent Status. Child roles inherit only eligible extensions.
 Installable Agent Plugins 1.0 packages contribute Skills and MCP
 servers through scoped `plugin_packages` bindings. See the
 [CAD review example](examples/local-runtime/agent-plugins/README.md).

@@ -55,6 +55,7 @@ CASES = {
         "mcp_progress_refreshes_idle_liveness_and_never_extends_the_hard_deadline",
     ]),
     "SubagentLifecycle": ("subagent-lifecycle", [
+        "inline_completion_is_collected_before_the_worker_returns",
         "initial_uncommitted_physical_authority_consumes_activation_identity_on_restart",
         "simultaneous_preparations_cannot_claim_the_same_sibling_name",
         "admission_receipts_publish_rollback_and_owner_state",
@@ -91,6 +92,8 @@ CASES = {
         "script_timeout_settles_the_process_tree_without_creating_a_job",
     ]),
     "ExecutionOwnership": ("execution-ownership", [
+        "activation_budget_charges_parallel_work_once_and_reserves_the_final_report",
+        "earlier_ancestor_deadline_caps_the_activation",
         "activation_shutdown_stops_only_foreground_work_and_session_drain_stops_the_job",
         "inactive_job_survives_reactivation_and_only_its_owner_and_root_can_control_it",
         "missing_job_control_refuses_the_channel_before_dispatch",
@@ -157,6 +160,7 @@ CASES = {
         "runtime_shutdown_waits_for_foreground_process_terminality",
     ]),
     "RecoveryComposition": ("recovery-composition", [
+        "detached_delivery_survives_reopen_once",
         "resumed_admission_deletion_requires_exact_generation_settlement_proof",
         "cold_shared_agent_deletion_retains_unproven_terminal_evidence",
         "recovery_with_unproven_catalog_durability_retains_delete_fence",

@@ -194,8 +194,8 @@ impl Fixture {
             }
             if tool == Some("delivery-child") && index == 0 && request["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "codemode"))
                 && !request["messages"].as_array().unwrap().iter().any(|message| message["role"] == "tool") {
-                let arguments = serde_json::json!({"description":"Delivery child","agent":"reviewer","prompt":"request-B"});
-                return tool_call_reply("child-delivery", "codemode", &serde_json::json!({"code":format!("return await tools.subagent({arguments})")}).to_string()).with_header_gate(server_gates[index].clone());
+                let arguments = serde_json::json!({"profile":"reviewer","task":"request-B"});
+                return tool_call_reply("child-delivery", "codemode", &serde_json::json!({"code":format!("return await tools.agent__spawn({arguments})")}).to_string()).with_header_gate(server_gates[index].clone());
             }
             if tool == Some("review") {
                 let offers = |name: &str| request["tools"].as_array().unwrap().iter().any(|tool| tool["function"]["name"] == name);

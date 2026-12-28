@@ -70,10 +70,8 @@ async fn measure(case: &str) -> Value {
         let profiles = home.join(".agents/agents");
         fs::create_dir_all(&profiles).unwrap();
         fs::write(
-            profiles.join("reader.toml"),
-            r#"description = "Workspace reader"
-instructions = "Read the requested file."
-"#,
+            profiles.join("reader.md"),
+            "---\ndescription: Workspace reader\ncapabilities: [read]\n---\nRead the requested file.",
         )
         .unwrap();
         let mut mcp = String::new();
@@ -123,12 +121,6 @@ instructions = "Read the requested file."
         .as_table_mut()
         .unwrap()
         .insert("approval_mode".into(), "full_access".into());
-    if full {
-        config["agent"]
-            .as_table_mut()
-            .unwrap()
-            .insert("agents".into(), vec![toml::Value::from("reader")].into());
-    }
     fs::write(path, toml::to_string_pretty(&config).unwrap()).unwrap();
 
     let (bin, program) = isolated_server_pair();

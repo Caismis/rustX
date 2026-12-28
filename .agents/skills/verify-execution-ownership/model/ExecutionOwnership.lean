@@ -22,4 +22,33 @@ theorem privateShell {job} (h : Run false job) : job = false := by
 
 #print axioms privateShell
 #print axioms isolation
+
+def charge (used limit : Nat) (expired retry : Bool) : Option Nat :=
+  if expired then none else if retry then some used
+  else if used < limit then some (used + 1) else none
+
+theorem bounded_charge (used limit : Nat) (retry : Bool) (h : used ≤ limit) :
+    (charge used limit false retry).getD used ≤ limit := by
+  cases retry
+  · simp [charge]
+    split <;> simp <;> omega
+  · exact h
+
+theorem retry_preserves_charge (used limit : Nat) :
+    charge used limit false true = some used := by rfl
+
+theorem expiry_refuses_charge (used limit : Nat) (retry : Bool) :
+    charge used limit true retry = none := by rfl
+
+def executable (used limit : Nat) (expired : Bool) : Prop :=
+  expired = false ∧ used < limit
+
+theorem final_report_only (limit : Nat) (expired : Bool) :
+    ¬ executable limit limit expired := by
+  simp [executable]
+
+#print axioms bounded_charge
+#print axioms retry_preserves_charge
+#print axioms expiry_refuses_charge
+#print axioms final_report_only
 end ExecutionOwnership

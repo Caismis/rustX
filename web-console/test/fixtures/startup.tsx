@@ -156,10 +156,17 @@ if (new URL(location.href).searchParams.has('subagents')) {
   saved.transcript.entries!.push({ cursor: '21', item: { type: 'message', message: { role: 'user', id: 'agent-report', source: { agent: { agent_id: 'child-1' } }, content: [{ type: 'text', text: 'Verified report: the original sources agree.\n\n**Evidence**\n\n- Source one\n- Source two' }] } } });
   if (new URL(location.href).searchParams.has('subagent-details')) {
     const task = 'Inspect the original sources, verify the claims and return a concise report with evidence.';
+    const agents = saved.agents.map((agent, index) => ({
+      agent_id: 'explore_' + (index + 1), activation_id: 'a' + (index + 1), profile: 'explore', once: false,
+      instance_id: agent.agent_id, native_activation_id: agent.activation_id, child_conversation_id: agent.child_conversation_id,
+      description: agent.title, status: agent.state === 'active' ? 'running' : 'completed',
+    }));
+    const answer = { ...agents[1]!, report: 'The original sources agree.' };
+    server.handlers.set('agent/answer', () => ({ type: 'agent_answer', receipt: answer }));
     const invocations = [
-      { name: 'subagent', arguments: { agent: 'explore', description: 'Verify findings', prompt: task }, result: { agent_id: 'child-1', activation_id: 'activation-1', status: 'running', agent: 'explore' } },
-      { name: 'list_agents', arguments: {}, result: { running: saved.agents.filter(agent => agent.state === 'active').length, agents: saved.agents.map(agent => ({ agent_id: agent.agent_id, description: agent.title, agent: agent.agent, status: agent.state === 'active' ? 'running' : agent.state })) } },
-      { name: 'wait_agent', arguments: { agent_id: 'child-1' }, result: { agent_id: 'child-1', activation_id: 'activation-1', reason: 'agent_completed', status: 'completed' } },
+      { name: 'agent__spawn', arguments: { profile: 'explore', task }, result: { ...agents[1]!, status: 'running' } },
+      { name: 'agent__list', arguments: {}, result: { agents } },
+      { name: 'agent__answer', arguments: { agent_id: 'explore_2' }, result: answer },
     ];
     saved.transcript.entries!.push({ cursor: '22', item: { type: 'message', message: { role: 'assistant', id: 'delegation', content: [
       { type: 'text', text: 'I will delegate the source verification and review the evidence when it returns.' },
