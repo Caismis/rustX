@@ -2036,7 +2036,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "3685013ecc5043dd4d8d5547d643d583dc65daa218b31174f1f74a3cd7dbea18",
+      "local_sha256": "c1f3e2ecee76e6efe37d3d255276ed4ad75e59773f46033e40b9601755b86d58",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workspace/src/client/WorkspacePicker.tsx",
@@ -3547,7 +3547,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "b050044c8a448e7f4c18a2c9978c84cb44ab1d7ba54490f658e217c598c1e2f8",
+      "local_sha256": "047335a1a9bab88cec4510142134269cd1e465f5a128652f196aeda51ef0e4f3",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-model-selection/src/client/ModelSelect.tsx",
