@@ -1599,3 +1599,208 @@ async fn unfence_session_clears_cancelled_token_and_guards_new_waiter_epoch() {
         1
     );
 }
+
+fn scoped_req(
+    query: &str,
+    history: rustx_durable::history::ConversationHistoryScope,
+) -> crate::runtime::recall::ScopedConversationSearchRequest {
+    crate::runtime::recall::ScopedConversationSearchRequest {
+        query: query.to_owned(),
+        policy: QueryPolicy::Strict,
+        ranking: RankingMode::StrictBm25,
+        history,
+        before_ordinal: None,
+        retirement_filter: RetirementFilter::AllVisible,
+        roles: None,
+        include_tools: true,
+        since_ms: None,
+        until_ms: None,
+        exclude_message_ids: Vec::new(),
+        offset: 0,
+        limit: 10,
+        include_month_buckets: false,
+        expected_revision: None,
+    }
+}
+
+fn precheck_req(
+    terms: Vec<String>,
+    history: rustx_durable::history::ConversationHistoryScope,
+) -> crate::runtime::recall::PrecheckTermsRequest {
+    crate::runtime::recall::PrecheckTermsRequest {
+        history,
+        before_ordinal: None,
+        retirement_filter: RetirementFilter::AllVisible,
+        roles: None,
+        include_tools: true,
+        since_ms: None,
+        until_ms: None,
+        exclude_message_ids: Vec::new(),
+        terms,
+        rare_max_messages: 5,
+        deadline: None,
+    }
+}
+
+#[tokio::test]
+async fn read_only_coverage_and_precheck_never_create_index() {
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+    let s1 = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create s1")
+        .session;
+    append_to(&controller, &s1, user_msg("u1", "s1_only_token")).await;
+    let s1_path = controller.catalog.lock().await.database_path(&s1.id);
+    let s1_scope = SqliteConversationStore::open(s1.active_conversation_id.clone(), &s1_path)
+        .expect("open s1")
+        .capture_history_scope()
+        .expect("capture s1 scope");
+
+    let index = controller.search_index();
+    let absent_cov = index
+        .is_lineage_covered(&s1.id, &s1_scope)
+        .expect("coverage without index");
+    assert!(!absent_cov.covered);
+    assert!(!absent_cov.any_indexed);
+    let absent_precheck = index
+        .precheck_terms(
+            &ConversationSearchScope {
+                session_id: s1.id.clone(),
+                history: s1_scope.clone(),
+                before_ordinal: None,
+                retirement_filter: RetirementFilter::AllVisible,
+                roles: None,
+                include_tools: true,
+                since_ms: None,
+                until_ms: None,
+                exclude_message_ids: Vec::new(),
+            },
+            &["s1_only_token".to_owned()],
+            5,
+            &CancellationToken::new(),
+            None,
+        )
+        .expect("precheck without index");
+    assert!(!absent_precheck.any_indexed);
+    assert!(!index.index_path().exists());
+
+    let pre_cancelled = CancellationToken::new();
+    pre_cancelled.cancel();
+    let cancelled_catch_up = index
+        .catch_up_lineage_with_cancel(&s1.id, &s1_scope, CatchUpBudget::default(), &pre_cancelled)
+        .expect("cancelled catch-up");
+    assert_eq!(cancelled_catch_up.status, CatchUpStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn session_search_backend_binds_session_and_bridges_cancellation() {
+    use crate::runtime::CancellationSignal;
+    use crate::runtime::recall::{
+        ConversationSearchBackend, ConversationSearchBackendError, PrecheckTermMatch,
+        SearchCatchUpBudget, SearchCatchUpStatus,
+    };
+
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+    let s1 = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create s1")
+        .session;
+    let s2 = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create s2")
+        .session;
+    append_to(&controller, &s1, user_msg("u1", "s1_only_token")).await;
+    append_to(&controller, &s2, user_msg("u2", "s2_only_token")).await;
+
+    let s1_path = controller.catalog.lock().await.database_path(&s1.id);
+    let s1_scope = SqliteConversationStore::open(s1.active_conversation_id.clone(), &s1_path)
+        .expect("open s1")
+        .capture_history_scope()
+        .expect("capture s1 scope");
+    let s2_path = controller.catalog.lock().await.database_path(&s2.id);
+    let s2_scope = SqliteConversationStore::open(s2.active_conversation_id.clone(), &s2_path)
+        .expect("open s2")
+        .capture_history_scope()
+        .expect("capture s2 scope");
+
+    let index = controller.search_index();
+    let s1_backend = super::SessionSearchBackend::new(Arc::clone(&index), s1.id.clone());
+    let s2_backend = super::SessionSearchBackend::new(Arc::clone(&index), s2.id.clone());
+    let live_signal = CancellationSignal::new();
+
+    assert_eq!(
+        s1_backend
+            .catch_up_lineage(&s1_scope, SearchCatchUpBudget::default(), &live_signal)
+            .expect("catch up s1")
+            .status,
+        SearchCatchUpStatus::Complete
+    );
+    assert_eq!(
+        s2_backend
+            .catch_up_lineage(&s2_scope, SearchCatchUpBudget::default(), &live_signal)
+            .expect("catch up s2")
+            .status,
+        SearchCatchUpStatus::Complete
+    );
+    assert!(
+        index
+            .is_lineage_covered(&s1.id, &s1_scope)
+            .expect("covered s1")
+            .covered
+    );
+
+    assert_eq!(
+        s1_backend
+            .search(scoped_req("s1_only_token", s1_scope.clone()), &live_signal)
+            .expect("search s1")
+            .total_unique_messages,
+        1
+    );
+    assert_eq!(
+        s1_backend
+            .search(scoped_req("s2_only_token", s2_scope), &live_signal)
+            .expect("search foreign via s1 backend")
+            .total_unique_messages,
+        0
+    );
+
+    let precheck = s1_backend
+        .precheck_terms(
+            precheck_req(
+                vec!["s1_only_token".to_owned(), "s2_only_token".to_owned()],
+                s1_scope.clone(),
+            ),
+            &live_signal,
+        )
+        .expect("precheck via backend");
+    assert!(precheck.any_indexed);
+    assert!(matches!(
+        precheck.terms.get("s1_only_token"),
+        Some(PrecheckTermMatch::Matches {
+            message_count: 1,
+            ..
+        })
+    ));
+    assert!(matches!(
+        precheck.terms.get("s2_only_token"),
+        Some(PrecheckTermMatch::Matches {
+            message_count: 0,
+            ..
+        })
+    ));
+
+    let cancelled_signal = CancellationSignal::new();
+    cancelled_signal.cancel();
+    assert_eq!(
+        s1_backend.precheck_terms(
+            precheck_req(vec!["s1_only_token".to_owned()], s1_scope),
+            &cancelled_signal,
+        ),
+        Err(ConversationSearchBackendError::Cancelled)
+    );
+}

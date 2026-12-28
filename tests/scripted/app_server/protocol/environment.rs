@@ -2165,6 +2165,7 @@ async fn read_page_in_session(
         arguments: serde_json::json!({"path": "note.txt"}),
     };
     let context = crate::tools::executor::ToolExecutionContext {
+        conversation_recall: None,
         bound_agent: None,
         stdout_capture: None,
         workspace_changes: None,

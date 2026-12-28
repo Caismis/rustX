@@ -4,81 +4,16 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rustx_durable::history::ConversationHistoryScope;
-use rustx_types::message::types::ContentBlockIndex;
 use rustx_types::runtime::identity::{
     ConversationId, MessageId, SessionId, SessionNodeId, ToolCallId, ToolId,
 };
 use serde::{Deserialize, Serialize};
 
-/// Canonical role of an indexed conversation message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SearchMessageRole {
-    User,
-    Assistant,
-    Tool,
-}
-
-impl SearchMessageRole {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::Assistant => "assistant",
-            Self::Tool => "tool",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "user" => Some(Self::User),
-            "assistant" => Some(Self::Assistant),
-            "tool" => Some(Self::Tool),
-            _ => None,
-        }
-    }
-}
-
-/// Kind of allowlisted searchable text extracted from a canonical message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DocumentPartKind {
-    Text,
-    UploadName,
-    ToolCall,
-    ToolResult,
-}
-
-impl DocumentPartKind {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Text => "text",
-            Self::UploadName => "upload_name",
-            Self::ToolCall => "tool_call",
-            Self::ToolResult => "tool_result",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "text" => Some(Self::Text),
-            "upload_name" => Some(Self::UploadName),
-            "tool_call" => Some(Self::ToolCall),
-            "tool_result" => Some(Self::ToolResult),
-            _ => None,
-        }
-    }
-}
-
-/// Exact canonical position of a tool call or result within its owning assistant message.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct ToolOccurrenceAnchor {
-    pub assistant_message_id: MessageId,
-    pub block_index: ContentBlockIndex,
-}
+pub use crate::runtime::recall::{
+    DEFAULT_PRECHECK_RARE_MAX_MESSAGES, DocumentPartKind, HighlightSpan, IndexRevision,
+    LineageCoverage, PrecheckCandidateRow, PrecheckTermLookup, PrecheckTermMatch, QueryPolicy,
+    RankingMode, RetirementFilter, SearchExcerpt, SearchMessageRole, ToolOccurrenceAnchor,
+};
 
 /// One allowlisted searchable document extracted from a canonical message record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,30 +33,6 @@ pub struct ExtractedSearchDocument {
     pub tool_call_id: Option<ToolCallId>,
     pub tool_occurrence: Option<ToolOccurrenceAnchor>,
     pub plain_text: String,
-}
-
-/// Controls whether a zero-hit strict `AND` query falls back to relaxed `OR`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum QueryPolicy {
-    Strict,
-    Relaxed,
-}
-
-/// Controls hit ranking for strict matches; relaxed fallback always uses pure BM25.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum RankingMode {
-    StrictBm25,
-    RecencyWeightedBm25 { now_ms: i64, half_life_days: f64 },
-}
-
-/// Selects retired vs active canonical messages within a compacted conversation cut.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RetirementFilter {
-    RetiredOnly,
-    AllVisible,
-    ActiveOnly,
 }
 
 /// Search predicate scoped to one conversation's lineage cut.
@@ -155,13 +66,6 @@ pub enum SearchScope {
     Sessions(CrossSessionSearchScope),
 }
 
-/// Monotonic revision identity of one index generation.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct IndexRevision {
-    pub index_epoch: String,
-    pub revision: u64,
-}
-
 /// Read-only search query request.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchQueryRequest {
@@ -173,20 +77,6 @@ pub struct SearchQueryRequest {
     pub limit: usize,
     pub include_month_buckets: bool,
     pub expected_revision: Option<IndexRevision>,
-}
-
-/// UTF-8 byte span into [`SearchExcerpt::text`], sorted and non-overlapping on char boundaries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct HighlightSpan {
-    pub start: usize,
-    pub end: usize,
-}
-
-/// Plain-text excerpt with non-HTML highlight spans.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SearchExcerpt {
-    pub text: String,
-    pub highlights: Vec<HighlightSpan>,
 }
 
 /// One deduplicated message hit representing the best-scoring matching document part.
@@ -339,6 +229,8 @@ pub enum SearchError {
     },
     #[error("invalid index batch: {0}")]
     InvalidBatch(String),
+    #[error("search operation cancelled")]
+    Cancelled,
     #[error("search index corrupt: {0}")]
     IndexCorrupt(String),
     #[error("incompatible search index format: {0}")]

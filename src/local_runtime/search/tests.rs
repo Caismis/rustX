@@ -27,11 +27,11 @@ use tempfile::TempDir;
 use super::{
     APPLICATION_ID, BatchApplyOutcome, ConversationSearchScope, CrossSessionSearchScope,
     DocumentPartKind, ExtractedSearchDocument, GAP_TOKEN, LineageEdge, LineageVisibility,
-    MAX_QUERY_BYTES, MAX_QUERY_TERMS, QueryPolicy, RankingMode, RetirementFilter, RewindOutcome,
-    SearchError, SearchExcerpt, SearchIndexStore, SearchMessageRole, SearchQueryRequest,
-    SearchScope, TOKEN_BREAK, ToolOccurrenceAnchor, USER_VERSION, build_plain_excerpt,
-    compile_query, excluded_recall_tool_occurrence, extract_documents, is_cjk_char, redact_secrets,
-    split_cjk,
+    MAX_QUERY_BYTES, MAX_QUERY_TERMS, PrecheckTermMatch, QueryPolicy, RankingMode,
+    RetirementFilter, RewindOutcome, SearchError, SearchExcerpt, SearchIndexStore,
+    SearchMessageRole, SearchQueryRequest, SearchScope, TOKEN_BREAK, ToolOccurrenceAnchor,
+    USER_VERSION, build_plain_excerpt, compile_query, excluded_recall_tool_occurrence,
+    extract_documents, is_cjk_char, redact_secrets, split_cjk,
 };
 
 fn uuid_v7_from_tag(tag: &str) -> String {
@@ -1704,4 +1704,438 @@ fn code_mode_status_exclusion_and_query_bound_errors() {
         store.search(&over_offset),
         Err(SearchError::InvalidQuery(_))
     ));
+}
+
+#[test]
+fn relaxed_does_not_relax_empty_later_page_and_relaxed_only_paginates_deterministically() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).expect("open");
+    apply_docs(
+        &store,
+        "s1",
+        "c1",
+        0,
+        3,
+        vec![
+            make_doc("s1", "c1", 1, 100, "alpha first"),
+            make_doc("s1", "c1", 2, 200, "alpha alpha second"),
+            make_doc("s1", "c1", 3, 300, "alpha beta third"),
+        ],
+    );
+    let scope = SearchScope::Conversation(Box::new(uncompacted_scope("s1", "c1", 3, 3)));
+
+    let mut page1_req = search_req("alpha absent", QueryPolicy::Relaxed, scope.clone());
+    page1_req.offset = 0;
+    page1_req.limit = 2;
+    let page1 = store.search(&page1_req).expect("page1");
+    assert!(page1.relaxed_applied);
+    assert_eq!(page1.total_unique_messages, 3);
+    assert_eq!(page1.hits.len(), 2);
+    assert!(page1.has_more);
+
+    // A later page with offset > 0 must never fall back from strict to relaxed.
+    let mut no_relax_later = search_req("alpha absent", QueryPolicy::Relaxed, scope.clone());
+    no_relax_later.offset = 1;
+    no_relax_later.limit = 2;
+    let later = store.search(&no_relax_later).expect("later");
+    assert!(!later.relaxed_applied);
+    assert_eq!(later.total_unique_messages, 0);
+    assert_eq!(later.hits, []);
+
+    // RelaxedOnly runs pure-BM25 relaxed directly so page 2 stays consistent with page 1.
+    let mut page2_req = search_req("alpha absent", QueryPolicy::RelaxedOnly, scope.clone());
+    page2_req.offset = 2;
+    page2_req.limit = 2;
+    let page2 = store.search(&page2_req).expect("page2");
+    assert!(page2.relaxed_applied);
+    assert_eq!(page2.total_unique_messages, 3);
+    assert_eq!(page2.hits.len(), 1);
+    assert!(!page2.has_more);
+
+    let mut seen: Vec<u64> = page1
+        .hits
+        .iter()
+        .chain(page2.hits.iter())
+        .map(|h| h.entry_id)
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(seen, vec![1, 2, 3]);
+
+    // Strict hits with empty page beyond total must not relax.
+    let mut strict_past_end = search_req("alpha beta", QueryPolicy::Relaxed, scope.clone());
+    strict_past_end.offset = 1;
+    strict_past_end.limit = 2;
+    let past = store.search(&strict_past_end).expect("past");
+    assert!(!past.relaxed_applied);
+    assert_eq!(past.total_unique_messages, 1);
+    assert_eq!(past.hits, []);
+
+    // Single-term RelaxedOnly has no AND clause to relax.
+    let single = store
+        .search(&search_req("alpha", QueryPolicy::RelaxedOnly, scope))
+        .expect("single");
+    assert!(!single.relaxed_applied);
+    assert_eq!(single.total_unique_messages, 3);
+}
+
+#[test]
+fn lineage_coverage_tracks_segments_and_epoch() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("index.sqlite");
+    let store = SearchIndexStore::open_or_create(&path).expect("open");
+
+    let empty_scope = ConversationHistoryScope {
+        conversation_id: conv("loc"),
+        checkpoint_id: None,
+        readable_end_entry: 0,
+        readable_end_ordinal: 0,
+        segments: vec![LineageSegment {
+            conversation_id: conv("loc"),
+            entry_through: 0,
+            is_local: true,
+        }],
+        retirement: CompactionRetirement::NoCompaction,
+    };
+    let empty_cov = store
+        .is_lineage_covered(&session("s1"), &empty_scope)
+        .expect("empty coverage");
+    assert!(empty_cov.covered);
+    assert!(!empty_cov.any_indexed);
+
+    let forked_scope = ConversationHistoryScope {
+        conversation_id: conv("loc"),
+        checkpoint_id: None,
+        readable_end_entry: 5,
+        readable_end_ordinal: 5,
+        segments: vec![
+            LineageSegment {
+                conversation_id: conv("anc"),
+                entry_through: 2,
+                is_local: false,
+            },
+            LineageSegment {
+                conversation_id: conv("loc"),
+                entry_through: 5,
+                is_local: true,
+            },
+        ],
+        retirement: CompactionRetirement::NoCompaction,
+    };
+    let missing_cov = store
+        .is_lineage_covered(&session("s1"), &forked_scope)
+        .expect("missing coverage");
+    assert!(!missing_cov.covered);
+    assert!(!missing_cov.any_indexed);
+
+    apply_docs(
+        &store,
+        "s1",
+        "anc",
+        0,
+        2,
+        vec![make_doc("s1", "anc", 1, 10, "a1")],
+    );
+    let partial_cov = store
+        .is_lineage_covered(&session("s1"), &forked_scope)
+        .expect("partial coverage");
+    assert!(!partial_cov.covered);
+    assert!(partial_cov.any_indexed);
+
+    apply_docs(
+        &store,
+        "s1",
+        "loc",
+        0,
+        4,
+        vec![make_doc("s1", "loc", 3, 20, "l1")],
+    );
+    let behind_cov = store
+        .is_lineage_covered(&session("s1"), &forked_scope)
+        .expect("behind coverage");
+    assert!(!behind_cov.covered);
+    assert!(behind_cov.any_indexed);
+
+    apply_docs(
+        &store,
+        "s1",
+        "loc",
+        4,
+        5,
+        vec![make_doc("s1", "loc", 5, 30, "l2")],
+    );
+    let full_cov = store
+        .is_lineage_covered(&session("s1"), &forked_scope)
+        .expect("full coverage");
+    assert!(full_cov.covered);
+    assert!(full_cov.any_indexed);
+
+    // Simulate a stale epoch cursor row; must count as neither covered nor indexed.
+    let conn = rusqlite::Connection::open(&path).expect("raw sqlite");
+    conn.execute("UPDATE cursors SET index_epoch = 'stale-epoch'", [])
+        .expect("update epoch");
+    drop(conn);
+    let stale_cov = store
+        .is_lineage_covered(&session("s1"), &forked_scope)
+        .expect("stale coverage");
+    assert!(!stale_cov.covered);
+    assert!(!stale_cov.any_indexed);
+
+    store.purge_session(&session("s1")).expect("purge");
+    let deleted_cov = store
+        .is_lineage_covered(&session("s1"), &forked_scope)
+        .expect("deleted coverage");
+    assert!(!deleted_cov.covered);
+    assert!(!deleted_cov.any_indexed);
+}
+
+fn seed_precheck_scope(dir: &TempDir) -> (SearchIndexStore, ConversationSearchScope) {
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).expect("open");
+    apply_docs(
+        &store,
+        "s1",
+        "anc",
+        0,
+        2,
+        vec![
+            make_doc("s1", "anc", 1, 100, "压缩算法 rarealpha ancestor"),
+            make_doc("s1", "anc", 2, 110, "rarecutoff beyond fork"),
+        ],
+    );
+    let mut tool_doc = make_doc("s1", "loc", 3, 200, "rarealpha tool hit");
+    tool_doc.role = SearchMessageRole::Tool;
+    tool_doc.part_kind = DocumentPartKind::ToolResult;
+    tool_doc.tool_name = Some("grep".to_owned());
+    let mut loc_docs = vec![
+        tool_doc,
+        make_doc("s1", "loc", 4, 210, "rarealpha excluded current input"),
+        make_doc("s1", "loc", 5, 220, "rarealpha active original"),
+    ];
+    for entry_id in 6..=11 {
+        loc_docs.push(make_doc(
+            "s1",
+            "loc",
+            entry_id,
+            300 + i64::try_from(entry_id).expect("i64"),
+            "commonword repeated across messages",
+        ));
+    }
+    apply_docs(&store, "s1", "loc", 0, 11, loc_docs);
+    apply_docs(
+        &store,
+        "s1",
+        "sib",
+        0,
+        1,
+        vec![make_doc("s1", "sib", 1, 400, "raresib sibling branch")],
+    );
+    apply_docs(
+        &store,
+        "s2",
+        "foreign",
+        0,
+        1,
+        vec![make_doc(
+            "s2",
+            "foreign",
+            1,
+            500,
+            "rareforeign other session",
+        )],
+    );
+    let scope = ConversationSearchScope {
+        session_id: session("s1"),
+        history: ConversationHistoryScope {
+            conversation_id: conv("loc"),
+            checkpoint_id: Some(CheckpointId::new("cp1")),
+            readable_end_entry: 11,
+            readable_end_ordinal: 11,
+            segments: vec![
+                LineageSegment {
+                    conversation_id: conv("anc"),
+                    entry_through: 1,
+                    is_local: false,
+                },
+                LineageSegment {
+                    conversation_id: conv("loc"),
+                    entry_through: 11,
+                    is_local: true,
+                },
+            ],
+            retirement: CompactionRetirement::Compacted {
+                checkpoint_id: CheckpointId::new("cp1"),
+                base_frontier: 11,
+                checkpoint_original_ids: BTreeSet::new(),
+                checkpoint_original_ordinals: BTreeSet::from([5]),
+                retired_partition: RetiredPartition::NonContiguous {
+                    base_frontier: 11,
+                    active_through_base: BTreeSet::from([5]),
+                },
+            },
+        },
+        before_ordinal: Some(12),
+        retirement_filter: RetirementFilter::RetiredOnly,
+        roles: None,
+        include_tools: true,
+        since_ms: None,
+        until_ms: None,
+        exclude_message_ids: vec![msg("m-s1-loc-4")],
+    };
+    (store, scope)
+}
+
+#[test]
+fn precheck_terms_enforces_df_cap_scope_isolation_and_clean_excerpts() {
+    let dir = TempDir::new().expect("tempdir");
+    let (store, scope) = seed_precheck_scope(&dir);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let lookup = store
+        .precheck_terms(
+            &scope,
+            &[
+                "rarealpha".to_owned(),
+                "rarealpha".to_owned(),
+                "commonword".to_owned(),
+                "rarecutoff".to_owned(),
+                "raresib".to_owned(),
+                "rareforeign".to_owned(),
+                "missing".to_owned(),
+            ],
+            5,
+            &cancel,
+            None,
+        )
+        .expect("precheck_terms");
+
+    assert!(lookup.any_indexed);
+    assert_eq!(
+        lookup.terms.get("commonword"),
+        Some(&PrecheckTermMatch::TooFrequent)
+    );
+    for empty_term in ["rarecutoff", "raresib", "rareforeign", "missing"] {
+        assert_eq!(
+            lookup.terms.get(empty_term),
+            Some(&PrecheckTermMatch::Matches {
+                message_count: 0,
+                candidates: Vec::new(),
+            })
+        );
+    }
+    let Some(PrecheckTermMatch::Matches {
+        message_count,
+        candidates,
+    }) = lookup.terms.get("rarealpha")
+    else {
+        panic!("expected rarealpha matches");
+    };
+    assert_eq!(*message_count, 2);
+    let mut ordinals: Vec<u64> = candidates.iter().map(|c| c.message_ordinal).collect();
+    ordinals.sort_unstable();
+    assert_eq!(ordinals, vec![1, 3]);
+    let tool_candidate = candidates
+        .iter()
+        .find(|c| c.message_ordinal == 3)
+        .expect("tool candidate");
+    assert_eq!(tool_candidate.role, SearchMessageRole::Tool);
+    assert_eq!(tool_candidate.tool_name.as_deref(), Some("grep"));
+    for candidate in candidates {
+        assert!(!candidate.excerpt_text.contains(TOKEN_BREAK));
+        assert!(!candidate.excerpt_text.contains(GAP_TOKEN));
+        assert!(!candidate.excerpt_text.contains('\u{E001}'));
+        assert!(!candidate.excerpt_text.contains('\u{E002}'));
+    }
+}
+
+#[test]
+fn sqlite_interrupt_aborts_search_and_precheck_and_leaves_store_healthy() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).expect("open");
+    let docs: Vec<ExtractedSearchDocument> = (1..=40)
+        .map(|id| {
+            make_doc(
+                "s1",
+                "c1",
+                id,
+                i64::try_from(id).expect("i64"),
+                "interruptible needle",
+            )
+        })
+        .collect();
+    apply_docs(&store, "s1", "c1", 0, 40, docs);
+    let scope = uncompacted_scope("s1", "c1", 40, 40);
+    let req = search_req(
+        "needle",
+        QueryPolicy::Strict,
+        SearchScope::Conversation(Box::new(scope.clone())),
+    );
+
+    // Pre-cancelled and already-expired fast paths.
+    let pre_cancelled = tokio_util::sync::CancellationToken::new();
+    pre_cancelled.cancel();
+    assert_eq!(
+        store.search_with_cancel(&req, &pre_cancelled),
+        Err(SearchError::Cancelled)
+    );
+    assert_eq!(
+        store.precheck_terms(&scope, &["needle".to_owned()], 5, &pre_cancelled, None),
+        Err(SearchError::Cancelled)
+    );
+    let live = tokio_util::sync::CancellationToken::new();
+    assert_eq!(
+        store.precheck_terms(
+            &scope,
+            &["needle".to_owned()],
+            5,
+            &live,
+            Some(
+                std::time::Instant::now()
+                    .checked_sub(Duration::from_millis(1))
+                    .expect("instant"),
+            ),
+        ),
+        Err(SearchError::Cancelled)
+    );
+
+    // Mid-flight search cancellation via real SQLite InterruptHandle.
+    let (tx, rx) = std::sync::mpsc::channel();
+    store.install_slow_progress_handler_for_test(Duration::from_millis(2), tx);
+    let cancel_search = tokio_util::sync::CancellationToken::new();
+    let trigger = cancel_search.clone();
+    let canceller = std::thread::spawn(move || {
+        rx.recv().expect("query started");
+        trigger.cancel();
+    });
+    let search_err = store.search_with_cancel(&req, &cancel_search);
+    canceller.join().expect("join canceller");
+    assert_eq!(search_err, Err(SearchError::Cancelled));
+
+    // Mid-flight precheck cancellation via real SQLite InterruptHandle.
+    let (tx, rx) = std::sync::mpsc::channel();
+    store.install_slow_progress_handler_for_test(Duration::from_millis(2), tx);
+    let cancel_precheck = tokio_util::sync::CancellationToken::new();
+    let trigger = cancel_precheck.clone();
+    let canceller = std::thread::spawn(move || {
+        rx.recv().expect("precheck started");
+        trigger.cancel();
+    });
+    let precheck_err =
+        store.precheck_terms(&scope, &["needle".to_owned()], 5, &cancel_precheck, None);
+    canceller.join().expect("join canceller");
+    assert_eq!(precheck_err, Err(SearchError::Cancelled));
+
+    // Mid-flight precheck deadline abort via real SQLite InterruptHandle.
+    let (tx, _rx) = std::sync::mpsc::channel();
+    store.install_slow_progress_handler_for_test(Duration::from_millis(2), tx);
+    let deadline_err = store.precheck_terms(
+        &scope,
+        &["needle".to_owned()],
+        5,
+        &tokio_util::sync::CancellationToken::new(),
+        Some(std::time::Instant::now() + Duration::from_millis(20)),
+    );
+    assert_eq!(deadline_err, Err(SearchError::Cancelled));
+
+    // Store connection remains healthy once progress handler is cleared.
+    store.clear_progress_handler_for_test();
+    let page = store.search(&req).expect("post-cancel search");
+    assert_eq!(page.total_unique_messages, 40);
 }

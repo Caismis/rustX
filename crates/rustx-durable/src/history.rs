@@ -87,7 +87,17 @@ impl ConversationHistoryScope {
     }
 
     #[must_use]
+    pub fn clip_readable_end_ordinal(&self, max_ordinal: u64) -> Self {
+        let mut clipped = self.clone();
+        clipped.readable_end_ordinal = clipped.readable_end_ordinal.min(max_ordinal);
+        clipped
+    }
+
+    #[must_use]
     pub fn has_retired_messages(&self) -> bool {
+        if self.readable_end_ordinal == 0 {
+            return false;
+        }
         match &self.retirement {
             CompactionRetirement::NoCompaction
             | CompactionRetirement::Compacted {
@@ -102,9 +112,27 @@ impl ConversationHistoryScope {
                 ..
             } => *retired_before_ordinal > 1,
             CompactionRetirement::Compacted {
-                retired_partition: RetiredPartition::NonContiguous { .. },
+                retired_partition:
+                    RetiredPartition::NonContiguous {
+                        base_frontier,
+                        active_through_base,
+                    },
                 ..
-            } => true,
+            } => {
+                let hi = (*base_frontier).min(self.readable_end_ordinal);
+                if hi == 0 {
+                    return false;
+                }
+                for (expected, &active) in (1_u64..=hi).zip(active_through_base.range(1..=hi)) {
+                    if active != expected {
+                        return true;
+                    }
+                    if expected == hi {
+                        return false;
+                    }
+                }
+                true
+            }
         }
     }
 

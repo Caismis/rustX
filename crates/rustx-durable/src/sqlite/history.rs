@@ -752,6 +752,73 @@ fn non_contiguous_tail(
     load_records_by_ordinals(tx, scope, active, &selected)
 }
 
+pub(super) fn resolve_history_ordinals(
+    store: &SqliteConversationStore,
+    scope: &ConversationHistoryScope,
+    message_ids: &[MessageId],
+) -> Result<BTreeMap<MessageId, u64>, ConversationStoreError> {
+    validate_scope_owner(store, scope)?;
+    let active = active_segments(&scope.segments);
+    if message_ids.is_empty() || scope.readable_end_ordinal == 0 || active.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let unique_ids: Vec<&str> = message_ids
+        .iter()
+        .map(MessageId::as_str)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    store.read_transaction(|tx| {
+        let end_value = Value::Integer(seq_to_i64(scope.readable_end_ordinal)?);
+        let mut resolved = BTreeMap::new();
+        for chunk in unique_ids.chunks(IN_BATCH_SIZE) {
+            let (cte, mut params) = segments_cte(&active)?;
+            let mut placeholders = String::new();
+            for (index, id) in chunk.iter().enumerate() {
+                if index > 0 {
+                    placeholders.push_str(", ");
+                }
+                let idx = params.len() + 1;
+                params.push(Value::Text((*id).to_owned()));
+                let _ = write!(placeholders, "?{idx}");
+            }
+            let end_idx = params.len() + 1;
+            params.push(end_value.clone());
+            let sql = format!(
+                "{cte}
+                SELECT m.message_id, m.message_ordinal
+                FROM seg
+                CROSS JOIN main.entries m INDEXED BY entries_message_id
+                  ON m.conversation_id = seg.conv_id
+                 AND m.message_id IN ({placeholders})
+                WHERE m.id <= seg.entry_through
+                  AND m.message_ordinal IS NOT NULL
+                  AND m.message_ordinal <= ?{end_idx}"
+            );
+            let mut statement = tx.prepare(&sql).map_err(|error| {
+                sqlite_error(&error, format!("prepare history ordinal lookup: {error}"))
+            })?;
+            let rows = statement
+                .query_map(params_from_iter(params), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(|error| {
+                    sqlite_error(&error, format!("query history ordinal lookup: {error}"))
+                })?;
+            for row in rows {
+                let (msg_id, ordinal) = row.map_err(|error| {
+                    sqlite_error(&error, format!("read history ordinal lookup row: {error}"))
+                })?;
+                let ordinal = nonnegative(ordinal, "history lookup ordinal")?;
+                if ordinal >= 1 {
+                    resolved.insert(MessageId::new(msg_id), ordinal);
+                }
+            }
+        }
+        Ok(resolved)
+    })
+}
+
 pub(super) fn read_history_tail(
     store: &SqliteConversationStore,
     scope: &ConversationHistoryScope,
@@ -778,6 +845,12 @@ pub(super) fn read_history_tail(
             retired_partition, ..
         } => retired_partition,
     };
+    if !scope.has_retired_messages() {
+        return Ok(CanonicalHistoryTailPage {
+            status: RetiredTailStatus::EmptyRetiredSet,
+            records: Vec::new(),
+        });
+    }
     let active = active_segments(&scope.segments);
     if count == 0 || active.is_empty() {
         return Ok(CanonicalHistoryTailPage {
@@ -795,15 +868,17 @@ pub(super) fn read_history_tail(
                     .saturating_sub(1)
                     .min(scope.readable_end_ordinal);
                 if hi == 0 {
-                    Vec::new()
-                } else {
-                    let limit = i64::try_from(count)
-                        .map_err(|_| storage("history tail limit is not representable"))?;
-                    let mut descending =
-                        query_records_in_range(tx, scope, &active, 1, hi, "DESC", Some(limit))?;
-                    descending.reverse();
-                    descending
+                    return Ok(CanonicalHistoryTailPage {
+                        status: RetiredTailStatus::EmptyRetiredSet,
+                        records: Vec::new(),
+                    });
                 }
+                let limit = i64::try_from(count)
+                    .map_err(|_| storage("history tail limit is not representable"))?;
+                let mut descending =
+                    query_records_in_range(tx, scope, &active, 1, hi, "DESC", Some(limit))?;
+                descending.reverse();
+                descending
             }
             RetiredPartition::NonContiguous {
                 base_frontier,

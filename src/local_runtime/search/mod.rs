@@ -3,6 +3,7 @@
 //! All SQLite handles and query internals stay private inside the `store`
 //! module. Public callers interact strictly through rustX domain types.
 
+mod backend;
 pub mod extract;
 pub mod query;
 mod store;
@@ -10,6 +11,7 @@ pub mod sync;
 pub mod text;
 pub mod types;
 
+pub use backend::SessionSearchBackend;
 pub use extract::{
     excluded_recall_tool_occurrence, extract_documents, is_recall_tool, redact_secrets,
 };
@@ -27,11 +29,13 @@ pub use text::{
 };
 pub use types::{
     BackfillBatchConfig, BackfillPassReport, BatchApplyOutcome, CatchUpBudget, CatchUpOutcome,
-    CatchUpStatus, ConversationSearchScope, CrossSessionSearchScope, CursorState, DocumentPartKind,
-    ExtractedSearchDocument, HighlightSpan, IndexBatch, IndexRevision, LineageEdge,
-    LineageVisibility, QueryPolicy, RankingMode, ResolvedSourceHit, RetirementFilter,
-    RewindOutcome, SearchError, SearchExcerpt, SearchHit, SearchMessageRole, SearchPage,
-    SearchQueryRequest, SearchScope, TermFrequencyReport, ToolOccurrenceAnchor,
+    CatchUpStatus, ConversationSearchScope, CrossSessionSearchScope, CursorState,
+    DEFAULT_PRECHECK_RARE_MAX_MESSAGES, DocumentPartKind, ExtractedSearchDocument, HighlightSpan,
+    IndexBatch, IndexRevision, LineageCoverage, LineageEdge, LineageVisibility,
+    PrecheckCandidateRow, PrecheckTermLookup, PrecheckTermMatch, QueryPolicy, RankingMode,
+    ResolvedSourceHit, RetirementFilter, RewindOutcome, SearchError, SearchExcerpt, SearchHit,
+    SearchMessageRole, SearchPage, SearchQueryRequest, SearchScope, TermFrequencyReport,
+    ToolOccurrenceAnchor,
 };
 
 #[cfg(test)]
