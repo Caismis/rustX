@@ -178,7 +178,9 @@ const moduleBySection: Record<RuntimeClientStatusSection['type'], AgentStatusMod
 };
 
 export function agentStatusModules(status: AgentStatusView) {
-  return [...new Set(status.sections.map(section => moduleBySection[section.type]))];
+  const modules = new Map<AgentStatusModuleId, RuntimeClientStatusSection[]>();
+  for (const section of status.sections) append(modules, moduleBySection[section.type], section);
+  return modules;
 }
 
 /** One typed section reduced to presentation values. `kind` mirrors the runtime's
@@ -194,8 +196,8 @@ export interface AgentStatusFacet {
 const VALUE_LIMIT = 64;
 const DETAIL_LIMIT = 160;
 
-export function agentStatusFacets(tx: Translate, status: AgentStatusView): AgentStatusFacet[] {
-  return status.sections.flatMap(section => { const facet = facetOf(tx, section); return facet ? [facet] : []; });
+export function agentStatusFacets(tx: Translate, sections: readonly RuntimeClientStatusSection[]): AgentStatusFacet[] {
+  return sections.flatMap(section => { const facet = facetOf(tx, section); return facet ? [facet] : []; });
 }
 
 function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatusFacet | undefined {

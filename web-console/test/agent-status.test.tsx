@@ -121,18 +121,27 @@ describe('single-anchor Agent Status placement', () => {
   it('names the injection source and reveals the original model input and reasons', () => {
     const ui = render(<AgentTranscript snapshot={withTranscript(CONVERSATION(), [status('s1', fresh('u1'), [todoSection('Ship the dock'), { type: 'background_executions', evidence: { jobs: [], delegates: [] }, executions: [{ job_id: 'e1', tool_name: 'bash', state: 'running' }], omitted_count: 1 }])])} />);
     const note = screen.getByRole('note', { name: 'Agent Status' });
-    const toggle = within(note).getByRole('button', { expanded: false });
-    expect(within(toggle).getByText('Context injection')).toBeTruthy();
-    expect(within(toggle).getByText('todo · background')).toBeTruthy();
+    const toggles = within(note).getAllByRole('button', { expanded: false });
+    expect(toggles).toHaveLength(2);
+    const [todo, background] = toggles;
+    expect(within(todo).getByText('todo')).toBeTruthy();
+    expect(within(background).getByText('background')).toBeTruthy();
     expect(ui.container.textContent).not.toContain('rendered prose');
-    fireEvent.click(toggle);
+    fireEvent.click(todo);
+    expect(note.textContent).toContain('Doing Ship the dock');
+    expect(note.textContent).not.toContain('bash');
+    fireEvent.click(background);
     const sections = [...note.querySelectorAll('[data-status-section]')].map(node => node.getAttribute('data-status-section'));
     expect(sections).toEqual(['todo', 'background_executions']);
     expect(note.textContent).toContain('Doing Ship the dock');
     expect(note.textContent).toContain('bash · running');
     expect(note.textContent).toContain('… and 1 more');
     expect(note.textContent).toContain('Todo progress is stale');
-    expect(note.textContent).toContain('<status id="s1">rendered prose s1</status>');
+    fireEvent.click(todo);
+    expect(note.textContent).not.toContain('Doing Ship the dock');
+    expect(background.getAttribute('aria-expanded')).toBe('true');
+    expect(note.textContent).toContain('bash · running');
+    expect(note.textContent).not.toContain('rendered prose');
   });
 
   it('names code mode even when the composition has no task or time details', () => {
@@ -256,7 +265,7 @@ it('background Agent Status translates every lifecycle label while preserving ex
     const composition = status('status-native', fresh('u1'), [{ type: 'background_executions', evidence: { jobs: [], delegates: [] }, executions: [{ job_id: 'e-native', tool_name: tool, state }], omitted_count: 0 }]);
     const before = structuredClone(composition);
     for (const [index, locale] of (['en', 'zh'] as const).entries()) {
-      expect(agentStatusFacets(translator(locale), composition)[0].values).toEqual([`${tool} · ${labels[state][index]}`]);
+      expect(agentStatusFacets(translator(locale), composition.sections)[0].values).toEqual([`${tool} · ${labels[state][index]}`]);
     }
     expect(composition).toEqual(before);
   }
@@ -313,12 +322,12 @@ it('shows coalesced evidence at capture time and distinguishes a waiting child f
       ],
     },
   }]);
-  expect(agentStatusFacets(translator('en'), composition)[0].values).toEqual([
+  expect(agentStatusFacets(translator('en'), composition.sections)[0].values).toEqual([
     'Agent 2 · waiting for input · Build',
     '#101 · bash · running · 12 min elapsed · no output for 5 min · measured progress unchanged for 8 min',
     'Agent 1 · active · Research',
   ]);
-  expect(agentStatusFacets(translator('zh'), composition)[0].values).toEqual([
+  expect(agentStatusFacets(translator('zh'), composition.sections)[0].values).toEqual([
     '智能体 2 · 等待输入 · Build',
     '#101 · bash · 运行中 · 已运行 12 分钟 · 已有 5 分钟无输出 · 实测进度已有 8 分钟未变化',
     '智能体 1 · 活跃 · Research',

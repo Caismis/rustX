@@ -349,7 +349,7 @@
         "react"
       ],
       "upstream_sha256": "bb87019d9291d93af6e69ed02ca4f47f040272244af0d023112ec565be9e3427",
-      "local_sha256": "9e8bd88275099c85d0847ad69fe642f13eb171d89760b5b6fc4d15a5c90aaa05"
+      "local_sha256": "f283f30d7e939ed404062969126f783d190e7acbdc0523effb09168bfd7d263b"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -3170,7 +3170,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "c2b03348c45e3bcad9eb3342cdb588a61945deff84f0ade43eb57afa6cc0a208"
+      "local_sha256": "fbdee509d1c3d974526470f1199ff6b34c8658df9be5ee3cb2fabef598582095"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
