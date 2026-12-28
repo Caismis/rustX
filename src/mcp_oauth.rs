@@ -668,13 +668,15 @@ async fn prepare(
     let addr = listener.local_addr().map_err(|_| Outcome::Failed)?;
     let mut request = AuthorizationRequest::new(format!("http://{addr}/callback"))
         .with_client_name("rustX")
-        .with_client_metadata_url(CLIENT_METADATA_URL)
         .with_initial_scope_selection();
     if !scopes.is_empty() {
         request = request.with_scopes(scopes);
     }
     if let Some(id) = client_id {
         request = request.with_preregistered_client(id);
+    } else if metadata.registration_endpoint.is_none() {
+        // rmcp prefers a metadata URL even when the provider can register this exact callback.
+        request = request.with_client_metadata_url(CLIENT_METADATA_URL);
     }
     let session = AuthorizationSession::new(manager, request)
         .await

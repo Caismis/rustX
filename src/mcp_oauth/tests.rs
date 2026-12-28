@@ -46,10 +46,9 @@ async fn provider_with_gates(
     let document = json!({"resource":resource,"authorization_servers":[base]});
     let mut metadata = json!({"issuer":base,"authorization_endpoint":format!("{base}/authorize"),
         "token_endpoint":format!("{base}/token"),"registration_endpoint":format!("{base}/register"),
-        "revocation_endpoint":format!("{base}/revoke"),"response_types_supported":["code"],
+        "client_id_metadata_document_supported":true,"revocation_endpoint":format!("{base}/revoke"),"response_types_supported":["code"],
         "code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"]});
     if incremental {
-        metadata["client_id_metadata_document_supported"] = json!(true);
         metadata
             .as_object_mut()
             .unwrap()
@@ -186,6 +185,24 @@ async fn expire(grant: &Grant) {
     saved.as_mut().unwrap().credentials.token_received_at = Some(1);
     account.commit(saved, false).await.unwrap();
 }
+#[tokio::test]
+async fn dual_mode_provider_registers_the_loopback_client() {
+    let home = private_home();
+    let (url, _) = provider().await;
+    let target = grant(home.path(), &url);
+    authorize(&target, true).await;
+    let saved = target
+        .account()
+        .await
+        .unwrap()
+        .load()
+        .await
+        .unwrap()
+        .1
+        .unwrap();
+    assert_eq!(saved.credentials.client_id, "rustx-test");
+}
+
 #[tokio::test]
 async fn loopback_and_pasted_login_restart_rotation_rejection_and_revocation() {
     let home = private_home();

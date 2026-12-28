@@ -39,10 +39,13 @@ The same recovery applies to calls initiated from the terminal.
 
 ## Client registration
 
-An explicit public client ID takes priority. When the authorization server
-advertises `client_id_metadata_document_supported`, rustX uses
+An explicit public client ID takes priority. Otherwise rustX uses dynamic
+registration when the provider advertises a registration endpoint. This
+registers the exact loopback callback without requiring the provider to
+fetch a hosted document. If only `client_id_metadata_document_supported`
+is advertised, rustX uses
 [its public client metadata](https://caismis.github.io/rustX/oauth/client.json)
-as the client ID. Otherwise it uses dynamic registration when advertised.
+as the client ID. This requires the document to be publicly available.
 If neither is available, supply a public client ID from the provider.
 If the provider advertises token endpoint authentication methods, it must
 include `none` for public clients.
