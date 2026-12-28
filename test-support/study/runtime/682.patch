@@ -1,0 +1,12 @@
+--- a/crates/execution-client/src/watch/config.rs
++++ b/crates/execution-client/src/watch/config.rs
+@@ -792,9 +792,6 @@
+                             ?mode,
+                             "failed to register native configuration watch"
+                         );
+-                        if !self.installed.contains_key(path) && mode == RecursiveMode::Recursive {
+-                            should_wake |= self.rollback_partial_recursive_watch(path);
+-                        }
+                         (false, should_wake)
+                     }
+                 }

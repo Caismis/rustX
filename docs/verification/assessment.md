@@ -1,8 +1,12 @@
 # Final assessment for [#757](https://github.com/Caismis/rustX/issues/757)
 
-The [baseline](baseline.md) and [comparison](comparison.md) support retaining the new stale-reference check. The original Goal owner suite accepted that fault on both production revisions. All four targeted faults detected by the original owner suites still failed as expected. Both reproducible historical faults remained detectable. The header mutation did not establish body loss. No hand-written check was retired, so the combined and consolidated suites are identical.
+Keep the hand-written regressions. The [public comparison](comparison.md) found no loss and no additional detection on the scorable historical pairs. Removing fix-derived expectations from both suites left both unable to distinguish the scored faults. The original Goal owner suite also accepted an intentionally stale revision. The new reference enumeration rejected it. All four other targeted mutations remained detectable. No hand-written example was retired by this PR, so the combined and consolidated suites coincide.
 
-The independent study remains open. The current results cannot establish an improvement in independent detection or false confidence. There is no matched evidence yet for the 60% scenario, 30% churn or 20% verification-token targets, the share completed by V2, median cost or flakiness. Keep the [proposed allocation](baseline.md#independent-sample-and-proposed-study-budget) separate from reported results.
+[Baseline](baseline.md) · [Manifest and exclusions](../../test-support/study/cases.tsv) · [Screening log](../../test-support/study/history.tsv) · [Replay commands](../../test-support/study/README.md) · [Per-family checks](../../test-support/study/results/history.json) · [Omission matrix](../../test-support/study/results/omissions.json) · [Revisions and hashes](../../test-support/study/results/scope.json)
+
+The [public experiments](comparison.md#public-contribution-experiments) also show which checks overlap. The image intersection property and Verus both caught an enlarged token budget. The supervisor's ordinary signal and cancellation tests missed a split child gate that Loom caught twice. The client examples and fast-check both observed a duplicated notification. These outcomes apply to their individual test selections.
+
+The [independent study](baseline.md#independent-sample-and-proposed-study-budget) remains open under [#757](https://github.com/Caismis/rustX/issues/757). The public evidence cannot establish independent detection, false confidence, the 60% scenario, 30% churn or 20% verification-token targets, or the share completed by V2. [Cost measurements](costs.md) cover selected local commands and individual CI runs. The evidence does not establish unchanged CI medians or flaky rates.
 
 ## Review by module
 
@@ -32,7 +36,7 @@ The entries follow the [approved matrix](https://github.com/Caismis/rustX/blob/8
 | MCP transport | Two reconnects, four schema combinations and observed dispatch counts. |
 | Code Mode and replay | Every scalar cut in a console record, adjacent incorrect offsets, truncation and existing replay witnesses. |
 | Execution transport | Real replacement pair, late predecessor close, dispatch and confirmation. Lane identity matters even with equal generation. |
-| Files and workspace | Replacement between reads, including identical bytes, and injected failure after each prefix. |
+| Files and workspace | Replacement between reads, including identical bytes, and injected failure after each prefix. The [Linux replay](../../test-support/study/runtime/README.md#why-the-fourth-wait-timed-out) shows that a replacement directory can miss recursive watch registration. |
 | Skills and extensions | Both competing reload orders, held leases and removal. Existing plugin refresh tests cover removed installations. |
 | App Server and client | Generated request IDs, detachment and reinitialization through both conformance drivers. |
 | Numeric protocol | Binary64 and exact integer representations compared across Rust and TypeScript, including negative zero. |
@@ -59,12 +63,23 @@ python3 test-support/verify_loom.py
 bash test-support/verify_verus.sh
 ```
 
-The runner checks 27 paired models and their mutation controls. Fleet adds two standalone models. FULL requires 106 root witnesses in the runnable inventories and three passing member tests. The eight native histories matched their respective models. Each altered history failed at the expected prefix. These observations cover the recorded paths only.
+The runner checks 27 paired models and their mutation controls. Fleet adds two standalone models. FULL requires 141 root witnesses in the runnable inventories and three passing member tests. The eight native histories matched their respective models. Each altered history failed at the expected prefix. These observations cover the recorded paths only.
 
 Verus reported 11 verified items in `rustx-types` and six in `rustx`. The five groups cover retry selection and counters, Goal continuation and revision, workflow charges, context coordinates and cursor arithmetic, and image and response budgets. The reviewer must still check the external type specifications, caller preconditions and I/O. Loom exercises the production synchronization paths in a separate build. It cannot check OS-level cleanup.
 
 ## Merge and cost evidence
 
-`Merge verification` requires the selected jobs on the reviewed head. FULL adds production proofs, schedules and traces, and includes the Fleet runner in formal verification. FAST retains its scoped client checks. [Scheduled fuzzing](../../.github/workflows/fuzz.yml) budgets 900 seconds per target for five targets, excluding setup and compilation. That is a configured limit. Actual search cost and yield remain unmeasured.
+`Merge verification` requires the selected jobs on the reviewed head. FULL adds production proofs, schedules and traces, and includes the Fleet runner in formal verification. FAST retains its scoped client checks.
 
-The [historical runs](replay.md) supply a reference point. Record the implementation PR's elapsed time and runner minutes with its exact head after CI finishes. A single run cannot establish a median change. Suspended macOS lanes remain outside the comparison.
+The [scheduled fuzz targets](../../.github/workflows/fuzz.yml) have a separate [search and replay comparison](../../test-support/study/results/fuzz.json). It includes the initial corpus hashes, build times, native regression IDs, toolchain, binary hashes, search counts and injected control. Replaying byte `df` distinguishes the deliberately damaged EOF handler. No scheduled job contributes to the per-PR gate.
+
+Use a fresh checkout per run because libFuzzer grows the corpus in place. The run used Linux x86-64, nightly `69d1f356e`, cargo-fuzz 0.13.2 and the 11 committed seeds.
+
+```sh
+cargo +nightly fuzz build
+for target in incremental_utf8 code_mode_wire execution_protocol text_edits model_response; do
+  cargo +nightly fuzz run "$target" -- -max_len=4096 -max_total_time=900 -seed=757
+done
+```
+
+See [observed CI and local process costs](costs.md) and the [historical runs](replay.md). Suspended macOS lanes remain outside the comparison.

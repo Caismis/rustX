@@ -1,0 +1,253 @@
+{
+  "attempted": [
+    366,
+    671,
+    672
+  ],
+  "qualified": {
+    "366": true,
+    "671": true,
+    "672": true
+  },
+  "modes": {
+    "retention": {
+      "counts": {
+        "A": 3,
+        "B": 0,
+        "C": 0,
+        "D": 0,
+        "?": 0
+      },
+      "cases": {
+        "366": {
+          "c23cfb615": {
+            "n": 15,
+            "failures": [
+              [
+                "boundary_suites::durable::process_death::conformance::goal350_process_death_after_adoption_interrupt_pauses_without_refund",
+                "boundary_suites::durable::process_death::conformance::goal350_recovered_interrupt_stays_paused_across_a_second_reopen"
+              ],
+              [
+                "boundary_suites::durable::process_death::conformance::goal350_process_death_after_adoption_interrupt_pauses_without_refund",
+                "boundary_suites::durable::process_death::conformance::goal350_recovered_interrupt_stays_paused_across_a_second_reopen"
+              ]
+            ],
+            "gaps": []
+          },
+          "da5a43e83": {
+            "n": 19,
+            "failures": [
+              [
+                "boundary_suites::durable::process_death::conformance::goal350_process_death_after_adoption_interrupt_pauses_without_refund",
+                "boundary_suites::durable::process_death::conformance::goal350_recovered_interrupt_stays_paused_across_a_second_reopen"
+              ],
+              [
+                "boundary_suites::durable::process_death::conformance::goal350_process_death_after_adoption_interrupt_pauses_without_refund",
+                "boundary_suites::durable::process_death::conformance::goal350_recovered_interrupt_stays_paused_across_a_second_reopen"
+              ]
+            ],
+            "gaps": []
+          },
+          "class": "A"
+        },
+        "671": {
+          "c23cfb615": {
+            "n": 16,
+            "failures": [
+              [
+                "local_runtime::session_runtime_manager::tests::protocol::history::durable_trace_reads_survive_cache_replacement_and_mutation_advance"
+              ],
+              [
+                "local_runtime::session_runtime_manager::tests::protocol::history::durable_trace_reads_survive_cache_replacement_and_mutation_advance"
+              ]
+            ],
+            "gaps": []
+          },
+          "da5a43e83": {
+            "n": 16,
+            "failures": [
+              [
+                "local_runtime::session_runtime_manager::tests::protocol::history::durable_trace_reads_survive_cache_replacement_and_mutation_advance"
+              ],
+              [
+                "local_runtime::session_runtime_manager::tests::protocol::history::durable_trace_reads_survive_cache_replacement_and_mutation_advance"
+              ]
+            ],
+            "gaps": []
+          },
+          "class": "A"
+        },
+        "672": {
+          "c23cfb615": {
+            "n": 19,
+            "failures": [
+              [
+                "local_runtime::session_runtime_manager::tests::configuration::plugins::new_session_does_not_prepare_a_disabled_plugin_from_the_creation_cache"
+              ],
+              [
+                "local_runtime::session_runtime_manager::tests::configuration::plugins::new_session_does_not_prepare_a_disabled_plugin_from_the_creation_cache"
+              ]
+            ],
+            "gaps": []
+          },
+          "da5a43e83": {
+            "n": 19,
+            "failures": [
+              [
+                "local_runtime::session_runtime_manager::tests::configuration::plugins::new_session_does_not_prepare_a_disabled_plugin_from_the_creation_cache"
+              ],
+              [
+                "local_runtime::session_runtime_manager::tests::configuration::plugins::new_session_does_not_prepare_a_disabled_plugin_from_the_creation_cache"
+              ]
+            ],
+            "gaps": []
+          },
+          "class": "A"
+        }
+      },
+      "retention": [
+        3,
+        3
+      ],
+      "detection": [
+        3,
+        3
+      ]
+    },
+    "discovery": {
+      "counts": {
+        "A": 0,
+        "B": 0,
+        "C": 0,
+        "D": 3,
+        "?": 0
+      },
+      "cases": {
+        "366": {
+          "c23cfb615": {
+            "n": 6,
+            "failures": [
+              [],
+              []
+            ],
+            "gaps": []
+          },
+          "da5a43e83": {
+            "n": 10,
+            "failures": [
+              [],
+              []
+            ],
+            "gaps": []
+          },
+          "class": "D"
+        },
+        "671": {
+          "c23cfb615": {
+            "n": 10,
+            "failures": [
+              [],
+              []
+            ],
+            "gaps": []
+          },
+          "da5a43e83": {
+            "n": 10,
+            "failures": [
+              [],
+              []
+            ],
+            "gaps": []
+          },
+          "class": "D"
+        },
+        "672": {
+          "c23cfb615": {
+            "n": 18,
+            "failures": [
+              [],
+              []
+            ],
+            "gaps": []
+          },
+          "da5a43e83": {
+            "n": 18,
+            "failures": [
+              [],
+              []
+            ],
+            "gaps": []
+          },
+          "class": "D"
+        }
+      },
+      "retention": null,
+      "detection": [
+        0,
+        3
+      ]
+    }
+  },
+  "trace": [
+    {
+      "rep": 1,
+      "state": 0,
+      "capture": "5aca4673342a41dbc7555743ab7a6ffb768483202e50bf00fb4572cea0d64901",
+      "all_rc": 0,
+      "omit_rc": 0,
+      "diagnostic": "GoalLifecycle boundary_suites::durable::process_death::conformance::goal350_process_death_after_adoption_interrupt_pauses_without_refund: matched 6, negative control rejected at 2"
+    },
+    {
+      "rep": 1,
+      "state": 366,
+      "capture": "b5c769bdcaf562a65c0385d997c7820403d7ce4e9397c71735c0d00b830d3272",
+      "all_rc": 1,
+      "omit_rc": 0,
+      "diagnostic": "ValueError: boundary_suites::durable::process_death::conformance::goal350_process_death_after_adoption_interrupt_pauses_without_refund first unmatched prefix 6, projected ['Observe(1) /\\\\ used = 0', \"Commit(0,1) /\\\\ journal'[1].round = 1 /\\\\ journal'[1].round = used + 1 /\\\\ pending' = 1\", \"Adopt /\\\\ running' = 1\", 'Crash', \"Reopen /\\\\ running' = 1 /\\\\ used' = 1\"], foreign interruption"
+    },
+    {
+      "rep": 2,
+      "state": 0,
+      "capture": "29a696862958ac2bcc3ea053af50b8ad7e3e3f7a485309e4f734014fd9ff0e5c",
+      "all_rc": 0,
+      "omit_rc": 0,
+      "diagnostic": "GoalLifecycle boundary_suites::durable::process_death::conformance::goal350_process_death_after_adoption_interrupt_pauses_without_refund: matched 6, negative control rejected at 2"
+    },
+    {
+      "rep": 2,
+      "state": 366,
+      "capture": "621d4c799d38923b85421a0326783d42ffb9b55f76de07f272571ac99ef6a7e9",
+      "all_rc": 1,
+      "omit_rc": 0,
+      "diagnostic": "ValueError: boundary_suites::durable::process_death::conformance::goal350_process_death_after_adoption_interrupt_pauses_without_refund first unmatched prefix 6, projected ['Observe(1) /\\\\ used = 0', \"Commit(0,1) /\\\\ journal'[1].round = 1 /\\\\ journal'[1].round = used + 1 /\\\\ pending' = 1\", \"Adopt /\\\\ running' = 1\", 'Crash', \"Reopen /\\\\ running' = 1 /\\\\ used' = 1\"], foreign interruption"
+    }
+  ],
+  "historical_672": {
+    "parent": [
+      "pass",
+      "pass",
+      "pass",
+      "pass",
+      "pass",
+      "pass",
+      "disabled plugin loaded",
+      "pass",
+      "pass",
+      "pass"
+    ],
+    "fix": [
+      "pass",
+      "pass",
+      "pass",
+      "pass",
+      "pass",
+      "pass",
+      "pass",
+      "pass",
+      "pass",
+      "pass"
+    ],
+    "parent_violations": 1,
+    "intermittent": true
+  }
+}

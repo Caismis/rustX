@@ -2,6 +2,10 @@
 
 The comparison starts at `c23cfb6153eb39eb8e20c12f56977f9170661dad`. The [approved design](https://github.com/Caismis/rustX/blob/8c7131cd76149c17b24aa9fed5138216d25ee37b/docs/verification/rustx-verification-implementation.md) adds four documents to that tree. Keep its production code, tests and merge policy available as the control.
 
+## Public evidence
+
+The [case manifest](../../test-support/study/cases.tsv) records dispositions and exclusions for all 20 nominated PRs. The [screening log](../../test-support/study/history.tsv) retains direct commits. Use the [replay commands](../../test-support/study/README.md) to verify [per-family detections](../../test-support/study/results/history.json), [omissions](../../test-support/study/results/omissions.json) and [source hashes](../../test-support/study/results/scope.json). The [comparison](comparison.md) separates escaped defects, earlier controls and targeted mutations. The [assessment](assessment.md) covers the consolidated suite.
+
 ## Observed protection
 
 The [inventory](inventory.md) reconciles 5,782 contracts, 850 boundary tests and 906 browser passes with their individual reports. It separates ignored and skipped tests and lists the suites without those reports. The [replay](replay.md) reproduces two passing verdicts and a failed scheduled run. A missing result or superseded PR head blocks the merge. The successful Linux FULL run took 37m 31s and 281.33 runner minutes. The earlier FAST run took 21m 22s and 44.13 runner minutes. These samples differ in revision and scope. Neither supplies a median, a repeatability estimate or macOS evidence.

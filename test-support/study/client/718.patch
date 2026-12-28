@@ -1,0 +1,22 @@
+--- a/src/local_runtime/session_runtime_manager/execution.rs
++++ b/src/local_runtime/session_runtime_manager/execution.rs
+@@ -2060,17 +2060,8 @@
+                 if current.same_pair(&lane.lock().expect("context lane")) {
+                     connection.select_context(id)?;
+                 } else {
+-                    if Instant::now() >= deadline {
+-                        return Err(execution_wait_timeout());
+-                    }
+-                    connection.resume_context(id.clone(), self.workspace.clone(), deadline)?;
+-                    self.with_open_dispatch(|| {
+-                        *lane.lock().expect("context lane") = current;
+-                    })
+-                    .ok_or(io::ErrorKind::NotConnected)?;
+-                    if Instant::now() >= deadline {
+-                        return Err(execution_wait_timeout());
+-                    }
++                    return Err(io::Error::new(io::ErrorKind::NotConnected,
++                        "Session execution unavailable: execution context is closed"));
+                 }
+                 dispatch(connection)
+             });

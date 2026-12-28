@@ -1,0 +1,740 @@
+{
+  "sources": {
+    "c23cfb615": {
+      "commit": "c23cfb6153eb39eb8e20c12f56977f9170661dad",
+      "lock": "187d5f1f6adff7d39632ab94e9519f9fe93d608baa01f9bd6a9398fa03873ed5"
+    },
+    "32626e8ef": {
+      "commit": "32626e8efa20f8d1719b22b56aa52b41cdf11f7c",
+      "lock": "187d5f1f6adff7d39632ab94e9519f9fe93d608baa01f9bd6a9398fa03873ed5"
+    },
+    "da5a43e83": {
+      "commit": "da5a43e83d7c779335bc91ecb47fc1db9eca2a0a",
+      "lock": "e4621fc594e087495a5b398cef017a0b7d32a3a8b2cf4ee6f34b4d47c0eab387"
+    },
+    "a775e7094": {
+      "commit": "a775e7094a7664326da1f81861deec704d0baca7",
+      "lock": "ef4d0594cda45aa7da6bb86449c83ea9c2f7d0c58d8043c9cbf39f7fabc9a556"
+    },
+    "9b451f772": {
+      "commit": "9b451f772449dccc88b3ec4c7469169280f07d48",
+      "lock": "7cfbe6a28448b88f76045cb9936cf7403085baabac2802f212b6ebde3e20d1e3"
+    },
+    "49e3e481b": {
+      "commit": "49e3e481bfccdad0aca159d57e40bed9d3b65878",
+      "lock": "7cfbe6a28448b88f76045cb9936cf7403085baabac2802f212b6ebde3e20d1e3"
+    },
+    "a775e7094^": {
+      "commit": "6487224c5e62a0ed0d4ecd6d2ffb824d5b2d9d0a",
+      "lock": "ef4d0594cda45aa7da6bb86449c83ea9c2f7d0c58d8043c9cbf39f7fabc9a556"
+    },
+    "9b451f772^": {
+      "commit": "49e3e481bfccdad0aca159d57e40bed9d3b65878",
+      "lock": "7cfbe6a28448b88f76045cb9936cf7403085baabac2802f212b6ebde3e20d1e3"
+    },
+    "49e3e481b^": {
+      "commit": "1a0b148facef954586067bd8d707d812412435fa",
+      "lock": "7cfbe6a28448b88f76045cb9936cf7403085baabac2802f212b6ebde3e20d1e3"
+    }
+  },
+  "production": {
+    "0": {
+      "src/local_runtime/configuration/application.rs": "8030b18ac4655aa111694846b9d4fd62acb6fed83c00fcb54e3925aa82ff7c4b",
+      "src/app_server/connection/history.rs": "a57d73eb0fd104951177d8cc092d7d0c96c25f3639786e02d61f84210e0b3f6f",
+      "src/runtime/conversation_runtime/bootstrap.rs": "b7e0f669661d1f02e3d4a0d1cfd2ecc263a0e12011dc2f903caa00063e9348d0"
+    },
+    "366": {
+      "src/local_runtime/configuration/application.rs": "8030b18ac4655aa111694846b9d4fd62acb6fed83c00fcb54e3925aa82ff7c4b",
+      "src/app_server/connection/history.rs": "a57d73eb0fd104951177d8cc092d7d0c96c25f3639786e02d61f84210e0b3f6f",
+      "src/runtime/conversation_runtime/bootstrap.rs": "6fa1034659368f5d9f3da7f54718c06cb50c042af9d4edcb6297b9196bff0419"
+    },
+    "671": {
+      "src/local_runtime/configuration/application.rs": "8030b18ac4655aa111694846b9d4fd62acb6fed83c00fcb54e3925aa82ff7c4b",
+      "src/app_server/connection/history.rs": "a97a1b5901f9c511a60585c23a902d9a86bf63a5d6999bed163abd3730fcb3e0",
+      "src/runtime/conversation_runtime/bootstrap.rs": "b7e0f669661d1f02e3d4a0d1cfd2ecc263a0e12011dc2f903caa00063e9348d0"
+    },
+    "672": {
+      "src/local_runtime/configuration/application.rs": "e347276c06a307a6e4c290722bb9bccecc8069283ae18de35cea5068946e2869",
+      "src/app_server/connection/history.rs": "a57d73eb0fd104951177d8cc092d7d0c96c25f3639786e02d61f84210e0b3f6f",
+      "src/runtime/conversation_runtime/bootstrap.rs": "b7e0f669661d1f02e3d4a0d1cfd2ecc263a0e12011dc2f903caa00063e9348d0"
+    }
+  },
+  "paired_sources": {
+    "da5a43e83-0": "4dca823870d9068c260a46973b4e8c67e4145174a194987ea910efc61ed8a992",
+    "c23cfb615-0": "4dca823870d9068c260a46973b4e8c67e4145174a194987ea910efc61ed8a992",
+    "da5a43e83-366": "aaf6399f96273d3be4bcbaef63cc735f0997c5a5578b6a74eb037e71263f2700",
+    "c23cfb615-366": "aaf6399f96273d3be4bcbaef63cc735f0997c5a5578b6a74eb037e71263f2700",
+    "da5a43e83-671": "4e1a7cb002bed8b1ce2bfe064f2facf14cba393e4a8d8801a5c006180be9a893",
+    "da5a43e83-672": "bc4c935c4e80ba29b868cc293c44e1bf23c86fde031328937b7fca62f13eb249"
+  },
+  "files": {
+    "672.patch": "482ea057ce34c0eaa3c6c725c5f68d916bcd0574ec205c7b826abe2a56e0926f",
+    "commands.jsonl.gz": "832fc2e8b4e5601bea82aaae0a94b8e980b30221c612e05e6f4dfd55687f354c",
+    "README.md": "11a7a8afe397230840e6bd4f1b88b947cf0913682369ae38da8a76d5cdb5043f",
+    "content.rs": "146d991657ad85b4b5cd6a019808ac05bd35eb19d9af63bfbc40a217f6cf1ac6",
+    "plugin.rs": "ba1a55f5cd8b2819582244211c90577fd15d693cf114ec1fa2e22b09d7c9e6a5",
+    "child.rs": "249cc78dd84ffdb13fd62d7a9682248ba89bba21580506ef419eb01990bb3674",
+    "results.py": "c74349f60deffc41d8e8478a74338f99f0b5007e4f6ffb579f4c28efb0fb8d60",
+    "inputs.py": "9de439f789eb6137dbdeefd140bcdf18f8f06a0002223d1ebc03ec3f55f01349",
+    "671.patch": "9890e2f36334c775877fd7ef58d98e56ceff02653a2f3459caaa8843c27c60f5",
+    "pack.py": "df014c609c1b0b20e49f7d6898e9489f3cba9c8b7c0240b5cdf82dbaf7b66e1e",
+    "366.patch": "e05961829b51c5741dd6e43dc5e385e7b02ba969b9519b80f23b3663eb63cc64",
+    "goal.rs": "23586676f0ea0178dfc379b090732e05bcf911136f2b3ad28c98a067b810aed9",
+    "companions.py": "c7a9599970026093fe671b7a978f6f7691d1353f45a0c84afc66281c98c2b180",
+    "plan.md": "f4c29272eded6d82650434628c0b348f5fe4a4638a08bc31f4f8084cff582b4c",
+    "score.py": "86a059df12811436db157aab68f351ab42e1a784cac32b47671079c2a84cc4d0",
+    "run.py": "7ed3c89339a0a111bd439ed420f2124a2014f3fbfd81c069aa08bdbd773d6b1e",
+    "ports.py": "bb9b1ea393d4f3a4a6d777bafed7703d486412581f5898527e1e3198ef5f9229",
+    "prior.json": "aa0be88ae1ec12ad83d2bcd20c56b6a1a72a76ea3d71741143b5dbb8756584c5"
+  },
+  "binaries": {
+    "h671-9b451f772^.bin": "36e21730ea4bd53fda8b54e41db8a39f834309c0545af3f0b6dc76a7ad739873",
+    "h366-a775e7094.bin": "8b74f047ed5192d958cd08a5b731fa96ceaac5695b8b5b048bb1d013bce6457b",
+    "h366-a775e7094^.bin": "0550ee51e7193f3fba06194b4b0c940bba24556165de84d36ed5c8a86dbde737",
+    "c23cfb615-0.bin": "f1a4f2b65825618bce7b185933e8b2dc8f8241bda8b299fc5970593e87b411df",
+    "da5a43e83-rustx-durable.bin": "740673c21c90b2c4d86c199059b641da2ac8b94d7a8160ccf79b06cf4c5da233",
+    "da5a43e83-672.bin": "cead3b91490bb5b5e3082e259aec150e42017e66381c9cdc1d6201e1e0d2879a",
+    "h672-49e3e481b^.bin": "098c1656c7146097c1409feceaaecbeaeb86f4962a9336c54c7e5d4dc03f7e15",
+    "interactive-supervisor": "83e347f455f73492818f330f1b4744ac539a972b054b6edd0166ba27b62bbaa5",
+    "da5a43e83-rustx-types.bin": "990aef3fc8bbada12aed2d3367f7ff88f42eda9cc95f5be3b3927e22d01cd6ee",
+    "da5a43e83-671.bin": "923b851d5084bb6febf09af923efc7b23f7df3f65f594921f760b66300092512",
+    "bash-supervisor": "323c424d48aed419726c212a9bf55be55ad5cdab75687c96c7db3fd6b665dd9b",
+    "rustx-code-mode-worker": "5768ae88fcc1cadf5274c0698d56d3943794b71c73a85fdf687d29d440fb1bae",
+    "da5a43e83-0.bin": "9b0fcf4339126d1d774c9995a63f17979016cfebb73af54623eeff5e58d8bee0",
+    "c23cfb615-366.bin": "7a781cc5a8b83a3dd311caad2c87d5ac96c5b4405820da22f89d6038c9fe1fef",
+    "rustx-execution-client": "ca8a10b3d699b4ffe2927d6600bbbe69f0a6fd0497c705006bdf784a5ef63516",
+    "da5a43e83-366.bin": "de2286782ff898554fe368c5d26ffc97695921fe3b5d310d99d7dcca677044d4",
+    "december/h671-9b451f772^.bin": "36e21730ea4bd53fda8b54e41db8a39f834309c0545af3f0b6dc76a7ad739873",
+    "december/h672-49e3e481b^.bin": "098c1656c7146097c1409feceaaecbeaeb86f4962a9336c54c7e5d4dc03f7e15",
+    "december/interactive-supervisor": "af811525b2fb8eea936b83b860be6e5ab489da38d5de2912db56e63bd0b4a099",
+    "december/bash-supervisor": "fab7b7b91a362440fe91da782d5a44ac49b35d2aa76e5609f5b9c2e9cb84f70e",
+    "december/h671-9b451f772.bin": "7deca30f49f7838c2b88a654b6c21d22a6ba07560e5ba01cbbf92d8b492c8886",
+    "december/rustx-code-mode-worker": "914f0dce58fd95496602feaf88f4ab4c8f692d69f94035b65d53c5ec87cfe4d2",
+    "december/rustx-execution-client": "66aacb83b57eec2b2d937e2eefc8e507cde99db2ad9f095d8a21bf25e436f6fd"
+  },
+  "host": "Linux-6.14.0-37-generic-x86_64-with-glibc2.39",
+  "rust": {
+    "h671-9b451f772": [
+      "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+      "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5"
+    ],
+    "h366-a775e7094": [
+      "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+      "rustc 1.98.1 (48a229cea 2026-09-01)\nbinary: rustc\ncommit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\ncommit-date: 2026-09-01\nhost: x86_64-unknown-linux-gnu\nrelease: 1.98.1\nLLVM version: 22.1.8"
+    ],
+    "h671-9b451f772^": [
+      "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+      "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5"
+    ],
+    "h366-a775e7094^": [
+      "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+      "rustc 1.98.1 (48a229cea 2026-09-01)\nbinary: rustc\ncommit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\ncommit-date: 2026-09-01\nhost: x86_64-unknown-linux-gnu\nrelease: 1.98.1\nLLVM version: 22.1.8"
+    ],
+    "h672-49e3e481b^": [
+      "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+      "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5"
+    ],
+    "da5a43e83-0": [
+      "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+      "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5"
+    ]
+  },
+  "python": "3.12.3",
+  "java": "openjdk version \"21.0.13.1\" 2026-11-17\nOpenJDK Runtime Environment (build 21.0.13.1+2-1-24.04.1-Ubuntu)\nOpenJDK 64-Bit Server VM (build 21.0.13.1+2-1-24.04.1-Ubuntu, mixed mode, sharing)",
+  "tlc": "660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8",
+  "jobs": 3,
+  "test_debug": 0,
+  "timeout_s": 1200,
+  "seed": 757,
+  "schedule": [
+    [
+      1,
+      672,
+      "discovery",
+      "da5a43e83",
+      0
+    ],
+    [
+      1,
+      672,
+      "retention",
+      "c23cfb615",
+      0
+    ],
+    [
+      1,
+      366,
+      "retention",
+      "da5a43e83",
+      0
+    ],
+    [
+      1,
+      671,
+      "retention",
+      "da5a43e83",
+      0
+    ],
+    [
+      1,
+      366,
+      "retention",
+      "c23cfb615",
+      366
+    ],
+    [
+      1,
+      672,
+      "retention",
+      "da5a43e83",
+      672
+    ],
+    [
+      1,
+      671,
+      "retention",
+      "da5a43e83",
+      671
+    ],
+    [
+      1,
+      366,
+      "retention",
+      "da5a43e83",
+      366
+    ],
+    [
+      1,
+      366,
+      "discovery",
+      "da5a43e83",
+      366
+    ],
+    [
+      1,
+      366,
+      "retention",
+      "c23cfb615",
+      0
+    ],
+    [
+      1,
+      671,
+      "retention",
+      "c23cfb615",
+      0
+    ],
+    [
+      1,
+      671,
+      "discovery",
+      "da5a43e83",
+      671
+    ],
+    [
+      1,
+      672,
+      "retention",
+      "da5a43e83",
+      0
+    ],
+    [
+      1,
+      672,
+      "discovery",
+      "da5a43e83",
+      672
+    ],
+    [
+      1,
+      366,
+      "discovery",
+      "c23cfb615",
+      0
+    ],
+    [
+      1,
+      672,
+      "discovery",
+      "c23cfb615",
+      672
+    ],
+    [
+      1,
+      671,
+      "discovery",
+      "c23cfb615",
+      671
+    ],
+    [
+      1,
+      671,
+      "retention",
+      "c23cfb615",
+      671
+    ],
+    [
+      1,
+      672,
+      "discovery",
+      "c23cfb615",
+      0
+    ],
+    [
+      1,
+      366,
+      "discovery",
+      "da5a43e83",
+      0
+    ],
+    [
+      1,
+      671,
+      "discovery",
+      "da5a43e83",
+      0
+    ],
+    [
+      1,
+      366,
+      "discovery",
+      "c23cfb615",
+      366
+    ],
+    [
+      1,
+      672,
+      "retention",
+      "c23cfb615",
+      672
+    ],
+    [
+      1,
+      671,
+      "discovery",
+      "c23cfb615",
+      0
+    ],
+    [
+      2,
+      672,
+      "retention",
+      "c23cfb615",
+      0
+    ],
+    [
+      2,
+      671,
+      "retention",
+      "da5a43e83",
+      671
+    ],
+    [
+      2,
+      366,
+      "discovery",
+      "c23cfb615",
+      0
+    ],
+    [
+      2,
+      366,
+      "discovery",
+      "c23cfb615",
+      366
+    ],
+    [
+      2,
+      672,
+      "discovery",
+      "c23cfb615",
+      672
+    ],
+    [
+      2,
+      671,
+      "discovery",
+      "da5a43e83",
+      671
+    ],
+    [
+      2,
+      672,
+      "retention",
+      "da5a43e83",
+      0
+    ],
+    [
+      2,
+      671,
+      "retention",
+      "c23cfb615",
+      0
+    ],
+    [
+      2,
+      366,
+      "discovery",
+      "da5a43e83",
+      366
+    ],
+    [
+      2,
+      366,
+      "retention",
+      "c23cfb615",
+      0
+    ],
+    [
+      2,
+      672,
+      "discovery",
+      "da5a43e83",
+      0
+    ],
+    [
+      2,
+      366,
+      "retention",
+      "da5a43e83",
+      0
+    ],
+    [
+      2,
+      672,
+      "discovery",
+      "c23cfb615",
+      0
+    ],
+    [
+      2,
+      672,
+      "discovery",
+      "da5a43e83",
+      672
+    ],
+    [
+      2,
+      366,
+      "discovery",
+      "da5a43e83",
+      0
+    ],
+    [
+      2,
+      672,
+      "retention",
+      "c23cfb615",
+      672
+    ],
+    [
+      2,
+      671,
+      "discovery",
+      "c23cfb615",
+      0
+    ],
+    [
+      2,
+      672,
+      "retention",
+      "da5a43e83",
+      672
+    ],
+    [
+      2,
+      366,
+      "retention",
+      "da5a43e83",
+      366
+    ],
+    [
+      2,
+      366,
+      "retention",
+      "c23cfb615",
+      366
+    ],
+    [
+      2,
+      671,
+      "retention",
+      "da5a43e83",
+      0
+    ],
+    [
+      2,
+      671,
+      "discovery",
+      "c23cfb615",
+      671
+    ],
+    [
+      2,
+      671,
+      "retention",
+      "c23cfb615",
+      671
+    ],
+    [
+      2,
+      671,
+      "discovery",
+      "da5a43e83",
+      0
+    ]
+  ],
+  "inputs": {
+    "commit": "da5a43e83d7c779335bc91ecb47fc1db9eca2a0a",
+    "production": "e43d4d26956ed543452ff601589c379e8aea780dd42aa4ef50a038eab2960d8e",
+    "production_paths": "4e4c6dc20e063c6bcfbe3c1e87a9f9d96db0d04fc5974b114eaeb4101f947679",
+    "checks": "817041173d46727e0232bb0edca603a932993558965c8002a088a7444e2b809b",
+    "baseline_fixture": "cf376d6482cf0b99fd6229edf457e81097185dfaf452eb16d67b0d1ade9b8932",
+    "dependencies": "8003bd0ab0d76b4e0f52d24e335982ce6ecf571b7b98de9abd654c8552aa57d8",
+    "selection": "838f6d2ef624ebf8a8f9a912d40d4bb0072ce1428b2250ca17f24cdceadb4313",
+    "execution": "9f7d9b94166a5fb7759b1e1a8dac800aa70753e7831db9b41cba8b51310057e3",
+    "schedule": "949a9b7978e8558bd002ee2279cb33e105580e907e1810ddc8e1e2e52c201e4f",
+    "lock": "e4621fc594e087495a5b398cef017a0b7d32a3a8b2cf4ee6f34b4d47c0eab387",
+    "witnesses": "04f59cbd2ceb2cc13dd9b27f01f46a0e48dd0812c7d701cdee6eb6b9f9d3bf76",
+    "inventory": {
+      "672/discovery/combined/0": [
+        "local_runtime::session_runtime_manager::configuration::plugins::plugin_page_checks_the_whole_cut_and_delivers_the_tail",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_bound_client_edits_preserve_unavailable_members",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_failed_import_and_lost_response_reconcile_without_replay",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_four_machine_target_imports_publish_complete_packages",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_global_plugin_projects_components_without_execution_session",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_inactive_or_disconnected_is_unknown",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_list_is_paged_passive_and_session_specific",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_remove_vs_restore_vs_disable",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_saved_pending_applied_and_partial_failure_have_distinct_facts",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_scoped_component_edits_preserve_unrelated_selectors",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_session_patch_preserves_agents_workflows_and_mcp_on_cas",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_source_write_rejects_wrong_client_and_stale_installation",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_force_refresh_advances_an_existing_workspace_pin",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_force_refresh_preserves_scope_authoring",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_inventory_keeps_workflow_dependencies_unprepared",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_reload_reaches_two_bound_session_pins",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_workspace_can_enable_a_user_installation",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plugin_listing_does_not_prepare_missing_dependencies"
+      ],
+      "672/retention/baseline/0": [
+        "local_runtime::session_runtime_manager::configuration::plugins::plugin_page_checks_the_whole_cut_and_delivers_the_tail",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::new_session_does_not_prepare_a_disabled_plugin_from_the_creation_cache",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_bound_client_edits_preserve_unavailable_members",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_failed_import_and_lost_response_reconcile_without_replay",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_four_machine_target_imports_publish_complete_packages",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_global_plugin_projects_components_without_execution_session",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_inactive_or_disconnected_is_unknown",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_list_is_paged_passive_and_session_specific",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_remove_vs_restore_vs_disable",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_saved_pending_applied_and_partial_failure_have_distinct_facts",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_scoped_component_edits_preserve_unrelated_selectors",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_session_patch_preserves_agents_workflows_and_mcp_on_cas",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_source_write_rejects_wrong_client_and_stale_installation",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_force_refresh_advances_an_existing_workspace_pin",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_force_refresh_preserves_scope_authoring",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_inventory_keeps_workflow_dependencies_unprepared",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_reload_reaches_two_bound_session_pins",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_workspace_can_enable_a_user_installation",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plugin_listing_does_not_prepare_missing_dependencies"
+      ],
+      "366/retention/combined/0": [
+        "boundary_suites::durable::process_death::conformance::goal350_process_death_after_adoption_interrupt_pauses_without_refund",
+        "boundary_suites::durable::process_death::conformance::goal350_recovered_human_interrupt_does_not_pause_unrelated_goal",
+        "boundary_suites::durable::process_death::conformance::goal350_recovered_interrupt_stays_paused_across_a_second_reopen",
+        "boundary_suites::durable::process_death::conformance::goal350_recovered_stale_goal_ref_cannot_pause_newer_authority",
+        "boundary_suites::durable::process_death::conformance::goal84_process_death_cannot_split_round_accounting_from_ordinary_pending_work",
+        "scripted_suites::extensions::goal350_background_cancellation_unblocks_goal_without_owning_a_turn",
+        "scripted_suites::extensions::goal350_old_attempt_cannot_pause_newer_goal_authority",
+        "scripted_suites::extensions::goal350_reopen_adopts_already_accepted_round_without_recharging",
+        "scripted_suites::extensions::goal350_settlement_before_interrupt_leaves_active_unchanged",
+        "scripted_suites::extensions::goal351_cancelling_an_unrelated_human_attempt_never_pauses_an_active_goal",
+        "scripted_suites::extensions::goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_attempt"
+      ],
+      "366/retention/combined/rustx-durable": [
+        "recovery::tests::goal350_recovery_correlates_only_the_unanswered_adopted_message",
+        "sqlite::inbox::tests::goal_lifecycle::competing_goal_references_charge_only_the_winning_message",
+        "sqlite::inbox::tests::goal_lifecycle::goal_round_survives_process_death_at_both_commit_boundaries"
+      ],
+      "366/retention/combined/rustx-types": [
+        "goal_lifecycle::tests::budget_and_resume_guards_at_consumption_and_revision_limits",
+        "goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume",
+        "goal_lifecycle::tests::every_mutation_checks_both_parts_of_the_observed_reference",
+        "goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32",
+        "goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit"
+      ],
+      "671/retention/combined/0": [
+        "local_runtime::session_runtime_manager::tests::protocol::history::a_tree_nodes_advertised_history_cut_survives_its_next_turn",
+        "local_runtime::session_runtime_manager::tests::protocol::history::ancestor_lineage_cut_survives_later_turns_on_the_source_version",
+        "local_runtime::session_runtime_manager::tests::protocol::history::completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_retry",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_history_is_readable_before_and_during_runtime_preparation",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_session_operations_never_compose_a_runtime",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded_states",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_trace_reads_survive_cache_replacement_and_mutation_advance",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_trace_security_and_integrity_bounds",
+        "local_runtime::session_runtime_manager::tests::protocol::history::forked_lineage_ancestor_and_local_suffix_remain_readable_after_turns_on_both",
+        "local_runtime::session_runtime_manager::tests::protocol::history::projection_detail_resumes_after_the_last_delivered_activation",
+        "local_runtime::session_runtime_manager::tests::protocol::history::projection_history_and_activation_fork_cross_native_app_server_boundary",
+        "local_runtime::session_runtime_manager::tests::protocol::history::t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_foreign_cut",
+        "local_runtime::session_runtime_manager::tests::protocol::history::t08_t13_t15_editor_and_origin_history_use_finite_native_ledger_identity",
+        "local_runtime::session_runtime_manager::tests::protocol::history::trace_reads_are_read_only_and_reconnect_repairs_the_same_native_facts",
+        "runtime_client::trace_observation::tests::immutable_history_cut_survives_mutation_advance_preserves_caller_cut_and_rejects_pending",
+        "runtime_client::trace_observation::tests::with_immutable_history_cut_retries_only_when_mutation_revision_advances"
+      ],
+      "366/retention/baseline/0": [
+        "boundary_suites::durable::process_death::conformance::goal350_process_death_after_adoption_interrupt_pauses_without_refund",
+        "boundary_suites::durable::process_death::conformance::goal350_recovered_human_interrupt_does_not_pause_unrelated_goal",
+        "boundary_suites::durable::process_death::conformance::goal350_recovered_interrupt_stays_paused_across_a_second_reopen",
+        "boundary_suites::durable::process_death::conformance::goal350_recovered_stale_goal_ref_cannot_pause_newer_authority",
+        "boundary_suites::durable::process_death::conformance::goal84_process_death_cannot_split_round_accounting_from_ordinary_pending_work",
+        "scripted_suites::extensions::goal350_background_cancellation_unblocks_goal_without_owning_a_turn",
+        "scripted_suites::extensions::goal350_old_attempt_cannot_pause_newer_goal_authority",
+        "scripted_suites::extensions::goal350_reopen_adopts_already_accepted_round_without_recharging",
+        "scripted_suites::extensions::goal350_settlement_before_interrupt_leaves_active_unchanged",
+        "scripted_suites::extensions::goal351_cancelling_an_unrelated_human_attempt_never_pauses_an_active_goal",
+        "scripted_suites::extensions::goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_attempt"
+      ],
+      "366/retention/baseline/rustx-durable": [
+        "recovery::tests::goal350_recovery_correlates_only_the_unanswered_adopted_message"
+      ],
+      "366/retention/baseline/rustx-types": [
+        "goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume",
+        "goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32",
+        "goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit"
+      ],
+      "671/retention/baseline/0": [
+        "local_runtime::session_runtime_manager::tests::protocol::history::a_tree_nodes_advertised_history_cut_survives_its_next_turn",
+        "local_runtime::session_runtime_manager::tests::protocol::history::ancestor_lineage_cut_survives_later_turns_on_the_source_version",
+        "local_runtime::session_runtime_manager::tests::protocol::history::completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_retry",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_history_is_readable_before_and_during_runtime_preparation",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_session_operations_never_compose_a_runtime",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded_states",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_trace_reads_survive_cache_replacement_and_mutation_advance",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_trace_security_and_integrity_bounds",
+        "local_runtime::session_runtime_manager::tests::protocol::history::forked_lineage_ancestor_and_local_suffix_remain_readable_after_turns_on_both",
+        "local_runtime::session_runtime_manager::tests::protocol::history::projection_detail_resumes_after_the_last_delivered_activation",
+        "local_runtime::session_runtime_manager::tests::protocol::history::projection_history_and_activation_fork_cross_native_app_server_boundary",
+        "local_runtime::session_runtime_manager::tests::protocol::history::t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_foreign_cut",
+        "local_runtime::session_runtime_manager::tests::protocol::history::t08_t13_t15_editor_and_origin_history_use_finite_native_ledger_identity",
+        "local_runtime::session_runtime_manager::tests::protocol::history::trace_reads_are_read_only_and_reconnect_repairs_the_same_native_facts",
+        "runtime_client::trace_observation::tests::immutable_history_cut_survives_mutation_advance_preserves_caller_cut_and_rejects_pending",
+        "runtime_client::trace_observation::tests::with_immutable_history_cut_retries_only_when_mutation_revision_advances"
+      ],
+      "672/retention/combined/0": [
+        "local_runtime::session_runtime_manager::configuration::plugins::plugin_page_checks_the_whole_cut_and_delivers_the_tail",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::new_session_does_not_prepare_a_disabled_plugin_from_the_creation_cache",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_bound_client_edits_preserve_unavailable_members",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_failed_import_and_lost_response_reconcile_without_replay",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_four_machine_target_imports_publish_complete_packages",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_global_plugin_projects_components_without_execution_session",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_inactive_or_disconnected_is_unknown",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_list_is_paged_passive_and_session_specific",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_remove_vs_restore_vs_disable",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_saved_pending_applied_and_partial_failure_have_distinct_facts",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_scoped_component_edits_preserve_unrelated_selectors",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_session_patch_preserves_agents_workflows_and_mcp_on_cas",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_source_write_rejects_wrong_client_and_stale_installation",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_force_refresh_advances_an_existing_workspace_pin",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_force_refresh_preserves_scope_authoring",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_inventory_keeps_workflow_dependencies_unprepared",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_reload_reaches_two_bound_session_pins",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_workspace_can_enable_a_user_installation",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plugin_listing_does_not_prepare_missing_dependencies"
+      ],
+      "366/discovery/baseline/0": [
+        "boundary_suites::durable::process_death::conformance::goal84_process_death_cannot_split_round_accounting_from_ordinary_pending_work",
+        "scripted_suites::extensions::goal351_cancelling_an_unrelated_human_attempt_never_pauses_an_active_goal",
+        "scripted_suites::extensions::goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_attempt"
+      ],
+      "366/discovery/baseline/rustx-types": [
+        "goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume",
+        "goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32",
+        "goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit"
+      ],
+      "672/discovery/baseline/0": [
+        "local_runtime::session_runtime_manager::configuration::plugins::plugin_page_checks_the_whole_cut_and_delivers_the_tail",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_bound_client_edits_preserve_unavailable_members",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_failed_import_and_lost_response_reconcile_without_replay",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_four_machine_target_imports_publish_complete_packages",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_global_plugin_projects_components_without_execution_session",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_inactive_or_disconnected_is_unknown",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_list_is_paged_passive_and_session_specific",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_remove_vs_restore_vs_disable",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_saved_pending_applied_and_partial_failure_have_distinct_facts",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_scoped_component_edits_preserve_unrelated_selectors",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_session_patch_preserves_agents_workflows_and_mcp_on_cas",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_p4_source_write_rejects_wrong_client_and_stale_installation",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_force_refresh_advances_an_existing_workspace_pin",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_force_refresh_preserves_scope_authoring",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_inventory_keeps_workflow_dependencies_unprepared",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_reload_reaches_two_bound_session_pins",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plug641_review_workspace_can_enable_a_user_installation",
+        "local_runtime::session_runtime_manager::tests::configuration::plugins::plugin_listing_does_not_prepare_missing_dependencies"
+      ],
+      "366/discovery/combined/0": [
+        "boundary_suites::durable::process_death::conformance::goal84_process_death_cannot_split_round_accounting_from_ordinary_pending_work",
+        "scripted_suites::extensions::goal351_cancelling_an_unrelated_human_attempt_never_pauses_an_active_goal",
+        "scripted_suites::extensions::goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_attempt"
+      ],
+      "366/discovery/combined/rustx-durable": [
+        "sqlite::inbox::tests::goal_lifecycle::competing_goal_references_charge_only_the_winning_message",
+        "sqlite::inbox::tests::goal_lifecycle::goal_round_survives_process_death_at_both_commit_boundaries"
+      ],
+      "366/discovery/combined/rustx-types": [
+        "goal_lifecycle::tests::budget_and_resume_guards_at_consumption_and_revision_limits",
+        "goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume",
+        "goal_lifecycle::tests::every_mutation_checks_both_parts_of_the_observed_reference",
+        "goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32",
+        "goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit"
+      ],
+      "671/discovery/combined/0": [
+        "local_runtime::session_runtime_manager::tests::protocol::history::a_tree_nodes_advertised_history_cut_survives_its_next_turn",
+        "local_runtime::session_runtime_manager::tests::protocol::history::ancestor_lineage_cut_survives_later_turns_on_the_source_version",
+        "local_runtime::session_runtime_manager::tests::protocol::history::completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_retry",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_history_is_readable_before_and_during_runtime_preparation",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_session_operations_never_compose_a_runtime",
+        "local_runtime::session_runtime_manager::tests::protocol::history::projection_detail_resumes_after_the_last_delivered_activation",
+        "local_runtime::session_runtime_manager::tests::protocol::history::projection_history_and_activation_fork_cross_native_app_server_boundary",
+        "local_runtime::session_runtime_manager::tests::protocol::history::t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_foreign_cut",
+        "local_runtime::session_runtime_manager::tests::protocol::history::t08_t13_t15_editor_and_origin_history_use_finite_native_ledger_identity",
+        "local_runtime::session_runtime_manager::tests::protocol::history::trace_reads_are_read_only_and_reconnect_repairs_the_same_native_facts"
+      ],
+      "671/discovery/baseline/0": [
+        "local_runtime::session_runtime_manager::tests::protocol::history::a_tree_nodes_advertised_history_cut_survives_its_next_turn",
+        "local_runtime::session_runtime_manager::tests::protocol::history::ancestor_lineage_cut_survives_later_turns_on_the_source_version",
+        "local_runtime::session_runtime_manager::tests::protocol::history::completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_retry",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_history_is_readable_before_and_during_runtime_preparation",
+        "local_runtime::session_runtime_manager::tests::protocol::history::durable_session_operations_never_compose_a_runtime",
+        "local_runtime::session_runtime_manager::tests::protocol::history::projection_detail_resumes_after_the_last_delivered_activation",
+        "local_runtime::session_runtime_manager::tests::protocol::history::projection_history_and_activation_fork_cross_native_app_server_boundary",
+        "local_runtime::session_runtime_manager::tests::protocol::history::t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_foreign_cut",
+        "local_runtime::session_runtime_manager::tests::protocol::history::t08_t13_t15_editor_and_origin_history_use_finite_native_ledger_identity",
+        "local_runtime::session_runtime_manager::tests::protocol::history::trace_reads_are_read_only_and_reconnect_repairs_the_same_native_facts"
+      ]
+    }
+  },
+  "changed": {
+    "commit": true,
+    "production": true,
+    "production_paths": true,
+    "checks": true,
+    "baseline_fixture": true,
+    "dependencies": false,
+    "selection": true,
+    "execution": true,
+    "schedule": false,
+    "lock": false,
+    "witnesses": false
+  },
+  "matching_historical_binaries": [
+    "h366-a775e7094.bin",
+    "h366-a775e7094^.bin",
+    "december/h671-9b451f772^.bin",
+    "december/h672-49e3e481b^.bin",
+    "december/interactive-supervisor",
+    "december/bash-supervisor",
+    "december/h671-9b451f772.bin",
+    "december/rustx-code-mode-worker",
+    "december/rustx-execution-client"
+  ]
+}

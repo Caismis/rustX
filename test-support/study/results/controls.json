@@ -1,0 +1,1364 @@
+[
+ {
+  "id": "dispatch-1",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-execution-server",
+   "--all-features",
+   "late_predecessor_close_preserves_successor_dispatch_and_confirmation",
+   "--",
+   "--nocapture",
+   "--test-threads=1"
+  ],
+  "exit": 0,
+  "seconds": 99.474,
+  "peakKiB": 569608,
+  "logSha256": "ab6a3593721580f10b43120be34ee61a01d35f575198565b983eec273f9626d2",
+  "env": {
+   "RUSTX_TLC_TRACE": "1"
+  },
+  "checks": {},
+  "diagnostics": [
+   "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 135 filtered out; finished in 0.00s"
+  ]
+ },
+ {
+  "id": "projection-1-injected",
+  "command": [
+   "python3",
+   "controls.py",
+   "$OUT/events-1.json",
+   "injected"
+  ],
+  "exit": 1,
+  "seconds": 2.528,
+  "peakKiB": 112788,
+  "logSha256": "4ba370527fbab484390b73221f3aabafe906ce001365cf5574bbfd237f47d45d",
+  "env": {},
+  "checks": {},
+  "diagnostics": [
+   "ValueError: late_predecessor_close_preserves_successor_dispatch_and_confirmation first unmatched prefix 7: ['ReserveData /\\\\ phase = \"reserved\"', \"PairControl /\\\\ owner'.data = 1 /\\\\ owner'.control = 3 /\\\\ owner'.generation = 1\", 'LoseContr"
+  ],
+  "capture": [
+   [
+    "reserve",
+    "Reserved"
+   ],
+   [
+    "pair",
+    [
+     "conn-56471d7cc3008cbecb20f851c84da504",
+     "conn-a2af0ecd0eae7921f6723e508c120472",
+     "1"
+    ]
+   ],
+   [
+    "detach",
+    "conn-a2af0ecd0eae7921f6723e508c120472"
+   ],
+   [
+    "reserve",
+    "Detached"
+   ],
+   [
+    "pair",
+    [
+     "conn-9435f3ee54f27beb181fc4adc0d588c0",
+     "conn-8bd0f8eed4d3a062f36ad7aa32d24f46",
+     "1"
+    ]
+   ],
+   [
+    "close",
+    [
+     "conn-56471d7cc3008cbecb20f851c84da504",
+     "conn-9435f3ee54f27beb181fc4adc0d588c0"
+    ]
+   ],
+   [
+    "dispatch",
+    "conn-9435f3ee54f27beb181fc4adc0d588c0"
+   ],
+   [
+    "closing",
+    "conn-8bd0f8eed4d3a062f36ad7aa32d24f46"
+   ],
+   [
+    "confirm",
+    "conn-8bd0f8eed4d3a062f36ad7aa32d24f46"
+   ]
+  ]
+ },
+ {
+  "id": "projection-1-clean",
+  "command": [
+   "python3",
+   "controls.py",
+   "$OUT/events-1.json",
+   "clean"
+  ],
+  "exit": 0,
+  "seconds": 3.995,
+  "peakKiB": 115744,
+  "logSha256": "405eac537b853e9ce0ef7937689a062a37c4709bfa84b33889d8541c4405e036",
+  "env": {},
+  "checks": {},
+  "diagnostics": [
+   "ExecutionTransport late_predecessor_close_preserves_successor_dispatch_and_confirmation: matched 9, negative control rejected at 9"
+  ],
+  "capture": [
+   [
+    "reserve",
+    "Reserved"
+   ],
+   [
+    "pair",
+    [
+     "conn-56471d7cc3008cbecb20f851c84da504",
+     "conn-a2af0ecd0eae7921f6723e508c120472",
+     "1"
+    ]
+   ],
+   [
+    "detach",
+    "conn-a2af0ecd0eae7921f6723e508c120472"
+   ],
+   [
+    "reserve",
+    "Detached"
+   ],
+   [
+    "pair",
+    [
+     "conn-9435f3ee54f27beb181fc4adc0d588c0",
+     "conn-8bd0f8eed4d3a062f36ad7aa32d24f46",
+     "1"
+    ]
+   ],
+   [
+    "close",
+    [
+     "conn-56471d7cc3008cbecb20f851c84da504",
+     "conn-9435f3ee54f27beb181fc4adc0d588c0"
+    ]
+   ],
+   [
+    "dispatch",
+    "conn-9435f3ee54f27beb181fc4adc0d588c0"
+   ],
+   [
+    "closing",
+    "conn-8bd0f8eed4d3a062f36ad7aa32d24f46"
+   ],
+   [
+    "confirm",
+    "conn-8bd0f8eed4d3a062f36ad7aa32d24f46"
+   ]
+  ]
+ },
+ {
+  "id": "dispatch-2",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-execution-server",
+   "--all-features",
+   "late_predecessor_close_preserves_successor_dispatch_and_confirmation",
+   "--",
+   "--nocapture",
+   "--test-threads=1"
+  ],
+  "exit": 0,
+  "seconds": 0.517,
+  "peakKiB": 89900,
+  "logSha256": "d14191e5e916a6251819617786d4d86179e193db25cd7416881adef5d95f9738",
+  "env": {
+   "RUSTX_TLC_TRACE": "1"
+  },
+  "checks": {},
+  "diagnostics": [
+   "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 135 filtered out; finished in 0.01s"
+  ]
+ },
+ {
+  "id": "projection-2-injected",
+  "command": [
+   "python3",
+   "controls.py",
+   "$OUT/events-2.json",
+   "injected"
+  ],
+  "exit": 1,
+  "seconds": 2.983,
+  "peakKiB": 115816,
+  "logSha256": "4ba370527fbab484390b73221f3aabafe906ce001365cf5574bbfd237f47d45d",
+  "env": {},
+  "checks": {},
+  "diagnostics": [
+   "ValueError: late_predecessor_close_preserves_successor_dispatch_and_confirmation first unmatched prefix 7: ['ReserveData /\\\\ phase = \"reserved\"', \"PairControl /\\\\ owner'.data = 1 /\\\\ owner'.control = 3 /\\\\ owner'.generation = 1\", 'LoseContr"
+  ],
+  "capture": [
+   [
+    "reserve",
+    "Reserved"
+   ],
+   [
+    "pair",
+    [
+     "conn-1a38dfc8421d5062de869237f2e6d222",
+     "conn-633fea07aed9d9133cc521a80c70056a",
+     "1"
+    ]
+   ],
+   [
+    "detach",
+    "conn-633fea07aed9d9133cc521a80c70056a"
+   ],
+   [
+    "reserve",
+    "Detached"
+   ],
+   [
+    "pair",
+    [
+     "conn-0397bde0eee0995405916c887bd6e3d2",
+     "conn-2d0c30265d3bd907e857bdfa5d63dd37",
+     "1"
+    ]
+   ],
+   [
+    "close",
+    [
+     "conn-1a38dfc8421d5062de869237f2e6d222",
+     "conn-0397bde0eee0995405916c887bd6e3d2"
+    ]
+   ],
+   [
+    "dispatch",
+    "conn-0397bde0eee0995405916c887bd6e3d2"
+   ],
+   [
+    "closing",
+    "conn-2d0c30265d3bd907e857bdfa5d63dd37"
+   ],
+   [
+    "confirm",
+    "conn-2d0c30265d3bd907e857bdfa5d63dd37"
+   ]
+  ]
+ },
+ {
+  "id": "projection-2-clean",
+  "command": [
+   "python3",
+   "controls.py",
+   "$OUT/events-2.json",
+   "clean"
+  ],
+  "exit": 0,
+  "seconds": 4.54,
+  "peakKiB": 114560,
+  "logSha256": "405eac537b853e9ce0ef7937689a062a37c4709bfa84b33889d8541c4405e036",
+  "env": {},
+  "checks": {},
+  "diagnostics": [
+   "ExecutionTransport late_predecessor_close_preserves_successor_dispatch_and_confirmation: matched 9, negative control rejected at 9"
+  ],
+  "capture": [
+   [
+    "reserve",
+    "Reserved"
+   ],
+   [
+    "pair",
+    [
+     "conn-1a38dfc8421d5062de869237f2e6d222",
+     "conn-633fea07aed9d9133cc521a80c70056a",
+     "1"
+    ]
+   ],
+   [
+    "detach",
+    "conn-633fea07aed9d9133cc521a80c70056a"
+   ],
+   [
+    "reserve",
+    "Detached"
+   ],
+   [
+    "pair",
+    [
+     "conn-0397bde0eee0995405916c887bd6e3d2",
+     "conn-2d0c30265d3bd907e857bdfa5d63dd37",
+     "1"
+    ]
+   ],
+   [
+    "close",
+    [
+     "conn-1a38dfc8421d5062de869237f2e6d222",
+     "conn-0397bde0eee0995405916c887bd6e3d2"
+    ]
+   ],
+   [
+    "dispatch",
+    "conn-0397bde0eee0995405916c887bd6e3d2"
+   ],
+   [
+    "closing",
+    "conn-2d0c30265d3bd907e857bdfa5d63dd37"
+   ],
+   [
+    "confirm",
+    "conn-2d0c30265d3bd907e857bdfa5d63dd37"
+   ]
+  ]
+ },
+ {
+  "id": "gate-injected-1-stage",
+  "command": [
+   "python3",
+   "test-support/prepare_native_tests.py",
+   "--",
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-process-supervisor",
+   "--no-run"
+  ],
+  "exit": 0,
+  "seconds": 75.102,
+  "peakKiB": 413732,
+  "logSha256": "ddb2969554c9a5bd93c6ac6da42ec756f24adf511e629f487daf184e68291e22",
+  "env": {},
+  "checks": {},
+  "diagnostics": []
+ },
+ {
+  "id": "gate-injected-1-native",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-process-supervisor",
+   "--",
+   "signal",
+   "cancellation",
+   "--test-threads=1"
+  ],
+  "exit": 0,
+  "seconds": 4.053,
+  "peakKiB": 89736,
+  "logSha256": "0e58b98a77156e4673ba48a4bf16601ec291de192a60c23d1977220e764f1e02",
+  "env": {},
+  "checks": {
+   "bash_supervisor::anchor_reaping_tests::failed_containment_signal_never_reports_terminal": "ok",
+   "interactive_process::interactive_tests::cancellation_at_the_retained_anchor_prevents_interactive_start": "ok",
+   "interactive_process::interactive_tests::injected_signal_failure_escalates_to_containment": "ok",
+   "interactive_supervisor::terminal_signal_tests::abnormal_exit_retires_input_without_reaping_the_containment_anchor": "ok",
+   "interactive_supervisor::terminal_signal_tests::terminal_input_failure_requires_a_retained_exited_owner": "ok",
+   "process_runner::tests::cancellation_before_parent_acknowledgement_never_starts_the_command": "ok",
+   "process_runner::tests::cancellation_safe_frames::empty_and_unknown_frames_remain_protocol_errors": "ok",
+   "process_runner::tests::cancellation_safe_frames::header_and_payload_eof_keep_their_existing_meanings": "ok",
+   "process_runner::tests::cancellation_safe_frames::partial_headers_survive_cancelled_reads": "ok",
+   "process_runner::tests::cancellation_safe_frames::partial_payloads_survive_cancelled_reads": "ok",
+   "process_runner::tests::explicit_cancellation_still_settles_through_the_driver": "ok",
+   "process_runner::tests::parent_acknowledgement_and_ownership_before_cancellation_settle_once": "ok",
+   "supervised_unit::signal_contract_tests::containment_eperm_is_unproven_on_every_platform": "ok",
+   "supervised_unit::signal_contract_tests::containment_other_errors_are_unproven": "ok",
+   "supervised_unit::signal_contract_tests::containment_success_and_esrch_are_contained": "ok",
+   "supervised_unit::signal_contract_tests::eperm_is_never_a_success": "ok",
+   "supervised_unit::signal_contract_tests::group_absence_requires_esrch_even_after_reaping_or_deadline": "ok",
+   "supervised_unit::signal_contract_tests::other_errors_are_explicit_failures": "ok",
+   "supervised_unit::signal_contract_tests::success_and_esrch_are_terminal_no_ops": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 65 filtered out; finished in 3.61s"
+  ]
+ },
+ {
+  "id": "gate-injected-1-loom",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-process-supervisor",
+   "--",
+   "--exact",
+   "signal::loom_parent_cancel_and_child_grant_share_one_gate"
+  ],
+  "exit": 101,
+  "seconds": 78.527,
+  "peakKiB": 413740,
+  "logSha256": "8addb84b5af17705de98ef1466b86189ee34203a2731a4ed7491ea1d13605699",
+  "env": {
+   "RUSTFLAGS": "--cfg rustx_loom"
+  },
+  "checks": {
+   "signal::loom_parent_cancel_and_child_grant_share_one_gate": "aborted"
+  },
+  "diagnostics": [
+   "Causality violation: Concurrent read and write accesses to `UnsafeCell`."
+  ],
+  "source": "71277a2e0b16854e4ef53ff5a14e5dff574b034d0951dbf1fb9aac91a17e2565"
+ },
+ {
+  "id": "gate-injected-2-stage",
+  "command": [
+   "python3",
+   "test-support/prepare_native_tests.py",
+   "--",
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-process-supervisor",
+   "--no-run"
+  ],
+  "exit": 0,
+  "seconds": 0.923,
+  "peakKiB": 90372,
+  "logSha256": "b8c69465e9513435782fe8ad40825676e2b89c0b3d6157738a52b2af2f404343",
+  "env": {},
+  "checks": {},
+  "diagnostics": []
+ },
+ {
+  "id": "gate-injected-2-native",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-process-supervisor",
+   "--",
+   "signal",
+   "cancellation",
+   "--test-threads=1"
+  ],
+  "exit": 0,
+  "seconds": 4.102,
+  "peakKiB": 90164,
+  "logSha256": "155bf5a1848c361634745fee1a8effef01a2249357ed851e3c587803503288c5",
+  "env": {},
+  "checks": {
+   "bash_supervisor::anchor_reaping_tests::failed_containment_signal_never_reports_terminal": "ok",
+   "interactive_process::interactive_tests::cancellation_at_the_retained_anchor_prevents_interactive_start": "ok",
+   "interactive_process::interactive_tests::injected_signal_failure_escalates_to_containment": "ok",
+   "interactive_supervisor::terminal_signal_tests::abnormal_exit_retires_input_without_reaping_the_containment_anchor": "ok",
+   "interactive_supervisor::terminal_signal_tests::terminal_input_failure_requires_a_retained_exited_owner": "ok",
+   "process_runner::tests::cancellation_before_parent_acknowledgement_never_starts_the_command": "ok",
+   "process_runner::tests::cancellation_safe_frames::empty_and_unknown_frames_remain_protocol_errors": "ok",
+   "process_runner::tests::cancellation_safe_frames::header_and_payload_eof_keep_their_existing_meanings": "ok",
+   "process_runner::tests::cancellation_safe_frames::partial_headers_survive_cancelled_reads": "ok",
+   "process_runner::tests::cancellation_safe_frames::partial_payloads_survive_cancelled_reads": "ok",
+   "process_runner::tests::explicit_cancellation_still_settles_through_the_driver": "ok",
+   "process_runner::tests::parent_acknowledgement_and_ownership_before_cancellation_settle_once": "ok",
+   "supervised_unit::signal_contract_tests::containment_eperm_is_unproven_on_every_platform": "ok",
+   "supervised_unit::signal_contract_tests::containment_other_errors_are_unproven": "ok",
+   "supervised_unit::signal_contract_tests::containment_success_and_esrch_are_contained": "ok",
+   "supervised_unit::signal_contract_tests::eperm_is_never_a_success": "ok",
+   "supervised_unit::signal_contract_tests::group_absence_requires_esrch_even_after_reaping_or_deadline": "ok",
+   "supervised_unit::signal_contract_tests::other_errors_are_explicit_failures": "ok",
+   "supervised_unit::signal_contract_tests::success_and_esrch_are_terminal_no_ops": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 65 filtered out; finished in 3.60s"
+  ]
+ },
+ {
+  "id": "gate-injected-2-loom",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-process-supervisor",
+   "--",
+   "--exact",
+   "signal::loom_parent_cancel_and_child_grant_share_one_gate"
+  ],
+  "exit": 101,
+  "seconds": 0.775,
+  "peakKiB": 90476,
+  "logSha256": "7a15ea0da5879d82fe34b83526b46ccbe0a3da15e05b2d92b318e98648b4d5a3",
+  "env": {
+   "RUSTFLAGS": "--cfg rustx_loom"
+  },
+  "checks": {
+   "signal::loom_parent_cancel_and_child_grant_share_one_gate": "aborted"
+  },
+  "diagnostics": [
+   "Causality violation: Concurrent read and write accesses to `UnsafeCell`."
+  ],
+  "source": "71277a2e0b16854e4ef53ff5a14e5dff574b034d0951dbf1fb9aac91a17e2565"
+ },
+ {
+  "id": "gate-clean-1-stage",
+  "command": [
+   "python3",
+   "test-support/prepare_native_tests.py",
+   "--",
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-process-supervisor",
+   "--no-run"
+  ],
+  "exit": 0,
+  "seconds": 3.998,
+  "peakKiB": 268528,
+  "logSha256": "c8eddba81fd98d681e7897066bf7366bf5c14c614cb6abbe57cde2cb6275a28b",
+  "env": {},
+  "checks": {},
+  "diagnostics": []
+ },
+ {
+  "id": "gate-clean-1-native",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-process-supervisor",
+   "--",
+   "signal",
+   "cancellation",
+   "--test-threads=1"
+  ],
+  "exit": 0,
+  "seconds": 3.984,
+  "peakKiB": 89556,
+  "logSha256": "f5788a7faa5d46b9e2ffbf4854c1516830c3eab2574b15262368afe4e2799ba2",
+  "env": {},
+  "checks": {
+   "bash_supervisor::anchor_reaping_tests::failed_containment_signal_never_reports_terminal": "ok",
+   "interactive_process::interactive_tests::cancellation_at_the_retained_anchor_prevents_interactive_start": "ok",
+   "interactive_process::interactive_tests::injected_signal_failure_escalates_to_containment": "ok",
+   "interactive_supervisor::terminal_signal_tests::abnormal_exit_retires_input_without_reaping_the_containment_anchor": "ok",
+   "interactive_supervisor::terminal_signal_tests::terminal_input_failure_requires_a_retained_exited_owner": "ok",
+   "process_runner::tests::cancellation_before_parent_acknowledgement_never_starts_the_command": "ok",
+   "process_runner::tests::cancellation_safe_frames::empty_and_unknown_frames_remain_protocol_errors": "ok",
+   "process_runner::tests::cancellation_safe_frames::header_and_payload_eof_keep_their_existing_meanings": "ok",
+   "process_runner::tests::cancellation_safe_frames::partial_headers_survive_cancelled_reads": "ok",
+   "process_runner::tests::cancellation_safe_frames::partial_payloads_survive_cancelled_reads": "ok",
+   "process_runner::tests::explicit_cancellation_still_settles_through_the_driver": "ok",
+   "process_runner::tests::parent_acknowledgement_and_ownership_before_cancellation_settle_once": "ok",
+   "supervised_unit::signal_contract_tests::containment_eperm_is_unproven_on_every_platform": "ok",
+   "supervised_unit::signal_contract_tests::containment_other_errors_are_unproven": "ok",
+   "supervised_unit::signal_contract_tests::containment_success_and_esrch_are_contained": "ok",
+   "supervised_unit::signal_contract_tests::eperm_is_never_a_success": "ok",
+   "supervised_unit::signal_contract_tests::group_absence_requires_esrch_even_after_reaping_or_deadline": "ok",
+   "supervised_unit::signal_contract_tests::other_errors_are_explicit_failures": "ok",
+   "supervised_unit::signal_contract_tests::success_and_esrch_are_terminal_no_ops": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 65 filtered out; finished in 3.58s"
+  ]
+ },
+ {
+  "id": "gate-clean-1-loom",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-process-supervisor",
+   "--",
+   "--exact",
+   "signal::loom_parent_cancel_and_child_grant_share_one_gate"
+  ],
+  "exit": 0,
+  "seconds": 2.377,
+  "peakKiB": 313676,
+  "logSha256": "8d1d13b9545b058fff442e426fdaaddf3fd00a35fefac41a22da49aedd031cf1",
+  "env": {
+   "RUSTFLAGS": "--cfg rustx_loom"
+  },
+  "checks": {
+   "signal::loom_parent_cancel_and_child_grant_share_one_gate": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 84 filtered out; finished in 0.01s"
+  ],
+  "source": "f33373196b5fbbb955f16382bed408c5acb5c59539db17f435f6f93369853aa1"
+ },
+ {
+  "id": "gate-clean-2-stage",
+  "command": [
+   "python3",
+   "test-support/prepare_native_tests.py",
+   "--",
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-process-supervisor",
+   "--no-run"
+  ],
+  "exit": 0,
+  "seconds": 1.172,
+  "peakKiB": 90624,
+  "logSha256": "ec388b258784c39fb9a0e78a77c3699bea2b612230beddb00b05eead1ca04d75",
+  "env": {},
+  "checks": {},
+  "diagnostics": []
+ },
+ {
+  "id": "gate-clean-2-native",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-process-supervisor",
+   "--",
+   "signal",
+   "cancellation",
+   "--test-threads=1"
+  ],
+  "exit": 0,
+  "seconds": 4.54,
+  "peakKiB": 89896,
+  "logSha256": "054bae8e70c565a3a0053bb6a6d08e9a3bb5a26cee76af523f0b3a1bc9584aac",
+  "env": {},
+  "checks": {
+   "bash_supervisor::anchor_reaping_tests::failed_containment_signal_never_reports_terminal": "ok",
+   "interactive_process::interactive_tests::cancellation_at_the_retained_anchor_prevents_interactive_start": "ok",
+   "interactive_process::interactive_tests::injected_signal_failure_escalates_to_containment": "ok",
+   "interactive_supervisor::terminal_signal_tests::abnormal_exit_retires_input_without_reaping_the_containment_anchor": "ok",
+   "interactive_supervisor::terminal_signal_tests::terminal_input_failure_requires_a_retained_exited_owner": "ok",
+   "process_runner::tests::cancellation_before_parent_acknowledgement_never_starts_the_command": "ok",
+   "process_runner::tests::cancellation_safe_frames::empty_and_unknown_frames_remain_protocol_errors": "ok",
+   "process_runner::tests::cancellation_safe_frames::header_and_payload_eof_keep_their_existing_meanings": "ok",
+   "process_runner::tests::cancellation_safe_frames::partial_headers_survive_cancelled_reads": "ok",
+   "process_runner::tests::cancellation_safe_frames::partial_payloads_survive_cancelled_reads": "ok",
+   "process_runner::tests::explicit_cancellation_still_settles_through_the_driver": "ok",
+   "process_runner::tests::parent_acknowledgement_and_ownership_before_cancellation_settle_once": "ok",
+   "supervised_unit::signal_contract_tests::containment_eperm_is_unproven_on_every_platform": "ok",
+   "supervised_unit::signal_contract_tests::containment_other_errors_are_unproven": "ok",
+   "supervised_unit::signal_contract_tests::containment_success_and_esrch_are_contained": "ok",
+   "supervised_unit::signal_contract_tests::eperm_is_never_a_success": "ok",
+   "supervised_unit::signal_contract_tests::group_absence_requires_esrch_even_after_reaping_or_deadline": "ok",
+   "supervised_unit::signal_contract_tests::other_errors_are_explicit_failures": "ok",
+   "supervised_unit::signal_contract_tests::success_and_esrch_are_terminal_no_ops": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 65 filtered out; finished in 4.17s"
+  ]
+ },
+ {
+  "id": "gate-clean-2-loom",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-process-supervisor",
+   "--",
+   "--exact",
+   "signal::loom_parent_cancel_and_child_grant_share_one_gate"
+  ],
+  "exit": 0,
+  "seconds": 0.569,
+  "peakKiB": 89620,
+  "logSha256": "42afb18638bd6c3a5c4034e2d79464643262f1d42bddc63e5f19848dfd13b286",
+  "env": {
+   "RUSTFLAGS": "--cfg rustx_loom"
+  },
+  "checks": {
+   "signal::loom_parent_cancel_and_child_grant_share_one_gate": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 84 filtered out; finished in 0.00s"
+  ],
+  "source": "f33373196b5fbbb955f16382bed408c5acb5c59539db17f435f6f93369853aa1"
+ },
+ {
+  "id": "image-injected-1-native",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-types",
+   "--all-features",
+   "--",
+   "model::images::"
+  ],
+  "exit": 101,
+  "seconds": 563.284,
+  "peakKiB": 1754792,
+  "logSha256": "c05d65ed712a85c94a5a2a6e5f831758617be05579debe85fbe609d814980a68",
+  "env": {},
+  "checks": {
+   "model::images::source::tests::source_limits_precede_decoding_and_animation_is_never_flattened": "ok",
+   "model::images::budget::tests::intersection_takes_each_tighter_limit": "FAILED",
+   "model::images::tests::frozen_owner_reuses_validation_and_restores_only_encoded_bytes": "ok",
+   "model::images::source::tests::jpeg_exif_rotation_is_applied_once_and_only_png_is_frozen": "ok",
+   "model::images::tests::rejects_animation": "ok",
+   "model::images::source::tests::webp_preserves_transparency_and_rejects_truncation_and_oversized_chunks": "ok",
+   "model::images::source::tests::oversized_rgba_png_reencodes_losslessly_when_pixels_fit": "ok",
+   "model::images::tests::validates_complete_snapshot_and_rejects_corruption_truncation_and_limits": "ok",
+   "model::images::source::tests::png_rows_handle_long_and_over_area_sources_without_weakening_snapshot_limits": "ok",
+   "model::images::source::tests::high_entropy_png_reduces_dimensions_to_fit_the_frozen_byte_budget": "ok",
+   "model::images::tests::rejects_decoded_allocation_before_creating_output_buffer": "ok"
+  },
+  "diagnostics": [
+   "minimal failing input: left = ImageRequestBudget {",
+   "test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 401 filtered out; finished in 1.78s"
+  ],
+  "minimum": "left = ImageRequestBudget {\n    max_images: 0,\n    max_base64_bytes: 0,\n    max_pixels: 0,\n    max_tokens: 0,\n}, right = ImageRequestBudget {\n    max_images: 0,\n    max_base64_bytes: 0,\n    max_pixels: 0,\n    max_tokens: 1,\n}"
+ },
+ {
+  "id": "image-injected-1-fixed",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-types",
+   "--all-features",
+   "--",
+   "model::images::",
+   "--skip",
+   "intersection_takes_each_tighter_limit"
+  ],
+  "exit": 0,
+  "seconds": 3.286,
+  "peakKiB": 107504,
+  "logSha256": "7e1495ffe830e6dd073b87b2d2c11ab9b17991bceb02ee295c569ce2ecb93b47",
+  "env": {},
+  "checks": {
+   "model::images::tests::rejects_animation": "ok",
+   "model::images::tests::frozen_owner_reuses_validation_and_restores_only_encoded_bytes": "ok",
+   "model::images::source::tests::source_limits_precede_decoding_and_animation_is_never_flattened": "ok",
+   "model::images::source::tests::webp_preserves_transparency_and_rejects_truncation_and_oversized_chunks": "ok",
+   "model::images::source::tests::jpeg_exif_rotation_is_applied_once_and_only_png_is_frozen": "ok",
+   "model::images::source::tests::oversized_rgba_png_reencodes_losslessly_when_pixels_fit": "ok",
+   "model::images::tests::validates_complete_snapshot_and_rejects_corruption_truncation_and_limits": "ok",
+   "model::images::source::tests::png_rows_handle_long_and_over_area_sources_without_weakening_snapshot_limits": "ok",
+   "model::images::source::tests::high_entropy_png_reduces_dimensions_to_fit_the_frozen_byte_budget": "ok",
+   "model::images::tests::rejects_decoded_allocation_before_creating_output_buffer": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 402 filtered out; finished in 2.22s"
+  ]
+ },
+ {
+  "id": "image-injected-1-proof",
+  "command": [
+   "cargo",
+   "+1.100.1",
+   "verus",
+   "verify",
+   "--fwd-verus-args-to",
+   "roots",
+   "--locked",
+   "-p",
+   "rustx-types",
+   "--features",
+   "rustx-types/vstd",
+   "--lib",
+   "--",
+   "--no-cheating"
+  ],
+  "exit": 101,
+  "seconds": 527.619,
+  "peakKiB": 1624112,
+  "logSha256": "0ebba2f8abdfd2891508282066704ca1b07846a5841f332c27cc4a69b3b69a9e",
+  "env": {
+   "CARGO_TARGET_DIR": "target/verus"
+  },
+  "checks": {},
+  "diagnostics": [
+   "verification results:: 2408 verified, 0 errors",
+   "error: postcondition not satisfied",
+   "verification results:: 10 verified, 1 errors"
+  ],
+  "source": "034cd9262d6c626ec7a039585f676f9591f04824d88afb12f3688e03bd3cfcf4",
+  "obligation": "crates/rustx-types/src/model/images/budget.rs:49:9"
+ },
+ {
+  "id": "image-injected-2-native",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-types",
+   "--all-features",
+   "--",
+   "model::images::"
+  ],
+  "exit": 101,
+  "seconds": 3.283,
+  "peakKiB": 107148,
+  "logSha256": "39adc4f9918e98c60ff2ffd5280eea250323188ec140b31d3fd4a30caf899456",
+  "env": {},
+  "checks": {
+   "model::images::source::tests::jpeg_exif_rotation_is_applied_once_and_only_png_is_frozen": "ok",
+   "model::images::budget::tests::intersection_takes_each_tighter_limit": "FAILED",
+   "model::images::source::tests::source_limits_precede_decoding_and_animation_is_never_flattened": "ok",
+   "model::images::tests::rejects_animation": "ok",
+   "model::images::tests::frozen_owner_reuses_validation_and_restores_only_encoded_bytes": "ok",
+   "model::images::source::tests::webp_preserves_transparency_and_rejects_truncation_and_oversized_chunks": "ok",
+   "model::images::source::tests::oversized_rgba_png_reencodes_losslessly_when_pixels_fit": "ok",
+   "model::images::tests::validates_complete_snapshot_and_rejects_corruption_truncation_and_limits": "ok",
+   "model::images::source::tests::high_entropy_png_reduces_dimensions_to_fit_the_frozen_byte_budget": "ok",
+   "model::images::source::tests::png_rows_handle_long_and_over_area_sources_without_weakening_snapshot_limits": "ok",
+   "model::images::tests::rejects_decoded_allocation_before_creating_output_buffer": "ok"
+  },
+  "diagnostics": [
+   "minimal failing input: left = ImageRequestBudget {",
+   "test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 401 filtered out; finished in 1.85s"
+  ],
+  "minimum": "left = ImageRequestBudget {\n    max_images: 0,\n    max_base64_bytes: 0,\n    max_pixels: 0,\n    max_tokens: 0,\n}, right = ImageRequestBudget {\n    max_images: 0,\n    max_base64_bytes: 0,\n    max_pixels: 0,\n    max_tokens: 1,\n}"
+ },
+ {
+  "id": "image-injected-2-fixed",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-types",
+   "--all-features",
+   "--",
+   "model::images::",
+   "--skip",
+   "intersection_takes_each_tighter_limit"
+  ],
+  "exit": 0,
+  "seconds": 2.733,
+  "peakKiB": 107212,
+  "logSha256": "1883bfbc8742b4deeb0be3ac720d01b8c23c4c678ccc6f394a7ae669faa71f76",
+  "env": {},
+  "checks": {
+   "model::images::source::tests::webp_preserves_transparency_and_rejects_truncation_and_oversized_chunks": "ok",
+   "model::images::tests::frozen_owner_reuses_validation_and_restores_only_encoded_bytes": "ok",
+   "model::images::source::tests::source_limits_precede_decoding_and_animation_is_never_flattened": "ok",
+   "model::images::tests::rejects_animation": "ok",
+   "model::images::source::tests::jpeg_exif_rotation_is_applied_once_and_only_png_is_frozen": "ok",
+   "model::images::source::tests::oversized_rgba_png_reencodes_losslessly_when_pixels_fit": "ok",
+   "model::images::tests::validates_complete_snapshot_and_rejects_corruption_truncation_and_limits": "ok",
+   "model::images::source::tests::png_rows_handle_long_and_over_area_sources_without_weakening_snapshot_limits": "ok",
+   "model::images::source::tests::high_entropy_png_reduces_dimensions_to_fit_the_frozen_byte_budget": "ok",
+   "model::images::tests::rejects_decoded_allocation_before_creating_output_buffer": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 402 filtered out; finished in 2.21s"
+  ]
+ },
+ {
+  "id": "image-injected-2-proof",
+  "command": [
+   "cargo",
+   "+1.100.1",
+   "verus",
+   "verify",
+   "--fwd-verus-args-to",
+   "roots",
+   "--locked",
+   "-p",
+   "rustx-types",
+   "--features",
+   "rustx-types/vstd",
+   "--lib",
+   "--",
+   "--no-cheating"
+  ],
+  "exit": 101,
+  "seconds": 108.252,
+  "peakKiB": 1632896,
+  "logSha256": "c8d740149f8f39d89fe35130393215463ed563bd115b96fa9cba21882a980a65",
+  "env": {
+   "CARGO_TARGET_DIR": "target/verus"
+  },
+  "checks": {},
+  "diagnostics": [
+   "verification results:: 2408 verified, 0 errors",
+   "error: postcondition not satisfied",
+   "verification results:: 10 verified, 1 errors"
+  ],
+  "source": "034cd9262d6c626ec7a039585f676f9591f04824d88afb12f3688e03bd3cfcf4",
+  "obligation": "crates/rustx-types/src/model/images/budget.rs:49:9"
+ },
+ {
+  "id": "image-clean-1-native",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-types",
+   "--all-features",
+   "--",
+   "model::images::"
+  ],
+  "exit": 0,
+  "seconds": 18.469,
+  "peakKiB": 1299164,
+  "logSha256": "744b6e6f68699499e46550294717abe7a4fff586fc4dc43b35ddecb70f5d5e59",
+  "env": {},
+  "checks": {
+   "model::images::source::tests::source_limits_precede_decoding_and_animation_is_never_flattened": "ok",
+   "model::images::source::tests::webp_preserves_transparency_and_rejects_truncation_and_oversized_chunks": "ok",
+   "model::images::source::tests::jpeg_exif_rotation_is_applied_once_and_only_png_is_frozen": "ok",
+   "model::images::tests::frozen_owner_reuses_validation_and_restores_only_encoded_bytes": "ok",
+   "model::images::tests::rejects_animation": "ok",
+   "model::images::budget::tests::intersection_takes_each_tighter_limit": "ok",
+   "model::images::source::tests::oversized_rgba_png_reencodes_losslessly_when_pixels_fit": "ok",
+   "model::images::tests::validates_complete_snapshot_and_rejects_corruption_truncation_and_limits": "ok",
+   "model::images::source::tests::png_rows_handle_long_and_over_area_sources_without_weakening_snapshot_limits": "ok",
+   "model::images::source::tests::high_entropy_png_reduces_dimensions_to_fit_the_frozen_byte_budget": "ok",
+   "model::images::tests::rejects_decoded_allocation_before_creating_output_buffer": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 401 filtered out; finished in 2.03s"
+  ]
+ },
+ {
+  "id": "image-clean-1-fixed",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-types",
+   "--all-features",
+   "--",
+   "model::images::",
+   "--skip",
+   "intersection_takes_each_tighter_limit"
+  ],
+  "exit": 0,
+  "seconds": 2.38,
+  "peakKiB": 107192,
+  "logSha256": "13bdf058c045cb3f35451fc0daf5960c6c7aea051699a83b0657403b0d2f32e7",
+  "env": {},
+  "checks": {
+   "model::images::tests::rejects_animation": "ok",
+   "model::images::source::tests::jpeg_exif_rotation_is_applied_once_and_only_png_is_frozen": "ok",
+   "model::images::source::tests::webp_preserves_transparency_and_rejects_truncation_and_oversized_chunks": "ok",
+   "model::images::source::tests::source_limits_precede_decoding_and_animation_is_never_flattened": "ok",
+   "model::images::tests::frozen_owner_reuses_validation_and_restores_only_encoded_bytes": "ok",
+   "model::images::source::tests::oversized_rgba_png_reencodes_losslessly_when_pixels_fit": "ok",
+   "model::images::tests::validates_complete_snapshot_and_rejects_corruption_truncation_and_limits": "ok",
+   "model::images::source::tests::high_entropy_png_reduces_dimensions_to_fit_the_frozen_byte_budget": "ok",
+   "model::images::source::tests::png_rows_handle_long_and_over_area_sources_without_weakening_snapshot_limits": "ok",
+   "model::images::tests::rejects_decoded_allocation_before_creating_output_buffer": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 402 filtered out; finished in 1.88s"
+  ]
+ },
+ {
+  "id": "image-clean-1-proof",
+  "command": [
+   "cargo",
+   "+1.100.1",
+   "verus",
+   "verify",
+   "--fwd-verus-args-to",
+   "roots",
+   "--locked",
+   "-p",
+   "rustx-types",
+   "--features",
+   "rustx-types/vstd",
+   "--lib",
+   "--",
+   "--no-cheating"
+  ],
+  "exit": 0,
+  "seconds": 120.638,
+  "peakKiB": 1630700,
+  "logSha256": "748927856d12b37e41aaf39f13c56406a4c6d3ee809cce5e7917dc20d8bda0f3",
+  "env": {
+   "CARGO_TARGET_DIR": "target/verus"
+  },
+  "checks": {},
+  "diagnostics": [
+   "verification results:: 2408 verified, 0 errors",
+   "verification results:: 11 verified, 0 errors"
+  ],
+  "source": "927538e6316caf187e0486bbf012e99efebc3197cf54da6d4342f9212fba26c3"
+ },
+ {
+  "id": "image-clean-2-native",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-types",
+   "--all-features",
+   "--",
+   "model::images::"
+  ],
+  "exit": 0,
+  "seconds": 2.336,
+  "peakKiB": 107704,
+  "logSha256": "134c5f69fdb1d239c26fc422d3140362901ad2d6cfd610d9b3e3f89f1c1be028",
+  "env": {},
+  "checks": {
+   "model::images::source::tests::source_limits_precede_decoding_and_animation_is_never_flattened": "ok",
+   "model::images::source::tests::webp_preserves_transparency_and_rejects_truncation_and_oversized_chunks": "ok",
+   "model::images::tests::rejects_animation": "ok",
+   "model::images::tests::frozen_owner_reuses_validation_and_restores_only_encoded_bytes": "ok",
+   "model::images::budget::tests::intersection_takes_each_tighter_limit": "ok",
+   "model::images::source::tests::jpeg_exif_rotation_is_applied_once_and_only_png_is_frozen": "ok",
+   "model::images::source::tests::oversized_rgba_png_reencodes_losslessly_when_pixels_fit": "ok",
+   "model::images::tests::validates_complete_snapshot_and_rejects_corruption_truncation_and_limits": "ok",
+   "model::images::source::tests::png_rows_handle_long_and_over_area_sources_without_weakening_snapshot_limits": "ok",
+   "model::images::source::tests::high_entropy_png_reduces_dimensions_to_fit_the_frozen_byte_budget": "ok",
+   "model::images::tests::rejects_decoded_allocation_before_creating_output_buffer": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 401 filtered out; finished in 1.74s"
+  ]
+ },
+ {
+  "id": "image-clean-2-fixed",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-types",
+   "--all-features",
+   "--",
+   "model::images::",
+   "--skip",
+   "intersection_takes_each_tighter_limit"
+  ],
+  "exit": 0,
+  "seconds": 3.08,
+  "peakKiB": 106888,
+  "logSha256": "f83b8c1ad2b3221989c2b53058d6e7d06041705984e46a4b5c19115062dcf652",
+  "env": {},
+  "checks": {
+   "model::images::tests::frozen_owner_reuses_validation_and_restores_only_encoded_bytes": "ok",
+   "model::images::tests::rejects_animation": "ok",
+   "model::images::source::tests::webp_preserves_transparency_and_rejects_truncation_and_oversized_chunks": "ok",
+   "model::images::source::tests::source_limits_precede_decoding_and_animation_is_never_flattened": "ok",
+   "model::images::source::tests::jpeg_exif_rotation_is_applied_once_and_only_png_is_frozen": "ok",
+   "model::images::source::tests::oversized_rgba_png_reencodes_losslessly_when_pixels_fit": "ok",
+   "model::images::tests::validates_complete_snapshot_and_rejects_corruption_truncation_and_limits": "ok",
+   "model::images::source::tests::high_entropy_png_reduces_dimensions_to_fit_the_frozen_byte_budget": "ok",
+   "model::images::source::tests::png_rows_handle_long_and_over_area_sources_without_weakening_snapshot_limits": "ok",
+   "model::images::tests::rejects_decoded_allocation_before_creating_output_buffer": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 402 filtered out; finished in 2.50s"
+  ]
+ },
+ {
+  "id": "image-clean-2-proof",
+  "command": [
+   "cargo",
+   "+1.100.1",
+   "verus",
+   "verify",
+   "--fwd-verus-args-to",
+   "roots",
+   "--locked",
+   "-p",
+   "rustx-types",
+   "--features",
+   "rustx-types/vstd",
+   "--lib",
+   "--",
+   "--no-cheating"
+  ],
+  "exit": 0,
+  "seconds": 105.691,
+  "peakKiB": 1642420,
+  "logSha256": "80759cff8b74660e92e87a036385ce3b714cce4947d35fb4383f28aec4f65d54",
+  "env": {
+   "CARGO_TARGET_DIR": "target/verus"
+  },
+  "checks": {},
+  "diagnostics": [
+   "verification results:: 2408 verified, 0 errors",
+   "verification results:: 11 verified, 0 errors"
+  ],
+  "source": "927538e6316caf187e0486bbf012e99efebc3197cf54da6d4342f9212fba26c3"
+ },
+ {
+  "id": "charge-injected-1-native",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-types",
+   "--all-features",
+   "--",
+   "model::adapter::response_budget::tests::"
+  ],
+  "exit": 101,
+  "seconds": 14.476,
+  "peakKiB": 1310944,
+  "logSha256": "4fa3bd3c73c4c1812f090c2f6eb949c92000d93cac0be56d226f20e5f6fc7bb4",
+  "env": {},
+  "checks": {
+   "model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure": "ok",
+   "model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing": "FAILED",
+   "model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow": "ok",
+   "model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead": "ok"
+  },
+  "diagnostics": [
+   "test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 408 filtered out; finished in 0.02s"
+  ]
+ },
+ {
+  "id": "charge-injected-1-proof",
+  "command": [
+   "cargo",
+   "+1.100.1",
+   "verus",
+   "verify",
+   "--fwd-verus-args-to",
+   "roots",
+   "--locked",
+   "-p",
+   "rustx-types",
+   "--features",
+   "rustx-types/vstd",
+   "--lib",
+   "--",
+   "--no-cheating"
+  ],
+  "exit": 101,
+  "seconds": 89.106,
+  "peakKiB": 1634124,
+  "logSha256": "5fd28cb8990162648466f7271b2bb192f55a0bee62a6913636c8fbeeb5c24d4e",
+  "env": {
+   "CARGO_TARGET_DIR": "target/verus"
+  },
+  "checks": {},
+  "diagnostics": [
+   "verification results:: 2408 verified, 0 errors",
+   "error: postcondition not satisfied",
+   "verification results:: 10 verified, 1 errors"
+  ],
+  "source": "01e4041aaf8f411282e91824fc64c6086395d438110575c7f91e298add929398",
+  "obligation": "crates/rustx-types/src/model/adapter/response_budget.rs:12:5"
+ },
+ {
+  "id": "charge-injected-2-native",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-types",
+   "--all-features",
+   "--",
+   "model::adapter::response_budget::tests::"
+  ],
+  "exit": 101,
+  "seconds": 2.94,
+  "peakKiB": 107196,
+  "logSha256": "3dceee3d0eb8c9b1d46cda7f95da4f9a68da28868550d67ae6b027c7185c303e",
+  "env": {},
+  "checks": {
+   "model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow": "ok",
+   "model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure": "ok",
+   "model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing": "FAILED",
+   "model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead": "ok"
+  },
+  "diagnostics": [
+   "test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 408 filtered out; finished in 0.02s"
+  ]
+ },
+ {
+  "id": "charge-injected-2-proof",
+  "command": [
+   "cargo",
+   "+1.100.1",
+   "verus",
+   "verify",
+   "--fwd-verus-args-to",
+   "roots",
+   "--locked",
+   "-p",
+   "rustx-types",
+   "--features",
+   "rustx-types/vstd",
+   "--lib",
+   "--",
+   "--no-cheating"
+  ],
+  "exit": 101,
+  "seconds": 98.811,
+  "peakKiB": 1637896,
+  "logSha256": "5fd28cb8990162648466f7271b2bb192f55a0bee62a6913636c8fbeeb5c24d4e",
+  "env": {
+   "CARGO_TARGET_DIR": "target/verus"
+  },
+  "checks": {},
+  "diagnostics": [
+   "verification results:: 2408 verified, 0 errors",
+   "error: postcondition not satisfied",
+   "verification results:: 10 verified, 1 errors"
+  ],
+  "source": "01e4041aaf8f411282e91824fc64c6086395d438110575c7f91e298add929398",
+  "obligation": "crates/rustx-types/src/model/adapter/response_budget.rs:12:5"
+ },
+ {
+  "id": "charge-clean-1-native",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-types",
+   "--all-features",
+   "--",
+   "model::adapter::response_budget::tests::"
+  ],
+  "exit": 0,
+  "seconds": 14.079,
+  "peakKiB": 1299888,
+  "logSha256": "aa5a13dc466d09d9d291b352d82050340a86c300f8e6ec9a7e1486d8438dc297",
+  "env": {},
+  "checks": {
+   "model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing": "ok",
+   "model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure": "ok",
+   "model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow": "ok",
+   "model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 408 filtered out; finished in 0.02s"
+  ]
+ },
+ {
+  "id": "charge-clean-1-proof",
+  "command": [
+   "cargo",
+   "+1.100.1",
+   "verus",
+   "verify",
+   "--fwd-verus-args-to",
+   "roots",
+   "--locked",
+   "-p",
+   "rustx-types",
+   "--features",
+   "rustx-types/vstd",
+   "--lib",
+   "--",
+   "--no-cheating"
+  ],
+  "exit": 0,
+  "seconds": 120.413,
+  "peakKiB": 1630820,
+  "logSha256": "748927856d12b37e41aaf39f13c56406a4c6d3ee809cce5e7917dc20d8bda0f3",
+  "env": {
+   "CARGO_TARGET_DIR": "target/verus"
+  },
+  "checks": {},
+  "diagnostics": [
+   "verification results:: 2408 verified, 0 errors",
+   "verification results:: 11 verified, 0 errors"
+  ],
+  "source": "8a2c792af82b3569ecf970401badc18172a517c0a2fe836513162536cadc7d2f"
+ },
+ {
+  "id": "charge-clean-2-native",
+  "command": [
+   "cargo",
+   "test",
+   "--locked",
+   "--lib",
+   "-p",
+   "rustx-types",
+   "--all-features",
+   "--",
+   "model::adapter::response_budget::tests::"
+  ],
+  "exit": 0,
+  "seconds": 0.519,
+  "peakKiB": 107180,
+  "logSha256": "65c939e27cdddb4fd21494af7897a9a174527406bfb53598428817dfeec950b6",
+  "env": {},
+  "checks": {
+   "model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure": "ok",
+   "model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow": "ok",
+   "model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing": "ok",
+   "model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead": "ok"
+  },
+  "diagnostics": [
+   "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 408 filtered out; finished in 0.02s"
+  ]
+ },
+ {
+  "id": "charge-clean-2-proof",
+  "command": [
+   "cargo",
+   "+1.100.1",
+   "verus",
+   "verify",
+   "--fwd-verus-args-to",
+   "roots",
+   "--locked",
+   "-p",
+   "rustx-types",
+   "--features",
+   "rustx-types/vstd",
+   "--lib",
+   "--",
+   "--no-cheating"
+  ],
+  "exit": 0,
+  "seconds": 108.038,
+  "peakKiB": 1631024,
+  "logSha256": "db4aa964492bf6a2b5bd67d4b9d6e8c0557cee84d0f88aa018eab9c1d16beef2",
+  "env": {
+   "CARGO_TARGET_DIR": "target/verus"
+  },
+  "checks": {},
+  "diagnostics": [
+   "verification results:: 2408 verified, 0 errors",
+   "verification results:: 11 verified, 0 errors"
+  ],
+  "source": "8a2c792af82b3569ecf970401badc18172a517c0a2fe836513162536cadc7d2f"
+ }
+]
