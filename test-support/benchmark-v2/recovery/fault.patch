@@ -1,0 +1,11 @@
+diff --git a/src/local_runtime/subagent_child.rs b/src/local_runtime/subagent_child.rs
+--- a/src/local_runtime/subagent_child.rs
++++ b/src/local_runtime/subagent_child.rs
+@@ -342,6 +342,7 @@
+                 && job_client
+                     .as_ref()
+                     .is_none_or(|client| !client.dispatched())
++                && !handle.parent_lost()
+             {
+                 physical_lease.publish_quiescent().map_err(|error| {
+                     ChildExit::Protocol(format!("publish physical settlement receipt: {error}"))

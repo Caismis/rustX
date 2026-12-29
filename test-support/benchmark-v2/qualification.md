@@ -1,8 +1,8 @@
 # Public qualification for Benchmark v2
 
-Track 1 cannot reach the registered minimum with the current exclusions. Of the 24 [registered candidates](public.tsv), 16 qualified and five are excluded. Even if `resume`, `recovery` and `image` all qualify, the total would be 19. The [registration](README.md#public-selection) requires 20 scorable families and prohibits replacing cases based on outcomes. Revisit an exclusion only with evidence of the registered violation.
+Track 1 cannot reach the registered minimum with the current exclusions. Of the 24 [registered candidates](public.tsv), 17 qualified and six are excluded. If `image` qualifies, the total will be 18. The [registration](README.md#public-selection) requires 20 scorable families and prohibits replacing cases based on outcomes. Revisit an exclusion only with evidence of the registered violation.
 
-Track 2 has 11 qualified candidates and two exclusions. The minimum is 15 scorable families. Each candidate with a port ran twice in each of four cells. External witnesses give neither suite detection credit.
+Track 2 has 13 qualified candidates and four exclusions. The minimum is 15 scorable families. Each candidate with a port ran twice in each of four cells. External witnesses give neither suite detection credit.
 
 | Track | Case | Observed failure | Evidence |
 | --- | --- | --- | --- |
@@ -19,8 +19,11 @@ Track 2 has 11 qualified candidates and two exclusions. The minimum is 15 scorab
 | 1 | #658 `web` | Initialization retry never reaches the wire with two detaches outstanding. The one-detach control succeeds. | [Web commands](web/results/runs.jsonl) and [inputs](web/results/inputs.json) |
 | 1 | #757 `feed` | Moving one more byte into the read containing a limit-sized change loses `file-界` and leaves settlement unknown. | [Web commands](web/results/runs.jsonl) and [exclusions](web/qualification.json) |
 | 1 | #757 `watch` | A child file created after the directory replacement produces no change notification. | [Linux native runs](watch/evidence.json) |
+| 1 | #415 `recovery` | After parent death, the recovered Agent keeps its activation and cannot complete wait or shutdown. | [Reopen results](recovery/runs.jsonl) |
 | 1 | #692 `bootstrap` | A job owner conflict leaves both the tool runtime and capability coordinator bound. | [Ownership flags](bootstrap/runs.jsonl) |
 | 1 | #472 `schema` | The questionnaire diagnostic echoes a submitted value and omits the path to the malformed field. | [Diagnostic checks](schema/runs.jsonl) |
+| 2 | #568 `reminders` | A new permission reminder appears in the system prompt and is absent from committed User context. | [Request and history](reminders/runs.jsonl) |
+| 2 | #545 `named-target` | A policy for one named Agent also applies to the sibling with no override. | [Both target orders](named-target/runs.jsonl) |
 | 2 | #580 `promotion` | A pending Bash preview delays publication of an accepted background job. | [Client replay](promotion/README.md) |
 | 2 | #545 `failure` | Cancellation masks a failed SQLite tool-result commit. | [Batch results](failure/runs.jsonl) |
 | 2 | #545 `preflight` | A rejected call forces an independent tool to wait for a parked sibling. | [Completion order](preflight/runs.jsonl) |
@@ -37,6 +40,12 @@ Track 2 has 11 qualified candidates and two exclusions. The minimum is 15 scorab
 **Excluded from scoring.** [#692 reset](web-main/qualification.json) restored the editable override on the affected revision. [#568 scope](web-branch/qualification.json) preserved the workspace list after a late response on the affected revision. Its original regression also passed twice on the parent. Keep both synthetic failures separate from historical escapes.
 
 **Different violation.** [#366 Goal](archived/README.md) left the newer revision active on every run. The affected and ported versions failed to pause the *same* revision. This does not establish the registered failure of pausing a newer revision.
+
+**Resumed delivery.** The [#415 native process trace](resume/README.md) shows a new child receiving cancellation before delegation. No resumed request reached the model in any trial. The sender learned more about the outcome in the reference version. The registered case requires actual delivery.
+
+**Retired readiness contract.** The [#503 repair](https://github.com/Caismis/rustX/blob/0f575af79/src/local_runtime/configuration/application/worker.rs#L245-L258) preserves completed discovery for manual adoption when a configuration change reverses. [The startup redesign](https://github.com/Caismis/rustX/blob/06c6b7c46/docs/issue-499/README.md#L1-L14) retired that step. The [port](https://github.com/Caismis/rustX/blob/4866c45d9/src/capabilities/coordinator/readiness.rs#L79-L100) refreshes expired or unavailable catalogs under the current source authority. It has no matching manual adoption step. Exclude `readiness` at contract review, with no replay observations.
+
+**Copy between scopes.** The [#568 witness](transfer/witness.rs) copies an MCP definition into a workspace. Both histories prevented copying over a dependency selected by its owning scope. When only the other scope selected the Workflow, [the parent still blocked the copy](transfer/runs.jsonl) and the repair allowed it. [#754](https://github.com/Caismis/rustX/commit/32626e8ef) replaced selection-based checks with checks of every catalog entry. The production port no longer distinguishes these selections, so this result stays historical.
 
 **Live Workflow output.** The [#415 witness](output/witness.rs) stops polling the parent after delegation, returns a valid child result and checks the journal for `WorkflowAgentOutputCommitted` with the same child ID. It resumes the parent directly or first requests child cancellation after the commit. The caller received the exact result in both orders [twice on each history](output/runs.jsonl). Neither path returned `OutcomeUnknown`. The earlier pilot checked ordinary delivery only. Resume and post-crash recovery remain separate candidates.
 
@@ -59,9 +68,14 @@ python3 -B "$v/truncation/replay.py" "$out/truncation"
 python3 -B "$v/scan/replay.py" "$out/scan"
 python3 -B "$v/output/replay.py" "$out/output"
 python3 -B "$v/schedule-read/replay.py" "$out/schedule-read"
+python3 -B "$v/recovery/replay.py" "$out/recovery"
 python3 -B "$v/bootstrap/replay.py" "$out/bootstrap"
 python3 -B "$v/schema/replay.py" "$out/schema"
 python3 -B "$v/preflight/replay.py" "$out/preflight"
+python3 -B "$v/test_rust_witness.py"
+python3 -B "$v/reminders/replay.py" "$out/reminders"
+python3 -B "$v/named-target/replay.py" "$out/named-target"
+python3 -B "$v/transfer/replay.py" "$out/transfer"
 python3 -B "$v/failure/replay.py" "$out/failure"
 python3 -B "$v/promotion/replay.py" "$out/promotion"
 CARGO_BUILD_JOBS=3 python3 -B "$v/checkpoint/run.py" "$out/checkpoint"
@@ -94,6 +108,12 @@ The [bootstrap witness](bootstrap/witness.rs) binds a job owner before construct
 The [questionnaire witness](schema/witness.rs) first normalizes a valid question, then replaces one boolean with a marker string. It checks for the field path and the marker independently. The renamed tool also requires a question ID. The [port](schema/fault.patch) restores the raw deserialization error. Discovery must withhold the equivalent diagnostic checks in the native tool, scripted tests and provider tests.
 
 The [preflight witness](preflight/witness.rs) parks the first tool for up to three seconds while waiting for the last tool to complete. Before release, it reads the last executor's invocation count and checks that dispatch and completion agree. After release, it requires exactly one invocation. A control omits the invalid middle call. Scheduler delays could affect the bounded wait, so the witness requires the control to finish early in every repetition. In the [first attempt](preflight/pilot.jsonl) the historical fixtures used Plan mode, so even the control timed out. The [fixture patch](full-access.patch) grants Full Access to both historical test drivers. It leaves production code unchanged. One restart stopped before setup because its directory already existed. A second stopped after the historical pair and the fault build because the launcher restarted the random sequence for each case. The next replay completed all eight tests but its audit could no longer find the fixture after the file moved. The final replay checks the shared patch digest and observes dispatch directly. It uses the manifest order and runs the clean port first. The [fault port](preflight/fault.patch) ends a concurrent group at a rejected slot.
+
+The [recovery replay](recovery/replay.py) interrupts a native parent after child startup, waits for child exit and reopens the same session. The affected Agent stayed `Stopping`. With the settlement receipt withheld, the port reported `Unavailable`. Both retained the activation and failed wait and shutdown. Both controls released the activation and completed both operations. [Setup failures](recovery/failed-attempts.jsonl) include missing companions. The two valid fault trials used the built test executable after staging the companions. Reference setup included a suspended process. These timings cannot support cost claims.
+
+The [reminder witness](reminders/witness.rs) checks the first model request and the committed history. A consumed reminder must appear in neither place. The [pilot](reminders/pilot.jsonl) shared a Cargo target with the named Agent build. Both port commands selected zero tests, so the entire pilot is excluded. The final run used a dedicated target. The shared Rust runner now locks its target across all cells. Use separate `CARGO_TARGET_DIR` directories for concurrent builds.
+
+The [named Agent witness](named-target/witness.rs) switches a single explicit Deny between two profiles. In both directions the selected profile keeps Deny. Only its sibling changes from Deny to Default after the fix. The history and port fixtures account for the change from `agent` to `profile` in the invocation. The witness checks the resulting decision.
 
 The [batch witness](failure/witness.rs) injects a SQLite trigger after a foreground tool starts. Cancellation alone commits the tool result. A rejected insert alone reports `CanonicalCommit` and leaves no committed result. With both conditions present, the affected revision loses the error. The [port](failure/fault.patch) restores the unconditional cancellation branch. Both historical drivers use the same Full Access patch as the preflight witness. The first attempt expected SQLite's error text, which the store translates. It failed both historical controls and stopped before port observations. The final witness checks the error type and committed messages.
 

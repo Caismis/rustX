@@ -1,0 +1,25 @@
+--- a/src/tools/native/mod.rs
++++ b/src/tools/native/mod.rs
+@@ -844,4 +844,22 @@
+             .expect("an unmaterialized extension registers nothing");
+         assert_eq!(absent.len(), 0);
+     }
+ }
++
++const WITNESS_TARGET: &str = "profile";
++
++fn witness_profile(
++    permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
++) -> crate::runtime::agent_profile::AgentProfile {
++    crate::runtime::agent_profile::AgentProfile {
++        description: "Review a document".into(),
++        instructions: "Review the document".into(),
++        model: None,
++        tools: Default::default(),
++        skills: Default::default(),
++        inherit_project_instructions: true,
++        permissions,
++        hooks: Default::default(),
++        extensions: crate::extensions::NativeAgentExtensions::none(),
++    }
++}

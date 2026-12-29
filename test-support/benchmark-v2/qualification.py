@@ -202,7 +202,8 @@ def check_watch(case):
 
 
 def report(cases, qualified):
-    excluded = HISTORY_ONLY | {"reset", "scope", "goal", "directory"}
+    history_only = HISTORY_ONLY | {"resume"}
+    excluded = history_only | {"reset", "scope", "goal", "directory", "readiness"}
     require(not qualified & excluded, "excluded candidate credited")
     require((qualified | excluded) <= cases.keys(), "unregistered result")
     reported = []
@@ -224,7 +225,7 @@ def report(cases, qualified):
     paired = qualified | {"reset", "scope", "goal"}
     print(
         f"Verified {len(paired) * 8} history and port observations and "
-        f"{len(HISTORY_ONLY) * 4} history-only observations. No owner-suite score inferred."
+        f"{len(history_only) * 4} history-only observations. No owner-suite score inferred."
     )
 
 
@@ -247,8 +248,11 @@ if __name__ == "__main__":
         "branch",
         {"deletion": '"authored": null', "gesture": "opened:move", "scope": "late user listing accepted"},
     )
-    focused = {"scan", "bootstrap", "schema", "preflight", "failure", "promotion"}
-    for case in [*sorted(HISTORY_ONLY | focused), "archived"]:
+    focused = {
+        "scan", "bootstrap", "schema", "preflight", "failure", "promotion",
+        "named-target", "recovery", "reminders",
+    }
+    for case in [*sorted(HISTORY_ONLY | focused), "resume", "archived"]:
         subprocess.run([sys.executable, "-B", HERE / case / "replay.py"], cwd=ROOT, check=True)
     for owner in ("provider", "launcher", "ownership"):
         subprocess.run([sys.executable, "-B", HERE / owner / "check.py"], cwd=ROOT, check=True)

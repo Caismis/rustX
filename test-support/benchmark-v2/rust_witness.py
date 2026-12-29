@@ -1,6 +1,7 @@
 """Run a Rust witness in the owner module on registered revisions."""
 
 import csv
+import fcntl
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ from pathlib import Path
 from ownership.run import lean
 
 HERE = Path(__file__).resolve().parent
-HISTORY_ONLY = {"truncation", "output", "schedule-read"}
+HISTORY_ONLY = {"truncation", "output", "schedule-read", "transfer"}
 PORT = "4866c45d9e26d769e00d88c6209aa8dd865e6d86"
 
 
@@ -46,6 +47,19 @@ def observe(case, side, log, status, test):
         assert "QUESTION accepted=true" in log
         expected = "path=false echoed=true" if faulty else "path=true echoed=false"
         assert f"QUESTION rejected=true {expected}" in log
+    elif case == "transfer":
+        assert "TRANSFER owner_selected=true copied=false" in log
+        expected = "false" if faulty else "true"
+        assert f"TRANSFER owner_selected=false copied={expected}" in log
+    elif case == "named-target":
+        for restricted, sibling in (("reader", "writer"), ("writer", "reader")):
+            assert f"TARGET restricted={restricted} requested={restricted} decision=Deny" in log
+            expected = "Deny" if faulty else "Default"
+            assert f"TARGET restricted={restricted} requested={sibling} decision={expected}" in log
+    elif case == "reminders":
+        assert "REMINDER consumed=true system=false history=0" in log
+        expected = "system=true history=0" if faulty else "system=false history=1"
+        assert f"REMINDER consumed=false {expected}" in log
     elif case == "failure":
         assert "BATCH cancel=true reject=false committed=true failure=None" in log
         assert "BATCH cancel=false reject=true committed=false failure=Some(CanonicalCommit)" in log
@@ -82,6 +96,8 @@ def revisions(case):
 
 
 def history_fixture(case, revision):
+    if case == "named-target":
+        return HERE / case / ("port.patch" if revision == PORT else "history.patch")
     if case in ("failure", "preflight") and revision != PORT:
         return HERE / "full-access.patch"
     return None
@@ -135,9 +151,20 @@ def run(case, source, test):
 
 def replay(out, arms, witness, source, test, case):
     out.mkdir()
+    target = Path(os.environ.get("CARGO_TARGET_DIR", out / "target")).resolve()
+    target.mkdir(parents=True, exist_ok=True)
+    with (target / ".benchmark-v2.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"Another witness is using {target}. Set a separate CARGO_TARGET_DIR.") from None
+        run_cells(out, arms, witness, source, test, case, target)
+
+
+def run_cells(out, arms, witness, source, test, case, target):
     env = dict(
         os.environ,
-        CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(out / "target")),
+        CARGO_TARGET_DIR=str(target),
         CARGO_PROFILE_TEST_DEBUG="0",
         CARGO_INCREMENTAL="0",
         CARGO_BUILD_JOBS="4",
@@ -168,7 +195,7 @@ def replay(out, arms, witness, source, test, case):
 
             prepare(src, source, witness, rev == PORT)
             meta["client"] = digest((HERE / case / "client.patch").read_bytes())
-        elif case == "output":
+        elif case in ("output", "transfer"):
             code = path.read_bytes()
             assert code.endswith(b"}\n")
             path.write_bytes(code[:-2] + witness + b"}\n")
