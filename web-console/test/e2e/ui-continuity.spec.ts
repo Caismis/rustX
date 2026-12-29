@@ -274,7 +274,7 @@ for (const role of ['user', 'assistant']) test(`released deferred ${role} text s
 test('first-input ACK retains exactly one message until canonical observation takes it', async ({ page }) => {
   await page.goto(origin + '/test/fixtures/ui-continuity.html?scene=first');
   await page.getByRole('button', { name: 'Open Session B' }).click();
-  await page.getByRole('textbox', { name: 'Message' }).fill('First message stays visible');
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('First message stays visible');
   await page.getByLabel('Attach files').setInputFiles({ name: 'first.txt', mimeType: 'text/plain', buffer: Buffer.from('attachment') });
   await page.evaluate(() => window.continuity.holdFirst());
   await page.getByRole('button', { name: 'Send', exact: true }).click();
