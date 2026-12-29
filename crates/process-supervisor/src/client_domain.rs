@@ -1,15 +1,14 @@
-//! The local Linux execution domain is the namespace whose init is the
-//! exact Client process. A retained pidfd becomes readable only after the
-//! kernel finishes namespace shutdown.
+//! A private PID namespace init owns the Client. Both outside supervisors
+//! can revoke its socket lease. Only the launcher wait confirms settlement.
 
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::{geteuid, getpid};
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
     SendAncillaryMessage, SendFlags, recvmsg, sendmsg, sockopt::set_socket_passcred,
 };
-use rustix::process::{PidfdFlags, Signal as KernelSignal, pidfd_open, pidfd_send_signal};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, IoSlice, IoSliceMut, Read, Write};
@@ -168,11 +167,44 @@ pub fn launch_init(
             "Client launch requires a private PID namespace",
         ));
     }
-    let init = pidfd_open(rustix::process::getpid(), PidfdFlags::empty())?;
-    send_descriptor(io::stdout(), b'R', init.as_fd())?;
-    drop(init);
+    let (mut lease, remote) = UnixStream::pair()?;
+    let child = Command::new(std::env::current_exe()?)
+        .arg("client-domain-exec")
+        .arg(program)
+        .args(arguments)
+        .stdin(OwnedFd::from(remote))
+        .spawn()?;
+    // The socket never reaches user code. Closing either supervisor's
+    // write half ends PID 1 and Linux tears down all namespace descendants.
+    std::thread::Builder::new().spawn(move || {
+        let _ = lease.read_exact(&mut [0]);
+        std::process::exit(1);
+    })?;
+    loop {
+        match waitpid(None, None) {
+            Ok(WaitStatus::Exited(pid, code)) if pid.as_raw() as u32 == child.id() => {
+                std::process::exit(code)
+            }
+            Ok(WaitStatus::Signaled(pid, signal, _)) if pid.as_raw() as u32 == child.id() => {
+                std::process::exit(128 + signal as i32)
+            }
+            Ok(_) | Err(Errno::EINTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// Identify the actual Client by its kernel-supplied socket credentials.
+/// # Errors
+/// Returns a failed handoff, missing launch grant or exec failure.
+pub fn launch_client(
+    program: &Path,
+    arguments: impl IntoIterator<Item = OsString>,
+) -> io::Result<()> {
+    let mut channel = UnixStream::from(io::stdout().as_fd().try_clone_to_owned()?);
+    send_descriptor(&channel, b'R', io::stdin().as_fd())?;
     let mut grant = [0];
-    io::stdin().read_exact(&mut grant)?;
+    channel.read_exact(&mut grant)?;
     if grant != *b"G" {
         return Err(io::Error::other("Client launch grant was refused"));
     }
@@ -260,10 +292,7 @@ fn wait_for_exit(descriptor: &OwnedFd, channel: &impl AsFd) -> io::Result<()> {
 }
 
 fn request_exit(descriptor: &OwnedFd) -> io::Result<()> {
-    match pidfd_send_signal(descriptor, KernelSignal::KILL) {
-        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
-        Err(error) => Err(error.into()),
-    }
+    rustix::net::shutdown(descriptor, rustix::net::Shutdown::Write).map_err(Into::into)
 }
 
 fn verify_exit(descriptor: &OwnedFd) -> io::Result<()> {
@@ -279,7 +308,7 @@ fn verify_exit(descriptor: &OwnedFd) -> io::Result<()> {
             }
             Err(Errno::EINTR) => continue,
             Err(error) => return Err(error.into()),
-            Ok(_) => return Err(io::Error::other("Client namespace exit was not confirmed")),
+            Ok(_) => return Err(io::Error::other("Client lease closure was not confirmed")),
         }
     }
 }
@@ -288,7 +317,7 @@ fn verify_exit(descriptor: &OwnedFd) -> io::Result<()> {
 /// closes. Only the independent supervisor may write settlement evidence.
 ///
 /// # Errors
-/// Returns an invalid handoff or an unconfirmed kernel exit.
+/// Returns an invalid handoff or an unconfirmed lease closure.
 pub fn watch_lease(socket: &Path, client_pid: i32) -> io::Result<()> {
     let mut channel = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
     let (descriptor, _) = namespace_init(&channel)?;
@@ -438,7 +467,7 @@ fn run_in_namespace(
     let boot_and_wait = (|| -> io::Result<()> {
         // Bubblewrap's parent-death signal is useful during setup. Its
         // launcher and child run independently, so require a separate
-        // acknowledged pidfd owner before admitting any Client work.
+        // acknowledged lease owner before admitting any Client work.
         lease = Some(arm_lease(&descriptor, &staging_socket, sender)?);
         writeln!(result, "ready {sender}")?;
         result.flush()?;

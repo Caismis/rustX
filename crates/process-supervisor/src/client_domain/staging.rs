@@ -31,6 +31,7 @@ pub(super) struct Staging {
     python: Option<Owned>,
     mutation: Option<Owned>,
     client_pid: i32,
+    client_proc: File,
     closed: bool,
 }
 
@@ -43,6 +44,7 @@ impl Staging {
             python: None,
             mutation: None,
             client_pid,
+            client_proc: File::open(format!("/proc/{client_pid}"))?,
             closed: false,
         })
     }
@@ -84,7 +86,11 @@ impl Staging {
             return Ok(());
         }
         // Peer credentials are captured before the pinned liveness check.
-        // The numeric PID cannot name a successor while this pidfd is live.
+        // A pinned proc directory stops resolving after the original task
+        // disappears, even if its numeric PID is reused before init exits.
+        if statat(&self.client_proc, "stat", AtFlags::empty()).is_err() {
+            return Ok(());
+        }
         let mut exit = [PollFd::new(client.as_fd(), PollFlags::POLLIN)];
         if poll(&mut exit, PollTimeout::ZERO)? != 0 {
             return Ok(());

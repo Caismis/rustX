@@ -16,7 +16,12 @@ fn main() {
             rustx_process_supervisor::interactive_supervisor::run_inner(&arguments)
         }
         #[cfg(target_os = "linux")]
-        Some(role @ ("client-domain" | "client-domain-init" | "client-domain-lease")) => {
+        Some(
+            role @ ("client-domain"
+            | "client-domain-init"
+            | "client-domain-exec"
+            | "client-domain-lease"),
+        ) => {
             let mut arguments = std::env::args_os().skip(2);
             use rustx_process_supervisor::client_domain;
             let outcome = if role == "client-domain" {
@@ -43,7 +48,11 @@ fn main() {
                 let Some(program) = arguments.next() else {
                     std::process::exit(1)
                 };
-                client_domain::launch_init(program.as_ref(), arguments)
+                if role == "client-domain-exec" {
+                    client_domain::launch_client(program.as_ref(), arguments)
+                } else {
+                    client_domain::launch_init(program.as_ref(), arguments)
+                }
             };
             match outcome {
                 Ok(()) => 0,
