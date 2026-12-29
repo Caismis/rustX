@@ -377,18 +377,16 @@ async fn queued_calls_keep_argument_snapshots_beyond_both_old_quotas() {
     ",
     )
     .await;
-    let mut outstanding = std::collections::VecDeque::new();
+    let mut outstanding = Vec::new();
     for i in 0..300 {
         let (id, request) = host.request().await;
         let Request::Call { arguments, .. } = request;
         assert_eq!(arguments["i"], i);
-        outstanding.push_back((id, i));
-        if outstanding.len() == MAX_PENDING_REQUESTS {
-            let (id, index) = outstanding.pop_front().unwrap();
-            host.resolve(id, json!(index)).await;
-        }
+        outstanding.push((id, i));
     }
+    // The worker reads one reply per Idle. Writing earlier can fill both pipes.
     for (id, index) in outstanding.into_iter().rev() {
+        assert!(matches!(host.frame().await, WorkerMessage::Idle { .. }));
         host.resolve(id, json!(index)).await;
     }
     host.output(Output::Return {
