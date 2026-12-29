@@ -9,7 +9,7 @@ This skill checks the transaction atomicity, ordering (`C => U => P`), terminal 
 
 ## Coverage & Sync Record
 
-- **syncCommit:** `fd10e8794fd4270ea821feb967d0ccb9be0223f1`
+- **syncCommit:** `d2448ef2cf678017fdd38b79ebe9a8c7850e91ee`
 - **Covered implementation:**
   - `crates/rustx-durable/src/sqlite/final_settlement.rs`:
     - `SqliteConversationStore::settle_model_turn_native`
@@ -27,16 +27,18 @@ Only advance `syncCommit` after verifying that every variable, guard, fault poin
 
 | TLA+ element | Rust code correspondence |
 | --- | --- |
-| `BeginSettlement(b)` | Entry to `write_batch_without_prefix` + `stream.terminal_sequence` / `stream.settlement` / `prior_completion` / `has_tools == boundary.is_some()` guards (`final_settlement.rs:388-456`) |
-| `WriteProviderP` | `persist_event_tx_with_requests(ModelRequestCompleted)` + `during:model_settlement_provider` (`final_settlement.rs:470-492`) |
-| `WriteTerminalU` | `final_publication_terminal_tx` + `during:model_settlement_frames` (`final_settlement.rs:493-494`) |
-| `WriteCanonicalC` | `canonical_publication_tx` + `during:model_settlement_canonical` (`final_settlement.rs:495-505`) |
-| `WriteBoundary` | Exactly one of `AttemptCompleted`, `adopt_pending_tx`, `StageForRequest`, `stop_transition(PendingHooks)` or `ToolCallRequested` (`final_settlement.rs:507-678`) |
-| `DeferredInput` | `StageForRequest` leaves producer input pending until the consuming request commits (`final_settlement.rs:534`) |
+| `BeginSettlement(b)` | Entry to `write_batch_without_prefix` + `stream.terminal_sequence` / `stream.settlement` / `prior_completion` / `has_tools == boundary.is_some()` guards, followed by pre-tool hook reservation (`final_settlement.rs:397-489`) |
+| `WriteProviderP` | `persist_event_tx_with_requests(ModelRequestCompleted)` + `during:model_settlement_provider` (`final_settlement.rs:490-501`) |
+| `WriteTerminalU` | `final_publication_terminal_tx` + `during:model_settlement_frames` (`final_settlement.rs:502-503`) |
+| `WriteCanonicalC` | `canonical_publication_tx` + `during:model_settlement_canonical` (`final_settlement.rs:504-514`) |
+| `WriteBoundary` | Exactly one of `AttemptCompleted`, `adopt_pending_tx`, `StageForRequest`, `stop_transition(PendingHooks)` or `ToolCallRequested` (`final_settlement.rs:516-687`) |
+| `DeferredInput` | `StageForRequest` leaves producer input pending until the consuming request commits (`final_settlement.rs:543`) |
 | `FaultRollback` | Deterministic fault hooks (`fail_publication_terminal_remaining`, `fail_event_remaining`, `fail_adopt_remaining`, `fail_terminal_event_remaining`) aborting the SQLite transaction |
-| `CommitTx` | SQLite `COMMIT` (`before:settle_model_turn` -> `after:settle_model_turn`) publishes all staged rows together (`final_settlement.rs:679-689`) |
+| `CommitTx` | SQLite `COMMIT` (`before:settle_model_turn` -> `after:settle_model_turn`) publishes all staged rows together (`final_settlement.rs:688-698`) |
 | `CrashAndReopen` | Process death + `SqliteConversationStore::open_existing` at any stage before or after `COMMIT` |
 | `RejectDuplicateRetry` | Re-invoking `settle_model_turn_native` after commit hits `PublicationViolation` without mutating durable state |
+
+Adoption retains an edited input's original digest inside the same transaction. The model treats pending messages as units. The [inbox tests](../../../crates/rustx-durable/src/sqlite/inbox/tests.rs) check the receipt, text block boundaries and edit revisions across adoption.
 
 TLC checked [the properties](model/FinalSettlement.cfg) across [165 states and 285 steps](artifacts/report.md). The [chart](artifacts/chart.mmd) groups branches by transaction phase and hides the final stuttering step. The model checks every branch before the view groups states.
 
@@ -45,7 +47,7 @@ TLC checked [the properties](model/FinalSettlement.cfg) across [165 states and 2
 Check whether covered files changed since `syncCommit`:
 
 ```bash
-git diff --stat fd10e8794fd4270ea821feb967d0ccb9be0223f1..HEAD -- crates/rustx-durable/src/sqlite/final_settlement.rs
+git diff --stat d2448ef2cf678017fdd38b79ebe9a8c7850e91ee..HEAD -- crates/rustx-durable/src/sqlite/final_settlement.rs
 ```
 
 Set `STATECHART` to pstack’s `statechart/scripts/statechart`. Run from the repository root with the same jar used for replay.

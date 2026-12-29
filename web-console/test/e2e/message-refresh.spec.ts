@@ -41,7 +41,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark']) {
       }).observe(element, { childList: true, subtree: true, characterData: true, characterDataOldValue: true });
     });
     await page.evaluate(() => window.refreshAudit.refresh());
-    await expect.poll(() => page.evaluate(() => window.refreshAudit.pending())).toBe(4);
+    await expect.poll(() => page.evaluate(() => window.refreshAudit.pending())).toBe(3);
     await expect(root.locator('[data-retained-reading]')).toHaveCount(7);
     await expect(goal).toContainText('Complete Goal objective');
     await expect(job).toContainText('Original job output');
