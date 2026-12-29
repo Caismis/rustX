@@ -12,6 +12,8 @@ The [independent study](baseline.md#independent-sample-and-proposed-study-budget
 
 **Hold [#760](https://github.com/Caismis/rustX/pull/760#issuecomment-8171874188).** The [FULL study](full/README.md) recorded 16 dispatches, four passes and twelve failures. Its only successful cold B/C pair preserved the recorded inventories. No A/C pair passed. Two failed warm C runs lost all six Rust shards and trace replay after the member job failed. The release decision cannot rely on those partial timings or the earlier single-run baseline.
 
+[Gate 0 passed](full/baseline.md) on the shared baseline. The first cold and warm attempts on the final dispatch revision had identical inventories and no failures. On [the PR run at 2df6805ae](https://github.com/Caismis/rustX/actions/runs/52445748522), native trace replay completed before member execution started. Six Rust shards, traces and member tests now depend on the builds independently. Neither the two baseline runs nor the PR run enters the paired cost sample.
+
 The [Benchmark v2 review](https://github.com/Caismis/rustX/issues/757#issuecomment-8171864975) asks for six clean matched pairs per cache condition, at least 20 for a formal P95 claim, stable watch delivery, an independent build producer, and evidence of detection gains across at least three strata. Preservation on the first eight families does not establish preservation on the expanded sample. Discovery, false confidence, flake rate, warm local cost, memory, maintenance and CI cost bounds remain unresolved. The sealed sample remains closed. The CI trials used the production inputs of `0802e2324` before the integration of #761. Their results do not certify the new head.
 
 ## Review by module
@@ -42,7 +44,7 @@ The entries follow the [approved matrix](https://github.com/Caismis/rustX/blob/8
 | MCP transport | Two reconnects, four schema combinations and observed dispatch counts. |
 | Code Mode and replay | Every scalar cut in a console record, adjacent incorrect offsets, truncation and existing replay witnesses. |
 | Execution transport | Real replacement pair, late predecessor close, dispatch and confirmation. Lane identity matters even with equal generation. |
-| Files and workspace | Replacement between reads, including identical bytes, and injected failure after each prefix. The [Linux replay](../../test-support/study/runtime/README.md#why-the-fourth-wait-timed-out) shows that a replacement directory can miss recursive watch registration. |
+| Files and workspace | Replacement between reads, including identical bytes, and injected failure after each prefix. The [Linux replay](../../test-support/study/runtime/README.md#why-the-fourth-wait-timed-out) diagnosed lost coverage during directory replacement. The [shared baseline](full/baseline.md) now rechecks registration and reports newly discovered targets. |
 | Skills and extensions | Both competing reload orders, held leases and removal. Existing plugin refresh tests cover removed installations. |
 | App Server and client | Generated request IDs, detachment and reinitialization through both conformance drivers. |
 | Numeric protocol | Binary64 and exact integer representations compared across Rust and TypeScript, including negative zero. |

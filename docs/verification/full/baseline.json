@@ -1,0 +1,159 @@
+{
+  "baseline": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+  "dispatch": "4b4e3b446f377a81657c0d1c97f3f629589080f7",
+  "cold": {
+    "attempt": "https://github.com/Caismis/rustX/actions/runs/52444640925/attempts/1",
+    "verdict": "https://github.com/Caismis/rustX/actions/runs/52444640925/job/162261002976",
+    "created": "2026-12-29T03:55:01Z",
+    "completed": "2026-12-29T04:55:08Z",
+    "jobs": {
+      "success": 28,
+      "skipped": 5
+    },
+    "web": [
+      " ✓ test/fleet.test.tsx (9 tests) 4835ms",
+      " Test Files  400 passed | 1 skipped (401)",
+      "      Tests  6025 passed | 6 skipped (6031)"
+    ],
+    "caches": {
+      "app-server-protocol": {
+        "job": 162235962452,
+        "key": "gate0-6f193671deea-1-app-server-protocol-Linux-x64-e198e085-e050d2ae",
+        "result": "No cache found."
+      },
+      "browser-prepare": {
+        "job": 162235962383,
+        "key": "gate0-6f193671deea-1-web-console-Linux-x64-e198e085-e050d2ae",
+        "result": "No cache found."
+      },
+      "native-step": {
+        "job": 162241400885,
+        "key": "gate0-6f193671deea-1-linux-x64-native-step-occt-1dad6be2d8dddba7a08e46e8126cfabc9bdc27f27b4ba9622714721579396860",
+        "result": "Cache not found for input keys: gate0-6f193671deea-1-linux-x64-native-step-occt-1dad6be2d8dddba7a08e46e8126cfabc9bdc27f27b4ba9622714721579396860"
+      },
+      "quality": {
+        "job": 162235962304,
+        "key": "gate0-6f193671deea-1-quality-Linux-x64-e198e085-e050d2ae",
+        "result": "No cache found."
+      },
+      "rust-boundaries": {
+        "job": 162235962359,
+        "key": "gate0-6f193671deea-1-rust-boundaries-Linux-x64-70806801-e050d2ae",
+        "result": "No cache found."
+      },
+      "rust-contracts": {
+        "job": 162235962283,
+        "key": "gate0-6f193671deea-1-rust-contracts-Linux-x64-70806801-e050d2ae",
+        "result": "No cache found."
+      },
+      "rust-contracts-post": {
+        "job": 162235962375,
+        "key": "gate0-6f193671deea-1-rust-contracts-Linux-x64-ee0dbc4f-e050d2ae",
+        "result": "No cache found."
+      },
+      "tui": {
+        "job": 162235962391,
+        "key": "gate0-6f193671deea-1-tui-Linux-x64-66be373b-e050d2ae",
+        "result": "No cache found."
+      }
+    }
+  },
+  "warm": {
+    "attempt": "https://github.com/Caismis/rustX/actions/runs/52452657516/attempts/1",
+    "verdict": "https://github.com/Caismis/rustX/actions/runs/52452657516/job/162278634649",
+    "created": "2026-12-29T04:57:27Z",
+    "completed": "2026-12-29T05:36:30Z",
+    "jobs": {
+      "success": 28,
+      "skipped": 5
+    },
+    "web": [
+      " ✓ test/fleet.test.tsx (9 tests) 4825ms",
+      " Test Files  400 passed | 1 skipped (401)",
+      "      Tests  6025 passed | 6 skipped (6031)"
+    ],
+    "caches": {
+      "app-server-protocol": {
+        "job": 162262468736,
+        "key": "gate0-6f193671deea-1-app-server-protocol-Linux-x64-e198e085-e050d2ae",
+        "result": "Cache hit for: gate0-6f193671deea-1-app-server-protocol-Linux-x64-e198e085-e050d2ae"
+      },
+      "browser-prepare": {
+        "job": 162262468819,
+        "key": "gate0-6f193671deea-1-web-console-Linux-x64-e198e085-e050d2ae",
+        "result": "Cache hit for: gate0-6f193671deea-1-web-console-Linux-x64-e198e085-e050d2ae"
+      },
+      "native-step": {
+        "job": 162265103504,
+        "key": "gate0-6f193671deea-1-linux-x64-native-step-occt-1dad6be2d8dddba7a08e46e8126cfabc9bdc27f27b4ba9622714721579396860",
+        "result": "Cache hit for: gate0-6f193671deea-1-linux-x64-native-step-occt-1dad6be2d8dddba7a08e46e8126cfabc9bdc27f27b4ba9622714721579396860"
+      },
+      "quality": {
+        "job": 162262468704,
+        "key": "gate0-6f193671deea-1-quality-Linux-x64-e198e085-e050d2ae",
+        "result": "Cache hit for: gate0-6f193671deea-1-quality-Linux-x64-e198e085-e050d2ae"
+      },
+      "rust-boundaries": {
+        "job": 162262468706,
+        "key": "gate0-6f193671deea-1-rust-boundaries-Linux-x64-70806801-e050d2ae",
+        "result": "Cache hit for: gate0-6f193671deea-1-rust-boundaries-Linux-x64-70806801-e050d2ae"
+      },
+      "rust-contracts": {
+        "job": 162262468818,
+        "key": "gate0-6f193671deea-1-rust-contracts-Linux-x64-70806801-e050d2ae",
+        "result": "Cache hit for: gate0-6f193671deea-1-rust-contracts-Linux-x64-70806801-e050d2ae"
+      },
+      "rust-contracts-post": {
+        "job": 162262468751,
+        "key": "gate0-6f193671deea-1-rust-contracts-Linux-x64-ee0dbc4f-e050d2ae",
+        "result": "Cache hit for: gate0-6f193671deea-1-rust-contracts-Linux-x64-ee0dbc4f-e050d2ae"
+      },
+      "tui": {
+        "job": 162262468703,
+        "key": "gate0-6f193671deea-1-tui-Linux-x64-66be373b-e050d2ae",
+        "result": "Cache hit for: gate0-6f193671deea-1-tui-Linux-x64-66be373b-e050d2ae"
+      }
+    }
+  },
+  "inventories": {
+    "contracts": {
+      "count": 5824,
+      "sha256": "78bca5b565d705c5adfab7a5f0902de8b4b579b2aaeb8767fa27256fc195395e"
+    },
+    "boundaries": {
+      "count": 827,
+      "sha256": "a14879e64544820ec2e29a789f68fff1807ffc7b7114b76a3c1eb1c9414e3afa"
+    },
+    "browser": {
+      "count": 917,
+      "sha256": "68e8fd463233e26f98a786748088988b50f46fcc3f219d4fe0475492eb478965"
+    },
+    "browser_skipped": {
+      "count": 3,
+      "sha256": "eaade7da40cd4fcab647512bd177f3b82c7cd39b7557a372451a3cb80fdbd567"
+    },
+    "members": {
+      "count": 2066,
+      "sha256": "4a51c57ff33c1b111d0ca4ff8de5d058f45da6c81bbd103be40ad9e67f801ef7"
+    }
+  },
+  "regressions": {
+    "rust": [
+      "managed_python::environment::tests::collection_lock_ends_before_inherited_descriptors_close",
+      "managed_python::store_tests::editor_save_wins_before_selection_for_new_builds_and_reused_snapshots",
+      "queued_calls_keep_argument_snapshots_beyond_both_old_quotas",
+      "rustx::runtime::subagent::registry::tests::inherited_names::inherited_task_names_block_rebinding_without_importing_control",
+      "rustx::runtime::subagent::registry::tests::settlement::wait_agent_captures_the_result_after_driver_exit_before_publication",
+      "watch::config::tests::real_native_watcher_handles_in_place_directory_replacement_and_atomic_file_saves",
+      "watch::config::tests::replacement_before_fallback_registration_restores_recursive_coverage",
+      "watch::config::tests::target_created_while_arming_its_parent_wakes_the_subscriber",
+      "workspace_python::tests::no_guard_directory_rejects_path_lookup_and_keeps_other_commands"
+    ],
+    "browser": [
+      "CFG3 structured source authoring, inert definitions, CAS and automatic no-op application",
+      "Client HOME picker adds and configures independent workspaces before starting sessions",
+      "a launcher restart with a renamed workspace keeps management available",
+      "native history, rich settlement, real image previews, reconnect and native upload receipts"
+    ]
+  }
+}

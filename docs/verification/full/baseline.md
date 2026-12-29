@@ -2,6 +2,16 @@
 
 The [Gate 0 review](https://github.com/Caismis/rustX/issues/757#issuecomment-8172154394) requires consecutive cold and warm FULL passes before any new comparison or Benchmark v2 evaluation. The shared [baseline](https://github.com/Caismis/rustX/commit/6f193671deea43714baa1dfd18e7db1ef6e2543a) starts at `928fbc1d0` and excludes the expanded checks and build reuse on #760. The PR incorporates its fixes. The [comparison generator](../../../test-support/ci_experiment.py) checks baseline ancestry and rejects changes to the regression fixtures in either arm.
 
+## Gate 0 passed on the shared baseline
+
+The [cold run](https://github.com/Caismis/rustX/actions/runs/52444640925/attempts/1) and [warm run](https://github.com/Caismis/rustX/actions/runs/52452657516/attempts/1) each passed on attempt 1. Both used [4b4e3b446](https://github.com/Caismis/rustX/compare/6f193671deea...4b4e3b446f37), a dispatch-only child of the baseline. Only the workflow and its trigger assertions differ. The dispatch names its verdict separately and gives Rust and OCCT isolated cache keys. The expanded PR checks do not participate.
+
+[Job IDs, cache messages and inventory hashes](baseline.json) record the same eight misses cold and eight hits warm. Both runs completed 28 jobs with five planned skips. Each ran 5,824 contracts, 827 boundary tests, 2,066 member and doctest checks, and 917 browser cases with three browser skips. The sorted ID lists have matching SHA-256 digests in each category. The browser report requires a single result per test. The Web log records nine passing Fleet tests. This pair satisfies the prerequisite to start evaluation. It cannot establish a population flake rate or a cost difference.
+
+To audit while artifacts are available, use the [attempt download commands](README.md#inspect-evidence). Check the `Experimental verdict` log for the dispatch SHA. Compare each `Cache Key` and restore message with the recorded job. Exclude uv hits from the Rust and OCCT counts. Use `rust`, `browser` and `libtest` from `test-support/ci_inventory.py` on the two shard inventories, browser report and combined member and client logs. Hash each sorted list as compact ASCII-escaped JSON without a trailing newline.
+
+Two earlier dispatches are excluded. [52439792829](https://github.com/Caismis/rustX/actions/runs/52439792829) hit the 15-minute quality limit during rustdoc after both Clippy passes. `32aa05ae4` gives the job 25 minutes with every step intact. We cancelled [52442148285](https://github.com/Caismis/rustX/actions/runs/52442148285) after the IPC, watcher and guard fixes superseded its revision.
+
 ## Failure mechanisms
 
 The hosted failures identify the affected tests. The controlled reproductions below establish local failure mechanisms. The original logs lack the scheduling detail needed to identify every hosted interleaving.
