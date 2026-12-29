@@ -75,6 +75,23 @@ The runner checks 27 paired models and their mutation controls. Fleet adds two s
 
 Verus reported 11 verified items in `rustx-types` and six in `rustx`. The five groups cover retry selection and counters, Goal continuation and revision, workflow charges, context coordinates and cursor arithmetic, and image and response budgets. The reviewer must still check the external type specifications, caller preconditions and I/O. Loom exercises the production synchronization paths in a separate build. It cannot check OS-level cleanup.
 
+## Generated histories after registration
+
+The new checks run in the existing owner suites. These bounds describe the inputs to the checks. The public replay above used an earlier suite and supplies no detection estimate for them.
+
+| Owner | Sequence and observable result |
+| --- | --- |
+| Session execution | Up to six reads, expirations or disconnects across two sessions. Recover the shared machine before reading, retain the session generation and reject stale control handles. |
+| MCP | Up to eight operations across catalog lookup, listing error, invalidation and interrupted retirement. Check the peer's handshake and list counts, returned descriptions and final drain errors. |
+| SQLite inbox and Goal | Interleave four admissions with edits, stale references, a failed commit, retry and reopen. Check the persisted message sequence and charged rounds. |
+| Scheduled Workflow | Interleave two owners with cancellation, competing claims, recovery and settlement. Only settlement may remove pending work. |
+| Approval | Vary both reply orders and all four allow or deny combinations. Check each executor's invocation count and the canonical result for its own call. |
+| Compaction | Fold two to five batches through summary encoding and decoding. Compare each retired source set with the generated inputs and keep the unretired suffix out. |
+| Config watcher | Enumerate three intermediate operations from six choices between initial subscription and final save. Check registration, wake recipients and drained paths at each step. The recording backend complements the real native tests. |
+| File observation | Vary UTF-8 cuts and interleave up to 24 change and end notifications across two tracked IDs and an unknown ID. An ended operation cannot receive further changes. |
+
+These tests do not establish arbitrary trace alignment, durability under power loss or a population rate of defects. Run `python3 -B test-support/benchmark-v2/verify.py` before comparing them with the shared baseline.
+
 ## Merge and cost evidence
 
 `Merge verification` requires the selected jobs on the reviewed head. FULL adds production proofs, schedules and traces, and includes the Fleet runner in formal verification. FAST retains its scoped client checks.

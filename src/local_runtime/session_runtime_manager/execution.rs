@@ -4773,6 +4773,72 @@ mod tests {
         );
     }
 
+    #[derive(Clone, Debug)]
+    enum FileRequest {
+        Read,
+        Expire,
+        Reconnect,
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(8))]
+        #[test]
+        fn session_reads_preserve_identity_after_expiry_and_reconnect(
+            requests in proptest::collection::vec((0..2usize, proptest::prop_oneof![
+                proptest::strategy::Just(FileRequest::Read),
+                proptest::strategy::Just(FileRequest::Expire),
+                proptest::strategy::Just(FileRequest::Reconnect),
+            ]), 1..7)
+        ) {
+            tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all()
+                .build().unwrap().block_on(async {
+                    let (root, manager, sessions) = fixture(2).await;
+                    let workspace = manager.execution_session_workspace(&sessions[0]).await.unwrap();
+                    manager.seed_workspaces(&[workspace]).await.unwrap();
+                    let path = Path::new("note");
+                    std::fs::write(root.path().join("workspace/note"), "ready\n").unwrap();
+                    let read = |endpoint: &LocalExecutionEndpoint| {
+                        let (_, page) = tokio::task::block_in_place(|| endpoint.read_lines(path, 1, None, None)).unwrap();
+                        assert_eq!(page.text, "ready\n");
+                    };
+                    let mut generations = [None, None];
+                    for (index, request) in requests {
+                        let session = &sessions[index];
+                        let endpoint = manager.session_file_endpoint(session).await.unwrap();
+                        let EndpointAuthority::Context { id, .. } = &endpoint.authority else {
+                            panic!("expected session context");
+                        };
+                        assert_eq!(id.session, rustx_execution_protocol::SessionId::new(session.as_str()));
+                        assert_eq!(*generations[index].get_or_insert(id.generation), id.generation);
+                        read(&endpoint);
+                        let old = endpoint.control().unwrap();
+                        match request {
+                            FileRequest::Read => (),
+                            FileRequest::Expire => tokio::task::block_in_place(|| {
+                                let error = endpoint.read_page_admitted(
+                                    path, 1, None, false, Instant::now(),
+                                    endpoint.data_slots.clone().try_acquire_owned().unwrap(),
+                                    endpoint.agent_writer.clone().try_acquire_owned().unwrap(),
+                                    || Ok(()), || panic!("sent expired read"),
+                                ).unwrap_err();
+                                assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+                            }),
+                            FileRequest::Reconnect => endpoint.detach_live_pair_for_test(),
+                        }
+                        let machine = manager.workspace_machine().await.unwrap();
+                        let next = manager.session_file_endpoint(session).await.unwrap();
+                        read(&next);
+                        assert!(next.control().unwrap().same_pair(&machine.control().unwrap()));
+                        assert!(Arc::ptr_eq(&endpoint, &next));
+                        if !matches!(request, FileRequest::Read) {
+                            assert!(next.with_live_control_lane(&old, || ()).is_none());
+                        }
+                    }
+                    manager.shutdown_workspace_machine().await.unwrap();
+                });
+        }
+    }
+
     #[tokio::test]
     async fn detached_local_machine_reconnects_under_its_existing_fence() {
         let (_root, manager, _) = fixture(0).await;

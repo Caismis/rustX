@@ -8,10 +8,11 @@ import subprocess
 
 BASE = '6f193671deea43714baa1dfd18e7db1ef6e2543a'
 EXPANDED = '0802e2324eb0f6ac6b5df706073d13fb392e617c'
+WATCHER = 'crates/execution-client/src/watch/config.rs'
 SHARED = (
     'web-console/test/e2e/chat.spec.ts', 'web-console/test/e2e/integrations.spec.ts',
     'web-console/test/e2e/workspace-picker.spec.ts', 'web-console/test/fleet.test.tsx',
-    'crates/execution-client/src/watch/config.rs', 'crates/execution-client/src/managed_python',
+    'crates/execution-client/src/managed_python',
     'crates/execution-client/src/workspace_python/tests.rs',
     'crates/rustx-code-mode-worker/tests/ipc.rs',
     'src/runtime/subagent/registry/tests/inherited_names.rs',
@@ -38,6 +39,9 @@ def baseline(root):
         'web-console/test/e2e/client-properties.spec.ts', 'web-console/test/file-observation-feed.test.ts',
         'web-console/test/projection-delta.test.ts', 'web-console/test/settings.test.tsx',
         'crates/confined-fs/src', 'crates/execution-protocol/src/transport.rs',
+        'crates/execution-client/src/watch/config', WATCHER,
+        'src/context/compaction/provenance_tests.rs',
+        'src/local_runtime/session_runtime_manager/execution.rs',
         'crates/execution-server/src', 'crates/process-supervisor/src/output_text.rs',
         'crates/rustx-code-mode-protocol/tests', 'crates/rustx-durable/src',
         'crates/rustx-types/examples', 'crates/rustx-types/src/agent/state.rs',
@@ -95,6 +99,11 @@ def main():
         git('restore', '--source', EXPANDED, '--staged', '--worktree', '--', '.github',
             'test-support', 'examples/check_test_lanes.rs', cwd=root)
     changed = git('diff', '--name-only', BASE, '--', *SHARED, cwd=root)
+    watcher = (root / WATCHER).read_text().strip()
+    if args.arm != 'A':
+        watcher = watcher.replace('mod tests {\n    mod histories;\n\n', 'mod tests {\n', 1)
+    if watcher != git('show', f'{BASE}:{WATCHER}'):
+        parser.error('unmatched Gate 0 watcher regressions')
     if changed:
         parser.error(f'unmatched Gate 0 fixtures: {changed}')
     adapt(root, key)

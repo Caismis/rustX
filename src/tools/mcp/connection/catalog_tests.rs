@@ -425,6 +425,108 @@ async fn invalidation_during_listing_rejects_capture_and_sdk_ttl_never_hides_fai
     assert_eq!(connection.close().await, [] as [std::string::String; 0]);
 }
 
+#[derive(Clone, Debug)]
+enum LifecycleStep {
+    Read,
+    FailListing,
+    Invalidate,
+    Retire,
+    FailRetirement,
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+    #[test]
+    fn connection_lifecycle_preserves_freshness_and_settlement(
+        steps in proptest::collection::vec(proptest::prop_oneof![
+            3 => proptest::strategy::Just(LifecycleStep::Read),
+            2 => proptest::strategy::Just(LifecycleStep::FailListing),
+            2 => proptest::strategy::Just(LifecycleStep::Invalidate),
+            2 => proptest::strategy::Just(LifecycleStep::Retire),
+            1 => proptest::strategy::Just(LifecycleStep::FailRetirement),
+        ], 1..=8)
+    ) {
+        use crate::tools::mcp::test_sync::CloseProbe;
+        use LifecycleStep::*;
+
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let fixture = Fixture::new().await;
+            let connection = fixture.connection();
+            let mut active = Some(connection.acquire().await.unwrap());
+            let mut handshakes = 1;
+            let mut lists = 0;
+            let mut cached = None;
+            let mut failure = None;
+
+            for (index, step) in steps.iter().enumerate() {
+                match step {
+                    Invalidate => {
+                        let authority = connection.reconnect.as_ref().unwrap();
+                        authority.invalidation.lock().advance(&connection.server_id);
+                        cached = None;
+                    }
+                    Retire | FailRetirement if active.is_some() => {
+                        let current = active.take().unwrap();
+                        let probe = Arc::new(if matches!(step, FailRetirement) {
+                            let diagnostic = format!("unsettled transport {handshakes}");
+                            failure = Some(diagnostic.clone());
+                            CloseProbe::parking_with_failure(&diagnostic)
+                        } else {
+                            CloseProbe::parking()
+                        });
+                        current.runtime().install_close_probe(probe.clone());
+                        current.runtime().note_transport_loss("peer lost");
+                        tokio::select! {
+                            () = probe.wait_entered() => {},
+                            _ = connection.acquire() => panic!("replacement crossed a pending close"),
+                        }
+                        probe.release();
+                        cached = None;
+                    }
+                    _ if failure.is_some() => {
+                        assert!(matches!(connection.discover_catalog().await,
+                            Err(McpError::PhysicalSettlement(detail)) if detail.contains(failure.as_ref().unwrap())));
+                    }
+                    _ => {
+                        if active.is_none() {
+                            handshakes += 1;
+                            active = Some(connection.acquire().await.unwrap());
+                        }
+                        let failed = matches!(step, FailListing);
+                        let revision = format!("revision {index}");
+                        fixture.peer.tool.lock().unwrap().description = Some(revision.clone().into());
+                        fixture.peer.fail.store(failed, Ordering::SeqCst);
+                        let expected = cached.get_or_insert_with(|| {
+                            lists += 1;
+                            (!failed).then_some(revision)
+                        });
+                        let result = connection.discover_catalog().await;
+                        match expected {
+                            Some(description) => {
+                                let tools = result.unwrap();
+                                assert_eq!(tools.len(), 1);
+                                assert_eq!(tools[0].description, *description);
+                            }
+                            None => assert!(matches!(result, Err(McpError::Discovery(_)))),
+                        }
+                    }
+                }
+                assert_eq!(fixture.peer.handshakes.load(Ordering::SeqCst), handshakes);
+                assert_eq!(*fixture.peer.lists.borrow(), lists);
+            }
+            let failures = connection.close().await;
+            if let Some(diagnostic) = failure {
+                assert_eq!(failures.len(), 1);
+                assert!(failures[0].contains(&diagnostic));
+            } else {
+                assert_eq!(failures, [] as [String; 0]);
+            }
+            assert!(connection.acquire().await.is_err());
+            assert_eq!(fixture.peer.handshakes.load(Ordering::SeqCst), handshakes);
+        });
+    }
+}
+
 #[tokio::test]
 async fn failed_retirement_blocks_replacement_and_survives_drain() {
     let fixture = Fixture::new().await;

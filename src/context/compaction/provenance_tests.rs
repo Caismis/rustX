@@ -163,6 +163,38 @@ fn ordered_provenance_uses_the_same_window_on_capture_and_decode() {
     }
 }
 
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+    #[test]
+    fn successive_compactions_preserve_retired_sources_across_decode(
+        batches in proptest::collection::vec(proptest::collection::vec(0usize..9, 1..8), 2..6)
+    ) {
+        let mut summary = None;
+        for (round, batch) in batches.into_iter().enumerate() {
+            let mut selected = Vec::new();
+            if let Some(previous) = summary.take() {
+                selected.push(ModelInputMessage::Derived(previous));
+            }
+            selected.extend(batch.iter().map(|&id| ModelInputMessage::Canonical(message(id))));
+            let retired = selected.len();
+            selected.push(ModelInputMessage::Canonical(message(99)));
+            let input: crate::model::SelectedModelInput = selected.into();
+            let owner = source(round);
+            let proof = SummaryProvenance::collect(
+                &input.freeze(&scope()), retired, &scope(),
+                (round != 0).then_some((&owner.checkpoint_id, owner.content_digest.as_str())),
+            ).unwrap();
+            let unique = batch.into_iter().collect::<std::collections::BTreeSet<_>>();
+            assert!(proof.sources.iter().eq(unique.into_iter().map(|id| CanonicalMessageRef::of(&scope(), &message(id)))));
+            assert_eq!(proof.includes_previous_summary, round != 0);
+            assert!(proof.checkpoint_sources.iter().eq((round != 0).then_some(owner)));
+            let next = derived(proof.sources.iter().collect(), proof.checkpoint_sources.iter().collect(), true);
+            let encoded = serde_json::to_vec(&next).unwrap();
+            summary = Some(serde_json::from_slice(&encoded).unwrap());
+        }
+    }
+}
+
 #[test]
 fn conflicting_repeated_summary_source_fails_collection() {
     let one = source(1);

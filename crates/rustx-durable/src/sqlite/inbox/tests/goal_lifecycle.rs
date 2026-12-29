@@ -141,6 +141,117 @@ fn competing_goal_references_charge_only_the_winning_message() {
     }
 }
 
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
+    #[test]
+    fn generated_inbox_goal_history(order in [proptest::bool::ANY; 2], fault_slot in 0usize..4, edits in 1u64..4) {
+        run_history(order, fault_slot, edits);
+    }
+}
+
+fn run_history(order: [bool; 2], fault_slot: usize, edits: u64) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let mut store = open(&path);
+    let mut goal = create(&store);
+    let mut committed = Vec::new();
+    for (slot, is_goal) in order
+        .into_iter()
+        .flat_map(|first| [first, !first])
+        .enumerate()
+    {
+        let id = format!("message-{slot}");
+        let reference = goal.reference.clone();
+        let admit = |store: &SqliteConversationStore| {
+            if is_goal {
+                store.accept_goal_round(&reference, round(&reference, &id))
+            } else {
+                let mut input = draft("original");
+                input.message_id = Some(MessageId::new(&id));
+                store.accept_inbound(input).map(Some)
+            }
+        };
+        if slot == fault_slot {
+            store.arm_fail_next_accept_commit();
+            assert!(
+                matches!(admit(&store), Err(ConversationStoreError::Storage(reason))
+                    if reason == if is_goal { "fault injected: Goal accept commit" } else { "fault injected: accept commit" })
+            );
+            drop(store);
+            store = open(&path);
+            assert_eq!(store.load_goal().unwrap().as_ref(), Some(&goal));
+            assert_eq!(store.load_pending().unwrap(), []);
+            assert_eq!(store.load_canonical().unwrap(), committed);
+            assert_eq!(
+                store
+                    .read_events(None, 32)
+                    .unwrap()
+                    .events
+                    .iter()
+                    .filter(|e| matches!(
+                        e.event,
+                        RuntimeEvent::Goal {
+                            fact: GoalFact::RoundAdmitted { .. }
+                        }
+                    ))
+                    .count(),
+                goal.autonomous_rounds_consumed as usize
+            );
+        }
+        let accepted = admit(&store).unwrap().unwrap();
+        assert!(!accepted.retried);
+        let message_id = MessageId::new(&id);
+        assert_eq!(accepted.message_id, message_id);
+        let mut input = draft("original");
+        if is_goal {
+            check_round(&store, &goal, &message_id);
+            goal.reference.revision += 1;
+            goal.autonomous_rounds_consumed += 1;
+            goal.last_round_message_id = Some(message_id.clone());
+            input = round(&reference, &id);
+        } else {
+            for revision in 0..edits {
+                let current = expected(accepted.sequence, revision);
+                let text = format!("edit-{slot}-{revision}");
+                assert!(matches!(
+                    store.edit_pending(&current, &text).unwrap(),
+                    PendingMutationOutcome::Applied { .. }
+                ));
+                assert_eq!(
+                    store.edit_pending(&current, "stale").unwrap(),
+                    PendingMutationOutcome::Conflict
+                );
+                input = draft(&text);
+            }
+        }
+        let pending = store.load_pending().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].message_id, message_id);
+        let message = rustx_types::message::types::UserMessageBlock {
+            id: message_id,
+            content: input.content,
+            source: input.source,
+            kind: input.kind,
+            timestamp: Some(input.timestamp),
+        };
+        assert_eq!(pending[0].message, message);
+        assert_eq!(pending[0].revision, if is_goal { 0 } else { edits });
+        let adopted = store.adopt_pending_batch(accepted.sequence, None).unwrap();
+        assert_eq!(adopted.items.len(), 1);
+        assert_eq!(adopted.items[0].message, message);
+        assert!(adopted.items[0].transcript_cursor.is_some());
+        committed.push(MessageBlock::User(message));
+        drop(store);
+        store = open(&path);
+        assert_eq!(store.load_pending().unwrap(), []);
+        assert_eq!(store.load_goal().unwrap().as_ref(), Some(&goal));
+        assert_eq!(store.load_canonical().unwrap(), committed);
+        if is_goal {
+            assert!(admit(&store).unwrap().is_none());
+        }
+    }
+}
+
 fn kill_at(path: &Path, boundary: &str) {
     let socket = path.with_extension("sock");
     let listener = UnixListener::bind(&socket).unwrap();

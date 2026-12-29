@@ -545,6 +545,116 @@ fn assert_claim_survives_restart(cancel_before_reopen: bool) {
         ScheduledWorkflowSettlement::AlreadySettled
     );
 }
+#[derive(Clone, Debug)]
+enum ClaimStep {
+    Cancel,
+    Reopen,
+    Reconcile,
+    Compete,
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
+    #[test]
+    fn interleaved_claims_keep_their_owner_until_physical_settlement(
+        history in proptest::collection::vec((0..2usize, proptest::prop_oneof![
+            proptest::strategy::Just(ClaimStep::Cancel),
+            proptest::strategy::Just(ClaimStep::Reopen),
+            proptest::strategy::Just(ClaimStep::Reconcile),
+            proptest::strategy::Just(ClaimStep::Compete),
+        ]), 2..10)
+    ) {
+        replay_claims(history);
+    }
+}
+
+fn replay_claims(history: Vec<(usize, ClaimStep)>) {
+    let root = tempfile::tempdir().unwrap();
+    let current = fixture(
+        root.path(),
+        &Inputs {
+            kind: NodeKind::PureReturn,
+            ..Inputs::default()
+        },
+    );
+    let path = root.path().join("claims.sqlite");
+    let open = || {
+        crate::durable::SqliteConversationStore::open(
+            current.binding.conversation_id.clone(),
+            &path,
+        )
+        .unwrap()
+    };
+    let mut store = open();
+    let prepared = current.prepare(&id(), &args()).unwrap();
+    let claims = ["first", "second"].map(|owner| {
+        let schedule = dispatch(&current, owner);
+        let start = admit(&store, &schedule);
+        store
+            .scheduled_workflow_claim(&start.id, prepared.contract(), owner, clock().0)
+            .unwrap()
+            .unwrap();
+        (owner, start.id, schedule.trigger)
+    });
+    let mut settled = [false; 2];
+    let mut cancelled = [false; 2];
+    for (i, action) in history {
+        let (_, id, _) = &claims[i];
+        match action {
+            ClaimStep::Cancel => {
+                store.scheduled_workflow_cancel(id, clock().0).unwrap();
+                cancelled[i] = true;
+            }
+            ClaimStep::Reopen => {
+                drop(store);
+                store = open();
+            }
+            ClaimStep::Reconcile => {
+                let result = store
+                    .scheduled_workflow_settle(
+                        id,
+                        ScheduledWorkflowOutcome::OutcomeUnknown {
+                            reason: "owner exited".into(),
+                        },
+                        ScheduledWorkflowQuiescence {
+                            source: QuiescenceSource::RecoveredNoEffects,
+                        },
+                        None,
+                        clock().0,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    result,
+                    if settled[i] {
+                        ScheduledWorkflowSettlement::AlreadySettled
+                    } else {
+                        ScheduledWorkflowSettlement::Settled
+                    }
+                );
+                settled[i] = true;
+            }
+            ClaimStep::Compete => assert!(
+                store
+                    .scheduled_workflow_claim(id, prepared.contract(), "competitor", clock().0)
+                    .unwrap()
+                    .is_none()
+            ),
+        }
+        let pending = store.schedule_summary().unwrap().pending;
+        assert_eq!(pending.len(), settled.iter().filter(|done| !**done).count());
+        for (index, (owner, id, trigger)) in claims.iter().enumerate() {
+            assert_eq!(pending.contains(trigger), !settled[index]);
+            if !settled[index] {
+                let head = store.scheduled_workflow_get(id).unwrap().unwrap().head;
+                assert_eq!(head.cancellation_requested_at.is_some(), cancelled[index]);
+                assert!(
+                    matches!(head.state, ScheduledWorkflowState::Claimed { owner: actual, .. } if actual == *owner)
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn scheduler85_changed_accepted_dependency_is_durably_rejected_with_zero_effects() {
     let root = tempfile::tempdir().unwrap();

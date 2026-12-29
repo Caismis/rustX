@@ -1339,6 +1339,8 @@ fn path_wire_charge(path: &Path) -> usize {
 
 #[cfg(test)]
 mod tests {
+    mod histories;
+
     use super::*;
     use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, RenameMode};
     use rustx_execution_protocol::{Generation, SessionId};

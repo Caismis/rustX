@@ -51,6 +51,27 @@ it('delivers ordered changes and retirement across UTF-8 partitions through the 
     }), propertyRuns());
 });
 
+it('retires each operation independently across reordered, duplicate and late notifications', async () => {
+  const notification = fc.record({
+    id: fc.constantFrom(...ids, 'unregistered'),
+    kind: fc.constantFrom('changed', 'ended'),
+  });
+  await fc.assert(fc.property(fc.array(notification, {minLength: 1, maxLength: 24}), fc.array(fc.nat()),
+    async (events, splits) => {
+      const live = new Set(ids);
+      const changes: string[] = [];
+      for (const {id, kind} of events) {
+        if (kind === 'ended') live.delete(id);
+        else if (live.has(id)) changes.push(id);
+      }
+      const text = connected + events.map(({kind, id}) => frame(kind, id)).join('');
+      const size = Buffer.byteLength(text);
+      const cuts = splits.map(i => i % size).sort((a, b) => a - b);
+      const status = ids.map(id => live.has(id) ? 'unknown' : 'ended');
+      expect(await observe(text, cuts)).toEqual({ready: true, changes, status});
+    }), propertyRuns());
+});
+
 it('loses a limit-sized change when the next frame shares the same read', async () => {
   const change = frame('changed', ids[0]).padStart(65536);
   const text = connected + change + frame('ended', ids[0]);
