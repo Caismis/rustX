@@ -31,6 +31,8 @@ mod asynchronous_compaction;
 #[cfg(target_os = "linux")]
 #[path = "agent_loop/asynchronous_process_death.rs"]
 mod asynchronous_process_death;
+#[path = "agent_loop/conversation_recall.rs"]
+mod conversation_recall;
 #[path = "agent_loop/multi_source_summary.rs"]
 mod multi_source_summary;
 
@@ -116,6 +118,7 @@ struct Driver {
     execution_client: Option<tokio::process::Child>,
     #[allow(dead_code)]
     root: tempfile::TempDir,
+    sessions: SessionController,
     manager: SessionRuntimeManager,
     client: ManagedRuntimeClient,
     connection: Arc<AppServerConnection>,
@@ -466,6 +469,7 @@ impl Driver {
         Self {
             execution_client,
             root,
+            sessions,
             manager,
             client,
             connection,
@@ -2781,21 +2785,20 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
             .all(|message| retained.contains(message.id()))
     );
 
-    let expected_lengths: Vec<_> = at_cut
-        .into_iter()
-        .take(retired_count)
-        .map(|message| {
-            u32::try_from(
-                rustx::context::summarizer::SummaryRequest {
-                    retired: vec![message.into()],
-                    ..Default::default()
-                }
-                .render_transcript()
-                .len(),
-            )
-            .expect("bounded fixture source rendering")
-        })
-        .collect();
+    let mut prefix = rustx::context::summarizer::SummaryRequest::default();
+    let mut previous_len = 0;
+    let mut expected_lengths = Vec::with_capacity(retired_count);
+    for message in at_cut.into_iter().take(retired_count) {
+        prefix.retired.push(message.into());
+        let len = prefix.render_transcript().len();
+        let separator = if previous_len > 0 && len > previous_len {
+            "\n\n".len()
+        } else {
+            0
+        };
+        expected_lengths.push(u32::try_from(len - previous_len - separator).unwrap());
+        previous_len = len;
+    }
     let mut endpoints = vec![0; expected_lengths.len()];
     for (_, _, generation) in &accepted {
         let call_id = &generation.as_ref().unwrap().call_id;

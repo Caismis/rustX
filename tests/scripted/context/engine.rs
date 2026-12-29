@@ -241,7 +241,8 @@ async fn default_planner_uses_shortest_valid_summary_at_protected_input_boundary
         "progress": {"done": [], "in_progress": [], "blocked": []},
         "key_decisions": [],
         "next_steps": [],
-        "critical_context": []
+        "critical_context": [],
+        "retrieval_cues": []
     }))
     .unwrap()
     .trim_end()
@@ -771,9 +772,14 @@ async fn detached_fragment_covers_complete_utf8_source_ranges() {
     let fragment = request.fragment.as_ref().expect("detached fragment");
     assert_eq!(fragment.ranges.len(), history.len());
     let mut pieces = Vec::new();
+    let mut next_ref = 1_u32;
     for (index, (message, range)) in history.iter().zip(fragment.ranges.iter()).enumerate() {
         let mut rendered = String::new();
-        crate::context::summarizer::append_summary_message(message, &mut rendered);
+        let cue_ref = message.as_canonical().map(|_| next_ref);
+        crate::context::summarizer::append_summary_message(message, cue_ref, &mut rendered);
+        if cue_ref.is_some() && !rendered.is_empty() {
+            next_ref += 1;
+        }
         assert_eq!(range.projection_index as usize, index);
         assert_eq!(
             range.role,

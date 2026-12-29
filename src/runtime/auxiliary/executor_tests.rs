@@ -1405,6 +1405,8 @@ fn historical_summary_input(
                     byte_end,
                 }]
                 .into(),
+                chunk_refs: std::collections::BTreeMap::new(),
+                continued_ref: None,
             }),
             ..Default::default()
         },

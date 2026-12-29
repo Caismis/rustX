@@ -601,8 +601,12 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
     use rustx::capabilities::AgentActivation as Selection;
     use rustx::capabilities::selection::{CodeMode, SourceExposure};
     for (mode, selected, expected) in [
-        (CodeMode::Direct, vec![], vec![]),
-        (CodeMode::Hybrid, vec![], vec![]),
+        (
+            CodeMode::Direct,
+            vec![],
+            vec!["conversation_read", "conversation_search"],
+        ),
+        (CodeMode::Hybrid, vec![], vec!["tool_search", "codemode"]),
         (
             CodeMode::Hybrid,
             vec!["read"],
@@ -613,7 +617,11 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
             vec!["read", "bash"],
             vec!["tool_search", "codemode"],
         ),
-        (CodeMode::Direct, vec!["read", "grep"], vec!["read", "grep"]),
+        (
+            CodeMode::Direct,
+            vec!["read", "grep"],
+            vec!["read", "grep", "conversation_read", "conversation_search"],
+        ),
         (
             CodeMode::Hybrid,
             vec!["read", "bash"],
@@ -622,12 +630,21 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
         (
             CodeMode::Direct,
             vec!["read", "bash"],
-            vec!["read", "bash", "job_list", "job_output", "job_kill"],
+            vec![
+                "read",
+                "bash",
+                "conversation_read",
+                "conversation_search",
+                "job_list",
+                "job_output",
+                "job_kill",
+            ],
         ),
     ] {
         let direct_reader = mode != CodeMode::CodeOnly
             && (selected.contains(&"read") || selected.contains(&"bash"));
-        let discovery = expected.contains(&"tool_search");
+        let discovery =
+            mode != CodeMode::Direct && (selected.contains(&"read") || selected.contains(&"bash"));
         let advertises_skills = direct_reader || discovery;
         let mut selection = Selection::default();
         selection.profile.tools.mode = mode;
@@ -667,8 +684,11 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
         };
         if expected_script.contains(&"bash") {
             expected_script.extend(["job_kill", "job_list", "job_output"]);
-            expected_script.sort_unstable();
         }
+        if mode != CodeMode::Direct {
+            expected_script.extend(["conversation_read", "conversation_search"]);
+        }
+        expected_script.sort_unstable();
         assert_eq!(script, expected_script, "{selection:?}");
         assert!(
             !snapshot
@@ -901,8 +921,12 @@ async fn filtered_calls_cannot_recover_available_native_or_generated_dispatchers
         );
         for request in model.requests() {
             assert_eq!(
-                request.tools,
-                [] as [crate::tools::types::ModelToolDefinition; 0],
+                request
+                    .tools
+                    .iter()
+                    .map(|tool| tool.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["conversation_read", "conversation_search"],
                 "{name} stays unavailable to the model"
             );
             assert!(
@@ -939,7 +963,7 @@ async fn filtered_calls_cannot_recover_available_native_or_generated_dispatchers
 }
 
 #[tokio::test]
-async fn main_no_direct_tools_coexists_with_independent_workflow_terminal_authority() {
+async fn root_recall_tools_stay_separate_from_workflow_terminal_authority() {
     use rustx::runtime::workflow::{
         WorkflowOutputLatch, WorkflowOutputSubmission, WorkflowOutputTerminal,
     };
@@ -958,7 +982,8 @@ async fn main_no_direct_tools_coexists_with_independent_workflow_terminal_author
     .await
     .unwrap();
     let main_snapshot = main.current_snapshot();
-    assert!(main_snapshot.tool_registry().is_empty());
+    let root_tools = ["conversation_read", "conversation_search"];
+    assert_eq!(main_snapshot.tool_registry().names(), root_tools);
     let admitted_read = main_snapshot
         .available_tools()
         .definitions()
@@ -1033,7 +1058,7 @@ async fn main_no_direct_tools_coexists_with_independent_workflow_terminal_author
         audit.event_history.last(),
         Some(RuntimeEvent::AttemptCompleted { .. })
     ));
-    assert!(main.current_snapshot().tool_registry().is_empty());
+    assert_eq!(main.current_snapshot().tool_registry().names(), root_tools);
 }
 
 #[tokio::test]

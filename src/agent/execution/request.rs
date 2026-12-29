@@ -312,6 +312,7 @@ impl AgentExecution<'_> {
             .map_err(|error| Self::context_failure_terminal(&error))?;
         let coordinator = self.asynchronous.clone();
         let ready = coordinator.as_ref().and_then(|owner| owner.take_ready());
+        self.refresh_recall_pointers().await;
         let mut staged = self
             .stage_model_turn(request_ordinal, &staged_context)
             .or_else(|terminal| {
@@ -341,6 +342,7 @@ impl AgentExecution<'_> {
             )?;
             if installed {
                 staged_context = self.pending_context()?;
+                self.refresh_recall_pointers().await;
                 staged = self.stage_model_turn(request_ordinal, &staged_context)?;
             }
         }
@@ -358,6 +360,7 @@ impl AgentExecution<'_> {
                 .await?;
             if joined {
                 staged_context = self.pending_context()?;
+                self.refresh_recall_pointers().await;
                 staged = self.stage_model_turn(request_ordinal, &staged_context)?;
                 mandatory = staged.estimated_input > hard_input_limit
                     || staged.projection.estimated_input.input_tokens > hard_input_limit;
@@ -400,6 +403,7 @@ impl AgentExecution<'_> {
                 )
                 .await?;
                 staged_context = self.pending_context()?;
+                self.refresh_recall_pointers().await;
                 staged = self.stage_model_turn(request_ordinal, &staged_context)?;
             }
         }
@@ -1035,6 +1039,126 @@ impl AgentExecution<'_> {
         }
     }
 
+    fn capture_clipped_recall_scope(
+        &self,
+        input_key: &[MessageId],
+    ) -> Option<rustx_durable::history::ConversationHistoryScope> {
+        let mut scope = match self.store.capture_history_scope() {
+            Ok(scope) => scope,
+            Err(error) => {
+                tracing::warn!(%error, "Strategy B recall scope capture failed");
+                return None;
+            }
+        };
+        if !input_key.is_empty() {
+            match self.store.resolve_history_ordinals(&scope, input_key) {
+                Ok(ordinals) => {
+                    if let Some(&min_ordinal) = ordinals.values().min() {
+                        scope = scope.clip_readable_end_ordinal(min_ordinal.saturating_sub(1));
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Strategy B recall boundary resolution failed");
+                    return None;
+                }
+            }
+        }
+        Some(scope)
+    }
+
+    pub(super) async fn refresh_recall_pointers(&mut self) {
+        let Some(fresh) = self.pending_fresh_inbound.clone() else {
+            self.logical_step.recall_pointers = None;
+            return;
+        };
+        let Some(backend) = self.tool_runtime.conversation_search().cloned() else {
+            self.logical_step.recall_pointers = None;
+            return;
+        };
+        let tools = self
+            .logical_step
+            .accepted_context
+            .as_ref()
+            .map_or(&[][..], |accepted| accepted.tools.as_slice());
+        let history_guidance = self.history_guidance_for_tools(tools);
+        if history_guidance == crate::capabilities::selection::SourceExposure::Disabled {
+            self.logical_step.recall_pointers = None;
+            return;
+        }
+        let input_key = fresh.message_ids().to_vec();
+        let Some(scope) = self.capture_clipped_recall_scope(&input_key) else {
+            self.logical_step.recall_pointers = None;
+            return;
+        };
+        let checkpoint_id = scope.checkpoint_id.clone();
+        if !scope.is_compacted() || !scope.has_retired_messages() {
+            self.cached_recall_decision = Some(super::CachedRecallDecision {
+                input_key,
+                checkpoint_id,
+                pointers_block: None,
+            });
+            self.logical_step.recall_pointers = None;
+            return;
+        }
+        if let Some(cached) = &self.cached_recall_decision
+            && cached.input_key == input_key
+            && cached.checkpoint_id == checkpoint_id
+        {
+            self.logical_step
+                .recall_pointers
+                .clone_from(&cached.pointers_block);
+            return;
+        }
+        let history = match self.preparation_history() {
+            Ok(history) => history,
+            Err(error) => {
+                tracing::warn!(%error, "Strategy B recall history read failed");
+                self.logical_step.recall_pointers = None;
+                return;
+            }
+        };
+        let input_text = extract_human_inbound_text(&history, &input_key);
+        if input_text.is_empty() {
+            self.cached_recall_decision = Some(super::CachedRecallDecision {
+                input_key,
+                checkpoint_id,
+                pointers_block: None,
+            });
+            self.logical_step.recall_pointers = None;
+            return;
+        }
+        let active_message_ids: std::collections::BTreeSet<MessageId> = history
+            .messages
+            .iter()
+            .filter_map(ModelInputMessage::as_canonical)
+            .map(|message| message.id().clone())
+            .collect();
+        let exclude_message_ids = input_key.clone();
+        let cancel = self.cancellation.signal().child();
+        let rendered = tokio::task::spawn_blocking(move || {
+            crate::context::recall::evaluate_precheck(
+                &input_text,
+                &scope,
+                &exclude_message_ids,
+                &active_message_ids,
+                backend.as_ref(),
+                history_guidance,
+                std::time::Duration::from_millis(crate::context::recall::PRECHECK_BUDGET_MS),
+                &cancel,
+            )
+            .rendered
+        })
+        .await
+        .ok()
+        .flatten();
+        self.cached_recall_decision = Some(super::CachedRecallDecision {
+            input_key,
+            checkpoint_id,
+            pointers_block: rendered.clone(),
+        });
+        self.logical_step.recall_pointers = rendered;
+    }
+
     pub(super) fn runtime_feedback(&self) -> Option<crate::model::RequestOnlyModelContext> {
         let mut sections = Vec::new();
         if self.logical_step.report_only() {
@@ -1047,6 +1171,9 @@ impl AgentExecution<'_> {
         if let Some(feedback) = &self.logical_step.frozen_workflow_feedback {
             sections.push(format!("[runtime Workflow output feedback]\n{feedback}"));
         }
+        if let Some(pointers) = &self.logical_step.recall_pointers {
+            sections.push(pointers.clone());
+        }
         if let Some(hint) = self.logical_step.semantic_recovery.pending_hint() {
             sections.push(format!(
                 "[runtime generation feedback]\n{}\nReason: {}",
@@ -1058,6 +1185,47 @@ impl AgentExecution<'_> {
             text: sections.join("\n\n"),
         })
     }
+}
+
+fn extract_human_inbound_text(
+    history: &crate::durable::projection::HistoricalModelInput,
+    input_ids: &[MessageId],
+) -> String {
+    let wanted: std::collections::BTreeSet<&MessageId> = input_ids.iter().collect();
+    let mut parts = Vec::new();
+    for message in history
+        .messages
+        .iter()
+        .filter_map(ModelInputMessage::as_canonical)
+    {
+        let MessageBlock::User(user) = message else {
+            continue;
+        };
+        if !wanted.contains(&user.id)
+            || user.source != crate::message::types::UserSource::Human
+            || !matches!(
+                user.kind,
+                crate::message::types::InboundKind::Message
+                    | crate::message::types::InboundKind::QueuedMessage
+            )
+        {
+            continue;
+        }
+        let text = user
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                crate::message::types::UserContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            parts.push(trimmed.to_owned());
+        }
+    }
+    parts.join("\n")
 }
 
 #[cfg(test)]

@@ -1240,6 +1240,7 @@ pub mod compaction_resources;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod compaction_resources;
 mod forks;
+mod history;
 mod hooks;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod inbox;

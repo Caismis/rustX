@@ -377,6 +377,11 @@ impl SessionCatalog {
         let committed = self.persist(&bytes);
         if committed.is_ok() || committed.as_ref().is_err_and(SessionError::committed) {
             self.node_observation_index = Arc::new(observation::node_index(&next));
+            *self
+                .live_index
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Arc::new(super::CatalogLiveIndex::from_document(&self.root, &next));
             self.published = Some(Arc::new(PublishedCatalog {
                 generation: next.generation,
                 bytes,

@@ -18,7 +18,7 @@ import { WorkspaceHostError, type ProductHostWorkspaces, type WorkspaceCatalog, 
 import { configurationSystem } from '../src/app/settings/machines/system';
 import { Server, endpoint, snapshot, boundedSettings } from './fixture';
 import { cfg3Source } from './cfg3-data';
-import type { SourceSettings } from '../../protocol/app-server/v106';
+import type { SourceSettings } from '../../protocol/app-server/v107';
 import { workspaceSettingsTarget } from '../src/app/settings/projection';
 let server: Server;
 beforeEach(() => {
@@ -321,18 +321,19 @@ it('late metadata searches cannot replace newer results or results after Workspa
     const id = request.params.query!;
     return { type: 'sessions', sessions: ([{ ownership_generation: '1', id, cwd: '/workspace/A', active_node: `node-${id}`, name: id, updated_at: '0' }]).map(row=>summaryFor(row)) };
   });
-  fireEvent.change(screen.getByLabelText('Search Session metadata'), { target: { value: 'old' } });
+  fireEvent.change(screen.getByLabelText('Search sessions and messages'), { target: { value: 'old' } });
   const old = await server.waitFor('session/list', 2);
-  fireEvent.change(screen.getByLabelText('Search Session metadata'), { target: { value: 'new' } });
+  fireEvent.change(screen.getByLabelText('Search sessions and messages'), { target: { value: 'new' } });
   const fresh = await server.waitFor('session/list', 3);
   await act(async () => server.reply(fresh)); await act(async () => server.reply(old));
   expect(server.client.getSnapshot().sessions[0].id).toBe('new');
-  fireEvent.change(screen.getByLabelText('Search Session metadata'), { target: { value: 'obsolete' } });
+  fireEvent.change(screen.getByLabelText('Search sessions and messages'), { target: { value: 'obsolete' } });
   const obsolete = await server.waitFor('session/list', 4);
   await act(async () => fireEvent.click(screen.getAllByRole('button', { name: 'New Conversation' })[0]));
   fireEvent.click(screen.getByRole('button', { name: 'Choose Workspace' }));
   fireEvent.click(screen.getByRole('menuitem', { name: 'Workspace B' }));
   await act(async () => server.reply(obsolete));
+  expect(screen.queryByText('Session search failed')).toBeNull();
   expect(server.client.getSnapshot().sessions[0].id).toBe('new');
 });
 it('late cold open cannot restore focus after Workspace navigation', async () => {
@@ -381,11 +382,11 @@ it('late native rename completion cannot replace a newer metadata query', async 
   fireEvent.change(screen.getByLabelText('Session name'), { target: { value: 'Renamed' } });
   fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
   const rename = await server.waitFor('session/name', 1);
-  await act(async () => fireEvent.change(screen.getByLabelText('Search Session metadata'), { target: { value: 'new query' } }));
+  await act(async () => fireEvent.change(screen.getByLabelText('Search sessions and messages'), { target: { value: 'new query' } }));
   const lists = methods().filter(method => method === 'session/list').length;
   await act(async () => server.reply(rename));
   expect(methods().filter(method => method === 'session/list')).toHaveLength(lists);
-  expect((screen.getByLabelText('Search Session metadata') as HTMLInputElement).value).toBe('new query');
+  expect((screen.getByLabelText('Search sessions and messages') as HTMLInputElement).value).toBe('new query');
 });
 
 it('a cold open attaches exactly once without asking the Host to authorize the Session path', async () => {
@@ -592,7 +593,7 @@ it('classification belongs to exactly the native summary page that requested it'
 // Blocking finding 2 — the whole real path: SessionConfiguration → App owner
 // navigation → the concrete Settings target. Nothing here mocks the callback or
 // inspects a fabricated `source:*` string.
-async function failedSessionConfiguration(sources: readonly import('../../protocol/app-server/v106').SourceTarget[], host = hostFixture()) {
+async function failedSessionConfiguration(sources: readonly import('../../protocol/app-server/v107').SourceTarget[], host = hostFixture()) {
   server.handlers.set('session/settings', () => (settingsReceipt({ cwd: '/workspace/A' },'0')));
   server.handlers.set('session/configuration', () => ({
     type: 'session_configuration',
@@ -643,7 +644,7 @@ it('S1-10 Session focus changes never retarget an opened owning Settings editor'
   expect(await screen.findByRole('button', { name: /^Workspace A$/ })).toBeTruthy();
 });
 
-async function pendingOwnershipLookup(sources: readonly import('../../protocol/app-server/v106').SourceTarget[]) {
+async function pendingOwnershipLookup(sources: readonly import('../../protocol/app-server/v107').SourceTarget[]) {
   const host = await failedSessionConfiguration(sources);
   const catalog = await host.listWorkspaces();
   const gate = deferred<WorkspaceCatalog>();
@@ -878,8 +879,8 @@ it('preserves native recency order in grouped, flat and search views', async () 
   server.summaries.set('B', { cwd: '/workspace/A', updated_at: '2026-10-03T00:00:00Z' });
   await act(async () => server.invalidateSummary('B', server.socket, true));
   expect(order()).toEqual(['Open Session A', 'Open Session B']);
-  await act(async () => fireEvent.change(screen.getByRole('textbox', { name: 'Search Session metadata' }), { target: { value: 'Session' } }));
-  expect(within(screen.getByRole('tree', { name: 'Session browser' })).getAllByRole('treeitem', { name: /^Open Session / }).map(node => node.getAttribute('aria-label'))).toEqual(['Open Session A', 'Open Session B']);
+  await act(async () => fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions and messages' }), { target: { value: 'Session' } }));
+  expect(within(screen.getByRole('group', { name: 'Session browser' })).getAllByRole('button', { name: /^Open Session / }).map(node => node.getAttribute('aria-label'))).toEqual(['Open Session A', 'Open Session B']);
 });
 
 it('native activity invalidation replaces the current page with a recently active off-page Session', async () => {
@@ -1418,4 +1419,110 @@ it('binds template review to the chosen parent and requires another review after
   expect(screen.queryByRole('button', { name: 'Review Hooks' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Install plugin components' }));
   expect(await screen.findByRole('heading', { name: 'Plugins' })).toBeTruthy();
+});
+
+const sidebarHit = { session_id: 'A', source_conversation_id: 'source', message_id: 'message',
+    ordinal: '1', node_id: 'node-A', conversation_id: 'conversation-A', anchor_message_id: 'message', tool_occurrence: null,
+    role: 'user' as const, timestamp: 0, title: 'Session A', workspace: '/workspace/A',
+    snippet: '😀中文<img>', highlights: [{ start: 2, end: 4 }] };
+
+it('Escape cancels a message lookup before the branch preview opens', async () => {
+  await mount();
+  const hit = { ...sidebarHit, node_id: 'old', conversation_id: 'ancestor' };
+  vi.spyOn(server.client, 'searchMessages').mockResolvedValue({ type: 'session_search_messages', hits: [hit], indexing: false, next_cursor: null });
+  fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+  const input = screen.getByLabelText('Search sessions and messages');
+  await waitFor(() => expect(document.activeElement).toBe(input));
+  fireEvent.change(input, { target: { value: '中文' } });
+  await screen.findByText('中文', { selector: 'mark' });
+  server.held.add('session/summary');
+  const pending = server.waitFor('session/summary');
+  fireEvent.keyDown(input, { key: 'ArrowUp' });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  const request = await pending;
+  fireEvent.keyDown(input, { key: 'Escape' });
+  server.held.clear();
+  await act(async () => server.reply(request));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(server.requests.some(row => row.request.method === 'session/node' && row.request.params.node_id === 'old')).toBe(false);
+});
+
+it('shortcuts select the existing search, arrows cross sections and Escape restores focus', async () => {
+  await mount();
+  const origin = screen.getAllByRole('button', { name: 'New Conversation' })[0];
+  const input = screen.getByLabelText('Search sessions and messages') as HTMLInputElement;
+  const shortcut = () => fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+  origin.focus();
+  fireEvent.keyDown(window, { key: 'k', ctrlKey: true, isComposing: true });
+  expect(document.activeElement).toBe(origin);
+  shortcut();
+  await waitFor(() => expect(document.activeElement).toBe(input));
+  const hit = sidebarHit;
+  vi.spyOn(server.client, 'searchMessages').mockResolvedValue({ type: 'session_search_messages', hits: [hit], indexing: false, next_cursor: null });
+  fireEvent.change(input, { target: { value: 'Session A' } });
+  const mark = await screen.findByText('中文', { selector: 'mark' });
+  expect(mark.parentElement?.textContent).toBe(hit.snippet);
+  expect(mark.parentElement?.querySelector('img')).toBeNull();
+  mark.closest('button')!.focus();
+  shortcut();
+  await waitFor(() => expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]));
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  expect(screen.getByRole('button', { name: 'Open Session A' }).getAttribute('aria-current')).toBe('true');
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  const row = mark.closest('button')!;
+  expect(row.getAttribute('aria-current')).toBe('true');
+  const click = vi.spyOn(row, 'click').mockImplementation(() => {});
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  expect(click).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(click).toHaveBeenCalledTimes(1);
+  fireEvent.keyDown(input, { key: 'ArrowUp' });
+  expect(row.getAttribute('aria-current')).toBe('false');
+  fireEvent.keyDown(input, { key: 'Escape' });
+  expect(input.value).toBe('');
+  expect(mark.isConnected).toBe(false);
+  await waitFor(() => expect(document.activeElement).toBe(origin));
+});
+
+it('ignores shortcuts over a modal and retains session matches if message search fails', async () => {
+  await mount();
+  const modal = document.createElement('div');
+  modal.setAttribute('role', 'dialog');
+  document.body.append(modal);
+  try {
+    fireEvent.keyDown(modal, { key: 'k', ctrlKey: true });
+    expect(screen.getByRole('button', { name: 'Open search' }).getAttribute('aria-expanded')).toBe('false');
+  } finally { modal.remove(); }
+  const request = vi.spyOn(server.client, 'searchMessages').mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ type: 'session_search_messages', hits: [], indexing: true, next_cursor: null })
+    .mockResolvedValueOnce({ type: 'session_search_messages', hits: [], indexing: false, next_cursor: null });
+  fireEvent.click(screen.getByRole('button', { name: 'Open search' }));
+  fireEvent.change(screen.getByLabelText('Search sessions and messages'), { target: { value: 'Session A' } });
+  await screen.findByText('Message search failed');
+  expect(screen.getByRole('button', { name: 'Open Session A' })).toBeDefined();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Include tools' }));
+  await screen.findByText('Indexing messages…');
+  expect(request.mock.calls[1][0].include_tools).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await screen.findByText('No matching messages');
+});
+
+it('opens search above the conversation at 390px and restores the previous focus after Escape', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  try {
+    await mount();
+    const sidebar = document.getElementById('home-sidebar')!;
+    expect(sidebar.hidden).toBe(true);
+    const origin = screen.getByRole('button', { name: 'Home' });
+    origin.focus();
+    fireEvent.keyDown(origin, { key: 'k', ctrlKey: true });
+    const input = await screen.findByRole('textbox', { name: 'Search sessions and messages' });
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect(sidebar.hidden).toBe(false);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+    expect(sidebar.hidden).toBe(false);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    await waitFor(() => expect(sidebar.hidden).toBe(true));
+    expect(document.activeElement).toBe(origin);
+  } finally { vi.unstubAllGlobals(); }
 });

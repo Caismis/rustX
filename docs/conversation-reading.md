@@ -597,3 +597,256 @@ input/output selectors seek the complete visit identity before applying sequence
 bounds. Missing facts do not scan later visits or unrelated runs. Deterministic
 query-plan and VM-step regressions cover 3,903 completed visits and an incomplete
 run followed by 4,096 unrelated runs; pagination remains limited to 32 visits.
+
+## Bounded canonical history reads (#762)
+
+The history API and SQLite implementation are in
+`crates/rustx-durable/src/history.rs` and
+`crates/rustx-durable/src/sqlite/history.rs`. `CanonicalStore` exposes
+`capture_history_scope`, `read_history_items`, `read_history_range`, and
+`read_history_tail`. `SqliteConversationStore` implements those trait methods
+and also provides `open_physical_reader`, `physical_conversation_lineages`, and
+`scan_physical_messages` for derived indexing.
+
+`capture_history_scope` runs one SQLite read transaction and returns a fixed
+`ConversationHistoryScope`. Its `segments` field holds root-to-leaf
+`LineageSegment` entries with the local conversation last. A recursive query
+walks each `parent_id` edge and sets `entry_through` to the smallest
+ancestor `parent_through` cutoffs. A zero cutoff marks an empty retained prefix.
+The local segment uses the conversation's physical `entries.id` frontier at
+capture time. `readable_end_entry` and `readable_end_ordinal` record the highest
+visible `entries.id` and `message_ordinal` in that clipped lineage.
+
+`CompactionRetirement` records compaction membership from that same snapshot.
+The store reads `CheckpointMessage::Original` references from the head
+checkpoint. When a fork has no local head checkpoint, the store reads the last
+inherited fork projection. It passes every clipped row with
+`message_ordinal <= base_frontier` to `classify_retired_partition`, keeping four
+retirement states distinct.
+
+- `CompactionRetirement::NoCompaction` means no compaction checkpoint exists.
+- `RetiredPartition::Empty` means a checkpoint exists and zero canonical
+  originals are retired.
+- `RetiredPartition::ContinuousPrefix` means every canonical original with
+  `message_ordinal < retired_before_ordinal` is retired when
+  `retired_before_ordinal` is greater than 1.
+- `RetiredPartition::NonContiguous` means compaction kept some originals below
+  `base_frontier` while retiring others, so the store records
+  `active_through_base` explicitly.
+
+`read_history_tail` maps those states to `RetiredTailStatus::NoCompaction`,
+`RetiredTailStatus::EmptyRetiredSet`, and `RetiredTailStatus::Available`. Callers
+can tell an uncompacted conversation apart from a compacted conversation with
+zero retired originals.
+
+All bounded history reads require a `ConversationHistoryScope` owned by the
+queried conversation. Every query filters by each segment's `entry_through` and
+by `readable_end_ordinal`.
+
+- `read_history_items` resolves matching `MessageId` values, expands each match
+  by `around` ordinals within `[1, readable_end_ordinal]`, merges overlapping
+  ranges, and returns ascending `CanonicalHistoryRecord` rows.
+- `read_history_range` returns one ascending `CanonicalHistoryPage` bounded by
+  `from_ordinal`, `to_ordinal`, `after_ordinal`, and `limit`, along with
+  `next_after_ordinal` and `has_more`.
+- `read_history_tail` returns the newest `count` eligible retired originals in
+  ascending order. It scans backward for `ContinuousPrefix` and filters out
+  `active_through_base` for `NonContiguous`.
+
+Concurrent appends after capture cannot alter returned items, neighbors, ranges, or retired
+tails.
+
+`open_physical_reader` opens a Session database read-only with
+`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` and accepts retired ancestor conversations.
+`physical_conversation_lineages` returns one `PhysicalConversationLineage` per
+conversation row with `parent_conversation_id`, `parent_through_entry`,
+`retired`, and `physical_entry_frontier`. `scan_physical_messages` returns a
+`PhysicalMessageScanPage` containing only physically owned canonical rows in
+that conversation's `main.entries` partition. It advances `examined_through`
+across journal-only entries without skipping canonical rows. It respects
+`max_entries`, stops before exceeding `max_bytes` once at least one record is
+collected, and sets `rewound` to true when `after_entry_id > physical_frontier`.
+
+Both canonical history reads and physical scans verify indirect tool results in
+SQL. When `tool_result_position` is non-null, the query joins the referenced
+`tool_execution_completed` row in `main.entries`, checks that its result is a
+JSON object, and compares `rustx_content_digest` against
+`record->>'$.tool_result.digest'`. A missing event or digest mismatch fails the
+read with `ConversationStoreError::InvalidReference`. Physical scans also query
+`entries_journal_programmatic_parent_idx` for Code Mode entries with tool ID
+`CODE_MODE_TOOL_ID`. They populate
+`PhysicalMessageRecord::programmatic_child_tool_ids` with the distinct child
+`ToolId` values recorded by `native_tool_invocation` programmatic events for
+each `(assistant_message_id, block_index)`.
+
+## Scoped conversation recall tools (#763)
+
+A root Agent can recover retired messages with `native.conversation_read` and
+`native.conversation_search`. In `src/tools/native/`, `conversation_read.rs` and
+`conversation_search.rs` share the access checks, cursor handling, framing,
+and rendering in `conversation_history.rs`.
+
+### Exposure, permissions, and turn scope
+
+`compose_groups` in `src/runtime/agent_profile.rs` routes both tools according
+to `CodeMode`. `CodeMode::Direct` exposes both tools directly for embedded
+callers. `CodeMode::Hybrid` (the CFG3 root session default) and
+`CodeMode::CodeOnly` expose both inside Code Mode as `tools.conversation_read`
+and `tools.conversation_search`, discoverable through `tool_search`.
+`AgentScope::OneShotChild` blocks both tools with `RouteStatus::OutOfScope`, so
+subagents cannot read parent history.
+
+`classify_tool_kind` in `src/runtime/permission/classify.rs` assigns both tools
+`BuiltinToolKind::NativeRead`. Both run with
+`ToolExecutionPolicy::ForegroundOnly`.
+
+`AgentExecution` attaches `ConversationRecallExecutionContext` to each tool
+invocation. The context carries `conversation_id`, `CanonicalStore`, an
+optional `ConversationSearchBackend`, `TurnHistoryExclusion`, and the resolved
+guidance routes. `TurnHistoryExclusion` excludes the active input wave and the
+owning assistant message in `excluded_message_ids`. It sets
+`current_turn_anchor_ids` to the active input wave, or to the owning assistant
+message when the wave is empty. `resolve_recall_authority` rejects missing or
+mismatched contexts, captures a `ConversationHistoryScope`, resolves
+`current_turn_anchor_ids`, and clips `readable_end_ordinal` to one below the
+earliest anchor ordinal.
+
+### Direct reads with `conversation_read`
+
+`conversation_read` reads `CanonicalStore` directly without opening the SQLite
+search index. It rejects reasoning blocks and runtime-only context messages. It
+marks every response with `UNTRUSTED_HISTORY_FRAMING` so callers treat returned
+messages as quoted historical data.
+
+- `items` reads 1 to 20 unique `message_ids` with `around` from 0 to 5, or reads
+  one message from a UTF-8 byte `offset`.
+- `range` reads ascending ordinals within `from_ordinal` and `to_ordinal`
+  (1-based), `limit` from 1 to 50 (default 20), and an optional continuation
+  `cursor`.
+- `tail` reads the newest 1 to 20 (default 10) retired originals in
+  chronological order and reports `tail_status`.
+
+`ReadRangeCursor` binds `conversation_id`, `readable_end_ordinal`,
+`segments_digest`, `excluded_digest`, `from_ordinal`, `to_ordinal`, `limit`,
+and `after_ordinal`. Response JSON is capped at 12,000 estimated tokens
+(`READ_OUTPUT_TOKEN_BUDGET`). Tool bodies above 32,768 bytes
+(`TOOL_BODY_SPILL_BYTES`) spill their full content to a `FileReference`
+artifact.
+
+### Scoped search with `conversation_search`
+
+`conversation_search` queries `ConversationSearchBackend`. In the local runtime,
+`SessionSearchBackend` binds `session_id` internally so tool callers cannot
+query other Sessions.
+
+Before the first page, `conversation_search` runs bounded `catch_up_lineage`
+with 256 entries (`SEARCH_CATCH_UP_MAX_ENTRIES`), 2 MiB
+(`CATCH_UP_MAX_BYTES`), and 50 ms (`SEARCH_CATCH_UP_MAX_DURATION_MS`). If catch-up
+stops early or `is_lineage_covered` returns false, the response sets `incomplete` to `true`,
+flags partial counts, and suggests `conversation_read` for direct access.
+
+The first page defaults to scope `retired` after compaction, `earlier` before
+compaction, or `all_visible` when `include_active` is `true`. The index matches all terms
+first and weights BM25 scores by recency with a 30-day half-life. Incomplete
+coverage requires `QueryPolicy::Strict`. With complete coverage,
+`QueryPolicy::Relaxed` lets the same transaction try any term with unweighted
+BM25 if no message matches all terms. Optional filters cover `role`, `before_ordinal`
+(clamped to `readable_end_ordinal + 1`), `since` and `until` (ISO dates
+`YYYY-MM-DD` mapped to UTC day bounds, or RFC 3339 timestamps), and `limit`
+from 1 to 20 (default 8).
+
+`SearchCursor` binds `conversation_id`, the trimmed query digest, filters, `limit`,
+`readable_end_ordinal`, `segments_digest`, `excluded_digest`, `scope`,
+`IndexRevision`, `relaxed`, `now_ms`, and `offset`. Continuation pages keep the
+first page's mode, `now_ms`, and `expected_revision`. Stale revisions or
+changed scopes return an explicit error. Both read and search cursors carry a
+keyed BLAKE3 tag. The key lives in the runtime process. After a restart,
+request a new first page.
+
+Response JSON is capped at 3,000 estimated tokens
+(`SEARCH_OUTPUT_TOKEN_BUDGET`). If the payload exceeds that limit, the tool
+shortens snippets to 200, 160, 120, 80, then 40 characters. If the response
+still exceeds the limit, the tool removes trailing hits and adds a `next_cursor`
+note. Every response carries `UNTRUSTED_HISTORY_FRAMING`.
+
+## How compaction validates retrieval cues (#763)
+
+Compaction summaries emit structured `retrieval_cues` defined in
+`src/context/summary_content.rs`. Each cue carries a short `topic`, 2 to 4
+keywords, and optional `message_refs`. Limits cap each summary at 12 cues
+(`MAX_RETRIEVAL_CUES`), 4 keywords per cue (`MAX_CUE_KEYWORDS`), and 6 refs per
+cue (`MAX_CUE_REFS`).
+
+`ChunkPlan` in `src/context/chunks.rs` assigns sequential `[#N]` tags only to
+canonical messages with non-empty rendered text. Numeric references therefore cannot
+point to derived summaries.
+`render_with_provenance` resolves numeric `#N` refs through
+`SummaryCueProvenance::chunk_refs` and carries exact IDs from
+`SummaryCueProvenance::carried_over_ids`. Unrecognized or invalid refs are
+dropped.
+
+For multi-chunk and repeated compaction, `verified_prior_cue_refs` in
+`src/context/compaction.rs` extracts `| refs:` IDs from retired summaries with
+`extract_rendered_cue_refs` and resolves each ID against `CanonicalStore` at
+the captured `LedgerFrontier`. Only verified canonical IDs enter
+`carried_over_ids`. During multi-chunk reduction, `ChunkPlan` propagates
+`validated_refs` from each accepted summary into the next step.
+
+`render_with_provenance` appends `## Retrieval Cues` only when at least one cue
+fits within `RENDERED_SUMMARY_BYTES_MAX`, and records only emitted `refs` in
+`validated_refs`. Tool hints inside `## Retrieval Cues` follow
+`SourceExposure`. `Direct` names `conversation_search` and `conversation_read`.
+`CodeMode` names `tools.conversation_search` and `tools.conversation_read`.
+`Disabled` omits tool hints.
+
+`VerifiedPrefixCoverage` in `crates/rustx-durable/src/compaction_coverage.rs`
+binds `PrefixCoverage`, the rendered summary digest, and `SummaryGenerationRef` at
+commit time.
+
+## Automatic recall after compaction (#763)
+
+`src/context/recall.rs` runs automatic read-only prechecks before primary model
+requests. `AgentExecution::refresh_recall_pointers` invokes `evaluate_precheck`
+only for human input (`UserSource::Human`, kind `Message` or
+`QueuedMessage`).
+
+- **Tool access.** Unless both tools share `Direct` or `CodeMode` exposure,
+  `history_guidance_for_tools` returns `SourceExposure::Disabled` and the
+  precheck stops with `PrecheckSkipReason::ToolDisabled`.
+- **Compaction.** The precheck stops with `PrecheckSkipReason::NotCompacted`
+  unless the clipped `ConversationHistoryScope` is compacted and contains
+  retired messages.
+- **Term extraction.** `extract_precheck_query` detects English and Chinese
+  recall cues, extracts up to 12 entity and word terms (`MAX_PRECHECK_TERMS`),
+  masks entity spans so sub-parts do not repeat as words, and filters
+  stopwords. Zero extracted terms skip with
+  `PrecheckSkipReason::NoDistinctiveTerms`.
+- **Qualification thresholds.** `precheck_terms` counts distinct matching
+  retired messages up to `RARE_MAX_MESSAGES` (5). A message qualifies when it
+  matches at least 2 rare terms, matches an entity in at most
+  `VERY_RARE_MAX_MESSAGES` (2) retired messages, or matches at least 1 rare
+  term on a turn with an explicit recall cue.
+- **Selection and budgets.** Candidates sort by matched-term count, recency
+  (`committed_at_ms`), ordinal, and `message_id`. Output caps at 3 pointers
+  (`MAX_PRECHECK_POINTERS`), 120 starting excerpt characters
+  (`POINTER_SNIPPET_CHARS`), 400 estimated tokens (`POINTER_TOKEN_BUDGET`), and
+  a 50 ms lookup budget (`PRECHECK_BUDGET_MS`). If output exceeds 400 tokens,
+  excerpts shrink across `[120, 100, 80, 60, 40, 20]` characters before
+  trailing pointers drop.
+
+`evaluate_precheck` never calls `catch_up_lineage` and never creates
+`index.sqlite`. `SearchIndexStore::precheck_terms` opens a deferred read-only
+snapshot. Each lineage segment must be indexed through its last retired
+original. An unindexed active tail does not block recall. The store aborts
+in-flight SQLite work through `InterruptHandle` on
+cancellation or deadline expiry. Any missing index, error, timeout, or
+cancellation returns `None` so the turn continues without recall pointers.
+
+The rendered `<conversation-recall-pointers>` block escapes embedded closing
+tags case-insensitively, marks excerpts as quoted historical data that may be
+superseded, and names `conversation_read` and `conversation_search` according to
+`SourceExposure`. `AgentExecution::runtime_feedback` attaches the block as
+request-only `RequestOnlyModelContext::RuntimeFeedback`. The block never
+mutates `effective_system_prompt` and never writes to canonical history.
+`cached_recall_decision` caches the result per `(input_key, checkpoint_id)` so
+retries inside the same turn reuse one decision.

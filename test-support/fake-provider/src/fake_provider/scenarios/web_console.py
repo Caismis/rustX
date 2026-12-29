@@ -1342,3 +1342,20 @@ def web_trajectory_durable_reads() -> Scenario:
 
 
 SCENARIOS["web_trajectory_durable_reads"] = web_trajectory_durable_reads
+
+
+def web_message_search() -> Scenario:
+    def expected(text: str) -> Expect:
+        return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(text,))
+
+    return Scenario("web_message_search",
+        Step(expected("青松档案"), Stream(Text("Archive saved."), Finish(), Usage(32000, 20))),
+        Step(expected("青松档案"), Stream(Text(summary_json("The archive has been saved.")), Finish())),
+        Step(expected("inheritedquartz"), Stream(ToolCall("quartz-tool", "codemode", json.dumps({
+            "code": "throw new Error(['amber', 'receipt'].join(''))",
+        })), Finish("tool_calls"))),
+        Step(expected("amberreceipt"), Stream(Text("Recorded the tool response."), Finish())),
+        Step(expected("sidebranchcobalt"), Stream(Text("Saved on the original branch."), Finish())))
+
+
+SCENARIOS["web_message_search"] = web_message_search

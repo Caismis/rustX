@@ -7,3 +7,8 @@ Namespaces
 - scheduler — Manage scheduled tasks.
 - session — Find local sessions, send messages or read recent final answers.
 - todo — Track the current task list.
+Other script tools
+- conversation_read
+- conversation_search
+
+Earlier compacted conversation history can be searched and read in `codemode` via `tools.conversation_search` and `tools.conversation_read` (discoverable via `tool_search`).

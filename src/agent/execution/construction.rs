@@ -208,6 +208,8 @@ impl<'a> AgentExecution<'a> {
             continuation_owner: None,
             continuation_source: None,
             pending_fresh_inbound: None,
+            active_input_wave_ids: Vec::new(),
+            cached_recall_decision: None,
             staged_inbound: None,
             goal_human_grant: std::sync::Mutex::new(None),
             goal_executor: None,

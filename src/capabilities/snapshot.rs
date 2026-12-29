@@ -375,7 +375,14 @@ impl CapabilitySnapshot {
         let reader = match (declared("read"), declared("bash")) {
             (true, _) => SkillReadTool::Read,
             (_, true) => SkillReadTool::Bash,
-            _ if self.code_mode_enabled() => SkillReadTool::Discovery,
+            _ if self.code_mode_enabled()
+                && self.script_registry().definition_refs().any(|tool| {
+                    tool.origin == crate::tools::types::ToolOrigin::Builtin
+                        && matches!(tool.name.as_str(), "read" | "bash")
+                }) =>
+            {
+                SkillReadTool::Discovery
+            }
             _ => return None,
         };
         Some(reader)

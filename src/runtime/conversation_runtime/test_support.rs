@@ -286,6 +286,7 @@ pub(super) fn summary_turn_script(goal: &str) -> Vec<FakeStep> {
         "key_decisions": [],
         "next_steps": [],
         "critical_context": [],
+        "retrieval_cues": [],
     });
     text_turn_script(&response.to_string())
 }

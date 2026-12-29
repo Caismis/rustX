@@ -279,7 +279,8 @@ async fn summary_only_manual_compaction_skips_and_publishes_receipt() {
                 "goal": "x",
                 "constraints_and_preferences": ["x"],
                 "progress": { "done": ["x"], "in_progress": ["x"], "blocked": ["x"] },
-                "key_decisions": ["x"], "next_steps": ["x"], "critical_context": ["x"]
+                "key_decisions": ["x"], "next_steps": ["x"], "critical_context": ["x"],
+                "retrieval_cues": []
             })
             .to_string(),
         )],

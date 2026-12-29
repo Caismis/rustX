@@ -347,17 +347,21 @@ impl PreparedSummary for Prepared {
             }
             match completed.output {
                 Ok(super::output::AuxiliaryOutput::JsonSchema(value)) => {
-                    let text = crate::context::summary_content::render(value).map_err(|error| {
-                        ContextError::new(ContextErrorKind::SummaryFailed, error)
-                    })?;
+                    let rendered = crate::context::summary_content::render_with_provenance(
+                        value,
+                        &input.cue_provenance,
+                        input.history_guidance,
+                    )
+                    .map_err(|error| ContextError::new(ContextErrorKind::SummaryFailed, error))?;
                     let generation = crate::context::checkpoint::SummaryGenerationRef {
                         conversation_id: completed.settlement.call_settled.conversation_id.clone(),
                         call_id: completed.settlement.call.call_id.clone(),
                         through_journal: completed.settlement.call_settled.sequence,
                     };
                     Ok(SummaryGeneration {
-                        text: accept_summary(text, false)?,
+                        text: accept_summary(rendered.text, false)?,
                         generation: Some(generation),
+                        validated_refs: rendered.validated_refs,
                     })
                 }
                 Ok(super::output::AuxiliaryOutput::Text(_)) => Err(ContextError::new(

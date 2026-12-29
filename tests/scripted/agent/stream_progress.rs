@@ -808,7 +808,7 @@ async fn summarizer_consumes_generation_and_liveness_progress_without_retry() {
         FakeStep::ParkUntilReleased(release_two_rx),
         FakeStep::Emit(ModelEvent::TextDelta {
             block_index: ContentBlockIndex::new(0),
-            text: r#"{"goal":"summary","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[]}"#.to_owned(),
+            text: r#"{"goal":"summary","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[],"retrieval_cues":[]}"#.to_owned(),
         }),
         FakeStep::Emit(ModelEvent::Completed {
             finish_reason: ModelFinishReason::Stop,

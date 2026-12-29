@@ -4920,7 +4920,7 @@
   "scripted_suites::tools::native_contracts::grep_and_glob_expose_unbounded_model_configurable_limits": 0.412,
   "scripted_suites::tools::native_contracts::independent_native_execution_policies_coexist_in_one_registry": 0.274,
   "scripted_suites::tools::native_contracts::invalid_exact_selection_rejects_capability_preparation_without_fallback": 0.207,
-  "scripted_suites::tools::native_contracts::main_no_direct_tools_coexists_with_independent_workflow_terminal_authority": 0.412,
+  "scripted_suites::tools::native_contracts::root_recall_tools_stay_separate_from_workflow_terminal_authority": 0.412,
   "scripted_suites::tools::native_contracts::malformed_ask_user_rejects_before_interaction_publication": 0.274,
   "scripted_suites::tools::native_contracts::native_admission_pins_policy_axes_and_exposure_across_candidate_changes": 0.207,
   "scripted_suites::tools::native_contracts::native_agent_loop_invocation_has_one_start_and_one_completion_in_order": 0.412,

@@ -367,6 +367,7 @@ pub(crate) struct SessionObservationMetadata {
     pub(crate) human_activity_at: Option<chrono::DateTime<chrono::Utc>>,
     pub(crate) opening_preview: OpeningUserPreview,
     pub(crate) first_human_position: Option<u64>,
+    pub(crate) last_canonical_position: u64,
     pub(crate) model_generation: u64,
     pub(crate) closed: bool,
 }
@@ -375,6 +376,7 @@ impl SessionObservationMetadata {
         if self.first_human_position.is_none() {
             self.first_human_position = batch.first_human_position;
         }
+        self.last_canonical_position = self.last_canonical_position.max(batch.last_position);
         self.fold(
             batch.human_activity_at,
             batch.has_opening_user,

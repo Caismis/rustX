@@ -1146,21 +1146,26 @@ async fn extension_exposure_and_code_mode_control_both_routes() {
             CodeMode::Hybrid,
             "direct",
             vec!["todo_write", "tool_search", "codemode"],
-            vec!["todo_write"],
+            vec!["conversation_read", "conversation_search", "todo_write"],
         ),
         (
             CodeMode::Hybrid,
             "code_mode",
             vec!["tool_search", "codemode"],
-            vec!["todo_write"],
+            vec!["conversation_read", "conversation_search", "todo_write"],
         ),
         (
             CodeMode::CodeOnly,
             "direct",
             vec!["tool_search", "codemode"],
-            vec!["todo_write"],
+            vec!["conversation_read", "conversation_search", "todo_write"],
         ),
-        (CodeMode::Direct, "code_mode", vec![], vec![]),
+        (
+            CodeMode::Direct,
+            "code_mode",
+            vec!["conversation_read", "conversation_search"],
+            vec![],
+        ),
     ] {
         let extensions = NativeAgentExtensions::resolve(
             &serde_json::from_value(serde_json::json!({"native":{"todo":exposure}})).unwrap(),
@@ -1178,7 +1183,16 @@ async fn extension_exposure_and_code_mode_control_both_routes() {
     policy.profile.tools.native.clear();
     let (declarations, _, callable) = published_tools(&goal, policy).await;
     assert_eq!(declarations, ["tool_search", "codemode"]);
-    assert_eq!(callable, ["get_goal", "create_goal", "update_goal"]);
+    assert_eq!(
+        callable,
+        [
+            "conversation_read",
+            "conversation_search",
+            "get_goal",
+            "create_goal",
+            "update_goal"
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1225,14 +1239,10 @@ async fn ext259_ordinary_tool_selection_neither_adds_nor_removes_the_extension_t
     let (empty_selection_with_todo, _, _) = published_tools(&enabled, empty.clone()).await;
     assert_eq!(
         empty_selection_with_todo,
-        vec!["todo_write".to_owned()],
-        "empty ordinary Tool selection selects zero ordinary capabilities and says nothing about an extension"
+        ["conversation_read", "conversation_search", "todo_write"]
     );
-    let (nothing, _, _) = published_tools(&disabled, empty).await;
-    assert!(
-        nothing.is_empty(),
-        "a truly Tool-free request needs no ordinary Tools AND no Tool-providing extension"
-    );
+    let (without_todo, _, _) = published_tools(&disabled, empty).await;
+    assert_eq!(without_todo, ["conversation_read", "conversation_search"]);
 }
 
 #[test]

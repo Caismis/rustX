@@ -44,6 +44,9 @@ pub(crate) mod observation;
 pub(crate) use rustx_durable::process_death;
 pub mod hooks;
 pub(crate) mod process_output;
+/// SQLite-free domain contracts and backend boundary for conversation recall.
+pub mod recall;
+pub(crate) mod recall_cursor;
 /// Durable startup recovery (Issue #12, M9a): the reconstruct → classify →
 /// reconcile → resume pipeline the conversation runtime owns. Recovery policy
 /// lives here, above the durable store and below nothing: no client, no

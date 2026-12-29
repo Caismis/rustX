@@ -24,6 +24,7 @@ pub(super) struct LogicalStep {
     pub(super) compaction_budget: Option<crate::context::compaction_budget::CompactionBudget>,
     pub(super) deferred_compaction: Option<crate::runtime::identity::CompactionOperationId>,
     pub(super) frozen_workflow_feedback: Option<String>,
+    pub(super) recall_pointers: Option<String>,
     pub(super) semantic_recovery: SemanticGenerationRecovery,
     pub(super) accepted_context: Option<AcceptedContext>,
     pub(super) current_input: Option<Box<FrozenLogicalInput>>,
@@ -52,6 +53,7 @@ impl LogicalStep {
     pub(super) fn begin(frozen_workflow_feedback: Option<String>) -> Self {
         Self {
             frozen_workflow_feedback,
+            recall_pointers: None,
             activation: None,
             compaction_budget: None,
             deferred_compaction: None,
@@ -147,6 +149,16 @@ impl<'a> AgentExecution<'a> {
         }
     }
 
+    fn initialize_turn_trigger(&mut self) {
+        self.pending_fresh_inbound = match &self.request.initial_turn_trigger {
+            InitialTurnTrigger::FreshInbound(fresh) => {
+                self.active_input_wave_ids = fresh.message_ids().to_vec();
+                Some(fresh.clone())
+            }
+            InitialTurnTrigger::Continuation => None,
+        };
+    }
+
     async fn run_owned(mut self) -> SettledExecution<'a> {
         let mut pending_attempt = (!self.next_turn_started
             && self.staged_inbound.is_none()
@@ -164,10 +176,7 @@ impl<'a> AgentExecution<'a> {
         } else if let Some(failure) = self.durable_failure_terminal_from_state() {
             failure
         } else {
-            self.pending_fresh_inbound = match &self.request.initial_turn_trigger {
-                InitialTurnTrigger::FreshInbound(fresh) => Some(fresh.clone()),
-                InitialTurnTrigger::Continuation => None,
-            };
+            self.initialize_turn_trigger();
             let mut terminal = None;
             if let Some(batch) = self.resume_tool_batch.take() {
                 terminal = Box::pin(self.resume_tools(batch)).await;
@@ -969,16 +978,14 @@ impl<'a> AgentExecution<'a> {
     }
 
     pub(super) fn stage_step(&mut self, batch: crate::runtime::inbound::InboundBatch) {
-        self.pending_fresh_inbound = Some(
-            FreshInboundTurn::new(
-                batch
-                    .items()
-                    .iter()
-                    .map(|item| item.message().id.clone())
-                    .collect(),
-            )
-            .expect("selected step has unique inputs"),
-        );
+        let ids: Vec<MessageId> = batch
+            .items()
+            .iter()
+            .map(|item| item.message().id.clone())
+            .collect();
+        self.active_input_wave_ids.clone_from(&ids);
+        self.pending_fresh_inbound =
+            Some(FreshInboundTurn::new(ids).expect("selected step has unique inputs"));
         self.staged_inbound = Some(super::StagedInbound::Step(batch));
     }
 
@@ -997,21 +1004,26 @@ impl<'a> AgentExecution<'a> {
         let Some(current) = current else {
             if let Some(super::StagedInbound::Initial(batch)) = &mut self.staged_inbound {
                 batch.items.clear();
+                self.active_input_wave_ids.clear();
                 return Ok(false);
             }
             self.staged_inbound = None;
             self.pending_fresh_inbound = None;
+            self.active_input_wave_ids.clear();
             return Ok(true);
         };
         let batch = self.staged_inbound.insert(current).batch();
-        self.pending_fresh_inbound = FreshInboundTurn::new(
-            batch
-                .items()
-                .iter()
-                .map(|item| item.message().id.clone())
-                .collect(),
-        )
-        .ok();
+        let ids: Vec<MessageId> = batch
+            .items()
+            .iter()
+            .map(|item| item.message().id.clone())
+            .collect();
+        self.pending_fresh_inbound = FreshInboundTurn::new(ids.clone()).ok();
+        self.active_input_wave_ids = if self.pending_fresh_inbound.is_some() {
+            ids
+        } else {
+            Vec::new()
+        };
         Ok(self.pending_fresh_inbound.is_some())
     }
 
@@ -1061,6 +1073,7 @@ impl<'a> AgentExecution<'a> {
                     .and_then(|ephemeral| ephemeral.get::<NativeObservationBatch>()),
             );
         }
+        self.active_input_wave_ids = fresh.message_ids().to_vec();
         self.pending_fresh_inbound = Some(fresh);
         true
     }

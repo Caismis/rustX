@@ -1172,6 +1172,38 @@ pub trait CanonicalStore: Send + Sync + 'static {
         &self,
         cut: &TranscriptSnapshotCut,
     ) -> Result<TranscriptPage, ConversationStoreError>;
+    /// Captures a fixed canonical history cut across compaction and forks in one read transaction.
+    fn capture_history_scope(
+        &self,
+    ) -> Result<crate::history::ConversationHistoryScope, ConversationStoreError>;
+    /// Reads matching canonical messages and chronological neighbors inside the captured scope.
+    fn read_history_items(
+        &self,
+        scope: &crate::history::ConversationHistoryScope,
+        message_ids: &[MessageId],
+        around: usize,
+    ) -> Result<Vec<crate::history::CanonicalHistoryRecord>, ConversationStoreError>;
+    /// Reads an ascending bounded page of canonical messages inside the captured scope.
+    fn read_history_range(
+        &self,
+        scope: &crate::history::ConversationHistoryScope,
+        from_ordinal: Option<u64>,
+        to_ordinal: Option<u64>,
+        after_ordinal: Option<u64>,
+        limit: usize,
+    ) -> Result<crate::history::CanonicalHistoryPage, ConversationStoreError>;
+    /// Reads the last `count` eligible retired canonical originals in ascending chronological order.
+    fn read_history_tail(
+        &self,
+        scope: &crate::history::ConversationHistoryScope,
+        count: usize,
+    ) -> Result<crate::history::CanonicalHistoryTailPage, ConversationStoreError>;
+    /// Resolves authorized canonical ordinals within `scope` without deserializing message payloads.
+    fn resolve_history_ordinals(
+        &self,
+        scope: &crate::history::ConversationHistoryScope,
+        message_ids: &[MessageId],
+    ) -> Result<std::collections::BTreeMap<MessageId, u64>, ConversationStoreError>;
 }
 
 /// Primary ownership of one exact canonical tool result.

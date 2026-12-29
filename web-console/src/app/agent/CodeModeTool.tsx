@@ -19,13 +19,14 @@ import { ToolArtifacts } from '../components/Artifact';
 import { CreatedScriptTasks } from '../scheduler/CreatedTasks';
 import { CodeModeChildren, useCodeModeRun } from './CodeModeChildren';
 import { observationSourceIdentity, useObservationSource } from './ObservationSource';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v106';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v107';
 import { codeModeReader, useToolInput } from './tool-source';
 import { useCodeModeRead } from './useCodeModeRead';
 import { useToolInspection } from './tool-inspection';
 import type { ToolDisclosureChoice } from './Tool';
 
-export function CodeModeTool({ tool: projected, disclosure }: {
+export function CodeModeTool({ tool: projected, disclosure, revealSource }: {
+  revealSource?: boolean;
   tool: ForegroundToolExecution;
   disclosure?: { choice: ToolDisclosureChoice | undefined; toggle: () => void; openOnFailure: () => void };
 }) {
@@ -99,7 +100,7 @@ export function CodeModeTool({ tool: projected, disclosure }: {
   const description = result?.status.type === 'denied' ? undefined : code?.trimStart().match(/^\/\/(?![ \t]*@options:)([^\r\n]+)/)?.[1].trim();
   const title = !total && description ? description : tx(`tools:code-mode.${activity}`);
   const showState = failed || view.state === 'cancelled';
-  const sourceOpen = sourceChoice ?? failed;
+  const sourceOpen = sourceChoice ?? (failed || revealSource === true);
   return <div data-tool-call-id={view.id} data-tool-renderer="code" data-tool-name={tool.name}>
     <DisclosureRow icon={activity === 'tools' ? <IconCodeOutline16 size={14}/> : stepIcons[activity]} title={title}
       open={open} expandable expandOnRowClick keepContentWhenOpen onToggle={toggle}

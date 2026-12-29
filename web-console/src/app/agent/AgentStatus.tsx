@@ -3,7 +3,7 @@ import { statusIdentity } from '../../../../protocol/app-server/projection';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted ContextInjectionRow chrome; native status semantics. See PROVENANCE.md. */
 import { useState } from 'react';
-import type { AgentStatusView, RuntimeClientStatusSection } from '../../../../protocol/app-server/v106';
+import type { AgentStatusView, RuntimeClientStatusSection } from '../../../../protocol/app-server/v107';
 import { agentStatusFacets, agentStatusModules } from '../../bindings/agent-status';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconContextInjectionOutline16 } from '../../presentation/primitives/icons';

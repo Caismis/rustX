@@ -49,9 +49,9 @@ fn text_delta(index: u32, delta: &str) -> ModelEvent {
     }
 }
 
-const VALID_SUMMARY_JSON: &str = r#"{"goal":"summary","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[]}"#;
+const VALID_SUMMARY_JSON: &str = r#"{"goal":"summary","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[],"retrieval_cues":[]}"#;
 
-fn assert_complete_fragment(
+fn assert_complete_user_fragment(
     request: &rustx::context::SummaryRequest,
     sources: &[ModelInputMessage],
 ) {
@@ -64,7 +64,8 @@ fn assert_complete_fragment(
     let mut pieces = Vec::new();
     for (index, (range, source)) in fragment.ranges.iter().zip(sources).enumerate() {
         let mut rendered = String::new();
-        crate::context::summarizer::append_summary_message(source, &mut rendered);
+        let cue_ref = u32::try_from(index + 1).unwrap();
+        crate::context::summarizer::append_summary_message(source, Some(cue_ref), &mut rendered);
         assert_eq!(range.projection_index as usize, index);
         assert_eq!(
             range.role,
@@ -828,7 +829,7 @@ async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
         user("old", "old history"),
         user("middle", "middle history"),
     ]);
-    assert_complete_fragment(&summary_requests[0], &retired);
+    assert_complete_user_fragment(&summary_requests[0], &retired);
     let reminder_id = result.snapshot_history()[0]
         .contributions
         .iter()
@@ -4000,7 +4001,7 @@ async fn n1_default_middle_candidate_commits_and_freezes_the_subsequent_primary_
         tool_runtime.durable_store().as_ref(),
     );
     assert_eq!(summarizer.requests().len(), 1);
-    assert_complete_fragment(&summarizer.requests()[0], &historical[..2]);
+    assert_complete_user_fragment(&summarizer.requests()[0], &historical[..2]);
     assert_eq!(model.requests().len(), 1);
     let sent = &model.requests()[0];
     assert_summary_original_sources(tool_runtime.durable_store().as_ref(), sent, &history[..2]);
@@ -4344,7 +4345,7 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
         "{:#?}",
         result.event_history
     );
-    assert_complete_fragment(&summarizer.requests()[0], &summary_sources);
+    assert_complete_user_fragment(&summarizer.requests()[0], &summary_sources);
     assert_eq!(model.requests().len(), 1);
     let sent = &model.requests()[0];
     assert_summary_original_sources(tool_runtime.durable_store().as_ref(), sent, &history[..2]);

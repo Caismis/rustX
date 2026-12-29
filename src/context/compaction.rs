@@ -209,6 +209,7 @@ struct CapturedSource {
     budgets: super::engine::CompactionBudgets,
     primary_model: String,
     maximum_summary_output: u32,
+    history_guidance: crate::capabilities::selection::SourceExposure,
 }
 
 pub(crate) struct CapturedCompaction {
@@ -611,6 +612,7 @@ pub(crate) async fn capture_compaction(
             budgets,
             primary_model: context.primary_model.clone(),
             maximum_summary_output: context.maximum_summary_output,
+            history_guidance: context.native_system.history_guidance,
         },
         budget,
         prepared,
@@ -655,6 +657,10 @@ pub(crate) async fn generate_compaction(
     let history = &source.history;
     let previous = &history.evidence;
     let retired_count = source.retired_count;
+    let history_guidance = source.history_guidance;
+    let base_carried_over_ids =
+        verified_prior_cue_refs(store, &history.messages, retired_count, history.cut.ledger)?;
+    chunks.configure_retrieval_cues(base_carried_over_ids, history_guidance);
     let attribution = &source.attribution;
     let conversation_id = &source.cut.conversation_id;
     let engine = &source.engine;
@@ -712,9 +718,15 @@ pub(crate) async fn generate_compaction(
                     previous: Some(super::chunks::SummaryCarryover {
                         text: previous.text.clone(),
                         generation: previous.generation.clone(),
+                        validated_refs: previous.validated_refs.clone(),
                     }),
                     focus: constraints.focus.map(str::to_owned),
                     output_tokens: Some(output_budget),
+                    cue_provenance: super::summary_content::SummaryCueProvenance {
+                        chunk_refs: std::collections::BTreeMap::new(),
+                        carried_over_ids: chunks.carried_over_ids().clone(),
+                    },
+                    history_guidance,
                     ..Default::default()
                 };
                 let reduced = reduce_summary(
@@ -736,6 +748,7 @@ pub(crate) async fn generate_compaction(
                     )
                     .into());
                 }
+                chunks.add_carried_over_refs(&reduced.validated_refs);
                 summary = Some(reduced);
                 reductions += 1;
                 continue;
@@ -747,9 +760,15 @@ pub(crate) async fn generate_compaction(
                         .map(|value| super::chunks::SummaryCarryover {
                             text: value.text.clone(),
                             generation: value.generation.clone(),
+                            validated_refs: value.validated_refs.clone(),
                         }),
                     focus: constraints.focus.map(str::to_owned),
                     output_tokens: Some(output_budget),
+                    cue_provenance: super::summary_content::SummaryCueProvenance {
+                        chunk_refs: std::collections::BTreeMap::new(),
+                        carried_over_ids: chunks.carried_over_ids().clone(),
+                    },
+                    history_guidance,
                     ..Default::default()
                 };
                 let overhead_estimate = estimate(&overhead)?;
@@ -777,6 +796,7 @@ pub(crate) async fn generate_compaction(
         {
             Ok(accepted) if !accepted.text.trim().is_empty() => {
                 chunks.accept(&request)?;
+                chunks.add_carried_over_refs(&accepted.validated_refs);
                 if accepted.generation.is_some() {
                     accepted_fragments = next_fragment;
                     progress(crate::events::types::RuntimeEventEnvelope {
@@ -1048,9 +1068,15 @@ pub(crate) async fn generate_compaction(
             previous: Some(super::chunks::SummaryCarryover {
                 text: summary.text.clone(),
                 generation: summary.generation.clone(),
+                validated_refs: summary.validated_refs.clone(),
             }),
             focus: active_constraints.focus.map(str::to_owned),
             output_tokens: Some(output_budget),
+            cue_provenance: super::summary_content::SummaryCueProvenance {
+                chunk_refs: std::collections::BTreeMap::new(),
+                carried_over_ids: chunks.carried_over_ids().clone(),
+            },
+            history_guidance,
             ..Default::default()
         };
         let reduced = reduce_summary(
@@ -1072,6 +1098,7 @@ pub(crate) async fn generate_compaction(
             )
             .into());
         }
+        chunks.add_carried_over_refs(&reduced.validated_refs);
         summary = reduced;
         reductions += 1;
     };
@@ -1159,6 +1186,55 @@ pub(crate) fn commit_compaction(
             error,
         }),
     }
+}
+
+fn verified_prior_cue_refs(
+    store: &dyn ConversationStore,
+    messages: &crate::model::SelectedModelInput,
+    retired_count: usize,
+    ledger_cut: super::resources::LedgerFrontier,
+) -> Result<std::collections::BTreeSet<crate::runtime::identity::MessageId>, CompactionExecutionError>
+{
+    let mut candidates = std::collections::BTreeSet::new();
+    for lease in messages.try_shared_iter().take(retired_count) {
+        let message = lease.map_err(|_| {
+            CompactionExecutionError::Context(ContextError::new(
+                ContextErrorKind::Internal,
+                "cannot read retired summary message for cue provenance",
+            ))
+        })?;
+        let crate::model::ModelInputMessage::Derived(derived) = message.as_ref() else {
+            continue;
+        };
+        if !derived
+            .transformations
+            .contains(&SemanticTransformation::Summary)
+        {
+            continue;
+        }
+        let ProjectedMessage::User { content, .. } = &derived.message else {
+            continue;
+        };
+        for block in content {
+            if let crate::message::types::UserContentBlock::Text(text) = block {
+                candidates.extend(super::summary_content::extract_candidate_cue_refs(
+                    &text.text,
+                ));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(std::collections::BTreeSet::new());
+    }
+    let scope = store
+        .capture_history_scope()
+        .map_err(resource_failure)?
+        .clip_readable_end_ordinal(ledger_cut.0);
+    let ids: Vec<_> = candidates.into_iter().collect();
+    let resolved = store
+        .resolve_history_ordinals(&scope, &ids)
+        .map_err(resource_failure)?;
+    Ok(resolved.into_keys().collect())
 }
 
 fn summary_input_limit(budgets: super::CompactionBudgets, output_budget: u32) -> u64 {

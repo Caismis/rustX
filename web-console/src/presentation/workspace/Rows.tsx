@@ -305,22 +305,22 @@ function SessionHoverContent({ node, now, t }: { node: SessionNode; now: number;
  * @param props.t - Workspace-browser translation seat.
  * @returns the result button.
  */
-export function SearchResultItem({ result, currentId, onOpen, t }: {
+export function SearchResultItem({ result, selectedId, onOpen, t }: {
   result: SearchResultNode
-  currentId: string | undefined
+  selectedId?: string
   onOpen: (id: SearchResultNode['id']) => void
   t: RowTranslate
 }) {
   const tx = useTranslation();
-  const selected = result.id === currentId
+  const selected = !!selectedId
   const statuses = sessionStatuses(result, t)
   const primaryStatus = statuses[0]
   return (
     <button
       type="button"
+      id={selectedId}
       className={clsx(rowsCss.searchResultRow, selected && rowsCss.selected)}
-      role="treeitem"
-      aria-selected={selected}
+      aria-current={selected}
       aria-label={tx('workspace:rows.open-value', { p0: result.title })}
       data-session-id={result.id}
       title={result.observation}

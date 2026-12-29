@@ -212,8 +212,9 @@ test('Harness shell reference states and presentation-only navigation', async ({
   expect((await page.locator('main').boundingBox())!.x).toBe(56);
   await expectStableScreenshot(page, 'desktop-collapsed-rail.png');
   await page.getByRole('button', { name: 'Home' }).click();
-  await page.getByRole('button', { name: 'Search Sessions', exact: true }).click();
-  await page.getByLabel('Search Session metadata').fill('Session');
+  await page.getByRole('button', { name: 'Open search', exact: true }).click();
+  await page.getByLabel('Search sessions and messages').fill('Session');
+  await expect(page.getByText('No matching messages', { exact: true })).toBeVisible();
   await expectStableScreenshot(page, 'workspace-session-browser.png');
   await page.getByRole('button', { name: 'Clear search' }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -331,7 +332,7 @@ test('a Session row scrolled out from under its open actions menu leaves the key
 test('sidebar recency updates grouped, flat and search rows while preserving the composer', async ({ page }) => {
   await page.goto(`${fixtureOrigin}/test/fixtures/shell.html`);
   const tree = page.getByRole('tree', { name: 'Session browser' });
-  const rows = tree.locator('button[data-session-id]:visible');
+  const rows = tree.or(page.getByRole('group', { name: 'Session browser' })).locator('button[data-session-id]:visible');
   const order = () => rows.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-session-id')));
   const input = page.getByRole('textbox', { name: 'Message', exact: true });
   await input.fill('Keep my draft');
@@ -346,8 +347,8 @@ test('sidebar recency updates grouped, flat and search rows while preserving the
   await expect.poll(order).toEqual(['B', 'A', 'C']);
   await page.evaluate(() => window.sessionFixture.activity('A', '2026-10-07T13:00:00Z'));
   await expect.poll(order).toEqual(['A', 'B', 'C']);
-  await page.getByRole('button', { name: 'Search Sessions', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Search Session metadata' }).fill('Session');
+  await page.getByRole('button', { name: 'Open search', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Search sessions and messages' }).fill('Session');
   await expect.poll(order).toEqual(['A', 'B', 'C']);
 });
 
@@ -479,7 +480,7 @@ for (const departure of ['drawer', 'User Settings', 'Workspace Settings'] as con
   await page.evaluate(() => window.sessionFixture.settleInput());
 });
 
-const nativeMutations = (requests: import('../../../protocol/app-server/v106').Request[]) => requests.filter(request => [
+const nativeMutations = (requests: import('../../../protocol/app-server/v107').Request[]) => requests.filter(request => [
   'thread/start', 'thread/resume', 'thread/fork', 'thread/archive', 'thread/unarchive', 'thread/name/set',
   'session/detach', 'session/switchNode', 'session/unload',
   'turn/start', 'turn/steer', 'turn/interrupt', 'inbound/queue', 'inbound/edit', 'inbound/remove',
@@ -748,9 +749,9 @@ for (const width of [390, 1440]) test(`idle Settings keeps committed Stop and up
 for (const width of [390, 1440]) test(`catalog search owns preparation without revoking committed controls: ${width}px`, async ({ page }) => {
   const { before, requests, errors } = await openForkOwnershipFixture(page, width);
   if (width === 390) await page.getByRole('button', { name: 'Home', exact: true }).click();
-  await page.getByRole('button', { name: 'Search Sessions', exact: true }).click();
+  await page.getByRole('button', { name: 'Open search', exact: true }).click();
   await page.evaluate(() => window.sessionFixture.holdSearch());
-  const search = page.getByLabel('Search Session metadata', { exact: true });
+  const search = page.getByLabel('Search sessions and messages', { exact: true });
   for (const query of ['Session B', 'Session A']) {
     await search.fill(query);
     await expect.poll(() => page.evaluate(query => window.sessionFixture.requests().filter(request => request.method === 'session/list' && request.params.query === query).length, query)).toBe(1);
