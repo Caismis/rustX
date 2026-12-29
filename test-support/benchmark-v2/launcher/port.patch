@@ -1,0 +1,7 @@
+--- a/dev/src/launcher.ts
++++ b/dev/src/launcher.ts
+@@ -121,3 +121,3 @@
+         terminalSupervisor: join(binaryDirectory, 'interactive-supervisor'), endpoint, transportToken, productHostToken, metadataFile,
+-        initialWorkspaces: args.workspaces.length ? args.workspaces : undefined };
++        initialWorkspaces: (this.#installed || args.remoteWebExecution) && args.workspaces.length ? args.workspaces : undefined };
+       const hostConfigFile = this.#write('host-config.json', JSON.stringify(config));

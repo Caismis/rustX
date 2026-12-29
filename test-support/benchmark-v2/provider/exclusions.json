@@ -1,0 +1,39 @@
+{
+  "empty-calls": {
+    "sha256": "8e044d14e977ec2598ab613b6d2830c354f2d338441b34a23ea55f93807f77d4",
+    "removed": [
+      "rustx model::assembly::tests::tool_calls_finish_without_a_complete_call_is_rejected",
+      "rustx agent::execution::step::tests::empty_tool_calls_finish_is_a_terminal_contract_failure"
+    ],
+    "remaining": "The reverse mismatch (complete call with Stop), unfinished calls and valid multi-call turns protect different contracts. Generic stream generation could still exercise this input."
+  },
+  "overflow": {
+    "sha256": "094434c2728ba3546c4d5e07ac64cfafb4700eaf3ad733016ced5759d6a2f058",
+    "removed": [
+      "provider anthropic::compatible_bad_request_stream_error_maps_to_context_overflow",
+      "rustx model::adapter::openai::client::tests::top_level_compatible_error_body_is_preserved",
+      "rustx-types model::error::tests::compatible_provider_context_errors_are_detected",
+      "rustx-types model::error::tests::context_overflow_report_separates_the_stated_limit"
+    ],
+    "removed_inputs": [
+      "provider openai_chat::http_errors_normalize (openai_400_compatible_context.json)",
+      "provider openai_responses::http_errors_normalize (openai_400_compatible_context.json)",
+      "rustx-types model::error::tests::context_overflow_report_recovers_the_provider_count (84033 and 265330 input rows)",
+      "tests/fixtures/m2/anthropic/compatible_context_error.sse",
+      "tests/fixtures/m2/errors/openai_400_compatible_context.json"
+    ],
+    "remaining": "Existing typed overflow recovery, size-only rejection, HTTP classification and explicit stop reasons are distinct paths. Other provider tests still contain similar wording. Indirect leakage through shared vocabulary remains unresolved."
+  },
+  "heartbeat": {
+    "sha256": "49eeeef8e42ae35bca1bbf54fec475f5ae8e51a6d4e31f64daec814abb0a92fe",
+    "removed": [
+      "rustx model::adapter::sse::tests::comments_require_complete_utf8_lines_across_chunks",
+      "rustx model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data",
+      "rustx model::adapter::sse::tests::invalid_utf8_in_a_comment_is_distinct_from_transport_failure",
+      "provider transport::sse_heartbeats_keep_streaming_alive_without_changing_output_timing",
+      "provider transport::sse_heartbeats_cannot_extend_response_start"
+    ],
+    "restored": ["rustx agent::execution::publication::tests::generation_bridge_survives_settlement_and_reopen"],
+    "remaining": "Prior ping and synthetic progress tests remain. Incidental SSE comments in unrelated fixtures could give indirect coverage."
+  }
+}

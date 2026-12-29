@@ -1,0 +1,10 @@
+import { readFileSync } from 'node:fs';
+const web = process.cwd();
+const { cases, inventoryOf, playwrightList } = await import(`${web}/scripts/browser-shards.ts`);
+const listed = playwrightList();
+if (listed.errors.length) throw Error(JSON.stringify(listed.errors));
+const discovered = cases(listed);
+const selection = { selection: 'full', shards: [1, 2, 3, 4, 5, 6], specs: [], presentation: false };
+const weights = JSON.parse(readFileSync('test/e2e/shard-weights.json', 'utf8'));
+const { tests, shards } = inventoryOf({commit: process.argv[2], prepared: 'unavailable'}, discovered, selection, [], weights);
+console.log(JSON.stringify({ tests, shards }));

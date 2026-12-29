@@ -1,9 +1,13 @@
 # Public qualification for Benchmark v2
 
-Nine of eleven [registered candidates](public.tsv) replayed so far reproduced the same failure on the affected revision and the production port. Five qualify for Track 1 and four for Track 2. Each of the four cells ran twice per case. The two remaining cases failed only on the synthetic port. These external witnesses give neither suite detection credit. The other 33 nominations stay in the registration.
+Thirteen of fifteen [registered candidates](public.tsv) replayed so far reproduced the same failure on the affected revision and the production port. Nine qualify for Track 1 and four for Track 2. Each of the four cells ran twice per case. The two remaining cases failed only on the synthetic port. These external witnesses give neither suite detection credit. The other 29 nominations stay in the registration.
 
 | Track | Case | Observed failure | Evidence |
 | --- | --- | --- | --- |
+| 1 | #165 `empty-calls` | A tool-call finish with zero complete calls is accepted. | [Provider replay](provider/README.md) |
+| 1 | #118 `overflow` | An overflow stops the turn without recovery. | [Provider replay](provider/README.md) |
+| 1 | #653 `heartbeat` | An SSE comment fails to signal progress. | [Provider replay](provider/README.md) |
+| 1 | #639 `launcher` | The requested workspace never appears in the catalog. | [Launcher replay](launcher/README.md) |
 | 1 | #646 `checkpoint` | Reopening SQLite loses access to the 15,500-byte message. The 13,000-byte control remains reachable. | [SQLite runs](checkpoint/results.json) |
 | 1 | #658 `web` | Initialization retry never reaches the wire with two detaches outstanding. The one-detach control succeeds. | [Web commands](web/results/runs.jsonl) and [inputs](web/results/inputs.json) |
 | 1 | #757 `feed` | Moving one more byte into the read containing a limit-sized change loses `file-界` and leaves settlement unknown. | [Web commands](web/results/runs.jsonl) and [exclusions](web/qualification.json) |
@@ -41,6 +45,10 @@ python3 -B "$v/web_cases.py" main "$out/main"
 python3 -B "$v/web_cases.py" branch "$out/branch"
 bash "$v/web-branch/check-scope.sh" "$out/scope"
 ```
+
+## Owner results
+
+Both TUI cases retained detection on both arms. Neither arm detected either without the withheld checks. See the [32 full owner runs](tui/trials.md). The [launcher comparison](launcher/README.md) lacks a complete Web run. Its dev results alone cannot score the family.
 
 ## Port and exclusion boundaries
 
