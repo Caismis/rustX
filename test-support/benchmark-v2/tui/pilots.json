@@ -1,0 +1,81 @@
+[
+  {
+    "case": "draft",
+    "revision": "a82d7b56",
+    "rawSHA256": "920a7df6dcbea4902690d6d60285e81bf52b42e4b6bed33e534f18390a3bbc1b",
+    "result": {
+      "observed": [
+        [
+          {
+            "type": "text",
+            "text": "invoice 73"
+          }
+        ],
+        [
+          {
+            "type": "upload",
+            "session_id": "ses_84097828-fc31-78c8-9292-10df48901a85",
+            "batch_id": "parcel",
+            "name": "note.txt",
+            "token": "receipt-757"
+          },
+          {
+            "type": "text",
+            "text": "check totals"
+          }
+        ]
+      ],
+      "fault": "receipt-on-next-send",
+      "elapsedMs": 1103
+    }
+  },
+  {
+    "case": "draft",
+    "revision": "f6cbade13",
+    "rawSHA256": "99384c3a8a7fccfac233bb9ac1730c70dcbf481b3b072ff5cd0054b86ad2f889",
+    "result": "node:internal/modules/package_json_reader:331\n  throw new ERR_MODULE_NOT_FOUND(packageName, fileURLToPath(base), null);\n        ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find package '@noble/hashes' imported from /tmp/757v2/tui-qualification/f6cbade13/protocol/app-server/workflow-documents.ts\n    at Object.getPackageJSONURL (node:internal/modules/package_json_reader:331:9)\n    at packageResolve (node:internal/modules/esm/resolve:784:25)\n    at moduleResolve (node:internal/modules/esm/resolve:873:18)\n    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n    at #resolve (node:internal/modules/esm/loader:687:17)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33) {\n  code: 'ERR_MODULE_NOT_FOUND'\n}\n\nNode.js v24.21.0\n"
+  },
+  {
+    "case": "draft",
+    "revision": "f6cbade13",
+    "rawSHA256": "db608dc111bca5179ee1c85c489c4c856b416d80c519a8f89752d832bfbfbc14",
+    "result": {
+      "observed": [
+        [
+          {
+            "type": "upload",
+            "session_id": "ses_84097828-fc31-78c8-9292-10df48901a85",
+            "batch_id": "parcel",
+            "name": "note.txt",
+            "token": "receipt-757"
+          },
+          {
+            "type": "text",
+            "text": "invoice 73"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "check totals"
+          }
+        ]
+      ],
+      "fault": null,
+      "elapsedMs": 2665
+    }
+  },
+  {
+    "case": "uncertain",
+    "revision": "f6cbade13",
+    "result": "clean control and warning passed, Node elapsed 108 ms"
+  },
+  {
+    "setup": "pnpm exec node -v",
+    "diagnostic": "pnpm 12.14.0 warned package declares 11.13.1. Automatic dependency check could not install into a symlinked hoist directory. Version probe returned v24.21.0. Disabled verify-deps-before-run for all qualification commands."
+  },
+  {
+    "setup": "inventory",
+    "diagnostic": "syncBuiltinESMExports did not replace node:test named export. Used registerHooks before importing either test file."
+  }
+]

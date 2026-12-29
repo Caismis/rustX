@@ -1,0 +1,22 @@
+--- a/tui/src/ui/app.ts
++++ b/tui/src/ui/app.ts
+@@ -883,17 +883,13 @@
+         this.#editor.restoreDraftText(text, this.#editor.captureProvenance());
+         return;
+       }
+-      if (!text.trim() && !this.#draft.blocks?.length) return;
++      if (!text.trim()) return;
+       if (commands && text.trim().startsWith("/")) { this.#editor.setText(text); return; }
+       if (this.#connecting.queued !== undefined) { this.#editor.setText(text); return; }
+       if (this.#submitting || this.#uploading) { this.#editor.setText(text); return; }
+-      let content: UserInputBlock[];
+-      try { content = structuredClone(this.#draft.submission(text)); }
+-      catch (error) { this.#editor.setText(text); this.#showTransient("error", compactDiagnostic(error)); return; }
+       const connection = this.#connecting;
+       const host = this.#host;
+-      connection.queued = { content, queue };
+-      this.#draft.clear();
++      connection.queued = { content: [{ type: "text", text }], queue };
+       const intent = host.submissionIntent(connection.sessionId, nodeId).catch(error => {
+         if (connection.intent !== intent || this.#connecting !== connection || this.#host !== host || this.#finished) return;
+         const retained = connection.queued;

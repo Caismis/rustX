@@ -1,0 +1,33 @@
+{
+  "scope": "Track 1 external qualification only. No owner or scored runs.",
+  "rerun": "python3 -B qualify.py /path/to/full/repo fresh-output-directory",
+  "requires": "Linux, Git, tar, GNU timeout and time, Python 3, Node 24, Corepack with pnpm 11.13.1, cached frozen packages and Node headers, native compiler toolchain",
+  "results": "results/inputs.json has SHA-256 digests and setup per cell. results/runs.jsonl has one row per command. Replay writes verbose logs named by cell and repetition.",
+  "timing": "Setup includes extraction, offline frozen installs, native host build and patches once per cell. Wall and runner minutes cover the focused command only. First failure measures the first visible Vitest failure line. Peak RSS is GNU time %M in KiB. Local elapsed times only. Earlier attempts overlapped some setup and execution.",
+  "order": "Public manifest order, affected twice then fixed twice, Python Random(757) shuffles [fault, clean] per case with two repetitions together.",
+  "discovery": "Apply the case discovery patch to the original target tests on both sides. Never copy the external witness into scored arms. No fix-derived snapshots or dedicated seeds found. Reviewed public Web tests for retryInitialization, concurrent detach, FileObservationFeed, adjacent reads and limit-sized frames. No known later equivalent outside the listed cases. Indirect coverage remains possible.",
+  "web": {
+    "source": 658,
+    "fault": "web-fault.patch restores shared pending control accounting and concurrent detach dispatch while preserving the current capacity error reason.",
+    "clean": "Unchanged f6cbade13",
+    "external": "test-support/study/client/retry.ts copied as web-console/test/witness.test.ts only for qualification. A single held release is the control. With two releases, retry C must reach the wire.",
+    "discovery_patch": "web-discovery.patch",
+    "remove": ["web-console/test/request-lifetime.test.ts > keeps initialization retry available while multiple Sessions detach"],
+    "retain": "T20 tests ordinary waits and control slots. Workspace route recovery tests do not hold concurrent detaches. The workflow.spec.ts timeout edit in #658 concerns unrelated navigation."
+  },
+  "feed": {
+    "source": 757,
+    "fault": "Unchanged f6cbade13. Its feed implementation matches 2df6805ae byte for byte.",
+    "clean": "Apply registered feed-reference.patch with --unidiff-zero. Reverse that patch to recover fault from clean.",
+    "external": "Registered feed-witness.patch replaces the known-loss expectation only during qualification. The changed frame is 65536 decoded JS units including newline and 65538 UTF-8 bytes. The aligned split passes. One extra byte loses file-界 and reports unknown instead of ended. Failure stops the loop before the unsplit check.",
+    "discovery_patch": "feed-discovery.patch",
+    "remove": ["web-console/test/file-observation-feed.test.ts > loses a limit-sized change when the next frame shares the same read"],
+    "retain": "The partition property pads the entire stream. The reordered notification property varies operation lifetimes. The oversized unfinished frame test exceeds the limit. None encodes the exact adjacent-frame example.",
+    "retention": "The f6cbade13 test expected the defect. Commit a39376a04 corrects that expectation and covers adjacent sizes with another operation ID. Discovery must withhold this updated regression on both sides. The discovery patch here applies to f6cbade13 only."
+  },
+  "earlier_attempts": [
+    {"path":"attempts/evidence", "issue":"All 16 commands ran. pnpm rebuilt native helpers inside timing. Four feed failures were classified as infrastructure because JSON omitted the assertion diff. Verbose logs contain the expected diff."},
+    {"path":"attempts/verified", "issue":"Disabled automatic rebuild before adding explicit build. Eight Web startups lacked pty.node. Stopped during first feed command, no result for that command."},
+    {"path":"attempts/final", "issue":"Explicit build worked. First Web failure logged, classifier raised UnboundLocalError before recording timing. Fixed assignment order and restarted the full matrix."}
+  ]
+}

@@ -1,0 +1,124 @@
+{
+  "kind": "external qualification only",
+  "node": "v24.21.0",
+  "pnpm": "11.13.1",
+  "seed": 757,
+  "scale": 1,
+  "timeout_s": 1200,
+  "sha256": {
+    "qualify.py": "ca730ddae96f53ea0c54df08105b871d8eca9b7cc83f79e0933197b6b6f99314",
+    "public.tsv": "627a6077be644078ebe5b028be4ed9f961345b57dfb9443d7930c7f1eccc7f1f",
+    "retry.ts": "bcc4316bfcfe984e7a98389ff4c2d0bb79d732cffb969584e0274b5cd9bc21a7",
+    "feed-reference.patch": "5a240fa1890dd2abb5bd135161826942f98153a6684be5c2450d35e6056d7f17",
+    "feed-witness.patch": "8b41bf9cb01108d43b3062574ca3d976c0f3b105ca9a96440d49a72421a207ef",
+    "web-fault.patch": "9d498d37e26289ac5a8928cf8e2b3ab7bcd0ae86db0605513266e4c2da537bed",
+    "web-discovery.patch": "6722550bb6c242acd57be1ddd9ef2708eb979d9b7fe702b1d2a82fb25d7ed610",
+    "feed-discovery.patch": "67b0848af95a77ff2623fc1e8c1011790cc9abb11f77ff572bb0f439f38f3fe7"
+  },
+  "cells": {
+    "web-affected": {
+      "revision": "8e07ae251f4c391cd4b4bbfa6f21dbe781f523ed",
+      "locks": {
+        "web-console": "002e921f17d3af287f73574028f7081c46a083abf5ee2b9bc569b458181b0f26",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/client/request-pipeline.ts",
+      "source_sha256": "250ed471c08d7b20a8432e43b2665341a46297d074ed0972be9ed223dc816d95",
+      "test": "test/witness.test.ts",
+      "test_sha256": "bcc4316bfcfe984e7a98389ff4c2d0bb79d732cffb969584e0274b5cd9bc21a7",
+      "setup_s": 11.7253
+    },
+    "web-fixed": {
+      "revision": "8092a9e807c9f740da1b4ba65d8a394398bb9f94",
+      "locks": {
+        "web-console": "002e921f17d3af287f73574028f7081c46a083abf5ee2b9bc569b458181b0f26",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/client/request-pipeline.ts",
+      "source_sha256": "5431dac8708b485e8442f84edefe2a04eb2be38e44b8b37afe8ad09a28ad84a2",
+      "test": "test/witness.test.ts",
+      "test_sha256": "bcc4316bfcfe984e7a98389ff4c2d0bb79d732cffb969584e0274b5cd9bc21a7",
+      "setup_s": 12.9764
+    },
+    "web-fault": {
+      "revision": "f6cbade13360c4171ad4bde8fdf8f3e1f8c98f3c",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/client/request-pipeline.ts",
+      "source_sha256": "199fbca5b4554026af9095dc4d19ba3a45f47be62ecbd0937c0dba68fdefb45b",
+      "test": "test/witness.test.ts",
+      "test_sha256": "bcc4316bfcfe984e7a98389ff4c2d0bb79d732cffb969584e0274b5cd9bc21a7",
+      "setup_s": 4.8553
+    },
+    "web-clean": {
+      "revision": "f6cbade13360c4171ad4bde8fdf8f3e1f8c98f3c",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/client/request-pipeline.ts",
+      "source_sha256": "1b998906ff9ee7d9f6d6121e530e80ff760c4512871025113af45481d837a14a",
+      "test": "test/witness.test.ts",
+      "test_sha256": "bcc4316bfcfe984e7a98389ff4c2d0bb79d732cffb969584e0274b5cd9bc21a7",
+      "setup_s": 7.5153
+    },
+    "feed-affected": {
+      "revision": "2df6805aef5a2cbe5c40e1baa1f764425bf49452",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/workspaces/file-observation.ts",
+      "source_sha256": "cb4e34be256189437dd6c55a42be8d8a0e75120a217ce65aa7d07bb2db760530",
+      "test": "test/file-observation-feed.test.ts",
+      "test_sha256": "fe2cc32e0df6cd3db47cb172846cd3bba84e64980e5c726f7c3bec83dc52c5e0",
+      "setup_s": 4.4738
+    },
+    "feed-fixed": {
+      "revision": "2df6805aef5a2cbe5c40e1baa1f764425bf49452",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/workspaces/file-observation.ts",
+      "source_sha256": "1c9678eb14c0dddd83e6b51b80a2e2c7fa40464e1248b914a155ea54b0cd94f4",
+      "test": "test/file-observation-feed.test.ts",
+      "test_sha256": "fe2cc32e0df6cd3db47cb172846cd3bba84e64980e5c726f7c3bec83dc52c5e0",
+      "setup_s": 4.5757
+    },
+    "feed-clean": {
+      "revision": "f6cbade13360c4171ad4bde8fdf8f3e1f8c98f3c",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/workspaces/file-observation.ts",
+      "source_sha256": "1c9678eb14c0dddd83e6b51b80a2e2c7fa40464e1248b914a155ea54b0cd94f4",
+      "test": "test/file-observation-feed.test.ts",
+      "test_sha256": "a802b2e91f035ea062fa2ed2f19137e01f2bb0c49f13fb00e50fea36640a369b",
+      "setup_s": 4.6216
+    },
+    "feed-fault": {
+      "revision": "f6cbade13360c4171ad4bde8fdf8f3e1f8c98f3c",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/workspaces/file-observation.ts",
+      "source_sha256": "cb4e34be256189437dd6c55a42be8d8a0e75120a217ce65aa7d07bb2db760530",
+      "test": "test/file-observation-feed.test.ts",
+      "test_sha256": "a802b2e91f035ea062fa2ed2f19137e01f2bb0c49f13fb00e50fea36640a369b",
+      "setup_s": 4.5476
+    }
+  }
+}

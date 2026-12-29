@@ -1,0 +1,122 @@
+"""Audit public qualification cells independently of any owner-suite score."""
+
+import json
+from hashlib import sha256
+
+from verify import HERE, ROOT, git, require, rows
+
+
+def digest(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def check_web(cases):
+    web = HERE / "web"
+    inputs = json.loads((web / "results/inputs.json").read_text())
+    results = [json.loads(line) for line in (web / "results/runs.jsonl").read_text().splitlines()]
+    for name, value in inputs["sha256"].items():
+        path = next(p / name for p in (web, HERE, HERE.parent / "study/client") if (p / name).is_file())
+        require(digest(path) == value, name)
+    expected = {
+        (f"{case}-{arm}", rep)
+        for case in ("web", "feed")
+        for arm in ("affected", "fixed", "fault", "clean")
+        for rep in (1, 2)
+    }
+    for row in results:
+        key = row["cell"]
+        expected.remove((key, row["rep"]))
+        case, arm = key.split("-")
+        cell = inputs["cells"][key]
+        if arm in ("affected", "fixed"):
+            field = "reference" if arm == "fixed" and case == "web" else "affected"
+            require(cell["revision"] == cases[case][field], key)
+        else:
+            require(
+                digest(ROOT / "web-console" / cell["source"])
+                == inputs["cells"][case + "-clean"]["source_sha256"],
+                key,
+            )
+            require(cell["locks"] == inputs["cells"][case + "-clean"]["locks"], key)
+        faulty = arm in ("fault", "affected")
+        failed = [name for name, status in row["tests"].items() if status == "failed"]
+        title = (
+            "retry C reaches the wire with 2 outstanding releases"
+            if case == "web"
+            else "delivers a limit-sized frame regardless of the next frame sharing a read"
+        )
+        require(
+            row["exit"] == int(faulty) and failed == ([title] if faulty else []) and title in row["tests"],
+            key,
+        )
+        require(row["status"] == ("matched_failure" if faulty else "pass"), key)
+        if faulty:
+            diagnostic = "Client control capacity reached" if case == "web" else "file-界"
+            require(diagnostic in row["diagnostic"], key)
+    require(not expected, "missing Web results")
+
+
+def check_tui(cases):
+    tui = HERE / "tui"
+    data = json.loads((tui / "evidence.json").read_text())
+    require(data["meta"]["publicSHA256"] == digest(HERE / "public.tsv"), "TUI input table")
+    for name, value in data["meta"]["sha256"].items():
+        require(digest(tui / name) == value, name)
+    for case, fault in [("draft", "receipt-on-next-send"), ("uncertain", "false-retention")]:
+        cells = data["cells"][case]
+        require(
+            cells["affected"]["revision"] == cases[case]["affected"]
+            and cells["fixed"]["revision"] == cases[case]["reference"],
+            case,
+        )
+        for name, value in cells["clean"]["sha256"].items():
+            require(digest(ROOT / name) == value, name)
+        for pair in [("affected", "port"), ("fixed", "clean")]:
+            selected = [r for r in data["runs"] if r["case"] == case and r["cell"] in pair]
+            require(
+                sorted((r["cell"], r["repeat"]) for r in selected)
+                == sorted((arm, i) for arm in pair for i in (1, 2)),
+                case,
+            )
+            faulty = pair[0] == "affected"
+            for r in selected:
+                require(
+                    r["exit"] == int(faulty)
+                    and r["fault"] == (fault if faulty else None)
+                    and r["observed"] == selected[0]["observed"],
+                    case,
+                )
+
+
+def check_watch(case):
+    watch = HERE / "watch"
+    data = json.loads((watch / "evidence.json").read_text())
+    require(
+        digest(watch / "run.py") == data["runnerSha256"]
+        and digest(watch / "witness.rs") == data["witnessSha256"],
+        "watch witness",
+    )
+    path = "crates/execution-client/src/watch/config.rs"
+    for arm in ("affected", "reference", "fault", "clean"):
+        faulty = arm in ("affected", "fault")
+        ref = case["affected" if faulty else "reference"]
+        body = git("show", f"{ref}:{path}").split(b"\n#[cfg(test)]\nmod tests {")[0]
+        if not faulty:
+            require((ROOT / path).read_bytes().startswith(body), "production watcher")
+        require(data["runs"][arm + "-setup"]["exit"] == 0, arm)
+        for i in (1, 2):
+            run = data["runs"][f"{arm}-{i}"]
+            text = "\n".join(run["diagnostic"])
+            require(
+                run["bodySha256"] == sha256(body).hexdigest() and run["exit"] == (101 if faulty else 0), arm
+            )
+            require("replacement before parent registration" in text, arm)
+            require(("missing notification for .agents/skills/child" if faulty else "1 passed") in text, arm)
+
+
+if __name__ == "__main__":
+    cases = {row["case"]: row for row in rows("public.tsv")}
+    check_web(cases)
+    check_tui(cases)
+    check_watch(cases["watch"])
+    print("Verified 40 external witness results for 5 public cases. No owner-suite score inferred.")
