@@ -1,9 +1,14 @@
 # Public qualification for Benchmark v2
 
-Seventeen of twenty [registered candidates](public.tsv) reproduced the same failure on the affected revision and the production port. Nine qualify for Track 1 and eight for Track 2. Each of the 19 candidates with ports ran twice in each of four cells. Two cases failed only on the synthetic port. One reproduced only on history because the current path has changed. These external witnesses give neither suite detection credit. The other 24 nominations stay in the registration.
+Of 26 [registered candidates](public.tsv) examined, 22 reproduced the registered failure on both the affected revision and the production port. Fourteen qualify for Track 1 and eight for Track 2. Each of the 25 candidates with ports ran twice in each of four cells. The four exclusions below remain visible. These external witnesses give neither suite detection credit. The other 18 nominations stay in the registration.
 
 | Track | Case | Observed failure | Evidence |
 | --- | --- | --- | --- |
+| 1 | #690 `mcp` | Failed retirement allows a second handshake and loses the close failure during drain. | [Runtime witnesses](archived/README.md) |
+| 1 | #158 `subagent` | A child records runtime shutdown as a user cancellation. | [Runtime witnesses](archived/README.md) |
+| 1 | #671 `trajectory` | A pending mutation expires a retained immutable content read. | [Durable witnesses](archived/README.md) |
+| 1 | #672 `plugins` | A session loads a disabled plugin. Historical reproduction varies across runs. | [Durable witnesses](archived/README.md) |
+| 1 | #718 `execution` | After a page expires, a fresh read encounters a closed execution context. | [Session recovery](archived/README.md) |
 | 1 | #165 `empty-calls` | A tool-call finish with zero complete calls is accepted. | [Provider replay](provider/README.md) |
 | 1 | #118 `overflow` | An overflow stops the turn without recovery. | [Provider replay](provider/README.md) |
 | 1 | #653 `heartbeat` | An SSE comment fails to signal progress. | [Provider replay](provider/README.md) |
@@ -23,6 +28,8 @@ Seventeen of twenty [registered candidates](public.tsv) reproduced the same fail
 | 2 | #568 `gesture` | A refresh during pointer input selects the callback from menu opening instead of the one active at press. | [Branch commands](web-branch/results/runs.jsonl) |
 
 **Excluded from scoring.** [#692 reset](web-main/qualification.json) restored the editable override on the affected revision. [#568 scope](web-branch/qualification.json) preserved the workspace list after a late response on the affected revision. Its original regression also passed twice on the parent. Keep both synthetic failures separate from historical escapes.
+
+**Different violation.** [#366 Goal](archived/README.md) left the newer revision active on every run. The affected and ported versions failed to pause the *same* revision. This does not establish the registered failure of pausing a newer revision.
 
 **Historical only.** For [#545 truncation](truncation/runs.jsonl), both runs on `24e3057aa` built a prompt with `界` at byte 8,188, then panicked at the 8,192-byte cut when the character began at byte 8,191. Both runs on `8d3bcb7a5` completed both prompts. [The later redesign](https://github.com/Caismis/rustX/commit/90f820660) rejects oversize arguments before constructing the prompt. Restoring the old truncation would also change the contract for incomplete arguments. This candidate has no comparable fault port. It remains outside both scores.
 
