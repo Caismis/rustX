@@ -2218,9 +2218,9 @@ mod tests {
             })
             .collect();
         generations.sort();
-        assert_eq!(generations, ["v107.schema.json", "v107.ts"]);
+        assert_eq!(generations, ["v108.schema.json", "v108.ts"]);
         assert_eq!(
-            std::fs::read_to_string(root.join("v107.schema.json")).unwrap(),
+            std::fs::read_to_string(root.join("v108.schema.json")).unwrap(),
             format!(
                 "{}\n",
                 serde_json::to_string_pretty(&protocol_schema()).unwrap()

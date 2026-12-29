@@ -2,13 +2,13 @@ import { test, expect } from '@playwright/test';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { choose, connectRemote, createBoundSession, openExistingSession } from './shell-actions';
-import type { RuntimeClientEvent } from '../../../protocol/app-server/v107';
+import type { RuntimeClientEvent } from '../../../protocol/app-server/v108';
 import { wireProbe } from './wire-probe';
 
 for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']] as const) {
   test(`DSH Stop preserves interrupted output and disclosures ${width} ${locale} ${theme}`, async ({ page }) => {
     page.setDefaultTimeout(15000);
-    const fixture = await startDogfood('web_stop');
+    const fixture = await startDogfood('web_stop', undefined, { approvalMode: 'automatic' });
     const wire = await wireProbe(page);
     let passed = false;
     const errors: string[] = [];

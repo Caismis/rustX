@@ -1,4 +1,5 @@
-import type {CheckpointPage, CheckpointPageItem, RoutedInteraction, RuntimeClientInteractionHeader} from './v107.ts';
+import type {CheckpointPage, CheckpointPageItem, RoutedInteraction, RuntimeClientInteractionHeader} from './v108.ts';
+import { parseJson } from './json.ts';
 import {domainItems, type DomainReader} from './domain-observation.ts';
 
 /** A deferred display header is actionable identity, never a fabricated body. */
@@ -13,6 +14,12 @@ function comparable(value:unknown):unknown {
   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([,item])=>item!==undefined).sort(([a],[b])=>a.localeCompare(b)).map(([key,item])=>[key,comparable(item)]));
   return value;
 }
+export function parseInteractionBody(header: RuntimeClientInteractionHeader, text: string): RoutedInteraction {
+  const body = parseJson(text) as RoutedInteraction;
+  validateInteractionBody(header, body);
+  return body;
+}
+
 export function validateInteractionBody(header:RuntimeClientInteractionHeader,body:RoutedInteraction) {
   if(JSON.stringify(comparable(body.interaction))!==JSON.stringify(comparable(header.interaction))||JSON.stringify(comparable(body.source))!==JSON.stringify(comparable(header.source))
     ||body.request.id!==header.request_id||body.request.conversation_id!==header.conversation_id

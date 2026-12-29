@@ -4,7 +4,7 @@ import { MODEL_TIME } from './pi-oracle.mjs';
 import { comparePayloads } from './compare-http.mjs';
 
 const CORE_GUIDANCE = 'You are an expert coding assistant operating inside rustX.';
-const PERMISSION_REMINDER = '<system-reminder>\nExecution permission mode: full_access. All selected tools remain visible. Defaults are allowed without Auxiliary or ordinary human review. Effective explicit deny and ask resource settings still apply.\n</system-reminder>';
+const PERMISSION_REMINDER = '<system-reminder>\nExecution permission mode: full_access. Default operations are allowed. Explicit resource restrictions and required approvals still apply.\n</system-reminder>';
 
 function makeTools() {
   return [

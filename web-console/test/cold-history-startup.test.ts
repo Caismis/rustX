@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v107';
+import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
 import { Server } from './fixture';
 
 let server: Server;

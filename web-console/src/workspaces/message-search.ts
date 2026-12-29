@@ -1,4 +1,4 @@
-import type { MessageSearchHit } from '../../../protocol/app-server/v107';
+import type { MessageSearchHit } from '../../../protocol/app-server/v108';
 import type { AppServerClient } from '../client/app-server';
 import { RpcFailure } from '../client/errors';
 

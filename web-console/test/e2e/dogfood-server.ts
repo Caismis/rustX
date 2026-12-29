@@ -89,7 +89,7 @@ export async function startDogfood(scenario = 'web_console_dogfood', measurement
   line: (line: string) => void;
   process?: (process: { role: 'native' | 'provider_launcher'; pid: number }) => void;
   afterExit?: () => void | Promise<void>;
-}, options: { imageMcp?: boolean; handshakeSeconds?: number; emptyWorkspaceCatalog?: boolean; serverPluginImports?: boolean } = {}) {
+}, options: { approvalMode?: 'automatic'; imageMcp?: boolean; handshakeSeconds?: number; emptyWorkspaceCatalog?: boolean; serverPluginImports?: boolean } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'rustx-web-console-'));
   const settings = join(directory, 'rustx.toml');
   const workspaceA = join(directory, 'A'), workspaceB = join(directory, 'B');
@@ -134,13 +134,13 @@ max_output_tokens = 2048
 enabled = true
 timezone = "UTC"
 ` : '';
-    const rootApprovalMode = (chunked || [
+    const rootApprovalMode = options.approvalMode ?? ((chunked || [
       'web_composer_context', 'web_chat_history', 'web_goal_schedule_cas', 'codemode_observation',
       'web_agent_continuation', 'web_child_capabilities', 'web_large_write', 'web_removed_capability_history',
       'web_workflow_conformance', 'web_workflow_observation', 'web_workflow_review',
     ].includes(scenario))
       ? 'full_access'
-      : 'plan';
+      : 'plan');
     const streamIdleTimeoutSeconds = scenario === 'web_timeout_retry' ? 5 : 600;
     const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_seconds = 600\nstream_idle_timeout_seconds = ${streamIdleTimeoutSeconds}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + toolSources);
     writeSettings(primaryModel, chunked ? compactionModelFields : '');

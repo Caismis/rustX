@@ -93,7 +93,7 @@ pub(crate) fn default_execution_policy() -> crate::agent::execution::AgentExecut
 
 #[must_use]
 pub(crate) fn full_access_lifecycle() -> rustx::agent::AttemptLifecycle {
-    rustx::agent::AttemptLifecycle::inert()
+    rustx::agent::AttemptLifecycle::full_access()
 }
 
 pub fn attempt_model(

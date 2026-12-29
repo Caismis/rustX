@@ -46,10 +46,6 @@
       "wait": {
         "type": "boolean",
         "default": false
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -107,10 +103,6 @@
         "type": "boolean",
         "description": "Wait and retire the child after this activation.",
         "default": false
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -126,10 +118,6 @@
       },
       "activation_id": {
         "type": "string"
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -248,10 +236,6 @@
         ],
         "description": "Expected Job behavior. Use `service` for a long-lived server or `expected_wait` for a command intended to wait quietly.",
         "default": "ordinary"
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -396,10 +380,6 @@
     "properties": {
       "objective": {
         "type": "string"
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -438,10 +418,6 @@
         },
         "description": "Disjoint replacements against the original file.",
         "minItems": 1
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -532,11 +508,7 @@
       },
       "reason": {
         "type": "string",
-        "description": "Logged reason for stopping this Job. Permission requests use `elevation_reason`."
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
+        "description": "Logged reason for stopping this Job."
       }
     },
     "required": [
@@ -585,10 +557,6 @@
       "cursor": {
         "type": "string",
         "description": "Opaque nextCursor returned by this server for the same operation."
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -607,10 +575,6 @@
       "cursor": {
         "type": "string",
         "description": "Opaque nextCursor returned by this server for the same operation."
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -707,10 +671,6 @@
         "type": "string",
         "description": "A listed URI or an expanded resource template, interpreted only by the server.",
         "minLength": 1
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [
@@ -743,11 +703,7 @@
         "type": "string",
         "description": "The configured workflow identity.\n\nThis is both the catalog key and the eventual model-facing Tool name. It\nis deliberately not repeated inside YAML."
       },
-      "workflow_arguments": true,
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
-      }
+      "workflow_arguments": true
     },
     "required": [
       "title",
@@ -799,11 +755,7 @@
         "type": "string",
         "description": "The configured workflow identity.\n\nThis is both the catalog key and the eventual model-facing Tool name. It\nis deliberately not repeated inside YAML."
       },
-      "workflow_arguments": true,
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
-      }
+      "workflow_arguments": true
     },
     "required": [
       "id",
@@ -940,8 +892,7 @@
           "action": {
             "type": "string",
             "const": "edit"
-          },
-          "elevation_reason": {}
+          }
         },
         "required": [
           "action",
@@ -965,8 +916,7 @@
           "action": {
             "type": "string",
             "const": "pause"
-          },
-          "elevation_reason": {}
+          }
         },
         "required": [
           "action",
@@ -989,8 +939,7 @@
           "action": {
             "type": "string",
             "const": "resume"
-          },
-          "elevation_reason": {}
+          }
         },
         "required": [
           "action",
@@ -1013,8 +962,7 @@
           "action": {
             "type": "string",
             "const": "complete"
-          },
-          "elevation_reason": {}
+          }
         },
         "required": [
           "action",
@@ -1040,8 +988,7 @@
           "action": {
             "type": "string",
             "const": "blocked"
-          },
-          "elevation_reason": {}
+          }
         },
         "required": [
           "action",
@@ -1051,13 +998,7 @@
         ]
       }
     ],
-    "type": "object",
-    "properties": {
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
-      }
-    }
+    "type": "object"
   },
   "write": {
     "type": "object",
@@ -1098,10 +1039,6 @@
           }
         ],
         "description": "Complete UTF-8 text or a sealed text artifact from this conversation."
-      },
-      "elevation_reason": {
-        "type": "string",
-        "description": "Request human approval for this call. Does not grant it."
       }
     },
     "required": [

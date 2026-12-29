@@ -1079,7 +1079,6 @@ impl WorkflowRuntime {
             mode: crate::tools::types::ToolInvocationMode::Foreground,
             arguments: &arguments,
             audit_arguments: &arguments,
-            elevation_reason: None,
             workspace_root: Some(workspace_root),
             mutation_target: None,
             resource_permission,

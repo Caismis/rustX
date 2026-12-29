@@ -1,6 +1,6 @@
 import type { Activation } from '../../bindings/subagent-tool-details';
 import { createContext, useContext } from 'react';
-import type { RuntimeClientAgent, AgentStatistics } from '../../../../protocol/app-server/v107';
+import type { RuntimeClientAgent, AgentStatistics } from '../../../../protocol/app-server/v108';
 import type { AppServerClient } from '../../client/app-server';
 import type { WorkflowChild } from '../../bindings/workflow-children';
 import type { useAgentCatalog } from './useAgentCatalog';

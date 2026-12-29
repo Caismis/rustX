@@ -99,7 +99,7 @@ async fn run_with(
         support::default_execution_policy(),
         context_runtime(model),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_publication_policy(policy, Arc::clone(&clock) as Arc<dyn MonotonicClock>);
@@ -152,7 +152,7 @@ async fn phase_b_cancel_retains_held_and_coalesced_output() {
         support::default_execution_policy(),
         context_runtime(&model),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .unwrap();
     execution.install_publication_policy(
@@ -410,7 +410,7 @@ async fn chatty_provider_cannot_postpone_the_oldest_publication_deadline() {
         support::default_execution_policy(),
         context_runtime(&model),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_publication_policy(
@@ -490,7 +490,7 @@ async fn quiet_provider_is_woken_by_the_publication_deadline() {
         support::default_execution_policy(),
         context_runtime(&model),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_publication_policy(

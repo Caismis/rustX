@@ -189,10 +189,6 @@
               }
             ],
             "description": "Complete UTF-8 text or a sealed text artifact from this conversation."
-          },
-          "elevation_reason": {
-            "type": "string",
-            "description": "Request human approval for this call. Does not grant it."
           }
         },
         "required": [
@@ -239,10 +235,6 @@
             },
             "description": "Disjoint replacements against the original file.",
             "minItems": 1
-          },
-          "elevation_reason": {
-            "type": "string",
-            "description": "Request human approval for this call. Does not grant it."
           }
         },
         "required": [
@@ -303,10 +295,6 @@
             ],
             "description": "Expected Job behavior. Use `service` for a long-lived server or `expected_wait` for a command intended to wait quietly.",
             "default": "ordinary"
-          },
-          "elevation_reason": {
-            "type": "string",
-            "description": "Request human approval for this call. Does not grant it."
           }
         },
         "required": [

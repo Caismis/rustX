@@ -7,7 +7,7 @@ import { connectRemote, createBoundSession, openExistingSession, expectSettled, 
 import { wireProbe } from './wire-probe';
 
 test('explicit native delivery, safe shared viewers, actual original-byte downloads, sealed reopen and both layouts/locales', async ({ page }, testInfo) => {
-  const fixture = await startDogfood('web_file_delivery');
+  const fixture = await startDogfood('web_file_delivery', undefined, { approvalMode: 'automatic' });
   let passed = false;
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   let remoteImages = 0;
@@ -47,7 +47,7 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     const approval = page.getByRole('region', { name: 'Approval', exact: true });
     await expect(approval.getByText('write', { exact: true })).toBeVisible();
-    await expect(approval).toContainText('"path": "报告 file.md"');
+    await expect(approval).toContainText('"path": ".agents/reports/报告 file.md"');
     await expect(approval).toContainText('"content": "# Delivered report');
     await page.getByRole('button', { name: 'Allow once', exact: true }).click();
     await expect(approval.getByText('bash', { exact: true })).toBeVisible();
@@ -74,14 +74,14 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     await expect(canonical.locator('[data-tool="present"][data-present-phase="ok"]')).toHaveCount(2);
     expect(await canonical.innerText()).not.toContain('Duplicate discarded');
     await expect(card('报告 file.md')).toBeVisible();
-    const modelRequests = (await fixture.control('requests')).requests.length; expect(modelRequests).toBe(6);
-    const original = readFileSync(join(fixture.workspaceA, '报告 file.md'));
+    const modelRequests = (await fixture.control('requests')).requests.length; expect(modelRequests).toBe(8);
+    const original = readFileSync(join(fixture.workspaceA, '.agents/reports/报告 file.md'));
     await card('报告 file.md').getByRole('button', { name: 'Preview 报告 file.md in sidebar', exact: true }).focus();
     await page.keyboard.press('Enter');
     await expect(panel.getByRole('heading', { name: 'Delivered report' })).toBeVisible();
     await expect(panel.locator('[data-document-markdown]')).toContainText('Delivered report');
     await expect(panel.getByRole('button', { name: 'View as' })).toHaveText('Markdown');
-    writeFileSync(join(fixture.workspaceA, '报告 file.md'), '# Later revision\n');
+    writeFileSync(join(fixture.workspaceA, '.agents/reports/报告 file.md'), '# Later revision\n');
     await expect(panel.locator('strong', { hasText: 'Original' })).toBeVisible();
     expect(await page.evaluate(() => (window as any).PWNED)).toBeUndefined();
     await expect(panel.locator('script,iframe,object')).toHaveCount(0);
@@ -95,9 +95,9 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     expect(deliveryRead).toBeDefined();
     const admission = await page.evaluate(({ endpoint, token, read, cwd }) => new Promise<{ deliveryAccess?: boolean; removedMethod?: number; copiedTarget?: string; ownDelivery?: any }>((resolve, reject) => {
       const observed: { deliveryAccess?: boolean; removedMethod?: number; copiedTarget?: string; ownDelivery?: any } = {};
-      const socket = new WebSocket(endpoint, ['rustx.app-server.v107', `rustx-token.${btoa(token!).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}`]);
+      const socket = new WebSocket(endpoint, ['rustx.app-server.v108', `rustx-token.${btoa(token!).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}`]);
       socket.onerror = () => reject(new Error('Browser ordinary connection failed'));
-      socket.onopen = () => socket.send(JSON.stringify({ jsonrpc: '2.0', id: 4191, method: 'initialize', params: { protocol_version: 107, client: { name: 'rustx-product-host-file-read', version: '1' }, presentation: { images: true, questionnaires: true, reviews: true } } }));
+      socket.onopen = () => socket.send(JSON.stringify({ jsonrpc: '2.0', id: 4191, method: 'initialize', params: { protocol_version: 108, client: { name: 'rustx-product-host-file-read', version: '1' }, presentation: { images: true, questionnaires: true, reviews: true } } }));
       socket.onmessage = event => {
         const reply = JSON.parse(event.data);
         if (reply.id === 4191) {
@@ -157,7 +157,7 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     await expect.poll(countUrls).toBe(0);
     await card('报告 file.md').getByRole('button', { name: 'Preview 报告 file.md in sidebar', exact: true }).click();
     await expect(panel.getByRole('heading', { name: 'Delivered report' })).toBeVisible(); await close();
-    unlinkSync(join(fixture.workspaceA, '报告 file.md'));
+    unlinkSync(join(fixture.workspaceA, '.agents/reports/报告 file.md'));
     await card('报告 file.md').getByRole('button', { name: 'Preview 报告 file.md in sidebar', exact: true }).click();
     await download(panel.getByRole('button', { name: 'Download artifact', exact: true }), '报告 file.md', original);
     await expect(panel.getByRole('heading', { name: 'Delivered report' })).toBeVisible(); await close();

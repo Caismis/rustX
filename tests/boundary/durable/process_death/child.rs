@@ -1071,13 +1071,12 @@ async fn scenario_body(root: &Path, scenario: &str) {
         }
         TOOL_APPROVAL | TOOL_APPROVAL_PENDING => {
             let call = ScriptedCall {
-                id: "call-bash-approval-1",
-                tool_id: "tool-bash",
-                name: "bash",
+                id: "call-write-approval-1",
+                tool_id: "tool-write",
+                name: "write",
                 arguments: serde_json::json!({
-                    "command": "touch approval-probe.flag",
-                    "description": "Process-death approval probe",
-                    "elevation_reason": "process-death approval interaction fixture"
+                    "path": ".env.local",
+                    "content": "x".repeat(70 * 1024)
                 }),
             };
             let child = Child::require(

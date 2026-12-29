@@ -1243,12 +1243,11 @@ pub fn assert_compiled_bash_schema(parameters: &serde_json::Value) {
     let properties = &parameters["properties"];
     assert_eq!(parameters["required"], json!(["command"]));
     assert_eq!(properties["run_in_background"]["type"], "boolean");
-    assert!(properties["elevation_reason"].is_object());
     let validator = jsonschema::Validator::new(parameters).expect("compiled provider schema");
     for valid in [
         json!({"command":"true"}),
         json!({"command":"true","run_in_background":false}),
-        json!({"command":"true","run_in_background":true,"elevation_reason":"x".repeat(1024)}),
+        json!({"command":"true","run_in_background":true}),
     ] {
         assert!(validator.is_valid(&valid), "{valid}");
     }

@@ -24,7 +24,7 @@ async fn capability_lease_owner_matches_runtime_before_execution() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("matching capability owner is accepted");
 
@@ -61,7 +61,7 @@ async fn capability_lease_rejects_different_conversation_before_execution() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &other_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     );
 
     assert!(matches!(
@@ -101,7 +101,7 @@ async fn capability_lease_rejects_different_workspace_before_execution() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &other_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     );
 
     assert!(matches!(

@@ -1,10 +1,10 @@
 import { CODE_MODE_TOOL_ID } from '../../../protocol/app-server/code-mode';
-import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v107';
+import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v108';
 import { checkpointReadCutKey, messageSource } from '../../../protocol/app-server/content-identity';
 import { ContentCache } from '../../../protocol/app-server/content-cache';
 import { readTraceFieldWindow, readTraceSelectedWindow, type TraceValueField, type TraceValueSelector } from '../../../protocol/app-server/trace-field';
 import { validateCanonicalInspectionPage, traceInspectionMessage } from '../../../protocol/app-server/trace-inspection';
-import { parseJson } from '../presentation/primitives/json';
+import { parseJson } from '../../../protocol/app-server/json';
 import { PagedOriginal, readContentText, STRUCTURED_BYTES, textPage } from './content-text';
 import { TraceScopeReplacedError } from './errors';
 import { isReadCutExpiredError } from './trace-errors';

@@ -434,7 +434,7 @@ async fn run_uncompacted_phase(
         crate::scripted_suites::support::default_execution_policy(),
         ctx_rt,
         &tr,
-        AttemptLifecycle::inert(),
+        AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()
@@ -504,7 +504,7 @@ async fn run_compacted_execution(
         crate::scripted_suites::support::default_execution_policy(),
         ctx_rt,
         &tr,
-        AttemptLifecycle::inert(),
+        AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()
@@ -646,7 +646,7 @@ async fn assert_exposure_recall_authority(
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tr,
-        AttemptLifecycle::inert(),
+        AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()
@@ -781,7 +781,7 @@ async fn report_only_turn_skips_precheck_for_direct_and_code_mode() {
             crate::scripted_suites::support::default_execution_policy(),
             ctx_rt,
             &tr,
-            AttemptLifecycle::inert(),
+            AttemptLifecycle::full_access(),
         )
         .unwrap()
         .run()

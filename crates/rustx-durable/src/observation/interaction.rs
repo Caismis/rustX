@@ -93,7 +93,6 @@ fn approval_summary(kind: &InteractionKind) -> Option<RuntimeClientApprovalSumma
             reason,
             mode,
             approval_mode,
-            elevation_reason,
             cwd,
             ..
         } => Some(RuntimeClientApprovalSummary {
@@ -102,10 +101,6 @@ fn approval_summary(kind: &InteractionKind) -> Option<RuntimeClientApprovalSumma
             reason: reason.chars().take(256).collect(),
             mode: *mode,
             approval_mode: *approval_mode,
-            elevation_reason: elevation_reason
-                .as_ref()
-                .filter(|value| value.len() <= 256)
-                .cloned(),
             cwd: cwd.as_ref().filter(|value| value.len() <= 256).cloned(),
             deferred_fields: {
                 let mut fields = vec![vec!["request".into(), "kind".into(), "arguments".into()]];
@@ -115,10 +110,8 @@ fn approval_summary(kind: &InteractionKind) -> Option<RuntimeClientApprovalSumma
                 if tool_name.len() > 256 {
                     fields.push(vec!["request".into(), "kind".into(), "tool_name".into()]);
                 }
-                for (field, value) in [("elevation_reason", elevation_reason), ("cwd", cwd)] {
-                    if value.as_ref().is_some_and(|value| value.len() > 256) {
-                        fields.push(vec!["request".into(), "kind".into(), field.into()]);
-                    }
+                if cwd.as_ref().is_some_and(|path| path.len() > 256) {
+                    fields.push(vec!["request".into(), "kind".into(), "cwd".into()]);
                 }
                 if reason.len() > 256 {
                     fields.push(vec!["request".into(), "kind".into(), "reason".into()]);
@@ -160,8 +153,6 @@ pub struct RuntimeClientApprovalSummary {
     pub reason: String,
     pub mode: rustx_types::tools::types::ToolInvocationMode,
     pub approval_mode: rustx_types::runtime::types::ApprovalMode,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub elevation_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub deferred_fields: Vec<Vec<String>>,

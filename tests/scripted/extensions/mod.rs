@@ -757,7 +757,7 @@ async fn run_with_text(
         support::default_execution_policy(),
         context_runtime(&model, extensions),
         tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     let recorder = Recorder::default();
@@ -2825,7 +2825,7 @@ async fn goal_safe_boundary_origin(source: UserSource, newer_human: bool) {
         support::default_execution_policy(),
         context_runtime(&model, &extensions),
         &tools,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()

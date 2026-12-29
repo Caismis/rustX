@@ -1,5 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import type { MessageSearchHit, RuntimeClientTranscriptPage } from '../../../../protocol/app-server/v107';
+import type { MessageSearchHit, RuntimeClientTranscriptPage } from '../../../../protocol/app-server/v108';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionView } from '../../client/contracts';
 import { Button } from '@/components/ui/button';

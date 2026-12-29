@@ -120,7 +120,7 @@ impl OutputInput {
 #[serde(deny_unknown_fields)]
 struct KillInput {
     job_id: JobId,
-    /// Logged reason for stopping this Job. Permission requests use `elevation_reason`.
+    /// Logged reason for stopping this Job.
     reason: Option<String>,
 }
 

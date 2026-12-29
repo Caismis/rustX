@@ -124,11 +124,7 @@ fn human_context(
     context_with_registration(
         plane,
         crate::tools::native::test_ask_user_registration(),
-        crate::agent::AttemptLifecycle::default()
-            .with_pre_tool_policy(Arc::new(
-                crate::agent::lifecycle::ConfiguredApprovalPolicy::new(ApprovalMode::FullAccess),
-            ))
-            .with_native_interaction(owner),
+        crate::agent::AttemptLifecycle::full_access().with_native_interaction(owner),
     )
 }
 
@@ -681,12 +677,7 @@ async fn iteration_error_modes_never_swallow_interaction_authority_failures() {
             let context = context(
                 &plane,
                 executor.clone(),
-                crate::agent::AttemptLifecycle::default()
-                    .with_pre_tool_policy(Arc::new(
-                        crate::agent::lifecycle::ConfiguredApprovalPolicy::new(
-                            ApprovalMode::FullAccess,
-                        ),
-                    ))
+                crate::agent::AttemptLifecycle::full_access()
                     .with_native_interaction(owner.clone()),
             );
             let tool = |label: &str| json!({"type":"tool","selector":{"origin":"builtin","name":"check"},"arguments":{"type":"literal","value":{"passed":true,"label":label}},"result":{"type":"text"}});

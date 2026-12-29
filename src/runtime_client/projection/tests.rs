@@ -1604,7 +1604,7 @@ async fn a_later_inbound_cannot_relocate_a_prepared_post_tool_batch_status() {
         crate::scripted_suites::support::default_execution_policy(),
         anchor_race_context_runtime(model),
         &fixture.runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.observe(observer.as_ref());
@@ -2012,7 +2012,7 @@ async fn run_compaction_order_case(
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     let observer = Arc::new(EventPathObserver::new(
@@ -4099,7 +4099,6 @@ fn interaction_pending_and_settled_fold_into_snapshot_and_events() {
             origin: crate::tools::types::ToolOrigin::Builtin,
             mode: crate::tools::types::ToolInvocationMode::Foreground,
             approval_mode: crate::runtime::types::ApprovalMode::Automatic,
-            elevation_reason: Some("review requested".into()),
             cwd: Some("a".repeat(257)),
             arguments: serde_json::json!({"path": "original"}),
             reason: "native policy".to_owned(),
@@ -4133,10 +4132,6 @@ fn interaction_pending_and_settled_fold_into_snapshot_and_events() {
     assert_eq!(
         approval.approval_mode,
         crate::runtime::types::ApprovalMode::Automatic
-    );
-    assert_eq!(
-        approval.elevation_reason.as_deref(),
-        Some("review requested")
     );
     assert!(approval.cwd.is_none());
     assert!(
@@ -4220,7 +4215,6 @@ fn routed_interactions_keep_multiple_sources_and_removals_independent() {
             origin: crate::tools::types::ToolOrigin::Builtin,
             mode: crate::tools::types::ToolInvocationMode::Foreground,
             approval_mode: crate::runtime::types::ApprovalMode::Plan,
-            elevation_reason: None,
             cwd: None,
             arguments: serde_json::json!({"id": id}),
             reason: "independent prompt".to_owned(),

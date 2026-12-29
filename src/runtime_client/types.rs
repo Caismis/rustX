@@ -75,7 +75,8 @@ use crate::runtime::interaction::{InteractionRef, InteractionResponse};
 /// Version 98 expresses timeouts, waits and deadlines in seconds.
 /// Version 99 addresses independent Workflow deliveries by journal sequence.
 /// Version 100 defers checkpoint Trace records until a client requests a page.
-pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 100;
+/// Version 101 removes model-authored permission metadata from approval requests.
+pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 101;
 
 /// The external cursor of the Runtime Client observation stream.
 ///
@@ -1249,7 +1250,7 @@ mod tests {
 
     #[test]
     fn protocol_version_is_independent_from_internal_event_types() {
-        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 100);
+        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 101);
         let request = RuntimeClientRequest::Initialize {
             id: super::RequestId::new(1),
             protocol_version: RUNTIME_CLIENT_PROTOCOL_VERSION,

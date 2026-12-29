@@ -3,7 +3,7 @@ import { recordText } from '../src/app/trajectory/TrajectoryCell';
 import { traceStateLabel } from '../src/bindings/status-labels';
 import { localeController } from '../src/locale/controller';
 import { translator } from '../src/locale/translation';
-import { parseJson } from '../src/presentation/primitives/json';
+import { parseJson } from '../../protocol/app-server/json';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted interaction contracts; see PROVENANCE.md. */
 import { timelineFocus, timelineProjectionRevision, trajectoryTimeline } from '../src/app/trajectory/timeline';
 import { useCallback, useState } from 'react';
@@ -15,7 +15,7 @@ import { prependTrace, beginTraceDetail, completeTraceDetail, fillTraceGap, refr
 import { completeHistoryThrough, ledgerFocusTargets, ledgerRows, matchedRecordIds, isInspectable, projectTrajectory, recordLabel, compactionOwnership, compactionModeLabel, trajectoryItems as flattenTrajectory, visibleItems, matchingCalls, preferredItem, systemPresentation, type InspectableDisplayItem, type TurnStructure } from '../src/app/trajectory/layout';
 import { searchItems } from '../src/app/trajectory/search';
 import { stepLessRecords, manyStepRecords, orderedStepRecords, structuralSearchRecords, requestDetail, toolDetail, traceRecord, traceTool } from './trace-fixture';
-import type { TraceContextPresentation, TraceDetail, TraceRecord } from '../../protocol/app-server/v107';
+import type { TraceContextPresentation, TraceDetail, TraceRecord } from '../../protocol/app-server/v108';
 
 beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(360);

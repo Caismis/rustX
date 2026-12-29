@@ -43,8 +43,7 @@ Working guidelines:
 - Check changes with relevant tests or other direct evidence. Report failures and limitations accurately; do not claim that an action succeeded or a check passed without evidence.
 - Respond clearly and concisely in the user's language. Show file paths clearly, explain the result, and mention any remaining work.";
 
-const FULL_ACCESS_PERMISSION_REMINDER: &str = "Execution permission mode: full_access. All selected tools remain visible. \
-Defaults are allowed without Auxiliary or ordinary human review. Effective explicit deny and ask resource settings still apply.";
+const FULL_ACCESS_PERMISSION_REMINDER: &str = "Execution permission mode: full_access. Default operations are allowed. Explicit resource restrictions and required approvals still apply.";
 
 const EXPECTED_TOOL_NAMES: [&str; 8] = [
     "ask_user_question",
@@ -129,11 +128,6 @@ fn assert_flat_tool_contract(tools: &[Value]) {
         assert!(
             !properties.contains_key("arguments"),
             "tool {name} must be flat"
-        );
-        assert_eq!(
-            properties.contains_key("elevation_reason"),
-            matches!(name, "write" | "edit" | "bash" | "codemode"),
-            "tool {name} elevation metadata"
         );
         if name == "bash" {
             crate::common::assert_compiled_bash_schema(&function["parameters"]);
@@ -609,12 +603,10 @@ mod tests {
         let good_wire = wire("short-small", 0);
         assert_bodies("short-small", 0, FIXTURE_WORKSPACE, &good_wire, &good_wire);
 
-        let mut missing_reason = good_wire.clone();
-        missing_reason["tools"][5]["function"]["parameters"]["properties"]
-            .as_object_mut()
-            .unwrap()
-            .remove("elevation_reason");
-        assert_rejected("short-small", 0, &missing_reason);
+        let mut extra_field = good_wire.clone();
+        extra_field["tools"][5]["function"]["parameters"]["properties"]["unrelated"] =
+            json!({"type":"string"});
+        assert_rejected("short-small", 0, &extra_field);
 
         let mut permissive = good_wire.clone();
         permissive["tools"][0]["function"]["parameters"]["additionalProperties"] = json!(true);

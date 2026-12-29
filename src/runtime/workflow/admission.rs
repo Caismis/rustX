@@ -27,8 +27,7 @@ pub(super) fn agent_entry_permission(
         return Ok(stricter_resource_permission(baseline, requested));
     };
     match builtin_action_for(BuiltinToolKind::ExternalOrDelegated, mode) {
-        // Workflow Agent entry never supplies an elevation reason.
-        BuiltinPermissionAction::Elevate => Ok(Deny),
+        BuiltinPermissionAction::Deny => Ok(Deny),
         BuiltinPermissionAction::Review if other == Ask => Err(
             "Automatic mode cannot combine Auxiliary review with human approval. Use the same requirement for the workflow node and the agent.",
         ),
@@ -191,7 +190,7 @@ fn validate_contract(
         super::WorkflowValue::Literal { value } => available
             .registration(definition)
             .ok()
-            .and_then(|registration| registration.validated_arguments(value, None).err()),
+            .and_then(|registration| registration.validated_arguments(value).err()),
         _ if definition.origin.source().is_some()
             && incompatible_contract(schema, &definition.input_schema) =>
         {
@@ -497,7 +496,6 @@ mod tests {
                     mode,
                     kind: BuiltinToolKind::ExternalOrDelegated,
                     resource: agent_entry_permission(Some(request), profile, mode).unwrap(),
-                    elevation_reason: None,
                 })
                 .kind
             };

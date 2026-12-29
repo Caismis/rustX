@@ -70,8 +70,7 @@ impl<'a> AgentExecution<'a> {
     /// The [`AttemptLifecycle`] is required for the same reason: the loop
     /// always evaluates exactly one pre-step policy and always runs exactly
     /// one tool-result observation pass, so no code path branches on whether
-    /// a seam is attached. [`AttemptLifecycle::inert`] is the identity
-    /// configuration.
+    /// a seam is attached.
     ///
     /// # Errors
     ///

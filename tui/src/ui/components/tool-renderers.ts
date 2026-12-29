@@ -258,12 +258,10 @@ export function resultJson(result: ToolResultBody): unknown {
   return undefined;
 }
 
-/** All review surfaces show the same immutable target and elevation request. */
-export function approvalContext(kind: Pick<Extract<import("../../protocol/app-server.ts").InteractionKind, { type: "approval" }>, 'cwd' | 'elevation_reason'>, conversation: string): string[] {
+export function approvalContext(kind: Pick<Extract<import("../../protocol/app-server.ts").InteractionKind, { type: "approval" }>, 'cwd'>, conversation: string): string[] {
   return [
     `Target · ${conversation}`,
     ...(kind.cwd ? [`Working directory · ${kind.cwd}`] : []),
-    ...(kind.elevation_reason ? toLines(`Elevation · ${kind.elevation_reason}`) : []),
   ];
 }
 

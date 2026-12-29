@@ -436,13 +436,19 @@ fn child_approval_tools() -> (
         },
     };
     let tool = FakeTool::new(
-        definition,
+        definition.clone(),
         support::fake::success_result("child approval tool ran"),
     );
     let calls = tool.calls();
     let started = tool.started();
     let mut tools = ToolRegistry::new();
-    tool.register(&mut tools);
+    let mut registration =
+        rustx::tools::executor::ToolRegistration::plain(definition, Arc::new(tool));
+    registration.resource_permissions = Some(rustx::runtime::permission::ResourcePermissionSet {
+        plan: rustx::runtime::permission::ResourcePermissionValue::Ask,
+        ..Default::default()
+    });
+    tools.register_registration(registration).unwrap();
     (tools, calls, started)
 }
 
@@ -2456,7 +2462,7 @@ async fn child_approval_allow_routes_to_child_and_runs_exact_invocation() {
                 id: "call-approval-allow",
                 tool_id: "tool-approved",
                 name: "approved_tool",
-                arguments: serde_json::json!({"target": "staging", "elevation_reason": "child approval Ask fixture"}),
+                arguments: serde_json::json!({"target": "staging"}),
             }),
             answer_script("CHILD-APPROVAL-ALLOW-CONTINUED"),
         ],
@@ -2652,7 +2658,6 @@ async fn child_approval_deny_routes_to_child_and_never_starts_executor() {
                 name: "approved_tool",
                 arguments: serde_json::json!({
                     "target": "production",
-                    "elevation_reason": "child approval Ask fixture",
                 }),
             }),
             answer_script("CHILD-APPROVAL-DENY-CONTINUED"),
@@ -2925,7 +2930,6 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
                 name: "approved_tool",
                 arguments: serde_json::json!({
                     "target": "MIXED-APPROVAL-ARGUMENT",
-                    "elevation_reason": "child approval Ask fixture",
                 }),
             }),
             answer_script("MIXED-APPROVAL-ANSWER-OBSERVED-BY-CHILD-TWO"),
@@ -3461,7 +3465,6 @@ async fn root_detach_preserves_headless_child_publication_and_routed_cancellatio
         name: "approved_tool",
         arguments: serde_json::json!({
             "target": "staging",
-            "elevation_reason": "child approval Ask fixture",
         }),
     };
     let mut approval_script = vec![

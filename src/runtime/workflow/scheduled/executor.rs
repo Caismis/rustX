@@ -460,9 +460,11 @@ impl ScheduledExecutor {
                         .expect("native scheduled Claim serialization"),
                 },
             )),
-            lifecycle: crate::agent::AttemptLifecycle::inert()
-                .with_native_interaction(self.interaction.clone())
-                .with_approval_mode_and_reviewer(approval, reviewer),
+            lifecycle: crate::agent::AttemptLifecycle::from_policy(
+                crate::agent::lifecycle::ConfiguredApprovalPolicy::new(approval)
+                    .with_reviewer(reviewer),
+            )
+            .with_native_interaction(self.interaction.clone()),
             runtime: self.tool_runtime.clone(),
             clock: self.monotonic_clock.clone(),
             leaf_policy: policy.tool_deadline,

@@ -13,7 +13,7 @@ import { AppServerHost } from '../../../tui/src/app-server/host';
 import { readEditor } from '../../../protocol/app-server/editor';
 
 test('Session uploads compose with model Tool IO, fork, source deletion and reload', async ({ page }) => {
-  const fixture = await startDogfood('web_upload_conformance');
+  const fixture = await startDogfood('web_upload_conformance', undefined, { approvalMode: 'automatic' });
   const wire = await wireProbe(page);
   let passed = false;
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
@@ -120,10 +120,10 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     } finally { await submitter.shutdown(); }
     await approveAndSettle('Destination');
     const requests = (await fixture.control('requests')).requests;
-    expect(requests).toHaveLength(4);
-    const destinationRequest = JSON.stringify(requests[2].body);
+    expect(requests).toHaveLength(6);
+    const destinationRequest = JSON.stringify(requests[3].body);
     for (const path of destinationPaths) expect(destinationRequest).toContain(path);
-    expect(JSON.stringify(requests[3].body.messages.filter((entry: any) => entry.role === 'tool'))).toContain(destinationPaths[0]);
+    expect(JSON.stringify(requests[5].body.messages.filter((entry: any) => entry.role === 'tool'))).toContain(destinationPaths[0]);
     await page.reload(); await connect();
     await expect(canonical.getByText('Destination upload read through native Tool.', { exact: true })).toBeVisible();
     await expect(canonical.getByText('acceptance.txt', { exact: true })).toBeVisible();
@@ -140,7 +140,7 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
 });
 
 test('24 files including a six MiB document use the binary lane without a model request', async ({ page }) => {
-  const fixture = await startDogfood('web_upload_conformance');
+  const fixture = await startDogfood('web_upload_conformance', undefined, { approvalMode: 'automatic' });
   const confirmed = new Set<string>();
   let confirmAll!: (failure?: string) => void;
   const nativeReady = new Promise<string | undefined>(resolve => { confirmAll = resolve; });
@@ -174,7 +174,7 @@ test('24 files including a six MiB document use the binary lane without a model 
 });
 
 test('32 receipts survive restart, Retry and fork with a missing physical file', async ({ page }) => {
-  const fixture = await startDogfood('web_upload_conformance');
+  const fixture = await startDogfood('web_upload_conformance', undefined, { approvalMode: 'automatic' });
   const wire = await wireProbe(page), errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });

@@ -427,7 +427,7 @@ async fn run_approval(
         support::default_execution_policy(),
         context_runtime(&model),
         &tool_runtime,
-        AttemptLifecycle::inert()
+        AttemptLifecycle::full_access()
             .with_pre_tool_policy(ScriptedAskPolicy::ask("issue109 approval"))
             .with_native_interaction(coordinator.clone()),
     )
@@ -714,7 +714,7 @@ async fn a_headless_attempt_records_no_interaction_audit_and_fails_closed() {
         support::default_execution_policy(),
         context_runtime(&model),
         &tool_runtime,
-        AttemptLifecycle::inert()
+        AttemptLifecycle::full_access()
             .with_pre_tool_policy(ScriptedAskPolicy::ask("issue109 headless"))
             .with_native_interaction(coordinator.clone()),
     )

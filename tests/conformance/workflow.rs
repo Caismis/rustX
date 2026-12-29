@@ -1861,13 +1861,6 @@ async fn shipped_repair_checker_tampering_cannot_redefine_frozen_verification() 
     Box::pin(reference_repair(false, true)).await;
 }
 
-/// Issue #462 C01/C05/C06/C07/C12: the shipped reference runs over a plain
-/// (non-Git) shared Session workspace. Implement -> Check failure -> Repair
-/// -> Check success follows the finite Loop; the frozen Bash checker observes
-/// the Implementer's writes in place; the outer result is exactly the
-/// declared output; and completed writes stay in place on every outcome.
-/// Root HITL is the questionnaire and plan Review; Full Access admits nested
-/// write/bash without ordinary Approval so Plan elevation cannot hang the run.
 #[allow(clippy::too_many_lines)]
 async fn reference_repair(exhausted: bool, tampered: bool) {
     use rustx::runtime::{InteractionKind, InteractionResponse, QuestionnaireResponse};

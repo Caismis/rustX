@@ -532,7 +532,7 @@ canonical boundary in `src/tools/executor.rs`:
   first — when it normalizes its own cancelled result.
 - The loop preflights every model-issued call **before** the Assistant
   tool-call message is committed: registry identity resolution,
-  execution-policy resolution, reserved-metadata extraction, and business
+  execution-policy resolution and business
   argument validation against the canonical JSON Schema. An impossible
   identity mismatch or an unregistered tool is a runtime/model-stream
   contract failure and the Assistant message is never committed; a business
@@ -805,8 +805,8 @@ is bound, the queue simply has no consumer and the loop runs identically.
 Issue #56 adds exactly two phase-specific typed seams. They live on one
 **required** immutable per-attempt value, `AttemptLifecycle`
 (`src/agent/lifecycle.rs`), passed to `AgentExecution::new`.
-`AttemptLifecycle::inert()` is the identity configuration: the policy always
-enters and no observers are registered, so no deferred context is produced.
+The runtime binds the selected mode and reviewer to that attempt. Standalone
+callers can choose `AttemptLifecycle::full_access()` without installing observers.
 The native admission and observer seams retain their existing ordering. Root Conversations also dispatch configured lifecycle hooks at their durable decision boundaries.
 
 The pre-step phase has exactly **one** owner per attempt rather than a chain.
@@ -991,9 +991,7 @@ committed, and the immutable `ObservedToolInvocation`.
 
 `ObservedToolInvocation` carries the registry-resolved `ToolId`, the typed
 `ToolOrigin`, the resolved `ToolInvocationMode`, and the **validated business
-arguments** of the call — the stripped value preflight checked against the
-canonical schema, with the reserved `__rustx_*` invocation metadata already
-removed and no raw provider payload exposed.
+arguments** checked against the canonical schema.
 
 The arguments are required because a result alone under-determines the fact it
 describes: the native Read capability returns file *content*, and the *path*
@@ -1202,8 +1200,7 @@ native owner is not a replaceable production rendezvous strategy. Standalone
 inert execution has no interaction provider and fails `Ask` closed. The
 runtime-created policy is derived from the admitted effective `ApprovalMode`
 (`plan` / `automatic` / `full_access`; see `docs/permission-modes.md`). The
-built-in matrix plus resource overrides decide Allow / Elevate / Review; there
-is no per-tool `ToolApprovalPolicy`. The policy sees only the
+built-in matrix plus resource overrides decide Allow, Deny, Review or Ask. The policy sees only the
 conversation/attempt/turn, call and resolved tool identities, safe name,
 origin, mode, and validated business arguments. It cannot resolve registry
 facts, mutate canonical state, dispatch a tool, receive cancellation

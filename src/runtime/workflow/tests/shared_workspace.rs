@@ -57,9 +57,7 @@ fn bash_context(
     plane: &WorkflowTestPlane,
     owner: Option<Arc<crate::runtime::interaction::InteractionCoordinator>>,
 ) -> (NativeContext, ExecutionFixture) {
-    let lifecycle = crate::agent::AttemptLifecycle::default().with_pre_tool_policy(Arc::new(
-        crate::agent::lifecycle::ConfiguredApprovalPolicy::new(ApprovalMode::FullAccess),
-    ));
+    let lifecycle = crate::agent::AttemptLifecycle::full_access();
     let lifecycle = match owner {
         Some(owner) => lifecycle.with_native_interaction(owner),
         None => lifecycle,
@@ -366,9 +364,7 @@ async fn code_context(plane: &WorkflowTestPlane) -> (NativeContext, ExecutionFix
     .into_string()
     .unwrap();
     let environment = ToolEnvironment::from_configured(vec![("PATH".into(), path)]).unwrap();
-    let lifecycle = crate::agent::AttemptLifecycle::default().with_pre_tool_policy(Arc::new(
-        crate::agent::lifecycle::ConfiguredApprovalPolicy::new(ApprovalMode::FullAccess),
-    ));
+    let lifecycle = crate::agent::AttemptLifecycle::full_access();
     let (context, execution) = bound_bash_context(plane, lifecycle, environment);
     let (_, cancellation) = workflow_cancellation();
     execution
@@ -511,7 +507,7 @@ async fn code_review_and_prepared_digest_cover_both_source_and_frozen_inputs() {
     assert!(!command.contains("review-this") && !command.contains("unexpected"));
     let digest = crate::events::interaction::interaction_arguments_digest(&review);
     let inspect = Arc::new(InspectCode(review));
-    let lifecycle = crate::agent::AttemptLifecycle::default()
+    let lifecycle = crate::agent::AttemptLifecycle::full_access()
         .with_pre_tool_policy(inspect.clone())
         .with_test_interaction_rendezvous(inspect);
     let (context, _execution) = bound_bash_context(&plane, lifecycle, ToolEnvironment::new());

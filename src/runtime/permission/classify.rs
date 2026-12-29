@@ -3,7 +3,7 @@ use std::path::Path;
 use super::bash::{BashAnalysis, BashClass};
 use super::matrix::BuiltinToolKind;
 use crate::runtime::identity::ToolId;
-use crate::tools::types::{ToolDefinition, ToolOrigin};
+use crate::tools::types::ToolOrigin;
 
 /// Extra facts needed to classify Write/Edit and Bash invocations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,29 +132,6 @@ pub(super) fn ordinary_path(path: &Path) -> bool {
         })
 }
 
-#[must_use]
-pub fn supports_elevation(tool: &ToolDefinition) -> bool {
-    use super::{BuiltinPermissionAction, ExecutionPermissionMode, builtin_action_for};
-    let kind = classify_tool_kind(
-        &tool.id,
-        &tool.name,
-        &tool.origin,
-        &ClassificationHints {
-            workspace_root: None,
-            mutation_target: None,
-            bash: None,
-            goal_action: None,
-        },
-    );
-    [
-        ExecutionPermissionMode::Plan,
-        ExecutionPermissionMode::Automatic,
-        ExecutionPermissionMode::FullAccess,
-    ]
-    .into_iter()
-    .any(|mode| builtin_action_for(kind, mode) != BuiltinPermissionAction::Allow)
-}
-
 /// True only when the mutation target is exactly `<workspace>/PLAN.md`.
 ///
 /// `mutation_target` is the Write/Edit *logical* path — the
@@ -178,61 +155,6 @@ pub fn is_workspace_plan_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn supports_elevation_tracks_the_kind_matrix() {
-        use crate::tools::types::{ToolExecutionPolicy, ToolReplayPolicy};
-        let tool = |name: &str| ToolDefinition {
-            output_schema: None,
-            id: ToolId::new("example"),
-            name: name.into(),
-            description: "Business operation".into(),
-            input_schema: serde_json::json!({"type":"object"}).into(),
-            execution_policy: ToolExecutionPolicy::ForegroundOnly,
-            replay_policy: ToolReplayPolicy::Never,
-            origin: ToolOrigin::Builtin,
-        };
-        for (name, expected) in [
-            ("read", false),
-            ("find", false),
-            ("ls", false),
-            ("grep", false),
-            ("conversation_read", false),
-            ("conversation_search", false),
-            ("todo_write", false),
-            ("get_goal", false),
-            ("update_goal", true),
-            ("ask_user_question", false),
-            ("present", false),
-            ("session__list", false),
-            ("session__answer", false),
-            ("session__send", false),
-            ("agent__send", true),
-            ("job_list", false),
-            ("job_output", false),
-            ("job_kill", true),
-            ("schedule_list", false),
-            ("schedule_view", false),
-            ("schedule_create", true),
-            ("schedule_edit", true),
-            ("write", true),
-            ("edit", true),
-            ("bash", true),
-            ("create_goal", true),
-        ] {
-            assert_eq!(supports_elevation(&tool(name)), expected, "{name}");
-        }
-        let mut delegated = tool("get_goal");
-        delegated.id = ToolId::new("tool-workflow-get_goal");
-        assert!(supports_elevation(&delegated));
-        let mut hosted = tool("read");
-        hosted.id = ToolId::new("tool-host-read");
-        hosted.origin = ToolOrigin::Host {
-            namespace: None,
-            name: "read".into(),
-        };
-        assert!(supports_elevation(&hosted));
-    }
-
     #[test]
     fn goal_status_exceptions_require_an_explicit_action() {
         for action in [
@@ -395,7 +317,7 @@ mod tests {
     #[test]
     fn git_queries_are_routine_only_in_automatic() {
         use crate::runtime::permission::{
-            ElevationReason, ExecutionPermissionMode, PermissionDecisionKind, PermissionFacts,
+            ExecutionPermissionMode, PermissionDecisionKind, PermissionFacts,
             ResourcePermissionValue, evaluate_permission,
         };
         for command in [
@@ -420,18 +342,11 @@ mod tests {
                 mode: ExecutionPermissionMode::Plan,
                 kind,
                 resource: ResourcePermissionValue::Default,
-                elevation_reason: None,
             };
             assert_eq!(
                 evaluate_permission(&facts).kind,
                 PermissionDecisionKind::Deny
             );
-            facts.elevation_reason = ElevationReason::new("inspect repository changes");
-            assert_eq!(
-                evaluate_permission(&facts).kind,
-                PermissionDecisionKind::Ask
-            );
-            facts.elevation_reason = None;
             facts.mode = ExecutionPermissionMode::Automatic;
             assert_eq!(
                 evaluate_permission(&facts).kind,

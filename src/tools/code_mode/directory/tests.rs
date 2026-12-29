@@ -743,13 +743,13 @@ async fn session_methods_expose_only_typed_peer_calls_and_validate_boundaries() 
         .unwrap();
     for entries in [json!(1), json!(100)] {
         answer
-            .validated_arguments(&json!({"session_id":"known","entries":entries}), None)
+            .validated_arguments(&json!({"session_id":"known","entries":entries}))
             .unwrap();
     }
     for entries in [json!(0), json!(101), json!(1.5), json!("1"), Value::Null] {
         assert!(
             answer
-                .validated_arguments(&json!({"session_id":"known","entries":entries}), None)
+                .validated_arguments(&json!({"session_id":"known","entries":entries}))
                 .is_err()
         );
     }
@@ -760,8 +760,7 @@ async fn session_methods_expose_only_typed_peer_calls_and_validate_boundaries() 
     for field in ["sender", "operation_id", "grant", "wait", "target", "steer"] {
         assert!(
             send.validated_arguments(
-                &json!({"session_id":"known","message":"hi",(field):"forged"}),
-                None
+                &json!({"session_id":"known","message":"hi",(field):"forged"})
             )
             .is_err()
         );

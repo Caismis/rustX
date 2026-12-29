@@ -128,8 +128,7 @@ fn program_definition() -> WorkflowDefinition {
 }
 
 fn full_access_lifecycle() -> crate::agent::AttemptLifecycle {
-    crate::agent::AttemptLifecycle::default()
-        .with_approval_mode(crate::runtime::types::ApprovalMode::FullAccess)
+    crate::agent::AttemptLifecycle::full_access()
 }
 
 fn context(
@@ -535,7 +534,7 @@ async fn durable_approval_preparation_failure_never_publishes_or_starts() {
         audit.clone(),
     ));
     coordinator.set_provider_available(true);
-    let lifecycle = crate::agent::AttemptLifecycle::default()
+    let lifecycle = crate::agent::AttemptLifecycle::full_access()
         .with_pre_tool_policy(Arc::new(Ask))
         .with_native_interaction(coordinator.clone());
     let context = context(&plane, probe.clone(), lifecycle);
@@ -691,7 +690,7 @@ async fn workflow_executor_binds_receipts_and_events_to_each_script_child() {
     let plane = workflow_test_plane(1);
     let runtime = workflow_runtime(&plane);
     let probe = Probe::new(ToolExecutionStatus::Success);
-    let context = context(&plane, probe, crate::agent::AttemptLifecycle::default())
+    let context = context(&plane, probe, crate::agent::AttemptLifecycle::full_access())
         .with_test_workflow(&program());
     let mut receipts = Vec::new();
     for sequence in [None, Some(1), Some(2)] {
@@ -979,7 +978,7 @@ async fn ordinary_approval_denial_starts_zero_and_allow_executes_exact_prepared_
             allow,
             subjects: std::sync::Mutex::default(),
         });
-        let lifecycle = crate::agent::AttemptLifecycle::default()
+        let lifecycle = crate::agent::AttemptLifecycle::full_access()
             .with_pre_tool_policy(Arc::new(Ask))
             .with_test_interaction_rendezvous(answer.clone());
         let mut registration = ToolRegistration::plain(definition(), probe.clone());
@@ -1210,7 +1209,7 @@ async fn run_authorized_flaky(
         allow,
         subjects: std::sync::Mutex::default(),
     });
-    let lifecycle = crate::agent::AttemptLifecycle::default()
+    let lifecycle = crate::agent::AttemptLifecycle::full_access()
         .with_pre_tool_policy(Arc::new(Ask))
         .with_test_interaction_rendezvous(answer.clone());
     let plane = workflow_test_plane(1);
@@ -1603,8 +1602,11 @@ async fn workflow_write_prepares_authorizes_and_commits_through_the_client() {
     let workspace = plane.dir.path().join("workspace");
     let (context, _execution) = bound_plane(
         &plane,
-        crate::agent::AttemptLifecycle::default()
-            .with_approval_mode(crate::runtime::types::ApprovalMode::Plan),
+        crate::agent::AttemptLifecycle::from_policy(
+            crate::agent::lifecycle::ConfiguredApprovalPolicy::new(
+                crate::runtime::types::ApprovalMode::Plan,
+            ),
+        ),
     );
     let runtime = workflow_runtime(&plane);
     let (_, cancellation) = workflow_cancellation();
@@ -1621,7 +1623,7 @@ async fn workflow_write_prepares_authorizes_and_commits_through_the_client() {
     assert_eq!(
         error.execution_status(),
         ToolExecutionStatus::Denied {
-            reason: "plan mode allows Write/Edit only for workspace-root PLAN.md without elevation; provide elevation_reason to request human approval".into()
+            reason: "plan mode allows Write/Edit only for workspace-root PLAN.md".into()
         }
     );
     assert!(!workspace.join("created.txt").exists());

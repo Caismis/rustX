@@ -41,8 +41,7 @@ async fn manual_execution_returns_the_task_after_skipping_a_large_model_graph() 
     );
     let services = Arc::new(crate::tools::invocation::NativeInvocationServices {
         task: None,
-        lifecycle: crate::agent::AttemptLifecycle::default()
-            .with_approval_mode(ApprovalMode::FullAccess),
+        lifecycle: crate::agent::AttemptLifecycle::full_access(),
         runtime: crate::tools::runtime::ConversationToolRuntime::new(
             conversation,
             workspace,

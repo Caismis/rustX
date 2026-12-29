@@ -110,9 +110,11 @@ fn services(
 ) -> NativeInvocationServices {
     NativeInvocationServices {
         task: None,
-        lifecycle: AttemptLifecycle::inert()
-            .with_approval_mode_and_reviewer(ApprovalMode::Automatic, reviews)
-            .with_test_interaction_rendezvous(prompts),
+        lifecycle: AttemptLifecycle::from_policy(
+            crate::agent::lifecycle::ConfiguredApprovalPolicy::new(ApprovalMode::Automatic)
+                .with_reviewer(reviews),
+        )
+        .with_test_interaction_rendezvous(prompts),
         runtime: runtime.clone(),
         clock: Arc::new(ManualMonotonicClock::new()),
         leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),

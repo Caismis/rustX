@@ -1107,7 +1107,6 @@ mod tests {
             kind: InteractionKind::Approval {
                 approval_mode: crate::runtime::types::ApprovalMode::Plan,
                 cwd: None,
-                elevation_reason: None,
                 invocation_id: crate::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-1"),
                 },
@@ -1510,7 +1509,6 @@ mod tests {
                         kind: InteractionKind::Approval {
                             approval_mode: crate::runtime::types::ApprovalMode::Plan,
                             cwd: None,
-                            elevation_reason: None,
                             invocation_id: crate::tools::types::ToolInvocationId::Agent {
                                 call_id: ToolCallId::new("call-a"),
                             },

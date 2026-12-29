@@ -5,7 +5,7 @@ import type {
   WorkflowNodeInstance,
   WorkflowRunId,
   WorkflowTraceNode,
-} from '../../../../../protocol/app-server/v107';
+} from '../../../../../protocol/app-server/v108';
 import type { TraceFieldReader } from '../../../client/trace';
 import type { WorkflowRunSnapshotTransport } from './contract';
 

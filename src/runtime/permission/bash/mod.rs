@@ -3,10 +3,6 @@
 //! Upstream pin: `zai-org/ZCode@b95ebaffeab641907b38652f45c1502bd762972d`
 //! (Apache-2.0). Parser: `brush-parser` 0.4.x (MIT), used instead of `ZCode`'s
 //! TypeScript `unbash`.
-//!
-//! Parse failures, unsupported constructs, dynamic executable names, and
-//! unresolved behavior never count as proven read-only. Unproven is distinct
-//! from known-malicious: Plan elevates and Automatic reviews.
 
 macro_rules! zcode_port_mod {
     ($($name:ident),+ $(,)?) => {

@@ -3,11 +3,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { AppServerClient } from '../../client/app-server';
 import type { ClientView, SessionView } from '../../client/contracts';
 import { interactionKey } from '../../client/contracts';
-import { validateInteractionBody } from '../../../../protocol/app-server/interaction';
-import type { Fleet, FleetCardResult, InteractionKind, RoutedInteraction, RuntimeClientInteractionHeader, RuntimeClientApprovalSummary } from '../../../../protocol/app-server/v107';
+import { parseInteractionBody } from '../../../../protocol/app-server/interaction';
+import type { Fleet, FleetCardResult, InteractionKind, RuntimeClientInteractionHeader, RuntimeClientApprovalSummary } from '../../../../protocol/app-server/v108';
 import { sessionDisplayTitle } from '../../bindings/session-title';
 import { CODE_MODE_TOOL_ID } from '../../../../protocol/app-server/code-mode';
-import { parseJson } from '../../presentation/primitives/json';
 import { json } from '../../bindings/projection';
 import { ApprovalTakeover } from '../../presentation/agent/ApprovalTakeover';
 import { Questionnaire, type QuestionnaireProps } from './Questionnaire';
@@ -244,8 +243,7 @@ function Approval({ client, view, index, identity, header, approval, disabled, s
         parts.push(decoder.decode(chunk.bytes, { stream: chunk.next !== undefined }));
         offset = chunk.next;
       } while (offset !== undefined);
-      const body = parseJson(parts.join('')) as RoutedInteraction;
-      validateInteractionBody(header, body);
+      const body = parseInteractionBody(header, parts.join(''));
       const kind = body.request.kind;
       if (kind.type !== 'approval' || kind.approval_mode !== approval.approval_mode || kind.mode !== approval.mode
         || (approval.tool_id != null && kind.tool_id !== approval.tool_id)) throw Error('Approval request changed.');
@@ -267,7 +265,6 @@ function Approval({ client, view, index, identity, header, approval, disabled, s
         run: invocation.node.block.run.invocation, visit: invocation.node.visit, retry: invocation.retry ?? 0,
       })}</code>}
       {mode && <div>{tx('interactions:approval-takeover.mode')} · {tx(mode === 'plan' ? 'agent:permission-select.plan' : mode === 'automatic' ? 'agent:permission-select.automatic' : 'agent:permission-select.full-access')}</div>}
-      {request?.elevation_reason && <div className="whitespace-pre-wrap">{tx('interactions:approval-takeover.elevation')} · {request?.elevation_reason}</div>}
       {typeof program === 'string' && <pre>{program}</pre>}
       {ready && request?.tool_id === FLEET_MANAGE_TOOL_ID && <FleetManagePreview client={client} input={input}/>}
       {ready && request?.tool_id === FLEET_SPAWN_TOOL_ID && <FleetSpawnPreview client={client} input={input}/>}

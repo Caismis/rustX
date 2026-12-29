@@ -369,7 +369,9 @@ fn workflow_test_context_for_generation(
     let attempt_id = agent.attempt_id().expect("workflow test attempt").clone();
     let services = std::sync::Arc::new(crate::tools::invocation::NativeInvocationServices {
         task: None,
-        lifecycle: crate::agent::AttemptLifecycle::default().with_approval_mode(approval_mode),
+        lifecycle: crate::agent::AttemptLifecycle::from_policy(
+            crate::agent::lifecycle::ConfiguredApprovalPolicy::new(approval_mode),
+        ),
         runtime: crate::tools::runtime::ConversationToolRuntime::new(
             plane.conversation_id.clone(),
             plane.dir.path().join("workspace"),

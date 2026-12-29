@@ -269,9 +269,11 @@ are projected into user messages after the complete consecutive tool-result
 group, keeping the original image order. Responses function tools explicitly
 use `strict: false` so the provider cannot silently change optional parameters
 or open objects in the authored schema.
-Provider adapters project flat tool schemas. The runtime removes root
-`elevation_reason` metadata before validating the original business schema.
-Nested fields and business fields named `arguments` retain their meaning.
+Provider adapters project flat tool schemas. The Server validates the original
+business object. Permission settings affect invocation, leaving the catalog
+and tool schemas unchanged. Automatic trusts routine workspace edits,
+development commands and configured MCP methods by default. See the
+[permission rules](permission-modes.md) before enabling a server.
 
 Anthropic endpoints accept either an API root or a root ending in `/v1`, and
 send both `x-api-key` and Bearer authentication for compatible services. Native

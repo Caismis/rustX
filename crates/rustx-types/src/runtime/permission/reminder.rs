@@ -10,27 +10,10 @@ use crate::runtime::types::ApprovalMode;
 #[must_use]
 pub fn permission_reminder_text(mode: ApprovalMode) -> String {
     match mode {
-        ApprovalMode::Plan => {
-            "Execution permission mode: plan. All selected tools remain visible. \
-Native reads and approved bookkeeping are allowed; Write/Edit may change only \
-workspace-root PLAN.md; Bash must be proven read-only. Other defaults require \
-elevation_reason for human approval."
-                .to_owned()
-        }
-        ApprovalMode::Automatic => {
-            "Execution permission mode: automatic. All selected tools remain visible. \
-Ordinary workspace edits, routine development commands and configured MCP tools \
-normally run directly. Destructive MCP hints require human approval. Other operations \
-may need review. Use elevation_reason to request human approval after a review denial or failure."
-                .to_owned()
-        }
-        ApprovalMode::FullAccess => {
-            "Execution permission mode: full_access. All selected tools remain visible. \
-Defaults are allowed without Auxiliary or ordinary human review. Effective explicit \
-deny and ask resource settings still apply."
-                .to_owned()
-        }
-    }
+        ApprovalMode::Plan => "Execution permission mode: plan. By default, read and plan only. Write and Edit may change workspace-root PLAN.md. Bash must be read-only.",
+        ApprovalMode::Automatic => "Execution permission mode: automatic. Routine workspace edits, development commands and configured MCP tools usually run directly. Other operations may require approval.",
+        ApprovalMode::FullAccess => "Execution permission mode: full_access. Default operations are allowed. Explicit resource restrictions and required approvals still apply.",
+    }.to_owned()
 }
 
 /// Request-start consumption retained across admitted executions.

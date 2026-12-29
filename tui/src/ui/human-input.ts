@@ -1,6 +1,5 @@
-import { parseObservedValue } from "../../../protocol/app-server/domain-observation.ts";
-import { validateInteractionBody } from "../../../protocol/app-server/interaction.ts";
-import type { CheckpointPage, RuntimeClientInteractionHeader } from "../../../protocol/app-server/v107.ts";
+import { parseInteractionBody } from "../../../protocol/app-server/interaction.ts";
+import type { CheckpointPage, RuntimeClientInteractionHeader } from "../../../protocol/app-server/v108.ts";
 import type { SizeValue } from "@earendil-works/pi-tui";
 import type { AppServerSession } from "../app-server/session.ts";
 import type { PreferenceChange } from "../commands/outcome.ts";
@@ -165,10 +164,7 @@ export class HumanInputController {
         bytes.push(value);offset+=value.length;
       } while(offset<total);
       const data=new Uint8Array(total);let at=0;for(const value of bytes){data.set(value,at);at+=value.length;}
-      const body=parseObservedValue(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data)) as RoutedInteraction;
-      const header=rows[index]!;
-      if(hasInteractionBody(header)) return;
-      validateInteractionBody(header,body);
+      const body=parseInteractionBody(selected, new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data));
       this.#body={session,stamp,interaction,body};this.#port.render(session.state);
     } catch(error) {if(current())this.#port.showTransient('error',`Interaction body unavailable: ${compactDiagnostic(error)}`);}
   }

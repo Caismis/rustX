@@ -15,7 +15,7 @@ import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { wireProbe } from './wire-probe';
 
 test('two real rustX Sessions, browser loss, native interactions, raw wire, and cold configuration resolution', async ({ page }, testInfo) => {
-  const fixture = await startDogfood();
+  const fixture = await startDogfood('web_console_dogfood', undefined, { approvalMode: 'automatic' });
   const wire = await wireProbe(page);
   const closeView = async (id: string) => {
     const requestOffset = wire.requests.length;
@@ -192,7 +192,7 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     await expect(page.getByLabel('Session title')).toHaveText('New session');
     await expect.poll(() => selectedSessionId(page)).toBe(idA);
     expect(readFileSync(`${fixture.workspaceA}/console-effect`, 'utf8')).toBe('x');
-    expect((await fixture.control('requests')).requests).toHaveLength(8);
+    expect((await fixture.control('requests')).requests).toHaveLength(9);
     expect(errors).toEqual([]); passed = true;
   } catch (error) { console.error(fixture.diagnostics(), await page.locator('.notice').allTextContents(), wire.responses); throw error; }
   finally { try { await remote?.shutdown(); } finally { await stopDogfoodPage(page, fixture, passed); } }

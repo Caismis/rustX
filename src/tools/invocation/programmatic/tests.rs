@@ -104,8 +104,7 @@ impl Fixture {
             ),
             services: Arc::new(NativeInvocationServices {
                 task: None,
-                lifecycle: crate::agent::AttemptLifecycle::default()
-                    .with_approval_mode(crate::runtime::types::ApprovalMode::FullAccess),
+                lifecycle: crate::agent::AttemptLifecycle::full_access(),
                 runtime: ConversationToolRuntime::new(
                     ConversationId::new("conv_28cd2032-7379-7697-9bd3-85da08c5d360"),
                     workspace,

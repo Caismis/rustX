@@ -2,31 +2,6 @@ use super::matrix::{BuiltinPermissionAction, BuiltinToolKind, builtin_action_for
 use super::mode::ExecutionPermissionMode;
 use rustx_types::runtime::permission::resource::ResourcePermissionValue;
 
-/// Runtime-owned elevation reason extracted from tool metadata.
-///
-/// A nonblank reason requests human escalation. It is never approval evidence
-/// and never reaches MCP/Python/Hosted/native business executors.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ElevationReason(String);
-
-impl ElevationReason {
-    /// Creates a reason after trimming; blank input is rejected.
-    pub fn new(raw: impl AsRef<str>) -> Option<Self> {
-        let trimmed = raw.as_ref().trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(Self(trimmed.to_owned()))
-        }
-    }
-
-    /// Borrowed reason text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 /// Immutable permission facts for one prepared invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionFacts {
@@ -36,8 +11,6 @@ pub struct PermissionFacts {
     pub kind: BuiltinToolKind,
     /// Effective resource override for the active mode, if any.
     pub resource: ResourcePermissionValue,
-    /// Optional elevation reason from runtime metadata.
-    pub elevation_reason: Option<ElevationReason>,
 }
 
 /// Outcome kind of one permission evaluation.
@@ -94,21 +67,20 @@ impl PermissionDecision {
 
 /// Evaluates one frozen permission decision.
 ///
-/// Precedence: effective resource `deny` / `allow` / `ask`, then built-in
-/// matrix action, then elevation reason. Explicit deny is never elevatable.
+/// An explicit resource rule takes precedence over the mode default.
 #[must_use]
 pub fn evaluate_permission(facts: &PermissionFacts) -> PermissionDecision {
     match facts.resource {
         ResourcePermissionValue::Deny => {
             return PermissionDecision::deny(format!(
-                "tool is denied by an effective resource permission in {} mode; elevation cannot override deny",
+                "An explicit resource rule denies this tool in {} mode.",
                 facts.mode
             ));
         }
         ResourcePermissionValue::Allow => return PermissionDecision::allow(),
         ResourcePermissionValue::Ask => {
             return PermissionDecision::ask(format!(
-                "tool requires human approval under an effective resource ask permission in {} mode",
+                "An explicit resource rule requires human approval in {} mode.",
                 facts.mode
             ));
         }
@@ -117,14 +89,7 @@ pub fn evaluate_permission(facts: &PermissionFacts) -> PermissionDecision {
 
     match builtin_action_for(facts.kind, facts.mode) {
         BuiltinPermissionAction::Allow => PermissionDecision::allow(),
-        BuiltinPermissionAction::Elevate => match &facts.elevation_reason {
-            Some(reason) => PermissionDecision::ask(format!(
-                "{} mode refuses this default operation until a human approves the elevation request: {}",
-                facts.mode,
-                reason.as_str()
-            )),
-            None => PermissionDecision::deny(plan_or_mode_denial(facts)),
-        },
+        BuiltinPermissionAction::Deny => PermissionDecision::deny(plan_or_mode_denial(facts)),
         BuiltinPermissionAction::Review => PermissionDecision::review(format!(
             "{} mode sends this default operation to the Auxiliary permission reviewer",
             facts.mode
@@ -135,17 +100,14 @@ pub fn evaluate_permission(facts: &PermissionFacts) -> PermissionDecision {
 fn plan_or_mode_denial(facts: &PermissionFacts) -> String {
     match facts.kind {
         BuiltinToolKind::OtherFileMutation | BuiltinToolKind::WorkspaceMutation => format!(
-            "{} mode allows Write/Edit only for workspace-root PLAN.md without elevation; provide elevation_reason to request human approval",
+            "{} mode allows Write/Edit only for workspace-root PLAN.md",
             facts.mode
         ),
         BuiltinToolKind::BashOther | BuiltinToolKind::BashRoutine => format!(
-            "{} mode allows only Bash commands proven read-only by the native checker; provide elevation_reason to request human approval",
+            "{} mode allows only Bash commands proven read-only by the native checker",
             facts.mode
         ),
-        _ => format!(
-            "{} mode refuses this default operation without elevation_reason; provide elevation_reason to request human approval",
-            facts.mode
-        ),
+        _ => format!("{} mode denies this operation by default", facts.mode),
     }
 }
 
@@ -157,13 +119,11 @@ mod tests {
         mode: ExecutionPermissionMode,
         kind: BuiltinToolKind,
         resource: ResourcePermissionValue,
-        elevation: Option<&str>,
     ) -> PermissionFacts {
         PermissionFacts {
             mode,
             kind,
             resource,
-            elevation_reason: elevation.and_then(ElevationReason::new),
         }
     }
 
@@ -188,48 +148,32 @@ mod tests {
                     (Rule::Ask, Ask),
                     (Rule::Deny, Deny),
                 ] {
-                    assert_eq!(
-                        evaluate_permission(&facts(mode, kind, rule, None)).kind,
-                        expected
-                    );
+                    assert_eq!(evaluate_permission(&facts(mode, kind, rule)).kind, expected);
                 }
             }
         }
     }
 
     #[test]
-    fn hard_deny_survives_full_access_and_elevation() {
+    fn hard_deny_survives_full_access() {
         let decision = evaluate_permission(&facts(
             ExecutionPermissionMode::FullAccess,
             BuiltinToolKind::NativeRead,
             ResourcePermissionValue::Deny,
-            Some("please"),
         ));
         assert_eq!(decision.kind, PermissionDecisionKind::Deny);
-        assert!(decision.reason.contains("cannot override deny"));
+        assert!(decision.reason.contains("explicit resource rule"));
     }
 
     #[test]
-    fn plan_write_without_reason_is_denied() {
+    fn plan_write_outside_plan_file_is_denied() {
         let decision = evaluate_permission(&facts(
             ExecutionPermissionMode::Plan,
             BuiltinToolKind::OtherFileMutation,
             ResourcePermissionValue::Default,
-            None,
         ));
         assert_eq!(decision.kind, PermissionDecisionKind::Deny);
         assert!(decision.reason.contains("PLAN.md"));
-    }
-
-    #[test]
-    fn plan_write_with_reason_asks() {
-        let decision = evaluate_permission(&facts(
-            ExecutionPermissionMode::Plan,
-            BuiltinToolKind::OtherFileMutation,
-            ResourcePermissionValue::Default,
-            Some("need to update config"),
-        ));
-        assert_eq!(decision.kind, PermissionDecisionKind::Ask);
     }
 
     #[test]
@@ -238,7 +182,6 @@ mod tests {
             ExecutionPermissionMode::Automatic,
             BuiltinToolKind::OtherFileMutation,
             ResourcePermissionValue::Default,
-            None,
         ));
         assert_eq!(decision.kind, PermissionDecisionKind::Review);
     }
@@ -249,21 +192,8 @@ mod tests {
             ExecutionPermissionMode::FullAccess,
             BuiltinToolKind::BashOther,
             ResourcePermissionValue::Default,
-            None,
         ));
         assert_eq!(decision.kind, PermissionDecisionKind::Allow);
-    }
-
-    #[test]
-    fn blank_elevation_reason_is_ignored() {
-        assert!(ElevationReason::new("   ").is_none());
-        let decision = evaluate_permission(&facts(
-            ExecutionPermissionMode::Plan,
-            BuiltinToolKind::GoalMutation,
-            ResourcePermissionValue::Default,
-            Some("  "),
-        ));
-        assert_eq!(decision.kind, PermissionDecisionKind::Deny);
     }
 
     #[test]
@@ -272,7 +202,6 @@ mod tests {
             ExecutionPermissionMode::Automatic,
             BuiltinToolKind::NativeRead,
             ResourcePermissionValue::Ask,
-            None,
         ));
         assert_eq!(decision.kind, PermissionDecisionKind::Ask);
     }
@@ -283,7 +212,6 @@ mod tests {
             ExecutionPermissionMode::Plan,
             BuiltinToolKind::BashReadonly,
             ResourcePermissionValue::Default,
-            None,
         );
         assert_eq!(evaluate_permission(&f).kind, PermissionDecisionKind::Allow);
     }

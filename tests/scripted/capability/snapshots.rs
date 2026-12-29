@@ -1442,7 +1442,7 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
         support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("execution")
     .run()

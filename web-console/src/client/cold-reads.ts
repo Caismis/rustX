@@ -1,4 +1,4 @@
-import type { MessageSearchHit } from '../../../protocol/app-server/v107';
+import type { MessageSearchHit } from '../../../protocol/app-server/v108';
 import { transcriptWindowReady } from './history-policy';
 import { HISTORY_PAGE_SIZE, prependTranscript, replaceTranscript, type TranscriptCache } from './transcript';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';

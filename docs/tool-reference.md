@@ -14,15 +14,14 @@ optional field, `[]` an array, and `{}` an empty input. IDs are opaque strings.
 A revision is the sequence number returned by the owner. Instants use RFC 3339
 UTC unless a field explicitly gives local time.
 
-Tools that can require elevation also accept `elevation_reason?: string` beside
-the listed fields. For example, a direct `edit` can request human review.
+Supply only the declared inputs. For example, a direct `edit` takes the following arguments.
 
 ```json
-{"path":"README.md","edits":[{"oldText":"Start here","newText":"Install rustX"}],"elevation_reason":"Update the heading you selected"}
+{"path":"README.md","edits":[{"oldText":"Start here","newText":"Install rustX"}]}
 ```
 
-The runtime strips only root metadata and validates the remaining object against
-the original schema. A business field named `arguments` keeps its meaning.
+The Server validates the original object, including any field named `arguments`.
+If approval is needed, the user decides whether that same operation may run.
 Each script child gets its own permission decision. See
 [permission modes](permission-modes.md).
 

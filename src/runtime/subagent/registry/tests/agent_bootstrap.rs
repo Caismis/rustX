@@ -588,7 +588,6 @@ fn child_head_header(
         kind: crate::runtime::interaction::InteractionKind::Approval {
             approval_mode: crate::runtime::types::ApprovalMode::Plan,
             cwd: None,
-            elevation_reason: None,
             invocation_id: crate::tools::types::ToolInvocationId::Agent {
                 call_id: crate::runtime::identity::ToolCallId::new(format!(
                     "child-head-call-{index}"

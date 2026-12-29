@@ -246,7 +246,7 @@ mod tests {
     fn source_reads_only_the_native_root_field() {
         let mut model_call = call(
             "tool-bash",
-            serde_json::json!({ "command": "printf actual", "elevation_reason": "inspect" }),
+            serde_json::json!({ "command": "printf actual" }),
         );
         assert_eq!(
             native_source(&model_call).unwrap().text.text,

@@ -188,9 +188,11 @@ impl RuntimeInner {
                 cancellation.signal().child(),
             ),
         );
-        let lifecycle = crate::agent::AttemptLifecycle::inert()
-            .with_native_interaction(self.interaction.clone())
-            .with_approval_mode_and_reviewer(approval_mode, reviewer);
+        let lifecycle = crate::agent::AttemptLifecycle::from_policy(
+            crate::agent::lifecycle::ConfiguredApprovalPolicy::new(approval_mode)
+                .with_reviewer(reviewer),
+        )
+        .with_native_interaction(self.interaction.clone());
         #[cfg(test)]
         let lifecycle = {
             let test_policy = self

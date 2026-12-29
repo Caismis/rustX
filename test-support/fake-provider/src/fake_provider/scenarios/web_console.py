@@ -25,6 +25,14 @@ from fake_provider.scenario import (
 from fake_provider.scenarios.conformance import SUMMARY_INSTRUCTION, summary_json
 
 
+def confirm_operation(subject: str) -> Step:
+    return Step(
+        Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", no_direct_tools=True,
+               body_contains=("native_facts_json", subject)),
+        Stream(Text(json.dumps({"decision": "ask", "explanation": "Confirm the prepared operation"})), Finish()),
+    )
+
+
 def web_console_dogfood() -> Scenario:
     def expected(prompt: str) -> Expect:
         return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(prompt,))
@@ -41,8 +49,8 @@ def web_console_dogfood() -> Scenario:
         Step(expected("Use B while A runs"), Stream(Text("B stayed responsive."), Finish())),
         Step(expected("Approval please"), Stream(ToolCall("console-bash", "bash", json.dumps({
             "command": "printf console-approved; printf x >> console-effect",
-            "elevation_reason": "integration fixture escalates mutating bash under Plan mode",
         }, separators=(",", ":"))), Finish("tool_calls"))),
+        confirm_operation("console-effect"),
         Step(expected("console-approved"), Stream(Text("Approval completed."), Finish())),
         Step(expected("Questionnaire please"), Stream(ToolCall("console-question", "ask_user_question", questions), Finish("tool_calls"))),
         Step(expected(r'\"selected\":[\"Keep native (Recommended)\"]'), Stream(Text("Questionnaire completed."), Finish())),
@@ -325,8 +333,8 @@ def web_upload_conformance() -> Scenario:
                         body_contains=("Use my uploaded files", "<user_uploaded_files>", "acceptance.txt")),
                  Stream(ToolCall(f"upload-{phase.lower()}", "bash", json.dumps({
                      "command": command,
-                     "elevation_reason": "integration fixture escalates unproven upload bash under Plan mode",
                  }, separators=(",", ":"))), Finish("tool_calls"))),
+            confirm_operation("acceptance.txt"),
             Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
                         body_contains=("UPLOAD_NATIVE_SENTINEL", ".agents/uploads/")),
                  Stream(Text(f"{phase} upload read through native Tool."), Finish())),
@@ -430,7 +438,6 @@ def web_harness_convergence() -> Scenario:
                               ToolCall("write-402", "write", json.dumps({
                                   "path": "hello.txt",
                                   "content": "hello native world\n",
-                                  "elevation_reason": "integration fixture escalates write under Plan mode",
                               }, separators=(",", ":"))), Finish("tool_calls"))),
         Step(expected, Stream(Reasoning("Verify the committed file before answering."),
                               ToolCall("bash-402", "bash", json.dumps({"command": "cat hello.txt"})), Finish("tool_calls"))),
@@ -535,7 +542,7 @@ printf '%s' 'Ambiguous basename' > b/report.md
 printf '%s\n' '{"deliveries": [{"path": "a/report.md"}]}'
 """
     files = [{'path': name, 'description': description} for name, description in [
-        ('报告 file.md', 'Explicit Markdown report'), ('plain 空格.txt', 'Created by Bash'),
+        ('.agents/reports/报告 file.md', 'Explicit Markdown report'), ('plain 空格.txt', 'Created by Bash'),
         ('source.rs', 'Source code'), ('pixel.png', 'Raster image'),
         ('data.bin', 'Unsupported inline format'), ('large.txt', 'Above the managed Artifact threshold'),
     ]]
@@ -544,18 +551,18 @@ printf '%s\n' '{"deliveries": [{"path": "a/report.md"}]}'
         return Stream(ToolCall(call, name, json.dumps(arguments, ensure_ascii=False)), Finish('tool_calls'))
     return Scenario('web_file_delivery',
         Step(expected, tool('delivery-write', 'write', {
-            'path': '报告 file.md',
+            'path': '.agents/reports/报告 file.md',
             'content': markdown,
-            'elevation_reason': 'integration fixture escalates write under Plan mode',
         })),
+        confirm_operation("报告 file.md"),
         Step(expected, tool('delivery-bash', 'bash', {
             'command': script,
-            'elevation_reason': 'integration fixture escalates mutating bash under Plan mode',
         })),
+        confirm_operation("data.bin"),
         Step(expected, Stream(Text('I created report.md and 报告 file.md.'), Gate('delivery-before-declaration'),
                               ToolCall('delivery-malformed', 'present', json.dumps({'files': [{'path': '../escape'}]})), Finish('tool_calls'))),
-        Step(expected, tool('delivery-present', 'present', {'files': files + [{'path': './报告 file.md', 'description': 'Duplicate discarded'}]})),
-        Step(expected, tool('delivery-repeat', 'present', {'files': [{'path': '报告 file.md', 'description': 'Repeated explicit declaration'}]})),
+        Step(expected, tool('delivery-present', 'present', {'files': files + [{'path': './.agents/reports/报告 file.md', 'description': 'Duplicate discarded'}]})),
+        Step(expected, tool('delivery-repeat', 'present', {'files': [{'path': '.agents/reports/报告 file.md', 'description': 'Repeated explicit declaration'}]})),
         Step(expected, Stream(Text('Delivery finished.'), Finish())),
     )
 
@@ -638,8 +645,8 @@ def web_stop() -> Scenario:
             Gate("stop-proposal"), Finish("tool_calls")), allow_disconnect=True),
         Step(expected("Stop running tool"), Stream(ToolCall("stopped-bash", "bash", json.dumps({
             "command": "sleep 30; printf must-not-run >> stop-effect",
-            "elevation_reason": "integration fixture escalates unproven bash under Plan mode",
         }, separators=(",", ":"))), Finish("tool_calls"))),
+        confirm_operation("stop-effect"),
         Step(expected("Continue after all stops"), Stream(Text("The conversation continued after all stops."), Finish())))
 
 
@@ -846,7 +853,6 @@ def web_child_capabilities() -> Scenario:
              Stream(ToolCall("child-write-report", "write", json.dumps({
                  "path": "child-report.md",
                  "content": "# Child deliverable\n\n**Verified native output.**\n",
-                 "elevation_reason": "integration fixture escalates write under Plan mode",
              }, separators=(",", ":"))), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("child-write-report",)),
              Stream(ToolCall("child-present-report", "present", json.dumps({"files": [{"path":"child-report.md", "description":"Child result"}]})), Finish("tool_calls"))),
@@ -893,7 +899,6 @@ def web_large_write() -> Scenario:
         Step(expected, Stream(ToolCall("large-write", "write", json.dumps({
             "path": "large-write.md",
             "content": content,
-            "elevation_reason": "integration fixture escalates write under Plan mode",
         }, ensure_ascii=False, separators=(",", ":"))), Finish("tool_calls"))),
         Step(expected, Stream(ToolCall("large-write-present", "present", json.dumps({
             "files": [{"path": "large-write.md", "description": "Native write report"}],
@@ -1005,8 +1010,8 @@ def web_bash_promotion() -> Scenario:
         Step(expected("Run the foreground promotion probe"), Stream(ToolCall("promotion-bash", "bash", json.dumps({
             "description": "Record the running Bash process",
             "command": command,
-            "elevation_reason": "Record the shell PID in the test workspace",
         })), Finish("tool_calls"))),
+        confirm_operation("promotion.pids"),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(
             r'\"background_reason\":\"foreground_timeout\"', r'\"status\":\"running\"',
             r'\"job_id\":\"', r'\"full_output_path\":\"',

@@ -1272,7 +1272,7 @@ ToolRegistry::preflight
   -> ExecutionPermissionMode via PreToolPolicy (Issue #544)
        Allow -> existing start frontier
        Deny  -> one ToolExecutionStatus::Denied result slot
-       Elevate/Ask -> InteractionCoordinator -> typed Runtime Client response
+       Ask -> InteractionCoordinator -> typed Runtime Client response
        Automatic Review -> Auxiliary (fail closed)
   -> exact original PreparedInvocation, or no executor
 ```
@@ -1304,12 +1304,12 @@ The ownership contract is:
   execution has no interaction provider and fails `Ask` closed. The
   runtime-created policy is derived from the effective `ApprovalMode`
   (`plan` / `automatic` / `full_access`). The built-in matrix, resource
-  overrides, elevation, and Automatic review decide admission — see
+  overrides and Automatic review decide admission. See
   `docs/permission-modes.md`. There are no per-tool Never/Always axes,
   optional approval hooks, policy chains, priorities, wrappers, or callbacks
   hidden in `ToolExecutor`.
 - `PreToolPolicy` runs only after `ToolRegistry::preflight` has resolved the
-  tool identity, invocation metadata, execution mode, and validated business
+  tool identity, execution mode and validated business
   arguments, and after the Assistant `ToolCall` has committed canonically.
   Its `PreToolView` is read-only and contains no mutation handle, executor,
   cancellation owner, or dispatch capability.
@@ -3365,7 +3365,7 @@ Runtime Client snapshot identity is never a configuration invalidation signal.
 Ordinary streaming Runtime Client deltas cause no Session-configuration RPC.
 ```
 
-See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v107).
+See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v108).
 
 Session/Node/Conversation/ToolExecution identities are typed UUIDv7, allocated with
 collision/no-overwrite checks. Semantic order uses explicit metadata. The fixed
@@ -4006,9 +4006,8 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   retain their own synchronization. Ownership and permission are never combined
   into one axis.
 - The registry admits one business schema and executor per tool across direct
-  and script calls. Only root `elevation_reason` is reserved. Preflight removes
-  it once and validates the flat business object under the original schema.
-  Nested fields and business properties named `arguments` remain data.
+  and script calls. Preflight validates the complete business object under the
+  original schema. No root or nested property can request permission.
 - Access, exposure, and preparation are separate. `only` hides direct business
   declarations while retaining admitted script tools and their preparation.
   Disabled capabilities are absent even from computed calls. Discovery cannot
@@ -4049,8 +4048,8 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   handles. Ancestor pathname replacement after authorization cannot redirect
   the mutation to another tree.
 - Automatic review inspects bounded native task provenance, prepared invocation
-  facts and structured Bash analysis. Model-authored task claims and elevation
-  reasons never substitute for Human authority. A successful primary request
+  facts and structured Bash analysis. Model-authored claims cannot
+  establish Human authority. A successful primary request
   start commits the current canonical task identity in its request snapshot.
   A new Human input or unresolved native adoption supplies a request candidate;
   cancellation before request start cannot replace the committed task. Live
@@ -4066,11 +4065,9 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   and name disagree is a contract violation, never an id-first fallback.
 - Tool exposure cannot transfer execution ownership. Bash requires supervision
   before startup. Job and Agent controls operate in the foreground.
-- Invocation order is frozen: resolve tool, extract/resolve invocation
-  metadata, strip metadata, apply tool-owned business-argument normalization,
-  validate the normalized arguments against the canonical schema, dispatch
-  executor. A business validation failure is a normal failed result slot; the
-  executor never runs.
+- The registry resolves the tool and normalizes arguments before checking
+  the canonical schema. Invalid arguments produce a failed result without
+  dispatch. The executor receives only the validated object.
 - Both `PreflightOutcome` variants carry the canonical registry-resolved
   `ToolId` and `ToolOrigin`, taken from the same resolved `ToolDefinition`
   that produces the invocation. Identity resolution always precedes
@@ -5525,10 +5522,8 @@ Core invariant:
 ### Configuration
 
 - Every `AgentExecution` carries exactly one required immutable
-  `AttemptLifecycle`. `AttemptLifecycle::inert()` is the identity
-  configuration (always enter, never defer context). No code path branches on
-  whether a seam is attached, so attaching one cannot change ordering,
-  cancellation, or settlement semantics.
+  `AttemptLifecycle`. Native attempts bind their effective mode and reviewer
+  together. Standalone callers must choose Full Access explicitly.
 - The pre-step phase has exactly one owner per attempt: one `PreStepPolicy`.
 - The tool-result phase **binds** observers to a `DeferredContextProducer`, at
   most one per semantic owner; a duplicate binding is rejected. There is no
@@ -5599,9 +5594,7 @@ Core invariant:
   `ToolExecutionResult` exactly as committed, and an `ObservedToolInvocation`.
 - `ObservedToolInvocation` carries the registry-resolved `ToolId`, the typed
   `ToolOrigin`, the resolved `ToolInvocationMode`, and the **validated
-  business arguments** — the stripped value preflight checked against the
-  canonical schema. Reserved `__rustx_*` invocation metadata is already
-  removed and no raw provider payload is exposed. It exists so a consumer can
+  business arguments**. A consumer can
   name the fact a result under-determines (which file the native Read
   capability touched) without re-reading history, parsing Assistant messages,
   or keeping a duplicate invocation index.

@@ -1,5 +1,6 @@
 import {hasInteractionBody, type DisplayInteraction} from '../src/presentation/interaction-display.ts';
 
+import { parseInteractionBody } from "../../protocol/app-server/interaction.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -48,6 +49,7 @@ interface Recorded {
   dismissals: InteractionRef[];
   navigations: InteractionRef[];
   expansions: InteractionRef[];
+  fields: string[];
   interrupts: number;
 }
 
@@ -64,9 +66,11 @@ function surface(initial?: {
     dismissals: [],
     navigations: [],
     expansions: [],
+    fields: [],
     interrupts: 0,
   };
   const overlay = new HumanInteractionOverlay({
+    onArguments: (_interaction, _next, field) => recorded.fields.push(field ?? "arguments"),
     onReview: (interaction, response) => recorded.reviews.push({ interaction, response }),
     onDecision: (interaction, decision) =>
       recorded.decisions.push({ interaction, decision }),
@@ -882,6 +886,8 @@ it("T15 finite approval metadata remains actionable while arguments stay deferre
  const header={...nativeInteraction(approval),body:null,body_complete:false,approval:{tool_id:'tool-bash',tool_name:'bash',reason:'Native prepared permission',mode:'foreground' as const,approval_mode:'plan' as const,deferred_fields:[['request','kind','arguments']]}};
  const denied=surface({interactions:[header]});
  assert.match(rendered(denied.overlay),/Arguments deferred/);
+ for (const key of ['a', 'r', 'e', 't', 'w']) denied.overlay.handleInput(key);
+ assert.deepEqual(denied.recorded.fields, ['arguments', 'reason', 'tool_name', 'cwd']);
  denied.overlay.handleInput(ENTER);
  assert.deepEqual(denied.recorded.decisions,[{interaction:approval.interaction,decision:{type:'deny',reason:'denied by the user'}}]);
  denied.overlay.handleInput(ENTER);assert.equal(denied.recorded.decisions.length,1);
@@ -889,4 +895,26 @@ it("T15 finite approval metadata remains actionable while arguments stay deferre
  allowed.overlay.handleInput(DOWN);allowed.overlay.handleInput(ENTER);
  assert.deepEqual(allowed.recorded.decisions,[{interaction:approval.interaction,decision:{type:'allow'}}]);
  assert.equal(allowed.recorded.submissions.length,0,'deferred metadata does not fabricate a Questionnaire');
+});
+
+it("shows the exact MCP input together with provenance for integers beyond binary64 precision", () => {
+  const approval = childApprovalInteraction();
+  const kind = approval.request.kind;
+  assert.equal(kind.type, "approval");
+  kind.tool_id = "mcp-search";
+  kind.tool_name = "search";
+  kind.origin = { mcp: { server_id: "example" } };
+  kind.arguments = { elevation_reason: "wide", nested: { elevation_reason: false } };
+  const raw = JSON.stringify(approval).replace('"wide"', "18446744073709551615");
+  const header = { ...nativeInteraction(approval), body_complete: false, body: null };
+  const body = parseInteractionBody(header, raw);
+  const { overlay } = surface({
+    interactions: [body],
+    preferences: withExpandedInteractions(defaultPreferences(), [body.interaction]),
+  });
+  const text = rendered(overlay, 160);
+  assert.match(text, /mcp:example/);
+  assert.match(text, /call call-1/);
+  assert.match(text, /"elevation_reason": 18446744073709551615/);
+  assert.match(text, /"elevation_reason": false/);
 });

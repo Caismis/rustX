@@ -1,7 +1,7 @@
 import type {
   AgentInspection, ConfigMutation, NamedAgentProfileDocument, ResourcePermissionSet,
   SourceMutation, SourceSettings, SourceTarget, WorkflowFileDocument, WorkflowNodeAddress, WorkflowNodeDefinition,
-} from '../../../protocol/app-server/v107.ts';
+} from '../../../protocol/app-server/v108.ts';
 import { checkWorkflowDocument, readWorkflowSource, withWorkflowDocument, type WorkflowRequest } from '../../../protocol/app-server/workflow-documents.ts';
 import type { AppServerClient } from '../app-server/client.ts';
 import { effectiveTools } from './effective-tools.ts';

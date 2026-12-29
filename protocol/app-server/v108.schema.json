@@ -123,7 +123,7 @@
           "const": "ask"
         },
         {
-          "description": "Hard-deny this invocation; elevation cannot override it.",
+          "description": "Deny this invocation in the selected mode.",
           "type": "string",
           "const": "deny"
         }
@@ -8908,12 +8908,6 @@
               "description": "Permission mode captured when this exact input was reviewed.",
               "$ref": "#/$defs/ExecutionPermissionMode"
             },
-            "elevation_reason": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "cwd": {
               "description": "Execution target's working directory, when applicable.",
               "type": [
@@ -9642,17 +9636,17 @@
       "description": "The runtime-wide execution-permission mode.\n\nModes are built into Rust and are not extensible through TOML presets.\nChanging mode never changes Tool Registry membership, model-facing names,\ntool Schema, MCP discovery, or capability selection.",
       "oneOf": [
         {
-          "description": "Native reads and approved bookkeeping are allowed; Write/Edit may\nautomatically change only workspace-root `PLAN.md`; Bash requires a\nproven read-only classification. Other defaults refuse without a\nnonblank `elevation_reason`.",
+          "description": "Default writes target only workspace-root `PLAN.md`. Bash must be read-only.",
           "type": "string",
           "const": "plan"
         },
         {
-          "description": "Retain Plan's deterministic fast paths. Remaining defaults go through\nthe shared Auxiliary permission reviewer. Denied calls may escalate\nwith `elevation_reason`.",
+          "description": "Ordinary workspace operations run directly. Other operations may require review.",
           "type": "string",
           "const": "automatic"
         },
         {
-          "description": "Default calls are allowed without Auxiliary or ordinary human review.\nEffective explicit `deny` and `ask` resource settings still apply.",
+          "description": "Allow default operations subject to explicit resource rules and domain checks.",
           "type": "string",
           "const": "full_access"
         }
@@ -23904,12 +23898,6 @@
         },
         "approval_mode": {
           "$ref": "#/$defs/ExecutionPermissionMode"
-        },
-        "elevation_reason": {
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "cwd": {
           "type": [

@@ -9,9 +9,8 @@ use crate::runtime::agent_profile::{
 };
 use crate::runtime::identity::ToolId;
 use crate::runtime::permission::{
-    BuiltinToolKind, ClassificationHints, ElevationReason, ExecutionPermissionMode,
-    PermissionDecisionKind, PermissionFacts, ResourcePermissionValue, classify_tool_kind,
-    evaluate_permission, supports_elevation,
+    BuiltinToolKind, ClassificationHints, ExecutionPermissionMode, PermissionDecisionKind,
+    PermissionFacts, ResourcePermissionValue, classify_tool_kind, evaluate_permission,
 };
 use crate::runtime::subagent::AgentCatalog;
 use crate::skills::SkillSnapshot;
@@ -54,7 +53,7 @@ fn profile_with_mode(mode: CodeMode) -> AgentProfile {
 }
 
 #[test]
-fn recall_tools_classify_as_native_read_without_elevation() {
+fn recall_tools_classify_as_native_read_in_every_mode() {
     let defs: Vec<ToolDefinition> =
         crate::tools::native::definitions(NativeToolPolicies::default(), &AgentCatalog::empty())
             .into_iter()
@@ -74,7 +73,6 @@ fn recall_tools_classify_as_native_read_without_elevation() {
     for def in defs {
         let kind = classify_tool_kind(&def.id, &def.name, &def.origin, &hints);
         assert_eq!(kind, BuiltinToolKind::NativeRead, "{}", def.name);
-        assert!(!supports_elevation(&def), "{}", def.name);
         assert!(def.input_schema.get("properties").is_some());
 
         for mode in [
@@ -86,7 +84,6 @@ fn recall_tools_classify_as_native_read_without_elevation() {
                 mode,
                 kind,
                 resource: ResourcePermissionValue::Default,
-                elevation_reason: None,
             });
             assert_eq!(
                 allow.kind,
@@ -99,7 +96,6 @@ fn recall_tools_classify_as_native_read_without_elevation() {
                 mode,
                 kind,
                 resource: ResourcePermissionValue::Deny,
-                elevation_reason: ElevationReason::new("attempt override"),
             });
             assert_eq!(
                 deny.kind,

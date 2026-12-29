@@ -767,7 +767,7 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
             support::default_execution_policy(),
             native_context_runtime(&model).with_runtime_resources(&resources),
             &fixture.runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .unwrap()
         .run()
@@ -898,11 +898,7 @@ async fn filtered_calls_cannot_recover_available_native_or_generated_dispatchers
             support::default_execution_policy(),
             native_context_runtime(&model),
             &fixture.runtime,
-            rustx::agent::AttemptLifecycle::inert().with_pre_tool_policy(Arc::new(
-                crate::agent::lifecycle::ConfiguredApprovalPolicy::new(
-                    rustx::runtime::ApprovalMode::FullAccess,
-                ),
-            )),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .unwrap()
         .run()
@@ -1017,7 +1013,7 @@ async fn root_recall_tools_stay_separate_from_workflow_terminal_authority() {
         policy,
         native_context_runtime(&model),
         &fixture.runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()
@@ -1270,7 +1266,7 @@ async fn read_search_product_defaults_run_adjacent_calls_with_independent_state(
             support::default_execution_policy(),
             native_context_runtime(&model),
             &fixture.runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .unwrap();
         let result = tokio::time::timeout(std::time::Duration::from_secs(10), execution.run())
@@ -1322,7 +1318,7 @@ async fn run_native_script(
         support::default_execution_policy(),
         native_context_runtime(&model),
         &fixture.runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime")
     .run()
@@ -1450,11 +1446,7 @@ async fn workspace_changes_follow_native_write_and_edit_without_model_context() 
             policy,
             native_context_runtime(&model),
             &fixture.runtime,
-            rustx::agent::AttemptLifecycle::inert().with_pre_tool_policy(Arc::new(
-                crate::agent::lifecycle::ConfiguredApprovalPolicy::new(
-                    rustx::runtime::ApprovalMode::FullAccess,
-                ),
-            )),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .unwrap()
         .run_to_settlement()
@@ -1582,11 +1574,7 @@ async fn native_mutations_prepare_authorize_and_commit_independently() {
         support::default_execution_policy(),
         native_context_runtime(&model),
         &fixture.runtime,
-        rustx::agent::AttemptLifecycle::inert().with_pre_tool_policy(Arc::new(
-            crate::agent::lifecycle::ConfiguredApprovalPolicy::new(
-                rustx::runtime::ApprovalMode::FullAccess,
-            ),
-        )),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run_to_settlement()
@@ -1662,11 +1650,11 @@ async fn denied_mutations_abort_ticketed_preparations_and_refund_the_map() {
         support::default_execution_policy(),
         native_context_runtime(&model),
         &fixture.runtime,
-        rustx::agent::AttemptLifecycle::inert().with_pre_tool_policy(Arc::new(
+        rustx::agent::AttemptLifecycle::from_policy(
             crate::agent::lifecycle::ConfiguredApprovalPolicy::new(
                 rustx::runtime::ApprovalMode::Plan,
             ),
-        )),
+        ),
     )
     .unwrap()
     .run_to_settlement()
@@ -1718,11 +1706,7 @@ async fn denied_mutations_abort_ticketed_preparations_and_refund_the_map() {
         support::default_execution_policy(),
         native_context_runtime(&model),
         &fixture.runtime,
-        rustx::agent::AttemptLifecycle::inert().with_pre_tool_policy(Arc::new(
-            crate::agent::lifecycle::ConfiguredApprovalPolicy::new(
-                rustx::runtime::ApprovalMode::FullAccess,
-            ),
-        )),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run_to_settlement()

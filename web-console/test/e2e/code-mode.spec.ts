@@ -124,11 +124,9 @@ test('Code Mode renders the native child tree and restores it from history', asy
 });
 
 test('a direct questionnaire precedes the script and delivery follows a committed write and failed script', async ({ page }) => {
-  const fixture = await startDogfood('web_scripted_tools');
+  const fixture = await startDogfood('web_scripted_tools', undefined, { approvalMode: 'automatic' });
   let passed = false;
   try {
-    const user = readFileSync(fixture.settings, 'utf8');
-    writeFileSync(fixture.settings, user.replace('approval_mode = "plan"', 'approval_mode = "automatic"'));
     const session = await createBoundSession(fixture);
     await routeWorkspaceHost(page, fixture);
     await page.goto('/');

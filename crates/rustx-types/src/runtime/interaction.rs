@@ -38,8 +38,6 @@ pub enum InteractionKind {
         mode: ToolInvocationMode,
         /// Permission mode captured when this exact input was reviewed.
         approval_mode: crate::runtime::types::ApprovalMode,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        elevation_reason: Option<String>,
         /// Execution target's working directory, when applicable.
         #[serde(skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,

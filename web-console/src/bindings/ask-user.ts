@@ -1,5 +1,5 @@
 import { parseModelToolCall } from '../../../protocol/app-server/model-tool-call';
-import type { QuestionSpecification, QuestionnaireSubmission } from '../../../protocol/app-server/v107';
+import type { QuestionSpecification, QuestionnaireSubmission } from '../../../protocol/app-server/v108';
 import type { QuestionRowView } from '../presentation/agent/QuestionRow';
 import type { CardTool } from './tools';
 
@@ -7,7 +7,7 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string');
 
 function questions(raw: string) {
-  const items = parseModelToolCall(raw)?.arguments.questions;
+  const items = parseModelToolCall(raw)?.questions;
   if (!Array.isArray(items) || !items.length) return;
   const questions: (QuestionSpecification & { id: string })[] = [];
   const ids = new Set<string>();

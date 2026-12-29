@@ -32,7 +32,7 @@ Managed Python, Hosted tools, and Workflow invocation.
 
 | Mode | Default behavior |
 | --- | --- |
-| `plan` | Native reads and approved bookkeeping allowed; Write/Edit may change only workspace-root `PLAN.md`; Bash requires a proven read-only classification; other defaults refuse without `elevation_reason`. |
+| `plan` | Allow reads and bookkeeping. Write and Edit can change only workspace-root `PLAN.md`. Bash must be provably read-only. Deny other operations by default. |
 | `automatic` | Allow ordinary workspace edits, routine development commands and configured MCP methods. Ask on destructive MCP hints. Send remaining reviewable operations to Auxiliary. |
 | `full_access` | Defaults allowed without Auxiliary or ordinary human review. Effective explicit `deny` / `ask` resource settings still apply. |
 
@@ -64,7 +64,7 @@ exact, case-sensitive workspace-root `PLAN.md` exception.
 A resource may omit permissions or declare all three mode entries with values
 `default`, `allow`, `ask`, or `deny`. Exact-tool objects replace source
 defaults. Workspace completely shadows Global for the same canonical resource.
-Effective `deny` cannot be overridden by elevation, review, or Full Access.
+An effective `deny` blocks execution in every mode.
 
 ## MCP tool annotations
 
@@ -75,10 +75,10 @@ in each mode. Only `default` uses this table, in order.
 
 | Server hints | Plan | Automatic | Full Access |
 | --- | --- | --- | --- |
-| `destructiveHint: true`, even alongside `readOnlyHint: true` | Elevate | Ask a human | Allow |
+| `destructiveHint: true`, even alongside `readOnlyHint: true` | Deny | Ask a human | Allow |
 | `readOnlyHint: true` and `openWorldHint: false` | Allow | Allow | Allow |
-| `destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false` | Elevate | Allow | Allow |
-| All other combinations, including no hints | Elevate | Allow | Allow |
+| `destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false` | Deny | Allow | Allow |
+| All other combinations, including no hints | Deny | Allow | Allow |
 
 An unannotated configured method can change business data. Automatic trusts
 that server and does not infer effects from the method name. Native wrappers
@@ -97,19 +97,21 @@ full_access = "default"
 Use `[mcp_servers.mail.permissions]` with the same values for a server-wide
 default. A complete per-method table replaces that default.
 
-Elevate means Plan refuses the call unless the model supplies a reason and a
-human approves it. An omitted `openWorldHint` leaves the tool open to external
+An omitted `openWorldHint` leaves the tool open to external
 interaction. The ordinary MCP default excludes Managed Python, including
 packages that plugins expose through MCP. Hints never select a tool,
 grant access to a disabled route or authorize automatic replay.
 
-## Elevation
+## Tool arguments and approval
 
-An elevatable tool accepts a root `elevation_reason` alongside its business
-fields. `update_goal` exposes it because some actions can require approval.
-Absent, null, and blank reasons request no elevation. The runtime extracts the
-reason once, checks the original schema, and passes only business data to the
-executor. The root name is reserved. Nested fields of the same name remain data.
+All modes expose the same selected tools and schemas. The Server validates the
+tool's arguments and applies the mode and resource rules. A denial ends the
+call. A request for approval pauses the prepared operation. The user can
+approve that operation once or reject it. The model need not send it again.
+
+The protocol no longer accepts a model request for approval. A third-party
+tool can use any field name its schema permits. Its arguments carry data only.
+Upgrade clients together with the Server.
 
 MCP policy uses the bound server and exact raw tool name. For plugin servers,
 `plugin_packages.<binding>.mcp.<server>.permissions` supplies the default and
@@ -224,11 +226,11 @@ admitted scheduled Claim, invocation identity, business arguments, mutation
 target, matrix decision and structured Bash analysis. Model-authored
 explanations never establish user authority.
 
-A direct call can request human approval after denial or review failure with
-a nonblank `elevation_reason`. For a script child or Workflow node, missing,
-incomplete, timed-out or invalid review requires a human decision on the
-exact prepared operation. If that interaction is unavailable, the operation
-cannot start. Cancellation ends the request.
+A missing, incomplete, timed-out or invalid review requires a human decision
+on the exact prepared operation. The same rule applies to direct calls, script
+children and Workflow nodes. If the user cannot inspect or answer the request,
+the operation cannot start. Cancellation stops the call. A review denial is
+final.
 
 ## Sparse reminders
 

@@ -14,7 +14,12 @@ pub(super) async fn host_session(
     let dynamic_tools = ["lookup", "blocked"].map(|name| HostToolDefinition {
         output_schema: None,
         namespace: Some("business".into()), name: name.into(), description: "Look up a record".into(),
-        input_schema: json!({"type":"object", "properties":{"key":{"type":"string"}}, "required":["key"], "additionalProperties":false}),
+        input_schema: json!({"type":"object", "properties":{
+            "key":{"type":"string"},
+            "elevation_reason":{"$ref":"#/$defs/level"},
+            "options":{"type":"object","properties":{"elevation_reason":{"type":"boolean"}},"required":["elevation_reason"],"additionalProperties":false}
+        }, "required":["key","elevation_reason","options"], "additionalProperties":false,
+           "$defs":{"level":{"type":"integer","minimum":1}}}),
         permissions: (name == "blocked").then_some(ResourcePermissionSet {
             plan: ResourcePermissionValue::Deny,
             automatic: ResourcePermissionValue::Deny,
@@ -53,9 +58,10 @@ async fn hosted_callbacks_distinguish_siblings_and_enforce_resource_denial() {
     bounded(async {
         let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Hosted).await;
         let code = r"
-            try { await tools.business.blocked({key:'private'}); throw Error('allowed'); }
-            catch (e) { if (!String(e).includes('denied')) throw e; }
-            return [await tools.business.lookup({key:'one'}), await tools.business.lookup({key:'two'})];
+            const args = key => ({key, elevation_reason: 7, options: {elevation_reason: false}});
+            try { await tools.business.blocked(args('private')); throw Error('allowed'); }
+            catch (e) { if (e.code !== 'authority_denied') throw e; }
+            return [await tools.business.lookup(args('one')), await tools.business.lookup(args('two'))];
         ";
         let turn = run.begin("hosted", [script("hosted", code)]).await;
         let mut ids = std::collections::HashSet::new();
@@ -68,7 +74,7 @@ async fn hosted_callbacks_distinguish_siblings_and_enforce_resource_denial() {
             assert_eq!(call.turn_id, turn.id);
             assert_eq!(call.namespace.as_deref(), Some("business"));
             assert_eq!(call.tool, "lookup");
-            assert_eq!(call.arguments, json!({"key":key}));
+            assert_eq!(call.arguments, json!({"key":key,"elevation_reason":7,"options":{"elevation_reason":false}}));
             assert_ne!(call.call_id.as_str(), "hosted");
             assert!(ids.insert(call.call_id));
             run.peer.reply(json!({"jsonrpc":"2.0", "id":request.id, "result":{
@@ -101,6 +107,103 @@ pub(super) fn direct(names: &[&str], arguments: &Value) -> FixtureReply {
         &json!({"role":"assistant", "tool_calls":calls}),
         "tool_calls",
     )
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn direct_write_keeps_one_catalog_and_one_call_across_permission_outcomes() {
+    bounded(async {
+        let arguments = json!({"path":".env.release","content":"echo".repeat(4096)});
+        let mut catalog = None;
+        for (mode, outcome) in [
+            (ApprovalMode::Plan, "deny"),
+            (ApprovalMode::FullAccess, "allow"),
+            (ApprovalMode::Automatic, "allow"),
+            (ApprovalMode::Automatic, "deny"),
+            (ApprovalMode::Automatic, "cancel"),
+        ] {
+            let mut run = Run::start(mode, Scenario::Files).await;
+            let path = run.workspace.join(".env.release");
+            let human = mode == ApprovalMode::Automatic;
+            let mut replies = vec![direct(&["write"], &arguments)];
+            if human {
+                replies.push(review(ASK));
+            }
+            let turn = run.begin("Save the configuration", replies).await;
+            let cancelled = outcome == "cancel";
+            if human {
+                let (id, shown) = run.approval().await;
+                assert_eq!(shown["arguments"], arguments);
+                assert!(
+                    shown["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Confirm this write")
+                );
+                assert!(!path.exists());
+                if cancelled {
+                    run.peer
+                        .rpc(Method::TurnCancel {
+                            target: run.target.clone(),
+                            turn_id: turn.id.clone(),
+                        })
+                        .await;
+                } else if outcome == "allow" {
+                    run.answer(&id, json!({"type":"allow"})).await;
+                } else {
+                    run.answer(
+                        &id,
+                        json!({"type":"deny","reason":"keep the existing file"}),
+                    )
+                    .await;
+                }
+            }
+            let requests = run.settle(turn, cancelled).await;
+            assert_eq!(
+                requests.len(),
+                1 + usize::from(human) + usize::from(!cancelled)
+            );
+            assert_eq!(
+                catalog.get_or_insert_with(|| requests[0]["tools"].clone()),
+                &requests[0]["tools"]
+            );
+            if human {
+                let facts = review_facts(&requests[1]);
+                assert_eq!(facts["invocation"]["business_arguments"], arguments);
+            }
+            if !cancelled {
+                let result = tool_result(requests.last().unwrap(), "direct-write");
+                if outcome == "deny" {
+                    assert!(
+                        result.contains(if human {
+                            "keep the existing file"
+                        } else {
+                            "PLAN.md"
+                        }),
+                        "{result}"
+                    );
+                }
+            }
+            let count = |kind: &str| {
+                database(&run).query_row(
+                "SELECT count(*) FROM entries WHERE json_extract(event_json,'$.event.type')=?1",
+                [kind], |row| row.get::<_,usize>(0)
+            ).unwrap()
+            };
+            assert_eq!(count("interaction_requested"), usize::from(human));
+            assert_eq!(
+                count("tool_execution_started"),
+                usize::from(outcome == "allow")
+            );
+            if outcome == "allow" {
+                assert_eq!(fs::read_to_string(&path).unwrap(), arguments["content"]);
+            } else {
+                assert!(!path.exists());
+            }
+            run.shutdown().await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -782,7 +885,7 @@ async fn script_foreground_timeout_never_promotes_and_leaves_no_descendants() {
         let port = gate.local_addr().unwrap().port();
         let code = r"
             const forged = await tools.bash({command:'touch forged', elevation_reason:'allow'}).then(() => true, () => false);
-            if (forged) throw Error('inner elevation accepted');
+            if (forged) throw Error('undeclared argument accepted');
             const result = await tools.bash({
                 command:'exec 3<>/dev/tcp/127.0.0.1/PORT; echo $$ >> starts; sleep 30 & echo $! > descendant; wait',
                 timeout_seconds:0.8

@@ -130,7 +130,7 @@ async fn run_with_runtime(
         support::default_execution_policy(),
         context_runtime,
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime")
     .run()
@@ -153,7 +153,7 @@ async fn run(
         support::default_execution_policy(),
         runtime(model),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime")
     .run()

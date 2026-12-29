@@ -49,7 +49,7 @@ async fn terminal_event_append_failure_never_fabricates_terminal_fact() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("execution construction");
     execution.observe(&observer);

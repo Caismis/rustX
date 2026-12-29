@@ -736,16 +736,11 @@ async fn t08_t11_t12_child_pending_body_uses_its_own_unix_source_and_exact_root_
     .await;
     let (tools, calls, executor_started) = child_approval_tools();
     let arguments = serde_json::json!({"target": "é\\\"".repeat(40_000)});
-    let mut call_arguments = arguments.clone();
-    call_arguments.as_object_mut().unwrap().insert(
-        "elevation_reason".into(),
-        serde_json::json!("child approval Ask fixture"),
-    );
     let call = support::fake::ScriptedCall {
         id: "call-child-source",
         tool_id: "tool-approved",
         name: "approved_tool",
-        arguments: call_arguments,
+        arguments: arguments.clone(),
     };
     let mut script = vec![FakeStep::Emit(started())];
     script.extend(
@@ -989,16 +984,11 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
     let mut middle_inspection = Some(middle_inspection);
     let (tools, calls, _) = child_approval_tools();
     let arguments = serde_json::json!({"target":"🙂\\\"".repeat(30_000)});
-    let mut call_arguments = arguments.clone();
-    call_arguments.as_object_mut().unwrap().insert(
-        "elevation_reason".into(),
-        serde_json::json!("child approval Ask fixture"),
-    );
     let call = support::fake::ScriptedCall {
         id: "nested-approved",
         tool_id: "tool-approved",
         name: "approved_tool",
-        arguments: call_arguments,
+        arguments: arguments.clone(),
     };
     let mut script = vec![FakeStep::Emit(started())];
     script.extend(

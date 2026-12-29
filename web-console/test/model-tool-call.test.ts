@@ -5,13 +5,13 @@ import { toolCard } from '../src/bindings/tools';
 import { nativeTool } from './native-tool-cases';
 
 it('reads flat arguments without unwrapping nested business fields', () => {
-  const business = { arguments: { query: 'source', elevation_reason: 'business value' }, command: 'flat invocation' };
-  expect(modelToolCall(business)?.arguments).toEqual(business);
-  expect(parseModelToolCall(JSON.stringify(business))?.arguments).toEqual(business);
+  const business = { elevation_reason: 7, arguments: { query: 'source', elevation_reason: 'business value' }, command: 'flat invocation' };
+  expect(modelToolCall(business)).toEqual(business);
+  expect(parseModelToolCall(JSON.stringify(business))).toEqual(business);
   for (const raw of ['', '{"arguments":', 'null', '[]']) expect(parseModelToolCall(raw)).toBeUndefined();
 });
 
-it('keeps source and diff fields inside business arguments and metadata outside them', () => {
+it('reads source and diff fields from the declared business object', () => {
   const bash = nativeTool('tool-bash', 'bash', { command: 'printf actual', description: 'Actual source', run_in_background: true }, []);
   bash.state = { type: 'running', arguments: JSON.stringify({ command: 'printf actual', description: 'Actual source', run_in_background: false }) };
   expect(toolCard(bash)).toMatchObject({ input: 'printf actual', summary: 'Actual source', background: false });

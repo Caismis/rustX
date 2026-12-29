@@ -252,7 +252,7 @@ async fn interleaving(source: UserSource, newer_human: bool) {
         support::default_execution_policy(),
         context_runtime(&model, &extensions),
         &tools,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()
@@ -322,7 +322,7 @@ async fn scheduler85_historical_human_transcript_does_not_reopen_request_authori
         support::default_execution_policy(),
         context_runtime(&model, &extensions),
         &tools,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()

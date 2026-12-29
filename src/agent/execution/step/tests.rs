@@ -84,7 +84,7 @@ async fn run_workflow_output_script(
         policy,
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("workflow execution construction")
     .run()
@@ -123,7 +123,7 @@ async fn empty_tool_calls_finish_is_a_terminal_contract_failure() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("execution construction");
     execution.observe(&observer);
@@ -821,7 +821,7 @@ async fn cancellation_before_continuation_start_stops_the_tool_turn() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_start_boundary_pause(pause);
@@ -911,7 +911,7 @@ async fn post_start_provider_failure_preserves_historical_facts() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime")
     .run()
@@ -972,7 +972,7 @@ async fn cancellation_at_turn_boundary_stops_next_model_request_without_mailbox(
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution
@@ -1082,7 +1082,7 @@ async fn cancellation_after_drain_append_stops_before_the_next_turn() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution
@@ -1327,7 +1327,7 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution
@@ -1359,7 +1359,7 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()
@@ -1508,7 +1508,7 @@ async fn activation_budget_charges_parallel_work_once_and_reserves_the_final_rep
             policy,
             runtime(&adapter),
             &tool_runtime,
-            crate::agent::AttemptLifecycle::inert(),
+            crate::agent::AttemptLifecycle::full_access(),
         )
         .unwrap()
         .run()

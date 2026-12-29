@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { PeerReceipt } from '../../../../protocol/app-server/v107';
+import type { PeerReceipt } from '../../../../protocol/app-server/v108';
 import type { AppServerClient } from '../../client/app-server';
 
 type Reply =

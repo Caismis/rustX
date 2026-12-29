@@ -1105,7 +1105,7 @@ ToolRegistry preflight
   -> ExecutionPermissionMode via PreToolPolicy (Issue #544)
        Allow ------------------------------┐
        Deny -> one typed denied result      │
-       Elevate/Ask -> InteractionCoordinator│
+       Ask -> InteractionCoordinator        │
                    -> Runtime Client       │
                    <- typed response       │
        Automatic Review -> Auxiliary       │
@@ -1148,11 +1148,11 @@ inert execution has no interaction provider and therefore fails an `Ask`
 closed. The configured
 Execution permission uses the Issue #544 closed modes (`plan` / `automatic` /
 `full_access`) after exact registry preflight. `ConfiguredApprovalPolicy`
-applies the built-in matrix, resource three-mode overrides, elevation, and
+applies the built-in matrix, resource three-mode overrides and
 Automatic Auxiliary review — see `docs/permission-modes.md`. There is no
 per-tool `ToolApprovalPolicy`, custom permission language, or routing layer.
-`PreToolPolicy` runs only after registry identity resolution, reserved metadata
-stripping, tool-owned semantic normalization, and business-argument
+`PreToolPolicy` runs only after registry identity resolution,
+tool-owned semantic normalization and business-argument
 validation, and after the Assistant `ToolCall` is canonical. For `ask_user_question`,
 preflight validates one ordinary typed questionnaire object and rejects
 malformed, unknown, duplicate, reserved, or out-of-bounds values before a
@@ -1930,9 +1930,7 @@ tools/executor.rs          ToolExecutor boundary, ToolExecutionContext,
                            definition/executor registry), PreflightOutcome
                            (both variants carry the registry-resolved ToolId
                            and ToolOrigin)
-tools/schema.rs            JSON Schema validation, the reserved __rustx_
-                           namespace, the model-facing schema compiler, and
-                           reserved invocation metadata extraction
+tools/schema.rs            JSON Schema validation and model-facing projection
 tools/workspace.rs         Workspace: the canonical runtime-owned workspace
                            boundary (canonicalized root)
 tools/locator.rs           runtime-owned read locator authority for advertised
@@ -2592,11 +2590,9 @@ next Context Assembly -> resolve producer -> lane + provenance
 PreStepPolicy -> admission -> canonical User context, owned by its producer
 ```
 
-`AttemptLifecycle::inert()` is the identity configuration, so no execution
-path branches on whether a seam is attached. The `ConversationRuntime`
-currently constructs the inert configuration, exactly as it constructs
-`ContextRuntime::for_attempt` without certified contributors — a configured
-owner arrives with the consumer that needs it, not as speculative plumbing.
+Each attempt receives its effective permission mode and reviewer together.
+The runtime binds the conversation's interaction coordinator. Standalone
+callers can select `AttemptLifecycle::full_access()` explicitly.
 
 **Lifecycle timing and semantic ownership are separate concerns.** The Agent
 Loop owns *when* a proposal becomes eligible: "post-tool" means its owning
@@ -2640,9 +2636,8 @@ finalized result — canonical batch position, `ToolCallId`, registry-resolved
 **validated business arguments** of the call. The arguments are needed because
 a result under-determines the fact it describes: native Read returns content,
 while the path lives only in the invocation, and re-deriving it from history
-would build a second drifting authority. They are read-only, metadata-stripped
-and provider-payload-free, and absent entirely for a preflight-rejected call
-that never resolved an invocation. The model-facing tool name is deliberately
+would build a second drifting authority. The observer gets read-only
+arguments only when preflight produced a valid invocation. The model-facing tool name is deliberately
 absent, so recognizing the native rustX Read capability is a typed identity
 question (`tool-read` + `ToolOrigin::Builtin`) rather than a name comparison;
 an MCP tool (a managed Python package's tool included) publicly named `read`
@@ -2700,8 +2695,7 @@ canonical ToolDefinition (tool-owned schema + three policy axes)
         |
 validating ToolRegistry (definition + Arc<dyn ToolExecutor>)
         |
-preflight: resolve -> extract reserved metadata -> strip -> tool-owned business-argument
-            normalize -> canonical JSON Schema validate
+preflight: resolve -> normalize tool arguments -> validate against the canonical schema
         |
 ToolInvocation (caller-neutral identity + validated business arguments + resolved mode)
         |
@@ -2746,15 +2740,14 @@ changes Agent Status without changing the Skill catalog or revealing bodies.
 With Code Mode off and no Direct reader, the catalog is omitted.
 
 ```json
-{"command":"git status","elevation_reason":"Inspect the working tree"}
+{"command":"git status"}
 ```
 
-The provider sees a flat schema. Preflight extracts root `elevation_reason`
-once and validates the remaining object against the original schema, including
-compositions, local references, closed objects and property counts. Nested
-names and a business `arguments` field keep their meaning. A third-party root
-collision requires a schema change by its author. Provider adapters own any
-strict JSON or nullability conversion.
+The provider sees a flat schema. Preflight validates the full object against
+the original schema, including compositions, references, closed objects and
+property counts. The Server decides whether to request human approval. The
+decision applies only to the prepared operation. Provider adapters own strict
+JSON and nullability conversion.
 
 The Agent Loop owns the `codemode` call. Each child uses
 `ToolInvocationId::Programmatic {attempt_id,parent,child_sequence}`.
@@ -2836,8 +2829,7 @@ last check cannot redirect the publish.
 
 Automatic review receives bounded native facts: canonical task provenance or
 an admitted scheduled Claim, prepared invocation details, the effective matrix
-reason and structured Bash analysis. Model arguments and escalation reasons
-cannot establish Human intent. The successful primary request-start transaction
+reason and structured Bash analysis. Model arguments cannot establish Human intent. The successful primary request-start transaction
 commits the canonical task identity in its request snapshot. New Human inputs
 and recovered unanswered adoptions are candidates until that transaction
 succeeds; a cancelled pre-start attempt retains the prior committed task in
@@ -3797,7 +3789,7 @@ Execution implementations may depend on `rmcp`, process APIs, `uv`, or other lib
 
 Every model-visible tool is one canonical `ToolDefinition` paired with one
 `Arc<dyn ToolExecutor>`. Native Tools and external source Tools from MCP and Managed Python use the same
-registry preflight, reserved `__rustx_*` stripping, JSON Schema validation,
+registry preflight, JSON Schema validation,
 execution policy, concurrency policy, progress event, cancellation signal,
 foreground/background ownership, and result types. The Agent Loop has no
 origin-specific dispatch path.
@@ -4893,19 +4885,19 @@ JSONL and WebSocket in #36 bind App Server, including its standalone process ent
 point. Neither binding owns domain semantics. The existing `src/protocol` boundary remains the compiled
 `RuntimeManifest` protocol; it is not a frontend protocol.
 
-The current internal envelope is Runtime Client v100. Full Model catalog views
+The current internal envelope is Runtime Client v101. Full Model catalog views
 carry optional Model-owned reasoning Profile order; selection ordinals and frozen
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v107 records first-submission intent
+source state; App Server v108 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v107, the only external product control protocol, and
+console speak App Server v108, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -7597,7 +7589,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v107 carries references to Workflow documents.
+App Server v108 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the

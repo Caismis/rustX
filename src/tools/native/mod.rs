@@ -563,8 +563,7 @@ mod tests {
                 crate::tools::schema::build_validator(output)
                     .unwrap_or_else(|error| panic!("{} output schema: {error}", tool.name));
             }
-            let supports = crate::runtime::permission::supports_elevation(&tool);
-            let model = crate::tools::schema::compile_model_definition(&tool, supports).unwrap();
+            let model = crate::tools::schema::compile_model_definition(&tool).unwrap();
             assert!(
                 crate::tools::schema::validate_business_arguments(
                     &tool.input_schema,

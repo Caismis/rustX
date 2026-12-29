@@ -766,9 +766,10 @@ async fn automatic_gate_conflict_names_the_node_before_review_or_delegation() {
         None,
     );
     Arc::get_mut(&mut context.native).unwrap().lifecycle =
-        crate::agent::AttemptLifecycle::default()
-            .with_approval_mode(ApprovalMode::Automatic)
-            .with_pre_tool_policy(Arc::new(UnexpectedReview));
+        crate::agent::AttemptLifecycle::from_policy(
+            crate::agent::lifecycle::ConfiguredApprovalPolicy::new(ApprovalMode::Automatic),
+        )
+        .with_pre_tool_policy(Arc::new(UnexpectedReview));
     let definition = agent(
         node(&json!({
             "permissions": {"plan":"default","automatic":"ask","full_access":"default"}

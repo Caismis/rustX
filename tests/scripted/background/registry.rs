@@ -735,7 +735,7 @@ async fn run_with_mailbox(
         support::default_execution_policy(),
         runtime(model),
         tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime")
     .run()
@@ -1297,7 +1297,7 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
     let mut started_b1 = tool_b1.started();
     let mut started_b2 = tool_b2.started();
     let mut model_parked = model.parked();
-    let lifecycle = rustx::agent::AttemptLifecycle::inert().with_pre_tool_policy(Arc::new(
+    let lifecycle = rustx::agent::AttemptLifecycle::full_access().with_pre_tool_policy(Arc::new(
         OrderedBackgroundAdmission {
             first_started: if reverse_order {
                 started_b2.clone()
@@ -1396,7 +1396,7 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
             )),
         ),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()

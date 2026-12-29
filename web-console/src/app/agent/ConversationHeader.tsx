@@ -15,7 +15,7 @@ import { useTranslation } from '../../locale/react';
 import { useRef, useState, type ReactNode } from 'react';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionSummary, SessionView } from '../../client/contracts';
-import type { SourceTarget } from '../../../../protocol/app-server/v107';
+import type { SourceTarget } from '../../../../protocol/app-server/v108';
 import { useClientSelector } from '../../client/selectors';
 import { Menu } from '../../presentation/primitives/Menu';
 import { Button } from '@/components/ui/button';

@@ -1,12 +1,11 @@
 use super::mode::ExecutionPermissionMode;
 
-/// Built-in mode-default action before resource overrides and elevation.
+/// Built-in mode-default action before resource overrides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinPermissionAction {
     /// Deterministic allow without Auxiliary review or human Ask.
     Allow,
-    /// Mode-default refusal that becomes Ask when `elevation_reason` is present.
-    Elevate,
+    Deny,
     /// Automatic-mode Auxiliary permission review.
     Review,
 }
@@ -65,7 +64,7 @@ pub const fn builtin_action_for(
     kind: BuiltinToolKind,
     mode: ExecutionPermissionMode,
 ) -> BuiltinPermissionAction {
-    use BuiltinPermissionAction::{Allow, Elevate, Review};
+    use BuiltinPermissionAction::{Allow, Deny, Review};
     use BuiltinToolKind::{
         AgentObserve, BashOther, BashReadonly, BashRoutine, ExternalOrDelegated,
         FleetCollaboration, GoalMutation, GoalRead, GoalStatusUpdate, Interaction, JobControl,
@@ -92,12 +91,12 @@ pub const fn builtin_action_for(
         | BashRoutine
         | BuiltinToolKind::McpMethod
         | BuiltinToolKind::Workflow => match mode {
-            Plan => Elevate,
+            Plan => Deny,
             Automatic | FullAccess => Allow,
         },
         OtherFileMutation | BashOther | GoalMutation | ScheduleMutation | JobControl
         | ExternalOrDelegated => match mode {
-            Plan => Elevate,
+            Plan => Deny,
             Automatic => Review,
             FullAccess => Allow,
         },
@@ -168,7 +167,7 @@ mod tests {
                 BuiltinToolKind::OtherFileMutation,
                 ExecutionPermissionMode::Plan
             ),
-            BuiltinPermissionAction::Elevate
+            BuiltinPermissionAction::Deny
         );
         assert_eq!(
             builtin_action_for(
@@ -264,7 +263,6 @@ mod tests {
                         mode,
                         kind: BuiltinToolKind::McpMethod,
                         resource: annotated_permission(&origin, mode, rule),
-                        elevation_reason: None,
                     };
                     assert_eq!(
                         evaluate_permission(&facts).kind,

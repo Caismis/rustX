@@ -36,7 +36,7 @@ async fn invalid_request_size_failure_never_compacts_or_retries() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("execution construction")
     .run()

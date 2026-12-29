@@ -65,7 +65,9 @@ fn context(runtime: &ConversationToolRuntime) -> ToolExecutionContext<'_> {
 fn services(runtime: &ConversationToolRuntime, mode: ApprovalMode) -> NativeInvocationServices {
     NativeInvocationServices {
         task: None,
-        lifecycle: crate::agent::AttemptLifecycle::default().with_approval_mode(mode),
+        lifecycle: crate::agent::AttemptLifecycle::from_policy(
+            crate::agent::lifecycle::ConfiguredApprovalPolicy::new(mode),
+        ),
         runtime: runtime.clone(),
         clock: Arc::new(ManualMonotonicClock::new()),
         leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),

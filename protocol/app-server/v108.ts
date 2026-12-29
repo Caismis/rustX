@@ -9846,7 +9846,6 @@ export type InteractionKind =
        * tool Schema, MCP discovery, or capability selection.
        */
       approval_mode: 'plan' | 'automatic' | 'full_access';
-      elevation_reason?: string | null;
       /**
        * Execution target's working directory, when applicable.
        */
@@ -18058,7 +18057,6 @@ export interface RuntimeClientApprovalSummary {
   reason: string;
   mode: ToolInvocationMode;
   approval_mode: ExecutionPermissionMode;
-  elevation_reason?: string | null;
   cwd?: string | null;
   deferred_fields: string[][];
 }
@@ -18193,7 +18191,6 @@ export interface InteractionRequest {
          * tool Schema, MCP discovery, or capability selection.
          */
         approval_mode: 'plan' | 'automatic' | 'full_access';
-        elevation_reason?: string | null;
         /**
          * Execution target's working directory, when applicable.
          */
@@ -25173,7 +25170,6 @@ export interface InteractionRequest1 {
          * tool Schema, MCP discovery, or capability selection.
          */
         approval_mode: 'plan' | 'automatic' | 'full_access';
-        elevation_reason?: string | null;
         /**
          * Execution target's working directory, when applicable.
          */

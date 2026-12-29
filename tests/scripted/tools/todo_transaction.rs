@@ -102,7 +102,7 @@ async fn run(
         crate::scripted_suites::support::default_execution_policy(),
         context_runtime(&model),
         &fixture.runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime")
     .run()

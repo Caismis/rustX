@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { CheckpointReadCut, InteractionKind, Request, RoutedInteraction, RuntimeClientInteractionHeader } from '../../protocol/app-server/v107';
+import type { CheckpointReadCut, InteractionKind, Request, RoutedInteraction, RuntimeClientInteractionHeader } from '../../protocol/app-server/v108';
 import { interactionBody } from '../../protocol/app-server/interaction';
 import { Interactions } from '../src/app/agent/Interactions';
 import { Server, checkpoint, interaction } from './fixture';
@@ -73,8 +73,8 @@ const approvalTools: Pick<Extract<InteractionKind, { type: 'approval' }>, 'tool_
 for (const bounded of [false, true]) it.each(approvalTools)('approval renders the exact $tool_id arguments before consent (bounded: '+bounded+')', async tool => {
   const current = server = new Server(), original = interaction('approval');
   if (!original.body || original.body.kind.type !== 'approval') throw new Error('Expected approval fixture.');
-  const args = { code: 'await tools.ls({})', command: 'delete', description: 'Read files', target: '/workspace/待删除', recursive: true };
-  const kind = { ...original.body.kind, ...tool, arguments: args, cwd: '/work', elevation_reason: 'Review all selected files',
+  const args = { code: 'await tools.ls({})', command: 'delete', description: 'Read files', target: '/workspace/待删除', recursive: true, elevation_reason: 7 };
+  const kind = { ...original.body.kind, ...tool, arguments: args, cwd: '/work', reason: 'Review all selected files',
     invocation_id: { caller: 'workflow' as const, retry: 1, node: { node: 'check', visit: 2, block: {
       definition: { workflow_id: 'delivery', blocks: ['loop'] }, invocations: [0, 3],
       run: { conversation_id: original.interaction.conversation_id, invocation: '4', origin: { type: 'tool' as const, attempt_id: 'attempt' } },

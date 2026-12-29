@@ -356,8 +356,7 @@ pub struct ToolInvocation {
     pub tool_name: String,
     /// The runtime-resolved execution ownership of this invocation.
     pub mode: ToolInvocationMode,
-    /// The stripped business arguments, validated against the canonical
-    /// schema. Only the root `elevation_reason` belongs to the runtime.
+    /// Normalized arguments validated against the canonical schema.
     pub arguments: serde_json::Value,
 }
 
@@ -1313,8 +1312,7 @@ pub enum ToolResultContent {
 ///
 /// One model request receives these compiled definitions, never the
 /// canonical [`ToolDefinition`]: runtime execution, replay, and origin
-/// policy never reach provider adapters. The compiled schema exposes optional
-/// `elevation_reason` beside business fields on tools that support it.
+/// policy never reach provider adapters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelToolDefinition {
     /// Identity of the tool within the capability set.

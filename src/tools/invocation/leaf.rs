@@ -360,7 +360,6 @@ pub(super) async fn invoke(
             .and_then(|target| target.review.as_ref())
             .unwrap_or(reviewed),
         audit_arguments: reviewed,
-        elevation_reason: prepared.elevation_reason.as_deref(),
         workspace_root: Some(runtime.workspace().root()),
         mutation_target: prepared
             .mutation_target

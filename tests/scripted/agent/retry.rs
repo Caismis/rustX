@@ -154,7 +154,7 @@ async fn make_execution<'a>(
         support::default_execution_policy(),
         runtime,
         tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime")
 }

@@ -1855,7 +1855,6 @@ struct ParallelAuthFacts {
     arguments: serde_json::Value,
     audit_arguments: serde_json::Value,
     bash_analysis: Option<Arc<crate::runtime::permission::BashAnalysis>>,
-    elevation_reason: Option<String>,
     workspace_root: std::path::PathBuf,
     mutation_target: Option<std::path::PathBuf>,
     resource_permission: crate::runtime::permission::ResourcePermissionValue,
@@ -1878,7 +1877,6 @@ impl ParallelAuthFacts {
             arguments: &self.arguments,
             audit_arguments: &self.audit_arguments,
             bash_analysis: self.bash_analysis.as_deref(),
-            elevation_reason: self.elevation_reason.as_deref(),
             workspace_root: Some(self.workspace_root.as_path()),
             mutation_target: self.mutation_target.as_deref(),
             resource_permission: self.resource_permission,
@@ -1909,7 +1907,6 @@ impl ParallelAuthFacts {
             arguments: prepared.invocation.arguments.clone(),
             audit_arguments: slot.call.arguments.clone(),
             bash_analysis: prepared.bash_analysis.clone(),
-            elevation_reason: prepared.elevation_reason.clone(),
             workspace_root: execution.tool_runtime.workspace().root().to_path_buf(),
             mutation_target: prepared
                 .mutation_target

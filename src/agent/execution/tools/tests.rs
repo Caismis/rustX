@@ -77,7 +77,7 @@ async fn assert_bash_shutdown_reason(start_before_cancel: bool) {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &fixture.runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("execution construction");
     execution.install_tool_start_pause(pause);
@@ -410,7 +410,7 @@ async fn live_tool_progress_reaches_the_observer_before_settlement() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let observer = RecordingObserver::default();
     let address = Arc::new(ResultAddress::default());
-    let lifecycle = crate::agent::AttemptLifecycle::inert()
+    let lifecycle = crate::agent::AttemptLifecycle::full_access()
         .with_native_tool_result_observer(address.clone())
         .expect("one native result observer");
     let mut execution = AgentExecution::new(
@@ -606,8 +606,9 @@ async fn plan_write_refuses_when_authorized_plan_target_is_replaced_before_execu
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert()
-            .with_pre_tool_policy(Arc::new(ConfiguredApprovalPolicy::new(ApprovalMode::Plan))),
+        crate::agent::AttemptLifecycle::from_policy(ConfiguredApprovalPolicy::new(
+            ApprovalMode::Plan,
+        )),
     )
     .expect("execution construction");
     execution.install_tool_start_pause(pause);
@@ -770,7 +771,7 @@ async fn hook_veto_and_observer_share_the_native_sibling_result_batch() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tools,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap();
     let result = execution.run().await;
@@ -888,7 +889,7 @@ async fn pre_tool_cancel_keeps_canonical_before_start_status() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tools,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap();
     let marker = tools.workspace().root().join("gate-started");

@@ -1,14 +1,14 @@
 import { useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { requestInputMessage, retainedAfterSummary } from '../../../../protocol/app-server/request-input';
 import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
-import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, TraceContentBlock, TraceRecord, TraceRequestDetail, TraceRequestMessage, TraceRequestSummary } from '../../../../protocol/app-server/v107';
+import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, TraceContentBlock, TraceRecord, TraceRequestDetail, TraceRequestMessage, TraceRequestSummary } from '../../../../protocol/app-server/v108';
 import { PagedOriginal } from '../../client/content-text';
 import { OriginalViewer } from '../agent/OriginalViewer';
 import { readRequestField, readTracePage, readTraceValue, runWithCutRecovery } from '../../client/trace-content';
 import { originalTraceId, traceReaderScope, type TraceFieldReader } from '../../client/trace';
 import { classifyTraceError, isReplacedScopeError, type TraceReadErrorKind } from '../../client/trace-errors';
 import { useTranslation } from '../../locale/react';
-import { parseJson } from '../../presentation/primitives/json';
+import { parseJson } from '../../../../protocol/app-server/json';
 import { TraceErrorNotice } from './TraceErrorNotice';
 import { trajectoryCss as css } from './trajectoryCss';
 

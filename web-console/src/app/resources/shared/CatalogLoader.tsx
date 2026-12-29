@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
-import type { McpIcon, WorkflowToolSource } from '../../../../../protocol/app-server/v107';
+import type { McpIcon, WorkflowToolSource } from '../../../../../protocol/app-server/v108';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../../locale/react';
 import type { CatalogRead } from '../../../client/tool-catalog';

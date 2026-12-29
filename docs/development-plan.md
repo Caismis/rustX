@@ -192,7 +192,7 @@ Implemented in the M5 tool plane PR (Issue #8):
 - The canonical `ToolExecutor` contract and validating `ToolRegistry`
   (definition/executor ownership, registration validation, deterministic
   model-facing ordering, preflight boundary with JSON Schema validation)
-- Flat `ModelToolDefinition` inputs and root `elevation_reason` metadata.
+- Flat `ModelToolDefinition` inputs with Server-owned approval.
   Direct and [Code Mode](tool-source-selection.md) calls share the business
   validator, executor, and domain owner.
 - `ToolExecutionId` and the conversation-owned
@@ -509,8 +509,7 @@ Exit criteria:
 Implemented in the current architecture:
 
 - One required immutable `AttemptLifecycle` per attempt carrying exactly two
-  phase-specific typed seams. `AttemptLifecycle::inert()` is the identity
-  configuration, so no execution path branches on whether a seam is attached.
+  phase-specific typed seams and the effective permission policy.
 - `PreStepPolicy`: an awaited `Enter`/`Reject(reason)` boundary over the
   final immutable `AcceptedContext`, evaluated after Context Assembly and
   before the model-turn start arbitration. It is the single

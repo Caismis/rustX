@@ -970,3 +970,82 @@ async fn scheduler85_prep_completes_before_the_claim_critical_section() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scheduled_write_requires_a_live_decision_when_review_is_invalid() {
+    use crate::runtime::interaction::{
+        ApprovalDecision, InteractionExecution, InteractionKind, InteractionResponse,
+    };
+
+    bounded(async {
+        for available in [false, true] {
+            let mut f = Fixture::with_session_count(Some("scheduled_automatic"), 1).await;
+            let destination = f.workspaces[0].join(".env.scheduled");
+            let arguments = serde_json::json!({"path":".env.scheduled","content":"confirmed"});
+            f.install_scheduled_workflow_definition(&serde_json::json!({
+                "description":"Write a configuration file", "timeout_seconds":30,
+                "block":{
+                    "input":{"type":"object","properties":{},"additionalProperties":false},
+                    "nodes":{
+                        "start_run":{"type":"start"},
+                        "persist":{"type":"tool","selector":{"origin":"builtin","name":"write"},"arguments":{"type":"literal","value":arguments},"result":{"type":"text"}},
+                        "done":{"type":"return","outputs":[]}
+                    },
+                    "edges":[{"from":"start_run","to":"persist"},{"from":"persist","to":"done"}]
+                }
+            }));
+            let mut execution = f.start_execution(0).await;
+            let clock = Clock::new();
+            f.manager.schedule_clock = clock.clone();
+            let resident = f.load(0).await.unwrap().unwrap();
+            let runtime = resident.inspect_runtime().unwrap();
+            assert_eq!(runtime.approval_mode(), crate::runtime::ApprovalMode::Automatic);
+            let owner = runtime.interaction_test_owner();
+            owner.set_provider_available(available);
+            let pending = owner.pending_published.notified();
+            tokio::pin!(pending);
+            pending.as_mut().enable();
+            f.gates[0].release();
+            let created = scheduled(&f).await;
+            clock.add(60);
+            let admission = f.manager.schedule_operation(
+                &f.sessions[0].id, &f.sessions[0].active_node, due(&f, &created),
+            ).await.unwrap();
+            let ScheduleOperationResult::Admission(ScheduleAdmission::WorkflowAdmitted { start, .. }) = admission else {
+                panic!("scheduled write admission")
+            };
+            if available {
+                tokio::select! {
+                    () = pending => {},
+                    state = finished(&f, &runtime, &start.id) => panic!("settled before approval: {:?}",state.start.state)
+                }
+                let request = owner.pending_snapshot().pop().unwrap();
+                assert!(matches!(request.execution, InteractionExecution::Scheduled { run } if run == start.run_id));
+                let InteractionKind::Approval { arguments: shown, reason, .. } = request.kind else {
+                    panic!("scheduled approval")
+                };
+                assert_eq!(shown, arguments);
+                assert!(reason.contains("review unavailable"), "{reason}");
+                assert!(!destination.exists());
+                owner.respond_async(
+                    &request.id, InteractionResponse::Approval { decision: ApprovalDecision::Allow },
+                ).await.unwrap();
+            }
+            let view = finished(&f, &runtime, &start.id).await;
+            let ScheduledWorkflowState::Settled { outcome, .. } = view.start.state else {
+                panic!("scheduled write settlement")
+            };
+            assert_eq!(f.provider.attempt_count(), 1, "{outcome:?}");
+            assert_eq!(owner.pending_snapshot().len(), 0);
+            if available {
+                assert_eq!(outcome, ScheduledWorkflowOutcome::Completed);
+                assert_eq!(std::fs::read_to_string(destination).unwrap(), "confirmed");
+            } else {
+                assert!(matches!(outcome, ScheduledWorkflowOutcome::Failed { .. }), "{outcome:?}");
+                assert!(!destination.exists());
+            }
+            f.close().await;
+            assert!(execution.wait().await.unwrap().success());
+        }
+    }).await;
+}

@@ -4,7 +4,7 @@ import { useCallback, useState, type ReactNode } from 'react';
 import type {
   RuntimeLayer, SourceMutation, SourceScope, SourceSettings, SubagentsLayer,
   TimeoutLayer, ToolDeadlineLayer,
-} from '../../../../../protocol/app-server/v107';
+} from '../../../../../protocol/app-server/v108';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageTransactionFooter, UnitForm, usePageTransaction } from '../forms/bridge';

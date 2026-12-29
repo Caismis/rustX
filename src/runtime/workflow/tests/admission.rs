@@ -396,7 +396,7 @@ async fn cfg274_disabled_direct_start_runs_zero_nodes_tools_and_children() {
     let context = context(
         &plane,
         probe.clone(),
-        crate::agent::AttemptLifecycle::default(),
+        crate::agent::AttemptLifecycle::full_access(),
     );
     let mut source = program_definition();
     let WorkflowNodeDefinition::Tool { selector, .. } =
@@ -583,7 +583,7 @@ async fn cfg274_enabled_run_freezes_generation_across_dependency_loss() {
     let r1 = context(
         &plane,
         probe.clone(),
-        crate::agent::AttemptLifecycle::default(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .with_test_workflow(&source);
     assert_eq!(
@@ -621,7 +621,7 @@ async fn cfg274_enabled_run_freezes_generation_across_dependency_loss() {
     release.notify_one();
     assert_eq!(running.await.unwrap().unwrap(), json!({"passed":true}));
     assert_eq!(probe.starts.load(Ordering::SeqCst), 1);
-    let r3 = context(&plane, probe, crate::agent::AttemptLifecycle::default())
+    let r3 = context(&plane, probe, crate::agent::AttemptLifecycle::full_access())
         .with_test_workflow(&source);
     assert!(
         r3.agent
@@ -646,7 +646,7 @@ fn workflow_exposure_requires_native_admission() {
     let context = context(
         &plane,
         Probe::new(ToolExecutionStatus::Success),
-        crate::agent::AttemptLifecycle::default(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .with_test_workflow(&source);
     let catalog = context.agent.resources().workflows();
