@@ -21,6 +21,15 @@ mod requirements;
 
 pub(crate) use catalog::{Catalog, SourceCleanup};
 
+struct DirectoryLock(File);
+
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the open file description alive until exec.
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) const MANAGED_FASTMCP_VERSION: &str = "4.0.3";
 const MANAGED_MCP_NAMESPACE: &str = "python:";
 const SERVER_FILE: &str = "server.py";
