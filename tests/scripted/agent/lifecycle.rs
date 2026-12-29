@@ -1,4 +1,6 @@
 use super::super::{common, support};
+#[path = "automatic.rs"]
+mod automatic;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1969,14 +1971,19 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                 probe.register(&mut tools);
                 (Some(handle), None)
             };
+            let path = if matches!(decision, "automatic_deny" | "oversized_allow") {
+                ".env.local"
+            } else {
+                "test.txt"
+            };
             let mut arguments = match name {
                 "write" => serde_json::json!({
-                    "path":"test.txt",
+                    "path":path,
                     "content":"new",
                     "elevation_reason":"lifecycle approval fixture"
                 }),
                 "edit" => serde_json::json!({
-                    "path":"test.txt",
+                    "path":path,
                     "edits":[{"oldText":"old","newText":"new"}],
                     "elevation_reason":"lifecycle approval fixture"
                 }),
@@ -2045,11 +2052,7 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
             }
             let bash_marker = tool_runtime.workspace().root().join("bash-approval-marker");
             if name == "edit" {
-                std::fs::write(
-                    tool_runtime.storage_root().join("workspace/test.txt"),
-                    "old",
-                )
-                .unwrap();
+                std::fs::write(tool_runtime.workspace().root().join(path), "old").unwrap();
             }
             let store = tool_runtime.durable_store();
             let capability = common::capability_lease(tools, &tool_runtime).await;

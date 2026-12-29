@@ -1068,6 +1068,7 @@ impl WorkflowRuntime {
         };
         let workspace_root = services.runtime.workspace().root();
         let view = crate::agent::PreToolView {
+            bash_analysis: None,
             script_capabilities: None,
             task: services.task.as_deref(),
             conversation_id: &run.run_id.conversation_id,

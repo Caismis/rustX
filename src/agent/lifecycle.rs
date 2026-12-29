@@ -318,6 +318,7 @@ pub struct PreToolView<'a> {
     pub audit_arguments: &'a serde_json::Value,
     /// Snapshot of the callable names and deferred grants for whole-script review.
     pub script_capabilities: Option<&'a serde_json::Value>,
+    pub(crate) bash_analysis: Option<&'a crate::runtime::permission::BashAnalysis>,
     /// Optional runtime-owned elevation reason extracted from invocation metadata.
     pub elevation_reason: Option<&'a str>,
     /// Workspace root for PLAN.md authorization, when known.
@@ -483,27 +484,21 @@ impl ConfiguredApprovalPolicy {
 
 impl ConfiguredApprovalPolicy {
     fn classify(&self, view: &PreToolView<'_>) -> crate::runtime::permission::PermissionDecision {
-        let bash_command = view
-            .arguments
-            .get("command")
-            .and_then(|value| value.as_str())
-            .filter(|_| view.tool_name == "bash");
         let hints = ClassificationHints {
             workspace_root: view.workspace_root,
             mutation_target: view.mutation_target,
-            bash_command,
+            bash: view.bash_analysis,
             goal_action: view
                 .arguments
                 .get("action")
                 .and_then(serde_json::Value::as_str),
         };
-        let (kind, bash) = classify_tool_kind(view.tool_id, view.tool_name, view.origin, &hints);
+        let kind = classify_tool_kind(view.tool_id, view.tool_name, view.origin, &hints);
         let facts = PermissionFacts {
             mode: self.mode,
             kind,
             resource: view.resource_permission,
             elevation_reason: view.elevation_reason.and_then(ElevationReason::new),
-            bash,
         };
         evaluate_permission(&facts)
     }
@@ -1014,6 +1009,7 @@ mod tests {
         arguments: &'a serde_json::Value,
     ) -> PreToolView<'a> {
         PreToolView {
+            bash_analysis: None,
             script_capabilities: None,
             task: None,
             conversation_id,

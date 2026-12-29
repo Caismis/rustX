@@ -188,6 +188,7 @@ async fn permission_review_reaches_provider_and_settles_after_completion_or_canc
         .unwrap();
         let oversized = serde_json::json!({"path": "notes.txt", "content": "a".repeat(65_536)});
         let mut view = crate::agent::lifecycle::PreToolView {
+            bash_analysis: None,
             script_capabilities: None,
             task: Some(&task),
             conversation_id: &conversation_id,

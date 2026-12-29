@@ -1886,6 +1886,7 @@ struct ParallelAuthFacts {
     arguments: serde_json::Value,
     audit_arguments: serde_json::Value,
     script_capabilities: Option<serde_json::Value>,
+    bash_analysis: Option<Arc<crate::runtime::permission::BashAnalysis>>,
     elevation_reason: Option<String>,
     workspace_root: std::path::PathBuf,
     mutation_target: Option<std::path::PathBuf>,
@@ -1909,6 +1910,7 @@ impl ParallelAuthFacts {
             arguments: &self.arguments,
             audit_arguments: &self.audit_arguments,
             script_capabilities: self.script_capabilities.as_ref(),
+            bash_analysis: self.bash_analysis.as_deref(),
             elevation_reason: self.elevation_reason.as_deref(),
             workspace_root: Some(self.workspace_root.as_path()),
             mutation_target: self.mutation_target.as_deref(),
@@ -1939,6 +1941,7 @@ impl ParallelAuthFacts {
             mode: prepared.invocation.mode,
             arguments: prepared.invocation.arguments.clone(),
             audit_arguments: slot.call.arguments.clone(),
+            bash_analysis: prepared.bash_analysis.clone(),
             script_capabilities: crate::tools::code_mode::is_wrapper_id(
                 &prepared.invocation.tool_id,
             )

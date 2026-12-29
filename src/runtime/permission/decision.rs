@@ -1,4 +1,3 @@
-use super::bash::BashReadonlyClass;
 use super::matrix::{BuiltinPermissionAction, BuiltinToolKind, builtin_action_for};
 use super::mode::ExecutionPermissionMode;
 use rustx_types::runtime::permission::resource::ResourcePermissionValue;
@@ -39,8 +38,6 @@ pub struct PermissionFacts {
     pub resource: ResourcePermissionValue,
     /// Optional elevation reason from runtime metadata.
     pub elevation_reason: Option<ElevationReason>,
-    /// Structured Bash analysis when the tool is Bash.
-    pub bash: Option<BashReadonlyClass>,
 }
 
 /// Outcome kind of one permission evaluation.
@@ -144,17 +141,14 @@ pub fn evaluate_permission(facts: &PermissionFacts) -> PermissionDecision {
 
 fn plan_or_mode_denial(facts: &PermissionFacts) -> String {
     match facts.kind {
-        BuiltinToolKind::OtherFileMutation => format!(
+        BuiltinToolKind::OtherFileMutation | BuiltinToolKind::WorkspaceMutation => format!(
             "{} mode allows Write/Edit only for workspace-root PLAN.md without elevation; provide elevation_reason to request human approval",
             facts.mode
         ),
-        BuiltinToolKind::BashOther => match facts.bash {
-            Some(BashReadonlyClass::Readonly) => unreachable!("readonly Bash uses Allow"),
-            Some(BashReadonlyClass::Unproven { .. }) | None => format!(
-                "{} mode allows only Bash commands proven read-only by the native checker; provide elevation_reason to request human approval",
-                facts.mode
-            ),
-        },
+        BuiltinToolKind::BashOther | BuiltinToolKind::BashRoutine => format!(
+            "{} mode allows only Bash commands proven read-only by the native checker; provide elevation_reason to request human approval",
+            facts.mode
+        ),
         _ => format!(
             "{} mode refuses this default operation without elevation_reason; provide elevation_reason to request human approval",
             facts.mode
@@ -165,7 +159,6 @@ fn plan_or_mode_denial(facts: &PermissionFacts) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::permission::BashReadonlyClass;
 
     fn facts(
         mode: ExecutionPermissionMode,
@@ -178,7 +171,6 @@ mod tests {
             kind,
             resource,
             elevation_reason: elevation.and_then(ElevationReason::new),
-            bash: None,
         }
     }
 
@@ -283,13 +275,12 @@ mod tests {
 
     #[test]
     fn readonly_bash_is_allowed_in_plan() {
-        let mut f = facts(
+        let f = facts(
             ExecutionPermissionMode::Plan,
             BuiltinToolKind::BashReadonly,
             ResourcePermissionValue::Default,
             None,
         );
-        f.bash = Some(BashReadonlyClass::Readonly);
         assert_eq!(evaluate_permission(&f).kind, PermissionDecisionKind::Allow);
     }
 }

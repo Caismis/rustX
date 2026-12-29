@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::bash::{BashReadonlyClass, analyze_bash_readonly};
+use super::bash::{BashAnalysis, BashClass};
 use super::matrix::BuiltinToolKind;
 use crate::runtime::identity::ToolId;
 use crate::tools::types::{ToolDefinition, ToolOrigin};
@@ -8,12 +8,11 @@ use crate::tools::types::{ToolDefinition, ToolOrigin};
 /// Extra facts needed to classify Write/Edit and Bash invocations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassificationHints<'a> {
-    /// Workspace root used for PLAN.md authorization.
+    /// Client workspace bound to this invocation.
     pub workspace_root: Option<&'a Path>,
-    /// Absolute or workspace-relative mutation target for write/edit.
+    /// Absolute logical path prepared by the Client.
     pub mutation_target: Option<&'a Path>,
-    /// Bash command text when the tool is Bash.
-    pub bash_command: Option<&'a str>,
+    pub bash: Option<&'a BashAnalysis>,
     /// Literal `update_goal` action, if known before execution.
     pub goal_action: Option<&'a str>,
 }
@@ -25,24 +24,27 @@ pub fn classify_tool_kind(
     tool_name: &str,
     origin: &ToolOrigin,
     hints: &ClassificationHints<'_>,
-) -> (BuiltinToolKind, Option<BashReadonlyClass>) {
+) -> BuiltinToolKind {
     match origin {
+        ToolOrigin::Mcp { plugin, .. } if plugin.as_ref().is_none_or(|p| !p.managed_python) => {
+            return BuiltinToolKind::McpMethod;
+        }
         ToolOrigin::Mcp { .. } | ToolOrigin::ManagedPython { .. } | ToolOrigin::Host { .. } => {
-            return (BuiltinToolKind::ExternalOrDelegated, None);
+            return BuiltinToolKind::ExternalOrDelegated;
         }
         ToolOrigin::Builtin
             if tool_id
                 .as_str()
                 .starts_with(crate::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX) =>
         {
-            return (BuiltinToolKind::ExternalOrDelegated, None);
+            return BuiltinToolKind::ExternalOrDelegated;
         }
         ToolOrigin::Builtin => {}
     }
 
     if crate::tools::code_mode::is_wrapper_id(tool_id) && tool_name == crate::tools::code_mode::NAME
     {
-        return (BuiltinToolKind::ProgrammaticOrchestration, None);
+        return BuiltinToolKind::ProgrammaticOrchestration;
     }
     match tool_name {
         "read"
@@ -51,46 +53,83 @@ pub fn classify_tool_kind(
         | "grep"
         | "tool_search"
         | "conversation_read"
-        | "conversation_search" => (BuiltinToolKind::NativeRead, None),
+        | "conversation_search" => BuiltinToolKind::NativeRead,
         "write" | "edit" => {
             if is_workspace_plan_file(hints.workspace_root, hints.mutation_target) {
-                (BuiltinToolKind::PlanFileMutation, None)
+                BuiltinToolKind::PlanFileMutation
+            } else if let (Some(root), Some(target)) = (hints.workspace_root, hints.mutation_target)
+                && root.is_absolute()
+                && target.strip_prefix(root).is_ok_and(ordinary_path)
+            {
+                BuiltinToolKind::WorkspaceMutation
             } else {
-                (BuiltinToolKind::OtherFileMutation, None)
+                BuiltinToolKind::OtherFileMutation
             }
         }
-        "bash" => {
-            let class = hints.bash_command.map_or(
-                BashReadonlyClass::Unproven {
-                    reason: "missing Bash command".to_owned(),
-                },
-                |command| analyze_bash_readonly(command).class,
-            );
-            let kind = match &class {
-                BashReadonlyClass::Readonly => BuiltinToolKind::BashReadonly,
-                BashReadonlyClass::Unproven { .. } => BuiltinToolKind::BashOther,
-            };
-            (kind, Some(class))
-        }
-        "ask_user_question" | "present" => (BuiltinToolKind::Interaction, None),
-        "todo_write" => (BuiltinToolKind::Todo, None),
-        "get_goal" => (BuiltinToolKind::GoalRead, None),
+        "bash" => match hints.bash.map(|analysis| &analysis.class) {
+            Some(BashClass::Readonly) => BuiltinToolKind::BashReadonly,
+            Some(BashClass::Routine) => BuiltinToolKind::BashRoutine,
+            Some(BashClass::Unproven { .. }) | None => BuiltinToolKind::BashOther,
+        },
+        "ask_user_question" | "present" => BuiltinToolKind::Interaction,
+        "todo_write" => BuiltinToolKind::Todo,
+        "get_goal" => BuiltinToolKind::GoalRead,
         "update_goal" if matches!(hints.goal_action, Some("complete" | "blocked")) => {
-            (BuiltinToolKind::GoalStatusUpdate, None)
+            BuiltinToolKind::GoalStatusUpdate
         }
-        "create_goal" | "update_goal" => (BuiltinToolKind::GoalMutation, None),
+        "create_goal" | "update_goal" => BuiltinToolKind::GoalMutation,
         name if crate::tools::native::fleet::NAMES.contains(&name) => {
-            (BuiltinToolKind::FleetCollaboration, None)
+            BuiltinToolKind::FleetCollaboration
         }
-        "session__list" | "session__answer" => (BuiltinToolKind::NativeRead, None),
-        "session__send" => (BuiltinToolKind::SessionCommunication, None),
-        "schedule_view" | "schedule_list" => (BuiltinToolKind::ScheduleRead, None),
-        "schedule_create" | "schedule_edit" => (BuiltinToolKind::ScheduleMutation, None),
-        "job_list" | "job_output" => (BuiltinToolKind::JobObserve, None),
-        "job_kill" | "agent__stop" => (BuiltinToolKind::JobControl, None),
-        "agent__list" | "agent__answer" => (BuiltinToolKind::AgentObserve, None),
-        _ => (BuiltinToolKind::ExternalOrDelegated, None),
+        "session__list" | "session__answer" => BuiltinToolKind::NativeRead,
+        "session__send" => BuiltinToolKind::SessionCommunication,
+        "schedule_view" | "schedule_list" => BuiltinToolKind::ScheduleRead,
+        "schedule_create" | "schedule_edit" => BuiltinToolKind::ScheduleMutation,
+        "job_list" | "job_output" => BuiltinToolKind::JobObserve,
+        "job_kill" | "agent__stop" => BuiltinToolKind::JobControl,
+        "agent__list" | "agent__answer" => BuiltinToolKind::AgentObserve,
+        _ => BuiltinToolKind::ExternalOrDelegated,
     }
+}
+
+pub(super) fn ordinary_path(path: &Path) -> bool {
+    use std::path::Component;
+    path.file_name().is_some()
+        && path.components().all(|part| match part {
+            Component::CurDir => true,
+            Component::Normal(name) => name.to_str().is_some_and(|name| {
+                let lower = name.to_ascii_lowercase();
+                !matches!(
+                    lower.as_str(),
+                    ".git"
+                        | ".gitconfig"
+                        | ".git-credentials"
+                        | ".gitmodules"
+                        | ".ssh"
+                        | ".aws"
+                        | ".gnupg"
+                        | ".kube"
+                        | ".netrc"
+                        | ".npmrc"
+                        | ".pypirc"
+                        | ".agents"
+                        | ".rustx"
+                        | "rustx.toml"
+                        | "agents.md"
+                        | "credentials"
+                        | "credentials.json"
+                        | "credentials.toml"
+                        | "mcp-auth.json"
+                        | "id_rsa"
+                        | "id_ed25519"
+                        | ".env"
+                ) && !lower.starts_with(".env.")
+                    && lower
+                        .rsplit_once('.')
+                        .is_none_or(|(_, extension)| !matches!(extension, "pem" | "key"))
+            }),
+            _ => false,
+        })
 }
 
 /// Whether the model may supply a reason. Code Mode exposes the field even
@@ -102,14 +141,14 @@ pub fn supports_elevation(tool: &ToolDefinition) -> bool {
     if crate::tools::code_mode::is_wrapper(tool) {
         return true;
     }
-    let (kind, _) = classify_tool_kind(
+    let kind = classify_tool_kind(
         &tool.id,
         &tool.name,
         &tool.origin,
         &ClassificationHints {
             workspace_root: None,
             mutation_target: None,
-            bash_command: None,
+            bash: None,
             goal_action: None,
         },
     );
@@ -213,10 +252,10 @@ mod tests {
             let hints = ClassificationHints {
                 workspace_root: None,
                 mutation_target: None,
-                bash_command: None,
+                bash: None,
                 goal_action: action,
             };
-            let (kind, _) = classify_tool_kind(
+            let kind = classify_tool_kind(
                 &ToolId::new("native.update_goal"),
                 "update_goal",
                 &ToolOrigin::Builtin,
@@ -270,22 +309,88 @@ mod tests {
     }
 
     #[test]
+    fn only_bound_ordinary_workspace_targets_skip_automatic_review() {
+        let root = Path::new("/workspace");
+        for tool in ["write", "edit"] {
+            let classify = |target: Option<&Path>| {
+                classify_tool_kind(
+                    &ToolId::new(format!("tool-{tool}")),
+                    tool,
+                    &ToolOrigin::Builtin,
+                    &ClassificationHints {
+                        workspace_root: Some(root),
+                        mutation_target: target,
+                        bash: None,
+                        goal_action: None,
+                    },
+                )
+            };
+            assert_eq!(classify(None), BuiltinToolKind::OtherFileMutation);
+            for path in [
+                "relative.rs",
+                "/workspace",
+                "/workspaces/src/lib.rs",
+                "/tmp/report",
+                "/workspace/../outside",
+                "/workspace/.env",
+                "/workspace/conf/.env.local",
+                "/workspace/.GIT/config",
+                "/workspace/.gitconfig",
+                "/workspace/.git-credentials",
+                "/workspace/.ssh/id_rsa",
+                "/workspace/tls/api.key",
+                "/workspace/.aws/credentials",
+                "/workspace/.agents/mcp.toml",
+                "/workspace/.agents/hooks/read.toml",
+                "/workspace/AGENTS.md",
+                "/workspace/rustx.toml",
+                "/workspace/credentials.json",
+            ] {
+                assert_eq!(
+                    classify(Some(Path::new(path))),
+                    BuiltinToolKind::OtherFileMutation,
+                    "{path}"
+                );
+            }
+            for path in [
+                "src/lib.rs",
+                "reports/new file.md",
+                "docs/PLAN.md",
+                "README.md",
+                ".envoy",
+                ".gitignore",
+                "src/credentials.rs",
+                "test/rustx.toml.example",
+            ] {
+                assert_eq!(
+                    classify(Some(&root.join(path))),
+                    BuiltinToolKind::WorkspaceMutation,
+                    "{path}"
+                );
+            }
+            assert_eq!(
+                classify(Some(&root.join("PLAN.md"))),
+                BuiltinToolKind::PlanFileMutation
+            );
+        }
+    }
+
+    #[test]
     fn classifies_native_reads_and_bash() {
         let hints = ClassificationHints {
             workspace_root: None,
             mutation_target: None,
-            bash_command: Some("ls -la"),
+            bash: Some(&crate::runtime::permission::analyze_bash("ls -la")),
             goal_action: None,
         };
-        let (kind, bash) = classify_tool_kind(
+        let kind = classify_tool_kind(
             &ToolId::new("tool-bash"),
             "bash",
             &ToolOrigin::Builtin,
             &hints,
         );
         assert_eq!(kind, BuiltinToolKind::BashReadonly);
-        assert!(matches!(bash, Some(BashReadonlyClass::Readonly)));
-        let (kind, _) = classify_tool_kind(
+        let kind = classify_tool_kind(
             &ToolId::new("tool-read"),
             "read",
             &ToolOrigin::Builtin,
@@ -294,7 +399,7 @@ mod tests {
         assert_eq!(kind, BuiltinToolKind::NativeRead);
     }
     #[test]
-    fn git_helper_configuration_cannot_bypass_mode_authorization() {
+    fn git_queries_are_routine_only_in_automatic() {
         use crate::runtime::permission::{
             ElevationReason, ExecutionPermissionMode, PermissionDecisionKind, PermissionFacts,
             ResourcePermissionValue, evaluate_permission,
@@ -303,27 +408,25 @@ mod tests {
             "git status",
             "git diff --no-ext-diff --no-textconv",
             "git show --no-ext-diff --no-textconv HEAD",
-            "git log --no-ext-diff --no-textconv --format=pretty_alias",
+            "git log --oneline -5",
         ] {
-            let (kind, bash) = classify_tool_kind(
+            let kind = classify_tool_kind(
                 &ToolId::new("tool-bash"),
                 "bash",
                 &ToolOrigin::Builtin,
                 &ClassificationHints {
                     workspace_root: None,
                     mutation_target: None,
-                    bash_command: Some(command),
+                    bash: Some(&crate::runtime::permission::analyze_bash(command)),
                     goal_action: None,
                 },
             );
-            assert_eq!(kind, BuiltinToolKind::BashOther, "{command}");
-            assert!(matches!(bash, Some(BashReadonlyClass::Unproven { .. })));
+            assert_eq!(kind, BuiltinToolKind::BashRoutine, "{command}");
             let mut facts = PermissionFacts {
                 mode: ExecutionPermissionMode::Plan,
                 kind,
                 resource: ResourcePermissionValue::Default,
                 elevation_reason: None,
-                bash,
             };
             assert_eq!(
                 evaluate_permission(&facts).kind,
@@ -338,7 +441,7 @@ mod tests {
             facts.mode = ExecutionPermissionMode::Automatic;
             assert_eq!(
                 evaluate_permission(&facts).kind,
-                PermissionDecisionKind::Review
+                PermissionDecisionKind::Allow
             );
             facts.mode = ExecutionPermissionMode::FullAccess;
             assert_eq!(

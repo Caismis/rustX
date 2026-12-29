@@ -33,10 +33,9 @@ pub(crate) fn inspect(
             continue;
         };
         let arguments = reference.arguments.as_ref().unwrap_or(&Value::Null);
-        let (kind, bash, resource) = match target {
+        let (kind, resource) = match target {
             PlanTarget::PendingMcp(permissions) => (
                 BuiltinToolKind::ExternalOrDelegated,
-                None,
                 permissions.unwrap_or_default().for_mode(mode),
             ),
             PlanTarget::Known(registration) => {
@@ -47,13 +46,18 @@ pub(crate) fn inspect(
                     .and_then(|path| {
                         crate::tools::native::support::interpret_file_path(workspace, path).ok()
                     });
+                let bash = (definition.name == "bash"
+                    && matches!(definition.origin, crate::tools::types::ToolOrigin::Builtin))
+                .then(|| arguments.get("command").and_then(Value::as_str))
+                .flatten()
+                .map(crate::runtime::permission::analyze_bash);
                 let hints = ClassificationHints {
                     workspace_root: Some(workspace),
                     mutation_target: mutation.as_deref(),
-                    bash_command: arguments.get("command").and_then(Value::as_str),
+                    bash: bash.as_ref(),
                     goal_action: arguments.get("action").and_then(Value::as_str),
                 };
-                let (kind, bash) = classify_tool_kind(
+                let kind = classify_tool_kind(
                     &definition.id,
                     &definition.name,
                     &definition.origin,
@@ -70,7 +74,7 @@ pub(crate) fn inspect(
                     mode,
                     resource,
                 );
-                (kind, bash, resource)
+                (kind, resource)
             }
         };
         let decision = evaluate_permission(&PermissionFacts {
@@ -78,7 +82,6 @@ pub(crate) fn inspect(
             kind,
             resource,
             elevation_reason: None,
-            bash,
         });
         if decision.kind != PermissionDecisionKind::Allow {
             let name = reference.chain.join(".");

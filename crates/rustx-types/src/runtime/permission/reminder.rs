@@ -19,9 +19,9 @@ elevation_reason for human approval."
         }
         ApprovalMode::Automatic => {
             "Execution permission mode: automatic. All selected tools remain visible. \
-Plan fast paths stay allowed; other defaults are reviewed by the shared Auxiliary \
-model and may be refused. Use elevation_reason to request human approval after a \
-review denial or reviewer failure."
+Ordinary workspace edits, routine development commands and configured MCP tools \
+normally run directly. Destructive MCP hints require human approval. Other operations \
+may need review. Use elevation_reason to request human approval after a review denial or failure."
                 .to_owned()
         }
         ApprovalMode::FullAccess => {

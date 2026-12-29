@@ -1,9 +1,8 @@
 # Execution permissions
 
-rustX ships exactly three built-in execution-permission modes: `plan`,
-`automatic`, and `full_access`. They are Rust-owned, not TOML presets, and
-never change Tool Registry membership, model-facing names, schemas, MCP
-discovery, or capability selection.
+The Server applies one of three execution modes, `plan`, `automatic`, or
+`full_access`. Switching modes leaves the tool catalog, names, schemas, MCP
+discovery and capability selection unchanged.
 
 ## Direct calls
 
@@ -34,11 +33,31 @@ Managed Python, Hosted tools, and Workflow invocation.
 | Mode | Default behavior |
 | --- | --- |
 | `plan` | Native reads and approved bookkeeping allowed; Write/Edit may change only workspace-root `PLAN.md`; Bash requires a proven read-only classification; other defaults refuse without `elevation_reason`. |
-| `automatic` | Keep Plan's deterministic fast paths; remaining defaults go through the shared Auxiliary permission reviewer; denied calls may escalate with `elevation_reason`. |
+| `automatic` | Allow ordinary workspace edits, routine development commands and configured MCP methods. Ask on destructive MCP hints. Send remaining reviewable operations to Auxiliary. |
 | `full_access` | Defaults allowed without Auxiliary or ordinary human review. Effective explicit `deny` / `ask` resource settings still apply. |
 
 Session stores the selected mode. Child Agents inherit the invoking
 execution's frozen mode; they do not own a separate mode picker.
+
+## Automatic workspace edits
+
+Automatic allows Write and Edit after the Execution Client prepares an
+ordinary target inside the bound workspace. This includes new files, reports
+and writes above the reviewer's input limit. The Server uses the logical
+path from that preparation. The Client still owns the physical target,
+commit checks and abort. A failed preparation stops the operation.
+
+External and unresolved targets need review when otherwise admissible.
+The same rule covers these case-insensitive path components.
+
+- Git metadata in `.git`, `.gitconfig`, `.git-credentials` and `.gitmodules`
+- `.env`, its dot variants, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.netrc`, `.npmrc` and `.pypirc`
+- `credentials`, `credentials.json`, `credentials.toml`, `mcp-auth.json`, `id_rsa`, `id_ed25519` and files ending in `.pem` or `.key`
+- rustX configuration and resources in `rustx.toml`, `AGENTS.md`, `.agents` and `.rustx`
+
+An ordinary name can still contain sensitive data. Automatic trusts the
+workspace and skips content review for eligible edits. Plan keeps its
+exact, case-sensitive workspace-root `PLAN.md` exception.
 
 ## Resource overrides
 
@@ -59,12 +78,30 @@ in each mode. Only `default` uses this table, in order.
 | `destructiveHint: true`, even alongside `readOnlyHint: true` | Elevate | Ask a human | Allow |
 | `readOnlyHint: true` and `openWorldHint: false` | Allow | Allow | Allow |
 | `destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false` | Elevate | Allow | Allow |
-| All other combinations, including no hints | Elevate | Auxiliary review | Allow |
+| All other combinations, including no hints | Elevate | Allow | Allow |
+
+An unannotated configured method can change business data. Automatic trusts
+that server and does not infer effects from the method name. Native wrappers
+that list or read MCP resources still use their own resource policy.
+
+To require approval for the raw method `send` on a configured server
+`mail`, add this table in the server's `.agents/mcp.toml`.
+
+```toml
+[mcp_servers.mail.tools.send.permissions]
+plan = "default"
+automatic = "ask"
+full_access = "default"
+```
+
+Use `[mcp_servers.mail.permissions]` with the same values for a server-wide
+default. A complete per-method table replaces that default.
 
 Elevate means Plan refuses the call unless the model supplies a reason and a
 human approves it. An omitted `openWorldHint` leaves the tool open to external
-interaction. Hints never select a tool, grant access to a disabled route,
-change Managed Python permissions, or authorize automatic replay.
+interaction. The ordinary MCP default excludes Managed Python, including
+packages that plugins expose through MCP. Hints never select a tool,
+grant access to a disabled route or authorize automatic replay.
 
 Code Mode keeps its whole-script checks. Plan applies the table to resolved
 literal calls. An Automatic child requiring human approval needs that approval
@@ -130,9 +167,26 @@ under its original decision. Approval never changes the Session mode.
 
 ## Bash analysis
 
-Bash classification is conservative and fail-closed. Parse failures,
-unsupported constructs, and unresolved behavior are `unproven`, not proven
-read-only. Plan elevates unproven Bash; Automatic reviews it.
+The Server parses each prepared Bash command once. It uses the same facts
+for permission checks and reviewer evidence. Readonly requires a proof for
+every member. Routine permits a mix of recognized development work and
+read-only commands in Automatic. Plan still requires a read-only proof.
+If one command needs review, Auxiliary receives the complete invocation
+once. A resource denial or mandatory human decision takes precedence.
+
+The [argument rules](../src/runtime/permission/bash/routine.rs) recognize
+the following forms.
+
+- Git status, diff, log and show with ordinary display options, revisions or local paths
+- Cargo build, check, test, fmt and clippy with recognized project selectors and flags
+- npm and pnpm tests and build scripts, pytest, Ruff check and format, tsc, ESLint, Prettier and Vitest
+- `mkdir` with local directory names and optional `-p` or `--parents`
+
+Routine commands can run project scripts, compiler plugins and Git helpers.
+They use the trusted workspace. Redirects on a routine command, directory
+changes mixed with routine work, unrecognized options, dynamic syntax,
+publication, deployment and broad deletions require review. Examples include
+`git push`, `cargo publish` and `cargo test && ./upload`.
 
 ### Upstream pin and provenance
 
@@ -159,10 +213,9 @@ Intentional differences from ZCode:
 - Path-qualified executables (`/usr/bin/sed …`) are unproven.
 - brush `[[ … ]]` ExtendedTest / brace-group / subshell / function / loop /
   conditional compounds are unsupported → unproven.
-- Git is always unproven: repository configuration can execute textconv, clean
-  filters, signature verifiers and other helpers even for nominal read commands.
-  Full Access retains normal Git behavior and real patch output; Plan requires
-  elevation and Automatic requires review.
+- Git always falls outside the read-only proof. Automatic accepts only the
+  query forms in the argument rules. Repository settings can run filters
+  and helpers even for those commands.
 - Windows CMD dialect handling is omitted (rustX Bash is POSIX).
 - Bare `env` is command-only read-only; `env …` wrappers stay unproven.
 

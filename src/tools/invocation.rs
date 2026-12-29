@@ -97,9 +97,9 @@ pub(crate) fn resource_permission(
     mode: crate::runtime::permission::ExecutionPermissionMode,
 ) -> crate::runtime::permission::ResourcePermissionValue {
     use crate::runtime::permission::ResourcePermissionValue::{Ask, Deny};
-    let mut permission_arguments = prepared.invocation.arguments.clone();
+    let mut permission_arguments = std::borrow::Cow::Borrowed(&prepared.invocation.arguments);
     if prepared.invocation.tool_name == crate::tools::native::SUBAGENT_TOOL_NAME
-        && let Some(object) = permission_arguments.as_object_mut()
+        && let Some(object) = permission_arguments.to_mut().as_object_mut()
     {
         object
             .entry("profile")
@@ -108,7 +108,7 @@ pub(crate) fn resource_permission(
     if prepared.invocation.tool_name == crate::tools::native::agents::NAMES[1]
         && let Some(target) = &prepared.agent_target
         && let Some(name) = subagent.and_then(|context| context.named_agent_for_id(&target.agent))
-        && let Some(object) = permission_arguments.as_object_mut()
+        && let Some(object) = permission_arguments.to_mut().as_object_mut()
     {
         object.insert("profile".into(), serde_json::Value::String(name));
     }

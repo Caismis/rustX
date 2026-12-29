@@ -68,13 +68,12 @@ fn recall_tools_classify_as_native_read_without_elevation() {
     let hints = ClassificationHints {
         workspace_root: None,
         mutation_target: None,
-        bash_command: None,
+        bash: None,
         goal_action: None,
     };
     for def in defs {
-        let (kind, bash) = classify_tool_kind(&def.id, &def.name, &def.origin, &hints);
+        let kind = classify_tool_kind(&def.id, &def.name, &def.origin, &hints);
         assert_eq!(kind, BuiltinToolKind::NativeRead, "{}", def.name);
-        assert!(bash.is_none());
         assert!(!supports_elevation(&def), "{}", def.name);
         assert!(def.input_schema.get("properties").is_some());
 
@@ -88,7 +87,6 @@ fn recall_tools_classify_as_native_read_without_elevation() {
                 kind,
                 resource: ResourcePermissionValue::Default,
                 elevation_reason: None,
-                bash: None,
             });
             assert_eq!(
                 allow.kind,
@@ -102,7 +100,6 @@ fn recall_tools_classify_as_native_read_without_elevation() {
                 kind,
                 resource: ResourcePermissionValue::Deny,
                 elevation_reason: ElevationReason::new("attempt override"),
-                bash: None,
             });
             assert_eq!(
                 deny.kind,

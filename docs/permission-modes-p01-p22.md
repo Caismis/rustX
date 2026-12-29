@@ -1,16 +1,19 @@
 # Permission modes — P01–P22 evidence map (Issue #544)
 
-Living map of acceptance proofs against tip tests. Gaps are explicit; do not
-treat an empty cell as covered. Tip under verification: PR #550 / #546 head.
+The [Automatic dispatch tests](../tests/scripted/agent/automatic.rs) count
+executor starts, Auxiliary calls and human requests for 100 invocations per
+operation. They verify Write and Edit on disk through the Execution Client
+and use counting executors for Bash and MCP. The [permission rules](permission-modes.md)
+list the trusted defaults. The table records additional coverage and remaining gaps.
 
 | ID | Requirement (short) | Evidence today | Gap |
 | --- | --- | --- | --- |
 | P01 | Built-in + external origin matrix | `src/runtime/permission/{matrix,classify,decision}.rs` unit tests; lifecycle Plan / Automatic / Full Access paths in `tests/scripted/agent/lifecycle.rs` | Not every external origin has a dedicated scripted matrix case |
 | P02 | Mode change keeps tool set/schema | Mode reminders + schema decoration in `src/tools/schema.rs`; protocol `ExecutionPermissionMode` | Dedicated “same catalog across modes” conformance case thin |
-| P03 | Deny/Ask/Allow/Default precedence | `src/runtime/permission/{resource,decision}.rs` (hard deny survives Full Access + elevation) | Cross-origin Ask/Allow matrix suite incomplete |
+| P03 | Deny/Ask/Allow/Default precedence | `crates/rustx-types/src/runtime/permission/resource.rs`, `matrix::tests::mcp_annotations_change_only_mode_defaults` and the Automatic dispatch tests | Cross-origin Ask/Allow matrix suite incomplete |
 | P04 | Workspace shadows Global resource | Runtime composition + MCP binding tests under `src/local_runtime/` | UI visibility covered in Web; TUI still mode-only |
-| P05 | `PLAN.md` exact target | `classify::is_workspace_plan_file` unit tests | Symlink/ancestor replacement boundary cases thin |
-| P06 | ZCode Bash AST/argv corpus | `src/runtime/permission/bash/` (brush-parser AST + ZCode@b95ebaffe flag/callback tables); unit tests in `bash/mod.rs`; pin/license in `docs/permission-modes.md` | Corpus breadth vs upstream still thinner than ZCode's full suite |
+| P05 | `PLAN.md` exact target | `only_bound_ordinary_workspace_targets_skip_automatic_review`, exact PLAN tests and `a_leaf_replaced_between_prepare_and_commit_is_rejected_at_the_target` in the Execution Client | Physical identity remains Client-owned |
+| P06 | ZCode Bash AST/argv corpus | `src/runtime/permission/bash/` (brush-parser AST + ZCode@b95ebaffe flag/callback tables); Readonly, Routine and excluded arguments in `bash/mod.rs`, complete-command review in `automatic.rs`; pin/license in `docs/permission-modes.md` | Corpus breadth vs upstream still thinner than ZCode's full suite |
 | P07 | Complex MCP schema / elevation strip | Schema elevation strip + decoration in `src/tools/schema.rs`; executor prepare strips before business validate | MCP composition/cardinality corpus incomplete |
 | P08 | Reviewer allow/deny/timeout/cancel | `src/runtime/permission/review.rs` + lifecycle Automatic paths | Broader malformed/truncation matrix thin |
 | P09 | Human multi-client races | Interaction coordinator / lifecycle Ask tests | Cross-client race suite incomplete |
@@ -26,6 +29,4 @@ treat an empty cell as covered. Tip under verification: PR #550 / #546 head.
 | P19 | No Agent Status dependence | Reminder path independent of status extension; child resume inherits mode | Explicit Status-disabled reminder case thin |
 | P20 | Process death / reconstruction | `tests/boundary/durable/process_death/` Plan Ask + Full Access fixtures | Archive/reconstruction under broader grant denial case thin |
 | P21 | WebUI / TUI / protocol | Web `PermissionSelect` + MCP `ResourcePermissionSet` editor; TUI `/settings … approval`; protocol v79+ | TUI lacks interactive MCP three-mode editor (TOML/Web carry authoring) |
-| P22 | Self-edit / injection / credentials / unattended Ask | Hard deny non-elevatable; review treats tool args as untrusted; unattended Ask fails closed (no silent Allow) | Dedicated self-authorization / credential non-disclosure suite thin |
-
-Update again only if FULL CI on the final tip changes the evidence surface (including Merge verification).
+| P22 | Self-edit / injection / credentials / unattended Ask | Hard deny non-elevatable; review treats tool args as untrusted; unattended Ask fails closed (no silent Allow) | Sensitive paths have positive and negative fixtures. Ordinary files receive no secret scan |

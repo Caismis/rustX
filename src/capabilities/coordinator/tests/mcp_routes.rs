@@ -528,6 +528,34 @@ async fn missing_exact_name_blocks_admission_or_first_use_without_partial_dispat
     }
 }
 
+async fn check_plugin_python_default(
+    entry: &ToolRegistration,
+    binding: &crate::tools::mcp::McpServerBinding,
+    runtime: &ConversationToolRuntime,
+    peer: &PeerServer,
+) {
+    let mut python = binding.clone();
+    python.transport = crate::tools::mcp::McpTransportConfig::PluginPython;
+    let managed = crate::tools::mcp::with_binding_permissions(
+        entry.definition.clone(),
+        entry.executor.clone(),
+        &python,
+    );
+    let call = request(
+        managed.definition.id.clone(),
+        managed.definition.name.clone(),
+        json!({}),
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register_registration(managed).unwrap();
+    let before = peer.calls().len();
+    assert!(matches!(
+        direct_call(&registry, runtime, &call, ApprovalMode::Automatic).await,
+        ToolExecutionStatus::Denied { .. }
+    ));
+    assert_eq!(peer.calls().len(), before);
+}
+
 async fn check_permissions(
     runtime: &ConversationToolRuntime,
     registry: &ToolRegistry,
@@ -556,7 +584,7 @@ async fn check_permissions(
             assert_eq!(resource_permission(prepared, None, mode), permission);
             let allowed = permission == ResourcePermissionValue::Allow
                 || (permission == ResourcePermissionValue::Default
-                    && mode == ApprovalMode::FullAccess);
+                    && matches!(mode, ApprovalMode::Automatic | ApprovalMode::FullAccess));
             let before = peer.calls().len();
             let status = direct_call(registry, runtime, &direct, mode).await;
             if allowed {
@@ -623,6 +651,7 @@ fn permission_matrix() -> (
 
 #[tokio::test]
 async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_reset() {
+    use ApprovalMode::{Automatic, FullAccess, Plan};
     use ResourcePermissionValue::Deny;
     let standalone = PeerServer::start(RAW_TOOL).await;
     let plugin = PeerServer::start(RAW_TOOL).await;
@@ -660,13 +689,10 @@ async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_res
                 permissions.insert(RAW_TOOL.into(), policy);
             }
         }
-        for lazy in [false, true] {
+        for exposure in [SourceExposure::Direct, SourceExposure::CodeMode] {
+            let lazy = exposure == SourceExposure::CodeMode;
             for policy in inputs.agent_activation.profile.tools.sources.values_mut() {
-                policy.exposure = if lazy {
-                    SourceExposure::CodeMode
-                } else {
-                    SourceExposure::Direct
-                };
+                policy.exposure = exposure;
             }
             select(&mut inputs, CodeMode::Hybrid);
             let candidate = owner
@@ -686,13 +712,9 @@ async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_res
                     format!("mcp__{id}")
                 };
                 let path = [namespace, RAW_TOOL.into()];
-                if let Some(mode) = [
-                    ApprovalMode::Plan,
-                    ApprovalMode::Automatic,
-                    ApprovalMode::FullAccess,
-                ]
-                .into_iter()
-                .find(|mode| policy.for_mode(*mode) == Deny)
+                if let Some(mode) = [Plan, Automatic, FullAccess]
+                    .into_iter()
+                    .find(|mode| policy.for_mode(*mode) == Deny)
                 {
                     Arc::make_mut(&mut snapshot).permission_mode = mode;
                     let denied = owner.build_code_directory(&snapshot);
@@ -702,13 +724,18 @@ async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_res
                     );
                 }
                 Arc::make_mut(&mut snapshot).permission_mode = if policy.automatic == Deny {
-                    ApprovalMode::Plan
+                    Plan
                 } else {
-                    ApprovalMode::Automatic
+                    Automatic
                 };
                 let directory = owner.build_code_directory(&snapshot);
                 let (entry, _) = directory.resolve(&path, &cancellation).await.unwrap();
                 assert_eq!(entry.definition.id, ToolId::new(mcp_tool_id(id, RAW_TOOL)));
+                if id == &plugin_id && policy.automatic == ResourcePermissionValue::Default && !lazy
+                {
+                    check_plugin_python_default(&entry, &inputs.mcp_servers[id], &runtime, peer)
+                        .await;
+                }
                 check_permissions(
                     &runtime,
                     snapshot.tool_registry(),

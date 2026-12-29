@@ -342,6 +342,10 @@ pub(super) async fn invoke(
         services.lifecycle.approval_mode(),
     );
     let view = crate::agent::PreToolView {
+        bash_analysis: prepared
+            .bash_analysis
+            .as_deref()
+            .filter(|_| options.code_review.is_none()),
         script_capabilities: None,
         task: services.task.as_deref(),
         conversation_id: runtime.conversation_id(),

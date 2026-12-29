@@ -498,7 +498,6 @@ mod tests {
                     kind: BuiltinToolKind::ExternalOrDelegated,
                     resource: agent_entry_permission(Some(request), profile, mode).unwrap(),
                     elevation_reason: None,
-                    bash: None,
                 })
                 .kind
             };

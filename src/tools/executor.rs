@@ -713,6 +713,7 @@ pub struct PreparedInvocation {
     /// held through execute/commit. Absent for non-mutation tools.
     pub mutation_target: Option<crate::tools::native::support::BoundMutationTarget>,
     pub(crate) agent_target: Option<crate::runtime::subagent::BoundAgentTarget>,
+    pub(crate) bash_analysis: Option<Arc<crate::runtime::permission::BashAnalysis>>,
 }
 
 /// The immutable validating tool registry of one attempt's capability set.
@@ -1371,7 +1372,17 @@ impl ToolRegistry {
             resource_permission_targets: entry.resource_permission_targets.clone(),
             mutation_target: None,
             agent_target: None,
+            bash_analysis: None,
         };
+        if crate::tools::invocation::is_native_bash(&prepared) {
+            prepared.bash_analysis = prepared
+                .invocation
+                .arguments
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .map(crate::runtime::permission::analyze_bash)
+                .map(Arc::new);
+        }
         if !matches!(
             prepared.invocation.id,
             crate::tools::types::ToolInvocationId::Workflow { .. }

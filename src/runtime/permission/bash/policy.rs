@@ -8,29 +8,31 @@ use super::direct::{evaluate_direct_readonly_argv, is_find_write_option};
 use super::flags_walk::is_argv_allowed_by_policy;
 use super::io::{
     are_env_assignments_allowed, are_redirects_allowed, argv_contains_dev_tcp_udp,
-    is_unsafe_windows_unc_path, strip_safe_command_wrappers,
+    is_unsafe_windows_unc_path,
 };
 use super::types::BashCommandInvocation;
 
 #[must_use]
-pub fn evaluate_bash_readonly_policy(command: &BashCommandInvocation) -> Option<bool> {
+pub fn evaluate_bash_readonly_policy(
+    command: &BashCommandInvocation,
+    argv: &[String],
+) -> Option<bool> {
     if !are_env_assignments_allowed(command) || !are_redirects_allowed(command) {
         return Some(false);
     }
-    let argv = strip_safe_command_wrappers(&command.argv);
     if argv.is_empty() {
         return Some(false);
     }
-    if argv.iter().any(|a| is_unsafe_windows_unc_path(a)) || argv_contains_dev_tcp_udp(&argv) {
+    if argv.iter().any(|a| is_unsafe_windows_unc_path(a)) || argv_contains_dev_tcp_udp(argv) {
         return Some(false);
     }
     if argv[0].contains('/') {
         return None;
     }
-    if let Some(direct) = evaluate_direct_readonly_argv(&argv) {
+    if let Some(direct) = evaluate_direct_readonly_argv(argv) {
         return Some(direct);
     }
-    if let Some(prefix) = evaluate_prefix(&argv) {
+    if let Some(prefix) = evaluate_prefix(argv) {
         return Some(prefix);
     }
     if READONLY_ALLOW_ANY_ARG_COMMANDS.contains(argv[0].as_str()) {
@@ -45,27 +47,17 @@ pub fn evaluate_bash_readonly_policy(command: &BashCommandInvocation) -> Option<
             return Some(false);
         }
     }
-    Some(is_argv_allowed_by_policy(&argv, policy, &argv[0], 1))
+    Some(is_argv_allowed_by_policy(argv, policy, &argv[0], 1))
 }
 
 #[must_use]
-pub fn has_known_bash_write_option(command: &BashCommandInvocation) -> bool {
-    let argv = strip_safe_command_wrappers(&command.argv);
+pub fn has_known_bash_write_option(argv: &[String]) -> bool {
     match argv.first().map(String::as_str) {
         Some("sed") => argv.iter().any(|w| is_sed_in_place_option(w)),
         Some("find") => argv.iter().any(|w| is_find_write_option(w)),
-        Some("tree") => tree_output(&argv),
+        Some("tree") => tree_output(argv),
         _ => false,
     }
-}
-
-#[must_use]
-pub fn analysis_contains_git(commands: &[BashCommandInvocation]) -> bool {
-    commands.iter().any(|command| {
-        strip_safe_command_wrappers(&command.argv)
-            .first()
-            .is_some_and(|name| name == "git")
-    })
 }
 
 fn evaluate_prefix(argv: &[String]) -> Option<bool> {

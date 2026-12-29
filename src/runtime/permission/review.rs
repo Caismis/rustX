@@ -234,7 +234,7 @@ struct ReviewFacts<'a> {
 #[derive(serde::Serialize)]
 struct NativeFindings<'a> {
     matrix_reason: &'a str,
-    bash_analysis: Option<super::BashReadonlyAnalysis>,
+    bash_analysis: Option<&'a super::BashAnalysis>,
 }
 
 #[derive(serde::Serialize)]
@@ -256,22 +256,12 @@ Return exactly one JSON object with properties decision (allow|deny) and explana
 native_facts_json: ";
 
 fn build_prompt(view: &PreToolView<'_>, matrix_reason: &str) -> Result<String, String> {
-    let bash_analysis = (view.origin == &crate::tools::types::ToolOrigin::Builtin
-        && view.tool_name == "bash")
-        .then(|| {
-            crate::runtime::permission::analyze_bash_readonly(
-                view.arguments
-                    .get("command")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or(""),
-            )
-        });
     let facts = ReviewFacts {
         task_evidence: view.task,
         script_capabilities: view.script_capabilities,
         native_findings: NativeFindings {
             matrix_reason,
-            bash_analysis,
+            bash_analysis: view.bash_analysis,
         },
         invocation: ReviewInvocation {
             tool_name: view.tool_name,
@@ -650,6 +640,7 @@ mod tests {
         let tool_id = crate::runtime::identity::ToolId::new("tool-bash");
         let origin = crate::tools::types::ToolOrigin::Builtin;
         let view = crate::agent::lifecycle::PreToolView {
+            bash_analysis: None,
             script_capabilities: None,
             task: None,
             conversation_id: &conversation_id,
@@ -816,6 +807,7 @@ mod tests {
         mutation_target: Option<&'a std::path::Path>,
     ) -> crate::agent::lifecycle::PreToolView<'a> {
         crate::agent::lifecycle::PreToolView {
+            bash_analysis: None,
             script_capabilities: None,
             task: None,
             conversation_id,
@@ -946,6 +938,8 @@ mod tests {
             &arguments,
             None,
         );
+        let analysis = super::super::analyze_bash(arguments["command"].as_str().unwrap());
+        view.bash_analysis = Some(&analysis);
         assert!(complete_review_prompt(&view, "review").is_err());
         view.task = Some(&task);
         let prompt = complete_review_prompt(&view, "review").unwrap();
