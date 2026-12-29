@@ -771,9 +771,6 @@ async fn session_creation_admits_the_selected_workspace_before_any_repair() {
                 "{overlap}"
             );
             assert!(!root.join("configuration-backups").exists(), "{overlap}");
-            let mut found = files_containing(&selected, SENTINEL.as_bytes());
-            found.sort();
-            assert_eq!(found, sentinel_files, "{overlap}");
             assert!(
                 f.manager
                     .source_repairs()
@@ -807,9 +804,12 @@ async fn session_creation_admits_the_selected_workspace_before_any_repair() {
                 before,
                 "{overlap}"
             );
-            std::fs::remove_file(&workspace_file).unwrap();
             drop(runtime);
             f.close().await;
+            let mut found = files_containing(&selected, SENTINEL.as_bytes());
+            found.sort();
+            assert_eq!(found, sentinel_files, "{overlap}");
+            std::fs::remove_file(&workspace_file).unwrap();
         })
         .await;
     }

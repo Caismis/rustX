@@ -35,6 +35,7 @@ def baseline(root):
     # All arms start from the same production code and lockfiles.
     suites = [
         '.github', '.agents', 'docs/verification', 'test-support', 'tests', 'tui/test',
+        ':!tests/scripted/app_server/source_repair.rs',
         'examples/check_test_lanes.rs',
         'web-console/test/e2e/client-properties.spec.ts', 'web-console/test/file-observation-feed.test.ts',
         'web-console/test/projection-delta.test.ts', 'web-console/test/settings.test.tsx',
