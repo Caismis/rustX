@@ -26,6 +26,8 @@ pub mod runtime;
 pub mod runtime_client;
 pub mod scheduler;
 pub mod session_archive;
+#[cfg(feature = "issue-387-profile")]
+mod session_cost;
 pub mod skills;
 pub mod toml_authoring {
     pub use rustx_types::toml_authoring::*;

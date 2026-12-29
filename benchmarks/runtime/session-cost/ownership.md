@@ -1,0 +1,21 @@
+# Multi-session ownership
+
+Each row names the owner that must answer a read or decide a write. A
+display update can advertise a change without granting access to its source.
+
+| Fact | Authority and identity | Commit and reader | Invalidation and restart |
+| --- | --- | --- | --- |
+| Committed history | SQLite lineage and entry or ledger position in the original conversation, scoped to the selected branch prefix | The committing transaction fixes the prefix. History and trace readers resolve the authorized branch before reading an occurrence and block. | A new entry leaves old bytes intact. Recheck access and existence on a new request. Rebuild pages from the store. |
+| Submitted input | Durable submission identity and exact payload | Admission records the original result. Retry and recovery consult the same submission. | Reconcile a lost reply by identity. A different payload cannot take over an accepted ID. |
+| Questionnaire | Native pending wait and its original invocation | The native questionnaire transaction selects one decision. The client reads a bounded header and the specific body. | Retire that body's controls on settlement or replacement. Reopen the original executable wait from durable state. |
+| Effects | Native execution owner, task and recorded outcome | Authorize each actual invocation. Persist effect intent before dispatch and record the outcome at settlement. | Detach changes no execution. Restart checks the saved and current replay policy. An audit row cannot authorize another execution. |
+| Attention | Current thread status and session directory | The residency owner publishes changes for the affected identity. The directory reader refreshes after a gap. | Retirement ends the old observer. A delayed result must match the current instance. |
+| Navigation | User selection, draft, reading anchor and pin | The client stores navigation independently of runtime ownership. | Losing a registration discards its display. Keep drafts and pending actions within the same authority. |
+| Live display | Current authorized branch, runtime incarnation and stream | Register and capture coherently. A viewer can read the current bounded view and exact stream ranges. | Replace obsolete progress. Rejoin from the current state after a gap. Retire superseded streams and preserve committed history. |
+
+At the #765 baseline, live page admission still checks display retention,
+the Web client stores one deferred interaction body, inactive controllers
+can survive an eviction, and each status observer follows the registry.
+The owning issues are #775, #776, #780, #781 and #777. Issue #778 covers
+durable acceptance and recovery. The [baseline](baseline.md) records the
+observable failures before those changes.

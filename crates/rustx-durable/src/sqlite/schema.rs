@@ -505,6 +505,8 @@ pub(super) fn open_readonly_wal_connection(
         })?;
     #[cfg(any(test, feature = "test-hooks"))]
     super::commit_counter::install(&connection, path);
+    #[cfg(feature = "issue-387-profile")]
+    super::session_profile::observe(&connection);
     connection
         .set_db_config(
             rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
@@ -871,6 +873,8 @@ impl SqliteConversationStore {
         })?;
         #[cfg(any(test, feature = "test-hooks"))]
         super::commit_counter::install(&connection, path);
+        #[cfg(feature = "issue-387-profile")]
+        super::session_profile::observe(&connection);
         connection
             .set_db_config(
                 rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
@@ -940,6 +944,8 @@ impl SqliteConversationStore {
         })?;
         #[cfg(any(test, feature = "test-hooks"))]
         super::commit_counter::install(&connection, path);
+        #[cfg(feature = "issue-387-profile")]
+        super::session_profile::observe(&connection);
         connection
             .set_db_config(
                 rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,

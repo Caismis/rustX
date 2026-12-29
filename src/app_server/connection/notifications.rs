@@ -385,6 +385,9 @@ impl AppServerConnection {
                 .values()
                 .cloned()
                 .collect();
+            #[cfg(feature = "issue-387-profile")]
+            crate::session_cost::ROUTES
+                .fetch_add(routes.len(), std::sync::atomic::Ordering::Relaxed);
             if routes.is_empty() {
                 tokio::select! {
                     status=self.next_thread_status()=>return level_notification(status),

@@ -97,6 +97,8 @@ impl Writer {
             .name("rustx-session-writer".into())
             .spawn(move || run(&receive))
             .map_err(|error| storage(format!("start Session writer: {error}")))?;
+        #[cfg(feature = "issue-387-profile")]
+        super::session_profile::writer_started();
         let writer = Arc::new(Self { queue });
         writers.insert(path, Arc::downgrade(&writer));
         Ok(writer)
@@ -145,6 +147,8 @@ impl Writer {
             });
             (decision, reply)
         });
+        #[cfg(feature = "issue-387-profile")]
+        let _pending = super::session_profile::PendingWrite::begin();
         self.queue
             .send(Batch {
                 store,

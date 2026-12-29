@@ -346,6 +346,8 @@ const BUSY_TIMEOUT_MS: i32 = 5000;
 /// `busy_timeout`, but each sleep is a [`blocking_wait`]. `count` is the
 /// number of earlier invocations for this lock attempt.
 fn writer_busy(count: i32) -> bool {
+    #[cfg(feature = "issue-387-profile")]
+    session_profile::BUSY.fetch_add(1, Ordering::Relaxed);
     let Some(delay) = writer_busy_delay(count) else {
         return false;
     };
@@ -1285,6 +1287,8 @@ pub mod schema;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod schema;
 mod script;
+#[cfg(feature = "issue-387-profile")]
+pub mod session_profile;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod start_probe;
 #[cfg(any(test, feature = "test-hooks"))]

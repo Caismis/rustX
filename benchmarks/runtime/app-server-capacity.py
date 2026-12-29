@@ -19,8 +19,8 @@ import sys
 import time
 import urllib.request
 
-import websockets
 
+from session_cost import SessionCost, environment
 from turn_growth_oracle import PERMISSION_REMINDER, text_content
 
 REPO = Path(__file__).resolve().parents[2]
@@ -68,37 +68,40 @@ def retained_files(root):
     return result
 
 
-def effects(value):
-    if isinstance(value, dict):
-        if value.get('type') == 'attempt_settled':
-            yield value
-        else:
-            for child in value.values():
-                yield from effects(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from effects(child)
+def events(event):
+    if event['type'] in ('projection_transition', 'projection_delta'):
+        for nested in event['events']:
+            yield from events(nested)
+    else:
+        yield event
+
+
+class ObservationFailure(AssertionError):
+    pass
 
 
 class Client:
-    def __init__(self, ws, path):
+    def __init__(self, ws, path, cost):
+        self.cost = cost
+        self.first_output = {}
+        self.output_ready = collections.defaultdict(asyncio.Event)
         self.ws, self.path = ws, path
         self.sequence = 0
         self.pending = {}
         self.settled = collections.defaultdict(asyncio.Queue)
-        self.notifications = collections.Counter()
         self.ordinary = asyncio.Semaphore(6)
         self.metadata = asyncio.Semaphore(2)
         self.control = asyncio.Semaphore(2)
         self.task = asyncio.create_task(self.read())
 
     @classmethod
-    async def open(cls, endpoint, path):
+    async def open(cls, endpoint, path, cost):
+        import websockets
         bearer = base64.urlsafe_b64encode(TOKEN.encode()).decode().rstrip('=')
         ws = await websockets.connect(endpoint,
                                       subprotocols=[f'rustx.app-server.v{PROTOCOL_VERSION}', 'rustx-token.' + bearer],
                                       compression=None, max_size=1048576, max_queue=32)
-        self = cls(ws, path)
+        self = cls(ws, path, cost)
         initialized = await self.call('initialize', {
             'protocol_version': PROTOCOL_VERSION, 'client': {'name': 'capacity', 'version': '1'},
             'presentation': {'images': False, 'questionnaires': False, 'reviews': False}})
@@ -111,40 +114,64 @@ class Client:
                 async for raw in self.ws:
                     value = json.loads(raw)
                     if 'id' in value:
-                        log.write(json.dumps({'id': value['id'], 'error': value.get('error')}) + '\n')
-                        future = self.pending.pop(value['id'])
+                        future, method, start, sent = self.pending.pop(value['id'])
+                        self.cost.call(method, self.path.stem, start, sent, len(raw.encode()), value.get('error'))
+                        log.write(json.dumps({'id': value['id'], 'method': method, 'ok': 'error' not in value}) + '\n')
                         future.set_result(value)
                     else:
                         method = value['method']
-                        self.notifications[method] += 1
+                        self.cost.deliveries[method] += 1
+                        self.cost.notifications['frames'] += 1
+                        self.cost.notifications['bytes'] += len(raw.encode())
                         if method == 'session/event':
                             params = value['params']
-                            for terminal in effects(params['event']):
-                                self.settled[params['target']['conversation_id']].put_nowait(terminal)
+                            conversation = params['target']['conversation_id']
+                            for event in events(params['event']):
+                                if (event['type'] == 'block_content_advanced'
+                                        or event['type'] == 'message_committed' and event['message']['role'] == 'assistant'):
+                                    self.first_output.setdefault(conversation, time.monotonic_ns())
+                                    self.output_ready[conversation].set()
+                                elif event['type'] == 'attempt_settled':
+                                    self.settled[conversation].put_nowait(event)
                         elif method in ['session/observationUnavailable', 'session/resyncRequired']:
-                            raise AssertionError(value)
+                            if not self.pending:
+                                self.cost.call(method, self.path.stem, time.monotonic_ns(), 0, 0,
+                                               {'data': {'kind': 'observation_failure'}})
+                            raise ObservationFailure(method)
+            if self.pending:
+                raise ConnectionError("App Server disconnected")
         except BaseException as error:
-            for future in self.pending.values():
+            for future, *_ in self.pending.values():
                 if not future.done():
                     future.set_exception(error)
             if not isinstance(error, asyncio.CancelledError):
                 raise
 
-    async def call(self, method, params, *, allow_unavailable=False):
+    async def call(self, method, params, *, allow_unavailable=False, measure_expiry=False):
         lane = (self.control if method in ['turn/interrupt', 'session/detach']
                 else self.metadata if method == 'thread/read' else self.ordinary)
         async with lane:
             self.sequence += 1
             identity = self.sequence
             future = asyncio.get_running_loop().create_future()
-            self.pending[identity] = future
-            await self.ws.send(json.dumps({'jsonrpc': '2.0', 'id': identity,
-                                           'method': method, 'params': params}))
-            value = await asyncio.wait_for(future, 60)
+            raw = json.dumps({'jsonrpc': '2.0', 'id': identity, 'method': method, 'params': params})
+            self.pending[identity] = future, method, time.monotonic_ns(), len(raw.encode())
+            self.cost.peak_pending = max(self.cost.peak_pending, len(self.pending))
+            try:
+                await self.ws.send(raw)
+                value = await asyncio.wait_for(future, 60)
+            except BaseException as error:
+                if pending := self.pending.pop(identity, None):
+                    reason = str(error) if isinstance(error, ObservationFailure) else type(error).__name__
+                    self.cost.call(method, self.path.stem, pending[2], pending[3], 0, {'data': {'kind': reason}})
+                raise
             if (allow_unavailable and value.get('error', {}).get('data', {}).get('kind')
                     == 'observation_unavailable'):
                 return None
-            assert 'error' not in value, value
+            if measure_expiry and value.get('error', {}).get('data', {}).get('kind') == 'read_cut_expired':
+                return None
+            if error := value.get('error'):
+                raise AssertionError((method, (error.get('data') or {}).get('kind', 'rpc_error')))
             return value['result']
 
     async def close(self):
@@ -153,18 +180,21 @@ class Client:
 
 
 async def main(a):
+    import websockets
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
+    cost = SessionCost(out / 'session-cost.json')
     os.sched_setaffinity(0, [2, 8])
     assert subprocess.run(['pgrep', '-x', 'rustc'], capture_output=True).returncode != 0, 'compiler overlap'
     provider_sources = subprocess.check_output(
         ['git', 'ls-files', '--', 'test-support/fake-provider'], cwd=REPO, text=True).splitlines()
     inputs = {str(path.relative_to(REPO)): hashlib.sha256(path.read_bytes()).hexdigest()
               for path in [Path(__file__), Path(__file__).with_name('app-server-capacity-provider.py'),
-                           Path(__file__).with_name('turn_growth_oracle.py'),
+                           Path(__file__).with_name('turn_growth_oracle.py'), Path(__file__).with_name('session_cost.py'),
                            *(REPO / name for name in provider_sources)] if path.is_file()}
     write(out / 'identity.json', {
-        'binary': str(a.binary.resolve()),
+        'binary': str(a.binary.resolve()), 'environment': environment(), 'read_samples': a.read_samples, 'hold_read': a.hold_read,
+        'retention_profile': a.retention_profile,
         'sha256': hashlib.sha256(a.binary.read_bytes()).hexdigest(),
         'websockets': websockets.__version__, 'affinity': sorted(os.sched_getaffinity(0)),
         'sessions': a.sessions, 'history_turns': a.history, 'widths': a.widths,
@@ -244,6 +274,10 @@ shutdown_deadline_seconds = 30
         token.write_text(TOKEN)
         token.chmod(0o600)
         server_env = os.environ | {'RUSTX_CAPACITY_KEY': 'fixture', 'TOKIO_WORKER_THREADS': '4'}
+        server_env.pop('RUSTX_RETENTION_PROFILE', None)
+        profile = out / 'retention.json'
+        if a.retention_profile:
+            server_env['RUSTX_RETENTION_PROFILE'] = str(profile)
         if a.cpu_profiler:
             server_env.update(LD_PRELOAD=str(a.cpu_profiler.resolve()),
                               CPUPROFILE=str(out / 'active.cpu'),
@@ -274,15 +308,19 @@ shutdown_deadline_seconds = 30
             async for line in process.stderr:
                 stderr_log.write(line.decode())
         draining = asyncio.create_task(drain())
-        client = await Client.open(endpoint, out / 'client.log')
+        client = await Client.open(endpoint, out / 'client.log', cost)
         clients.append(client)
 
         async def sample(name):
+            if a.retention_profile:
+                profile.with_suffix('.request').touch()
             diagnostic = await client.call('server/diagnostics', {})
+            cost.sample(name, process.pid, diagnostic['snapshot'])
+            if a.retention_profile:
+                cost.retention(profile)
             phases.append({'phase': name, 'monotonic_ns': time.monotonic_ns(),
                            'process': counter(process.pid), 'diagnostics': diagnostic['snapshot'],
-                           'notifications': dict(sum((owner.notifications for owner in clients),
-                                                     collections.Counter())),
+                           'notifications': dict(cost.deliveries),
                            'retained_files': retained_files(out / 'runtime')})
             write(out / 'phases.json', phases)
 
@@ -302,6 +340,7 @@ shutdown_deadline_seconds = 30
             target = targets[index]
             turn = turn_counts[index]
             turn_counts[index] += 1
+            owners[index].output_ready[target['conversation_id']].clear()
             began = time.monotonic_ns()
             acknowledgement = await owners[index].call('turn/start', {'target': target,
                 'inputId': f'capacity-{index}-{turn}', 'content': [
@@ -325,7 +364,10 @@ shutdown_deadline_seconds = 30
                         break
                 assert time.monotonic() < deadline, status
                 await asyncio.sleep(0)
-            return {'session': index, 'turn': turn, 'accepted_us': (accepted - began) / 1000,
+            first = owners[index].first_output.pop(target['conversation_id'], None)
+            assert first and began <= first <= finished
+            return {'first_output_us': (first - began) / 1000,
+                    'session': index, 'turn': turn, 'accepted_us': (accepted - began) / 1000,
                     'settled_us': (finished - began) / 1000,
                     'retirement_checks': checks, 'idle_us': (time.monotonic_ns() - began) / 1000,
                     'began_monotonic_ns': began, 'settled_monotonic_ns': finished,
@@ -342,25 +384,66 @@ shutdown_deadline_seconds = 30
         await sample('metadata_only')
         primary_connections = (a.sessions + 31) // 32
         for i in range(1, primary_connections):
-            clients.append(await Client.open(endpoint, out / f'controller-{i}.log'))
+            clients.append(await Client.open(endpoint, out / f'controller-{i}.log', cost))
         for index, session in enumerate(sessions):
+            cost.phase = 'initial_attach'
             owner = clients[index % primary_connections]
             owners.append(owner)
             targets.append(await attach(session, observer=False, owner=owner))
-            if index + 1 in set([1, 8, 32, 64, a.sessions]):
+            if index + 1 in set([1, 5, 8, 20, 32, 50, 64, a.sessions]):
                 await sample(f'empty_attached_{index + 1}')
         for index, session in enumerate(sessions):
+            cost.phase = 'initial_subscription'
             await subscribe(targets[index], owners[index])
-            if index + 1 in set([1, 8, 32, 64, a.sessions]):
+            if index + 1 in set([1, 5, 8, 20, 32, 50, 64, a.sessions]):
                 await sample(f'subscribed_{index + 1}')
         await sample('all_subscribed_empty')
         routing = [dict(target) for target in targets]
         write(out / 'routing.json', routing)
+        if a.hold_read:
+            held_cut = (await client.call('session/checkpoint', {'target': targets[0], 'trace_records': []}))['checkpoint']['read_cut']
+            params = {'target': targets[0], 'cut': held_cut, 'domain': 'pending_interactions', 'offset': 0, 'limit': 1}
+            initial = await client.call('conversation/checkpointPage', params)
+            assert not initial['page']['items']
         for seed in range(a.history):
+            cost.phase = 'seed'
             for start in range(0, a.sessions, 8):
                 await asyncio.gather(*(turn(i) for i in range(start, min(start + 8, a.sessions))))
             if seed + 1 in [1, a.history, *a.history_checkpoints]:
                 await sample(f'seeded_history_{seed + 1}')
+        if a.hold_read:
+            latest = (await client.call('session/checkpoint', {'target': targets[0], 'trace_records': []}))['checkpoint']['read_cut']
+            cost.phase = 'unchanged_pending_after_append'
+            assert held_cut['collection_cuts']['pending_primary'] == latest['collection_cuts']['pending_primary']
+            assert held_cut['collection_cuts']['pending_children'] == latest['collection_cuts']['pending_children']
+            held = await client.call('conversation/checkpointPage', params, measure_expiry=True)
+            fresh = await client.call('conversation/checkpointPage', {**params, 'cut': latest})
+            assert not fresh['page']['items']
+            assert held is None or held['page']['items'] == initial['page']['items']
+            write(out / 'held-read.json', {'method': 'conversation/checkpointPage', 'domain': 'pending_interactions',
+                'source': 'live', 'starting_revision': held_cut['revision'], 'ending_revision': latest['revision'],
+                'same_generation': True, 'expired': held is None})
+        if a.read_samples:
+            for repeat in range(a.read_samples):
+                cost.phase = 'initial_reads' if repeat == 0 else 'repeat_reads'
+                for session in sessions:
+                    params = {'session_id': session, 'node_id': None}
+                    history = await client.call('session/history', {**params, 'at': {'type': 'latest'}, 'limit': 2})
+                    window = history['window']
+                    if before := window['page'].get('next_cursor'):
+                        cost.phase = 'repeat_older' if repeat else 'initial_older'
+                        await client.call('session/history', {**params, 'limit': 2,
+                            'at': {'type': 'older', 'cut': window['cut'], 'before': before}})
+                        cost.phase = 'repeat_reads' if repeat else 'initial_reads'
+                    cut = window['cut']
+                    entry = await client.call('session/historyPage', {**params, 'limit': 1, 'offset': 0,
+                        'cut': {k: cut[k] for k in ('conversation_id', 'through')}, 'domain': 'messages.ledger:1.blocks'})
+                    assert entry['page']['items']
+                    trace = await client.call('session/traceHistory', {**params, 'before': None, 'limit': 16})
+                    records = trace['page']['records']
+                    if records:
+                        await client.call('session/traceHistoryDetail', {**params, 'record_id': records[0]['id']})
+            await sample('read_passes_finished')
         if a.idle_seconds:
             idle_began = time.monotonic()
             for seconds in a.idle_seconds:
@@ -413,6 +496,7 @@ shutdown_deadline_seconds = 30
                 if profiling:
                     process.send_signal(signal.SIGUSR2)
                 for repeat in range(a.rounds):
+                    cost.phase = f'{"held" if not repeat else "running"}_{width}'
                     if repeat:
                         await asyncio.gather(*(control(f'gates/active-{width}-{repeat}-{i}/release', True)
                                                for i in range(width)))
@@ -435,7 +519,7 @@ shutdown_deadline_seconds = 30
                 write(out / f'active-{width}.json', {'before': before, 'after': counter(process.pid),
                                                    'rows': [r for r in latencies if r['width'] == width]})
             for copy in range(3):
-                observer = await Client.open(endpoint, out / f'observer-{copy}.log')
+                observer = await Client.open(endpoint, out / f'observer-{copy}.log', cost)
                 clients.append(observer)
                 for index in range(8 + 8 * copy, min(16 + 8 * copy, a.sessions - 1)):
                     await owners[index].call('session/detach', {'target': targets[index]})
@@ -452,7 +536,7 @@ shutdown_deadline_seconds = 30
                                                        'before': None, 'limit': 16})
             await control('gates/browse/release', True)
             await task
-            slow = await Client.open(endpoint, out / 'slow-client.log')
+            slow = await Client.open(endpoint, out / 'slow-client.log', cost)
             clients.append(slow)
             slow_index = a.sessions - 1
             await owners[slow_index].call('session/detach', {'target': targets[slow_index]})
@@ -481,6 +565,7 @@ shutdown_deadline_seconds = 30
             accepted_turn = asyncio.get_running_loop().create_future()
             cancel = asyncio.create_task(turn(0, 'cancelled', accepted_turn))
             await gate('cancel')
+            await asyncio.wait_for(owners[0].output_ready[targets[0]['conversation_id']].wait(), 15)
             began = time.monotonic_ns()
             await client.call('turn/interrupt', {'target': targets[0],
                 'turnId': await asyncio.wait_for(accepted_turn, 30)})
@@ -505,6 +590,7 @@ shutdown_deadline_seconds = 30
             await asyncio.sleep(0.1)
         await sample('all_unloaded')
         for cycle in range(3):
+            cost.phase = 'reload'
             reused = [await attach(s, observer=False) for s in sessions[:min(8, a.sessions)]]
             for target in reused:
                 await client.call('session/checkpoint', {'target': target, 'trace_records': []})
@@ -562,12 +648,17 @@ shutdown_deadline_seconds = 30
             assert text_content(users[1]['content']) == PERMISSION_REMINDER
             del users[1]
             assistants = [m for m in messages if m['role'] == 'assistant']
-            assert len(assistants) == turn_counts[index] - int(not a.memory_only and index == 0)
+            assert len(assistants) == turn_counts[index]
             for turn, user in enumerate(users):
                 assert user['content'] == [{'type': 'text',
                     'text': f'capacity turn session={index:04} turn={turn:04}'}]
             for turn, assistant in enumerate(assistants):
-                text = 'S' * 32768 if not a.memory_only and index == slow_index and turn == len(assistants) - 1 else 'capacity response'
+                text = 'capacity response'
+                if not a.memory_only and turn == len(assistants) - 1:
+                    if index == slow_index:
+                        text = 'S' * 32768
+                    elif index == 0:
+                        text = 'partial'
                 assert assistant['content'] == [{'type': 'text', 'text': text}]
             assert not any('forbidden' in json.dumps(m) for m in messages)
             native.append({'path': str(db.relative_to(out)),
@@ -606,6 +697,7 @@ shutdown_deadline_seconds = 30
                 except asyncio.TimeoutError:
                     child.kill()
                     await child.wait()
+        cost.save()
         provider_log.close()
 
 
@@ -617,6 +709,9 @@ if __name__ == '__main__':
     parser.add_argument('--history', type=int, default=8)
     parser.add_argument('--widths', type=int, nargs='+', default=[1, 4, 8])
     parser.add_argument('--rounds', type=int, default=16)
+    parser.add_argument('--retention-profile', action='store_true')
+    parser.add_argument('--hold-read', action='store_true')
+    parser.add_argument('--read-samples', type=int, default=0)
     parser.add_argument('--cpu-profiler', type=Path)
     parser.add_argument('--rotate-active', action='store_true', help='Advance the active session group each repeat instead of keeping a fixed prefix')
     parser.add_argument('--idle-seconds', type=int, nargs='+', default=[], help='Sample unchanged loaded memory at these seconds after seeding; requires memory-only')
@@ -626,7 +721,7 @@ if __name__ == '__main__':
     options = parser.parse_args()
     assert (1 if options.memory_only else 2) <= options.sessions <= 256
     assert options.memory_only or max(options.widths) <= options.sessions
-    assert options.history > 0 and options.rounds > 0
+    assert options.history > 0 and options.rounds > 0 and options.read_samples >= 0
     assert (options.history_checkpoints == sorted(set(options.history_checkpoints))
             and all(0 < depth <= options.history for depth in options.history_checkpoints))
     assert not options.idle_seconds or (options.memory_only and not options.cache_probes

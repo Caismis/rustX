@@ -116,6 +116,11 @@ fn observation_unavailable(message: &str) -> super::RuntimeManagerError {
     )
 }
 
+const TRANSITIONING: ThreadRuntimeStatus = ThreadRuntimeStatus::Active {
+    approval: false,
+    user_input: false,
+};
+
 impl StatusPublisher {
     fn refresh_residency(&self, registry: &RuntimeRegistry) {
         let registry = registry.0.lock().expect("registry mutex");
@@ -139,13 +144,7 @@ impl StatusPublisher {
         }
         for (id, entry) in registry.entries.iter() {
             let (incarnation, status) = match entry {
-                Entry::Loading(_) => (
-                    None,
-                    ThreadRuntimeStatus::Active {
-                        approval: false,
-                        user_input: false,
-                    },
-                ),
+                Entry::Loading(_) => (None, TRANSITIONING),
                 Entry::StorageOnly(_) | Entry::Loaded(_) => continue,
                 Entry::Unloading {
                     _runtime: runtime,
@@ -158,10 +157,7 @@ impl StatusPublisher {
                     ) {
                         ThreadRuntimeStatus::SystemError
                     } else {
-                        ThreadRuntimeStatus::Active {
-                            approval: false,
-                            user_input: false,
-                        }
+                        TRANSITIONING
                     },
                 ),
             };
@@ -174,6 +170,8 @@ impl StatusPublisher {
         id: &ConversationId,
         read: StatusRead,
     ) -> Result<ThreadStatusObservation, super::RuntimeManagerError> {
+        #[cfg(feature = "issue-387-profile")]
+        crate::session_cost::CAPTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         for _ in 0..2 {
             let candidate = {
                 let registry = registry.0.lock().expect("registry mutex");
@@ -230,13 +228,7 @@ impl StatusPublisher {
                     (status, Some(current.identity.incarnation))
                 }
                 (Some(Entry::Loaded(_)), _) | (_, Some(_)) => continue,
-                (Some(Entry::Loading(_)), None) => (
-                    ThreadRuntimeStatus::Active {
-                        approval: false,
-                        user_input: false,
-                    },
-                    None,
-                ),
+                (Some(Entry::Loading(_)), None) => (TRANSITIONING, None),
                 (
                     Some(Entry::Unloading {
                         _runtime: runtime,
@@ -250,10 +242,7 @@ impl StatusPublisher {
                     ) {
                         ThreadRuntimeStatus::SystemError
                     } else {
-                        ThreadRuntimeStatus::Active {
-                            approval: false,
-                            user_input: false,
-                        }
+                        TRANSITIONING
                     },
                     Some(runtime.identity.incarnation),
                 ),
@@ -344,6 +333,9 @@ impl SessionRuntimeManager {
                     return;
                 }
                 tokio::select! { ()=&mut changed=>{}, result=entries.changed()=>if result.is_err(){return;} }
+                #[cfg(feature = "issue-387-profile")]
+                crate::session_cost::DIRECTORY_WAKEUPS
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         });
     }
@@ -390,6 +382,9 @@ impl SessionRuntimeManager {
                 let id = runtime.identity.conversation_id().clone();
                 drop(runtime);
                 let publisher = status.clone();
+                #[cfg(feature = "issue-387-profile")]
+                crate::session_cost::BLOCKING_JOBS
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 match tokio::task::spawn_blocking(move || {
                     publisher.capture(&registry, &id, StatusRead::Immediate)
                 })
@@ -424,6 +419,8 @@ impl SessionRuntimeManager {
                 #[cfg(test)]
                 probe.status_before_wait.park().await;
                 tokio::select! { ()=wake.notified()=>{}, open=changes.changed()=>if !open{return;}, result=entries.changed()=>if result.is_err(){return;} }
+                #[cfg(feature = "issue-387-profile")]
+                crate::session_cost::WAKEUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         })
     }

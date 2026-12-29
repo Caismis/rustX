@@ -405,6 +405,11 @@ impl Outbox {
         )
     )]
     fn send(&self, permit: mpsc::Permit<'_, Outbound>, outbound: Outbound) {
+        #[cfg(feature = "issue-387-profile")]
+        crate::session_cost::OUTBOUND_PEAK.fetch_max(
+            self.sender.max_capacity() - self.sender.capacity(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         permit.send(outbound);
         #[cfg(test)]
         self.enqueued.send_modify(|_| {});
@@ -530,6 +535,8 @@ pub(super) fn serialize_record(value: &impl Serialize) -> io::Result<String> {
     serialize_record_limit(value, MAX_MESSAGE_BYTES)
 }
 fn serialize_record_limit(value: &impl Serialize, limit: usize) -> io::Result<String> {
+    #[cfg(feature = "issue-387-profile")]
+    crate::session_cost::ENCODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut record = Record(Vec::new(), limit);
     serde_json::to_writer(&mut record, value).map_err(|error| {
         let kind = if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge)

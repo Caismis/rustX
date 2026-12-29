@@ -37,6 +37,7 @@ impl Sample {
     }
     pub(super) fn finish(self) {
         if let Some(path) = self.path {
+            crate::session_cost::write(&path);
             let temporary = path.with_extension("tmp");
             std::fs::write(
                 &temporary,

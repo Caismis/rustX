@@ -1,0 +1,14 @@
+{"tabs":1,"mode":"idle","releases":0,"held":1,"refused":0,"reconnect":1}
+{"tabs":1,"mode":"unread","releases":0,"held":1,"refused":0,"reconnect":1}
+{"tabs":1,"mode":"lostClaim","releases":0,"held":1,"refused":0,"reconnect":1}
+{"tabs":5,"mode":"idle","releases":0,"held":5,"refused":0,"reconnect":5}
+{"tabs":5,"mode":"unread","releases":0,"held":5,"refused":0,"reconnect":5}
+{"tabs":5,"mode":"lostClaim","releases":0,"held":5,"refused":0,"reconnect":5}
+{"tabs":20,"mode":"idle","releases":9,"held":11,"refused":0,"reconnect":11}
+{"tabs":20,"mode":"unread","releases":0,"held":20,"refused":0,"reconnect":20}
+{"tabs":20,"mode":"lostClaim","releases":9,"held":20,"refused":0,"reconnect":20}
+{"tabs":50,"mode":"idle","releases":39,"held":11,"refused":0,"reconnect":11}
+{"tabs":50,"mode":"unread","releases":0,"held":32,"refused":18,"reconnect":32}
+{"tabs":50,"mode":"lostClaim","releases":39,"held":32,"refused":18,"reconnect":32}
+{"questions":1,"values":1,"complete":true,"samples":[7.552844999999934]}
+{"questions":2,"values":8,"complete":false,"samples":[0.36097899999981564,0.24060999999983324,0.21897200000012162,0.25356600000009166,0.26816100000019105,0.19930300000009993,0.25366600000006656,0.29410699999993994]}
