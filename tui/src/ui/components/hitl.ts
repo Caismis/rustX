@@ -1,51 +1,5 @@
 import { hasInteractionBody, type DisplayInteraction } from '../../presentation/interaction-display.ts';
 import { invocationLabel } from "../../presentation/invocation.ts";
-/**
- * The one human-input surface for every live runtime interaction.
- *
- * Issue #185 unifies what used to be two asymmetric surfaces — a focused
- * questionnaire overlay and command-driven approvals — into a single modal
- * presentation over the Runtime Client's authoritative pending projection:
- *
- * ```text
- * PresentationState.pendingInteractions   (runtime-owned, routed)
- *        |
- *        v
- * HumanInteractionOverlay                 (this component)
- *   queue: every pending interaction, presentation order
- *   focus: exactly one, moved by Ctrl+Up/Down, settling nothing
- *   panel: typed per kind
- *     approval       Deny / Allow once, Deny preselected; Ctrl+E expands the
- *                    complete prepared invocation, PgUp/PgDn scrolls it
- *     questionnaire  the existing bounded questionnaire surface
- *        |
- *        v
- * typed InteractionResponse, routed by the exact InteractionRef
- * ```
- *
- * Ownership stays where Issue #184 put it: the runtime creates, validates,
- * settles, and cancels interactions; this component only renders them,
- * collects explicit human input, and hands one typed response per explicit
- * action to the app, which sends it through `interaction_respond`. Nothing
- * here creates, recreates, or prematurely settles an interaction:
- *
- * - navigating the queue only changes which interaction is shown;
- * - Esc on an approval dismisses the *surface* (presentation-only), it never
- *   answers — the interaction stays pending in the activity section;
- * - Esc on a questionnaire is the existing explicit typed decline;
- * - an approval's fail-safe default selection is Deny, so a generic Enter on
- *   a freshly opened surface can never grant execution authority;
- * - the displayed arguments are the runtime's prepared invocation, shown for
- *   the decision; nothing the user types here becomes tool input.
- *
- * Per-kind panels are keyed by the full routed identity, so several pending
- * interactions — any mix of approvals and questionnaires, from the primary
- * conversation and from supervised agents — coexist without overwriting
- * one another, and a questionnaire draft survives focus moves within the
- * surface. The surface as a whole is disposable: an authoritative resync
- * closes it and the next render rebuilds it from the projection, so no stale
- * overlay can submit against an interaction the runtime no longer owns.
- */
 
 import {
   Key,
@@ -71,14 +25,13 @@ import {
 } from "../../presentation/selectors.ts";
 import {
   HEADER_BUDGET,
-  interactionKey,
   isInteractionExpanded,
   type PresentationPreferences,
 } from "../preferences.ts";
 import { hardWrapLossless } from "../text-wrap.ts";
 import { role, style } from "../theme.ts";
 import { windowAroundSelected, type PopupContent } from "./popup-frame.ts";
-import { QuestionnaireOverlay } from "./questionnaire.ts";
+import { QuestionnaireOverlay, type QuestionnaireDraft } from "./questionnaire.ts";
 import { requesterName } from "./questionnaire-answers.ts";
 import {
   clipText,
@@ -129,100 +82,40 @@ export interface HumanInteractionOverlayOptions {
 
 export type ApprovalField = 'arguments' | 'reason' | 'tool_name' | 'cwd';
 
+export class PendingAnswers {
+  readonly approvals = new WeakSet<InteractionRef>();
+  readonly drafts = new WeakMap<InteractionRef, QuestionnaireDraft>();
+}
+
 export class HumanInteractionOverlay implements PopupContent {
   readonly #options: HumanInteractionOverlayOptions;
   #interactions: DisplayInteraction[] = [];
   #focused: InteractionRef | undefined;
-  #focusedKey = "";
   #preferences: PresentationPreferences | undefined;
   #approvalChoice: 0 | 1 = 0;
-  #deferredScroll = 0;
-  /**
-   * Approval responses this overlay instance has emitted and not yet seen
-   * fail, keyed by the full routed identity.
-   *
-   * The exactly-once emission guard: once a semantic response for an exact
-   * `InteractionRef` leaves this surface, that ref stays non-submittable
-   * until the runtime's authoritative projection removes it (settled) or the
-   * response explicitly failed (`submissionFailed`). Focus movement never
-   * re-arms an in-flight ref — the guard belongs to the interaction, not to
-   * the focused panel.
-   */
-  readonly #inFlight = new Set<string>();
-  /**
-   * The scroll offset of each approval's expanded detail, keyed by the full
-   * routed identity. Presentation-only: it picks which window of the
-   * runtime-prepared invocation is visible, and never touches a response.
-   */
-  readonly #approvalScroll = new Map<string, number>();
-  /**
-   * The viewport geometry of the last rendered approval detail, so PgUp/PgDn
-   * moves by a page of what is actually on screen. Recomputed every render.
-   */
-  #detailViewport: { key: string; room: number; total: number } | undefined;
-  /**
-   * One questionnaire panel per pending interaction, keyed by the routed
-   * identity. Drafts (selections, custom answers) survive focus moves inside
-   * the surface; a panel is dropped when its interaction leaves the
-   * projection, and the whole map is dropped with the surface on resync.
-   */
-  readonly #questionnaires = new Map<string, QuestionnaireOverlay>();
+  readonly #answers: PendingAnswers;
+  readonly #detailScroll = new WeakMap<InteractionRef, number>();
+  #detailViewport: { key: InteractionRef; room: number; total: number } | undefined;
+  readonly #questionnaires = new WeakMap<RoutedInteraction["request"], QuestionnaireOverlay>();
   #bodyHeight = 24;
 
-  constructor(options: HumanInteractionOverlayOptions) {
+  constructor(options: HumanInteractionOverlayOptions, answers = new PendingAnswers()) {
+    this.#answers = answers;
     this.#options = options;
   }
 
-  /**
-   * Re-points the surface at the current authoritative projection.
-   *
-   * Called on every render with the sorted pending list and the reconciled
-   * focus. Changing the focused identity resets approval input to its
-   * fail-safe default — a surface that was showing interaction A can never
-   * carry an armed "Allow once" selection over to interaction B. It never
-   * clears an in-flight guard: that state belongs to the exact interaction
-   * and survives focus movement until the projection removes the ref or its
-   * response explicitly fails.
-   */
   update(
     interactions: DisplayInteraction[],
     focused: InteractionRef,
     preferences: PresentationPreferences,
-    complete = true,
   ): void {
-    const previousKey = this.#focusedKey;
-    this.#interactions = interactions.slice();
-    this.#focused = focused;
-    this.#focusedKey = interactionKey(focused);
-    this.#preferences = preferences;
-    if (this.#focusedKey !== previousKey) {
+    const current = interactions.find(entry => sameInteractionRef(entry.interaction, focused))?.interaction;
+    if (this.#focused !== current) {
       this.#approvalChoice = 0;
-      this.#deferredScroll = 0;
     }
-    const live = new Set(
-      interactions.map((entry) => interactionKey(entry.interaction)),
-    );
-    // A bounded viewport omits pending identities without settling them.
-    // Keep in-flight guards until their exact response or a complete set.
-    // Authoritative removal settles the interaction: its local in-flight
-    // guard and scroll position are obsolete and dropped with it.
-    if (complete) {
-      for (const key of [...this.#inFlight]) {
-        if (!live.has(key)) {
-          this.#inFlight.delete(key);
-        }
-      }
-    }
-    for (const key of [...this.#approvalScroll.keys()]) {
-      if (!live.has(key)) {
-        this.#approvalScroll.delete(key);
-      }
-    }
-    for (const key of [...this.#questionnaires.keys()]) {
-      if (!live.has(key)) {
-        this.#questionnaires.delete(key);
-      }
-    }
+    this.#interactions = interactions;
+    this.#focused = current;
+    this.#preferences = preferences;
   }
 
   /** The interaction the surface currently shows, from the live projection. */
@@ -236,22 +129,13 @@ export class HumanInteractionOverlay implements PopupContent {
     );
   }
 
-  /**
-   * Esc, routed per kind — the single definition of Escape behavior:
-   *
-   * - approval: dismiss the surface without answering (presentation-only);
-   * - questionnaire: the existing explicit typed decline.
-   *
-   * The app-level key listener calls this; it never answers an interaction
-   * itself.
-   */
   escape(): void {
     const focused = this.focusedInteraction;
     if (focused === undefined) {
       return;
     }
     if (!hasInteractionBody(focused) || focused.request.kind.type === "approval") {
-      if (!this.#inFlight.has(interactionKey(focused.interaction))) {
+      if (!this.#answers.approvals.has(focused.interaction)) {
         this.#options.onDismiss(focused.interaction);
       }
       return;
@@ -259,24 +143,10 @@ export class HumanInteractionOverlay implements PopupContent {
     this.#questionnairePanel(focused)?.decline();
   }
 
-  /**
-   * Re-enables input after the Runtime Client rejected a response.
-   *
-   * Routed by the exact identity the app tried to settle: a rejection for an
-   * unfocused questionnaire re-enables its panel without disturbing the
-   * focused one, and a rejection for an approval re-arms exactly that
-   * approval's in-flight guard — never any other ref's.
-   */
   submissionFailed(interaction: InteractionRef): void {
-    const key = interactionKey(interaction);
-    const panel = this.#questionnaires.get(key);
-    if (panel !== undefined) {
-      panel.submissionFailed();
-      return;
-    }
-    if (this.#inFlight.delete(key)) {
-      this.#changed();
-    }
+    this.#answers.drafts.get(interaction)?.submissionFailed();
+    this.#answers.approvals.delete(interaction);
+    this.#changed();
   }
 
   popupTitle(): string {
@@ -326,22 +196,15 @@ export class HumanInteractionOverlay implements PopupContent {
     if (!hasInteractionBody(focused)) {
       const approval = focused.kind === 'approval' && focused.approval;
       if (matchesKey(data, Key.enter) && !approval || data === 'b') this.#options.onLoadBody?.(focused.interaction);
-      if (data === 'a') {this.#deferredScroll=0;this.#options.onArguments?.(focused.interaction,false);}
-      if (data === 'r' || data === 't' || data === 'w') {
-        this.#deferredScroll = 0;
-        const fields = { r: 'reason', t: 'tool_name', w: 'cwd' } as const;
-        this.#options.onArguments?.(focused.interaction, false, fields[data]);
-      }
-      if (data === 'n') {this.#deferredScroll=0;this.#options.onArguments?.(focused.interaction,true);}
       if (approval) {
-        if(matchesKey(data,Key.pageDown)) {this.#deferredScroll+=Math.max(1,this.#bodyHeight-6);this.#changed();}
-        else if(matchesKey(data,Key.pageUp)) {this.#deferredScroll=Math.max(0,this.#deferredScroll-Math.max(1,this.#bodyHeight-6));this.#changed();}
-        else this.#approvalInput(focused.interaction,data);
-        return;
-      }
-      if (matchesKey(data,Key.down)) {this.#deferredScroll++;this.#changed();}
-      if (matchesKey(data,Key.up)) {this.#deferredScroll=Math.max(0,this.#deferredScroll-1);this.#changed();}
-      if (matchesKey(data, Key.escape)) this.#options.onDismiss(focused.interaction);
+        const fields = { a: 'arguments', r: 'reason', t: 'tool_name', w: 'cwd' } as const;
+        if (data === 'n' || Object.hasOwn(fields, data)) {
+          this.#detailScroll.delete(focused.interaction);
+          this.#options.onArguments?.(focused.interaction, data === 'n', fields[data as keyof typeof fields]);
+        } else this.#approvalInput(focused.interaction, data);
+      } else if (matchesKey(data, Key.escape)) this.#options.onDismiss(focused.interaction);
+      else if (matchesKey(data, Key.down)) this.#scrollDetail(focused.interaction, 1);
+      else if (matchesKey(data, Key.up)) this.#scrollDetail(focused.interaction, -1);
       return;
     }
     const kind = focused.request.kind;
@@ -394,11 +257,13 @@ export class HumanInteractionOverlay implements PopupContent {
       ...approvalContext(approval, focused.interaction.conversation_id).flatMap(line => hardWrapLossless(line, width)),
       'Arguments deferred · a input · r reason · t tool · w directory · n next range.',...(approval.deferred_fields.length?['Deferred fields: '+approval.deferred_fields.map(path=>path.join('.')).join(', ')]:[])] : [`Pending ${focused.kind} body is deferred. Enter loads this selected request.`];
     if (focused.workflow_node_deferred) rows.push("Workflow review metadata deferred · /observation reads its original source fields.");
-    const foot=approval ? this.#inFlight.has(interactionKey(focused.interaction)) ? ['Submitting response…'] : [`${this.#approvalChoice===0?'›':' '} Deny`,`${this.#approvalChoice===1?'›':' '} Allow once`] : [];
+    const foot=approval ? this.#answers.approvals.has(focused.interaction) ? ['Submitting response…'] : [`${this.#approvalChoice===0?'›':' '} Deny`,`${this.#approvalChoice===1?'›':' '} Allow once`] : [];
     const head=approval ? [`Approval from ${interactionSourceName(focused.source)} · ${approval.tool_name||'Tool name deferred'} · ${approval.approval_mode} · ${approval.mode} · b full input`] : [];
     const room=Math.max(1,height-foot.length-head.length);
-    this.#deferredScroll=Math.min(this.#deferredScroll,Math.max(0,rows.length-room));
-    return [...head,...rows.slice(this.#deferredScroll,this.#deferredScroll+room),...foot];
+    const offset = Math.min(this.#detailScroll.get(focused.interaction) ?? 0, Math.max(0, rows.length - room));
+    this.#detailScroll.set(focused.interaction, offset);
+    this.#detailViewport = { key: focused.interaction, room, total: rows.length };
+    return [...head, ...rows.slice(offset, offset + room), ...foot];
   }
 
   /** One queue row: focus marker, source, kind, and a bounded summary. */
@@ -419,8 +284,7 @@ export class HumanInteractionOverlay implements PopupContent {
   }
 
   #approvalInput(interaction: InteractionRef, data: string): void {
-    const key = interactionKey(interaction);
-    if (this.#inFlight.has(key)) {
+    if (this.#answers.approvals.has(interaction)) {
       return;
     }
     if (matchesKey(data, Key.escape)) {
@@ -438,7 +302,7 @@ export class HumanInteractionOverlay implements PopupContent {
       return;
     }
     if (matchesKey(data, Key.pageUp) || matchesKey(data, Key.pageDown)) {
-      this.#scrollApprovalDetail(key, matchesKey(data, Key.pageUp) ? -1 : 1);
+      this.#scrollDetail(interaction, matchesKey(data, Key.pageUp) ? -1 : 1);
       return;
     }
     if (matchesKey(data, Key.ctrl("e"))) {
@@ -450,18 +314,13 @@ export class HumanInteractionOverlay implements PopupContent {
         this.#approvalChoice === 1
           ? { type: "allow" }
           : { type: "deny", reason: DENY_REASON };
-      this.#inFlight.add(key);
+      this.#answers.approvals.add(interaction);
       this.#options.onDecision(interaction, decision);
       this.#changed();
     }
   }
 
-  /**
-   * Moves the visible window of one approval's expanded detail by a page.
-   * Bounds come from the last render's viewport; the next render clamps the
-   * offset again, so a shrunk viewport can never strand content.
-   */
-  #scrollApprovalDetail(key: string, direction: -1 | 1): void {
+  #scrollDetail(key: InteractionRef, direction: -1 | 1): void {
     const viewport = this.#detailViewport;
     if (
       viewport === undefined ||
@@ -472,10 +331,10 @@ export class HumanInteractionOverlay implements PopupContent {
     }
     const step = Math.max(1, viewport.room);
     const maxOffset = viewport.total - viewport.room;
-    const current = this.#approvalScroll.get(key) ?? 0;
+    const current = this.#detailScroll.get(key) ?? 0;
     const next = Math.min(maxOffset, Math.max(0, current + direction * step));
     if (next !== current) {
-      this.#approvalScroll.set(key, next);
+      this.#detailScroll.set(key, next);
       this.#changed();
     }
   }
@@ -512,7 +371,7 @@ export class HumanInteractionOverlay implements PopupContent {
       return [];
     }
     const preferences = this.#preferences;
-    const key = interactionKey(routed.interaction);
+    const key = routed.interaction;
     const expanded =
       preferences !== undefined &&
       isInteractionExpanded(preferences, routed.interaction);
@@ -531,7 +390,7 @@ export class HumanInteractionOverlay implements PopupContent {
         `${kind.approval_mode} · ${kind.mode} · ${originLabel(kind.origin)} · ${clipText(invocationLabel(kind.invocation_id), HEADER_BUDGET.maxChars)}`,
       ),
     ];
-    const foot = this.#inFlight.has(key)
+    const foot = this.#answers.approvals.has(key)
       ? ["", role.pending("Submitting response…")]
       : [
           "",
@@ -562,8 +421,8 @@ export class HumanInteractionOverlay implements PopupContent {
     ];
     const room = Math.max(0, height - headBase.length - 1 - foot.length);
     const maxOffset = Math.max(0, detailRows.length - room);
-    const offset = Math.min(Math.max(0, this.#approvalScroll.get(key) ?? 0), maxOffset);
-    this.#approvalScroll.set(key, offset);
+    const offset = Math.min(Math.max(0, this.#detailScroll.get(key) ?? 0), maxOffset);
+    this.#detailScroll.set(key, offset);
     this.#detailViewport = { key, room, total: detailRows.length };
     const visible = detailRows.slice(offset, offset + room);
     const end = Math.min(detailRows.length, offset + visible.length);
@@ -598,8 +457,7 @@ export class HumanInteractionOverlay implements PopupContent {
     if (kind.type === "approval") {
       return undefined;
     }
-    const key = interactionKey(routed.interaction);
-    const existing = this.#questionnaires.get(key);
+    const existing = this.#questionnaires.get(routed.request);
     if (existing !== undefined) {
       return existing;
     }
@@ -615,6 +473,7 @@ export class HumanInteractionOverlay implements PopupContent {
         onDecline: () => this.#options.onQuestionnaireDecline(ref) };
     const panel = new QuestionnaireOverlay({
       interactionId: interactionRefLabel(ref),
+      answers: this.#answers.drafts.get(ref),
       ...asked,
       sourceLabel:
         routed.source.type === "primary"
@@ -623,7 +482,8 @@ export class HumanInteractionOverlay implements PopupContent {
       onInterrupt: () => this.#options.onInterrupt(),
       onChange: () => this.#changed(),
     });
-    this.#questionnaires.set(key, panel);
+    this.#questionnaires.set(routed.request, panel);
+    this.#answers.drafts.set(ref, panel.answers);
     return panel;
   }
 

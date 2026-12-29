@@ -3,6 +3,7 @@ use crate::observation::cut::{CheckpointPageItem, CheckpointReadCut};
 use crate::runtime_client::checkpoint::{CheckpointPage, CheckpointValueChunk};
 use crate::runtime_client::types::{RuntimeClientCursor, RuntimeClientError};
 use base64::Engine as _;
+use rustx_durable::store::observation::RequestFieldSource;
 mod inspection;
 mod workflow;
 pub(crate) use inspection::{
@@ -160,7 +161,11 @@ fn request_view<'a>(
         value["predecessor"] = serde_json::json!(previous_header);
         value["previous_system_prompt"] = if let Some((source, previous, through)) = previous {
             let field = source
-                .request_field_header_at(previous, through, &["effective_system_prompt".into()])
+                .request_field_header_at(
+                    RequestFieldSource::Frozen(previous),
+                    through,
+                    &["effective_system_prompt".into()],
+                )
                 .map_err(RuntimeClientError::observation_store_error)?;
             deferred |= field.deferred;
             field.value
@@ -268,7 +273,13 @@ fn field_page(
     };
     let (store, request, through, path) = request_field_source(store, cut, sequence, path)?;
     let source = store
-        .request_field_page_at(request, through, &path, offset, limit)
+        .request_field_page_at(
+            RequestFieldSource::Trace(request),
+            through,
+            &path,
+            offset,
+            limit,
+        )
         .map_err(RuntimeClientError::observation_store_error)?;
     let mut collections = Vec::new();
     let items = source
@@ -330,7 +341,7 @@ fn field_read(
     let (offset, max_bytes) = range;
     let (store, request, through, parent) = request_field_source(store, cut, sequence, parent)?;
     let header = store
-        .request_field_header_at(request, through, &parent)
+        .request_field_header_at(RequestFieldSource::Trace(request), through, &parent)
         .map_err(RuntimeClientError::observation_store_error)?;
     let mut selected = if header.children_total == 0 {
         if item_offset != 0 || !path.is_empty() {
@@ -341,7 +352,13 @@ fn field_read(
         parent
     } else {
         store
-            .request_field_page_at(request, through, &parent, item_offset, 1)
+            .request_field_page_at(
+                RequestFieldSource::Trace(request),
+                through,
+                &parent,
+                item_offset,
+                1,
+            )
             .map_err(RuntimeClientError::observation_store_error)?
             .fields
             .into_iter()
@@ -351,7 +368,13 @@ fn field_read(
     };
     selected.extend_from_slice(path);
     let chunk = store
-        .request_value_read_at(request, through, &selected, offset, max_bytes)
+        .request_value_read_at(
+            RequestFieldSource::Trace(request),
+            through,
+            &selected,
+            offset,
+            max_bytes,
+        )
         .map_err(RuntimeClientError::observation_store_error)?;
     Ok(CheckpointValueChunk {
         representation:
@@ -393,7 +416,13 @@ fn parts<'a>(
     source: &RequestView<'a>,
 ) -> Result<Vec<Part<'a>>, RuntimeClientError> {
     let fields = store
-        .request_field_page_at(source.request, cut.through, &[], 0, 32)
+        .request_field_page_at(
+            RequestFieldSource::Frozen(source.request),
+            cut.through,
+            &[],
+            0,
+            32,
+        )
         .map_err(RuntimeClientError::observation_store_error)?;
     if fields.next_offset.is_some() {
         return Err(RuntimeClientError::RuntimeFailure {
@@ -419,7 +448,7 @@ fn parts<'a>(
         } else if name == "previous_system_prompt" {
             if let Some((previous_store, previous, through)) = source.previous {
                 match previous_store.request_field_header_at(
-                    previous,
+                    RequestFieldSource::Frozen(previous),
                     through,
                     &["effective_system_prompt".into()],
                 ) {
@@ -521,7 +550,13 @@ fn read(
                     let chunk = if dynamic {
                         store.request_outcome_read_at(request, through, &path, local, count)
                     } else {
-                        store.request_value_read_at(request, through, &path, local, count)
+                        store.request_value_read_at(
+                            RequestFieldSource::Frozen(request),
+                            through,
+                            &path,
+                            local,
+                            count,
+                        )
                     }
                     .map_err(RuntimeClientError::observation_store_error)?;
                     bytes.extend(chunk.bytes);

@@ -1,6 +1,6 @@
 import { useTranslation, useNotice } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-import { useId, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { useCallback, useId, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import type { ChangeEvent, KeyboardEvent } from 'react';
 import clsx from 'clsx';
 import type { QuestionSpecification, QuestionnaireSubmission } from '../../../../protocol/app-server/v108';
@@ -36,7 +36,7 @@ function AnswerField({ variant, value, disabled, autoFocus, onChange, onKeyDown,
  * Markdown shown above the actions, and it cannot be skipped. */
 export type QuestionnaireProps = {
   questions: QuestionSpecification[]; mcpServer?: string; form?: { eyebrow: string; title: string }; status?: string; submitting?: boolean;
-  ref?: Ref<{ reveal: () => void }>;
+  ref?: Ref<{ reveal: () => void }>; draftKey?: object;
 } & ({ record?: undefined; disabled: boolean; onSubmit: (value: QuestionnaireSubmission) => void; onDecline: () => void }
   | { record: QuestionnaireSubmission; onClose: () => void });
 
@@ -52,13 +52,39 @@ function recordedDrafts(questions: QuestionSpecification[], record: Questionnair
   });
 }
 
+type PendingDraft = {
+  index: number;
+  drafts: QuestionDraft[];
+  focus?: number;
+  selection?: [number, number, HTMLTextAreaElement['selectionDirection']];
+};
+const pendingDrafts = new WeakMap<object, PendingDraft>();
+
 export function Questionnaire(props: QuestionnaireProps) {
   const { questions, form, status, submitting = false, record } = props;
   const disabled = record !== undefined || ('disabled' in props && props.disabled);
   const tx = useTranslation();
   const id = useId();
   const surface = useRef<HTMLDivElement>(null);
-  const [index, setIndex] = useState(0);
+  const { draftKey } = props;
+  const saved = draftKey && pendingDrafts.get(draftKey);
+  const [index, changeIndex] = useState(saved?.index ?? 0);
+  const restoreFocus = useCallback((group: HTMLDivElement | null) => {
+    if (!group || !draftKey || disabled) return;
+    const draft = pendingDrafts.get(draftKey);
+    const controls = group.querySelectorAll<HTMLElement>('button[data-answer], textarea');
+    if (draft?.index === index && draft.focus !== undefined) {
+      const control = controls[draft.focus];
+      control?.focus({ preventScroll: true });
+      if (control instanceof HTMLTextAreaElement && draft.selection) control.setSelectionRange(...draft.selection);
+    }
+    return () => {
+      const current = pendingDrafts.get(draftKey);
+      if (current?.index !== index || current.focus === undefined) return;
+      const field = controls[current.focus];
+      if (field instanceof HTMLTextAreaElement) current.selection = [field.selectionStart, field.selectionEnd, field.selectionDirection];
+    };
+  }, [draftKey, index, disabled]);
   const [expandedCopy, setExpandedCopy] = useState<Set<string>>(new Set());
   const copyToggle = (target: string, className: string) => {
     const expanded = expandedCopy.has(target);
@@ -68,7 +94,12 @@ export function Questionnaire(props: QuestionnaireProps) {
         const next = new Set(current); if (next.has(target)) next.delete(target); else next.add(target); return next;
       })}>{expanded ? <IconChevronUpOutline14/> : <IconChevronDownOutline14/>}</button>;
   };
-  const [drafts, setDrafts] = useState<QuestionDraft[]>(() => record === undefined ? questions.map(question => props.mcpServer ? emptyDraft() : { ...emptyDraft(), selected: recommendedIndices(question) }) : recordedDrafts(questions, record));
+  const [drafts, setDrafts] = useState<QuestionDraft[]>(() => saved?.drafts ?? (record === undefined ? questions.map(question => props.mcpServer ? emptyDraft() : { ...emptyDraft(), selected: recommendedIndices(question) }) : recordedDrafts(questions, record)));
+  const setIndex = (next: number, values = drafts) => {
+    if (draftKey) pendingDrafts.set(draftKey, { index: next, drafts: values,
+      focus: next === index ? pendingDrafts.get(draftKey)?.focus : undefined });
+    changeIndex(next);
+  };
   const [minimized, setMinimized] = useState(false);
   useImperativeHandle(props.ref, () => ({ reveal: () => { setMinimized(false); surface.current?.scrollIntoView({ block: 'nearest' }); } }), []);
   const [error, setError] = useNotice();
@@ -90,7 +121,7 @@ export function Questionnaire(props: QuestionnaireProps) {
   const move = (next: number) => { setIndex(next); setError(''); };
   const updateDraft = (update: (current: QuestionDraft) => QuestionDraft, next = index) => {
     const values = drafts.map((item, i) => i === index ? update(item) : item);
-    setDrafts(values); setIndex(next); setError('');
+    setDrafts(values); setIndex(next, values); setError('');
     return values;
   };
   const submitDrafts = (values: QuestionDraft[]) => {
@@ -158,7 +189,11 @@ export function Questionnaire(props: QuestionnaireProps) {
               {tx('interactions:questionnaire.open-link')}
             </Button>
           </div>}
-          <div className={questionCss.options} role={shape.type === 'single_choice' ? 'radiogroup' : 'group'} aria-labelledby={titleId}>
+          <div className={questionCss.options} ref={restoreFocus} onFocus={event => {
+            if (!draftKey || disabled) return;
+            const focus = Array.from(event.currentTarget.querySelectorAll('button[data-answer], textarea')).indexOf(event.target);
+            if (focus >= 0) pendingDrafts.set(draftKey, { index, drafts, focus });
+          }} role={shape.type === 'single_choice' ? 'radiogroup' : 'group'} aria-labelledby={titleId}>
             {hasOptions && shape.options.map((option, optionIndex) => {
               const selected = draft.selected.includes(optionIndex);
               const copy = linkActions?.[optionIndex] ?? option;
@@ -166,7 +201,7 @@ export function Questionnaire(props: QuestionnaireProps) {
               const descriptionId = `${titleId}-option-${optionIndex}`;
               const hasDescription = !!copy.description?.trim();
               return <div key={optionIndex}><div className={clsx(questionCss.optionRow, !disabled && questionCss.optionRowInteractive, selected && !multi && questionCss.optionSelected)} data-expanded={expandedCopy.has(descriptionId) || undefined}>
-                <button type="button" className={questionCss.option} aria-describedby={hasDescription ? descriptionId : undefined}
+                <button data-answer="" type="button" className={questionCss.option} aria-describedby={hasDescription ? descriptionId : undefined}
                   role={multi ? 'checkbox' : 'radio'} aria-checked={selected}
                   onKeyDown={event => {
                     if (event.key !== 'Enter' || disabled) return;
@@ -186,8 +221,8 @@ export function Questionnaire(props: QuestionnaireProps) {
               </div>;
             })}
             {shape.type === 'boolean' ? <div className="row">
-              <Button variant={draft.boolean === true ? 'default' : 'outline'} disabled={disabled} onClick={() => updateDraft(() => ({ ...emptyDraft(), boolean: true }))}>{tx('interactions:questionnaire.true')}</Button>
-              <Button variant={draft.boolean === false ? 'default' : 'outline'} disabled={disabled} onClick={() => updateDraft(() => ({ ...emptyDraft(), boolean: false }))}>{tx('interactions:questionnaire.false')}</Button>
+              <Button data-answer="" variant={draft.boolean === true ? 'default' : 'outline'} disabled={disabled} onClick={() => updateDraft(() => ({ ...emptyDraft(), boolean: true }))}>{tx('interactions:questionnaire.true')}</Button>
+              <Button data-answer="" variant={draft.boolean === false ? 'default' : 'outline'} disabled={disabled} onClick={() => updateDraft(() => ({ ...emptyDraft(), boolean: false }))}>{tx('interactions:questionnaire.false')}</Button>
             </div> : hasOptions ? shape.allow_custom && (record === undefined || draft.text !== '') && <div className={clsx(questionCss.customRow, draft.text !== '' && questionCss.optionSelected)}>
               {multi ? <span className={clsx(questionCss.checkbox, draft.text !== '' && questionCss.checkboxChecked)} aria-hidden>{draft.text !== '' && <IconCheckOutline14 size={12} />}</span>
                 : <span className={questionCss.number} aria-hidden><IconEditOutline16 size={12}/></span>}

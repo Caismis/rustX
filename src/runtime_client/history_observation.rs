@@ -369,13 +369,13 @@ pub(crate) fn value_read(
         let chunk = source
             .read(path, range.0, range.1)
             .map_err(super::domain::source_error)?;
-        return Ok(super::pending_observation::checkpoint_chunk(
+        return Ok(super::domain::chunk_result(
+            chunk,
             cut,
             domain,
             item_offset,
             path,
             range.0,
-            (chunk.bytes, chunk.readable_end, chunk.next_offset),
         ));
     }
     if crate::runtime_client::delivery::selection(domain).is_some() {

@@ -24,8 +24,7 @@ pub(super) async fn body(
     header: &crate::observation::interaction::RuntimeClientInteractionHeader,
 ) -> Arc<crate::runtime::InteractionRequest> {
     use crate::runtime_client::{RequestId, RuntimeClientRequest, RuntimeClientResult};
-    assert!(header.body.is_none());
-    assert!(!header.body_complete);
+    assert_eq!(header.body.is_some(), header.body_complete);
     let mut bytes = Vec::new();
     let mut offset = 0;
     let mut frontier = None;
@@ -77,6 +76,9 @@ pub(super) async fn body(
         crate::observation::structural_json::decode(serde_json::from_slice(&bytes).unwrap())
             .unwrap();
     assert_eq!(request.interaction_ref(), header.interaction);
+    if let Some(inline) = &header.body {
+        assert_eq!(&request, inline);
+    }
     assert_eq!(request.id, header.request_id);
     assert_eq!(request.conversation_id, header.conversation_id);
     assert_eq!(request.execution, header.execution);

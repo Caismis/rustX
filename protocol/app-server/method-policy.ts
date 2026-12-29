@@ -215,6 +215,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/editorRead': { effect: 'read' },
   'conversation/contentRead': { effect: 'read' },
   'conversation/checkpointPage': { effect: 'read' },
+  'item/interaction/valueRead': { effect: 'read' },
   'conversation/checkpointValueRead': { effect: 'read' },
   'conversation/workflowRunSnapshotHeader': { effect: 'read' },
   'conversation/workflowRunSnapshotChunk': { effect: 'read' },

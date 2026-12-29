@@ -24,6 +24,7 @@ export interface SessionControlPort {
   current(generation: number): boolean;
   /** The connection is initialized and connected. */
   controlReady(): boolean;
+  hasPendingInteractions(id: string): boolean;
   setSession(id: string, patch: Partial<Pick<SessionView, 'compactionRequest' | 'cancellation' | 'history'>>): void;
   publish(patch: Pick<ClientView, 'uncertain'>): void;
   target(id: string): AttachmentTarget;
@@ -174,7 +175,7 @@ export class SessionControls {
     if (!this.port.observesAttachment(id, view?.attachmentObservation) || !this.port.controlReady() || view?.attachmentIntent !== 'wanted'
       || !view.target || !attempt?.attempt_id || view.deleting || this.cancellationPending(id)) return;
     if (this.port.observationPhase(id) === 'following' && (!attempt || attempt.attempt_id == null || !['admitted','running'].includes(attempt.phase.type)
-      || view.snapshot?.shutting_down || view.snapshot?.durability_failure || view.snapshot?.pending_interactions?.length)) return;
+      || view.snapshot?.shutting_down || view.snapshot?.durability_failure || this.port.hasPendingInteractions(id))) return;
     return { generation: this.port.state().generation, target: view.target, attemptId: attempt?.attempt_id ?? undefined, attachment: view.attachmentObservation };
   }
   private cancellationPending(id: string): boolean {

@@ -256,8 +256,11 @@ fn v3_questionnaire_pending_response_decline_and_settlement_round_trip() {
         pending_json["event"]["interaction"]["kind"],
         "questionnaire"
     );
-    assert_eq!(pending_json["event"]["interaction"]["body_complete"], false);
-    assert!(pending_json["event"]["interaction"]["body"].is_null());
+    assert_eq!(pending_json["event"]["interaction"]["body_complete"], true);
+    assert_eq!(
+        pending_json["event"]["interaction"]["body"],
+        serde_json::json!(request)
+    );
     assert_eq!(
         pending_json["event"]["interaction"]["request_id"],
         serde_json::json!(request.id)

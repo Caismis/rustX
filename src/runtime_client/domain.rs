@@ -331,7 +331,7 @@ fn ordinal(part: &str) -> Result<u64, RuntimeClientError> {
         .parse()
         .map_err(|_| invalid())
 }
-fn chunk_result(
+pub(super) fn chunk_result(
     chunk: rustx_durable::read_layout::ObservationChunk,
     cut: &CheckpointReadCut,
     domain: &str,

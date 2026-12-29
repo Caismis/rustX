@@ -151,6 +151,13 @@ export class AppServerClient {
     connection: 'disconnected', generation: 0, sessions: [], views: {}, uncertain: [], interactionOperations: {},
   };
   constructor(private readonly socketFactory: SocketFactory = (url, protocols) => new WebSocket(url, protocols), private readonly timeoutMs = 30_000, private readonly uploadCarrier = transferUpload) {
+    this.callbacks.onChange(thread => {
+      if (!thread) return;
+      const view = Object.values(this.state.views).find(row => row.target?.conversation_id === thread);
+      if (!view) return;
+      this.interactions.reconcile(view.id);
+      this.publish({});
+    });
   }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.state;
@@ -252,7 +259,7 @@ export class AppServerClient {
         turnOutline: view.turnOutline && { ...view.turnOutline, loading: false },
         turnNavigation: view.turnNavigation && { intent: view.turnNavigation.intent },
       } : {}),
-      ...(changedNode ? { threadStatus: undefined, snapshot: undefined, jobPreview: undefined, cursor: undefined, history: undefined, trace: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
+      ...(changedNode ? { selectedInteraction: undefined, questionnaireDraftKeys: undefined, threadStatus: undefined, snapshot: undefined, jobPreview: undefined, cursor: undefined, history: undefined, trace: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
       ...(opening ? { modelIntent: undefined, cancellation: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
       ...(facts.attachmentIntent === 'released' ? { modelIntent: undefined, cancellation: undefined } : {}),
       ...(attached && result ? { threadStatus: undefined, snapshot: undefined, jobPreview: undefined, cursor: undefined, observationState: 'attached' as const, preview: undefined, tracePreview: undefined,
@@ -636,7 +643,12 @@ export class AppServerClient {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       this.lose(generation); return;
     }
-    try { if (this.callbacks.receive(parsed)) { for(const [id,view] of Object.entries(this.state.views))if(view.snapshot&&this.lifecycles.observe(id))this.interactions.reconcile(id);this.publish({ views: { ...this.state.views } }); return; } } catch { this.lose(generation); return; }
+    try {
+      if (this.callbacks.receive(parsed)) return;
+    } catch {
+      this.lose(generation);
+      return;
+    }
     const value = parsed as Response | Notification;
     if (value.jsonrpc !== '2.0') { this.lose(generation); return; }
     if ('result' in value || 'error' in value || 'id' in value) { this.pipeline.response(value as Response, generation); return; }
@@ -777,6 +789,7 @@ export class AppServerClient {
   loadTraceDetail(id: string, record: string, options?: LoadTraceDetailOptions) { return this.traces.loadTraceDetail(id, record, options); }
   projections(id: string, after?: string) { return this.traces.projections(id, after); }
   private readonly controls = new SessionControls({
+    hasPendingInteractions: id => this.pendingInteractions(id).length > 0,
     request: (...args) => this.request(...args),
     state: () => this.state,
     current: generation => this.current(generation),
@@ -821,18 +834,16 @@ export class AppServerClient {
     callbacks: this.callbacks,
     state: () => this.state,
     current: generation => this.current(generation),
-    setSession: (id, patch) => this.setSession(id, patch),
     publish: patch => this.publish(patch),
     target: id => this.target(id),
     observe: id => this.lifecycles.observe(id),
-    domainReader: (...args) => this.reads.domainReader(...args),
-    refresh: id => this.refresh(id),
+    setSession: (id, patch) => this.setSession(id, patch),
   });
   pendingInteractions(id: string) { return this.interactions.pendingInteractions(id); }
   interactionBody(id: string, header: RuntimeClientInteractionHeader) { return this.interactions.interactionBody(id, header); }
-  loadInteractionBody(id: string, index: number, ownsView?: () => boolean) { return this.interactions.loadInteractionBody(id, index, ownsView); }
-  interactionValueChunk(id: string, index: number, path: string[], offset: number, ownsView: () => boolean) { return this.interactions.interactionValueChunk(id, index, path, offset, ownsView); }
-  interactionPage(id: string, offset: number) { return this.interactions.interactionPage(id, offset); }
+  selectInteraction(id: string, selectedInteraction: InteractionRef) { this.setSession(id, { selectedInteraction }); }
+  loadInteractionBody(id: string, header: RuntimeClientInteractionHeader) { return this.interactions.loadInteractionBody(id, header); }
+  nextApprovalPage(...args: Parameters<Interactions['nextApprovalPage']>) { return this.interactions.nextApprovalPage(...args); }
   answer(id: string, interaction: InteractionRef, response?: InteractionResponse) { return this.interactions.answer(id, interaction, response); }
   private readonly uploads = new SessionUploads({
     request: (...args) => this.request(...args),
@@ -1265,7 +1276,7 @@ export class AppServerClient {
     this.resumeSeeds.delete(id);
     this.setSession(id, { snapshot: undefined, checkpoint: undefined, history: undefined,
       preview: undefined, statisticsPreview: undefined, tracePreview: undefined, trace: undefined,
-      interactionPage: undefined, interactionDetail: undefined, turnOutline: undefined, turnNavigation: undefined });
+      turnOutline: undefined, turnNavigation: undefined });
     return true;
   }
   switchNode(id: string, nodeId: string, current: () => boolean = () => true): Promise<void> {

@@ -28,6 +28,11 @@ it('late Context pages cannot repaint a selected replacement cut', async () => {
 it('oversized Context pages fail before visiting their selected values', async () => {
  let visits = 0;
  const oversized = { ...page(), items: Array.from({ length: 33 }, () => ({ offset: '1', identity: 'untrusted', get value() { visits++; throw Error('Do not visit'); }, content: [], deferred: false })) };
- const ui = renderHook(() => useTraceContexts(cache(async () => oversized), 'trace:1'));
- await waitFor(() => expect(ui.result.current.error).toContain('Original Context page changed')); expect(visits).toBe(0);
+ const read = vi.fn(async () => oversized);
+ const value = cache(read);
+ const ui = renderHook(() => useTraceContexts(value, 'trace:1'));
+ await waitFor(() => expect(ui.result.current.error).toContain('Original Context page changed'));
+ ui.rerender();
+ expect(read).toHaveBeenCalledOnce();
+ expect(visits).toBe(0);
 });

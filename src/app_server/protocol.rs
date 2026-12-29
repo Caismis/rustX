@@ -1207,6 +1207,17 @@ pub enum Method {
         #[schemars(range(min = 1, max = 65_536))]
         max_bytes: u32,
     },
+    #[serde(rename = "item/interaction/valueRead")]
+    InteractionValueRead {
+        target: AttachmentTarget,
+        interaction: InteractionRef,
+        #[schemars(length(max = 32))]
+        path: Vec<String>,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        offset: u64,
+        #[schemars(range(min = 1, max = 65_536))]
+        max_bytes: u32,
+    },
     #[serde(rename = "conversation/checkpointValueRead")]
     ConversationCheckpointValueRead {
         target: AttachmentTarget,
@@ -1711,6 +1722,7 @@ impl Method {
             | Self::ConversationChanges { .. }
             | Self::ConversationChangeDiff { .. }
             | Self::ConversationCheckpointPage { .. }
+            | Self::InteractionValueRead { .. }
             | Self::ConversationCheckpointValueRead { .. }
             | Self::SessionAttachmentStatus { .. }
             | Self::SessionEditorRead { .. }
@@ -2383,6 +2395,17 @@ pub enum MethodResult {
     },
     DomainPage {
         page: crate::runtime_client::checkpoint::CheckpointPage,
+    },
+    InteractionValueChunk {
+        interaction: InteractionRef,
+        path: Vec<String>,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        offset: u64,
+        bytes_base64: String,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        readable_end: u64,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        next_offset: Option<u64>,
     },
     CheckpointValueChunk {
         chunk: crate::runtime_client::checkpoint::CheckpointValueChunk,

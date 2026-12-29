@@ -58,35 +58,32 @@ async function readForms(questions: number) {
   const forms = Array.from({ length: questions }, (_, i) => interaction('questionnaire', 'A', 'q' + i));
   const headers = forms.map((form, source_offset) => ({ ...form, source_offset, body: null, body_complete: false }));
   server.snapshots.get('A')!.pending_interactions = headers;
-  server.handlers.set('conversation/checkpointPage', request => {
-    if (request.method !== 'conversation/checkpointPage') throw Error('Expected a page');
-    const { cut, domain, offset } = request.params;
-    const value = headers[offset]!;
-    return { type: 'checkpoint_page', page: { cursor: cut.revision, read_cut: cut, domain, total: String(questions),
-      items: [{ offset: String(offset), identity: value.request_id, value, content: [], deferred: false, body_complete: false }], next_offset: null } };
-  });
-  server.handlers.set('conversation/checkpointValueRead', request => {
-    if (request.method !== 'conversation/checkpointValueRead') throw Error('Expected a value');
-    const { cut, domain, item_offset, offset, path } = request.params;
-    const data = JSON.stringify(interactionBody(forms[item_offset]!));
-    return { type: 'checkpoint_value_chunk', chunk: { cut, domain, item_offset, path, offset, readable_end: data.length,
-      bytes_base64: btoa(data), next_offset: null, representation: 'canonical_json_v1' } };
+  server.handlers.set('item/interaction/valueRead', request => {
+    if (request.method !== 'item/interaction/valueRead') throw Error('Expected an interaction range');
+    const { interaction, offset, path } = request.params;
+    const data = JSON.stringify(forms.find(form => form.request_id === interaction.interaction_id)!.body);
+    return { type: 'interaction_value_chunk', interaction, path, offset, readable_end: data.length,
+      bytes_base64: btoa(data), next_offset: null };
   });
   const { client } = server;
   try {
     await server.attached('A');
     const pending = client.pendingInteractions('A');
     expect(pending).toHaveLength(questions);
-    const missing = () => pending.findIndex(header => !client.interactionBody('A', header));
     const samples: number[] = [];
-    for (let index = missing(); index >= 0 && samples.length < 4 * questions; index = missing()) {
-      const started = performance.now();
-      await client.loadInteractionBody('A', index);
-      samples.push(performance.now() - started);
-      expect(client.interactionBody('A', pending[index]!)).toEqual(interactionBody(forms[index]!));
+    for (let round = 0; round < 8; round++) {
+      for (const [index, header] of pending.entries()) {
+        const started = performance.now();
+        client.selectInteraction('A', header.interaction);
+        const read = () => client.loadInteractionBody('A', header);
+        await Promise.all([read(), read()]);
+        samples.push(performance.now() - started);
+        expect(client.interactionBody('A', header)).toEqual(interactionBody(forms[index]!));
+      }
     }
-    const values = server.requests.filter(r => r.request.method === 'conversation/checkpointValueRead').length;
-    return { questions, values, complete: missing() === -1, samples };
+    const values = server.requests.filter(r => r.request.method === 'item/interaction/valueRead').length;
+    const pages = server.requests.filter(r => r.request.method === 'conversation/checkpointPage').length;
+    return { questions, values, pages, complete: pending.every(header => client.interactionBody('A', header)), samples };
   } finally {
     await client.dispose();
   }
@@ -104,9 +101,24 @@ it.each(sizes)('counts held and reconnected views after visiting %i tabs', async
   }
 }, 30_000);
 
-it.each([1, 2])('counts reads for %i unanswered questions', async count => {
+it.each([1, 2, 3])('counts reads for %i unanswered questions', async count => {
   const result = await readForms(count);
-  expect(result.complete).toBe(count === 1);
-  expect(result.values).toBe(count === 1 ? 1 : 8);
+  expect(result).toMatchObject({ complete: true, values: count, pages: 0 });
   if (stress) console.log(JSON.stringify(result));
 });
+
+if (stress) it('measures eight visits to each of two forms across fifty independent sessions', async () => {
+  const samples: number[] = [];
+  let complete = 0, pages = 0, values = 0;
+  for (let i = 0; i < 50; i++) {
+    const result = await readForms(2);
+    pages += result.pages;
+    values += result.values;
+    complete += Number(result.complete);
+    samples.push(...result.samples);
+  }
+  samples.sort((a, b) => a - b);
+  const total = { complete, pages, values };
+  console.log(JSON.stringify({ ...total, visits: samples.length, p95_ms: samples[Math.ceil(samples.length * 0.95) - 1] }));
+  expect(total).toEqual({ complete: 50, pages: 0, values: 100 });
+}, 30_000);

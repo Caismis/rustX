@@ -1244,6 +1244,19 @@ export type Request1 =
       };
     }
   | {
+      method: 'item/interaction/valueRead';
+      params: {
+        target: AttachmentTarget;
+        interaction: InteractionRef;
+        /**
+         * @maxItems 32
+         */
+        path: string[];
+        offset: number;
+        max_bytes: number;
+      };
+    }
+  | {
       method: 'conversation/checkpointValueRead';
       params: {
         target: AttachmentTarget;
@@ -3904,6 +3917,15 @@ export type MethodResult =
   | {
       page: CheckpointPage;
       type: 'domain_page';
+    }
+  | {
+      interaction: InteractionRef;
+      path: string[];
+      offset: number;
+      bytes_base64: string;
+      readable_end: number;
+      next_offset?: number | null;
+      type: 'interaction_value_chunk';
     }
   | {
       chunk: CheckpointValueChunk;
@@ -12041,6 +12063,26 @@ export interface EditorLocator {
   source_surface_revision: SurfaceRevision;
 }
 /**
+ * The root-facing address of a conversation-local interaction.
+ *
+ * `InteractionId` is allocated inside one conversation/attempt domain and is
+ * intentionally not globally unique. The pair is the only identity that
+ * crosses a Runtime Client or parent/child routing boundary.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "InteractionRef".
+ */
+export interface InteractionRef {
+  /**
+   * The conversation-owned semantic interaction domain.
+   */
+  conversation_id: string;
+  /**
+   * The interaction identity allocated by that conversation's coordinator.
+   */
+  interaction_id: string;
+}
+/**
  * Exact durable pending occurrence and compare-and-set revision.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -17217,26 +17259,6 @@ export interface WorkflowInstanceView {
 export interface BashDeadline {
   source: BashDeadlineSource;
   effective_millis: string;
-}
-/**
- * The root-facing address of a conversation-local interaction.
- *
- * `InteractionId` is allocated inside one conversation/attempt domain and is
- * intentionally not globally unique. The pair is the only identity that
- * crosses a Runtime Client or parent/child routing boundary.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "InteractionRef".
- */
-export interface InteractionRef {
-  /**
-   * The conversation-owned semantic interaction domain.
-   */
-  conversation_id: string;
-  /**
-   * The interaction identity allocated by that conversation's coordinator.
-   */
-  interaction_id: string;
 }
 /**
  * The client-visible durable-authority failure state of a conversation

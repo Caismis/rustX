@@ -50,8 +50,8 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   jobPreview?: RuntimeClientSnapshot['jobs'];
   checkpoint?: import('../../../protocol/app-server/v108').RuntimeClientCheckpoint;
   observationState?: import('../../../protocol/app-server/observation').ObservationPhase;
-  interactionDetail?:{target:AttachmentTarget;cut:import('../../../protocol/app-server/v108').CheckpointReadCut;body:import('../../../protocol/app-server/v108').RoutedInteraction};
-  interactionPage?:{target:AttachmentTarget;page:import('../../../protocol/app-server/v108').CheckpointPage;rows:import('../../../protocol/app-server/v108').RuntimeClientInteractionHeader[];offset:number};
+  selectedInteraction?: InteractionRef;
+  questionnaireDraftKeys?: ReadonlyMap<string, InteractionRef>;
   trace?: TraceCache;
   cursor?: RuntimeClientCursor;
   history?: TranscriptCache;
@@ -151,7 +151,7 @@ export interface ClientView {
   nextOffset?: number | null;
   views: Readonly<Record<string, SessionView>>;
   uncertain: readonly UncertainOperation[];
-  interactionOperations: Readonly<Record<string, { sessionId: string; status: 'in-flight' | 'uncertain' | 'acknowledged' }>>;
+  interactionOperations: Readonly<Record<string, { sessionId: string; status: 'in-flight' | 'uncertain' }>>;
 }
 /** Read-only historical evidence. Never consulted by attachment/control admission. */
 export interface DetachedEvidence {

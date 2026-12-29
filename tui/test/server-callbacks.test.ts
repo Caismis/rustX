@@ -45,3 +45,25 @@ it('subscriber retirement aborts handlers, fences late replies and permits more 
  }
  callbacks.receive(request('current'));await flush();finish[130]!();await flush();assert.equal(replies.length,1);
 });
+
+it('a late resolution cannot erase a replacement and only one answer leaves the client', async () => {
+  const sent: unknown[] = [];
+  const callbacks = new ServerCallbacks(async response => { sent.push(response); });
+  const ref = { conversation_id: 'child', interaction_id: 'same' };
+  const offer = (id: string, threadId: string) => callbacks.receive({
+    jsonrpc: '2.0', id, method: 'item/interaction/request', params: { threadId, interaction: { interaction: ref } },
+  });
+  offer('old', thread);
+  offer('other-owner', 'other');
+  offer('new', thread);
+  callbacks.receive(resolved('old'));
+  assert.equal(callbacks.headers(thread).length, 1);
+  assert.equal(callbacks.headers('other').length, 1);
+  const first = callbacks.answer(thread, ref);
+  await assert.rejects(callbacks.answer(thread, ref), /no longer accepting/);
+  await first;
+  assert.deepEqual(sent, [{ jsonrpc: '2.0', id: 'new', error: { code: -32000, message: 'Interaction declined' } }]);
+  callbacks.receive(resolved('new'));
+  assert.equal(callbacks.headers(thread).length, 0);
+  assert.equal(callbacks.canAnswer('other', ref), true);
+});

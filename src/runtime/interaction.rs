@@ -468,18 +468,7 @@ pub(crate) struct InteractionTicket {
 
 struct PublishedInteraction {
     ticket: InteractionTicket,
-    request: Arc<InteractionRequest>,
-}
-impl PublishedInteraction {
-    fn route_header(&self) -> crate::observation::interaction::RuntimeClientInteractionHeader {
-        let mut header = crate::observation::interaction::interaction_request_header(
-            &self.request,
-            InteractionSource::Primary,
-        );
-        header.body = None;
-        header.body_complete = false;
-        header
-    }
+    source: Arc<PendingInteractionSource>,
 }
 
 impl core::fmt::Debug for InteractionTicket {
@@ -540,7 +529,6 @@ impl Drop for WaiterPayload {
 struct PendingInteraction {
     wait: Option<NativeWait>,
     sequence: Option<u64>,
-    request: Arc<InteractionRequest>,
     source: Arc<PendingInteractionSource>,
     subject: InteractionSubject,
     cancellation: ExecutionCancellation,
@@ -831,7 +819,7 @@ impl InteractionCoordinator {
             .pending
             .values()
             .fold((false, false), |(approval, user), pending| {
-                match pending.request.kind {
+                match pending.source.request().kind {
                     InteractionKind::Approval { .. } => (true, user),
                     InteractionKind::Questionnaire { .. } | InteractionKind::Review { .. } => {
                         (approval, true)
@@ -847,7 +835,7 @@ impl InteractionCoordinator {
         &self,
         id: &crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
     ) -> bool {
-        self.state.lock().expect("interaction state").pending.values().any(|pending|matches!(&pending.request.execution,InteractionExecution::Scheduled{run} if matches!(&run.origin,crate::runtime::workflow::WorkflowRunOrigin::Scheduled{start_id} if start_id==id)))
+        self.state.lock().expect("interaction state").pending.values().any(|pending|matches!(&pending.source.request().execution,InteractionExecution::Scheduled{run} if matches!(&run.origin,crate::runtime::workflow::WorkflowRunOrigin::Scheduled{start_id} if start_id==id)))
     }
 
     #[must_use]
@@ -1039,11 +1027,11 @@ impl InteractionCoordinator {
         if let Some(route) = route
             && let Err(error) = route
                 .publish(InteractionRouteEvent::Requested(Box::new(
-                    published.route_header(),
+                    published.source.header().clone(),
                 )))
                 .await
         {
-            self.abandon_after_control_failure(&published.request.id, cancellation);
+            self.abandon_after_control_failure(&published.ticket.id, cancellation);
             return Err(error.into());
         }
         Ok(published.ticket)
@@ -1080,10 +1068,10 @@ impl InteractionCoordinator {
             self.publish_inner(false, request, subject, cancellation, publication_admitted)?;
         if let Some(route) = route
             && let Err(error) = route.try_publish(InteractionRouteEvent::Requested(Box::new(
-                published.route_header(),
+                published.source.header().clone(),
             )))
         {
-            self.abandon_after_control_failure(&published.request.id, cancellation);
+            self.abandon_after_control_failure(&published.ticket.id, cancellation);
             return Err(error.into());
         }
         Ok(published.ticket)
@@ -1102,9 +1090,7 @@ impl InteractionCoordinator {
             crate::local_runtime::static_effects::Effect::Interaction,
         );
         let source = PendingInteractionSource::new(request);
-        let request = source.request_arc();
-        let id = request.id.clone();
-        let published_request = request.clone();
+        let id = source.request().id.clone();
         let (sender, receiver) = oneshot::channel();
         self.lifecycle
             .admit_running_commit(|admission| {
@@ -1128,7 +1114,7 @@ impl InteractionCoordinator {
                 let audit = if restored {
                     None
                 } else {
-                    let event = requested_envelope(&request, subject.clone(), Utc::now());
+                    let event = requested_envelope(source.request(), subject.clone(), Utc::now());
                     Some(
                         match &wait {
                             Some(wait) => wait.store.commit_questionnaire(&wait.owner, event),
@@ -1151,7 +1137,6 @@ impl InteractionCoordinator {
                     PendingInteraction {
                         wait,
                         sequence,
-                        request,
                         source: source.clone(),
                         subject,
                         cancellation: cancellation.clone(),
@@ -1168,7 +1153,7 @@ impl InteractionCoordinator {
                 drop(state);
                 Ok(PublishedInteraction {
                     ticket: InteractionTicket { id, receiver },
-                    request: published_request,
+                    source,
                 })
             })
             .map_err(|_| {
@@ -1525,7 +1510,7 @@ impl InteractionCoordinator {
         state
             .pending
             .values()
-            .map(|pending| pending.request.as_ref().clone())
+            .map(|pending| pending.source.request().clone())
             .collect()
     }
 
@@ -1611,24 +1596,6 @@ impl InteractionCoordinator {
             head,
             next_sequence,
         })
-    }
-
-    pub(crate) fn observation_source_at(
-        &self,
-        cut: crate::runtime::identity::ObservationCollectionCut,
-        sequence: u64,
-    ) -> Result<
-        Arc<PendingInteractionSource>,
-        crate::runtime::identity::ObservationCollectionReadError,
-    > {
-        let state = self.state.lock().expect("interaction state poisoned");
-        cut.validate_current(state.observation_cut())?;
-        let id = state.pending_order.get(&sequence).ok_or(
-            crate::runtime::identity::ObservationCollectionReadError::Unavailable(
-                "pending native source unavailable",
-            ),
-        )?;
-        Ok(state.pending[id].source.clone())
     }
 
     #[must_use]
@@ -1730,7 +1697,11 @@ impl InteractionCoordinator {
         // record: a prompt existed and its settlement never committed. The
         // waiter receives an internal audit failure, never a product-level
         // provider-absence result.
-        let event = settled_envelope(&pending.request, audit_settlement(&outcome), Utc::now());
+        let event = settled_envelope(
+            pending.source.request(),
+            audit_settlement(&outcome),
+            Utc::now(),
+        );
         let settled_audit = match &pending.wait {
             Some(wait) => wait.store.commit_questionnaire(&wait.owner, event),
             None => self.audit.commit_interaction_settled(event),
@@ -1750,7 +1721,7 @@ impl InteractionCoordinator {
         let route_event = settled
             .then(|| {
                 route.as_ref().map(|_| InteractionRouteEvent::Settled {
-                    interaction: pending.request.interaction_ref(),
+                    interaction: pending.source.request().interaction_ref(),
                     outcome: outcome.clone(),
                 })
             })
@@ -2215,10 +2186,9 @@ mod tests {
             owner.observation_page(cut, None, 0),
             Err(ObservationCollectionReadError::InvalidRequest(_))
         ));
-        assert!(matches!(
-            owner.observation_source_at(cut, 0),
-            Err(ObservationCollectionReadError::Unavailable(_))
-        ));
+        let absent =
+            InteractionRef::new(owner.conversation_id.clone(), InteractionId::new("absent"));
+        assert!(owner.observation_source(&absent).is_none());
         assert!(matches!(
             owner.observation_page(
                 ObservationCollectionCut {
@@ -2258,13 +2228,13 @@ mod tests {
             .unwrap();
         assert_eq!(third.head.len(), 9);
         assert_eq!(third.next_sequence, None);
-        let selected = owner.observation_source_at(first.cut, 70).unwrap();
+        let reference = InteractionRef::new(owner.conversation_id.clone(), tickets[70].id.clone());
+        let selected = owner.observation_source(&reference).unwrap();
         assert_eq!(selected.id(), &tickets[70].id);
         owner
             .cancel(&tickets[0].id, CancellationReason::UserRequested)
             .unwrap();
         assert!(owner.observation_page(first.cut, None, 32).is_err());
-        assert!(owner.observation_source_at(first.cut, 70).is_err());
         let changed = owner.observation_head();
         assert_eq!(changed.cut.total, 72);
         assert_eq!(changed.head.len(), 32);
@@ -2272,13 +2242,12 @@ mod tests {
         assert_eq!(changed.head.last().unwrap().0, 32);
         assert!(Arc::ptr_eq(
             &selected,
-            &owner.observation_source_at(changed.cut, 70).unwrap()
+            &owner.observation_source(&reference).unwrap()
         ));
-        assert!(
-            owner
-                .observation_source(&selected.request().interaction_ref())
-                .is_some()
-        );
+        owner
+            .cancel(&tickets[70].id, CancellationReason::UserRequested)
+            .unwrap();
+        assert!(owner.observation_source(&reference).is_none());
         drop(tickets);
     }
 

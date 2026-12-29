@@ -1,12 +1,9 @@
-/** Live server-request correlation shared by the existing product clients.
- * A handler is explicitly installed by full native identity. Ordinary clients
- * ignore Host Tools they do not implement; they never reply tool-not-found.
- */
-import type { AppServerRequestId, HostToolCall, HostToolResponse, InteractionRef, InteractionResponse, ServerRequest } from './v108.ts';
+import { InteractionBodies } from './interaction.ts';
+import type { AppServerRequestId, HostToolCall, HostToolResponse, InteractionRef, InteractionResponse, RuntimeClientInteractionHeader, ServerRequest } from './v108.ts';
 
 type Call = ServerRequest;
 export type HostToolHandler = (call: HostToolCall, signal: AbortSignal) => Promise<HostToolResponse>;
-const key = (ref: InteractionRef) => JSON.stringify([ref.conversation_id, ref.interaction_id]);
+const key = (thread: string, ref: InteractionRef) => JSON.stringify([thread, ref.conversation_id, ref.interaction_id]);
 const toolKey = (namespace: string | null | undefined, name: string) => JSON.stringify([namespace ?? null, name]);
 
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -14,10 +11,11 @@ const validId = (value: unknown): value is AppServerRequestId => typeof value ==
 const conversation = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 256;
 
 export class ServerCallbacks {
-  private pending = new Map<AppServerRequestId, { call: Call; controller: AbortController }>();
+  readonly bodies = new InteractionBodies();
+  private pending = new Map<AppServerRequestId, { call: Call; controller: AbortController; sent: boolean }>();
   private interactions = new Map<string, AppServerRequestId>();
   private handlers = new Map<string, HostToolHandler>();
-  private listeners = new Set<() => void>();
+  private listeners = new Set<(thread?: string) => void>();
   private readonly send: (message: unknown) => Promise<void>;
   constructor(send: (message: unknown) => Promise<void>) { this.send = send; }
 
@@ -27,8 +25,20 @@ export class ServerCallbacks {
     this.handlers.set(identity, handler);
     return () => { if (this.handlers.get(identity) === handler) this.handlers.delete(identity); };
   }
-  onChange(listener: () => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
-  private changed() { for (const listener of this.listeners) listener(); }
+  onChange(listener: (thread?: string) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+  private changed(thread?: string) { for (const listener of this.listeners) listener(thread); }
+
+  private retire(id: AppServerRequestId) {
+    const entry = this.pending.get(id);
+    if (!entry) return;
+    this.pending.delete(id);
+    entry.controller.abort();
+    if (entry.call.method === 'item/interaction/request') {
+      const header = entry.call.params.interaction;
+      this.bodies.retire(header);
+      if (this.interactions.get(key(entry.call.params.threadId, header.interaction)) === id) this.interactions.delete(key(entry.call.params.threadId, header.interaction));
+    }
+  }
 
   receive(record: unknown): boolean {
     if (!object(record) || !('method' in record)) return false;
@@ -37,9 +47,9 @@ export class ServerCallbacks {
       if (record.jsonrpc !== '2.0' || !object(params) || !validId(params.requestId) || !conversation(params.threadId)) throw Error('Invalid server-request resolution.');
       const pending = this.pending.get(params.requestId);
       if (pending && pending.call.params.threadId !== params.threadId) throw Error('Mismatched server-request resolution.');
-      pending?.controller.abort(); this.pending.delete(params.requestId);
-      if (pending?.call.method === 'item/interaction/request') this.interactions.delete(key(pending.call.params.interaction.interaction));
-      this.changed(); return true;
+      this.retire(params.requestId);
+      if (pending?.call.method === 'item/interaction/request') this.changed(params.threadId);
+      return true;
     }
     if (record.method !== 'item/tool/call' && record.method !== 'item/interaction/request') return false;
     if (record.jsonrpc !== '2.0' || !validId(record.id) || !object(record.params) || !conversation(record.params.threadId)) throw Error('Invalid server request.');
@@ -51,12 +61,16 @@ export class ServerCallbacks {
     }
     const call = record as unknown as Call;
     if (this.pending.has(call.id)) return true;
+    if (call.method === 'item/interaction/request') {
+      const previous = this.interactions.get(key(call.params.threadId, call.params.interaction.interaction));
+      if (previous !== undefined) this.retire(previous);
+    }
     if (this.pending.size >= 128) throw Error('Server-request capacity exceeded.');
     const controller = new AbortController();
-    this.pending.set(call.id, { call, controller });
+    this.pending.set(call.id, { call, controller, sent: false });
     if (call.method === 'item/interaction/request') {
-      if (!call.params.interaction?.interaction) throw Error('Invalid interaction callback.');
-      this.interactions.set(key(call.params.interaction.interaction), call.id); this.changed();
+      this.interactions.set(key(call.params.threadId, call.params.interaction.interaction), call.id);
+      this.changed(call.params.threadId);
     } else {
       const handler = this.handlers.get(toolKey(call.params.namespace, call.params.tool));
       if (handler) {
@@ -74,16 +88,35 @@ export class ServerCallbacks {
     return true;
   }
 
-  canAnswer(interaction: InteractionRef) { return this.interactions.has(key(interaction)); }
-  async answer(interaction: InteractionRef, response?: InteractionResponse) {
-    const id = this.interactions.get(key(interaction));
-    if (id === undefined || !this.pending.has(id)) throw Error('Server request is no longer accepting responses.');
+  headers(thread: string) {
+    const headers = [];
+    for (const id of this.interactions.values()) {
+      const call = this.pending.get(id)?.call;
+      if (call?.method === 'item/interaction/request' && call.params.threadId === thread) headers.push(call.params.interaction);
+    }
+    return headers;
+  }
+  private delivery(thread: string, interaction: InteractionRef) {
+    const id = this.interactions.get(key(thread, interaction));
+    return id === undefined ? undefined : this.pending.get(id);
+  }
+  owns(thread: string, header: RuntimeClientInteractionHeader) {
+    const call = this.delivery(thread, header.interaction)?.call;
+    return call?.method === 'item/interaction/request' && call.params.interaction === header;
+  }
+  deliveryId(thread: string, interaction: InteractionRef) { return this.interactions.get(key(thread, interaction)); }
+  canAnswer(thread: string, interaction: InteractionRef) { return this.delivery(thread, interaction)?.sent === false; }
+  async answer(thread: string, interaction: InteractionRef, response?: InteractionResponse) {
+    const entry = this.delivery(thread, interaction);
+    if (!entry || entry.sent) throw Error('Server request is no longer accepting responses.');
+    const id = entry.call.id;
+    entry.sent = true;
     await this.send(response === undefined
       ? { jsonrpc:'2.0', id, error:{code:-32000,message:'Interaction declined'} }
       : { jsonrpc:'2.0', id, result:response });
   }
   clear() {
-    for (const pending of this.pending.values()) pending.controller.abort();
-    this.pending.clear(); this.interactions.clear(); this.changed();
+    for (const id of this.pending.keys()) this.retire(id);
+    this.changed();
   }
 }

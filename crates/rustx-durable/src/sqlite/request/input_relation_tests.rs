@@ -4,6 +4,7 @@ use crate::sqlite::test_support::{
     checkpoint_commit_fixture, checkpoint_fixture, progress_request_snapshot, store, user_message,
 };
 use crate::sqlite::{RequestStartFaultOperation, SqliteConversationStore};
+use crate::store::observation::RequestFieldSource;
 use crate::{
     CanonicalStore, ConversationStore, InboxStore, ModelTurnStartCommit, ObservationStore,
     ProjectionStore, RequestStore,
@@ -196,7 +197,13 @@ fn compaction_keeps_new_inbound_visible_even_when_installed_after_adoption() {
         .unwrap();
     let sequence = start(&store, &selected(&store, "after")).started.sequence;
     let page = store
-        .request_field_page_at(sequence, sequence, &["messages".into()], 0, 3)
+        .request_field_page_at(
+            RequestFieldSource::Frozen(sequence),
+            sequence,
+            &["messages".into()],
+            0,
+            3,
+        )
         .unwrap();
     assert_eq!(page.total, 3);
     assert_eq!(page.fields[0].value["retained_count"], 1);
@@ -281,7 +288,13 @@ fn compaction_adoption_survives_a_cold_open_and_requires_a_committed_request() {
     assert!(document(&store, &retry).unwrap()["summary"]["compaction_adoption"].is_null());
     for sequence in [started.sequence, retried.sequence] {
         let page = store
-            .request_field_page_at(sequence, sequence, &["messages".into()], 0, 3)
+            .request_field_page_at(
+                RequestFieldSource::Frozen(sequence),
+                sequence,
+                &["messages".into()],
+                0,
+                3,
+            )
             .unwrap();
         assert_eq!(page.fields[0].value["compaction_summary"], true);
         assert_eq!(page.fields[0].value["role"], "user");

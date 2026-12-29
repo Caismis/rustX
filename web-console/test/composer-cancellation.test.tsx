@@ -406,3 +406,17 @@ it.each(['queue', 'steer'] as const)('resident ContextSeat preserves %s submissi
   await act(async () => server.reply(compact));
   composerPreferences().setBusyEnter('queue');
 });
+
+it('enables Stop after approval while the last snapshot still carries the request', async () => {
+  await mount({ ...running(), pending_interactions: [interaction('approval')] });
+  expect(server.client.cancellationTarget('A')).toBeUndefined();
+  await act(async () => server.socket.deliver({
+    jsonrpc: '2.0', method: 'serverRequest/resolved',
+    params: { threadId: server.target('A').conversation_id, requestId: 'callback:conversation-A:interaction-approval' },
+  }));
+  expect(server.client.getSnapshot().views.A.snapshot?.pending_interactions).toHaveLength(1);
+  const button = screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement;
+  expect(button.disabled).toBe(false);
+  await act(async () => fireEvent.click(button));
+  expect(cancels()).toHaveLength(1);
+});

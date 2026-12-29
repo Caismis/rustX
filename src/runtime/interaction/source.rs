@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 
 #[derive(Debug)]
 pub(crate) struct PendingInteractionSource {
-    request: Arc<InteractionRequest>,
+    request: InteractionRequest,
     header: crate::observation::interaction::RuntimeClientInteractionHeader,
     layout: OnceLock<Result<rustx_durable::read_layout::SeekableObservationSource, &'static str>>,
 }
@@ -22,7 +22,7 @@ impl PendingInteractionSource {
             super::InteractionSource::Primary,
         );
         Arc::new(Self {
-            request: Arc::new(request),
+            request,
             header,
             layout: OnceLock::new(),
         })
@@ -37,23 +37,12 @@ impl PendingInteractionSource {
     ) -> &crate::observation::interaction::RuntimeClientInteractionHeader {
         &self.header
     }
-    #[cfg(test)]
     pub(crate) fn request(&self) -> &InteractionRequest {
         &self.request
-    }
-    pub(crate) fn request_arc(&self) -> Arc<InteractionRequest> {
-        self.request.clone()
     }
     #[cfg(test)]
     pub(crate) fn id(&self) -> &InteractionId {
         &self.request.id
-    }
-    fn body_path(path: &[String]) -> &[String] {
-        if path.first().is_some_and(|part| part == "request") {
-            &path[1..]
-        } else {
-            path
-        }
     }
     pub(crate) fn page(
         &self,
@@ -68,7 +57,7 @@ impl PendingInteractionSource {
             .get_or_init(|| Self::build_layout(&self.request))
             .as_ref()
             .map_err(|error| *error)?
-            .page(Self::body_path(path), offset, limit)
+            .page(path, offset, limit)
     }
     pub(crate) fn read(
         &self,
@@ -83,7 +72,7 @@ impl PendingInteractionSource {
             .get_or_init(|| Self::build_layout(&self.request))
             .as_ref()
             .map_err(|error| *error)?
-            .read(Self::body_path(path), offset, max_bytes)
+            .read(path, offset, max_bytes)
     }
 }
 
@@ -124,8 +113,6 @@ mod tests {
             source.layout.get().is_none(),
             "native admission performs no layout IO"
         );
-        let request = source.request_arc();
-        assert!(std::ptr::eq(source.request(), request.as_ref()));
         let path = vec!["kind".into(), "arguments".into()];
         let fields = source.page(&path, 0, 32).unwrap();
         assert_eq!(fields.total, 2);

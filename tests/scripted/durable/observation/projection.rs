@@ -7,6 +7,7 @@ use crate::durable::{
 use crate::durable::{ConversationStore, ConversationStoreError, InboxStore};
 use chrono::Utc;
 use rusqlite::Connection;
+use rustx_durable::store::observation::RequestFieldSource;
 use rustx_types::events::types::RuntimeEvent;
 use rustx_types::runtime::identity::AttemptId;
 pub(crate) fn projection_receipt_witness(
@@ -554,7 +555,7 @@ fn t08_t12_t19_long_original_provenance_keeps_finite_request_headers_and_exact_r
         .started;
     let page = store
         .request_field_page_at(
-            started.sequence,
+            RequestFieldSource::Frozen(started.sequence),
             started.sequence,
             &["messages".into()],
             0,
@@ -594,7 +595,13 @@ fn t08_t12_t19_long_original_provenance_keeps_finite_request_headers_and_exact_r
         }
         let path = vec!["messages".into(), ordinal.to_string(), "provenance".into()];
         let value = collect_provenance_windows(|offset| {
-            store.request_value_read_at(started.sequence, started.sequence, &path, offset, 16_384)
+            store.request_value_read_at(
+                RequestFieldSource::Frozen(started.sequence),
+                started.sequence,
+                &path,
+                offset,
+                16_384,
+            )
         });
         let source = if ordinal == 0 {
             &value["sources"][0]

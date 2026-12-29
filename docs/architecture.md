@@ -1627,17 +1627,22 @@ standalone Conversation runtimes keep their in-memory mutation contract. A true
 identical explicit selection reports an unchanged commit and leaves the entire
 Configuration Application lifecycle, including Ready Candidates, untouched.
 
-The Runtime Client protocol carries the same semantic plane through
-`interaction_respond`, typed acceptance/errors, `interaction_pending` and
-`interaction_settled` events, and `snapshot.pending_interactions`. Snapshot
-plus cursor and subscribe-after-cursor retain the existing repair invariant.
-No bound publication provider fails approval closed as `Unavailable`. A loaded
-App Server runtime remains capable with zero external attachments; disconnect
-does not change pending Approval/Questionnaire ownership or publication admission.
-Detaching an attachment does not close admission for future interactions and
-does not answer, deny, or cancel an already-published request. A later
-attachment can answer a still-live request from the authoritative runtime
-projection.
+The originating InteractionCoordinator owns the pending request and selects
+one terminal outcome. A bound App Server can publish with zero external
+attachments. Detaching leaves the request pending and retires that client's
+delivery. A later subscriber receives the live callback. The App Server
+routes a reply by its delivery ID. The coordinator settles the original
+`InteractionRef` under the current Conversation owner.
+
+The callback includes a small questionnaire when it fits. For larger input,
+`item/interaction/valueRead` reads a bounded range from the immutable native
+request. The parent checks a routed child's active ownership before and after
+the remote read. Display eviction cannot revoke a live request. Each client
+shares a read within one attachment and delivery. The Web and TUI caches
+each retain up to 16 MiB of deferred bodies per connection. Larger approvals
+open one range at a time. Drafts survive selection changes and body eviction.
+Web can reattach an unsent draft to the same question on reconnect. A new
+approval always starts without consent.
 
 For a parallel tool batch, every call resolves its own pre-tool decision in
 canonical call order before any executor starts. A denied or cancelled call

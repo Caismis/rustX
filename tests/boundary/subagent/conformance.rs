@@ -3010,6 +3010,8 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
         })
         .cloned()
         .expect("one approval");
+    assert!(questionnaire.body_complete);
+    assert!(!approval.body_complete);
     assert!(matches!(
         interaction_read::body(&attachment, &questionnaire)
             .await

@@ -200,6 +200,7 @@ export class AppServerSession {
   observationPage(...args: Parameters<SessionReaders['observationPage']>) { return this.#reads.observationPage(...args); }
   observationValue(...args: Parameters<SessionReaders['observationValue']>) { return this.#reads.observationValue(...args); }
   checkpointPage(...args: Parameters<SessionReaders['checkpointPage']>) { return this.#reads.checkpointPage(...args); }
+  loadInteractionBody(...args: Parameters<SessionReaders['loadInteractionBody']>) { return this.#reads.loadInteractionBody(...args); }
   interactionValue(...args: Parameters<SessionReaders['interactionValue']>) { return this.#reads.interactionValue(...args); }
   capabilitiesPage(...args: Parameters<SessionReaders['capabilitiesPage']>) { return this.#reads.capabilitiesPage(...args); }
   get projectionHistory() { return this.#reads.projectionHistory; }
@@ -218,7 +219,9 @@ export class AppServerSession {
     this.#client = client;
     this.#target = target;
     this.#state = state;
-    this.#stopCallbacks = client.callbacks.onChange(() => this.#publish());
+    this.#stopCallbacks = client.callbacks.onChange(thread => {
+      if (!thread || thread === this.#target.conversation_id) this.#publish();
+    });
     this.#unknownModelSelections = unknownModelSelections;
     this.#observation.installCheckpoint(state.cursor);
     client.onClose(() => {
@@ -315,11 +318,6 @@ export class AppServerSession {
     return this.#target.session_id;
   }
 
-  /** The current presentation state. Always a projection, never authority. */
-  interactionVisible(interaction: InteractionRef): boolean {
-    return this.#client.closed !== undefined || this.#client.callbacks.canAnswer(interaction);
-  }
-
   #skillOrigins?: SkillOriginsRead;
 
   ensurePluginSkillOrigins(retry = false): Promise<void> {
@@ -349,8 +347,11 @@ export class AppServerSession {
   get state(): PresentationState {
     const origins = this.#skillOrigins;
     const state = origins?.rows && this.#ownsSkillOrigins(origins) ? { ...this.#state, pluginSkillOrigins: origins.rows } : this.#state;
-    const pendingInteractions = state.pendingInteractions.filter(item => this.interactionVisible(item.interaction));
-    return pendingInteractions.length === state.pendingInteractions.length ? state : { ...state, pendingInteractions };
+    if (this.#client.closed !== undefined) return state;
+    const { callbacks } = this.#client;
+    const pendingInteractions = callbacks.headers(this.#target.conversation_id)
+      .map(header => callbacks.bodies.get(header, this.#target) ?? header);
+    return pendingInteractions.length || state.pendingInteractions.length ? { ...state, pendingInteractions } : state;
   }
 
   /** How many authoritative repairs this attachment has performed. */
@@ -547,13 +548,13 @@ export class AppServerSession {
     response: InteractionResponse,
   ): Promise<void> {
     this.#assertControlReady();
-    await this.#client.callbacks.answer(interaction, response);
+    await this.#client.callbacks.answer(this.#target.conversation_id, interaction, response);
   }
 
   /** Decline the exact live server request. */
   async cancelInteraction(interaction: InteractionRef): Promise<void> {
     this.#assertControlReady();
-    await this.#client.callbacks.answer(interaction);
+    await this.#client.callbacks.answer(this.#target.conversation_id, interaction);
   }
 
   /** Loads the next older page without changing the live event cursor. */

@@ -631,10 +631,6 @@ impl RuntimeClientProjection {
     ) -> Option<Arc<super::super::domain::DomainSource>> {
         let snapshot = self.snapshot_ref();
         let key = match domain {
-            "pending_interactions" => snapshot
-                .pending_interactions
-                .get(usize::try_from(item_offset).ok()?)
-                .map(|interaction| format!("pending_interactions.{}", interaction.interaction)),
             "jobs" => snapshot
                 .jobs
                 .get(usize::try_from(item_offset).ok()?)

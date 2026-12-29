@@ -4,6 +4,7 @@ use crate::sqlite::SqliteConversationStore;
 use crate::sqlite::observation::tests::inspection::{
     inspection_request_header, inspection_request_snapshot,
 };
+use crate::store::observation::RequestFieldSource;
 
 const FROZEN_PNG: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0,
@@ -39,7 +40,13 @@ fn read(store: &SqliteConversationStore, start: u64, path: &[&str]) -> Value {
     let mut bytes = Vec::new();
     loop {
         let chunk = store
-            .request_value_read_at(start, start, &path, bytes.len() as u64, 4091)
+            .request_value_read_at(
+                RequestFieldSource::Frozen(start),
+                start,
+                &path,
+                bytes.len() as u64,
+                4091,
+            )
             .unwrap();
         bytes.extend_from_slice(&chunk.bytes);
         if chunk.next_offset.is_none() {
@@ -214,7 +221,7 @@ fn cached_input_expires_when_an_external_connection_removes_its_frozen_catalog()
         .sequence;
     let field = ["messages".into(), "0".into(), "blocks".into()];
     let first = store
-        .request_value_read_at(start, start, &field, 0, 1024)
+        .request_value_read_at(RequestFieldSource::Frozen(start), start, &field, 0, 1024)
         .unwrap();
     assert!(
         String::from_utf8(first.bytes)
@@ -233,7 +240,7 @@ fn cached_input_expires_when_an_external_connection_removes_its_frozen_catalog()
     );
     assert!(
         store
-            .request_value_read_at(start, start, &field, 0, 1024)
+            .request_value_read_at(RequestFieldSource::Frozen(start), start, &field, 0, 1024)
             .is_err()
     );
 }
@@ -276,7 +283,13 @@ fn message_descriptors(store: &SqliteConversationStore, start: u64) -> Vec<Value
     let mut descriptors = Vec::new();
     for offset in [0, 2, 4, 6] {
         let page = store
-            .request_field_page_at(start, start, &["messages".into()], offset, 2)
+            .request_field_page_at(
+                RequestFieldSource::Frozen(start),
+                start,
+                &["messages".into()],
+                offset,
+                2,
+            )
             .unwrap();
         assert_eq!(page.total, 7);
         assert_eq!(page.next_offset, (offset < 6).then_some(offset + 2));

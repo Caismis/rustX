@@ -1040,6 +1040,7 @@ See [Fleets](fleets.md) for `fleet/list`, `fleet/board`, `fleet/task`, `fleet/ca
 | `session/turns`, `session/history` | The selected node supplies Turn outlines and transcript windows at the same published boundary |
 | `conversation/changes`, `conversation/changeDiff` | Read-only, attachment-bound completed-Attempt workspace summaries and immutable per-file comparison hunks |
 | `turn/start`, `turn/steer`, `turn/interrupt` | Native inbound and attempt-cancellation owners; acceptance is not terminal execution |
+| `item/interaction/valueRead` | Read the current request by its owning Conversation and Interaction ID, including a routed child |
 | `item/interaction/request`, client result/error, `serverRequest/resolved` | Originating native coordinator; one broadcast response claim, including routed child interactions |
 | `session/settings` | Durable resolved Session selection; model mutation uses `session/setModel` |
 | `session/model`, `session/models`, `session/setModel`, `session/selectModel` | Bounded attached Session model/catalog reads and finite mutation receipts; complete authored selections or catalog defaults at exact native binding revision and ordinals |
@@ -1280,12 +1281,34 @@ stale metadata. A pre-visibility failure announces nothing. Recording an
 invalidation never waits on a client, a socket, or an acknowledgement, and
 never happens while the Catalog mutex is held for client delivery.
 
-Approval and Questionnaire publication availability follows the bound runtime,
-not controller presence. A loaded runtime may publish and retain a pending
-interaction with zero external clients. Reattachment observes it through the
-authoritative snapshot. Only the originating InteractionCoordinator selects a
-terminal response/cancel winner, validates the response and commits its audit.
-Runtime unload retains the existing explicit shutdown/cancellation semantics.
+### Reading and answering a pending request
+
+A loaded runtime can publish an approval or question with zero external clients.
+A new subscription receives each live `item/interaction/request`. Clients enable
+answers only while they hold that callback and current control authority. A
+row from a snapshot or audit grants no permission to reply.
+
+The callback carries the `InteractionRef` and a finite header. A complete
+questionnaire of up to 4096 encoded bytes can travel inline. To fetch deferred
+input, call `item/interaction/valueRead` with the current attachment `target`,
+`interaction`, `path`, byte `offset` and `max_bytes`. An empty path selects
+the original `InteractionRequest`. For example, `["kind","arguments"]`
+selects the approval input. The `interaction_value_chunk` result repeats the
+ref, path and offset and carries `bytes_base64`, `readable_end` and an optional
+`next_offset`. Advance by the decoded length. A changed target, child route
+or callback invalidates the partial result. No display revision, page ordinal
+or replay membership participates in this read.
+
+Answer or decline using the JSON-RPC ID of that delivery. A replacement
+retires the old ID and any partial read. A late `serverRequest/resolved`
+names only the retired delivery. Sending a reply proves neither receipt nor
+durable settlement. The callback broker accepts one reply across clients.
+The originating coordinator chooses the winner among a valid response,
+cancellation and timeout. Only that owner can commit a decision. If the
+connection drops, enumerate current requests before any explicit new answer.
+A read or reconnect never resends an earlier decision. An executable native
+question can rejoin its durable tool occurrence after restart. A historical
+approval, review or external callback cannot authorize a new execution.
 
 ## Generation and validation
 

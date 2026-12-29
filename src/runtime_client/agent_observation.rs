@@ -408,13 +408,6 @@ impl Peer {
             || *actual_offset != offset
             || bytes_base64.len() > 87_384
             || bytes_base64.len() % 4 != 0
-            || bytes_base64.len() / 4 * 3
-                - if bytes_base64.ends_with("==") {
-                    2
-                } else {
-                    usize::from(bytes_base64.ends_with('='))
-                }
-                > max_bytes as usize
             || *readable_end > crate::observation::content::CONTENT_SAFE_INTEGER_MAX
         {
             return Err(failed("pending interaction value source identity changed"));
@@ -630,113 +623,7 @@ pub(super) async fn physical_read<T: Send + 'static>(
     .map_err(failed)?
 }
 
-fn pending_fields_page(
-    cut: &crate::observation::cut::CheckpointReadCut,
-    domain: &str,
-    result: RuntimeClientResult,
-) -> Result<super::checkpoint::CheckpointPage, RuntimeClientError> {
-    let RuntimeClientResult::InteractionFields {
-        total,
-        fields,
-        next_offset,
-        ..
-    } = result
-    else {
-        return Err(failed("unexpected pending fields carrier"));
-    };
-    let revision = *cut
-        .domain_revisions
-        .get("pending_interactions")
-        .ok_or(RuntimeClientError::ReadCutExpired)?;
-    let mut collections = Vec::new();
-    let items = fields
-        .into_iter()
-        .map(|field| {
-            if field.children > 0 {
-                collections.push(crate::observation::cut::CollectionFrontier {
-                    domain: format!("{domain}.{}", field.offset),
-                    revision,
-                    total: field.children,
-                    loaded: 0,
-                    next_offset: Some(0),
-                });
-            }
-            crate::observation::cut::CheckpointPageItem {
-                offset: field.offset,
-                identity: field.offset.to_string(),
-                key: field
-                    .key
-                    .zip(field.key_bytes)
-                    .map(
-                        |(preview, encoded_bytes)| crate::observation::cut::CheckpointKey {
-                            path: vec!["$key".into()],
-                            preview,
-                            encoded_bytes,
-                        },
-                    ),
-                value: field.value,
-                deferred: field.deferred,
-                content: Vec::new(),
-                body_complete: None,
-            }
-        })
-        .collect();
-    Ok(super::checkpoint::CheckpointPage {
-        read_cut: cut.clone(),
-        cursor: RuntimeClientCursor::new(cut.revision),
-        domain: domain.into(),
-        total,
-        items,
-        next_offset,
-        collections,
-    })
-}
-
-async fn peer_pending_bytes(
-    peer: &mut Peer,
-    interaction: &crate::runtime::interaction::InteractionRef,
-    path: &[String],
-    range: (u64, u32),
-) -> Result<(Vec<u8>, u64, Option<u64>), RuntimeClientError> {
-    use base64::Engine as _;
-    let RuntimeClientResult::InteractionValueChunk {
-        bytes_base64,
-        readable_end,
-        next_offset,
-        ..
-    } = peer
-        .interaction_value_read(interaction, path, range.0, range.1)
-        .await?
-    else {
-        return Err(failed("unexpected pending bytes carrier"));
-    };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(bytes_base64)
-        .map_err(failed)?;
-    Ok((bytes, readable_end, next_offset))
-}
-
-async fn peer_routed_body(
-    peer: &mut Peer,
-    header: &crate::observation::interaction::RuntimeClientInteractionHeader,
-    range: (u64, u32),
-) -> Result<(Vec<u8>, u64, Option<u64>), RuntimeClientError> {
-    let (_, source_end, _) = peer_pending_bytes(peer, &header.interaction, &[], (0, 1)).await?;
-    let plan = super::pending_observation::routed_range(header, source_end, range.0, range.1)?;
-    let (bytes, actual_end, _) = peer_pending_bytes(
-        peer,
-        &header.interaction,
-        &[],
-        (plan.native_offset, plan.native_max_bytes),
-    )
-    .await?;
-    if source_end != actual_end {
-        return Err(RuntimeClientError::ReadCutExpired);
-    }
-    super::pending_observation::compose_routed(&plan, &bytes)
-}
-
-fn validate_pending_bounds(
+fn validate_checkpoint_bounds(
     domain: &str,
     path: &[String],
     offset: u64,
@@ -747,7 +634,7 @@ fn validate_pending_bounds(
         || offset > crate::observation::content::CONTENT_SAFE_INTEGER_MAX
     {
         return Err(RuntimeClientError::InvalidRequest {
-            message: "invalid pending source read bounds".into(),
+            message: "invalid checkpoint read bounds".into(),
         });
     }
     Ok(())
@@ -936,6 +823,28 @@ impl ClientInner {
         .map_err(|_| failed("total Child Workflow locator deadline exhausted"))?
     }
 
+    async fn inspect_nested_interaction(
+        &self,
+        interaction: &crate::runtime::interaction::InteractionRef,
+        read: impl AsyncFnOnce(&mut Peer) -> Result<RuntimeClientResult, RuntimeClientError>,
+    ) -> Result<RuntimeClientResult, RuntimeClientError> {
+        let registry = self.agent_registry()?;
+        let source = registry
+            .interaction_inspection_source(interaction)
+            .ok_or(RuntimeClientError::ContentSourceUnavailable)?;
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            let permit = self.reserve_inspection()?;
+            let mut peer = Peer::open(source.0.clone(), &source.1, &source.2, permit).await?;
+            let result = read(&mut peer).await?;
+            if registry.interaction_inspection_source(interaction).as_ref() != Some(&source) {
+                return Err(RuntimeClientError::ContentSourceUnavailable);
+            }
+            Ok(result)
+        })
+        .await
+        .map_err(|_| failed("nested interaction read deadline exhausted"))?
+    }
+
     pub(crate) async fn interaction_fields_async(
         self: &std::sync::Arc<Self>,
         interaction: &crate::runtime::interaction::InteractionRef,
@@ -946,31 +855,11 @@ impl ClientInner {
         if interaction.conversation_id == self.conversation_id {
             return self.interaction_fields(interaction, path, offset, limit);
         }
-        let source = self
-            .agent_registry()?
-            .interaction_inspection_source(interaction)
-            .ok_or(RuntimeClientError::ContentSourceUnavailable)?;
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-        tokio::time::timeout_at(deadline, async {
-            let permit = self.reserve_inspection()?;
-            let mut peer = Peer::open(source.0.clone(), &source.1, &source.2, permit).await?;
-            let result = peer
-                .interaction_fields(interaction, path, offset, limit)
-                .await?;
-            match self
-                .agent_registry()?
-                .interaction_inspection_source(interaction)
-            {
-                None => return Err(RuntimeClientError::ContentSourceUnavailable),
-                Some(current) if current != source => {
-                    return Err(RuntimeClientError::ReadCutExpired);
-                }
-                Some(_) => {}
-            }
-            Ok(result)
+        self.inspect_nested_interaction(interaction, async |peer| {
+            peer.interaction_fields(interaction, path, offset, limit)
+                .await
         })
         .await
-        .map_err(|_| failed("total nested interaction page deadline exhausted"))?
     }
 
     pub(crate) async fn interaction_value_read_async(
@@ -980,76 +869,20 @@ impl ClientInner {
         range: (u64, u32),
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
         if interaction.conversation_id == self.conversation_id {
-            return self.interaction_value_read(interaction, path, range.0, range.1);
+            let inner = self.clone();
+            let interaction = interaction.clone();
+            let path = path.to_vec();
+            return tokio::task::spawn_blocking(move || {
+                inner.interaction_value_read(&interaction, &path, range.0, range.1)
+            })
+            .await
+            .map_err(failed)?;
         }
-        let source = self
-            .agent_registry()?
-            .interaction_inspection_source(interaction)
-            .ok_or(RuntimeClientError::ContentSourceUnavailable)?;
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-        tokio::time::timeout_at(deadline, async {
-            let permit = self.reserve_inspection()?;
-            let mut peer = Peer::open(source.0.clone(), &source.1, &source.2, permit).await?;
-            let result = peer
-                .interaction_value_read(interaction, path, range.0, range.1)
-                .await?;
-            match self
-                .agent_registry()?
-                .interaction_inspection_source(interaction)
-            {
-                None => return Err(RuntimeClientError::ContentSourceUnavailable),
-                Some(current) if current != source => {
-                    return Err(RuntimeClientError::ReadCutExpired);
-                }
-                Some(_) => {}
-            }
-            Ok(result)
+        self.inspect_nested_interaction(interaction, async |peer| {
+            peer.interaction_value_read(interaction, path, range.0, range.1)
+                .await
         })
         .await
-        .map_err(|_| failed("total nested interaction value deadline exhausted"))?
-    }
-
-    async fn pending_peer(
-        &self,
-        header: &crate::observation::interaction::RuntimeClientInteractionHeader,
-    ) -> Result<Peer, RuntimeClientError> {
-        let crate::runtime::interaction::InteractionSource::Subagent {
-            child_conversation_id,
-            ..
-        } = &header.source
-        else {
-            return Err(RuntimeClientError::ReadCutExpired);
-        };
-        if *child_conversation_id != header.interaction.conversation_id {
-            return Err(RuntimeClientError::ReadCutExpired);
-        }
-        let (endpoint, conversation, activation) = self
-            .agent_registry()?
-            .interaction_inspection_source(&header.interaction)
-            .ok_or(RuntimeClientError::ContentSourceUnavailable)?;
-        let permit = self.reserve_inspection()?;
-        Peer::open(endpoint, &conversation, &activation, permit).await
-    }
-
-    fn validate_pending_header(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        ordinal: u64,
-        expected: &crate::observation::interaction::RuntimeClientInteractionHeader,
-    ) -> Result<(), RuntimeClientError> {
-        let current = self.pending_read_header(cut, ordinal)?;
-        if current != *expected {
-            return Err(RuntimeClientError::ReadCutExpired);
-        }
-        if let crate::runtime::interaction::InteractionSource::Subagent { .. } = &current.source
-            && self
-                .agent_registry()?
-                .interaction_inspection_source(&current.interaction)
-                .is_none()
-        {
-            return Err(RuntimeClientError::ContentSourceUnavailable);
-        }
-        Ok(())
     }
 
     pub(crate) async fn checkpoint_page_async(
@@ -1059,32 +892,11 @@ impl ClientInner {
         offset: u64,
         limit: usize,
     ) -> Result<super::checkpoint::CheckpointPage, RuntimeClientError> {
-        validate_pending_bounds(domain, &[], offset)?;
+        validate_checkpoint_bounds(domain, &[], offset)?;
         if limit == 0 || limit > 32 {
             return Err(RuntimeClientError::InvalidRequest {
-                message: "invalid pending page item bound".into(),
+                message: "invalid checkpoint page item bound".into(),
             });
-        }
-        if let Some((ordinal, selected)) = super::interaction_observation::selection(domain) {
-            let header = self.pending_read_header(cut, ordinal)?;
-            if matches!(
-                header.source,
-                crate::runtime::interaction::InteractionSource::Subagent { .. }
-            ) {
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-                return tokio::time::timeout_at(deadline, async {
-                    let mut peer = self.pending_peer(&header).await?;
-                    let mut path = vec!["kind".to_owned(), "arguments".to_owned()];
-                    path.extend(selected.into_iter().map(|part| format!("@{part}")));
-                    let fields = peer
-                        .interaction_fields(&header.interaction, &path, offset, limit)
-                        .await?;
-                    self.validate_pending_header(cut, ordinal, &header)?;
-                    pending_fields_page(cut, domain, fields)
-                })
-                .await
-                .map_err(|_| failed("total pending interaction page deadline exhausted"))?;
-            }
         }
         let inner = self.clone();
         let cut = cut.clone();
@@ -1102,7 +914,7 @@ impl ClientInner {
         path: &[String],
         range: (u64, u32),
     ) -> Result<super::checkpoint::CheckpointValueChunk, RuntimeClientError> {
-        validate_pending_bounds(domain, path, range.0)?;
+        validate_checkpoint_bounds(domain, path, range.0)?;
         if item_offset > crate::observation::content::CONTENT_SAFE_INTEGER_MAX
             || range.1 == 0
             || range.1 > 65_536
@@ -1112,51 +924,8 @@ impl ClientInner {
                 .is_none_or(|end| end > crate::observation::content::CONTENT_SAFE_INTEGER_MAX)
         {
             return Err(RuntimeClientError::InvalidRequest {
-                message: "invalid pending byte range".into(),
+                message: "invalid checkpoint byte range".into(),
             });
-        }
-        let selected = super::interaction_observation::selection(domain);
-        if domain == "pending_interactions" || selected.is_some() {
-            let ordinal = selected
-                .as_ref()
-                .map_or(item_offset, |(ordinal, _)| *ordinal);
-            let header = self.pending_read_header(cut, ordinal)?;
-            if matches!(
-                header.source,
-                crate::runtime::interaction::InteractionSource::Subagent { .. }
-            ) {
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-                return tokio::time::timeout_at(deadline, async {
-                    let mut peer = self.pending_peer(&header).await?;
-                    let (bytes, end, next) = if domain == "pending_interactions" && path.is_empty()
-                    {
-                        peer_routed_body(&mut peer, &header, range).await?
-                    } else {
-                        let mut native_path = Vec::new();
-                        if let Some((_, selected)) = selected {
-                            native_path.extend(["kind".to_owned(), "arguments".to_owned()]);
-                            native_path.extend(selected.into_iter().map(|part| format!("@{part}")));
-                            native_path.push(format!("@{item_offset}"));
-                        }
-                        native_path.extend_from_slice(
-                            path.strip_prefix(&["request".to_owned()]).unwrap_or(path),
-                        );
-                        peer_pending_bytes(&mut peer, &header.interaction, &native_path, range)
-                            .await?
-                    };
-                    self.validate_pending_header(cut, ordinal, &header)?;
-                    Ok(super::pending_observation::checkpoint_chunk(
-                        cut,
-                        domain,
-                        item_offset,
-                        path,
-                        range.0,
-                        (bytes, end, next),
-                    ))
-                })
-                .await
-                .map_err(|_| failed("total pending interaction value deadline exhausted"))?;
-            }
         }
         let inner = self.clone();
         let cut = cut.clone();

@@ -4,6 +4,12 @@ use rustx_types::runtime::identity::{AttemptId, MessageId, RequestId};
 
 use crate::{ConversationStoreError, NativeTodoObservation, TranscriptCursor};
 
+#[derive(Clone, Copy, Debug)]
+pub enum RequestFieldSource {
+    Frozen(u64),
+    Trace(u64),
+}
+
 /// The bounded observation domain of the conversation Store: finite native
 /// read cuts, display headers, and byte-range reads that never hydrate
 /// unbounded history.
@@ -124,13 +130,13 @@ pub trait ObservationStore: Send + Sync + 'static {
     ) -> Result<crate::observation::RequestObservationHeader, ConversationStoreError>;
     fn request_field_header_at(
         &self,
-        source_sequence: u64,
+        source: RequestFieldSource,
         through: u64,
         path: &[String],
     ) -> Result<crate::observation::RequestObservationField, ConversationStoreError>;
     fn request_field_page_at(
         &self,
-        source_sequence: u64,
+        source: RequestFieldSource,
         through: u64,
         path: &[String],
         offset: u64,
@@ -138,7 +144,7 @@ pub trait ObservationStore: Send + Sync + 'static {
     ) -> Result<crate::observation::RequestObservationPage, ConversationStoreError>;
     fn request_value_read_at(
         &self,
-        source_sequence: u64,
+        source: RequestFieldSource,
         through: u64,
         path: &[String],
         offset: u64,

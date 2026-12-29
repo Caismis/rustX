@@ -1,6 +1,6 @@
 use super::{
-    Arc, ClientInner, ConversationRuntime, InteractionRef, RuntimeClientCursor, RuntimeClientError,
-    RuntimeClientResult, TranscriptFieldSource,
+    Arc, ClientInner, InteractionRef, RuntimeClientCursor, RuntimeClientError, RuntimeClientResult,
+    TranscriptFieldSource,
 };
 
 pub(super) fn transcript_native_field(domain: &str) -> Option<(u64, &str)> {
@@ -578,56 +578,6 @@ impl ClientInner {
         .map_err(RuntimeClientError::observation_collection_error)?
     }
 
-    pub(in crate::runtime_client) fn pending_read_header(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        source_offset: u64,
-    ) -> Result<crate::observation::interaction::RuntimeClientInteractionHeader, RuntimeClientError>
-    {
-        {
-            let state = self.state.lock().expect("runtime client state lock");
-            state.projection.validate_checkpoint_cut(cut)?;
-            state
-                .projection
-                .validate_domain_version(cut, "pending_interactions")?;
-            if let Some(header) = state
-                .projection
-                .snapshot_ref()
-                .pending_interactions
-                .iter()
-                .find(|header| header.source_offset == source_offset)
-            {
-                return Ok(header.clone());
-            }
-        }
-        if !source_offset.is_multiple_of(2) {
-            let native_cut = *cut
-                .collection_cuts
-                .get("pending_children")
-                .ok_or(RuntimeClientError::ReadCutExpired)?;
-            return self
-                .runtime
-                .as_ref()
-                .and_then(ConversationRuntime::subagent_registry)
-                .ok_or(RuntimeClientError::ReadCutExpired)?
-                .pending_interaction_source_at(native_cut, source_offset / 2)
-                .map_err(RuntimeClientError::observation_collection_error);
-        }
-        let native_cut = *cut
-            .collection_cuts
-            .get("pending_primary")
-            .ok_or(RuntimeClientError::ReadCutExpired)?;
-        let source = self
-            .runtime
-            .as_ref()
-            .ok_or(RuntimeClientError::ReadCutExpired)?
-            .pending_interaction_source_at(native_cut, source_offset / 2)
-            .map_err(RuntimeClientError::observation_collection_error)?;
-        let mut header = source.header().clone();
-        header.source_offset = source_offset;
-        Ok(header)
-    }
-
     pub(super) fn live_page(
         &self,
         cut: &crate::observation::cut::CheckpointReadCut,
@@ -818,13 +768,12 @@ impl ClientInner {
         interaction: &InteractionRef,
     ) -> Result<Arc<crate::runtime::interaction::PendingInteractionSource>, RuntimeClientError>
     {
-        if interaction.conversation_id != self.conversation_id {
-            return Err(RuntimeClientError::ReadCutExpired);
-        }
         self.runtime
             .as_ref()
             .and_then(|runtime| runtime.pending_interaction_source(interaction))
-            .ok_or(RuntimeClientError::ReadCutExpired)
+            .ok_or_else(|| RuntimeClientError::InteractionNotPending {
+                interaction: interaction.clone(),
+            })
     }
 
     pub(crate) fn interaction_fields(
@@ -883,60 +832,6 @@ impl ClientInner {
             readable_end: chunk.readable_end,
             next_offset: chunk.next_offset,
         })
-    }
-
-    pub(super) fn pending_value_read(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        domain: &str,
-        item_offset: u64,
-        path: &[String],
-        range: (u64, u32),
-    ) -> Result<super::super::checkpoint::CheckpointValueChunk, RuntimeClientError> {
-        let selection = super::super::interaction_observation::selection(domain);
-        let (ordinal, mut selected) = selection.clone().unwrap_or((item_offset, Vec::new()));
-        if selection.is_some() {
-            selected.splice(0..0, ["kind".to_owned(), "arguments".to_owned()]);
-        }
-        let header = self.pending_read_header(cut, ordinal)?;
-        let source = self.primary_pending_source(&header.interaction)?;
-        if domain == "pending_interactions" && path.is_empty() {
-            let source_end = source
-                .read(&[], 0, 1)
-                .map_err(RuntimeClientError::observation_read_error)?
-                .readable_end;
-            let plan = super::super::pending_observation::routed_range(
-                &header, source_end, range.0, range.1,
-            )?;
-            let chunk = source
-                .read(&[], plan.native_offset, plan.native_max_bytes)
-                .map_err(RuntimeClientError::observation_read_error)?;
-            let (bytes, end, next) =
-                super::super::pending_observation::compose_routed(&plan, &chunk.bytes)?;
-            return Ok(super::super::pending_observation::checkpoint_chunk(
-                cut,
-                domain,
-                item_offset,
-                path,
-                range.0,
-                (bytes, end, next),
-            ));
-        }
-        if !selected.is_empty() {
-            selected.push(format!("@{item_offset}"));
-        }
-        selected.extend_from_slice(path);
-        let chunk = source
-            .read(&selected, range.0, range.1)
-            .map_err(RuntimeClientError::observation_read_error)?;
-        Ok(super::super::pending_observation::checkpoint_chunk(
-            cut,
-            domain,
-            item_offset,
-            path,
-            range.0,
-            (chunk.bytes, chunk.readable_end, chunk.next_offset),
-        ))
     }
 
     pub(super) fn state_source_available(
@@ -1018,11 +913,6 @@ impl ClientInner {
                 .projection
                 .validate_checkpoint_cut(cut)?;
             return self.collection_value_read(cut, domain, item_offset, path, (offset, max_bytes));
-        }
-        if domain == "pending_interactions"
-            || super::super::interaction_observation::selection(domain).is_some()
-        {
-            return self.pending_value_read(cut, domain, item_offset, path, (offset, max_bytes));
         }
         if super::super::state_observation::selection(domain).is_some()
             && self.state_source_available(cut, domain)?

@@ -66,6 +66,8 @@ pub(crate) const TERMINAL_ONLY_TURN: &str = "terminal_only_turn";
 pub(crate) const STRUCTURAL_FAILURE: &str = "structural_failure";
 pub(crate) const TOOL_TURN: &str = "tool_turn";
 pub(crate) const HOOK_MIXED_BATCH: &str = "hook_mixed_batch";
+pub(crate) const QUESTION_START: &str = "question_start";
+pub(crate) const QUESTION_RESUME: &str = "question_resume";
 pub(crate) const TOOL_APPROVAL: &str = "tool_approval";
 pub(crate) const TOOL_APPROVAL_PENDING: &str = "tool_approval_pending";
 pub(crate) const TOOL_CONTINUATION_INBOUND: &str = "tool_continuation_inbound";
@@ -881,6 +883,57 @@ fn calling_turn(call: &ScriptedCall) -> Vec<FakeStep> {
     steps
 }
 
+async fn run_questionnaire(root: &Path, start: bool) {
+    let mut turns = Vec::new();
+    if start {
+        turns.push(calling_turn(&ScriptedCall {
+            id: "call-question",
+            tool_id: "tool-ask-user",
+            name: "ask_user_question",
+            arguments: serde_json::json!({"questions":[{"id":"note","question":"Which route?"}]}),
+        }));
+    }
+    turns.push(wide_text_turn());
+    let child = Child::require(root, turns, false, true).await;
+    if start {
+        child.submit("ask for the route");
+    }
+    child
+        .log
+        .wait_for(|seen| {
+            terminal_count(seen) == 1
+                || seen
+                    .iter()
+                    .any(|entry| matches!(entry, Seen::InteractionPending))
+        })
+        .await;
+    if let Some(header) = child.runtime().pending_interaction_headers().pop() {
+        let route = if start {
+            "initial-route"
+        } else {
+            "replacement-route"
+        };
+        let response = serde_json::from_value(serde_json::json!({
+            "type":"questionnaire","response":{"type":"submitted","value":{"answers":[
+                {"question_index":0,"answer":{"type":"text","value":{"value":route}}}
+            ]}}
+        }))
+        .unwrap();
+        child
+            .runtime()
+            .respond_interaction(&header.interaction, response)
+            .await
+            .unwrap();
+    }
+    child.log.wait_settled(1).await;
+    assert!(
+        !start,
+        "initial execution bypassed its requested death boundary"
+    );
+    note("settled");
+    park_owning(child).await;
+}
+
 async fn answer_subagent_delegation(peer: &mut tokio::net::UnixStream) {
     use crate::runtime::subagent::ipc::{
         ChildFrame, ChildResultStatus, ParentFrame, ResultFrame, read_parent_frame,
@@ -1068,6 +1121,9 @@ async fn scenario_body(root: &Path, scenario: &str) {
             child.submit("read the note");
             child.log.wait_settled(1).await;
             note("settled");
+        }
+        QUESTION_START | QUESTION_RESUME => {
+            run_questionnaire(root, scenario == QUESTION_START).await;
         }
         TOOL_APPROVAL | TOOL_APPROVAL_PENDING => {
             let call = ScriptedCall {

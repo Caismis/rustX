@@ -932,7 +932,7 @@ const REPORT_FILE = {
   path: "out/r.md", name: "r.md", description: null, mime_type: "text/markdown",
 };
 
-it('T11 selected pending reads fence exact sparse native row identity before issuing a request',async t=>{
+it('T11 a live interaction read requires the delivered header and ignores its sparse display offset',async t=>{
  const{client,transport}=await initialized();t.after(()=>client.close());
  const session=await attached(client,transport,target());
  const{approvalInteraction,nativeInteraction}=await import('./support/fixtures.ts');
@@ -940,14 +940,18 @@ it('T11 selected pending reads fence exact sparse native row identity before iss
  const header={...nativeInteraction(routed),source_offset:66,body:null,body_complete:false};
  const cut={...session.checkpoint!.read_cut,revision:'6'};
  session.applyNotification(notification('session/event',{target:session.target,cursor:'6',event:{type:'projection_transition',events:[{type:'interaction_pending',interaction:header}],metadata:{read_cut:cut,collections:[],content:[]}}}));
- const before=transport.log.count('conversation/checkpointValueRead');
- await assert.rejects(session.interactionValue(header.interaction,0,undefined,0),/view no longer owns/);
- assert.equal(transport.log.count('conversation/checkpointValueRead'),before);assert.equal(session.state.cursor,'6');
- const read=session.interactionValue(header.interaction,66,undefined,0,['request','kind','arguments']);
- const request=(await transport.log.awaitMethod('conversation/checkpointValueRead',before+1)).at(-1)!;
- assert.equal(paramsOf(request,'conversation/checkpointValueRead').item_offset,66);
- transport.respond(request.id,{type:'checkpoint_value_chunk',chunk:{representation:'canonical_json_v1',cut,domain:'pending_interactions',item_offset:66,path:['request','kind','arguments'],offset:0,bytes_base64:'ew==',readable_end:2,next_offset:1}});
- assert.equal((await read).bytes_base64,'ew==');assert.equal(session.state.cursor,'6');
+ const before = transport.log.count('item/interaction/valueRead');
+ await assert.rejects(session.interactionValue(header, 0), /view no longer owns/);
+ assert.equal(transport.log.count('item/interaction/valueRead'), before);
+ transport.publishInteraction(session.target.conversation_id, header);
+ const delivered = client.callbacks.headers(session.target.conversation_id)[0]!;
+ const path = ['kind', 'arguments'];
+ const read = session.interactionValue(delivered, 0, path);
+ const request = (await transport.log.awaitMethod('item/interaction/valueRead', before + 1)).at(-1)!;
+ assert.deepEqual(paramsOf(request, 'item/interaction/valueRead'), { target: session.target, interaction: header.interaction, offset: 0, path, max_bytes: 65536 });
+ transport.respond(request.id, { type: 'interaction_value_chunk', interaction: header.interaction, path, offset: 0, bytes_base64: 'ew==', readable_end: 2, next_offset: 1 });
+ assert.deepEqual((await read).bytes, Uint8Array.of(123));
+ assert.equal(session.state.cursor, '6');
 });
 
 it('T13 a lost read-only Goal Show stays an observation failure while a Goal mutation outcome remains unknown',async()=>{

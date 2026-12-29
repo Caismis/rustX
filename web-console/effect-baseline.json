@@ -182,20 +182,6 @@
         "hash": "9b86b2a1f66a"
       }
     ],
-    "src/app/agent/Interactions.tsx": [
-      {
-        "owner": "Interactions",
-        "hash": "286b4a29b646"
-      },
-      {
-        "owner": "Interactions",
-        "hash": "7c074afee290"
-      },
-      {
-        "owner": "PendingQuestionnaire",
-        "hash": "206b9a244a54"
-      }
-    ],
     "src/app/agent/OpenWorkspace.tsx": [
       {
         "owner": "WorkspaceAction",

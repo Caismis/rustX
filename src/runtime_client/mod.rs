@@ -145,10 +145,6 @@ pub use types::{
 
 pub(crate) mod state_observation;
 
-pub(crate) use rustx_types::runtime_client::interaction_observation;
-
-mod pending_observation;
-
 pub(crate) mod attempt_identity;
 pub mod delivery;
 pub(crate) mod history_observation;

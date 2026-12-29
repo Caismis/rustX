@@ -112,6 +112,7 @@ enum Scenario {
 }
 
 struct Run {
+    endpoint: String,
     peer: Peer,
     target: AttachmentTarget,
     server: Child,
@@ -364,6 +365,7 @@ url = "http://{address}/mcp"
         };
         let target = peer.follow(thread).await;
         Self {
+            endpoint,
             peer,
             target,
             server,
@@ -500,21 +502,18 @@ url = "http://{address}/mcp"
             panic!("approval")
         };
         assert_eq!(thread_id, self.target.conversation_id);
-        let checkpoint = self.checkpoint().await;
-        let pending = checkpoint
-            .snapshot
-            .pending_interactions
-            .iter()
-            .find(|pending| pending.interaction == interaction.interaction)
-            .expect("pending approval");
-        let MethodResult::CheckpointValueChunk { chunk } = self
+        let MethodResult::InteractionValueChunk {
+            interaction: actual,
+            path,
+            next_offset,
+            bytes_base64,
+            offset,
+            readable_end,
+        } = self
             .peer
-            .rpc(Method::ConversationCheckpointValueRead {
+            .rpc(Method::InteractionValueRead {
                 target: self.target.clone(),
-                agent_id: None,
-                cut: checkpoint.read_cut,
-                domain: "pending_interactions".into(),
-                item_offset: pending.source_offset,
+                interaction: interaction.interaction.clone(),
                 path: vec![],
                 offset: 0,
                 max_bytes: 65_536,
@@ -523,15 +522,17 @@ url = "http://{address}/mcp"
         else {
             panic!("approval body")
         };
-        assert!(
-            chunk.next_offset.is_none(),
-            "small test input must fit one chunk"
-        );
+        assert_eq!(actual, interaction.interaction);
+        assert_eq!(offset, 0);
+        assert_eq!(path, [] as [String; 0]);
+        assert!(next_offset.is_none(), "small test input must fit one chunk");
         let bytes = base64::engine::general_purpose::STANDARD
-            .decode(chunk.bytes_base64)
+            .decode(bytes_base64)
             .unwrap();
+        assert_eq!(bytes.len() as u64, readable_end);
         let body: Value = serde_json::from_slice(&bytes).unwrap();
-        let kind = &body["request"]["kind"];
+        assert_eq!(body["id"], json!(actual.interaction_id));
+        let kind = &body["kind"];
         assert_eq!(kind["type"], "approval");
         assert!(kind["invocation_id"].is_object());
         assert_eq!(kind["approval_mode"], self.mode.as_str());

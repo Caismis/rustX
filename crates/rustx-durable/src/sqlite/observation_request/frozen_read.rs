@@ -306,6 +306,7 @@ mod tests {
     use crate::sqlite::SqliteConversationStore;
     use crate::sqlite::observation::tests::inspection::inspection_request;
     use crate::sqlite::test_support::store;
+    use crate::store::observation::RequestFieldSource;
     use crate::{CanonicalStore, ConversationStoreError, ObservationStore};
 
     fn frozen_request() -> (SqliteConversationStore, u64) {
@@ -321,13 +322,13 @@ mod tests {
         BUILDS.with(|builds| builds.set(0));
         let header = store.request_summary_header_at(start, start).unwrap();
         let page = store
-            .request_field_page_at(start, start, &[], 0, 1)
+            .request_field_page_at(RequestFieldSource::Frozen(start), start, &[], 0, 1)
             .unwrap();
         assert!(!page.fields.is_empty());
         let mut bytes = Vec::new();
         for offset in [0, 8, 16, 24] {
             let chunk = store
-                .request_value_read_at(start, start, &[], offset, 8)
+                .request_value_read_at(RequestFieldSource::Frozen(start), start, &[], offset, 8)
                 .unwrap();
             bytes.extend(chunk.bytes);
             assert_eq!(chunk.readable_end, header.encoded_bytes);
@@ -343,10 +344,22 @@ mod tests {
         let (store, start) = frozen_request();
         let header = store.request_summary_header_at(start, start).unwrap();
         let byte_error = store
-            .request_value_read_at(start, start, &[], header.encoded_bytes + 1, 16)
+            .request_value_read_at(
+                RequestFieldSource::Frozen(start),
+                start,
+                &[],
+                header.encoded_bytes + 1,
+                16,
+            )
             .unwrap_err();
         let page_error = store
-            .request_field_page_at(start, start, &[], header.children_total + 1, 1)
+            .request_field_page_at(
+                RequestFieldSource::Frozen(start),
+                start,
+                &[],
+                header.children_total + 1,
+                1,
+            )
             .unwrap_err();
         assert!(
             matches!(byte_error, ConversationStoreError::InvalidContentRange)

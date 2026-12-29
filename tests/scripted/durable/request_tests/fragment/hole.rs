@@ -1,4 +1,5 @@
 use super::*;
+use rustx_durable::store::observation::RequestFieldSource;
 
 use crate::scripted_suites::durable::request_tests::fragment::shape::assert_shape_oracle;
 use crate::scripted_suites::durable::request_tests::fragment::shape::shape_oracle;
@@ -26,7 +27,11 @@ fn t08_t12_t19_decimal_request_and_rank_widths_match_the_original_full_producer(
             assert_shape_oracle(&store, &snapshot, started.sequence, &oracle);
             for rank in [0, 9, 10, 12] {
                 let field = store
-                    .request_field_header_at(started.sequence, started.sequence, &hole_path(rank))
+                    .request_field_header_at(
+                        RequestFieldSource::Frozen(started.sequence),
+                        started.sequence,
+                        &hole_path(rank),
+                    )
                     .unwrap();
                 assert_eq!(
                     field.value["domain"],

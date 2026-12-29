@@ -4,6 +4,7 @@ use crate::durable::sqlite::test_support::*;
 use crate::durable::sqlite::*;
 use crate::durable::{CanonicalStore, ObservationStore, RequestStore};
 use chrono::Utc;
+use rustx_durable::store::observation::RequestFieldSource;
 use rustx_types::runtime::identity::ToolId;
 
 pub(super) type LegacyRequestField = (Vec<String>, u64, u64, u64, Vec<u8>);
@@ -157,7 +158,13 @@ pub(super) fn assert_span_pages(
         let mut offset = 0;
         loop {
             let page = store
-                .request_field_page_at(sequence, sequence, &parent, offset, 32)
+                .request_field_page_at(
+                    RequestFieldSource::Frozen(sequence),
+                    sequence,
+                    &parent,
+                    offset,
+                    32,
+                )
                 .unwrap();
             assert_eq!(page.total, expected.len() as u64);
             assert_eq!(page.offset, offset);
@@ -188,14 +195,14 @@ pub(super) fn assert_span_admission_boundaries(store: &SqliteConversationStore, 
     ] {
         let path = ["tools", "0", "input_schema", "value", name].map(str::to_owned);
         let field = store
-            .request_field_header_at(sequence, sequence, &path)
+            .request_field_header_at(RequestFieldSource::Frozen(sequence), sequence, &path)
             .unwrap();
         assert_eq!(field.encoded_bytes, bytes, "{name}");
         assert_eq!(field.deferred, deferred, "{name}");
         if name == "unsafe_integer" {
             assert_eq!(field.value, serde_json::Value::Null);
             let raw = store
-                .request_value_read_at(sequence, sequence, &path, 0, 64)
+                .request_value_read_at(RequestFieldSource::Frozen(sequence), sequence, &path, 0, 64)
                 .unwrap();
             assert_eq!(raw.bytes, u64::MAX.to_string().as_bytes());
             assert_eq!((raw.end_offset, raw.readable_end), (20, 20));
@@ -203,7 +210,11 @@ pub(super) fn assert_span_admission_boundaries(store: &SqliteConversationStore, 
         }
     }
     let deferred = store
-        .request_field_header_at(sequence, sequence, &["messages".into(), "1".into()])
+        .request_field_header_at(
+            RequestFieldSource::Frozen(sequence),
+            sequence,
+            &["messages".into(), "1".into()],
+        )
         .unwrap();
     assert!(
         deferred.deferred,
@@ -219,7 +230,7 @@ fn t08_t14_t15_t19_original_span_headers_match_every_legacy_field_and_advancing_
     let oracle = request_span_oracle(&store, &snapshot, sequence);
     for expected in &oracle {
         let field = store
-            .request_field_header_at(sequence, sequence, &expected.0)
+            .request_field_header_at(RequestFieldSource::Frozen(sequence), sequence, &expected.0)
             .unwrap();
         assert_span_public_field(&field, expected);
         assert_span_public_key(&field, &oracle);
@@ -239,7 +250,13 @@ pub(super) fn request_span_raw(
     let mut offset = 0;
     loop {
         let chunk = store
-            .request_value_read_at(sequence, sequence, path, offset, 16_384)
+            .request_value_read_at(
+                RequestFieldSource::Frozen(sequence),
+                sequence,
+                path,
+                offset,
+                16_384,
+            )
             .unwrap();
         assert!(chunk.bytes.len() <= 16_384);
         assert_eq!(chunk.end_offset, offset + chunk.bytes.len() as u64);

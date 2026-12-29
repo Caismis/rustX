@@ -802,82 +802,92 @@ async fn t08_t11_t12_child_pending_body_uses_its_own_unix_source_and_exact_root_
     assert!(header.body.is_none());
     assert!(!header.body_complete);
     assert!(serde_json::to_vec(header).unwrap().len() < 16_384);
-    let source_offset = header.source_offset;
-    let argument_domain = format!("pending_interactions.{source_offset}.request.kind.arguments");
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
-        let chunk = host
+        let RuntimeClientResult::InteractionValueChunk {
+            interaction,
+            path,
+            offset: actual,
+            bytes_base64,
+            next_offset,
+            ..
+        } = host
             .inner
-            .checkpoint_value_read_async(
-                &checkpoint.read_cut,
-                "pending_interactions",
-                source_offset,
-                &[],
-                (offset, 8192),
-            )
+            .interaction_value_read_async(&header.interaction, &[], (offset, 8192))
             .await
-            .unwrap();
-        assert_eq!(chunk.cut, checkpoint.read_cut);
-        assert_eq!(chunk.offset, offset);
+            .unwrap()
+        else {
+            panic!("interaction value")
+        };
+        assert_eq!(interaction, header.interaction);
+        assert_eq!(path, [] as [String; 0]);
+        assert_eq!(actual, offset);
         let part = base64::engine::general_purpose::STANDARD
-            .decode(chunk.bytes_base64)
+            .decode(bytes_base64)
             .unwrap();
         assert_ne!(part, [] as [u8; 0]);
         assert!(part.len() <= 8192);
         bytes.extend(part);
-        let Some(next) = chunk.next_offset else {
-            break;
-        };
+        let Some(next) = next_offset else { break };
         assert!(next > offset);
         offset = next;
     }
-    let body: crate::runtime::interaction::RoutedInteraction =
+    let body: crate::runtime::interaction::InteractionRequest =
         serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(body.interaction, header.interaction);
-    assert_eq!(body.source, header.source);
+    assert_eq!(body.interaction_ref(), header.interaction);
     let crate::runtime::interaction::InteractionKind::Approval {
         arguments: actual, ..
-    } = &body.request.kind
+    } = &body.kind
     else {
         panic!("approval")
     };
     assert_eq!(actual, &arguments);
-    let fields = host
+    let mut path = vec!["kind".into(), "arguments".into()];
+    let RuntimeClientResult::InteractionFields { total, fields, .. } = host
         .inner
-        .checkpoint_page_async(&checkpoint.read_cut, &argument_domain, 0, 32)
+        .interaction_fields_async(&header.interaction, &path, 0, 32)
         .await
-        .unwrap();
-    assert_eq!(fields.total, 1);
-    assert_eq!(fields.items[0].key.as_ref().unwrap().preview, "target");
-    assert!(fields.items[0].deferred);
-    let selected = host
+        .unwrap()
+    else {
+        panic!("approval fields")
+    };
+    assert_eq!(total, 1);
+    assert_eq!(fields[0].key.as_deref(), Some("target"));
+    assert!(fields[0].deferred);
+    path.push("@0".into());
+    let RuntimeClientResult::InteractionValueChunk {
+        bytes_base64,
+        readable_end,
+        ..
+    } = host
         .inner
-        .checkpoint_value_read_async(&checkpoint.read_cut, &argument_domain, 0, &[], (0, 8192))
+        .interaction_value_read_async(&header.interaction, &path, (0, 8192))
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("target value")
+    };
     let expected = serde_json::to_vec(&arguments["target"]).unwrap();
     assert_eq!(
         base64::engine::general_purpose::STANDARD
-            .decode(selected.bytes_base64)
+            .decode(bytes_base64)
             .unwrap(),
         expected[..8192]
     );
-    assert_eq!(selected.readable_end, expected.len() as u64);
-    let key = host
+    assert_eq!(readable_end, expected.len() as u64);
+    path.push("$key".into());
+    let RuntimeClientResult::InteractionValueChunk { bytes_base64, .. } = host
         .inner
-        .checkpoint_value_read_async(
-            &checkpoint.read_cut,
-            &argument_domain,
-            0,
-            &["$key".into()],
-            (0, 16),
-        )
+        .interaction_value_read_async(&header.interaction, &path, (0, 16))
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("target key")
+    };
     assert_eq!(
         base64::engine::general_purpose::STANDARD
-            .decode(key.bytes_base64)
+            .decode(bytes_base64)
             .unwrap(),
         br#""target""#
     );
@@ -886,20 +896,14 @@ async fn t08_t11_t12_child_pending_body_uses_its_own_unix_source_and_exact_root_
         checkpoint.cursor,
         "reads never publish a display transition"
     );
-    let mut foreign = checkpoint.read_cut.clone();
-    foreign.conversation_id = child.store.conversation_id().clone();
-    assert!(
+    let mut foreign = header.interaction.clone();
+    foreign.conversation_id = checkpoint.snapshot.conversation_id.clone();
+    assert!(matches!(
         host.inner
-            .checkpoint_value_read_async(
-                &foreign,
-                "pending_interactions",
-                source_offset,
-                &[],
-                (0, 1)
-            )
-            .await
-            .is_err()
-    );
+            .interaction_value_read_async(&foreign, &[], (0, 1))
+            .await,
+        Err(crate::runtime_client::RuntimeClientError::InteractionNotPending { .. })
+    ));
     assert!(calls.borrow().is_empty());
     assert!(!*executor_started.borrow());
     host.inner.unpark_projection_worker();
@@ -1091,48 +1095,42 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
         .unwrap();
     assert_eq!(direct_cid, *middle.runtime.conversation_id());
     assert_eq!(direct_activation, root_child.accepted.subagent_id);
-    let domain = format!(
-        "pending_interactions.{}.request.kind.arguments",
-        header.source_offset
-    );
-    let page_result = root_host
+    let path = ["kind".into(), "arguments".into()];
+    let RuntimeClientResult::InteractionFields { total, fields, .. } = root_host
         .inner
-        .checkpoint_page_async(&checkpoint.read_cut, &domain, 0, 32)
-        .await;
-    if let Err(error) = &page_result {
-        let inspection = root_host.inner.admit_attachment_identity(true).unwrap();
-        let replay = root_host
-            .inner
-            .observe_events(
-                inspection.attachment_id(),
-                crate::runtime_client::RuntimeClientCursor::new(checkpoint.cursor.get() - 1),
-            )
-            .await;
-        panic!(
-            "nested source page: {error:?}; captured={:?}; current={:?}; native_replay={replay:?}",
-            checkpoint.read_cut,
-            root_host.published_read_cut()
-        );
-    }
-    let page = page_result.unwrap();
-    assert_eq!(page.total, 1);
-    assert!(page.items[0].deferred);
+        .interaction_fields_async(&header.interaction, &path, 0, 32)
+        .await
+        .unwrap()
+    else {
+        panic!("nested fields")
+    };
+    assert_eq!(total, 1);
+    assert!(fields[0].deferred);
+    let target = ["kind".into(), "arguments".into(), "@0".into()];
     let expected = serde_json::to_vec(&arguments["target"]).unwrap();
     let (mut offset, mut bytes) = (0, Vec::new());
     loop {
-        let chunk = root_host
+        let RuntimeClientResult::InteractionValueChunk {
+            interaction,
+            bytes_base64,
+            next_offset,
+            ..
+        } = root_host
             .inner
-            .checkpoint_value_read_async(&checkpoint.read_cut, &domain, 0, &[], (offset, 8192))
+            .interaction_value_read_async(&header.interaction, &target, (offset, 8192))
             .await
-            .unwrap();
-        assert_eq!(chunk.cut, checkpoint.read_cut);
+            .unwrap()
+        else {
+            panic!("nested argument")
+        };
+        assert_eq!(interaction, header.interaction);
         let data = base64::engine::general_purpose::STANDARD
-            .decode(chunk.bytes_base64)
+            .decode(bytes_base64)
             .unwrap();
         assert_ne!(data, [] as [u8; 0]);
         assert!(data.len() <= 8192);
         bytes.extend(data);
-        let Some(next) = chunk.next_offset else { break };
+        let Some(next) = next_offset else { break };
         assert!(next > offset);
         offset = next;
     }
@@ -1164,7 +1162,7 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
         closing_inspection.shutdown().await.unwrap();
         let read = root_host
             .inner
-            .checkpoint_page_async(&checkpoint.read_cut, &domain, 0, 32)
+            .interaction_fields_async(&header.interaction, &path, 0, 32)
             .await;
         let after_read = root
             .plane

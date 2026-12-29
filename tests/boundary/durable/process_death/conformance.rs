@@ -1246,6 +1246,78 @@ fn known_tool_outcome_is_preserved_into_the_canonical_slot() {
 }
 
 #[test]
+fn native_questionnaire_rejoins_its_occurrence_across_answer_commit_and_delivery() {
+    for (gate, committed) in [
+        ("before:interaction:interaction_settled", false),
+        ("after:interaction:interaction_settled", true),
+        ("before:event:tool_execution_completed", true),
+    ] {
+        let lab = Lab::new();
+        lab.write_runtime_config(true);
+        let mut first = lab.spawn(child::QUESTION_START, Some(gate));
+        first.wait_reached(gate);
+        first.sigkill();
+        let decisions = |store: &Durable| {
+            store.count_events(|event| matches!(event, RuntimeEvent::InteractionSettled { .. }))
+        };
+        assert_eq!(decisions(&lab.durable()), usize::from(committed), "{gate}");
+
+        let mut resumed = lab.spawn(child::QUESTION_RESUME, None);
+        resumed.wait_note("settled");
+        resumed.sigkill();
+        let mut reopened = lab.spawn(child::COMPOSE_ONLY, None);
+        assert_eq!(reopened.wait_note_prefixed("compose:"), "compose:ok");
+        reopened.sigkill();
+
+        let durable = lab.durable();
+        assert_eq!(decisions(&durable), 1, "{gate}");
+        assert_eq!(
+            durable
+                .count_events(|event| matches!(event, RuntimeEvent::InteractionRequested { .. })),
+            1,
+            "{gate}"
+        );
+        assert_eq!(
+            durable
+                .count_events(|event| matches!(event, RuntimeEvent::ToolExecutionCompleted { .. })),
+            1,
+            "{gate}"
+        );
+        assert_eq!(
+            durable.count_events(|event| matches!(event, RuntimeEvent::AttemptCompleted { .. })),
+            1,
+            "{gate}"
+        );
+        let messages = durable.canonical();
+        assert_eq!(
+            messages
+                .iter()
+                .filter(
+                    |m| matches!(m, MessageBlock::User(user) if user.kind == InboundKind::Message)
+                )
+                .count(),
+            1
+        );
+        let results = messages
+            .iter()
+            .filter(|m| matches!(m, MessageBlock::Tool(_)))
+            .collect::<Vec<_>>();
+        assert_eq!(results.len(), 1, "{gate}");
+        let output = serde_json::to_string(results[0]).unwrap();
+        assert_eq!(
+            output.contains("initial-route"),
+            committed,
+            "{gate}: {output}"
+        );
+        assert_eq!(
+            output.contains("replacement-route"),
+            !committed,
+            "{gate}: {output}"
+        );
+    }
+}
+
+#[test]
 fn a_pending_interaction_leaves_a_requested_audit_and_nothing_else() {
     let lab = Lab::new();
     lab.write_runtime_config(true);

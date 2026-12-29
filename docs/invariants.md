@@ -2016,20 +2016,18 @@ historical-only inspection does not invent current configuration.
 
 ### Runtime Client and TUI projection
 
-The Runtime Client carries native interaction facts through typed
-`interaction_respond`, `interaction_pending`, and `interaction_settled`
-messages plus `snapshot.pending_interactions`. Snapshot-at-cursor followed by
-subscribe-after-cursor remains the repair invariant. The TUI renders the
-runtime-owned pending approval and Questionnaire and sends typed responses; it
-owns no pending truth, tool execution, arguments, cancellation, or local
-outcome state. Approval responses contain only `Allow`/`Deny`; Questionnaire
-responses contain only question indices and answer decisions, with no Tool
-identity or argument replacement channel. When multiple questionnaires are
-pending, the overlay focuses the lexicographically-smallest questionnaire
-`InteractionId`; ordinary editor input remains an inbound message, and
-explicit commands can address approval or attempt identities. The TUI renders
-both from authoritative projection state, sends typed responses through
-App Server, and never suppresses or auto-answers them locally. Subagent
+The TUI and Web Console can answer only an outstanding callback on the
+current control route. A delivery holds the original `InteractionRef`,
+including the child's Conversation ID when routed. Selection follows that
+ref when other requests arrive or move. Resolving a different delivery
+cannot remove the current request or transfer an armed approval.
+
+Answering an approval sends an Allow or Deny decision. Questionnaire
+submissions carry question indices and answer decisions. Neither can
+replace tool arguments. The ordinary editor submits inbound messages.
+Recovering a read never submits a message or repeats a decision.
+
+Subagent
 children project through `AgentUpdated` events and `snapshot.agents`;
 since Issue #178 each entry also carries the child's latest-value live
 activity `observation`, its redacted `execution_profile`, and `started_at`.

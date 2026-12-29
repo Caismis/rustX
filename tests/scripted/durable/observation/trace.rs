@@ -10,6 +10,7 @@ use crate::durable::{
 use crate::durable::{ConversationStore, ConversationStoreError, LineageSeed};
 use chrono::Utc;
 use rusqlite::params;
+use rustx_durable::store::observation::RequestFieldSource;
 use rustx_publication::{PublicationFrame, PublicationPayload, PublicationStreamStart};
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::AssistantMessageBlock;
@@ -1429,7 +1430,13 @@ fn t08_t12_t19_frozen_derived_request_fields_keep_original_bytes_without_canonic
     let mut offset = 0;
     loop {
         let chunk = store
-            .request_value_read_at(started.sequence, started.sequence, &path, offset, 65_536)
+            .request_value_read_at(
+                RequestFieldSource::Frozen(started.sequence),
+                started.sequence,
+                &path,
+                offset,
+                65_536,
+            )
             .unwrap();
         assert!(chunk.bytes.len() <= 65_536);
         bytes.extend(chunk.bytes);
@@ -1440,7 +1447,7 @@ fn t08_t12_t19_frozen_derived_request_fields_keep_original_bytes_without_canonic
     assert_eq!(serde_json::from_slice::<String>(&bytes).unwrap(), expected);
     let row = store
         .request_value_read_at(
-            started.sequence,
+            RequestFieldSource::Frozen(started.sequence),
             started.sequence,
             &[
                 "messages".into(),
@@ -1487,7 +1494,7 @@ fn t08_t12_t19_native_request_summary_survives_large_original_canonical_input() 
     assert_eq!(summary.request_id, Some(snapshot.request_id.clone()));
     let page = store
         .request_field_page_at(
-            started.sequence,
+            RequestFieldSource::Frozen(started.sequence),
             started.sequence,
             &["messages".into()],
             0,
@@ -1506,7 +1513,7 @@ fn t08_t12_t19_native_request_summary_survives_large_original_canonical_input() 
     assert_eq!(page.fields[0].value["deferred"], true);
     let header = store
         .request_field_header_at(
-            started.sequence,
+            RequestFieldSource::Frozen(started.sequence),
             started.sequence,
             &["messages".into(), "0".into()],
         )

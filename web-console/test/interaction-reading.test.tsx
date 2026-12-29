@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { CheckpointReadCut, InteractionKind, Request, RoutedInteraction, RuntimeClientInteractionHeader } from '../../protocol/app-server/v108';
-import { interactionBody } from '../../protocol/app-server/interaction';
+import type { InteractionKind, MethodResult, RuntimeClientInteractionHeader } from '../../protocol/app-server/v108';
+import { InteractionBodies, interactionBody, interactionRange } from '../../protocol/app-server/interaction';
 import { Interactions } from '../src/app/agent/Interactions';
 import { Server, checkpoint, interaction } from './fixture';
 
@@ -18,33 +18,22 @@ function fleetNames(current: Server, names: Record<string, string>) {
 }
 afterEach(()=>{cleanup();server?.client.disconnect();});
 
-it.each(['reordered', 'revision', 'through', 'activation', 'domain', 'collection'] as const)(
-  'interaction ranges compare exact cut fields independently of property order: %s', async change => {
-    const current = server = new Server();
-    current.snapshots.get('A')!.pending_interactions = [interaction('approval')];
-    const reverse = (value: unknown): unknown => Array.isArray(value) ? value.map(reverse)
-      : value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, reverse(item)])) : value;
-    current.handlers.set('conversation/checkpointValueRead', request => {
-      if (request.method !== 'conversation/checkpointValueRead') throw Error('Expected interaction range.');
-      const cut = reverse(request.params.cut) as CheckpointReadCut;
-      expect(JSON.stringify(cut)).not.toBe(JSON.stringify(request.params.cut));
-      if (change === 'revision') cut.revision = '999';
-      if (change === 'through') cut.through = '999';
-      if (change === 'activation') cut.activation_id = 'foreign-activation';
-      if (change === 'domain') cut.domain_revisions = { ...cut.domain_revisions, pending_interactions: '999' };
-      if (change === 'collection') cut.collection_cuts = { ...cut.collection_cuts, pending_primary: { generation: '999', total: 1 } };
-      return { type: 'checkpoint_value_chunk', chunk: { cut, domain: 'pending_interactions', item_offset: request.params.item_offset,
-        path: request.params.path, offset: 0, readable_end: 2, bytes_base64: 'e30=', next_offset: null, representation: 'canonical_json_v1' } };
-    });
-    await current.attached('A');
-    const reading = current.client.interactionValueChunk('A', 0, ['request', 'kind', 'arguments'], 0, () => true);
-    if (change === 'reordered') {
-      const chunk = await reading;
-      expect([...chunk.bytes]).toEqual([123, 125]);
-      expect(chunk.readableEnd).toBe(2);
-      expect(chunk.next).toBeUndefined();
-    } else await expect(reading).rejects.toThrow('Interaction range identity changed.');
-    expect(current.replies).toHaveLength(0);
+it.each(['valid', 'request', 'conversation', 'path', 'offset', 'next', 'end'] as const)(
+  'interaction ranges bind an exact owner, path and byte interval (%s)', change => {
+    const ref = interaction('approval').interaction;
+    const path = ['kind', 'arguments'];
+    const chunk: Extract<MethodResult, { type: 'interaction_value_chunk' }> = {
+      type: 'interaction_value_chunk', interaction: { ...ref }, path, offset: 0, readable_end: 2, bytes_base64: 'e30=', next_offset: null,
+    };
+    if (change === 'request') chunk.interaction.interaction_id = 'another';
+    if (change === 'conversation') chunk.interaction.conversation_id = 'foreign';
+    if (change === 'path') chunk.path = ['kind'];
+    if (change === 'offset') chunk.offset = 2;
+    if (change === 'next') chunk.next_offset = 1;
+    if (change === 'end') chunk.readable_end = 3;
+    const read = () => interactionRange(chunk, ref, path, 0);
+    if (change === 'valid') expect(read()).toEqual({ bytes: Uint8Array.of(123, 125), next: undefined, readableEnd: 2 });
+    else expect(read).toThrow(/Interaction range/);
   },
 );
 
@@ -52,7 +41,7 @@ it.each([false, true])('approval exposes Deny and Allow once without an extra ca
   const current = server = new Server(), original = interaction('approval');
   const header = bounded ? { ...original, body: null, body_complete: false, approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground' as const, approval_mode: 'plan' as const, deferred_fields: [['arguments']] } } : original;
   current.snapshots.get('A')!.pending_interactions = [header];
-  if (bounded) current.held.add('conversation/checkpointValueRead');
+  if (bounded) current.held.add('item/interaction/valueRead');
   await current.attached('A');
   function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
   render(<Pending/>);
@@ -62,6 +51,61 @@ it.each([false, true])('approval exposes Deny and Allow once without an extra ca
   const request = await current.waitForReply();
   expect('result' in request ? request.result : undefined).toMatchObject( { type: 'approval', decision: { type: 'deny' } });
   expect(current.replies.some(reply=>'error' in reply)).toBe(false);
+});
+
+it.each([false, true])('checks the native permission mode before enabling a paged approval (mismatch %s)', async mismatch => {
+  const current = server = new Server(), original = interaction('approval');
+  if (original.body?.kind.type !== 'approval') throw Error('Expected approval.');
+  const kind = original.body.kind;
+  const header = { ...original, body: null, body_complete: false, approval: { tool_id: kind.tool_id, tool_name: kind.tool_name,
+    mode: kind.mode, approval_mode: mismatch ? 'automatic' as const : kind.approval_mode, reason: kind.reason, deferred_fields: [['kind', 'arguments']] } };
+  const bytes = new TextEncoder().encode(JSON.stringify({ ...original.body, kind: { ...kind, arguments: { large: 'α🙂'.repeat(3_000_000) } } }));
+  const split = bytes.indexOf(0xf0) + 1;
+  const offsets: number[] = [];
+  current.snapshots.get('A')!.pending_interactions = [header];
+  current.handlers.set('item/interaction/valueRead', request => {
+    if (request.method !== 'item/interaction/valueRead') throw Error('Expected approval range.');
+    const { interaction, path, offset } = request.params;
+    if (path.length) {
+      const text = JSON.stringify(path[0] === 'execution' ? original.execution : kind[path[1] as keyof typeof kind]);
+      return { type: 'interaction_value_chunk', interaction, path, offset, readable_end: text.length,
+        bytes_base64: btoa(text), next_offset: null };
+    }
+    offsets.push(offset);
+    const end = offset === 0 ? split : offset + 31;
+    return { type: 'interaction_value_chunk', interaction, path, offset, readable_end: bytes.length,
+      bytes_base64: btoa(String.fromCharCode(...bytes.subarray(offset, end))), next_offset: end };
+  });
+  await current.attached('A');
+  function Pending() {
+    const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot);
+    return <Interactions client={current.client} state={state} view={state.views.A}/>;
+  }
+  render(<Pending/>);
+  const details = screen.getByRole('group', { name: 'Approval details' });
+  const text = () => details.querySelector('pre')?.textContent;
+  if (mismatch) {
+    expect((await screen.findByRole('alert')).textContent).toContain('Approval request changed');
+    const allow = screen.getByRole('button', { name: 'Allow once' });
+    expect(allow.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(allow);
+    expect(current.replies).toHaveLength(0);
+    return;
+  }
+  const next = await screen.findByRole('button', { name: 'Read next range' });
+  const start = text();
+  expect(start).toContain('"large":"α');
+  expect(offsets).toEqual([0]);
+  await act(async () => fireEvent.click(next));
+  expect(text()).toBe('🙂α🙂α🙂α🙂α🙂α');
+  expect(offsets).toEqual([0, split]);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Return to start' })));
+  expect(text()).toBe(start);
+  expect(offsets).toEqual([0, split, 0]);
+  expect(current.client.interactionBody('A', current.client.pendingInteractions('A')[0]!)).toBeUndefined();
+  expect(current.replies).toHaveLength(0);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })));
+  expect(current.replies).toHaveLength(1);
 });
 
 const approvalTools: Pick<Extract<InteractionKind, { type: 'approval' }>, 'tool_id' | 'tool_name' | 'origin'>[] = [
@@ -83,14 +127,14 @@ for (const bounded of [false, true]) it.each(approvalTools)('approval renders th
     ? { ...original, body: null, body_complete: false, approval: { tool_id: tool.tool_id, tool_name: tool.tool_name, reason: kind.reason, mode: kind.mode, approval_mode: kind.approval_mode, deferred_fields: [['arguments']] } }
     : { ...original, body: { ...original.body, kind } };
   current.snapshots.get('A')!.pending_interactions = [header];
-  const bytes = new TextEncoder().encode(JSON.stringify(interactionBody({ ...original, body: { ...original.body, kind } })));
+  const bytes = new TextEncoder().encode(JSON.stringify({ ...original.body, kind }));
   const split = bytes.findIndex(byte => byte > 127) + 1;
-  current.handlers.set('conversation/checkpointValueRead', request => {
-    if (request.method !== 'conversation/checkpointValueRead') throw new Error('Expected arguments read.');
+  current.handlers.set('item/interaction/valueRead', request => {
+    if (request.method !== 'item/interaction/valueRead') throw new Error('Expected arguments read.');
     expect(request.params.path).toEqual([]);
     const offset = request.params.offset, end = offset === 0 ? split : bytes.length;
-    return { type: 'checkpoint_value_chunk', chunk: { cut: request.params.cut, domain: 'pending_interactions', item_offset: 0, path: request.params.path,
-      offset, readable_end: bytes.length, bytes_base64: btoa(String.fromCharCode(...bytes.slice(offset, end))), next_offset: end < bytes.length ? end : null, representation: 'canonical_json_v1' } };
+    return { type: 'interaction_value_chunk', interaction: request.params.interaction, path: request.params.path,
+      offset, readable_end: bytes.length, bytes_base64: btoa(String.fromCharCode(...bytes.slice(offset, end))), next_offset: end < bytes.length ? end : null };
   });
   await current.attached('A');
   function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
@@ -106,7 +150,7 @@ for (const bounded of [false, true]) it.each(approvalTools)('approval renders th
   expect(details.textContent).toContain('/work');
   expect(details.textContent).toContain('Plan');
   expect(current.replies.length > 0).toBe(false);
-  if (bounded) expect(current.requests.filter(row => row.request.method === 'conversation/checkpointValueRead')).toHaveLength(2);
+  if (bounded) expect(current.requests.filter(row => row.request.method === 'item/interaction/valueRead')).toHaveLength(2);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })));
   const request = await current.waitForReply();
   expect('result' in request ? request.result : undefined).toMatchObject( { type: 'approval', decision: { type: 'allow' } });
@@ -120,11 +164,11 @@ it('a deferred approval with no canonical tool identity preserves all arguments'
   const routed = interactionBody(original)!;
   if (routed.request.kind.type !== 'approval') throw Error('Expected approval');
   routed.request.kind.arguments = args;
-  const text = JSON.stringify(routed);
-  current.handlers.set('conversation/checkpointValueRead', request => {
-    if (request.method !== 'conversation/checkpointValueRead') throw new Error('Expected arguments read.');
-    return { type: 'checkpoint_value_chunk', chunk: { cut: request.params.cut, domain: 'pending_interactions', item_offset: 0, path: request.params.path, offset: 0,
-      readable_end: text.length, bytes_base64: btoa(text), next_offset: null, representation: 'canonical_json_v1' } };
+  const text = JSON.stringify(routed.request);
+  current.handlers.set('item/interaction/valueRead', request => {
+    if (request.method !== 'item/interaction/valueRead') throw new Error('Expected arguments read.');
+    return { type: 'interaction_value_chunk', interaction: request.params.interaction, path: request.params.path, offset: 0,
+      readable_end: text.length, bytes_base64: btoa(text), next_offset: null };
   });
   await current.attached('A');
   function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
@@ -139,25 +183,22 @@ it('keeps the current approval command visible when the pending collection refre
     approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground', approval_mode: 'plan', deferred_fields: [['arguments']] } };
   current.snapshots.get('A')!.pending_interactions = [header];
   current.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: { ...checkpoint(current.snapshots.get('A')!), read_cut: { ...checkpoint(current.snapshots.get('A')!).read_cut, domain_revisions: { pending_interactions: '1' } } } }));
-  current.handlers.set('conversation/checkpointValueRead', request => {
-    if (request.method !== 'conversation/checkpointValueRead') throw Error('Expected arguments read');
-    const text = JSON.stringify(interactionBody(interaction('approval')));
-    return { type: 'checkpoint_value_chunk', chunk: { cut: request.params.cut, domain: 'pending_interactions', item_offset: 0, path: request.params.path, offset: 0, readable_end: text.length, bytes_base64: btoa(text), next_offset: null, representation: 'canonical_json_v1' } };
+  current.handlers.set('item/interaction/valueRead', request => {
+    if (request.method !== 'item/interaction/valueRead') throw Error('Expected arguments read');
+    const text = JSON.stringify(interaction('approval').body);
+    return { type: 'interaction_value_chunk', interaction: request.params.interaction, path: request.params.path, offset: 0, readable_end: text.length, bytes_base64: btoa(text), next_offset: null };
   });
   await current.attached('A');
   function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
   render(<Pending/>);
   const command = await screen.findByText('printf rustX');
-  current.held.add('conversation/checkpointValueRead');
+  current.held.add('item/interaction/valueRead');
   const next = checkpoint(current.snapshots.get('A')!, '1'); next.read_cut.domain_revisions.pending_interactions = '2';
   await act(async () => current.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: current.target('A'), cursor: '1', event: { type: 'checkpoint_advanced', transition: 'pending-refresh', checkpoint: next } } }));
-  const request = await current.waitFor('conversation/checkpointValueRead', 2);
+  expect(current.requests.filter(row => row.request.method === 'item/interaction/valueRead')).toHaveLength(1);
   expect(screen.getByText('printf rustX')).toBe(command);
   expect(screen.queryByText(/Loading/)).toBeNull();
   const allow = screen.getByRole('button', { name: 'Allow once' });
-  expect(allow.hasAttribute('disabled')).toBe(true);
-  await act(async () => current.reply(request));
-  expect(screen.getByText('printf rustX')).toBe(command);
   expect(allow.hasAttribute('disabled')).toBe(false);
 });
 
@@ -165,11 +206,11 @@ it('keeps Allow disabled if the routed approval has a different permission mode'
   const current = server = new Server(), original = interaction('approval');
   current.snapshots.get('A')!.pending_interactions = [{ ...original, body: null, body_complete: false,
     approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground', approval_mode: 'automatic', deferred_fields: [['arguments']] } }];
-  const text = JSON.stringify(interactionBody(original));
-  current.handlers.set('conversation/checkpointValueRead', request => {
-    if (request.method !== 'conversation/checkpointValueRead') throw Error('Expected approval read');
-    return { type: 'checkpoint_value_chunk', chunk: { cut: request.params.cut, domain: 'pending_interactions', item_offset: 0, path: request.params.path,
-      offset: 0, readable_end: text.length, bytes_base64: btoa(text), next_offset: null, representation: 'canonical_json_v1' } };
+  const text = JSON.stringify(original.body);
+  current.handlers.set('item/interaction/valueRead', request => {
+    if (request.method !== 'item/interaction/valueRead') throw Error('Expected approval read');
+    return { type: 'interaction_value_chunk', interaction: request.params.interaction, path: request.params.path,
+      offset: 0, readable_end: text.length, bytes_base64: btoa(text), next_offset: null };
   });
   await current.attached('A');
   const state = current.client.getSnapshot();
@@ -179,105 +220,231 @@ it('keeps Allow disabled if the routed approval has a different permission mode'
   expect(screen.getByRole('button', { name: 'Deny' }).hasAttribute('disabled')).toBe(false);
 });
 
-async function pendingFixture(){
-  const current=server=new Server();
-  let header:RuntimeClientInteractionHeader=interaction('questionnaire');
-  let body:RoutedInteraction={interaction:header.interaction,source:header.source,request:header.body!};
-  header={...header,body:null,body_complete:false};
-  let revision='0',pendingRevision='1',generation='1';
-  const cut=():CheckpointReadCut=>({...checkpoint(current.snapshots.get('A')!,revision).read_cut,
-    domain_revisions:{pending_interactions:pendingRevision},collection_cuts:{pending_primary:{generation,total:1},pending_children:{generation:'0',total:0}}});
-  current.snapshots.get('A')!.pending_interactions=[header];
-  current.handlers.set('session/checkpoint',()=>({type:'checkpoint',checkpoint:{...checkpoint(current.snapshots.get('A')!,revision),read_cut:cut()}}));
-  current.handlers.set('conversation/checkpointPage',request=>{
-    if(request.method!=='conversation/checkpointPage')throw new Error('Expected pending Page.');
-    expect(request.params.domain).toBe('pending_interactions');
-    expect(request.params.offset).toBe(header.source_offset);
-    return {type:'checkpoint_page',page:{cursor:request.params.cut.revision,read_cut:request.params.cut,domain:request.params.domain,total:'1',items:[{offset:String(header.source_offset),identity:header.request_id,value:header,content:[],deferred:false,body_complete:false}],next_offset:null}};
-  });
-  current.handlers.set('conversation/checkpointValueRead',request=>{
-    if(request.method!=='conversation/checkpointValueRead')throw new Error('Expected pending ValueRead.');
-    expect(request.params.domain).toBe('pending_interactions');
-    expect(request.params.path).toEqual([]);
-    const bytes=new TextEncoder().encode(JSON.stringify(body));
-    return {type:'checkpoint_value_chunk',chunk:{cut:request.params.cut,domain:request.params.domain,item_offset:request.params.item_offset,path:request.params.path,offset:0,readable_end:bytes.length,bytes_base64:btoa(String.fromCharCode(...bytes)),next_offset:null,representation:'canonical_json_v1'}};
+async function pendingFixture(count = 1) {
+  const current = server = new Server();
+  const forms = Array.from({ length: count }, (_, i) => interaction('questionnaire', 'A', 'question-' + i));
+  for (const [i, form] of forms.entries()) {
+    const kind = form.body!.kind;
+    if (kind.type !== 'questionnaire') throw Error('Expected questionnaire');
+    kind.questionnaire.questions[0]!.question = 'Direction ' + (i + 1);
+  }
+  const headers = forms.map((form, index) => ({ ...form, source_offset: 32 + 2 * index, body: null, body_complete: false }));
+  current.snapshots.get('A')!.pending_interactions = headers;
+  current.handlers.set('item/interaction/valueRead', request => {
+    if (request.method !== 'item/interaction/valueRead') throw Error('Expected pending range.');
+    const { interaction, path, offset } = request.params;
+    const form = forms.find(form => form.request_id === interaction.interaction_id);
+    const text = JSON.stringify(form!.body);
+    const bytes = new TextEncoder().encode(text);
+    return { type: 'interaction_value_chunk', interaction, path, offset, readable_end: bytes.length,
+      bytes_base64: btoa(String.fromCharCode(...bytes)), next_offset: null };
   });
   await current.attached('A');
-  current.held.add('conversation/checkpointPage');current.held.add('conversation/checkpointValueRead');
-  function Pending(){const state=useSyncExternalStore(current.client.subscribe,current.client.getSnapshot);return <Interactions client={current.client} state={state} view={state.views.A}/>;}
+  current.held.add('item/interaction/valueRead');
+  function Pending() {
+    const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot);
+    return <Interactions client={current.client} state={state} view={state.views.A}/>;
+  }
   render(<Pending/>);
-  const publish=async(replace=false)=>{
-    if(replace){
-      const replacement=interaction('questionnaire','A','replacement-question');
-      body={interaction:replacement.interaction,source:replacement.source,request:replacement.body!};
-      if(body.request.kind.type==='questionnaire')body.request.kind.questionnaire.questions[0]!.question='Original replacement question';
-      header={...replacement,body:null,body_complete:false};pendingRevision='2';generation='2';
-    }
-    revision=String(BigInt(revision)+1n);current.cursor=BigInt(revision);
-    current.snapshots.get('A')!.pending_interactions=[header];
-    await act(async()=>current.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:current.target('A'),cursor:revision,event:{type:'checkpoint_advanced',transition:'pending-source-owner',checkpoint:{...checkpoint(current.snapshots.get('A')!,revision),read_cut:cut()}}}}));
-    for(const header of current.snapshots.get('A')!.pending_interactions??[]) current.socket.deliver({jsonrpc:'2.0',id:`callback:${header.interaction.interaction_id}`,method:'item/interaction/request',params:{threadId:current.target('A').conversation_id,interaction:header}});
-  };
-  return {current,publish};
+  return { current, forms, headers };
 }
 
-it('pending details have no generic cancel/kind controls and recover through a scoped read retry', async () => {
-  const { current } = await pendingFixture();
-  expect(screen.getByRole('status').textContent).toBe('Loading…');
-  expect(screen.queryByRole('button', { name: 'Cancel interaction' })).toBeNull();
-  const page = await current.waitFor('conversation/checkpointPage', 1);
-  await act(async () => current.socket.deliver({ jsonrpc: '2.0', id: page.id, error: { code: -32000, message: 'Details temporarily unavailable' } }));
-  expect(screen.getByRole('alert').textContent).toContain('Details temporarily unavailable');
-  expect(screen.queryByRole('status')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Retry loading details' }));
-  const retry = await current.waitFor('conversation/checkpointPage', 2);
-  await act(async () => current.reply(retry));
-  const value = await current.waitFor('conversation/checkpointValueRead', 1);
-  await act(async () => current.reply(value));
-  expect(await screen.findByRole('region', { name: 'Questionnaire' })).toBeTruthy();
-  expect(current.replies.length > 0).toBe(false);
+it('evicts the oldest body at the shared byte limit and reloads it from byte zero', async () => {
+  const current = server = new Server();
+  await current.attached('A');
+  const target = current.target('A');
+  const cache = new InteractionBodies();
+  const items = ['first', 'second'].map(id => interaction('questionnaire', 'A', id));
+  const headers = items.map(item => ({ ...item, body_complete: false, body: null }));
+  const starts: string[] = [];
+  const load = (index: number) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(items[index]!.body).padEnd(8 * 1024 * 1024 + 1));
+    return cache.load(headers[index]!, target, async offset => {
+      if (offset === 0) starts.push(items[index]!.request_id);
+      const end = Math.min(offset + 65_536, bytes.length);
+      return { bytes: bytes.subarray(offset, end), next: end < bytes.length ? end : undefined, readableEnd: bytes.length };
+    });
+  };
+  await load(0);
+  await load(1);
+  expect(cache.get(headers[0]!, target)).toBeUndefined();
+  expect(cache.get(headers[1]!, target)).toEqual(interactionBody(items[1]!));
+  expect(await load(0)).toEqual(interactionBody(items[0]!));
+  expect(starts).toEqual(['first', 'second', 'first']);
 });
 
-it('an unrelated checkpoint preserves the selected pending read and its original Page/Value cut',async()=>{
-  const {current,publish}=await pendingFixture();
-  const page=await current.waitFor('conversation/checkpointPage',1);
-  if(page.method!=='conversation/checkpointPage')throw new Error('Expected Page.');
-  const originalCut=structuredClone(page.params.cut);
-  await publish();
-  expect(current.client.getSnapshot().views.A.checkpoint!.read_cut.revision).toBe('1');
-  await act(async()=>current.reply(page));
-  const value=await current.waitFor('conversation/checkpointValueRead',1);
-  if(value.method!=='conversation/checkpointValueRead')throw new Error('Expected ValueRead.');
-  expect(value.params.cut).toEqual(originalCut);
-  expect(value.params.cut.revision).toBe('0');
-  await act(async()=>current.reply(value));
-  await waitFor(()=>expect(screen.getByRole('region',{name:'Questionnaire'})).toBeTruthy());
-  expect(screen.getByText('Which direction?')).toBeTruthy();
+it('revocation after a partial range discards the bytes and does not fetch the rest', async () => {
+  const { current } = await pendingFixture();
+  const header = current.client.pendingInteractions('A')[0]!;
+  const first = await current.waitFor('item/interaction/valueRead', 1);
+  const range = (offset: number) => ({ type: 'interaction_value_chunk' as const, interaction: header.interaction,
+    path: [], offset, readable_end: 3, bytes_base64: 'IA==', next_offset: offset + 1 });
+  await act(async () => current.socket.deliver({ jsonrpc: '2.0', id: first.id, result: range(0) }));
+  const second = await current.waitFor('item/interaction/valueRead', 2);
+  await act(async () => {
+    current.socket.deliver({ jsonrpc: '2.0', method: 'serverRequest/resolved', params: {
+      threadId: current.target('A').conversation_id, requestId: 'callback:conversation-A:question-0',
+    } });
+    current.socket.deliver({ jsonrpc: '2.0', id: second.id, result: range(1) });
+  });
+  expect(current.client.interactionBody('A', header)).toBeUndefined();
+  expect(current.requests.filter(row => row.request.method === 'item/interaction/valueRead')).toHaveLength(2);
   expect(current.replies).toHaveLength(0);
 });
 
-it.each(['page','value'] as const)('a replaced pending owner resets loading while its held %s cannot apply late',async(held)=>{
-  const {current,publish}=await pendingFixture();
-  const page=await current.waitFor('conversation/checkpointPage',1);
-  let retired:Request=page;
-  if(held==='value'){
-    await act(async()=>current.reply(page));
-    retired=await current.waitFor('conversation/checkpointValueRead',1);
-  }
-  const late=current.commit(retired);
-  await publish(true);
-  await current.waitFor('conversation/checkpointPage',2);
-  await act(async()=>current.socket.deliver(late));
-  expect(screen.queryByText('Which direction?')).toBeNull();
+it('a failed interaction read retries only on explicit demand, without answering', async () => {
+  const { current } = await pendingFixture();
+  expect(screen.getByRole('status').textContent).toBe('Loading…');
+  expect(screen.queryByRole('button', { name: 'Cancel interaction' })).toBeNull();
+  const first = await current.waitFor('item/interaction/valueRead', 1);
+  await act(async () => current.socket.deliver({ jsonrpc: '2.0', id: first.id, error: { code: -32000, message: 'Details temporarily unavailable', data: { kind: 'read_cut_expired' } } }));
+  expect(screen.getByRole('alert').textContent).toContain('Details temporarily unavailable');
+  expect(screen.queryByRole('status')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry loading details' }));
+  const retry = await current.waitFor('item/interaction/valueRead', 2);
+  await act(async () => current.reply(retry));
+  expect(await screen.findByRole('region', { name: 'Questionnaire' })).toBeTruthy();
+  expect(current.replies).toHaveLength(0);
+});
+
+it('an unrelated checkpoint preserves a held question read without a page or revision', async () => {
+  const { current, headers } = await pendingFixture();
+  const value = await current.waitFor('item/interaction/valueRead', 1);
+  if (value.method !== 'item/interaction/valueRead') throw Error('Expected a question range');
+  expect(value.params.interaction).toEqual(headers[0].interaction);
+  expect(value.params).not.toHaveProperty('cut');
+  const next = checkpoint(current.snapshots.get('A')!, '1');
+  await act(async () => current.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: {
+    target: current.target('A'), cursor: '1', event: { type: 'checkpoint_advanced', transition: 'pending-refresh', checkpoint: next } } }));
+  await act(async () => current.reply(value));
+  expect(await screen.findByText('Direction 1')).toBeTruthy();
+  expect(current.requests.filter(row => row.request.method === 'item/interaction/valueRead')).toHaveLength(1);
+  expect(current.requests.filter(row => row.request.method === 'conversation/checkpointPage')).toHaveLength(0);
+  expect(current.replies).toHaveLength(0);
+});
+
+it('a replaced delivery drops the old read and ignores its late resolution', async () => {
+  const { current, headers } = await pendingFixture();
+  const retired = await current.waitFor('item/interaction/valueRead', 1);
+  const threadId = current.target('A').conversation_id;
+  await act(async () => current.socket.deliver({ jsonrpc: '2.0', id: 'replacement', method: 'item/interaction/request',
+    params: { threadId, interaction: structuredClone(headers[0]) } }));
+  const replacement = await current.waitFor('item/interaction/valueRead', 2);
+  await act(async () => {
+    current.reply(retired);
+    current.socket.deliver({ jsonrpc: '2.0', method: 'serverRequest/resolved', params: { threadId, requestId: 'callback:conversation-A:question-0' } });
+  });
+  expect(screen.queryByText('Direction 1')).toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
-  const replacement=await current.waitFor('conversation/checkpointPage',2);
-  if(replacement.method!=='conversation/checkpointPage')throw new Error('Expected replacement Page.');
-  expect(replacement.params.cut.domain_revisions.pending_interactions).toBe('2');
-  await act(async()=>current.reply(replacement));
-  const value=await current.waitFor('conversation/checkpointValueRead',held==='value'?2:1);
-  await act(async()=>current.reply(value));
-  await waitFor(()=>expect(screen.getByText('Original replacement question')).toBeTruthy());
-  expect(screen.queryByText('Which direction?')).toBeNull();
+  await act(async () => current.reply(replacement));
+  expect(await screen.findByText('Direction 1')).toBeTruthy();
+  expect(current.replies).toHaveLength(0);
+});
+
+async function drafting() {
+  const fixture = await pendingFixture(2);
+  const { current } = fixture;
+  const request = await current.waitFor('item/interaction/valueRead', 1);
+  await act(async () => current.reply(request));
+  const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+  field.focus();
+  fireEvent.change(field, { target: { value: 'important draft' } });
+  field.setSelectionRange(2, 6, 'backward');
+  return fixture;
+}
+
+it('restores focus and selected text when returning to a form', async () => {
+  const { current } = await drafting();
+  fireEvent.click(screen.getByRole('button', { name: 'Questionnaire 2' }));
+  const other = await current.waitFor('item/interaction/valueRead', 2);
+  await act(async () => current.reply(other));
+  fireEvent.click(screen.getByRole('button', { name: 'Questionnaire 1' }));
+  const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+  expect(document.activeElement).toBe(field);
+  expect([field.value, field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual(['important draft', 2, 6, 'backward']);
+});
+
+it.each(['choice', 'empty', 'detach'])('restores the selected form and control on return (%s)', async scenario => {
+  const { current } = await drafting();
+  current.held.delete('item/interaction/valueRead');
+  const select = async (index: number) => {
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Questionnaire ' + index })));
+    await screen.findByText('Direction ' + index);
+  };
+  await select(2);
+  const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+  field.focus();
+  if (scenario === 'detach') {
+    fireEvent.change(field, { target: { value: 'second draft' } });
+    field.setSelectionRange(2, 6);
+    await act(async () => {
+      const state = current.client.getSnapshot();
+      expect(await current.client.releaseHeldView('A', { generation: state.generation, target: state.views.A.target })).toBe(true);
+      await current.client.attach('A');
+    });
+  } else {
+    if (scenario === 'choice') {
+      const option = screen.getByText('Simplify').closest('button')!;
+      option.focus();
+      fireEvent.click(option);
+    }
+    await select(1);
+    await select(2);
+  }
+  const restored = await screen.findByRole('textbox') as HTMLTextAreaElement;
+  expect(screen.getByText('Direction 2')).toBeTruthy();
+  if (scenario === 'choice') expect(document.activeElement).toBe(screen.getByText('Simplify').closest('button'));
+  else expect(document.activeElement).toBe(restored);
+  if (scenario === 'detach') expect([restored.value, restored.selectionStart, restored.selectionEnd]).toEqual(['second draft', 2, 6]);
+});
+
+it('keeps the initially selected wait when its delivery moves to the end', async () => {
+  const { current, headers } = await drafting();
+  await act(async () => current.socket.deliver({ jsonrpc: '2.0', id: 'replacement', method: 'item/interaction/request',
+    params: { threadId: current.target('A').conversation_id, interaction: structuredClone(headers[0]) } }));
+  const other = await current.waitFor('item/interaction/valueRead', 2);
+  expect(other.params).toMatchObject({ interaction: headers[0]!.interaction });
+});
+
+it('keeps the unsent answer when the same live wait is replayed after reconnect', async () => {
+  const { current } = await drafting();
+  current.held.delete('item/interaction/valueRead');
+  await act(async () => current.socket.close());
+  await act(async () => { await current.connect(); await current.client.waitForAttachment('A', () => true); });
+  const field = await screen.findByRole('textbox') as HTMLTextAreaElement;
+  expect(field.value).toBe('important draft');
+  expect(current.replies).toHaveLength(0);
+});
+
+it('keeps a sent answer pending until the server resolves the callback', async () => {
+  const { current } = await drafting();
+  current.holdCallbackReplies = true;
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Submit' })));
+  expect(current.replies).toHaveLength(1);
+  expect(screen.getByText('Sending response…')).toBeTruthy();
+  expect(current.snapshots.get('A')!.pending_interactions).toHaveLength(2);
+});
+
+it('three deferred questions retain their own choices across selection and out-of-order replies', async () => {
+  const { current } = await pendingFixture(3);
+  const select = (index: number) => fireEvent.click(screen.getByRole('button', { name: 'Questionnaire ' + index }));
+  const first = await current.waitFor('item/interaction/valueRead', 1);
+  select(2);
+  const second = await current.waitFor('item/interaction/valueRead', 2);
+  await act(async () => { current.reply(second); current.reply(first); });
+  expect(await screen.findByText('Direction 2')).toBeTruthy();
+  expect(screen.queryByText('Direction 1')).toBeNull();
+  fireEvent.click(screen.getByText('Simplify'));
+  select(3);
+  const third = await current.waitFor('item/interaction/valueRead', 3);
+  await act(async () => current.reply(third));
+  expect(await screen.findByText('Direction 3')).toBeTruthy();
+  select(1);
+  expect(await screen.findByText('Direction 1')).toBeTruthy();
+  select(2);
+  expect(await screen.findByText('Direction 2')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Submit' }).hasAttribute('disabled')).toBe(false);
+  expect(current.requests.filter(row => row.request.method === 'item/interaction/valueRead')).toHaveLength(3);
   expect(current.replies).toHaveLength(0);
 });
 
@@ -286,9 +453,9 @@ it('detach releases delivered interactions across more than 128 sequential subsc
  for(let index=0;index<130;index++) {
    const header=interaction('approval');header.interaction={...header.interaction,interaction_id:`sequential-${index}`};
    current.update('A',{...current.snapshots.get('A')!,pending_interactions:[header]});
-   expect(current.client.callbacks.canAnswer(header.interaction)).toBe(true);
+   expect(current.client.callbacks.canAnswer(header.conversation_id, header.interaction)).toBe(true);
    await current.client.release('A');
-   expect(current.client.callbacks.canAnswer(header.interaction)).toBe(false);
+   expect(current.client.callbacks.canAnswer(header.conversation_id, header.interaction)).toBe(false);
    current.snapshots.get('A')!.pending_interactions=[];
    await current.client.attach('A');
    expect(current.client.getSnapshot().connection).toBe('connected');

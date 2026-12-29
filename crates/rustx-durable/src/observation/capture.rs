@@ -830,12 +830,9 @@ impl Capture {
         items: &[super::interaction::RuntimeClientInteractionHeader],
     ) -> Vec<super::interaction::RuntimeClientInteractionHeader> {
         let mut result = Vec::new();
-        for (index, header) in items.iter().take(CHECKPOINT_PAGE_ITEMS).enumerate() {
+        for header in items.iter().take(CHECKPOINT_PAGE_ITEMS) {
             if !self.reserve(header) {
                 break;
-            }
-            if !header.body_complete {
-                self.frontier(&format!("pending_interactions.{index}.body"), 1, 0, Some(0));
             }
             result.push(header.clone());
         }

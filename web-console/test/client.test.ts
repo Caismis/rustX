@@ -143,6 +143,9 @@ describe('native App Server connection', () => {
     const absent = interaction(type, 'A', 'created-while-absent'); fresh.snapshots.get('A')!.pending_interactions = [absent];
     await fresh.connect(); await fresh.client.waitForAttachment('A', () => true); expect(fresh.client.getSnapshot().views.A.snapshot?.pending_interactions).toEqual([absent]);
     await fresh.client.answer('A', absent.interaction, type === 'approval' ? { type, decision: { type: 'allow' } } : { type, response: { type: 'declined' } });
+    expect(fresh.client.pendingInteractions('A')).toEqual([]);
+    expect(fresh.client.getSnapshot().views.A.snapshot?.pending_interactions).toEqual([absent]);
+    await fresh.client.refresh('A');
     expect(fresh.client.getSnapshot().views.A.snapshot?.pending_interactions).toEqual([]);
   });
   it.each([
@@ -166,6 +169,26 @@ describe('native App Server connection', () => {
     await s.connect(); await s.client.waitForAttachment('A', () => true); expect(s.requests.filter(item => item.request.method === 'turn/start')).toHaveLength(1);
     expect(s.client.getSnapshot().uncertain[0].method).toBe('turn/start');
   });
+  it('never resends a committed answer when the connection drops before resolution', async () => {
+    const s = server(), item = interaction('questionnaire');
+    s.snapshots.get('A')!.pending_interactions = [item];
+    await s.attached('A');
+    s.holdCallbackReplies = true;
+    const response = s.client.answer('A', item.interaction, { type: 'questionnaire', response: { type: 'declined' } });
+    await s.waitForReply();
+    s.snapshots.get('A')!.pending_interactions = [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      s.socket.close();
+      await Promise.allSettled([response]);
+      await s.connect();
+      await s.client.waitForAttachment('A', () => true);
+      expect(s.client.pendingInteractions('A')).toHaveLength(0);
+      expect(s.client.getSnapshot().interactionOperations).toEqual({});
+      await expect(s.client.answer('A', item.interaction)).rejects.toThrow('no longer pending');
+    }
+    expect(s.replies).toHaveLength(1);
+  });
+
   it('a live callback replay permits an explicit new answer without replaying the lost decision or cross-talk', async () => {
     const s = server(); const a = interaction('approval'); const b = interaction('questionnaire', 'B');
     s.snapshots.get('A')!.pending_interactions = [a]; s.snapshots.get('B')!.pending_interactions = [b];

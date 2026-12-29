@@ -1,3 +1,5 @@
+import { interactionRange } from '../../../protocol/app-server/interaction.ts';
+import type { RuntimeClientInteractionHeader } from '../../../protocol/app-server/v108.ts';
 import { checkpointReadCutKey } from '../../../protocol/app-server/content-identity.ts';
 import { FrozenInputReader, requestChoices, type InputSelection } from './request-input.ts';
 import { ContentCache } from '../../../protocol/app-server/content-cache.ts';
@@ -13,7 +15,7 @@ import { domainItems, domainOriginalValue, domainValue, type DomainReader } from
 import { validateObservationCut } from '../../../protocol/app-server/observation.ts';
 import { sameTarget } from "../../../protocol/app-server/attachment-identity.ts";
 import type {
-  AttachmentTarget, InteractionRef, MethodName, MethodParams, ResultType, ResultOf, RuntimeClientAgent,
+  AttachmentTarget, MethodName, MethodParams, ResultType, ResultOf, RuntimeClientAgent,
   RuntimeClientTranscriptCursor, RuntimeClientTranscriptPage, SessionFileReference, AgentId,
 } from "../protocol/app-server.ts";
 import type { PresentationState } from "../presentation/state.ts";
@@ -591,16 +593,21 @@ export class SessionReaders {
     const page=(await this.#port.call('conversation/checkpointPage',{target:this.#port.target(),agent_id:null,cut,domain,offset,limit:32},'checkpoint_page')).page;
     return {page,items:await domainItems<unknown>(page,this.domainReader())};
   }
-  async interactionValue(interaction: InteractionRef, itemOffset: number, page: import('../../../protocol/app-server/v108.ts').CheckpointPage | undefined, offset: number, path: string[] = []) {
-    const hasIdentity=this.#port.state().pendingInteractions.some(value=>value.interaction.conversation_id===interaction.conversation_id && value.interaction.interaction_id===interaction.interaction_id && !('request' in value) && Number(value.source_offset)===itemOffset)
-      || page?.items.some(value=>{const header=value.value as import('../../../protocol/app-server/v108.ts').RuntimeClientInteractionHeader | null;return Number(value.offset)===itemOffset && Number(header?.source_offset)===itemOffset && header?.interaction?.conversation_id===interaction.conversation_id && header.interaction.interaction_id===interaction.interaction_id;});
-    if(!Number.isSafeInteger(itemOffset) || itemOffset<0 || !hasIdentity) throw new Error('Interaction view no longer owns this identity.');
-    const cut=page?.read_cut ?? this.#port.checkpoint()?.read_cut;
-    if(!cut) throw new Error('Load the native checkpoint first.');
-    const epoch=this.#port.epoch(), target=this.#port.target();
-    const {chunk}=await this.#port.call('conversation/checkpointValueRead',{target,agent_id:null,cut,domain:'pending_interactions',item_offset:itemOffset,path,offset,max_bytes:65536},'checkpoint_value_chunk');
-    if(this.#port.released() || epoch!==this.#port.epoch() || !sameTarget(target,this.#port.target()) || checkpointReadCutKey(chunk.cut)!==checkpointReadCutKey(cut) || chunk.domain!=='pending_interactions' || chunk.item_offset!==itemOffset || chunk.offset!==offset || JSON.stringify(chunk.path)!==JSON.stringify(path)) throw new Error('Interaction body read authority changed.');
-    return chunk;
+  async interactionValue(header: RuntimeClientInteractionHeader, offset: number, path: string[] = []) {
+    const target = this.#port.target(), epoch = this.#port.epoch(), client = this.#port.client();
+    const current = () => !this.#port.released() && !this.#port.serverClosed() && epoch === this.#port.epoch()
+      && client === this.#port.client() && sameTarget(target, this.#port.target())
+      && client.callbacks.owns(target.conversation_id, header);
+    if (!current()) throw Error('Interaction view no longer owns this identity.');
+    const chunk = await this.#port.call('item/interaction/valueRead', {
+      target, interaction: header.interaction, offset, path, max_bytes: 65_536,
+    }, 'interaction_value_chunk');
+    if (!current()) throw Error('Interaction view was replaced.');
+    return interactionRange(chunk, header.interaction, path, offset);
+  }
+
+  loadInteractionBody(header: RuntimeClientInteractionHeader) {
+    return this.#port.client().callbacks.bodies.load(header, this.#port.target(), (offset, path) => this.interactionValue(header, offset, path));
   }
   async capabilitiesPage(): Promise<import('../../../protocol/app-server/v108.ts').CheckpointPage> {
     const target = this.#port.target();

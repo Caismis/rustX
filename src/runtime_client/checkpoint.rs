@@ -150,49 +150,9 @@ pub(crate) fn fit_checkpoint(
 }
 
 fn defer_pending_bodies(checkpoint: &mut RuntimeClientCheckpoint) {
-    let mut deferred = Vec::new();
-    for (index, interaction) in checkpoint
-        .snapshot
-        .pending_interactions
-        .iter_mut()
-        .enumerate()
-    {
-        if interaction.body.take().is_some() {
-            interaction.body_complete = false;
-            deferred.push(format!("pending_interactions.{index}.body"));
-        }
-    }
-    for domain in deferred {
-        let collections = Arc::make_mut(&mut checkpoint.collections);
-        if let Some(frontier) = collections
-            .iter_mut()
-            .find(|frontier| frontier.domain == domain)
-        {
-            frontier.loaded = 0;
-            frontier.next_offset = Some(0);
-        } else {
-            collections.push(
-                CollectionFrontier {
-                    domain,
-                    revision: checkpoint
-                        .read_cut
-                        .domain_revisions
-                        .get("pending_interactions")
-                        .copied()
-                        .unwrap_or(checkpoint.read_cut.revision),
-                    total: 1,
-                    loaded: 0,
-                    next_offset: Some(0),
-                }
-                .into(),
-            );
-        }
-    }
-    if !checkpoint
-        .collections
-        .is_sorted_by(|a, b| a.domain <= b.domain)
-    {
-        Arc::make_mut(&mut checkpoint.collections).sort_by(|a, b| a.domain.cmp(&b.domain));
+    for interaction in &mut checkpoint.snapshot.pending_interactions {
+        interaction.body = None;
+        interaction.body_complete = false;
     }
     for index in 0..checkpoint.content.len() {
         let binding = &checkpoint.content[index];
@@ -902,17 +862,11 @@ mod budget_tests {
             32,
             "canonical loaded bodies fit after deferring request bodies"
         );
-        assert_eq!(
-            checkpoint
+        assert!(
+            !checkpoint
                 .collections
                 .iter()
-                .filter(
-                    |frontier| frontier.domain.starts_with("pending_interactions.")
-                        && frontier.loaded == 0
-                        && frontier.next_offset == Some(0)
-                )
-                .count(),
-            32
+                .any(|frontier| frontier.domain.starts_with("pending_interactions."))
         );
         let schema = crate::observation::structural_json::root::<RuntimeClientCheckpoint>();
         assert!(

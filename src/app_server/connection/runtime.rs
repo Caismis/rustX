@@ -418,6 +418,17 @@ pub(super) async fn dispatch_runtime(
                 next_offset,
             })
         }
+        Method::InteractionValueRead {
+            interaction,
+            path,
+            offset,
+            max_bytes,
+            ..
+        } => native_result(
+            authority
+                .interaction_value_read_async(&interaction, &path, (offset, max_bytes))
+                .await,
+        ),
         Method::ConversationCheckpointValueRead {
             target: _,
             agent_id,
@@ -784,8 +795,22 @@ pub(super) fn native_result(
         RuntimeClientResult::CheckpointValueChunk { chunk } => {
             MethodResult::CheckpointValueChunk { chunk }
         }
-        RuntimeClientResult::InteractionFields { .. }
-        | RuntimeClientResult::InteractionValueChunk { .. } => {
+        RuntimeClientResult::InteractionValueChunk {
+            interaction,
+            path,
+            offset,
+            bytes_base64,
+            readable_end,
+            next_offset,
+        } => MethodResult::InteractionValueChunk {
+            interaction,
+            path,
+            offset,
+            bytes_base64,
+            readable_end,
+            next_offset,
+        },
+        RuntimeClientResult::InteractionFields { .. } => {
             return Err(domain(ErrorData::OperationFailed));
         }
         RuntimeClientResult::ContextCompacted { compaction } => {

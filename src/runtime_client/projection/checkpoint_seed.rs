@@ -1291,22 +1291,6 @@ impl CheckpointSeed {
                 [usize::try_from(item.offset).expect("validated interaction offset")];
             item.body_complete = Some(header.body_complete);
             item.deferred = !header.body_complete;
-            if header.kind
-                == crate::observation::interaction::RuntimeClientInteractionKind::Approval
-            {
-                result
-                    .collections
-                    .push(crate::observation::cut::CollectionFrontier {
-                        domain: format!(
-                            "pending_interactions.{}.request.kind.arguments",
-                            item.offset
-                        ),
-                        revision: self.domain_revision("pending_interactions"),
-                        total: 1,
-                        loaded: 0,
-                        next_offset: Some(0),
-                    });
-            }
         }
         Ok(result)
     }

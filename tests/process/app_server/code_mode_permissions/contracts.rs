@@ -512,6 +512,11 @@ async fn stalled_promise_retains_partial_output_and_a_pending_question_can_resum
         };
         assert_eq!(thread_id, run.target.conversation_id);
         assert_eq!(json!(interaction.kind), "questionnaire");
+        assert!(interaction.body_complete);
+        assert_eq!(
+            interaction.body.as_ref().unwrap().interaction_ref(),
+            interaction.interaction
+        );
         let checkpoint = run.checkpoint().await;
         let [pending] = checkpoint.snapshot.pending_interactions.as_slice() else {
             panic!("expected one pending questionnaire")
@@ -529,6 +534,71 @@ async fn stalled_promise_retains_partial_output_and_a_pending_question_can_resum
         run.shutdown().await;
     })
     .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn deferred_question_survives_a_new_subscriber_and_only_one_answer_wins() {
+    use rustx::app_server::protocol::{ErrorData, Response};
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Files).await;
+        let text = "方向".repeat(1300);
+        let question = direct(&["ask_user_question"], &json!({"questions":[{"id":"note","question":text}]}));
+        let turn = run.begin("Choose once", [question]).await;
+        let ServerMessage::Request(first) = run.peer.callback().await else { panic!("first subscriber") };
+        let ServerRequestMethod::Interaction { interaction, .. } = first.call else { panic!("questionnaire") };
+        assert!(!interaction.body_complete && interaction.body.is_none());
+        let reference = interaction.interaction;
+        let read = |target, offset| Method::InteractionValueRead {
+            target, interaction: reference.clone(), path: vec![], offset, max_bytes: 997,
+        };
+        let mut bytes = Vec::new();
+        let mut subscriber = Peer::connect(&run.endpoint).await;
+        let mut offset = 0;
+        let mut total = None;
+        let mut other = None;
+        loop {
+            let MethodResult::InteractionValueChunk {
+                interaction, path, offset: start, bytes_base64, next_offset, readable_end,
+            } = run.peer.rpc(read(run.target.clone(), offset)).await else { panic!("question range") };
+            assert_eq!(interaction, reference);
+            assert_eq!(path, [] as [String; 0]);
+            assert_eq!(start, offset);
+            assert_eq!(*total.get_or_insert(readable_end), readable_end);
+            let part = base64::engine::general_purpose::STANDARD.decode(bytes_base64).unwrap();
+            assert!(!part.is_empty() && part.len() <= 997);
+            bytes.extend(part);
+            if start == 0 {
+                subscriber.follow(run.target.conversation_id.clone()).await;
+                let ServerMessage::Request(second) = subscriber.callback().await else { panic!("replayed subscriber") };
+                let ServerRequestMethod::Interaction { interaction, .. } = second.call else { panic!("replayed question") };
+                assert_eq!(interaction.interaction, reference);
+                other = Some(second.id);
+            }
+            let Some(next) = next_offset else { break };
+            assert_eq!(next, bytes.len() as u64);
+            offset = next;
+        }
+        assert_eq!(Some(bytes.len() as u64), total);
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["id"], json!(reference.interaction_id));
+        assert_eq!(body["kind"]["questionnaire"]["questions"][0]["question"], text);
+        let answer = |id, value| json!({"jsonrpc":"2.0","id":id,"result":{
+            "type":"questionnaire","response":{"type":"submitted","value":{"answers":[
+                {"question_index":0,"answer":{"type":"text","value":{"value":value}}}
+            ]}}
+        }});
+        tokio::join!(
+            run.peer.reply(answer(first.id, "first-choice")),
+            subscriber.reply(answer(other.unwrap(), "second-choice"))
+        );
+        drop(subscriber);
+        let result = run.finish(turn, "direct-ask_user_question", 2).await;
+        assert_ne!(result.contains("first-choice"), result.contains("second-choice"), "{result}");
+        let Response::Failure(failure) = run.peer.response(read(run.target.clone(), 0)).await else { panic!("retired request") };
+        assert!(matches!(failure.error.data, Some(ErrorData::InteractionNotPending { interaction }) if interaction == reference));
+        run.shutdown().await;
+    })).await;
 }
 
 #[tokio::test]
@@ -617,6 +687,7 @@ async fn restart(run: &mut Run) {
     }));
     run.server = server;
     run.peer = Peer::connect(&endpoint).await;
+    run.endpoint = endpoint;
     run.target = run.peer.follow(run.target.conversation_id.clone()).await;
 }
 
@@ -1070,7 +1141,6 @@ async fn concurrent_children_wait_independently_and_only_the_approved_one_starts
             return await Promise.all([call(), call()]);
         ";
         let turn = run.begin("two children", [script("both", code)]).await;
-        wait_for_park(&run, 1).await;
         let (one, first) = run.approval().await;
         let (two, second) = run.approval().await;
         assert_ne!(one, two);

@@ -118,9 +118,7 @@ pub mod capabilities {
     pub use source::ToolSourceId;
 }
 
-pub mod runtime_client {
-    pub mod interaction_observation;
-}
+pub mod runtime_client {}
 
 pub mod observation {
     pub mod bounded;

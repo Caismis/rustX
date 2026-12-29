@@ -1729,11 +1729,9 @@ async fn a_routed_child_coordinator_still_owns_the_mrtr_questionnaire() {
         routed[0].kind,
         crate::observation::interaction::RuntimeClientInteractionKind::Questionnaire
     );
-    assert!(
-        routed[0].body.is_none(),
-        "child control carries finite identity; original requester remains native authority"
-    );
-    let routed_requester = requester_of(&request);
+    assert!(routed[0].body_complete);
+    assert_eq!(routed[0].body.as_ref(), Some(&request));
+    let routed_requester = requester_of(routed[0].body.as_ref().unwrap());
     assert_eq!(routed_requester.tool_name, MRTR_CONFIRM_TOOL);
     assert_eq!(
         routed_requester.origin,

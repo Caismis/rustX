@@ -9,6 +9,7 @@ use crate::scripted_suites::durable::request_tests::fragment::shape::assert_shap
 use crate::scripted_suites::durable::request_tests::fragment::shape::shape_oracle;
 use chrono::Utc;
 use rusqlite::params;
+use rustx_durable::store::observation::RequestFieldSource;
 use rustx_types::message::types::{MessageBlock, UserContentBlock};
 use rustx_types::model::types::ModelRequest;
 use rustx_types::runtime::identity::{ConversationId, ToolId};
@@ -143,7 +144,7 @@ pub(super) fn assert_fragment_oracle(
     drop(connection);
     for (path, start, end, children, header) in &fields {
         let field = store
-            .request_field_header_at(sequence, sequence, path)
+            .request_field_header_at(RequestFieldSource::Frozen(sequence), sequence, path)
             .unwrap();
         assert_eq!(field.children_total, *children, "{path:?}");
         assert_eq!(field.encoded_bytes, end - start, "{path:?}");
@@ -156,7 +157,13 @@ pub(super) fn assert_fragment_oracle(
         let mut bytes = Vec::new();
         loop {
             let chunk = store
-                .request_value_read_at(sequence, sequence, path, offset, 257)
+                .request_value_read_at(
+                    RequestFieldSource::Frozen(sequence),
+                    sequence,
+                    path,
+                    offset,
+                    257,
+                )
                 .unwrap();
             bytes.extend_from_slice(&chunk.bytes);
             if let Some(next) = chunk.next_offset {
@@ -175,7 +182,13 @@ pub(super) fn assert_fragment_oracle(
     let mut offset = 0;
     loop {
         let page = store
-            .request_field_page_at(sequence, sequence, &["messages".into()], offset, 8)
+            .request_field_page_at(
+                RequestFieldSource::Frozen(sequence),
+                sequence,
+                &["messages".into()],
+                offset,
+                8,
+            )
             .unwrap();
         assert_eq!(page.total, snapshot.input.len() as u64);
         assert!(page.fields.len() <= 8);
@@ -428,7 +441,13 @@ pub(super) fn assert_reading_fragment_source(
     let mut offset = 0;
     loop {
         let page = store
-            .request_field_page_at(sequence, sequence, &["messages".into()], offset, 32)
+            .request_field_page_at(
+                RequestFieldSource::Frozen(sequence),
+                sequence,
+                &["messages".into()],
+                offset,
+                32,
+            )
             .unwrap();
         assert_eq!(page.total, 600);
         assert_eq!(page.offset, offset);
@@ -440,7 +459,13 @@ pub(super) fn assert_reading_fragment_source(
             let ordinal = usize::try_from(offset).unwrap() + index;
             assert_eq!(field.path, ["messages".to_owned(), ordinal.to_string()]);
             let chunk = store
-                .request_value_read_at(sequence, sequence, &field.path, 0, 65_536)
+                .request_value_read_at(
+                    RequestFieldSource::Frozen(sequence),
+                    sequence,
+                    &field.path,
+                    0,
+                    65_536,
+                )
                 .unwrap();
             assert_eq!(chunk.readable_end, field.encoded_bytes);
             assert!(chunk.next_offset.is_none());

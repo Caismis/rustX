@@ -88,6 +88,13 @@ export function approvalInteraction(
   };
 }
 
+export function reviewInteraction(id = "review"): RoutedInteraction {
+  const base = approvalInteraction();
+  const instance = { block: { run: { conversation_id: base.request.conversation_id, origin: {type:'tool' as const,attempt_id:base.request.execution.type==="attempt"?base.request.execution.attempt_id:"unexpected-scheduled"}, invocation: "1" }, definition: { workflow_id: "review-plan", blocks: [] }, invocations: [0] }, node: "review", visit: 0 };
+  const questionnaire = { questions: [{ question: "Ship the bounded plan?", header: "review", answer: { type: "single_choice" as const, options: [{ label: "Approve", description: "" }, { label: "Revise", description: "" }], allow_custom: false } }] };
+  return { ...base, interaction: { ...base.interaction, interaction_id: id }, request: { ...base.request, id, kind: { type: "review", subject_digest: "a".repeat(64), review: { instance, questionnaire } } } };
+}
+
 export function questionnaireInteraction(
   id = "attempt-1-interaction-question-1",
 ): RoutedInteraction {

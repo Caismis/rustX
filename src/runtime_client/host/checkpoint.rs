@@ -85,10 +85,6 @@ impl ClientInner {
         if domain == "jobs" || domain == "agents" {
             return self.collection_page(cut, domain, offset, limit);
         }
-        if let Some((ordinal, selected)) = super::super::interaction_observation::selection(domain)
-        {
-            return self.interaction_checkpoint_page(cut, domain, ordinal, selected, offset, limit);
-        }
         if super::super::state_observation::selection(domain).is_some()
             && self.state_source_available(cut, domain)?
         {
@@ -124,45 +120,6 @@ impl ClientInner {
             self.materialize_content_bindings(&mut item.content)?;
         }
         Ok(page)
-    }
-
-    pub(super) fn interaction_checkpoint_page(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        domain: &str,
-        ordinal: u64,
-        mut selected: Vec<String>,
-        offset: u64,
-        limit: usize,
-    ) -> Result<super::super::checkpoint::CheckpointPage, RuntimeClientError> {
-        selected.splice(0..0, ["kind".to_owned(), "arguments".to_owned()]);
-        let header = self.pending_read_header(cut, ordinal)?;
-        let source = self.primary_pending_source(&header.interaction)?;
-        let page = source
-            .page(&selected, offset, limit)
-            .map_err(RuntimeClientError::observation_read_error)?;
-        let items = page
-            .fields
-            .into_iter()
-            .map(|field| crate::observation::cut::CheckpointPageItem {
-                offset: field.ordinal,
-                identity: field.ordinal.to_string(),
-                value: field.value.clone(),
-                deferred: field.value.is_none(),
-                key: None,
-                body_complete: None,
-                content: Vec::new(),
-            })
-            .collect();
-        Ok(super::super::checkpoint::CheckpointPage {
-            read_cut: cut.clone(),
-            cursor: RuntimeClientCursor::new(cut.revision),
-            domain: domain.into(),
-            total: page.total,
-            items,
-            next_offset: page.next_offset,
-            collections: Vec::new(),
-        })
     }
 
     pub(super) fn pending_checkpoint_page(

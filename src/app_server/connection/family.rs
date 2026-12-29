@@ -79,6 +79,7 @@ impl Family<'_> {
             | Method::ConversationChanges { target, .. }
             | Method::ConversationChangeDiff { target, .. }
             | Method::ConversationCheckpointPage { target, .. }
+            | Method::InteractionValueRead { target, .. }
             | Method::ConversationCheckpointValueRead { target, .. }
             | Method::ConversationWorkflowRunSnapshotHeader { target, .. }
             | Method::ConversationWorkflowRunSnapshotChunk { target, .. }

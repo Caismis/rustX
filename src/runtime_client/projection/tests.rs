@@ -4139,7 +4139,7 @@ fn interaction_pending_and_settled_fold_into_snapshot_and_events() {
         approval
             .deferred_fields
             .iter()
-            .any(|path| path == &["request", "kind", "cwd"])
+            .any(|path| path == &["kind", "cwd"])
     );
     assert_eq!(
         snapshot.pending_interactions,
