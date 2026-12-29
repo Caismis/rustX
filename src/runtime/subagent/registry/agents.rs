@@ -1,3 +1,4 @@
+use super::resume_activity::ResumeActivity;
 use super::{
     AgentId, CancellationReason, CancellationSignal, ConversationId, GuidanceTicket, PoisonError,
     RegistryState, ResolvedSubagentSpec, SubagentExecutionProfile, SubagentId, SubagentLifecycle,
@@ -1240,7 +1241,7 @@ impl SubagentRegistry {
                                 cancellation,
                                 completion,
                                 admission,
-                                ResumeActivity::new_under_lock(self),
+                                self.resume_activity.reserve(&state, &self.state_version),
                             )
                         }
                         _ => return Err(AgentControlError::Stopping),
@@ -1963,75 +1964,4 @@ impl SubagentRegistry {
         self.start_recovery_reconciliation();
         Ok(())
     }
-}
-
-struct ResumeActivity {
-    count: Arc<super::AtomicUsize>,
-    changes: tokio::sync::watch::Sender<u64>,
-}
-impl ResumeActivity {
-    fn new_under_lock(registry: &SubagentRegistry) -> Self {
-        registry
-            .resume_activity
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        registry
-            .state_version
-            .send_modify(|revision| *revision += 1);
-        Self {
-            count: registry.resume_activity.clone(),
-            changes: registry.state_version.clone(),
-        }
-    }
-}
-impl Drop for ResumeActivity {
-    fn drop(&mut self) {
-        self.count.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-        self.changes.send_modify(|revision| *revision += 1);
-    }
-}
-
-#[cfg(all(test, rustx_loom))]
-#[test]
-fn loom_resume_activity_stays_visible_until_the_last_guard_drops() {
-    use loom::sync::atomic::{AtomicBool, Ordering};
-    use loom::{cell::Cell, thread};
-
-    let (_dir, config) = super::tests::loom_config();
-    loom::model(move || {
-        let registry = SubagentRegistry::new(config.clone());
-        let active = || registry.with_activity(|active, _, _, _| active);
-        assert_eq!(active(), Some(false));
-        let first = {
-            let _state = registry.state.lock().unwrap();
-            ResumeActivity::new_under_lock(&registry)
-        };
-        assert_eq!(active(), Some(true));
-
-        let second_acquired = loom::sync::Arc::new(Cell::new(false));
-        let witness = second_acquired.clone();
-        let owner = registry.clone();
-        let reserve = thread::spawn(move || {
-            let _state = owner.state.lock().unwrap();
-            let guard = ResumeActivity::new_under_lock(&owner);
-            witness.set(true);
-            guard
-        });
-        let releasing = loom::sync::Arc::new(AtomicBool::new(false));
-        let started = releasing.clone();
-        let release = thread::spawn(move || {
-            started.store(true, Ordering::Relaxed);
-            drop(first);
-        });
-        registry.with_activity(|active, _, _, _| {
-            if !active {
-                assert!(releasing.load(Ordering::Relaxed));
-                assert!(!second_acquired.get());
-            }
-        });
-        let second = reserve.join().unwrap();
-        release.join().unwrap();
-        assert_eq!(active(), Some(true));
-        drop(second);
-        assert_eq!(active(), Some(false));
-    });
 }

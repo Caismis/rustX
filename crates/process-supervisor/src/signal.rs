@@ -42,6 +42,10 @@ impl ProcessSignal {
 
     /// Publishes the owner's cause and signals under the same commit gate.
     /// No observer can accept cancellation before a concurrently granted commit.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a previous callback poisoned the shared gate.
     pub fn cancel_with<T>(&self, publish_cause: impl FnOnce() -> T) -> T {
         let _gate = self.commit_gate.lock().expect("cancellation commit gate");
         let result = publish_cause();
@@ -51,6 +55,10 @@ impl ProcessSignal {
 
     /// A short grant shares the ancestor cancellation boundary. The closure
     /// must not await or recursively use this signal.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a previous callback poisoned the shared gate.
     pub fn with_active<T>(&self, grant: impl FnOnce() -> T) -> Option<T> {
         let _gate = self.commit_gate.lock().expect("cancellation commit gate");
         (!self.token.is_cancelled()).then(grant)

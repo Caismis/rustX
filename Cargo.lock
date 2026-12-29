@@ -5248,7 +5248,6 @@ dependencies = [
  "jsonschema",
  "jsonwebtoken",
  "libc",
- "loom",
  "minijinja",
  "minijinja-contrib",
  "nix",
@@ -5517,6 +5516,15 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "rustx-loom"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

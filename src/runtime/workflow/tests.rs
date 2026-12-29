@@ -2167,64 +2167,6 @@ fn workflow_output_and_cancellation_have_one_linearized_winner() {
     }
 }
 
-#[cfg(rustx_loom)]
-#[test]
-fn loom_workflow_output_preserves_the_first_terminal_result() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    let submitted = Arc::new(AtomicBool::new(false));
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let output_won = submitted.clone();
-    let cancel_won = cancelled.clone();
-    loom::model(move || {
-        // JSON Schema compilation needs more stack than Loom's default coroutine.
-        let did_cancel = loom::thread::Builder::new()
-            .stack_size(2 * 1024 * 1024)
-            .spawn(race_workflow_output)
-            .unwrap()
-            .join()
-            .unwrap();
-        if did_cancel {
-            cancel_won.store(true, Ordering::Relaxed);
-        } else {
-            output_won.store(true, Ordering::Relaxed);
-        }
-    });
-    assert!(submitted.load(Ordering::Relaxed));
-    assert!(cancelled.load(Ordering::Relaxed));
-}
-
-#[cfg(rustx_loom)]
-fn race_workflow_output() -> bool {
-    use crate::runtime::types::CancellationReason;
-    let latch = loom::sync::Arc::new(
-        WorkflowOutputLatch::new(schema(json!({"passed": {"type": "boolean"}}), &["passed"]))
-            .expect("latch"),
-    );
-    let other = latch.clone();
-    let cancel = loom::thread::spawn(move || other.cancel(CancellationReason::UserRequested));
-    let value = json!({"passed": true});
-    let submission = latch.submit(value.clone());
-    let did_cancel = cancel.join().unwrap();
-    assert_eq!(
-        latch.submit(json!({"passed": false})),
-        WorkflowOutputSubmission::Stale
-    );
-    assert!(!latch.cancel(CancellationReason::ParentCancelled));
-    if did_cancel {
-        assert_eq!(submission, WorkflowOutputSubmission::Stale);
-        assert_eq!(latch.committed_value(), None);
-        assert!(matches!(
-            *latch.state.lock().unwrap(),
-            WorkflowOutputState::Cancelled(CancellationReason::UserRequested)
-        ));
-    } else {
-        assert_eq!(submission, WorkflowOutputSubmission::Committed);
-        assert_eq!(latch.committed_value(), Some(value));
-    }
-    did_cancel
-}
-
 #[test]
 fn workflow_event_ids_are_stable_and_distinct_per_fact() {
     let workflow_id = WorkflowId::parse("review").expect("workflow id");

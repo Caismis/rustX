@@ -43,6 +43,19 @@ The table gives two observed serial times per cell. The median of two is descrip
 
 The combined FULL selection took more summed process time in both repetitions at both cache states. Cold runs include separate Rust builds for instrumented Loom, native traces and proofs. Verus still took 438.719 and 291.023 seconds on warm runs. The protocol omission ran all eight native histories and three member witnesses in its own target directory. Its first cold capture took 1,081.781 seconds while the corresponding trace run took 2,860.740 seconds under heavy concurrent compilation. That gap includes different build contention. It cannot isolate comparator time. The FAST cold observations disagree on direction.
 
+## Isolated Loom check
+
+`rustx-loom` builds three schedules from the same signal, output transition and resume guard files that the native runtime uses. In one local Linux run with Rust 1.100.0, two Cargo jobs, a populated registry and an empty target, GNU time measured 20.18 seconds and 296,516 KiB maximum RSS. After removing only the harness build, Cargo rebuilt just `rustx-loom` and ran all three checks in 0.48 seconds with 178,480 KiB maximum RSS. Both commands include compilation and execution. The native build was running concurrently. These observations do not estimate the change in hosted FULL time.
+
+```sh
+export CARGO_TARGET_DIR=$(mktemp -d) CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2
+/usr/bin/time -v python3 -B test-support/verify_loom.py
+cargo clean -p rustx-loom
+/usr/bin/time -v python3 -B test-support/verify_loom.py
+```
+
+Three separate mutations confirmed that the unchanged test IDs exercise the shared files. Giving a child an independent commit gate produced a Loom causality violation. Discarding an accepted output broke the terminal-state assertion. Treating a single reservation as idle broke the activity assertion. All three passed after restoring the files. The full registry test checks activity before, during and after a cancelled resume. The concrete schema checks remain in the native workflow tests.
+
 ## Historical commands
 
 The [family summary](../../test-support/study/results/history.json) includes both randomized repetitions. The denominator for yield is the sum of focused command times, including clean controls, faults and unscored attempts. Each detected family counts once. Setup and qualification are outside this sum. The three lanes record builds separately in [client setup](../../test-support/study/client/rust-setup.json), [runtime receipts](../../test-support/study/runtime/README.md#evidence-and-limits) and [durable commands](../../test-support/study/durable/commands.jsonl.gz). The original #718 fix build duration and RSS are unavailable.

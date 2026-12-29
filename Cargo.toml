@@ -170,9 +170,6 @@ pep440_rs = "0.7.3"
 [lints]
 workspace = true
 
-[target.'cfg(rustx_loom)'.dev-dependencies]
-loom = "0.7"
-
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 nix = { version = "0.31.3", features = ["net"] }

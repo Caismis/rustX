@@ -22,7 +22,7 @@ def main():
         env.pop("CARGO_ENCODED_RUSTFLAGS", None)
         env["RUSTFLAGS"] = f"{env.get('RUSTFLAGS', '')} --cfg rustx_loom".strip()
     result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "rustx-process-supervisor", "-p", "rustx",
+        ["cargo", "test", "--locked", "-p", "rustx-loom",
          "--lib", "--", "--exact", "--format=pretty", "--color=never", *MODELS],
         cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True,
     )

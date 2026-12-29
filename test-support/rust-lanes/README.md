@@ -76,7 +76,13 @@ The inventory binds the manifest, lane spec, harnesses and executable siblings
 by identity and checksum. Each shard verifies its inputs before running them.
 A missing sibling, changed selection or mismatched binary fails the job.
 
-Loom uses `--cfg rustx_loom` in `target/loom`. Verus uses its own compiler
+Loom builds only `rustx-loom` with `--cfg rustx_loom` in `target/loom`.
+The harness compiles the production signal, output transition and resume guard
+source files directly. It substitutes Loom mutexes and atomics, a small value
+and validation closure, and an empty registry payload. The native suites check
+the schema validator and real registry activity during resume preflight.
+
+Verus uses its own compiler
 and `target/verus`. Their independent cache keys cover runner OS and architecture,
 compiler version, workflow, verification command, Cargo settings, manifests
 and lockfile. Both exclude workspace crate outputs. The Verus download is

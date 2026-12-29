@@ -14,6 +14,7 @@ use crate::runtime::identity::SubagentId;
 use crate::runtime::types::CancellationReason;
 use crate::runtime::workflow::WorkflowId;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::PoisonError;
 
 /// Why one parent-authored steer could not be durably accepted (Issue #193).
@@ -111,7 +112,7 @@ impl core::fmt::Display for SubagentSteerError {
 impl std::error::Error for SubagentSteerError {}
 
 pub(crate) struct GuidanceTicket {
-    state: Arc<super::RegistryMutex<RegistryState>>,
+    state: Arc<Mutex<RegistryState>>,
     subagent_id: SubagentId,
     guidance_id: u64,
     pub(super) write_started: Arc<std::sync::atomic::AtomicBool>,
