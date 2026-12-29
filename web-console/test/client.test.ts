@@ -136,7 +136,7 @@ describe('native App Server connection', () => {
     expect(s.client.getSnapshot().views.A.snapshot?.pending_interactions).toEqual([item]);
     await s.connect(); await s.client.waitForAttachment('A', () => true); expect(s.client.getSnapshot().views.A.snapshot?.pending_interactions).toEqual([item]);
     s.client.disconnect();
-    const fresh = server(); fresh.snapshots = s.snapshots; fresh.client.restoreViews(['A']); await fresh.connect();
+    const fresh = server(); fresh.snapshots = s.snapshots; await fresh.connect(); await fresh.client.attach('A');
     await fresh.client.waitForAttachment('A', () => true);
     expect(fresh.client.getSnapshot().views.A.snapshot?.pending_interactions).toEqual([item]);
     fresh.client.disconnect();
@@ -218,7 +218,7 @@ describe('native App Server connection', () => {
     expect(s.client.getSnapshot().views.A.attachment).toBe('attached');
     expect(s.coldLoads.get('A')).toBe(1);
   });
-  it('reattach to a resident runtime resumes its retained observation without a cold checkpoint read', async () => {
+  it('closing a display drops its snapshot and reopens from the resident runtime', async () => {
     const s = server(); await s.attached('A', 'B');
     await s.update('B', snapshot('B'));
     const before = s.client.getSnapshot().views.B;
@@ -226,11 +226,12 @@ describe('native App Server connection', () => {
     const checkpoints = () => s.requests.filter(row => row.request.method === 'session/checkpoint').length;
     const baseline = checkpoints();
     await s.client.release('B');
+    expect(s.client.getSnapshot().views.B.snapshot).toBeUndefined();
     await s.client.attach('B');
-    expect(checkpoints()).toBe(baseline);
+    expect(checkpoints()).toBe(baseline + 1);
     const after = s.client.getSnapshot().views.B;
     expect(after).toMatchObject({ attachment: 'attached', observationState: 'following' });
-    expect(after.snapshot).toBe(before.snapshot);
+    expect(after.snapshot).toEqual(before.snapshot);
     const subscribe = s.requests.filter(row => row.request.method === 'session/subscribe').at(-1)!;
     expect(subscribe.request).toMatchObject({ method: 'session/subscribe', params: { after_cursor: before.cursor } });
     await s.update('B', { ...snapshot('B'), shutting_down: true });
@@ -332,7 +333,7 @@ describe('native App Server connection', () => {
     expect(s.client.getSnapshot().views.A.snapshot?.pending_interactions).toHaveLength(1);
   });
   it('reconnect reads intent after each await instead of restoring a captured historical intent', async () => {
-    const s = server(); s.client.restoreViews(['A', 'B']); s.held.add('thread/resume');
+    const s = server(); await Promise.all([s.client.attach('A'), s.client.attach('B')]); s.held.add('thread/resume');
     const entered = deferred<void>(), gate = deferred<void>();
     s.client.setSessionAdmission(async id => {
       if (id === 'B') { entered.resolve(); await gate.promise; }
@@ -350,6 +351,9 @@ describe('native App Server connection', () => {
     const rejected = expect(s.client.release('A')).rejects.toThrow('Invalid state');
     const request = await s.waitFor('session/detach', 1);
     s.socket.deliver({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Invalid state', data: { kind: 'invalid_state' } } });
+    const retry = await s.waitFor('session/detach', 2);
+    expect(retry.params).toEqual(request.params);
+    s.socket.deliver({ jsonrpc: '2.0', id: retry.id, error: { code: -32000, message: 'Invalid state', data: { kind: 'invalid_state' } } });
     await rejected; expect(s.client.getSnapshot().views.A).toMatchObject({ attachmentIntent: 'released', attachment: 'attached' });
     await s.connect(); expect(s.claims()).toEqual([]);
   });
@@ -594,7 +598,7 @@ it.each(['before attachment', 'after attachment', 'after release'] as const)('a 
   const state = s.client.getSnapshot(), view = state.views.A;
   expect(view.preview).toBeUndefined(); expect(view.error).toBeUndefined();
   expect(state.error).toBeUndefined(); expect(state.uncertain).toEqual([]);
-  expect(view.snapshot).toBe(live.snapshot);
+  expect(view.snapshot).toBe(timing === 'after release' ? undefined : live.snapshot);
   if (timing === 'after release') {
     expect(view).toMatchObject({ attachment: 'detached', attachmentIntent: 'released' });
     expect(view.target).toBeUndefined(); expect(s.claims()).toEqual([]);

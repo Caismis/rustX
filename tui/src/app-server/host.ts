@@ -1,4 +1,4 @@
-import {threadStatusText,ThreadStatusNotifications} from '../../../protocol/app-server/thread-status.ts';
+import {threadStatusText, statusPage, statusPageSize, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status.ts';
 import type {Request1, ThreadStatusEntry} from '../../../protocol/app-server/v108.ts';
 import { readSourceRepairFields, type SourceRepairRead } from '../../../protocol/app-server/source-observation.ts';
 import { materializeSettings } from '../../../protocol/app-server/settings-observation.ts';
@@ -26,13 +26,6 @@ import { saveSessionArchive } from "./archive.ts";
  * and ends it on exit; a TUI that connected to one someone else is running must
  * never stop it, and never stops anyone else's Sessions either.
  *
- * # Session multiplicity
- *
- * One host keeps many Sessions attached at once. Switching which Session the
- * terminal shows is a change of *focus* in the client: it attaches or reuses an
- * attachment, and it does not detach, quiesce, cancel, unload, restart or
- * replace anything else. A Session that is not on screen keeps executing in the
- * same App Server process.
  */
 
 import {
@@ -172,22 +165,19 @@ export class AppServerHost {
       this.#statusInterests.delete(id);this.#pendingStatusReads.delete(id);
     }
   }
-  async #readThreadStatus(threadId:string):Promise<void> {
-    const epoch=this.#statusRepairEpoch,cut=this.#statusNotifications.checkpoint();
-    try {
-      const {thread}=await this.client.call('thread/read',{threadId},'thread');
-      if(thread.id!==threadId)throw new Error('Mismatched Thread status identity.');
-      if(epoch!==this.#statusRepairEpoch){
-        if(this.#statusInterests.has(threadId))void this.#queueThreadStatuses([threadId]);
-        return;
+  async #readThreadStatuses(threadIds: string[]) {
+    const epoch = this.#statusRepairEpoch, cut = this.#statusNotifications.checkpoint();
+    const page = await this.client.call('thread/status/read', { threadIds }, 'thread_statuses')
+      .then(result => statusPage(threadIds, result.data)).catch(() => []);
+    if (this.client.closed || epoch !== this.#statusRepairEpoch) return;
+    for (const [index, id] of threadIds.entries()) {
+      const entry = page[index];
+      if (entry) this.#retainThreadStatus(entry);
+      else if (!this.#statusNotifications.latestSince(id, cut, this.#threadStatuses.get(id))) {
+        this.#statusNotifications.forget(id, this.#threadStatuses.get(id));
+        this.#threadStatuses.delete(id);
+        for (const listener of this.#threadStatusListeners) listener();
       }
-      if(!this.client.closed)this.#retainThreadStatus({threadId:thread.id,status:thread.status,revision:thread.statusRevision,runtimeIncarnation:thread.runtimeIncarnation});
-    } catch(error) {
-      if(!this.client.closed&&epoch===this.#statusRepairEpoch&&!this.#statusNotifications.latestSince(threadId,cut,this.#threadStatuses.get(threadId))){
-        this.#statusNotifications.forget(threadId,this.#threadStatuses.get(threadId));this.#threadStatuses.delete(threadId);
-        for(const listener of this.#threadStatusListeners)listener();
-      }
-      throw error;
     }
   }
   /** One bounded owner drains exact status reads. Capacity delays this work;
@@ -201,9 +191,9 @@ export class AppServerHost {
           await this.client.waitForMetadataCapacity();
           if(this.client.closed||!this.#pendingStatusReads.size)break;
           if(!this.client.metadataAvailable)continue;
-          const id=this.#pendingStatusReads.values().next().value!;
-          this.#pendingStatusReads.delete(id);
-          try {await this.#readThreadStatus(id);}catch {  }
+          const page = [...this.#pendingStatusReads].slice(0, statusPageSize);
+          for (const id of page) this.#pendingStatusReads.delete(id);
+          await this.#readThreadStatuses(page);
         }
         if(this.#statusUnsynchronized&&!this.client.closed){
           this.#statusUnsynchronized=false;
@@ -219,6 +209,12 @@ export class AppServerHost {
     });
     this.#statusRepair=work;return work;
   }
+  restoreStatusInterests(previous: AppServerHost) {
+    if (this.authorityId !== previous.authorityId) return;
+    const missing = [...previous.#statusInterests].filter(id => !this.#statusInterests.has(id));
+    if (missing.length) void this.#queueThreadStatuses(missing);
+  }
+
   #repairThreadStatuses():Promise<void> {
     ++this.#statusRepairEpoch;
     this.#statusNotifications.clear();
@@ -233,6 +229,10 @@ export class AppServerHost {
   readonly ownership: ProcessOwnership;
   readonly #child: AppServerChild | undefined;
   readonly #sessions = new Map<string, AppServerSession>();
+  readonly #transitions = new Map<SessionId,
+    | { kind: 'attach'; node?: string; thread?: string; work: Promise<AppServerSession> }
+    | { kind: 'change'; work: Promise<unknown> }
+  >();
   readonly #failedInitializations = new Set<string>();
   /**
    * The newest native repair observation of each configuration source this
@@ -285,6 +285,7 @@ export class AppServerHost {
     this.client = client;
     this.ownership = ownership;
     this.#child = child;
+    client.onClose(() => this.#sessions.clear());
 
     client.onNotification((notification) => {
       if(notification.method==='thread/status/changed') {
@@ -498,15 +499,29 @@ export class AppServerHost {
       : `external App Server at ${this.client.describeTransport()}`;
   }
 
-  /**
-   * Attaches to a Session, or returns the attachment this connection already
-   * holds for it.
-   *
-   * Attaching to a second Session leaves the first attached and running. This
-   * is the whole point: the App Server hosts many Sessions, and focus is a
-   * client concept.
-   */
-  async attach(
+  #sequence<T>(id: SessionId, change: () => Promise<T>): Promise<T> {
+    const previous = this.#transitions.get(id);
+    const work = (previous ? previous.work.then(change, change) : change()).finally(() => {
+      if (this.#transitions.get(id)?.work === work) this.#transitions.delete(id);
+    });
+    this.#transitions.set(id, { kind: 'change', work });
+    return work;
+  }
+
+  attach(
+    sessionId: SessionId,
+    nodeId?: SessionNodeId,
+    previous?: AppServerSession,
+    knownThreadId?: string,
+  ): Promise<AppServerSession> {
+    const pending = this.#transitions.get(sessionId);
+    if (pending?.kind === 'attach' && pending.node === nodeId && pending.thread === knownThreadId) return pending.work;
+    const work = this.#sequence(sessionId, () => this.#attach(sessionId, nodeId, previous, knownThreadId));
+    this.#transitions.set(sessionId, { kind: 'attach', node: nodeId, thread: knownThreadId, work });
+    return work;
+  }
+
+  async #attach(
     sessionId: SessionId,
     nodeId?: SessionNodeId,
     previous?: AppServerSession,
@@ -522,25 +537,34 @@ export class AppServerHost {
       }
       throw new Error("use branch switching to open a different Session node");
     }
+    if (existing?.released && !existing.serverClosed) await this.#detach(existing);
     let session: AppServerSession;
     try {
-      session = await AppServerSession.attach(this.client, sessionId, nodeId, session => { this.#sessions.set(sessionId, session); this.#trimThreadStatusCatalog(); }, previous, this.#unknownModelSelections, knownThreadId);
+      session = await AppServerSession.attach(this.client, sessionId, nodeId, prepared => {
+        this.#sessions.set(sessionId, prepared);
+        this.#trimThreadStatusCatalog();
+        prepared.onClosed(() => this.#forgetSession(prepared));
+      }, previous, this.#unknownModelSelections, knownThreadId);
     } catch (error) {
+      const failed = this.#sessions.get(sessionId);
+      if (failed?.released) this.#forgetSession(failed);
       if (error instanceof AppServerRequestError && error.kind !== 'outcome_unknown' && !this.#sessions.has(sessionId)) this.#failedInitializations.add(sessionId);
       throw error;
     }
     this.#failedInitializations.delete(sessionId);
-    this.#sessions.set(sessionId, session);
-    this.#trimThreadStatusCatalog();
-    await this.repairInputReceipts(session);
+    if (!session.released) await this.repairInputReceipts(session);
+    if (session.released || session.serverClosed || this.#sessions.get(sessionId) !== session) {
+      this.#forgetSession(session);
+      throw new Error('Session attachment retired during initialization.');
+    }
     void this.#queueThreadStatuses([session.target.conversation_id]);
-    session.onClosed(() => {
-      if (this.#sessions.get(sessionId) === session) {
-        this.#sessions.delete(sessionId);
-        this.#trimThreadStatusCatalog();
-      }
-    });
     return session;
+  }
+
+  #forgetSession(session: AppServerSession) {
+    if (this.#sessions.get(session.sessionId) !== session) return;
+    this.#sessions.delete(session.sessionId);
+    this.#trimThreadStatusCatalog();
   }
 
   /** Carry local unanswered-request evidence across reconnection, not model authority. */
@@ -572,38 +596,33 @@ export class AppServerHost {
   }
 
   /** User-confirmed branch switch; the manager owns native retirement. */
-  async openNode(sessionId: SessionId, nodeId: SessionNodeId, onSwitched?: () => void): Promise<AppServerSession> {
-    const existing = this.#sessions.get(sessionId);
-    let threadId: string | undefined;
-    if (existing !== undefined && !existing.released && !existing.serverClosed) {
-      threadId = (await existing.switchNode(nodeId)).active_conversation_id;
-      this.#sessions.delete(sessionId);
-      this.#trimThreadStatusCatalog();
-    }
-    onSwitched?.();
-    return this.attach(sessionId, nodeId, undefined, threadId);
+  openNode(sessionId: SessionId, nodeId: SessionNodeId, onSwitched?: () => void): Promise<AppServerSession> {
+    return this.#sequence(sessionId, async () => {
+      const existing = this.#sessions.get(sessionId);
+      let threadId: string | undefined;
+      if (existing && !existing.released && !existing.serverClosed) {
+        threadId = (await existing.switchNode(nodeId)).active_conversation_id;
+        this.#forgetSession(existing);
+      }
+      onSwitched?.();
+      return this.#attach(sessionId, nodeId, undefined, threadId);
+    });
   }
 
-  /** The attachment this connection holds for a Session, if any. */
   attachment(sessionId: SessionId): AppServerSession | undefined {
     return this.#sessions.get(sessionId);
   }
 
-  /**
-   * Releases one attachment.
-   *
-   * Detach is not unload and not cancellation: the Session stays loaded and
-   * keeps executing. This exists for the cases where releasing control is the
-   * product intent, not for ordinary focus changes.
-   */
-  async detach(sessionId: SessionId): Promise<void> {
-    const session = this.#sessions.get(sessionId);
-    if (session === undefined) {
-      return;
-    }
-    this.#sessions.delete(sessionId);
-    this.#trimThreadStatusCatalog();
+  async #detach(session: AppServerSession) {
     await session.detach();
+    this.#forgetSession(session);
+  }
+
+  detach(sessionId: SessionId, expected?: AppServerSession): Promise<void> {
+    return this.#sequence(sessionId, async () => {
+      const session = this.#sessions.get(sessionId);
+      if (session && (!expected || expected === session)) await this.#detach(session);
+    });
   }
 
   searchMessages(params: Extract<Request1, { method: "session/searchMessages" }>["params"]) {

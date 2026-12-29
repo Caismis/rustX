@@ -172,7 +172,8 @@ it.each(recoveringReturns)('a retained upload failure from $page can recover and
   const settleResync = async () => {
     if (!checkpoint) return;
     const request = checkpoint; checkpoint = undefined;
-    server.held.delete('session/checkpoint'); server.reply(request); await recovery;
+    server.held.delete('session/checkpoint'); server.reply(request);
+    await recovery;
   };
   try {
     await act(async () => server.reply(create));
@@ -214,7 +215,9 @@ it.each(discardedReturns)('discarding the first input after $page follows only i
   const settleResync = async () => {
     if (!checkpoint) return;
     const request = checkpoint; checkpoint = undefined;
-    server.held.delete('session/checkpoint'); server.reply(request); await recovery;
+    server.held.delete('session/checkpoint'); server.reply(request);
+    if (replace) await expect(recovery).rejects.toMatchObject({ error: { data: { kind: 'stale_attachment' } } });
+    else await recovery;
   };
   try {
     await act(async () => server.reply(create));
@@ -234,7 +237,8 @@ it.each(discardedReturns)('discarding the first input after $page follows only i
     if (replace) await act(async () => fireEvent.click(screen.getByRole('button', { name: 'New Conversation' })));
     const incarnation = document.querySelector('[data-editor-incarnation]')!.getAttribute('data-editor-incarnation');
     await act(settleResync);
-    expect(server.client.isAttachmentControlCurrent(session.id, server.client.getSnapshot().views[session.id].attachmentObservation)).toBe(true);
+    expect(server.client.isAttachmentControlCurrent(session.id, server.client.getSnapshot().views[session.id].attachmentObservation)).toBe(!replace);
+    if (replace) expect(server.claims().some(target => target.session_id === session.id)).toBe(false);
     await waitFor(() => expect(document.querySelector('#session-view')!.getAttribute('data-shell-route')).toBe(replace ? 'new-conversation' : 'session'));
     expect(document.querySelector('[data-editor-incarnation]')!.getAttribute('data-editor-incarnation')).toBe(incarnation);
     expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);

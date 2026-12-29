@@ -1,5 +1,5 @@
 import { SessionPins } from '../src/workspaces/session-pins';
-import { emptyHostCatalog, summaryFor, threadFor } from '../../protocol/app-server/testing.ts';
+import { summaryFor, threadFor } from '../../protocol/app-server/testing.ts';
 import { RpcFailure } from '../src/client/errors';
 import {applicationReceipt} from './fixture';
 import { settingsReceipt } from './fixture';
@@ -1089,17 +1089,9 @@ it('sidebar rows retain confirmed status across transient resync contention and 
   observer.observe(rowA(), { childList: true, subtree: true, characterData: true });
   try {
     expect(rowA().textContent).not.toContain('Observation unavailable');
-    server.handlers.set('session/list', () => ({
-      type: 'sessions',
-      sessions: [{ ...server.summary('A'), thread_status: null }, server.summary('B')].map(row => summaryFor(row)),
-      next_offset: null,
+    server.handlers.set('thread/status/read', () => ({
+      type: 'thread_statuses', data: [null, { threadId: 'conversation-B', status: { type: 'idle' }, revision: '2', runtimeIncarnation: null }],
     }));
-    server.handlers.set('thread/read', request => {
-      if (request.method === 'thread/read' && request.params.threadId === 'conversation-A') {
-        throw new RpcFailure({ code: -32000, message: 'Native activity observation unavailable', data: { kind: 'observation_unavailable', diagnostic: 'metadata busy' } });
-      }
-      return { type: 'thread', thread: { id: 'conversation-B', sessionId: 'B', nodeId: 'node-B', name: null, archived: false, dynamicTools: emptyHostCatalog, status: { type: 'idle' }, statusRevision: '2', runtimeIncarnation: null } };
-    });
     vi.useFakeTimers();
     try {
       await act(async () => {
@@ -1186,7 +1178,8 @@ it('rapid cold/warm session switching keeps sidebar rows quiet while preserving 
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
     server.held.delete('thread/resume');
     await act(async () => server.reply(resume));
-    await waitFor(() => expect(server.client.isAttachmentControlCurrent('B', server.client.getSnapshot().views.B?.attachmentObservation)).toBe(true));
+    await waitFor(() => expect(server.claims().map(target => target.session_id)).toEqual(['A']));
+    expect(server.client.isAttachmentControlCurrent('B', server.client.getSnapshot().views.B?.attachmentObservation)).toBe(false);
     expect(flashes).toEqual([]);
     expect(rowA().textContent).not.toContain('Connection interrupted');
     expect(rowB().textContent).not.toContain('Connection interrupted');
@@ -1525,4 +1518,26 @@ it('opens search above the conversation at 390px and restores the previous focus
     await waitFor(() => expect(sidebar.hidden).toBe(true));
     expect(document.activeElement).toBe(origin);
   } finally { vi.unstubAllGlobals(); }
+});
+
+it('shows a completed background turn until its tab regains focus', async () => {
+  await mount();
+  const row = () => screen.getByRole('button', { name: 'Open Session A' }).closest('[role="treeitem"]')!;
+  const select = (id: string) => act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session ' + id })));
+  await select('A');
+  await select('B');
+  const status = (running: boolean) => act(async () => {
+    server.socket.deliver({ jsonrpc: '2.0', method: 'thread/status/changed', params: {
+      threadId: 'conversation-A', runtimeIncarnation: '1', revision: running ? '120' : '121',
+      status: running ? { type: 'active', activeFlags: [] } : { type: 'idle' },
+    } });
+  });
+  await status(true);
+  expect(row().textContent).toContain('Running');
+  await status(false);
+  expect(row().textContent).toContain('Unread update');
+  expect(server.claims().map(target => target.session_id)).toEqual(['B']);
+  await select('A');
+  expect(row().textContent).not.toContain('Unread update');
+  expect(server.claims().map(target => target.session_id)).toEqual(['A']);
 });

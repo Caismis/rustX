@@ -27,7 +27,7 @@ export const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.
 export const transportSelection = ({ connection, endpoint, generation, authorityRevision, authorityId }: ClientView) => ({ connection, endpoint, generation, authorityRevision, authorityId });
 
 export type ShellView = Pick<ClientView, 'connection' | 'endpoint' | 'generation' | 'authorityRevision' | 'authorityId' | 'sessions' | 'nextOffset' | 'uncertain'> & {
-  views: Readonly<Record<string, Pick<SessionView, 'id' | 'target' | 'summary' | 'settings' | 'attachment' | 'attachmentIntent' | 'deleting' | 'deletionRecovery' | 'recoveringDeletion'>>>;
+  views: Readonly<Record<string, Pick<SessionView, 'id' | 'target' | 'summary' | 'settings' | 'attachment' | 'attachmentIntent' | 'closed' | 'deleting' | 'deletionRecovery' | 'recoveringDeletion'>>>;
 };
 
 function catalogMetadata(summary: SessionSummary): SessionSummary {
@@ -40,7 +40,7 @@ export const selectShell = (state: ClientView): ShellView => ({
   uncertain: state.uncertain.filter(item => !item.sessionId),
   views: Object.fromEntries(Object.values(state.views).map(view => [view.id, {
     id: view.id, target: view.target, summary: view.summary && catalogMetadata(view.summary), settings: view.settings,
-    attachment: view.attachment, attachmentIntent: view.attachmentIntent,
+    attachment: view.attachment, attachmentIntent: view.attachmentIntent, closed: view.closed,
     deleting: view.deleting, deletionRecovery: view.deletionRecovery, recoveringDeletion: view.recoveringDeletion,
   }])),
 });

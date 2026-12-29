@@ -1039,10 +1039,11 @@ it("derives parameter-sensitive Goal reads and lanes from the one shared method 
 it('the shared method policy has exactly the native admission special lanes', () => {
   const nativeSpecialLanes = {
     'thread/tools/stage': 'metadata',
+    'thread/tools/provide': 'metadata',
     'thread/tools/abort': 'metadata',
     'thread/tools/read': 'metadata',
     'thread/resume': 'attachment',
-    'thread/read':'metadata', 'thread/list':'metadata', 'thread/loaded/list':'metadata', 'thread/name/set':'metadata', 'thread/archive':'metadata', 'thread/unarchive':'metadata',
+    'thread/read':'metadata', 'thread/list':'metadata', 'thread/status/read':'metadata', 'thread/loaded/list':'metadata', 'thread/name/set':'metadata', 'thread/archive':'metadata', 'thread/unarchive':'metadata',
     'agent/observe': 'observation',
     'session/read': 'metadata',
     'session/settings': 'metadata',

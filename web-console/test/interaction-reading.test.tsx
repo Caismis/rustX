@@ -378,8 +378,7 @@ it.each(['choice', 'empty', 'detach'])('restores the selected form and control o
     fireEvent.change(field, { target: { value: 'second draft' } });
     field.setSelectionRange(2, 6);
     await act(async () => {
-      const state = current.client.getSnapshot();
-      expect(await current.client.releaseHeldView('A', { generation: state.generation, target: state.views.A.target })).toBe(true);
+      await current.client.focusSession();
       await current.client.attach('A');
     });
   } else {

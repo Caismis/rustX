@@ -36,7 +36,8 @@ it.each(['release', 'switch'] as const)('%s revokes Runtime event publication be
   const closing = await revoke(s, kind); reconcile.mockClear(); submissions.mockClear();
   event(s); event(s, 'trace');
   s.socket.deliver({ jsonrpc: '2.0', method: 'session/resyncRequired', params: { target: s.target('A'), after_cursor: '0', earliest_serviceable: '1' } });
-  expect(view(s).snapshot).toBe(before.snapshot); expect(view(s).cursor).toBe(before.cursor);
+  expect(view(s).snapshot).toBe(kind === 'release' ? undefined : before.snapshot);
+  expect(view(s).cursor).toBe(kind === 'release' ? undefined : before.cursor);
   expect(reconcile).not.toHaveBeenCalled(); expect(submissions).not.toHaveBeenCalled();
   expect(count(s, 'session/checkpoint')).toBe(0); expect(count(s, 'session/trace')).toBe(0);
   expect(view(s).target).toBe(before.target); expect(s.client.isAttachmentObservationCurrent('A', proof)).toBe(false);
@@ -53,14 +54,17 @@ it('a held Snapshot cannot publish or reconcile after Release, and cleanup retai
   const reconcile = vi.spyOn(s.client as unknown as { reconcile(id: string): void }, 'reconcile');
   s.socket.success(read, {type:'checkpoint', checkpoint:checkpoint({ ...snapshot(), messages: [{ id: 'obsolete', role: 'assistant', content: [] }], transcript: { entries: [entry(99)] }, trace: { records: [traceRecord(99)] } },'99')});
   await refresh;
-  expect(view(s).snapshot).toBe(before.snapshot); expect(view(s).cursor).toBe(before.cursor);
-  expect(view(s).history?.page).toEqual(before.history?.page); expect(view(s).trace?.page).toEqual(before.trace?.page);
+  expect(view(s).snapshot).toBeUndefined();
+  expect(view(s).cursor).toBeUndefined();
+  expect(view(s).history).toBeUndefined();
+  expect(view(s).trace).toBeUndefined();
   expect(reconcile).not.toHaveBeenCalled(); expect(view(s).target).toBe(before.target);
   expect(count(s, 'session/checkpoint')).toBe(1); expect(count(s, 'session/subscribe')).toBe(0);
   s.reply(closing.request); await closing.work; expect(s.claims()).toHaveLength(0);
 });
 it.each(['latest', 'earlier', 'detail'] as const)('held Trace %s cannot publish after Release', async kind => {
-  const s = await setup(), before = view(s).trace!;
+  const s = await setup();
+  expect(view(s).trace?.page).toBeDefined();
   const method = kind === 'detail' ? 'session/traceHistoryDetail' : 'session/trace'; s.held.add(method);
   const work = kind === 'detail' ? s.client.loadTraceDetail('A', 'trace:10') : kind === 'earlier' ? s.client.loadEarlierTrace('A')
     : (s.client as unknown as { traces: { refreshDomain(id: string): Promise<void> } }).traces.refreshDomain('A');
@@ -69,7 +73,7 @@ it.each(['latest', 'earlier', 'detail'] as const)('held Trace %s cannot publish 
   s.held.delete(method);
   s.socket.success(read, kind === 'detail' ? { type: 'session_trace_history_detail', conversation_id: s.target('A').conversation_id, page: traceReceipt(requestDetail(10)).page } : {refreshed:traceRefreshed(read), type: 'trace', page: { ...tracePage(read, [traceRecord(9)]), next_cursor: null } });
   await work;
-  expect(view(s).trace?.page).toEqual(before.page); expect(view(s).trace?.details['trace:10']).toBeUndefined(); expect(view(s).trace?.loading).not.toBe(true);
+  expect(view(s).trace).toBeUndefined();
   expect(count(s, method)).toBe(1); expect(view(s).target).toEqual(s.target('A'));
   s.reply(closing.request); await closing.work; expect(s.claims()).toHaveLength(0);
 });
@@ -166,15 +170,20 @@ it('RPC capacity cannot dispatch a Snapshot after its observation proof is revok
 it('failed detach retains only cleanup ownership, and old notifications cannot trigger observation repair', async () => {
   const s = await setup(), before = view(s), closing = await revoke(s, 'release');
   s.socket.deliver({ jsonrpc: '2.0', id: closing.request.id, error: { code: -32000, message: 'busy', data: { kind: 'operation_failed' } } });
+  const retry = await s.waitFor('session/detach', 2);
+  expect(retry.params).toEqual(closing.request.params);
+  s.socket.deliver({ jsonrpc: '2.0', id: retry.id, error: { code: -32000, message: 'busy', data: { kind: 'operation_failed' } } });
   await expect(closing.work).rejects.toThrow('busy');
   event(s); event(s, 'trace');
   s.socket.deliver({ jsonrpc: '2.0', method: 'session/resyncRequired', params: { target: s.target('A'), after_cursor: '0', earliest_serviceable: '1' } });
   await s.client.refresh('A'); await s.client.loadTraceDetail('A', 'trace:10'); await s.client.readTurns('A');
-  expect(view(s).snapshot).toBe(before.snapshot); expect(view(s).cursor).toBe(before.cursor); expect(view(s).target).toBe(before.target);
+  expect(view(s).snapshot).toBeUndefined();
+  expect(view(s).cursor).toBeUndefined();
+  expect(view(s).target).toBe(before.target);
   expect(() => s.client.target('A')).toThrow(); expect(s.claims()).toHaveLength(1);
   expect(count(s, 'session/checkpoint')).toBe(0); expect(count(s, 'session/trace')).toBe(0); expect(count(s, 'session/traceHistoryDetail')).toBe(0); expect(count(s, 'session/turns')).toBe(0);
-  expect(count(s, 'thread/resume')).toBe(1); expect(count(s, 'session/detach')).toBe(1);
-  const release = s.client.release('A'); s.reply(await s.waitFor('session/detach', 2)); await release; expect(s.claims()).toHaveLength(0);
+  expect(count(s, 'thread/resume')).toBe(1); expect(count(s, 'session/detach')).toBe(2);
+  const release = s.client.release('A'); s.reply(await s.waitFor('session/detach', 3)); await release; expect(s.claims()).toHaveLength(0);
 });
 it('final async validation cannot dispatch a revoked Snapshot or retain its reservation', async () => {
   const s = await setup(); let entered!: () => void, resume!: () => void, signal!: AbortSignal;

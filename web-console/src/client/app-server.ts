@@ -1,11 +1,11 @@
 import { readFreshCut } from './trace-content';
 import { retainJobProgress } from './job-observation';
 import { RecoveryBackoff } from './recovery';
-import {newerThreadStatus, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status';
+import {newerThreadStatus, statusPage, statusPageSize, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status';
 import type {ThreadStatusEntry} from '../../../protocol/app-server/v108';
 import {credentialSubprotocol} from '../../../protocol/app-server/auth';
 import {randomUuid} from '../../../protocol/app-server/random';
-import { ServerCallbacks, type HostToolHandler } from '../../../protocol/app-server/callbacks';
+import { ServerCallbacks, type HostToolHandler, type ProviderRequest } from '../../../protocol/app-server/callbacks';
 import { AuxiliaryQuestions } from './auxiliary';
 import { parseTransportJson } from '../../shared/json-numbers';
 import { ObservationChain, validateRootCheckpoint, validateRootEvent } from '../../../protocol/app-server/observation';
@@ -79,6 +79,10 @@ export class AppServerClient {
     socket.send(JSON.stringify(message));
   });
   installHostToolHandler(namespace: string | undefined, name: string, handler: HostToolHandler) { return this.callbacks.installHandler(namespace, name, handler); }
+  private readonly providerRequest: ProviderRequest = params => this.request({ method: 'thread/tools/provide', params }, 'thread_tools_provided');
+  provideHostTools(target: AttachmentTarget, enabled: boolean) {
+    return this.callbacks.provide(target, enabled, this.providerRequest);
+  }
 
   private initialized = false;
   private readonly sourceRepairs = new SourceRepairObserver({
@@ -208,11 +212,17 @@ export class AppServerClient {
     });
     if(patch.views)patch.views=Object.fromEntries(Object.entries(patch.views).map(([id,view])=>{
       const old=this.state.views[id];
+      if (old === view) return [id, view];
       const summary=view.summary?this.mergeSummaryStatus(view.summary,old?.summary?.thread_status):view.summary;
       const threadId=view.target?.conversation_id??view.nodeConversationId;
       const offered=(view.threadStatus?.threadId===threadId?view.threadStatus:undefined)??(summary?.thread_status&&summary.thread_status.threadId===threadId?summary.thread_status:undefined);
       const threadStatus=offered?this.statusNotifications.snapshot(offered,old?.threadStatus?.threadId===threadId?old.threadStatus:undefined):undefined;
-      return [id,{...view,summary,threadStatus}];
+      const status = (threadStatus ?? summary?.thread_status)?.status.type;
+      const background = view.closed || view.attachmentIntent === 'wanted' && (!view.background || view.observationState === 'following') ? undefined
+        : view.background === 'unread' ? 'unread'
+        : status === 'active' ? 'running'
+        : view.background === 'running' && status ? 'unread' : view.background;
+      return [id, { ...view, summary, threadStatus, background }];
     }));
     this.state = { ...this.state, ...patch };
     for (const listener of this.listeners) listener();
@@ -243,10 +253,10 @@ export class AppServerClient {
     const changedNode=previous&&facts.nodeId!==undefined&&previous.facts.nodeId!==undefined&&facts.nodeId!==previous.facts.nodeId;
     const opening = facts.attachment === 'attaching' && previous?.epoch !== context.epoch;
     const revoked = !!previous?.facts.attachmentObservation && facts.attachmentObservation !== previous.facts.attachmentObservation;
-    if (revoked) {
-      if (facts.attachmentIntent === 'released' && !facts.deleting && view.target && this.observationChains.get(id)?.phase === 'following' && !this.refreshes.has(id)) this.retainAppliedObservation(id, view);
-      this.retireObservationWork(id);
-    }
+    if (revoked) this.retireObservationWork(id);
+    const released = facts.attachmentIntent === 'released' && !facts.deleting
+      && (context.active?.command.kind === 'release' || context.queue.some(op => op.command.kind === 'release'));
+    if (released) this.resumeSeeds.delete(id);
     const retiredClaim = !!previous?.facts.target && !facts.target;
     const attached = context.attachmentResult && context.attachmentResult !== previous?.attachmentResult && facts.attachmentObservation;
     const result = context.attachmentResult;
@@ -259,8 +269,15 @@ export class AppServerClient {
         turnOutline: view.turnOutline && { ...view.turnOutline, loading: false },
         turnNavigation: view.turnNavigation && { intent: view.turnNavigation.intent },
       } : {}),
+      ...(released ? {
+        background: view.background ?? 'idle' as const,
+        snapshot: undefined, checkpoint: undefined, history: undefined, cursor: undefined,
+        observationState: undefined, jobPreview: undefined, preview: undefined,
+        statisticsPreview: undefined, tracePreview: undefined, trace: undefined,
+        turnOutline: undefined, turnNavigation: undefined,
+      } : {}),
       ...(changedNode ? { selectedInteraction: undefined, questionnaireDraftKeys: undefined, threadStatus: undefined, snapshot: undefined, jobPreview: undefined, cursor: undefined, history: undefined, trace: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
-      ...(opening ? { modelIntent: undefined, cancellation: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
+      ...(opening ? { closed: undefined, modelIntent: undefined, cancellation: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
       ...(facts.attachmentIntent === 'released' ? { modelIntent: undefined, cancellation: undefined } : {}),
       ...(attached && result ? { threadStatus: undefined, snapshot: undefined, jobPreview: undefined, cursor: undefined, observationState: 'attached' as const, preview: undefined, tracePreview: undefined,
         statisticsPreview: !changedNode && view.statisticsPreview?.conversationId === result.target.conversation_id ? view.statisticsPreview : undefined,
@@ -283,7 +300,12 @@ export class AppServerClient {
       void this.cold.readMetadata(id, () => true);
     }
     if (facts.passiveHistory && !previous?.facts.passiveHistory) void this.cold.readPassiveHistory(id);
-    if (attached && result) void this.readThreadStatus(result.target.conversation_id).catch(() => {});
+    if (attached && result) {
+      const status = this.state.views[id]?.threadStatus;
+      if (status?.threadId !== result.target.conversation_id || status.runtimeIncarnation !== result.target.runtime_incarnation) {
+        void this.readStatuses([result.target.conversation_id]);
+      }
+    }
     if (previous?.epoch !== context.epoch) this.catalog.epochChanged(id);
     if (retiredClaim || facts.deletionCommitted && facts.deletionCommitted !== previous?.facts.deletionCommitted) this.retireAttachmentWork(id);
     if (facts.deletionCommitted && facts.deletionCommitted !== previous?.facts.deletionCommitted) {
@@ -323,7 +345,15 @@ export class AppServerClient {
           return {type:'attached' as const,target:status.target,configuration_revision:status.configuration_revision,attachment_kind:'writable' as const,observation_source:'live' as const};
         }
       },
-      detach: async (target, admission) => { await native({ method: 'session/detach', params: { target } }, 'detached', admission); },
+      detach: async (target, admission) => {
+        const detach = () => native({ method: 'session/detach', params: { target } }, 'detached', admission);
+        try { await detach(); }
+        catch (error) {
+          if (!admission.current() || error instanceof RpcFailure && error.error.data?.kind === 'stale_attachment') throw error;
+          const status = await this.request({ method: 'session/attachmentStatus', params: { session_id: id } }, 'attachment_status', undefined, admission.current);
+          if (status.target && sameTarget(status.target, target)) await detach();
+        }
+      },
       switchNode: async (target, node_id, admission) => (await native({ method: 'session/switchNode', params: { target, node_id } }, 'session', admission)).session,
       delete: async (expected_target_revision, admission) => (await native({ method: 'session/delete', params: { session_id: id, expected_target_revision } }, 'deletion', admission)).result,
       recover: async admission => (await native({ method: 'session/recoverDeletion', params: { session_id: id } }, 'deletion', admission)).result,
@@ -435,10 +465,13 @@ export class AppServerClient {
     if (!admitted) throw new RequestNotDispatched('Workspace admission changed before submission intent. No operation was sent.');
     await this.request({ method: 'session/submissionIntent', params: { session_id: id, node_id: node } }, 'submission_intent_accepted', undefined, admitted);
   }
-  restoreViews(ids: readonly string[]) {
-    for (const id of ids) if (!this.state.views[id]) this.lifecycles.restore(id);
+  rememberSession(id: string) {
+    if (this.state.views[id]) return;
+    const summary = this.state.sessions.find(row => row.id === id);
+    this.publish({ views: { ...this.state.views, [id]: { id, summary, ...emptyFacts } } });
   }
   private retireAuthority() {
+    this.callbacks.retireAuthority();
     this.resumeSeeds.clear();
     this.attachmentIntakes.retireAll();
     for (const listener of [...this.authorityListeners]) listener();
@@ -517,13 +550,21 @@ export class AppServerClient {
       }
       this.publish({ authorityId: hello.authority_id });
       this.initialized = true;
+      await this.callbacks.restoreProviders(this.providerRequest);
+      if (!this.current(generation)) return;
       this.sourceRepairs.attribute(hello.authority_id);
       this.lifecycles.transport(generation, true);
       this.publish({ capabilities: hello.capabilities, connection: 'resynchronizing' });
       const statusEpoch = this.statusRepairEpoch;
       await this.catalog.list();
       if (!this.current(generation)) return;
-      this.publish({ connection: 'connected', threadStatusSynchronized: statusEpoch === this.statusRepairEpoch && !this.statusRepair });
+      if (statusEpoch === this.statusRepairEpoch) {
+        const interests = this.statusInterests();
+        for (const row of this.state.sessions) if (row.thread_id) interests.delete(row.thread_id);
+        await this.readStatuses([...interests]);
+      }
+      if (!this.current(generation)) return;
+      this.publish({ connection: 'connected', ...(statusEpoch === this.statusRepairEpoch ? { threadStatusSynchronized: true } : {}) });
       this.lifecycles.reconnect();
     } catch (error) {
       if (!this.current(generation)) return;
@@ -595,6 +636,8 @@ export class AppServerClient {
     for (const [key, operation] of Object.entries(operations)) operations[key] = {...operation,status:'uncertain'};
     for (const item of uncertain) if (item.interactionKey) operations[item.interactionKey] = { sessionId: item.sessionId!, status: 'uncertain' };
     this.lifecycles.transport(this.state.generation + 1, false);
+    this.statusRepair = undefined;
+    ++this.statusRepairEpoch;
     this.statusNotifications.clear();
     this.publish({ sessions:this.state.sessions.map(row=>({...row,thread_status:undefined})), threadStatusSynchronized:false, connection, generation: this.state.generation + 1, uncertain, interactionOperations: operations,
       views: Object.fromEntries(Object.entries(this.state.views).map(([id, view]) => [id, {
@@ -653,7 +696,7 @@ export class AppServerClient {
     if (value.jsonrpc !== '2.0') { this.lose(generation); return; }
     if ('result' in value || 'error' in value || 'id' in value) { this.pipeline.response(value as Response, generation); return; }
     if (value.method === 'command/exec/outputDelta' || value.method === 'fs/changed') return;
-    if(value.method==='thread/status/changed'){this.observeThreadStatus(value.params);return;}
+    if(value.method==='thread/status/changed'){this.observeThreadStatuses([value.params]);return;}
     if(value.method==='thread/status/resyncRequired'){void this.repairThreadStatuses();return;}
     if (value.method === 'configuration/changed') { this.configurations.changed(value.params.application, generation); return; }
     if (value.method === 'configuration/sourceRepairChanged') {
@@ -855,7 +898,11 @@ export class AppServerClient {
     carrier: (...args) => this.uploadCarrier(...args),
   });
   uploadStatus(id: string, operationId: string) { return this.uploads.uploadStatus(id, operationId); }
-  upload(id: string, files: readonly File[], evidence?: { current: () => boolean; acknowledged: (files: UploadedFile[]) => void }, operationId?: string) { return this.uploads.upload(id, files, evidence, operationId); }
+  async upload(id: string, files: readonly File[], evidence?: { current: () => boolean; acknowledged: (files: UploadedFile[]) => void }, operationId?: string) {
+    const settled = this.holdDelivery(this.target(id));
+    try { return await this.uploads.upload(id, files, evidence, operationId); }
+    finally { settled(); }
+  }
   uploadAttachmentMetadata(id: string, key: UploadAttachmentKey) { return this.uploads.lookupAttachment(id, key); }
   /** A new navigation or an explicit reload retires the previous jump's landing. */
   invalidateReading(id: string) { return this.reading.invalidateReading(id); }
@@ -891,33 +938,58 @@ export class AppServerClient {
   async listSessions(offset?: number, query?: string, current?: () => boolean) {
     await this.catalog.list(offset, query, current);
   }
-  private observeThreadStatus(entry:ThreadStatusEntry) {
-    if(!this.statusNotifications.observe(entry))return;
-    this.statusSnapshotEpoch.set(entry,this.statusRepairEpoch);
-    let changed=false;
-    const sessions=this.state.sessions.map(row=>{
-      if(row.thread_id!==entry.threadId)return row;
-      const current=newerThreadStatus(row.thread_status??undefined,entry);if(current===row.thread_status)return row;
-      changed=true;return {...row,thread_status:current};
-    });
-    const views=Object.fromEntries(Object.entries(this.state.views).map(([id,view])=>{
-      const summary=view.summary&&view.summary.thread_id===entry.threadId?{...view.summary,thread_status:newerThreadStatus(view.summary.thread_status??undefined,entry)}:view.summary;
-      const threadStatus=(view.target?.conversation_id??view.nodeConversationId)===entry.threadId?newerThreadStatus(view.threadStatus,entry):view.threadStatus;
-      if(summary===view.summary&&threadStatus===view.threadStatus)return [id,view];
-      changed=true;return [id,{...view,summary,threadStatus}];
+  private observeThreadStatuses(entries: readonly ThreadStatusEntry[], missing = new Set<string>()) {
+    const updates = new Map<string, ThreadStatusEntry>();
+    for (const entry of entries) {
+      if (!this.statusNotifications.observe(entry)) continue;
+      this.statusSnapshotEpoch.set(entry, this.statusRepairEpoch);
+      updates.set(entry.threadId, entry);
+    }
+    for (const id of missing) this.revokeStatusProof(id, this.state.sessions.find(row => row.thread_id === id)?.thread_status);
+    if (!updates.size && !missing.size) return;
+    const status = (id: string | undefined, current?: ThreadStatusEntry | null) => {
+      if (!id || missing.has(id)) return;
+      const entry = updates.get(id);
+      return entry ? newerThreadStatus(current ?? undefined, entry) : current ?? undefined;
+    };
+    let changed = false;
+    const summary = (row: SessionSummary) => {
+      if (!row.thread_id || !updates.has(row.thread_id) && !missing.has(row.thread_id)) return row;
+      const next = status(row.thread_id, row.thread_status);
+      if (next === row.thread_status) return row;
+      changed = true;
+      return { ...row, thread_status: next };
+    };
+    const sessions = this.state.sessions.map(summary);
+    const views = Object.fromEntries(Object.entries(this.state.views).map(([id, view]) => {
+      const row = view.summary && summary(view.summary);
+      const threadStatus = status(view.target?.conversation_id ?? view.nodeConversationId, view.threadStatus);
+      if (row === view.summary && threadStatus === view.threadStatus) return [id, view];
+      changed = true;
+      return [id, { ...view, summary: row, threadStatus }];
     }));
-    if(changed)this.publish({sessions,views});
+    if (changed) this.publish({ sessions, views });
   }
-  private async readThreadStatus(threadId:string,generation=this.state.generation) {
-    const epoch=this.statusRepairEpoch,cut=this.statusNotifications.checkpoint();
-    try {
-      const {thread}=await this.request({method:'thread/read',params:{threadId}},'thread');
-      if(thread.id!==threadId)throw new Error('Mismatched Thread status identity.');
-      if(this.current(generation)&&epoch===this.statusRepairEpoch)this.observeThreadStatus({threadId:thread.id,status:thread.status,revision:thread.statusRevision,runtimeIncarnation:thread.runtimeIncarnation});
-    } catch(error) {
-      const recovery=this.threadStatusSince(threadId,cut);
-      if(this.current(generation)&&epoch===this.statusRepairEpoch&&!recovery)this.forgetThreadStatus(threadId);
-      throw error;
+  private statusInterests() {
+    const ids = new Set<string>();
+    for (const row of this.state.sessions) if (row.thread_id) ids.add(row.thread_id);
+    for (const view of Object.values(this.state.views)) {
+      const branch = view.target?.conversation_id ?? view.nodeConversationId;
+      if (branch) ids.add(branch);
+      if (view.summary?.thread_id) ids.add(view.summary.thread_id);
+    }
+    return ids;
+  }
+  private async readStatuses(ids: string[]) {
+    const generation = this.state.generation, epoch = this.statusRepairEpoch;
+    for (let offset = 0; offset < ids.length; offset += statusPageSize) {
+      const threadIds = ids.slice(offset, offset + statusPageSize);
+      const cut = this.statusNotifications.checkpoint();
+      const page: readonly (ThreadStatusEntry | null)[] = await this.request({ method: 'thread/status/read', params: { threadIds } }, 'thread_statuses')
+        .then(result => statusPage(threadIds, result.data)).catch(() => []);
+      if (!this.current(generation) || epoch !== this.statusRepairEpoch) return;
+      const missing = new Set(threadIds.filter((id, i) => !page[i] && !this.threadStatusSince(id, cut)));
+      this.observeThreadStatuses(page.filter(entry => entry !== null), missing);
     }
   }
   private revokeStatusProof(threadId:string,previous?:ThreadStatusEntry|null):void {
@@ -927,34 +999,27 @@ export class AppServerClient {
       this.statusNotifications.forget(threadId,view.summary?.thread_status);
     }
   }
-  private forgetThreadStatus(threadId:string):void {
-    this.revokeStatusProof(threadId,this.state.sessions.find(row=>row.thread_id===threadId)?.thread_status);
-    this.publish({sessions:this.state.sessions.map(row=>row.thread_status?.threadId===threadId?{...row,thread_status:undefined}:row),
-      views:Object.fromEntries(Object.entries(this.state.views).map(([id,view])=>[id,{...view,
-        threadStatus:view.threadStatus?.threadId===threadId?undefined:view.threadStatus,
-        summary:view.summary?.thread_status?.threadId===threadId?{...view.summary,thread_status:undefined}:view.summary,
-      }]))});
-  }
   private statusRepair?:Promise<void>;
   private statusRepairEpoch = 0;
   private repairThreadStatuses():Promise<void> {
     ++this.statusRepairEpoch;
     this.statusNotifications.clear();
-    if(this.statusRepair)return this.statusRepair;
-    const generation=this.state.generation;
-    this.publish({threadStatusSynchronized:false});
+    this.publish({
+      threadStatusSynchronized: false,
+      sessions: this.state.sessions.map(row => ({ ...row, thread_status: undefined })),
+      views: Object.fromEntries(Object.entries(this.state.views).map(([id, view]) => [id, {
+        ...view, threadStatus: undefined, summary: view.summary && { ...view.summary, thread_status: undefined },
+      }])),
+    });
+    if (this.statusRepair) return this.statusRepair;
+    const generation = this.state.generation;
     const work=(async()=>{
       let repaired: number;
       do {
         repaired = this.statusRepairEpoch;
-        const knownIds = () => [...this.state.sessions.map(row=>row.thread_id),...Object.values(this.state.views).flatMap(view=>[view.target?.conversation_id,view.nodeConversationId,view.summary?.thread_id])].filter((id):id is string=>!!id);
-        const ids = new Set(knownIds());
-        await this.catalog.list().catch(()=>{});
-        for(const id of knownIds())ids.add(id);
-        for(const id of ids) {
-          try {await this.readThreadStatus(id,generation);}
-          catch {  }
-        }
+        const ids = this.statusInterests();
+        if (ids.size) await this.readStatuses([...ids]);
+        else await this.catalog.list().catch(() => {});
       } while(this.current(generation) && repaired !== this.statusRepairEpoch);
       if(this.current(generation))this.publish({threadStatusSynchronized:true});
     })().catch(()=>{}).finally(()=>{if(this.statusRepair===work)this.statusRepair=undefined;});
@@ -1001,8 +1066,14 @@ export class AppServerClient {
   }
   async attach(id: string, nodeId?: string, navigationCurrent: () => boolean = () => true, attached?: (target: AttachmentTarget) => void): Promise<void> {
     if (!navigationCurrent()) return;
-    await this.lifecycles.command(id, { kind: 'open', node: nodeId, current: navigationCurrent, attached });
-
+    const view = this.state.views[id];
+    if (view?.background && view.target && view.attachmentIntent === 'released' && !this.lifecycles.get(id)?.active) {
+      await this.releaseDisplay(id);
+      if (!navigationCurrent()) return;
+    }
+    const node = nodeId ?? (this.lifecycles.get(id) ? undefined : view?.nodeId);
+    const conversation = node && node === view?.nodeId ? view.nodeConversationId : undefined;
+    await this.lifecycles.command(id, { kind: 'open', node, conversation, current: navigationCurrent, attached });
   }
   private cancelObservationRetry(id: string) {
     this.observationRetries.get(id)?.cancel();
@@ -1172,6 +1243,7 @@ export class AppServerClient {
     const inputId=randomUuid();
     if(acknowledged)this.inputAcknowledgements.set(inputId,{authorityId:this.state.authorityId,conversationId:target.conversation_id,acknowledge:acknowledged});
     const acknowledge: typeof acknowledged = result => { this.inputAcknowledgements.delete(inputId); acknowledged?.(result); };
+    const settled = this.holdDelivery(target);
     try {
       if (delivery === 'steer') {
         if (!expectedTurnId) throw new RequestNotDispatched('The attempt is no longer active.', 'stale_scope');
@@ -1182,6 +1254,7 @@ export class AppServerClient {
       }
       return await this.request({ method:'inbound/queue', params:{target,content,inputId} }, 'inbound_accepted', acknowledge, dispatchCurrent);
     } finally {
+      settled();
       if(!this.state.uncertain.some(operation=>operation.inputId===inputId))this.inputAcknowledgements.delete(inputId);
     }
   }
@@ -1252,32 +1325,35 @@ export class AppServerClient {
   }
   /** Intent events are synchronously admitted and projected by the Session actor. */
   async release(id: string): Promise<void> {
+    this.setSession(id, { closed: true, background: undefined });
     this.auxiliary.clearDraft(id);
     this.models.release(id);
-    await this.lifecycles.command(id, { kind: 'release', current: () => true });
+    await this.releaseDisplay(id);
   }
-  /**
-   * Detach one background controller only while it still holds the claim captured at the decision.
-   * A missing view, a replaced claim, or an already released row is not a release and is not retried.
-   * Explicit close still uses {@link release}.
-   */
-  async releaseHeldView(id: string, claim: { generation: number; target?: AttachmentTarget }): Promise<boolean> {
-    const matches = () => {
-      if (this.state.generation !== claim.generation) return false;
-      const view = this.state.views[id];
-      if (!view || view.deleting) return false;
-      if (view.attachmentIntent === 'released' && !view.target) return false;
-      return claim.target ? sameTarget(view.target, claim.target) : !view.target && view.attachmentIntent === 'wanted';
+  private async releaseDisplay(id: string) {
+    const generation = this.state.generation;
+    await this.lifecycles.command(id, { kind: 'release', current: () => generation === this.state.generation });
+    if (generation === this.state.generation) this.lifecycles.discardReleased(id);
+  }
+  private readonly deliveries = new Map<AttachmentTarget, { count: number; hidden: boolean }>();
+  private holdDelivery(target: AttachmentTarget) {
+    const delivery = this.deliveries.get(target) ?? { count: 0, hidden: false };
+    this.deliveries.set(target, delivery);
+    delivery.count++;
+    return () => {
+      if (--delivery.count) return;
+      this.deliveries.delete(target);
+      const id = target.session_id;
+      if (delivery.hidden && this.state.views[id]?.target === target) void this.releaseDisplay(id).catch(() => {});
     };
-    if (!matches()) return false;
-    await this.lifecycles.command(id, { kind: 'release', current: matches });
-    const view = this.state.views[id];
-    if (this.state.generation !== claim.generation || !view || view.target || view.attachmentIntent !== 'released') return false;
-    this.resumeSeeds.delete(id);
-    this.setSession(id, { snapshot: undefined, checkpoint: undefined, history: undefined,
-      preview: undefined, statisticsPreview: undefined, tracePreview: undefined, trace: undefined,
-      turnOutline: undefined, turnNavigation: undefined });
-    return true;
+  }
+  async focusSession(visible?: string, preparing?: string) {
+    for (const [target, delivery] of this.deliveries) delivery.hidden = target.session_id !== visible && target.session_id !== preparing;
+    const hidden = Array.from(this.lifecycles.background(visible, preparing));
+    await Promise.allSettled(hidden.map(id => {
+      const target = this.state.views[id]?.target;
+      if (!target || !this.deliveries.has(target)) return this.releaseDisplay(id);
+    }));
   }
   switchNode(id: string, nodeId: string, current: () => boolean = () => true): Promise<void> {
     return this.lifecycles.command(id, { kind: 'switch', node: nodeId, current }, true).then(() => {});

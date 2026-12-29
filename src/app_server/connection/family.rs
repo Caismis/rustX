@@ -124,10 +124,12 @@ impl Family<'_> {
             | Method::SessionDetach { .. }
             | Method::SessionAttachmentStatus { .. } => Family::Attachment,
             Method::ThreadToolsRead { .. }
+            | Method::ThreadToolsProvide { .. }
             | Method::ThreadToolsStage { .. }
             | Method::ThreadToolsAbort { .. }
             | Method::ThreadRead { .. }
             | Method::ThreadList { .. }
+            | Method::ThreadStatusRead { .. }
             | Method::ThreadLoadedList { .. }
             | Method::ThreadName { .. }
             | Method::ThreadArchive { .. }

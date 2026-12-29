@@ -253,7 +253,12 @@ and execution lifetimes. `thread/resume` returns only `attached { target,
 configuration_revision, attachment_kind, observation_source }`. The connection's
 `session/attachmentStatus { session_id }` returns its current Target/revision or
 an absent Target, without loading or attaching. Use it to reconcile an uncertain
-Attach receipt on the same open connection.
+Attach receipt on the same open connection. A client releasing a display may
+retry detach only against its captured target. A missing or different target
+ends that release. Navigation and drafts can persist without a display.
+Background activity uses `thread/status/read` and status notifications.
+[Shared control](app-server/shared-control.md) describes explicit tool providers
+and the lifetime of callback deliveries.
 
 Root observation startup is Attach → Checkpoint(C) → Subscribe(C) → Following.
 A first local submission sends its native submission intent before waiting for
@@ -1450,16 +1455,13 @@ idle_grace_seconds = 300
 shutdown_deadline_seconds = 30
 ```
 
-By default `max_resident_runtimes` is unset (`None` / uncapped), matching DSH's
-model of no fixed server resident runtime quota (`recentViewLimit = 10` remains
-only a soft client cache). The five-minute idle grace (`idle_grace_seconds`) avoids
-recomposing on ordinary focus changes while letting the idle reaper reclaim
-unattached idle runtimes; the thirty-second host deadline bounds operational
-shutdown independently of native settlement; and hard transport/host limits
-(`max_connections`, `max_external_attachments`, and per-connection 32 routes)
-remain enforced. These are product defaults, not throughput or user-per-host
-claims. One process still represents one user environment. Zero values are
-invalid (including `max_resident_runtimes = 0`). Upper authoring bounds are
+By default `max_resident_runtimes` is unset. The five-minute idle grace
+(`idle_grace_seconds`) allows reuse during ordinary focus changes. Unattached,
+idle runtimes can be reclaimed once native work and operations settle.
+The thirty-second host deadline bounds operational shutdown. The server enforces
+`max_connections`, `max_external_attachments` and 32 routes per connection.
+One process represents one user environment. Zero is invalid for each configured
+limit. Upper authoring bounds are
 respectively 256 runtimes (when configured), 1024 connections, 4096 attachments,
 one day of idle grace, and one hour of shutdown grace. Invalid policy fails
 before traffic admission.

@@ -1,7 +1,13 @@
 import { InteractionBodies } from './interaction.ts';
-import type { AppServerRequestId, HostToolCall, HostToolResponse, InteractionRef, InteractionResponse, RuntimeClientInteractionHeader, ServerRequest } from './v108.ts';
+import type { AppServerRequestId, AttachmentTarget, HostToolCall, HostToolResponse, InteractionRef, InteractionResponse, RuntimeClientInteractionHeader, ServerRequest } from './v108.ts';
 
 type Call = ServerRequest;
+type Provider = Pick<AttachmentTarget, 'conversation_id' | 'runtime_incarnation'>;
+export type ProviderRequest = (params: {
+  threadId: string;
+  runtimeIncarnation: Provider['runtime_incarnation'];
+  enabled: boolean;
+}) => Promise<unknown>;
 export type HostToolHandler = (call: HostToolCall, signal: AbortSignal) => Promise<HostToolResponse>;
 const key = (thread: string, ref: InteractionRef) => JSON.stringify([thread, ref.conversation_id, ref.interaction_id]);
 const toolKey = (namespace: string | null | undefined, name: string) => JSON.stringify([namespace ?? null, name]);
@@ -15,9 +21,52 @@ export class ServerCallbacks {
   private pending = new Map<AppServerRequestId, { call: Call; controller: AbortController; sent: boolean }>();
   private interactions = new Map<string, AppServerRequestId>();
   private handlers = new Map<string, HostToolHandler>();
+  private providers = new Map<string, Provider>();
+  private changes = new Map<string, Promise<void>>();
+  private generation = 0;
   private listeners = new Set<(thread?: string) => void>();
   private readonly send: (message: unknown) => Promise<void>;
   constructor(send: (message: unknown) => Promise<void>) { this.send = send; }
+
+  async provide(target: Provider, enabled: boolean, request: ProviderRequest) {
+    const { conversation_id: threadId, runtime_incarnation: runtimeIncarnation } = target;
+    const generation = this.generation;
+    const change = async () => {
+      if (generation !== this.generation) throw Error('Host Tool connection retired.');
+      if (!enabled && this.providers.get(threadId)?.runtime_incarnation === runtimeIncarnation) {
+        this.providers.delete(threadId);
+      }
+      await request({ threadId, runtimeIncarnation, enabled });
+      if (enabled && generation === this.generation) this.providers.set(threadId, { conversation_id: threadId, runtime_incarnation: runtimeIncarnation });
+    };
+    const previous = this.changes.get(threadId);
+    const work = previous ? previous.then(change, change) : change();
+    this.changes.set(threadId, work);
+    try { await work; }
+    finally { if (this.changes.get(threadId) === work) this.changes.delete(threadId); }
+  }
+
+  async restoreProviders(request: ProviderRequest, previous = this) {
+    if (previous !== this) {
+      this.handlers = previous.handlers;
+      this.providers = new Map(previous.providers);
+    }
+    const generation = this.generation;
+    for (const target of this.providers.values()) {
+      if (generation !== this.generation) return;
+      try { await this.provide(target, true, request); }
+      catch (error) {
+        if (!object(error) || !object(error.error) || !object(error.error.data) || error.error.data.kind !== 'stale_attachment') throw error;
+        if (this.providers.get(target.conversation_id) === target) this.providers.delete(target.conversation_id);
+      }
+    }
+  }
+
+  retireAuthority() {
+    this.clear();
+    this.providers.clear();
+    this.handlers.clear();
+  }
 
   installHandler(namespace: string | undefined, name: string, handler: HostToolHandler) {
     const identity = toolKey(namespace, name);
@@ -116,6 +165,8 @@ export class ServerCallbacks {
       : { jsonrpc:'2.0', id, result:response });
   }
   clear() {
+    this.generation++;
+    this.changes.clear();
     for (const id of this.pending.keys()) this.retire(id);
     this.changed();
   }

@@ -160,6 +160,7 @@ export class Server {
   maxClaims = 0;
   private targets = new WeakMap<FakeSocket, Map<string, AttachmentTarget>>();
   held = new Set<Request['method']>();
+  heldThread?: string;
   requests: { request: Request; socket: FakeSocket }[] = [];
   private waiters: { method: Request['method']; count: number; resolve: (request: Request) => void }[] = [];
   version = protocolVersion;
@@ -247,7 +248,7 @@ export class Server {
       if (!matching) return true;
       waiter.resolve(matching.request); return false;
     });
-    if (this.held.has(request.method)) return;
+    if (this.held.has(request.method) || request.method === 'thread/resume' && this.heldThread === request.params.threadId) return;
     if (request.method === 'session/traceLive' && request.params.after === emptyTraceLive.revision && !this.handlers.has(request.method)) {
       // With no live inspection changes, native releases an unchanged poll at its deadline.
       setTimeout(() => { if (!socket.closed) this.reply(request, socket); }, 2_000);
@@ -307,6 +308,13 @@ export class Server {
       case 'conversation/changes': result = { type:'workspace_changes',summary:null }; break;
       case 'conversation/changeDiff': result = { type:'workspace_change_diff',comparison:null }; break;
       case 'initialize': result = { type: 'initialized', authority_id: this.authorityId, protocol_version: this.version, capabilities: this.capabilities }; break;
+      case 'thread/status/read': {
+        result = { type: 'thread_statuses', data: request.params.threadIds.map(threadId => {
+          const match = [...this.snapshots].find(([, state]) => state.conversation_id === threadId);
+          return match ? this.summary(match[0]).thread_status ?? null : null;
+        }) };
+        break;
+      }
       case 'thread/read': {
         const threadId=request.params.threadId;
         const sessionId=[...this.snapshots].find(([,state])=>state.conversation_id===threadId)?.[0]??id;
@@ -394,6 +402,7 @@ export class Server {
       // the details its scenario staged and reports absence otherwise.
       case 'session/traceDetail': result = traceReceipt(this.traceDetails.get(request.params.record_id) ?? null); break;
       case 'session/traceLive': result = { type: 'trace_live', observation: emptyTraceLive }; break;
+      case 'thread/tools/provide': return { type: 'thread_tools_provided' };
       case 'session/detach': {
         const thread=this.targets.get(socket)?.get(id)?.conversation_id;
         for(const [requestId,pending] of this.callbackRequests)if(pending.thread===thread)socket.deliver({jsonrpc:'2.0',method:'serverRequest/resolved',params:{requestId,threadId:pending.thread}});
@@ -476,6 +485,7 @@ export class Server {
     // This synthetic native owner publishes the requested finite state as one
     // complete transition. Do not fabricate an AttemptStarted fact and force
     // client recovery for every ordinary observation update.
+    if (!this.target(id)) return;
     const replacement = checkpoint(next, String(this.cursor));
     this.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: this.target(id), cursor: String(this.cursor), event: { type: 'checkpoint_advanced', transition: 'fixture-native-cut', checkpoint: replacement } } });
     this.publishInteractions(id,this.socket);

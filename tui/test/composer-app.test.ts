@@ -583,7 +583,7 @@ test("actual child A to B navigation rejects late A without Session or control r
   assert.ok(h.focus instanceof PopupFrame);
   const rendered = h.focus.render(100).join("\n");
   assert.match(rendered, /ONLY-B/); assert.doesNotMatch(rendered, /STALE-A/);
-  assert.deepEqual(h.transport.log.requests.map(request => request.method), ["initialize", "session/read", "thread/resume", "session/checkpoint", "session/subscribe", "session/configuration", "thread/read", "agent/observe", "agent/observeCancel", "agent/observe"]);
+  assert.deepEqual(h.transport.log.requests.map(request => request.method), ["initialize", "session/read", "thread/resume", "session/checkpoint", "session/subscribe", "session/configuration", "thread/status/read", "agent/observe", "agent/observeCancel", "agent/observe"]);
 });
 
 for (const kind of ["agent_delivery_unknown", "agent_not_delivered"] as const) {

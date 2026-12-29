@@ -1,10 +1,11 @@
 mod upload;
 
 use super::host_upload::HostUploadScope;
+use super::protocol::ErrorData;
 use super::protocol::{
     ClientReply, JsonRpcVersion, RequestId, ServerMessage, ServerRequest, ServerRequestMethod,
 };
-use crate::local_runtime::session_runtime_manager::SessionExecutionScope;
+use crate::local_runtime::session_runtime_manager::{RuntimeIncarnationId, SessionExecutionScope};
 use crate::runtime::identity::ConversationId;
 use std::{
     collections::BTreeMap,
@@ -28,6 +29,23 @@ struct Participant {
 struct Subscription {
     id: String,
     lifecycle: crate::runtime::types::ConversationLifecycle,
+    display: bool,
+    provider: Option<RuntimeIncarnationId>,
+}
+impl Subscription {
+    fn new(lifecycle: crate::runtime::types::ConversationLifecycle) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            lifecycle,
+            display: false,
+            provider: None,
+        }
+    }
+
+    fn accepts(&self, call: &ServerRequestMethod) -> bool {
+        self.display
+            || (self.provider.is_some() && matches!(call, ServerRequestMethod::ToolCall(_)))
+    }
 }
 
 struct Pending {
@@ -331,38 +349,68 @@ impl Callbacks {
         thread: &ConversationId,
         lifecycle: crate::runtime::types::ConversationLifecycle,
     ) {
+        let _ = self.follow(client, thread, lifecycle, None);
+    }
+
+    pub(super) fn follow(
+        self: &Arc<Self>,
+        client: &str,
+        thread: &ConversationId,
+        lifecycle: crate::runtime::types::ConversationLifecycle,
+        provider: Option<RuntimeIncarnationId>,
+    ) -> Result<(), ErrorData> {
         let mut state = self.state.lock().expect("callbacks");
-        let Some(participant) = state.clients.get_mut(client) else {
-            return;
-        };
+        let participant = state
+            .clients
+            .get_mut(client)
+            .ok_or(ErrorData::StaleAttachment)?;
         if participant.closed.is_cancelled()
-            || (lifecycle.is_activated() && !lifecycle.is_running())
+            || ((provider.is_some() || lifecycle.is_activated()) && !lifecycle.is_running())
         {
-            return;
+            return Err(ErrorData::StaleAttachment);
         }
-        if participant
-            .threads
-            .get(thread)
-            .is_some_and(|value| value.lifecycle.is_running())
-        {
-            return;
+        if provider.is_some() {
+            participant
+                .threads
+                .retain(|_, sub| !sub.lifecycle.is_activated() || sub.lifecycle.is_running());
+            if participant
+                .threads
+                .get(thread)
+                .is_none_or(|sub| sub.provider.is_none())
+                && participant
+                    .threads
+                    .values()
+                    .filter(|sub| sub.provider.is_some())
+                    .count()
+                    >= super::connection::MAX_ATTACHMENTS
+            {
+                return Err(ErrorData::AttachmentCapacity);
+            }
         }
-        let subscription = Subscription {
-            id: uuid::Uuid::new_v4().to_string(),
-            lifecycle,
-        };
-        participant
+        let subscription = participant
             .threads
-            .insert(thread.clone(), subscription.clone());
+            .entry(thread.clone())
+            .and_modify(|sub| {
+                if !sub.lifecycle.is_running() {
+                    *sub = Subscription::new(lifecycle.clone());
+                }
+            })
+            .or_insert_with(|| Subscription::new(lifecycle));
+        if let Some(id) = provider {
+            subscription.provider = Some(id);
+        } else {
+            subscription.display = true;
+        }
+        let subscription = subscription.clone();
         let sender = participant.sender.clone();
         let closed = participant.closed.clone();
         let overloaded = participant.overloaded.clone();
         let waker = participant.waker.clone();
-        for pending in state
-            .pending
-            .values_mut()
-            .filter(|pending| pending.thread == *thread)
-        {
+        for pending in state.pending.values_mut().filter(|pending| {
+            pending.thread == *thread
+                && subscription.accepts(&pending.request.call)
+                && pending.recipients.get(client) != Some(&subscription.id)
+        }) {
             if sender
                 .try_send(Queued {
                     message: ServerMessage::Request(self.address(
@@ -393,9 +441,19 @@ impl Callbacks {
                 break;
             }
         }
+        Ok(())
     }
 
     pub(crate) fn unsubscribe(&self, client: &str, thread: &ConversationId) {
+        self.unfollow(client, thread, None);
+    }
+
+    pub(super) fn unfollow(
+        &self,
+        client: &str,
+        thread: &ConversationId,
+        provider: Option<RuntimeIncarnationId>,
+    ) {
         let mut state = self.state.lock().expect("callbacks");
         let State {
             clients, pending, ..
@@ -403,11 +461,28 @@ impl Callbacks {
         let Some(participant) = clients.get_mut(client) else {
             return;
         };
-        participant.threads.remove(thread);
+        let Some(sub) = participant.threads.get_mut(thread) else {
+            return;
+        };
+        match provider {
+            Some(id) if Some(id) == sub.provider => sub.provider = None,
+            Some(_) => return,
+            None => sub.display = false,
+        }
+        if !sub.display && sub.provider.is_none() {
+            participant.threads.remove(thread);
+        }
         for pending in pending
             .values_mut()
             .filter(|pending| pending.thread == *thread)
         {
+            if participant
+                .threads
+                .get(thread)
+                .is_some_and(|sub| sub.accepts(&pending.request.call))
+            {
+                continue;
+            }
             if pending.recipients.remove(client).is_some() {
                 pending.uploads.remove(client);
                 Self::resolved_for(participant, &pending.request.id, thread);
@@ -482,6 +557,7 @@ impl Callbacks {
             if let Some(subscription) = participant.threads.get(&thread)
                 && !participant.closed.is_cancelled()
                 && subscription.lifecycle.is_running()
+                && subscription.accepts(&request.call)
             {
                 if participant
                     .sender
@@ -814,6 +890,101 @@ mod tests {
             id,
             result: value,
         })
+    }
+
+    #[tokio::test]
+    async fn tool_provider_keeps_its_call_across_display_changes_but_only_displays_get_questions() {
+        let callbacks = Arc::new(Callbacks::default());
+        let client = callbacks.connect();
+        let thread = ConversationId::generate();
+        let lifecycle = running_lifecycle();
+        let incarnation = serde_json::from_str("1").unwrap();
+        let other = serde_json::from_str("2").unwrap();
+        let mut messages = client.messages.lock().await;
+        callbacks.subscribe(&client.id, &thread, lifecycle.clone());
+        let tool = callbacks
+            .request(thread.clone(), method(thread.clone()), None)
+            .unwrap();
+        let candidate = upload_candidate(&callbacks, &client.id, &tool.id);
+        assert!(matches!(
+            messages.try_recv().unwrap().message,
+            ServerMessage::Request(_)
+        ));
+        callbacks
+            .follow(&client.id, &thread, lifecycle.clone(), Some(incarnation))
+            .unwrap();
+        callbacks.unsubscribe(&client.id, &thread);
+        callbacks.unfollow(&client.id, &thread, Some(other));
+        let request = crate::runtime::interaction::InteractionRequest {
+            id: crate::runtime::identity::InteractionId::new("question"),
+            conversation_id: thread.clone(),
+            execution: rustx::runtime::interaction::InteractionExecution::Attempt {
+                attempt_id: crate::runtime::identity::AttemptId::new("provider-attempt"),
+                turn: 1,
+            },
+            kind: crate::runtime::interaction::InteractionKind::Approval {
+                approval_mode: crate::runtime::types::ApprovalMode::Plan,
+                cwd: None,
+                invocation_id: crate::tools::types::ToolInvocationId::Agent {
+                    call_id: crate::runtime::identity::ToolCallId::new("call"),
+                },
+                tool_id: crate::runtime::identity::ToolId::new("provider-tool"),
+                tool_name: "provider".into(),
+                origin: crate::tools::types::ToolOrigin::Builtin,
+                mode: crate::tools::types::ToolInvocationMode::Foreground,
+                arguments: serde_json::Value::Null,
+                reason: "head test".into(),
+            },
+        };
+        let header = crate::observation::interaction::interaction_request_header(
+            &request,
+            crate::runtime::interaction::InteractionSource::Primary,
+        );
+        let prompt = || ServerRequestMethod::Interaction {
+            thread_id: thread.clone(),
+            interaction: Box::new(header.clone()),
+        };
+        assert!(callbacks.request(thread.clone(), prompt(), None).is_err());
+        let background = callbacks
+            .request(thread.clone(), method(thread.clone()), None)
+            .unwrap();
+        assert!(
+            matches!(messages.try_recv().unwrap().message, ServerMessage::Request(r) if r.id == background.id)
+        );
+        callbacks.subscribe(&client.id, &thread, lifecycle.clone());
+        let question = callbacks.request(thread.clone(), prompt(), None).unwrap();
+        assert!(
+            matches!(messages.try_recv().unwrap().message, ServerMessage::Request(r) if r.id == question.id)
+        );
+        callbacks.unsubscribe(&client.id, &thread);
+        assert!(
+            matches!(messages.try_recv().unwrap().message, ServerMessage::Resolved{params, ..} if params.request_id == question.id)
+        );
+        assert!(!callbacks.respond(
+            &client.id,
+            reply(question.id.clone(), serde_json::Value::Null)
+        ));
+        callbacks.subscribe(&client.id, &thread, lifecycle);
+        assert!(
+            matches!(messages.try_recv().unwrap().message, ServerMessage::Request(r) if r.id == question.id)
+        );
+        assert!(messages.try_recv().is_err());
+        assert_eq!(
+            upload_candidate(&callbacks, &client.id, &tool.id).subscription_incarnation,
+            candidate.subscription_incarnation
+        );
+        callbacks.unsubscribe(&client.id, &thread);
+        assert!(callbacks.respond(&client.id, reply(tool.id.clone(), serde_json::json!({}))));
+        callbacks.unfollow(&client.id, &thread, Some(incarnation));
+        assert!(!callbacks.respond(
+            &client.id,
+            reply(background.id.clone(), serde_json::json!({}))
+        ));
+        assert!(
+            callbacks
+                .request(thread.clone(), method(thread), None)
+                .is_err()
+        );
     }
 
     fn upload_candidate(

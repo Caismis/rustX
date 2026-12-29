@@ -392,6 +392,14 @@ pub enum Method {
     },
     #[serde(rename = "thread/tools/abort")]
     ThreadToolsAbort { catalog: HostCatalog },
+    #[serde(rename = "thread/tools/provide")]
+    ThreadToolsProvide {
+        #[serde(rename = "threadId")]
+        thread_id: ConversationId,
+        #[serde(rename = "runtimeIncarnation")]
+        runtime_incarnation: crate::local_runtime::session_runtime_manager::RuntimeIncarnationId,
+        enabled: bool,
+    },
     #[serde(rename = "thread/tools/read")]
     ThreadToolsRead {
         #[serde(rename = "threadId")]
@@ -403,6 +411,11 @@ pub enum Method {
     ThreadRead {
         #[serde(rename = "threadId")]
         thread_id: ConversationId,
+    },
+    #[serde(rename = "thread/status/read")]
+    ThreadStatusRead {
+        #[serde(rename = "threadIds")]
+        thread_ids: Vec<ConversationId>,
     },
     #[serde(rename = "thread/loaded/list")]
     ThreadLoadedList { offset: usize, limit: usize },
@@ -1642,6 +1655,7 @@ impl Method {
             | Self::ThreadToolsRead { .. }
             | Self::ThreadRead { .. }
             | Self::ThreadList { .. }
+            | Self::ThreadStatusRead { .. }
             | Self::ThreadLoadedList { .. }
             | Self::InboundSubmissionLookup { .. }
             | Self::WorkflowScheduledRecovery { .. }
@@ -1792,6 +1806,7 @@ impl Method {
             | Self::AgentInterrupt { .. }
             | Self::Initialize(..)
             | Self::SessionExportPrepare { .. }
+            | Self::ThreadToolsProvide { .. }
             | Self::ThreadToolsStage { .. }
             | Self::ThreadToolsAbort { .. }
             | Self::SessionCreate { .. }
@@ -2167,9 +2182,11 @@ pub enum MethodResult {
     DirectoryPage { page: crate::local_runtime::environment::files::DirectoryPage },
     ThreadToolsStaged { catalog: HostCatalog },
     ThreadToolsAborted {},
+    ThreadToolsProvided {},
     ThreadToolsPage { catalog: HostCatalog, definitions: Vec<crate::tools::host::HostToolDefinition> },
     Thread { thread: super::thread_status::Thread },
     Threads { data: Vec<super::thread_status::ThreadSummary>, next_offset: Option<usize> },
+    ThreadStatuses { data: Vec<Option<super::thread_status::ThreadStatusEntry>> },
     LoadedThreads { data: Vec<super::thread_status::ThreadStatusEntry>, next_offset: Option<usize> },
     InboundSubmission { acceptance: Option<crate::durable::inbox::InboundAcceptance>, gate: Option<crate::durable::hooks::HookSubmissionStatus> },
     TurnInputAccepted {

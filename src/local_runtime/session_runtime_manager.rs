@@ -992,6 +992,23 @@ impl SessionRuntimeManager {
             Some(Entry::Unloading { .. }) => ResidencyState::Unloading,
         }
     }
+    pub(crate) fn provider_lifecycle(
+        &self,
+        id: &ConversationId,
+        incarnation: RuntimeIncarnationId,
+    ) -> Option<crate::runtime::types::ConversationLifecycle> {
+        let resident = {
+            let registry = self.registry.0.lock().expect("registry mutex");
+            let Entry::Loaded(resident) = registry.entries.get(id)? else {
+                return None;
+            };
+            if registry.fenced(id) || resident.identity.incarnation != incarnation {
+                return None;
+            }
+            resident.clone()
+        };
+        Some(resident.shutdown_runtime()?.lifecycle())
+    }
     /// Semantic seam for stale control rejection, without transport DTOs.
     #[must_use]
     /// # Panics

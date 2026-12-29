@@ -48,7 +48,7 @@ async function host(): Promise<{ transport: FakeTransport; host: AppServerHost }
   return { transport, host: new AppServerHost({ client, ownership: "external" }) };
 }
 
-async function focus(
+async function attach(
   connected: { transport: FakeTransport; host: AppServerHost },
   sessionId: string,
   index: number,
@@ -64,11 +64,11 @@ async function focus(
   return pending;
 }
 
-describe("multi-Session focus on one connection", () => {
-  it("keeps Session A attached and running while Session B is visible", async () => {
+describe("explicit SDK attachments on one connection", () => {
+  it("holds both explicitly requested Sessions", async () => {
     const connected = await host();
-    const a = await focus(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
-    const b = await focus(connected, "ses_e8de016f-bd70-782f-ad23-25e81df82550", 2);
+    const a = await attach(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
+    const b = await attach(connected, "ses_e8de016f-bd70-782f-ad23-25e81df82550", 2);
 
     assert.equal(connected.host.attached.length, 2);
     assert.equal(connected.host.attachment("ses_fa57a52d-bf08-7902-9852-9730a3e99db6"), a);
@@ -79,10 +79,10 @@ describe("multi-Session focus on one connection", () => {
     assert.equal(a.serverClosed, false);
   });
 
-  it("sends no cancellation, unload, detach or shutdown when focus changes", async () => {
+  it("sends no cancellation, unload, detach or shutdown when adding another observer", async () => {
     const connected = await host();
-    await focus(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
-    await focus(connected, "ses_e8de016f-bd70-782f-ad23-25e81df82550", 2);
+    await attach(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
+    await attach(connected, "ses_e8de016f-bd70-782f-ad23-25e81df82550", 2);
 
     const methods = connected.transport.log.requests.map((m) => m.method);
     for (const forbidden of [
@@ -92,17 +92,17 @@ describe("multi-Session focus on one connection", () => {
     ] as const) {
       assert.ok(
         !methods.includes(forbidden),
-        `focus change must never send ${forbidden}`,
+        `a second SDK attachment must never send ${forbidden}`,
       );
     }
     assert.equal(connected.transport.log.count("thread/resume"), 2);
     assert.equal(connected.transport.log.count("session/subscribe"), 2);
   });
 
-  it("keeps Session A's events flowing while Session B holds the screen", async () => {
+  it("delivers events to each attached Session", async () => {
     const connected = await host();
-    const a = await focus(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
-    const b = await focus(connected, "ses_e8de016f-bd70-782f-ad23-25e81df82550", 2);
+    const a = await attach(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
+    const b = await attach(connected, "ses_e8de016f-bd70-782f-ad23-25e81df82550", 2);
     const stopA = connected.host.client.onNotification((m) => a.applyNotification(m));
     const stopB = connected.host.client.onNotification((m) => b.applyNotification(m));
 
@@ -117,10 +117,10 @@ describe("multi-Session focus on one connection", () => {
     stopB();
   });
 
-  it("reuses the existing attachment when focus returns to a Session", async () => {
+  it("shares the existing attachment for another caller", async () => {
     const connected = await host();
-    const a = await focus(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
-    await focus(connected, "ses_e8de016f-bd70-782f-ad23-25e81df82550", 2);
+    const a = await attach(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
+    await attach(connected, "ses_e8de016f-bd70-782f-ad23-25e81df82550", 2);
 
     const returned = await connected.host.attach("ses_fa57a52d-bf08-7902-9852-9730a3e99db6");
 
@@ -134,8 +134,8 @@ describe("multi-Session focus on one connection", () => {
 
   it("repairs the returning projection from authoritative state", async () => {
     const connected = await host();
-    const a = await focus(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
-    await focus(connected, "ses_e8de016f-bd70-782f-ad23-25e81df82550", 2);
+    const a = await attach(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
+    await attach(connected, "ses_e8de016f-bd70-782f-ad23-25e81df82550", 2);
 
     const repair = a.resync();
     const snapshotRequest = (
@@ -166,7 +166,7 @@ describe("multi-Session focus on one connection", () => {
 
   it("drops the route when the server retires an attachment, without inventing an outcome", async () => {
     const connected = await host();
-    const a = await focus(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
+    const a = await attach(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
     const stop = connected.host.client.onNotification((m) => a.applyNotification(m));
 
     connected.transport.notify({
@@ -182,10 +182,10 @@ describe("multi-Session focus on one connection", () => {
   });
 });
 
-describe("explicit release is a different operation from focus", () => {
+describe("Session display lifetime", () => {
   it("detach sends exactly one detach and forgets the route", async () => {
     const connected = await host();
-    await focus(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1);
+    await attach(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1);
     const pending = connected.host.detach("ses_fa57a52d-bf08-7902-9852-9730a3e99db6");
     const detach = (await connected.transport.log.awaitMethod("session/detach")).at(-1)!;
     connected.transport.respond(detach.id, { type: "detached" });
@@ -204,7 +204,7 @@ describe("explicit release is a different operation from focus", () => {
 describe("process ownership", () => {
   it("an external host disconnects on exit and stops nothing", async () => {
     const connected = await host();
-    await focus(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
+    await attach(connected, "ses_fa57a52d-bf08-7902-9852-9730a3e99db6", 1, { running: true });
 
     const exit = await connected.host.shutdown();
 
@@ -260,4 +260,108 @@ it("concurrent owned-host shutdown callers await the same child settlement", asy
   assert.deepEqual(await first, { code: 0, signal: null });
   assert.ok(connected.host.client.closed);
   assert.equal(owned.shutdown(), first);
+});
+
+it("fifty successive visits keep one display and one pair of Session listeners", async () => {
+  const connected = await host();
+  const { client } = connected.host;
+  const stopClose = client.onClose.bind(client);
+  const stopChange = client.callbacks.onChange.bind(client.callbacks);
+  let close = 0, change = 0;
+  client.onClose = listener => {
+    close++;
+    const stop = stopClose(listener);
+    return () => { close--; stop(); };
+  };
+  client.callbacks.onChange = listener => {
+    change++;
+    const stop = stopChange(listener);
+    return () => { change--; return stop(); };
+  };
+  let displayed: AppServerSession | undefined;
+  for (let i = 1; i <= 50; i++) {
+    const next = await attach(connected, `ses_01900000-0000-7000-8000-${String(i).padStart(12, '0')}`, i, { running: true });
+    if (displayed) {
+      const release = connected.host.detach(displayed.sessionId, displayed);
+      const request = await connected.transport.nextPending('session/detach');
+      assert.deepEqual(paramsOf(request, 'session/detach').target, displayed.target);
+      connected.transport.respond(request.id, { type: 'detached' });
+      await release;
+      assert.equal(displayed.released, true);
+    }
+    displayed = next;
+    assert.deepEqual([close, change, connected.host.attached.length], [1, 1, 1]);
+  }
+  assert.equal(connected.transport.log.count('turn/interrupt'), 0);
+  assert.equal(connected.transport.log.count('thread/resume'), 50);
+  assert.equal(connected.transport.log.count('session/detach'), 49);
+  await client.close();
+  assert.deepEqual([close, change, connected.host.attached.length], [0, 0, 0]);
+});
+
+it("refocus joins a single new observer after a rejected detach and ignores the old owner's release", async () => {
+  const connected = await host();
+  const { transport } = connected;
+  const first = await attach(connected, 'ses_fa57a52d-bf08-7902-9852-9730a3e99db6', 1);
+  const id = first.sessionId;
+  const leaving = connected.host.detach(id, first);
+  const attempt = await transport.nextPending('session/detach');
+  const returning = attach(connected, id, 2);
+  const joining = connected.host.attach(id);
+  transport.respondError(attempt.id, { code: -32000, message: 'busy', data: { kind: 'invalid_state' } });
+  const status = await transport.nextPending('session/attachmentStatus');
+  transport.respond(status.id, { type: 'attachment_status', target: first.target });
+  const retry = await transport.nextPending('session/detach');
+  assert.deepEqual(retry.params, attempt.params);
+  assert.equal(transport.log.count('thread/resume'), 1);
+  transport.respond(retry.id, { type: 'detached' });
+  await leaving;
+  const next = await returning;
+  assert.equal(await joining, next);
+  await connected.host.detach(id, first);
+  assert.equal(connected.host.attachment(id), next);
+  assert.equal(next.controlReady, true);
+  assert.equal(transport.log.count('thread/resume'), 2);
+  assert.equal(transport.log.count('session/detach'), 2);
+  await connected.host.shutdown();
+});
+
+it('a changed claim ends detach without targeting the new owner', async () => {
+  const connected = await host();
+  const { transport } = connected;
+  const old = await attach(connected, 'ses_fa57a52d-bf08-7902-9852-9730a3e99db6', 1);
+  const release = connected.host.detach(old.sessionId, old);
+  const attempt = await transport.nextPending('session/detach');
+  transport.respondError(attempt.id, { code: -32000, message: 'lost', data: { kind: 'outcome_unknown' } });
+  const status = await transport.nextPending('session/attachmentStatus');
+  transport.respond(status.id, { type: 'attachment_status', target: { ...old.target, attachment_id: 'replacement' } });
+  await release;
+  assert.equal(transport.log.count('session/detach'), 1);
+  assert.equal(connected.host.attached.length, 0);
+  await connected.host.shutdown();
+});
+
+it("drains delayed releases when both control slots are busy", async () => {
+  const connected = await host();
+  const { transport } = connected;
+  const visits: AppServerSession[] = [];
+  const releases: Promise<void>[] = [];
+  for (let i = 1; i <= 4; i++) {
+    const next = await attach(connected, `ses_01900000-0000-7000-8000-${String(i).padStart(12, '0')}`, i);
+    const old = visits.at(-1);
+    if (old) releases.push(connected.host.detach(old.sessionId, old));
+    visits.push(next);
+  }
+  await tick();
+  assert.equal(transport.log.count('session/detach'), 2);
+  assert.equal(transport.log.count('session/attachmentStatus'), 0);
+  for (const old of visits.slice(0, 3)) {
+    const request = await transport.nextPending('session/detach');
+    assert.deepEqual(paramsOf(request, 'session/detach').target, old.target);
+    transport.respond(request.id, { type: 'detached' });
+  }
+  await Promise.all(releases);
+  assert.deepEqual(connected.host.attached, visits.slice(-1));
+  assert.equal(transport.log.count('session/detach'), 3);
+  await connected.host.shutdown();
 });

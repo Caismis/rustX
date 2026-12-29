@@ -1,7 +1,6 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { interactionBody } from '../../protocol/app-server/interaction';
-import { RecentInactiveViews, recentViewSnapshot } from '../src/app/navigation/recent-views';
-import { RpcFailure } from '../src/client/errors';
+import { resumableViews } from '../src/app/navigation/preferences';
 import { interaction, Server, snapshot } from './fixture';
 
 const stress = process.env.RUSTX_SESSION_COST;
@@ -13,41 +12,44 @@ async function switchTabs(tabs: number, mode: 'idle' | 'unread' | 'lostClaim') {
   server.snapshots.clear();
   for (const id of ids) server.snapshots.set(id, snapshot(id));
   const { client } = server;
-  const attention = new Set(mode === 'unread' ? ids : []);
-  const releases: Promise<boolean>[] = [];
-  let visible: string | undefined;
-  const recent = new RecentInactiveViews(() => ({
-    ...recentViewSnapshot(client.getSnapshot(), new Set(), visible), attention,
-  }), (id, claim) => {
-    const result = client.releaseHeldView(id, mode === 'lostClaim' ? { ...claim, generation: -1 } : claim);
-    releases.push(result);
-    return result;
-  });
+  const count = (method: string) => server.requests.filter(row => row.request.method === method).length;
   try {
     await server.connect();
-    let refused = 0;
-    for (const id of ids) {
-      visible = id;
-      recent.show(id);
-      try {
-        await client.attach(id);
-      } catch (error) {
-        if (!(error instanceof RpcFailure) || error.error.data?.kind !== 'invalid_state' || server.claims().length !== 32) throw error;
-        refused++;
+    for (const [index, id] of ids.entries()) {
+      const previous = ids[index - 1];
+      if (mode === 'lostClaim' && previous) server.held.add('session/detach');
+      const retiring = client.focusSession(id);
+      if (mode === 'lostClaim' && previous) {
+        const detach = await server.waitFor('session/detach', index);
+        server.commit(detach);
+        server.socket.deliver({ jsonrpc: '2.0', id: detach.id, error: { code: -32000, message: 'Acknowledgement lost' } });
+      }
+      await retiring;
+      await client.attach(id);
+      if (mode === 'unread') {
+        const notify = (status: 'active' | 'idle', revision: number) => server.socket.deliver({
+          jsonrpc: '2.0', method: 'thread/status/changed',
+          params: { threadId: 'conversation-' + id, revision: String(revision), status: status === 'active' ? { type: status, activeFlags: [] } : { type: status }, runtimeIncarnation: '1' },
+        });
+        notify('active', 10000 + index * 2);
+        if (previous) server.socket.deliver({ jsonrpc: '2.0', method: 'thread/status/changed',
+          params: { threadId: 'conversation-' + previous, revision: String(9999 + index * 2), status: { type: 'idle' }, runtimeIncarnation: '1' } });
       }
     }
-    attention.clear();
-    recent.sync();
-    await Promise.all(releases);
-    recent.sync();
     const held = server.claims().length;
-    if (!refused) expect(server.claims().some(target => target.session_id === visible)).toBe(true);
+    expect(resumableViews(ids, client.getSnapshot())).toEqual(ids);
+    const hidden = ids.slice(0, -1).map(id => client.getSnapshot().views[id]);
+    expect(hidden.every(view => !view.snapshot && !view.history && !view.trace && !view.target)).toBe(true);
+    if (mode === 'unread') expect(hidden.every(view => view.background === 'unread')).toBe(true);
+    const releases = count('session/detach');
     await client.disconnect();
-    const start = server.requests.length;
+    const before = count('thread/resume');
     await server.connect();
-    await vi.waitFor(() => expect(server.claims()).toHaveLength(held), { interval: 1 });
-    const reconnect = server.requests.slice(start).filter(r => r.request.method === 'thread/resume').length;
-    return { tabs, mode, releases: releases.length, held, refused, reconnect };
+    await client.waitForAttachment(ids.at(-1)!, () => true);
+    expect(server.claims().map(row => row.session_id)).toEqual(ids.slice(-1));
+    expect(resumableViews(ids, client.getSnapshot())).toEqual(ids);
+    expect(count('thread/read')).toBe(0);
+    return { tabs, mode, releases, held, reconnect: count('thread/resume') - before };
   } finally {
     await client.dispose();
   }
@@ -94,10 +96,7 @@ it.each(sizes)('counts held and reconnected views after visiting %i tabs', async
   for (const mode of ['idle', 'unread', 'lostClaim'] as const) {
     const result = await switchTabs(tabs, mode);
     if (stress) console.log(JSON.stringify(result));
-    expect(result.reconnect).toBe(result.held);
-    expect(result.refused).toBe(mode === 'idle' ? 0 : Math.max(tabs - 32, 0));
-    expect(result.held).toBe(mode === 'idle' ? Math.min(11, tabs) : Math.min(32, tabs));
-    expect(result.releases).toBe(mode === 'unread' ? 0 : Math.max(tabs - 11, 0));
+    expect(result).toMatchObject({ held: 1, reconnect: 1, releases: tabs - 1 });
   }
 }, 30_000);
 

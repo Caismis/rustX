@@ -42,7 +42,7 @@ export function deriveSessionProductState(tx: Translate, state: Pick<ClientView,
   const recovery: SessionProductState['recovery'] = connecting ? undefined
     : state.connection === 'incompatible' ? { action: 'connection-settings', label: tx('common:session-product.connection-settings') }
     : state.connection !== 'connected' ? { action: 'connect', label: tx('common:app.reconnect') }
-    : !view || view.attachment === 'attaching' || view.attachment === 'resynchronizing' ? undefined
+    : !view || view.background || view.attachment === 'attaching' || view.attachment === 'resynchronizing' ? undefined
     : view.attachmentIntent !== 'wanted' || !view.target ? { action: 'open', label: tx('common:session-product.open-session') }
     : view.attachment !== 'attached' ? { action: 'refresh', label: tx('common:session-product.refresh-observation') } : undefined;
   const uncertain = state.uncertain.some(item => sessionId !== undefined && item.sessionId === sessionId)

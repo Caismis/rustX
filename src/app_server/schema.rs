@@ -965,6 +965,51 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             },
         },
     ))));
+    let provider_id = RequestId::String("thread-provider".into());
+    fixtures.push(ProtocolMessage::Request(Box::new(Request {
+        jsonrpc: JsonRpcVersion::V2,
+        id: provider_id.clone(),
+        call: Method::ThreadToolsProvide {
+            thread_id: status_target.conversation_id.clone(),
+            runtime_incarnation: status_target.runtime_incarnation,
+            enabled: true,
+        },
+    })));
+    fixtures.push(ProtocolMessage::Response(Response::Success(Box::new(
+        Success {
+            jsonrpc: JsonRpcVersion::V2,
+            id: provider_id,
+            result: MethodResult::ThreadToolsProvided {},
+        },
+    ))));
+    let statuses_id = RequestId::String("thread-statuses".into());
+    fixtures.push(ProtocolMessage::Request(Box::new(Request {
+        jsonrpc: JsonRpcVersion::V2,
+        id: statuses_id.clone(),
+        call: Method::ThreadStatusRead {
+            thread_ids: vec![
+                status_target.conversation_id.clone(),
+                ConversationId::new("conv_00000000-0000-7000-8000-000000000002"),
+            ],
+        },
+    })));
+    fixtures.push(ProtocolMessage::Response(Response::Success(Box::new(
+        Success {
+            jsonrpc: JsonRpcVersion::V2,
+            id: statuses_id,
+            result: MethodResult::ThreadStatuses {
+                data: vec![
+                    Some(ThreadStatusEntry {
+                        thread_id: status_target.conversation_id.clone(),
+                        status: ThreadStatus::Idle,
+                        revision: EXACT,
+                        runtime_incarnation: Some(status_target.runtime_incarnation),
+                    }),
+                    None,
+                ],
+            },
+        },
+    ))));
     let search_id = RequestId::String("search-messages".into());
     fixtures.push(ProtocolMessage::Request(Box::new(Request {
         jsonrpc: JsonRpcVersion::V2,

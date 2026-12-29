@@ -1,5 +1,3 @@
-import {emptyHostCatalog} from '../../protocol/app-server/testing';
-import {RpcFailure} from '../src/client/errors';
 import {afterEach,expect,it} from 'vitest';
 import {Server,snapshot} from './fixture';
 import type {ThreadStatusEntry} from '../../protocol/app-server/v108';
@@ -27,7 +25,7 @@ it('a retained recovery receipt keeps the newest available snapshot and cannot c
  notices.clear();expect(notices.latestSince(proof.threadId,cut,proof)).toBeUndefined();
 });
 it('a newly listed nullable row keeps recovery evidence retained by its exact off-page view',async()=>{
- const s=server();await s.connect();s.snapshots.set('C',snapshot('C'));s.client.restoreViews(['C']);await s.client.readSessionSummary('C');
+ const s=server();await s.connect();s.snapshots.set('C',snapshot('C'));s.client.rememberSession('C');await s.client.readSessionSummary('C');
  expect(s.client.getSnapshot().sessions.some(row=>row.id==='C')).toBe(false);
  s.held.add('session/list');const listing=s.client.listSessions();const request=await s.waitFor('session/list',2);
  const recovery={...entry('20',{type:'active',activeFlags:[]}),threadId:'conversation-C'};changed(s,recovery);
@@ -39,12 +37,12 @@ it('a newly listed nullable row keeps recovery evidence retained by its exact of
 });
 it('a late failed Thread read cannot revoke a recovery notification received during that read',async()=>{
  for(const evicted of [false,true]){
- const s=server();await s.connect();s.held.add('thread/read');
+ const s=server();await s.connect();s.held.add('thread/status/read');
  s.socket.deliver({jsonrpc:'2.0',method:'thread/status/resyncRequired',params:{}});
- const read=await s.waitFor('thread/read',1);
+ const read=await s.waitFor('thread/status/read',1);
  changed(s,entry('20',{type:'active',activeFlags:[]}));
  if(evicted)for(let i=0;i<130;i++)changed(s,{...entry(String(30+i),{type:'idle'}),threadId:`other-${i}`});
- s.held.delete('thread/read');
+ s.held.delete('thread/status/read');
  s.socket.deliver({jsonrpc:'2.0',id:read.id,error:{code:-32000,message:'source unavailable'}});
  await published(s,()=>s.client.getSnapshot().threadStatusSynchronized===true);
  expect(s.client.getSnapshot().sessions.find(row=>row.id==='A')?.thread_status).toEqual(entry('20',{type:'active',activeFlags:[]}));
@@ -68,13 +66,13 @@ it('retirement and new incarnations cannot be overwritten by delayed old notific
  expect(s.client.getSnapshot().sessions.find(row=>row.id==='A')?.thread_status?.runtimeIncarnation).toBe('2');
 });
 it('a second overflow during repair requires a second authoritative snapshot',async()=>{
- const s=server();await s.connect();s.held.add('session/list');
+ const s=server();await s.connect();s.held.add('thread/status/read');
  const resync=()=>s.socket.deliver({jsonrpc:'2.0',method:'thread/status/resyncRequired',params:{}});
- resync();const first=await s.waitFor('session/list',2);resync();
- s.socket.success(first,{type:'sessions',sessions:[{...s.summary('A'),thread_status:entry('5',{type:'idle'})}],next_offset:null});
- const second=await s.waitFor('session/list',3);
+ resync();const first=await s.waitFor('thread/status/read',1);resync();
+ s.socket.success(first,{type:'thread_statuses',data:[entry('5',{type:'idle'}),null]});
+ const second=await s.waitFor('thread/status/read',2);
  expect(s.client.getSnapshot().threadStatusSynchronized).toBe(false);
- s.socket.success(second,{type:'sessions',sessions:[{...s.summary('A'),thread_status:entry('10',{type:'active',activeFlags:[]})}],next_offset:null});
+ s.socket.success(second,{type:'thread_statuses',data:[entry('10',{type:'active',activeFlags:[]}),null]});
  await published(s,()=>s.client.getSnapshot().threadStatusSynchronized===true);
  expect(s.client.getSnapshot().sessions[0].thread_status?.status.type).toBe('active');
 });
@@ -87,10 +85,10 @@ it('notification buffer eviction repairs a newly introduced stale catalog row wi
  const s=server();s.held.add('session/list');const connecting=s.connect();const request=await s.waitFor('session/list',1);
  changed(s,entry('5',{type:'active',activeFlags:[]}));
  for(let i=0;i<130;i++)changed(s,{...entry(String(6+i),{type:'idle'}),threadId:`other-${i}`});
- s.handlers.set('session/list',()=>({type:'sessions',sessions:[{...s.summary('A'),thread_status:entry('200',{type:'active',activeFlags:[]})}],next_offset:null}));
+ s.handlers.set('thread/status/read',()=>({type:'thread_statuses',data:[entry('200',{type:'active',activeFlags:[]})]}));
  s.held.delete('session/list');
  s.socket.success(request,{type:'sessions',sessions:[{...s.summary('A'),thread_status:entry('1',{type:'idle'})}],next_offset:null});await connecting;
- await s.waitFor('session/list',2);
+ await s.waitFor('thread/status/read',1);
  await published(s,()=>s.client.getSnapshot().sessions[0]?.thread_status?.revision==='200');
  expect(s.requests.some(row=>row.request.method==='thread/resume')).toBe(false);
 });
@@ -106,10 +104,9 @@ it('a gap during the first list keeps status unavailable until the later authori
 });
 it('one unavailable Thread cannot poison repair of other rows and its recovery notice restores its row',async()=>{
  const s=server();await s.connect();
- s.handlers.set('thread/read',request=>{
-  if(request.method!=='thread/read')throw Error('Thread read');
-  if(request.params.threadId==='conversation-A')throw new RpcFailure({code:-32000,message:'busy source'});
-  return {type:'thread',thread:{id:request.params.threadId,sessionId:'B',nodeId:'node-B',name:null,archived:false,dynamicTools:emptyHostCatalog,status:{type:'active',activeFlags:[]},statusRevision:'20',runtimeIncarnation:'1'}};
+ s.handlers.set('thread/status/read',request=>{
+  if(request.method!=='thread/status/read')throw Error('Thread status page');
+  return {type:'thread_statuses',data:request.params.threadIds.map(threadId=>threadId === 'conversation-A' ? null : ({...entry('20',{type:'active',activeFlags:[]}),threadId}))};
  });
  s.socket.deliver({jsonrpc:'2.0',method:'thread/status/resyncRequired',params:{}});
  await published(s,()=>s.client.getSnapshot().threadStatusSynchronized===true);
@@ -128,13 +125,12 @@ it('metadata without a status proof remains readable and accepts the exact recov
  expect(s.requests.some(row=>row.request.method==='thread/resume')).toBe(false);
 });
 it('an unknown exact summary crossing a repaired gap requires a fresh native status read',async()=>{
- const s=server();await s.connect();s.snapshots.set('C',snapshot('C'));s.client.restoreViews(['C']);
+ const s=server();await s.connect();s.snapshots.set('C',snapshot('C'));s.client.rememberSession('C');
  s.held.add('session/summary');const reading=s.client.readSessionSummary('C');const request=await s.waitFor('session/summary',1);
  s.handlers.set('session/list',()=>({type:'sessions',sessions:[s.summary('A'),s.summary('B')],next_offset:null}));
- s.handlers.set('thread/read',request=>{
-  if(request.method!=='thread/read')throw Error('Thread read');
-  const id=request.params.threadId.replace('conversation-','');
-  return {type:'thread',thread:{id:request.params.threadId,sessionId:id,nodeId:`node-${id}`,name:null,archived:false,dynamicTools:emptyHostCatalog,status:{type:'active',activeFlags:[]},statusRevision:'20',runtimeIncarnation:'1'}};
+ s.handlers.set('thread/status/read',request=>{
+  if(request.method!=='thread/status/read')throw Error('Thread status page');
+  return {type:'thread_statuses',data:request.params.threadIds.map(threadId=>({...entry('20',{type:'active',activeFlags:[]}),threadId}))};
  });
  s.socket.deliver({jsonrpc:'2.0',method:'thread/status/resyncRequired',params:{}});
  await published(s,()=>s.client.getSnapshot().threadStatusSynchronized===true);
@@ -166,4 +162,27 @@ it('revocation keeps the visible revision fence after the bounded notification c
  s.handlers.set('session/list',()=>({type:'sessions',sessions:[{...s.summary('A'),thread_status:null}],next_offset:null}));await s.client.listSessions();
  changed(s,entry('10',{type:'active',activeFlags:[]}));expect(s.client.getSnapshot().sessions[0].thread_status).toBeUndefined();
  changed(s,entry('500',{type:'idle'}));expect(s.client.getSnapshot().sessions[0].thread_status?.revision).toBe('500');
+});
+
+it('a late reconnect read cannot hide the approval from a newer bulk repair', async () => {
+  const s = server();
+  await s.attached('A');
+  await s.client.focusSession();
+  await s.client.disconnect();
+  s.held.add('session/list');
+  s.held.add('thread/status/read');
+  const connecting = s.connect();
+  const list = await s.waitFor('session/list', 2);
+  s.socket.success(list, { type: 'sessions', sessions: [s.summary('B')], next_offset: null });
+  const old = await s.waitFor('thread/status/read', 2);
+  s.socket.deliver({ jsonrpc: '2.0', method: 'thread/status/resyncRequired', params: {} });
+  const repair = await s.waitFor('thread/status/read', 3);
+  if (repair.method !== 'thread/status/read') throw new Error('Expected status read');
+  const approval = entry('10', { type: 'active', activeFlags: ['waitingOnApproval'] });
+  s.socket.success(repair, { type: 'thread_statuses', data: repair.params.threadIds.map(threadId => ({ ...approval, threadId })) });
+  await published(s, () => s.client.getSnapshot().threadStatusSynchronized === true);
+  s.reply(old);
+  await connecting;
+  expect(s.client.getSnapshot().views.A.threadStatus).toEqual(approval);
+  expect(s.client.getSnapshot().threadStatusSynchronized).toBe(true);
 });

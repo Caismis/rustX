@@ -10607,6 +10607,19 @@
         {
           "type": "object",
           "properties": {
+            "type": {
+              "type": "string",
+              "const": "thread_tools_provided"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "catalog": {
               "$ref": "#/$defs/HostCatalog"
             },
@@ -10666,6 +10679,33 @@
             "type": {
               "type": "string",
               "const": "threads"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ThreadStatusEntry"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "thread_statuses"
             }
           },
           "additionalProperties": false,
@@ -41775,6 +41815,39 @@
           "properties": {
             "method": {
               "type": "string",
+              "const": "thread/tools/provide"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "threadId": {
+                  "$ref": "#/$defs/ConversationId"
+                },
+                "runtimeIncarnation": {
+                  "$ref": "#/$defs/RuntimeIncarnationId"
+                },
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "threadId",
+                "runtimeIncarnation",
+                "enabled"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
               "const": "thread/tools/read"
             },
             "params": {
@@ -41823,6 +41896,34 @@
               "additionalProperties": false,
               "required": [
                 "threadId"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "thread/status/read"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "threadIds": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ConversationId"
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "threadIds"
               ]
             }
           },

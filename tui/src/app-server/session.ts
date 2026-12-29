@@ -105,6 +105,8 @@ export class AppServerSession {
   readonly nodeId: SessionNodeId | undefined;
   readonly #client: AppServerClient;
   #stopCallbacks: () => void = () => {};
+  #stopConnection: () => void = () => {};
+  #detaching?: Promise<void>;
   #target: AttachmentTarget;
   #state: PresentationState;
   #configuration?: ConfigurationApplication;
@@ -224,11 +226,7 @@ export class AppServerSession {
     });
     this.#unknownModelSelections = unknownModelSelections;
     this.#observation.installCheckpoint(state.cursor);
-    client.onClose(() => {
-      this.#released = true;
-      this.#stopCallbacks();
-      this.#epoch += 1;
-    });
+    this.#stopConnection = client.onClose(() => this.#retire());
   }
 
   /**
@@ -279,8 +277,16 @@ export class AppServerSession {
     const applied=sameAttachment ? sameAttachment.#observation.applied : undefined;
     const resume=sameAttachment && applied!==undefined && sameAttachment.#state.cursor===applied && sameAttachment.#checkpoint?.cursor===applied
       ? sameAttachment : undefined;
-    const checkpoint=(resume ? resume.#checkpoint : undefined) ?? (await client.call('session/checkpoint',{target:attached.target,trace_records:[]},'checkpoint')).checkpoint;
-    validateRootCheckpoint(attached.target, checkpoint, resume ? resume.#observation.applied : undefined);
+    const checkpoint = await (async () => {
+      try {
+        const value = resume?.checkpoint ?? (await client.call('session/checkpoint', { target: attached.target, trace_records: [] }, 'checkpoint')).checkpoint;
+        validateRootCheckpoint(attached.target, value, resume ? resume.#observation.applied : undefined);
+        return value;
+      } catch (error) {
+        await releaseTarget(client, attached.target);
+        throw error;
+      }
+    })();
     const session = new AppServerSession(client, attached.target,
       (resume ? resume.#state : undefined) ?? replaceFromSnapshot(checkpointSnapshot(checkpoint), checkpoint.cursor,
         sameAttachment ? sameAttachment.#state : undefined), nodeId,unknownModelSelections);
@@ -305,6 +311,9 @@ export class AppServerSession {
       const configuration = await client.call('session/configuration', { session_id: sessionId }, 'session_configuration');
       const application=await materializeApplication(configuration.projection,async(reference,offset)=>(await client.call('session/configurationValueRead',{session_id:sessionId,reference,offset,max_bytes:65536},'session_application_value_chunk')).chunk,()=>!session.#released);
       if(application)session.#installConfiguration(application);
+    } catch (error) {
+      await session.detach();
+      throw error;
     } finally { stopTemporaryRouting(); }
     return session;
   }
@@ -447,14 +456,13 @@ export class AppServerSession {
       }
       case "auxiliary/segment":
         return false;
-      case "session/closed":
+      case "session/closed": {
+        const listeners = [...this.#closedListeners];
         this.#serverClosed = true;
-        this.#observation.retire();
-        this.#epoch += 1;
-        for (const listener of [...this.#closedListeners]) {
-          listener();
-        }
+        this.#retire();
+        for (const listener of listeners) listener();
         return true;
+      }
       default: {
         const exhaustive: never = notification;
         void exhaustive;
@@ -877,27 +885,28 @@ export class AppServerSession {
    * cancel a turn, settle an interaction, unload the runtime, or shut anything
    * down, and the Session keeps running in the App Server afterwards.
    */
-  async detach(): Promise<void> {
-    if (this.#released) {
-      return;
-    }
-    this.#released = true;
-    this.#stopCallbacks();
-    this.#epoch += 1;
-    this.#observation.retire();
-    await this.#call(
-      "session/detach",
-      { target: this.#target },
-      "detached",
-    );
+  detach(): Promise<void> {
+    this.#retire();
+    return this.#detaching ??= releaseTarget(this.#client, this.#target).catch(error => {
+      this.#detaching = undefined;
+      throw error;
+    });
   }
 
-  /** Switch the durable branch; native retirement remains manager-owned. */
-  async switchNode(nodeId: string): Promise<SessionView> {
+  #retire() {
+    if (this.#released) return;
     this.#released = true;
-    this.#stopCallbacks();
     this.#epoch += 1;
+    this.#stopCallbacks();
+    this.#stopConnection();
+    this.#listeners.clear();
+    this.#snapshotListeners.clear();
+    this.#closedListeners.clear();
     this.#observation.retire();
+  }
+
+  async switchNode(nodeId: string): Promise<SessionView> {
+    this.#retire();
     return (await this.#call("session/switchNode", { target: this.#target, node_id: nodeId }, "session")).session;
   }
 
@@ -941,6 +950,21 @@ export class AppServerSession {
   #publish(): void {
     for (const listener of [...this.#listeners]) {
       listener(this.state);
+    }
+  }
+}
+
+async function releaseTarget(client: AppServerClient, target: AttachmentTarget) {
+  if (client.closed) return;
+  const detach = () => client.call('session/detach', { target }, 'detached');
+  try { await detach(); }
+  catch (error) {
+    if (client.closed || error instanceof AppServerRequestError && error.kind === 'stale_attachment') return;
+    const status = await client.call('session/attachmentStatus', { session_id: target.session_id }, 'attachment_status');
+    if (!status.target || !sameTarget(status.target, target)) return;
+    try { await detach(); }
+    catch (retry) {
+      if (!client.closed && !(retry instanceof AppServerRequestError && retry.kind === 'stale_attachment')) throw retry;
     }
   }
 }

@@ -21,6 +21,31 @@ impl AppServerConnection {
                 definitions,
             } => self.stage_tools(previous.as_ref(), count, &definitions),
             Method::ThreadToolsAbort { catalog } => self.abort_tools(&catalog),
+            Method::ThreadToolsProvide {
+                thread_id,
+                runtime_incarnation,
+                enabled,
+            } => {
+                let callbacks = self.host.callbacks();
+                if enabled {
+                    let lifecycle = self
+                        .host
+                        .manager()
+                        .provider_lifecycle(&thread_id, runtime_incarnation)
+                        .ok_or_else(|| domain(ErrorData::StaleAttachment))?;
+                    callbacks
+                        .follow(
+                            &self.callbacks.id,
+                            &thread_id,
+                            lifecycle,
+                            Some(runtime_incarnation),
+                        )
+                        .map_err(domain)?;
+                } else {
+                    callbacks.unfollow(&self.callbacks.id, &thread_id, Some(runtime_incarnation));
+                }
+                Ok(MethodResult::ThreadToolsProvided {})
+            }
             Method::ThreadToolsRead {
                 thread_id,
                 catalog,
@@ -46,6 +71,23 @@ impl AppServerConnection {
                         StatusRead::Immediate,
                     )
                     .await?,
+                })
+            }
+            Method::ThreadStatusRead { thread_ids } => {
+                if !(1..=64).contains(&thread_ids.len()) {
+                    return Err(domain(ErrorData::InvalidParams));
+                }
+                let statuses = self
+                    .host
+                    .manager()
+                    .thread_status_proofs(thread_ids)
+                    .await
+                    .map_err(manager_error)?;
+                Ok(MethodResult::ThreadStatuses {
+                    data: statuses
+                        .into_iter()
+                        .map(|entry| entry.map(Into::into))
+                        .collect(),
                 })
             }
             Method::ThreadLoadedList { offset, limit } => {

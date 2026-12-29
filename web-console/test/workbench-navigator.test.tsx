@@ -389,3 +389,21 @@ it.each(['save', 'busy'])('handles an external file %s between pages', async act
     expect(ui.getByRole('alert').textContent).toContain('Preview capacity reached');
   }
 });
+
+it('workspace navigation outlives the display while tool reads retire with their proof', async () => {
+  const { retained } = await fixture();
+  const source = { occurrence: nativeTool('tool-read', 'read', {}, []).occurrence };
+  const read = retained.toolFileReader!(source, '/outside.txt');
+  server.held.add('session/detach');
+  const leaving = server.client.focusSession();
+  const detach = await server.waitFor('session/detach', 1);
+  expect(retained.current()).toBe(true);
+  expect(retained.toolFileReader).toBeUndefined();
+  server.reply(detach);
+  await leaving;
+  await server.client.attach('A');
+  expect(retained.current()).toBe(true);
+  expect(retained.toolFileReader).toBeDefined();
+  await expect(read({ kind: 'text', offset: 1, limit: 1 }, new AbortController().signal)).rejects.toThrow();
+  expect(server.requests.some(row => row.request.method === 'fs/readToolFile')).toBe(false);
+});

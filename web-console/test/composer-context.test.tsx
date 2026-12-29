@@ -933,7 +933,7 @@ describe('Composer context stack lifecycle', () => {
     await mount(withTodos([task('1', 'pending')]), 'B');
     fireEvent.click(within(dock('To-dos')).getByRole('button', { expanded: false }));
     fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Only Session A' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open Session B' }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session B' })));
     expect(screen.getByLabelText('Message')).toHaveProperty('value', '');
     expect(within(dock('To-dos')).getByRole('button', { expanded: false })).toBeTruthy();
   });

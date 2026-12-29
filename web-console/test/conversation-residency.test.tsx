@@ -181,11 +181,13 @@ it.each([false, true])('a confirmed native model selection seeds the next Sessio
   await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name: 'fixture/chosen' })));
   if (navigate) {
     const request = await server.waitFor('session/setModel', 1);
+    server.commit(request);
     await act(async () => fireEvent.click(screen.getAllByRole('button', { name: 'New Conversation' })[0]));
     await act(async () => server.reply(request));
   }
   expect(modelPreferences().read(endpoint)).toEqual({ model: 'fixture/chosen' });
-  expect(server.client.getSnapshot().views.B.snapshot!.model!.configured).toEqual({ model: 'fixture/root' });
+  expect(server.snapshots.get('B')!.model!.configured).toEqual({ model: 'fixture/root' });
+  expect(server.client.getSnapshot().views.B.snapshot).toBeUndefined();
   if (!navigate) await act(async () => fireEvent.click(screen.getAllByRole('button', { name: 'New Conversation' })[0]));
   await waitFor(() => expect(screen.getByRole('button', { name: 'Model and thinking effort' }).textContent).toContain('fixture/chosen'));
   expect(server.requests.filter(row => row.request.method === 'session/setModel')).toHaveLength(1);

@@ -1,6 +1,7 @@
 import { actionError } from '../../bindings/action-error';
 import { assign, fromCallback, fromPromise, setup, type ActorRefFrom } from 'xstate';
 import type { AppServerClient } from '../../client/app-server';
+import type { SessionView } from '../../client/contracts';
 import type { CanonicalContentLocator, CompletedResponseView, UserInputBlock } from '../../../../protocol/app-server/v108';
 import type { Observation } from '../../client/session-lifecycle/port';
 import { RpcFailure } from '../../client/errors';
@@ -102,6 +103,9 @@ function sessionRecoveryCurrent(client: AppServerClient, sessionId: string) {
   return client.isAttachmentPreparing(sessionId)
     || client.isAttachmentControlCurrent(sessionId, client.getSnapshot().views[sessionId]?.attachmentObservation);
 }
+function resumeBackground(view: SessionView) {
+  return view.background && !view.closed && view.attachmentIntent === 'released' && !view.passiveHistory;
+}
 function pendingSessionDraft(context: ShellNavigationContext, pending: Pending, sessionId: string, intentRevision = context.intentRevision) {
   const route = { kind: 'session-draft' as const, sessionId };
   const destination = pending.destination;
@@ -144,7 +148,12 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
       const sessionId = route.sessionId;
       const view = native.views[sessionId];
       if (!view || view.deleting || view.deletionRecovery) return empty;
-      if (native.connection !== 'connected') return { pending, route: { kind: 'session-draft', sessionId } };
+      if (native.connection !== 'connected') {
+        if (resumeBackground(view)) {
+          await client.attach(sessionId, view.nodeId, () => !signal.aborted && client.getSnapshot().authorityRevision === pending.authority);
+        }
+        return { pending, route: { kind: 'session-draft', sessionId } };
+      }
       const summary = view.summary ?? native.sessions.find(row => row.id === sessionId)
         ?? await client.readSessionSummary(sessionId);
       const cwd = summary?.cwd ?? view.settings?.cwd;
@@ -153,8 +162,13 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
       const [location] = await input.workspaces.classify([cwd], native.endpoint, observation, signal);
       const latest = client.getSnapshot().views[sessionId];
       if (!observation.current() || !location.authorized || !latest || latest.deleting || latest.deletionRecovery) return empty;
-      const executable = client.isAttachmentControlCurrent(sessionId, latest.attachmentObservation);
-      return { pending, route: { kind: executable ? 'session' : 'session-draft', sessionId }, observation: executable ? latest.attachmentObservation : undefined };
+      if (resumeBackground(latest)) {
+        try { await client.attach(sessionId, latest.nodeId, current); }
+        catch { return { pending, route: { kind: 'session-draft', sessionId } }; }
+      }
+      const proof = client.getSnapshot().views[sessionId]?.attachmentObservation;
+      const executable = client.isAttachmentControlCurrent(sessionId, proof);
+      return { pending, route: { kind: executable ? 'session' : 'session-draft', sessionId }, observation: executable ? proof : undefined };
     } catch {
       return empty;
     }

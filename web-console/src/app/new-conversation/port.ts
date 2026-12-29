@@ -72,7 +72,7 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
     handoff(session) {
       const state = client.getSnapshot();
       if (!navigation() || state.endpoint !== endpoint || state.authorityRevision !== authorityRevision) throw new Error('Navigation authority changed. No operation was replayed.');
-      client.restoreViews([session.id]);
+      client.rememberSession(session.id);
       publication = session;
     },
     async attach(session) {

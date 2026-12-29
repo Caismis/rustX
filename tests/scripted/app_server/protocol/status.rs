@@ -79,6 +79,42 @@ async fn thread_status_cold_reads_running_settlement_and_unload_need_no_attachme
             panic!("Thread page")
         };
         assert_eq!(data[0].status, ThreadStatus::NotLoaded);
+        let MethodResult::ThreadStatuses { data } = call(
+            &connection,
+            703,
+            Method::ThreadStatusRead {
+                thread_ids: vec![id.clone(); 64],
+            },
+        )
+        .await
+        else {
+            panic!("Expected statuses")
+        };
+        assert_eq!(data.len(), 64);
+        for row in data {
+            let status = row.unwrap();
+            assert_eq!(status.thread_id, id);
+            assert_eq!(status.status, ThreadStatus::NotLoaded);
+        }
+        for thread_ids in [vec![], vec![id.clone(); 65]] {
+            let response = connection
+                .handle_request(Request {
+                    jsonrpc: JsonRpcVersion::V2,
+                    id: RequestId::Integer(704),
+                    call: Method::ThreadStatusRead { thread_ids },
+                })
+                .await;
+            assert!(matches!(
+                response,
+                Response::Failure(Failure {
+                    error: RpcError {
+                        data: Some(ErrorData::InvalidParams),
+                        ..
+                    },
+                    ..
+                })
+            ));
+        }
         let MethodResult::LoadedThreads { data, .. } = call(
             &connection,
             702,
@@ -584,43 +620,55 @@ async fn thread_status_retired_observer_cannot_follow_a_replacement() {
             .await
             .unwrap();
         drop(retained);
+        let mut last = None;
+        let mut next = async || {
+            let mut resync = false;
+            loop {
+                match changes.recv().await.unwrap() {
+                    ThreadStatusEvent::ResyncRequired => resync = true,
+                    ThreadStatusEvent::Changed(status) => {
+                        assert_eq!(status.thread_id, id);
+                        let observed = (status.status, status.incarnation);
+                        if resync && last == Some(observed) {
+                            resync = false;
+                            continue;
+                        }
+                        last = Some(observed);
+                        break observed;
+                    }
+                }
+            }
+        };
+        let transition = ThreadRuntimeStatus::Active {
+            approval: false,
+            user_input: false,
+        };
+        let old_id = Some(old.incarnation_id());
+        let new_id = Some(new.incarnation_id());
+        for expected in [
+            (transition, None),
+            (ThreadRuntimeStatus::NotLoaded, None),
+            (transition, None),
+            (ThreadRuntimeStatus::Idle, old_id),
+            (transition, old_id),
+            (ThreadRuntimeStatus::NotLoaded, None),
+            (transition, None),
+            (ThreadRuntimeStatus::Idle, new_id),
+        ] {
+            assert_eq!(next().await, expected);
+        }
         new.inspect_runtime().unwrap().fail_residency_settlement();
+        assert_eq!(next().await, (ThreadRuntimeStatus::SystemError, new_id));
         assert!(f.manager.unload(&id).await.is_err());
+        assert_eq!(next().await, (transition, new_id));
+        assert_eq!(next().await, (ThreadRuntimeStatus::SystemError, new_id));
         probe
             .status_exits
             .subscribe()
             .wait_for(|&n| n == 2)
             .await
             .unwrap();
-
-        let mut events = Vec::new();
-        while let Ok(event) = changes.try_recv() {
-            if let ThreadStatusEvent::Changed(status) = event {
-                assert_eq!(status.thread_id, id);
-                events.push((status.status, status.incarnation));
-            }
-        }
-        let transition = ThreadRuntimeStatus::Active {
-            approval: false,
-            user_input: false,
-        };
-        let old = Some(old.incarnation_id());
-        let new = Some(new.incarnation_id());
-        assert_eq!(
-            events,
-            [
-                (transition, None),
-                (ThreadRuntimeStatus::NotLoaded, None),
-                (transition, None),
-                (ThreadRuntimeStatus::Idle, old),
-                (transition, old),
-                (ThreadRuntimeStatus::NotLoaded, None),
-                (transition, None),
-                (ThreadRuntimeStatus::Idle, new),
-                (transition, new),
-                (ThreadRuntimeStatus::SystemError, new),
-            ]
-        );
+        assert!(changes.is_empty());
     })
     .await;
 }

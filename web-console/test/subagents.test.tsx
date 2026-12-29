@@ -350,6 +350,9 @@ it('failed detach retains T1 but Open and refresh cannot mint observation admiss
     const rejected = expect(server.client.release('A')).rejects.toThrow('detach refused');
     const opening = expect(server.client.attach('A')).rejects.toThrow('Release the retained attachment');
     server.socket.deliver({ jsonrpc: '2.0', id: (await server.waitFor('session/detach', 1)).id, error: { code: -32000, message: 'detach refused' } });
+    const retry = await server.waitFor('session/detach', 2);
+    expect(retry.params).toEqual({ target });
+    server.socket.deliver({ jsonrpc: '2.0', id: retry.id, error: { code: -32000, message: 'detach refused' } });
     await rejected; await opening;
     for (const row of reads()) server.reply(row.request);
   });

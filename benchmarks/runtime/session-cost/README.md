@@ -7,6 +7,7 @@ The [question comparison](interactions.md) tracks reads, delivery and recovery.
 The [acceptance checks](acceptance.md) follow commands and effects across restarts.
 The [history comparison](history.md) follows the original bytes across turns.
 The [status comparison](status.md) measures work during load and retirement.
+The [display comparison](visibility.md) counts tabs, attachments and runtimes.
 The [ownership map](ownership.md) lists the data that must survive a lost view.
 
 ## Reproduce the workload

@@ -1,4 +1,4 @@
-import { ServerCallbacks, type HostToolHandler } from '../../../protocol/app-server/callbacks.ts';
+import { ServerCallbacks, type HostToolHandler, type ProviderRequest } from '../../../protocol/app-server/callbacks.ts';
 import { InputReceipts } from './input-receipts.ts';
 import { transferUpload } from '../../../protocol/app-server/upload.ts';
 import { ATTACHMENT_REQUEST_CAPACITY, requestEffect, requestLane, type MethodEffect, type RequestLane } from '../../../protocol/app-server/method-policy.ts';
@@ -167,6 +167,13 @@ export interface AppServerClientOptions {
 
 export class AppServerClient {
   installHostToolHandler(namespace: string | undefined, name: string, handler: HostToolHandler) { return this.callbacks.installHandler(namespace, name, handler); }
+  private readonly providerRequest: ProviderRequest = params => this.call('thread/tools/provide', params, 'thread_tools_provided');
+  provideHostTools(target: AttachmentTarget, enabled: boolean) {
+    return this.callbacks.provide(target, enabled, this.providerRequest);
+  }
+  async restoreProviders(previous: AppServerClient) {
+    if (this.authorityId === previous.authorityId) await this.callbacks.restoreProviders(this.providerRequest, previous.callbacks);
+  }
   uploadCarrier = transferUpload;
   uploadEndpoint?: string;
   readonly #transport: AppServerTransport;
@@ -198,7 +205,7 @@ export class AppServerClient {
     sourceRepairs: new Map(),
   };
   readonly #closeListeners = new Set<CloseListener>();
-  #metadataCapacity?: {promise:Promise<void>;resolve:()=>void};
+  readonly #capacity = new Map<RequestLane, { promise: Promise<void>; resolve(): void }>();
   #nextAppServerRequestId = 1;
   #capabilities: ServerCapabilities | undefined;
   #authorityId = "";
@@ -287,6 +294,9 @@ export class AppServerClient {
     if ('target' in params && 'session_id' in params.target && this.#deletingSessions.has(params.target.session_id) && method !== 'session/detach') {
       throw new Error('Session deletion has disabled controls. Verify its outcome before continuing.');
     }
+    while (method === 'session/detach' && !this.#closed && this.#occupied('control') >= REQUEST_CAPACITY.control) {
+      await this.#waitForCapacity('control');
+    }
     const result = await this.#request(method, params, expect);
     return result as ResultOf<T>;
   }
@@ -336,10 +346,11 @@ export class AppServerClient {
 
   /** Subscribes to terminal connection failure. */
   onClose(listener: CloseListener): () => void {
-    this.#closeListeners.add(listener);
     if (this.#closed !== undefined) {
       listener(this.#closed);
+      return () => {};
     }
+    this.#closeListeners.add(listener);
     return () => this.#closeListeners.delete(listener);
   }
 
@@ -408,21 +419,22 @@ export class AppServerClient {
     return this.#closed===undefined&&this.#occupied('metadata')<REQUEST_CAPACITY.metadata;
   }
 
-  /** One shared capacity wake, without queuing or reserving an RPC. The status
-   * repair owner retains its bounded identities and rechecks before dispatch. */
-  waitForMetadataCapacity():Promise<void> {
-    if(this.#closed!==undefined||this.metadataAvailable)return Promise.resolve();
-    if(!this.#metadataCapacity){
-      let resolve!:()=>void;
-      const promise=new Promise<void>(done=>{resolve=done;});
-      this.#metadataCapacity={promise,resolve};
-    }
-    return this.#metadataCapacity.promise;
+  waitForMetadataCapacity(): Promise<void> {
+    return this.#closed || this.metadataAvailable ? Promise.resolve() : this.#waitForCapacity('metadata');
   }
 
-  #wakeMetadataCapacity():void {
-    if(this.#closed===undefined&&!this.metadataAvailable)return;
-    const waiting=this.#metadataCapacity;this.#metadataCapacity=undefined;waiting?.resolve();
+  #waitForCapacity(lane: RequestLane): Promise<void> {
+    const waiting = this.#capacity.get(lane);
+    if (waiting) return waiting.promise;
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    this.#capacity.set(lane, { promise, resolve });
+    return promise;
+  }
+
+  #wakeCapacity(lane: RequestLane): void {
+    this.#capacity.get(lane)?.resolve();
+    this.#capacity.delete(lane);
   }
 
   /** Sends the oldest waiting cancellation when the cancel slot is free. Its
@@ -494,7 +506,7 @@ export class AppServerClient {
       return;
     }
     this.#pending.delete(record.id);
-    this.#wakeMetadataCapacity();
+    this.#wakeCapacity(requestLane(pending.method));
 
     if (isFailure(record)) {
       pending.reject(new AppServerRequestError(pending.method, record.error));
@@ -519,7 +531,7 @@ export class AppServerClient {
 
     const pending = [...this.#pending.values()];
     this.#pending.clear();
-    this.#wakeMetadataCapacity();
+    for (const lane of this.#capacity.keys()) this.#wakeCapacity(lane);
     for (const request of pending) {
       request.reject(
         request.effect === "side_effecting"
@@ -528,9 +540,10 @@ export class AppServerClient {
       );
     }
 
-    for (const listener of [...this.#closeListeners]) {
-      listener(error);
-    }
+    this.#notificationListeners.clear();
+    const listeners = [...this.#closeListeners];
+    this.#closeListeners.clear();
+    for (const listener of listeners) listener(error);
   }
 }
 

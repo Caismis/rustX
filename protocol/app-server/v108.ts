@@ -206,6 +206,14 @@ export type Request1 =
       };
     }
   | {
+      method: 'thread/tools/provide';
+      params: {
+        threadId: ConversationId;
+        runtimeIncarnation: RuntimeIncarnationId;
+        enabled: boolean;
+      };
+    }
+  | {
       method: 'thread/tools/read';
       params: {
         threadId: ConversationId;
@@ -217,6 +225,12 @@ export type Request1 =
       method: 'thread/read';
       params: {
         threadId: ConversationId;
+      };
+    }
+  | {
+      method: 'thread/status/read';
+      params: {
+        threadIds: ConversationId[];
       };
     }
   | {
@@ -3543,6 +3557,9 @@ export type MethodResult =
       type: 'thread_tools_aborted';
     }
   | {
+      type: 'thread_tools_provided';
+    }
+  | {
       catalog: HostCatalog;
       definitions: HostToolDefinition[];
       type: 'thread_tools_page';
@@ -3555,6 +3572,10 @@ export type MethodResult =
       data: ThreadSummary[];
       next_offset?: number | null;
       type: 'threads';
+    }
+  | {
+      data: (ThreadStatusEntry | null)[];
+      type: 'thread_statuses';
     }
   | {
       data: ThreadStatusEntry[];

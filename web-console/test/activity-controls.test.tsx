@@ -441,9 +441,11 @@ it('old child completion cannot clear a fresh proof operation or restore its err
   await act(async () => { fireEvent.click(ui.getByRole('button', { name: 'Wait for activation' })); await server.waitFor('agent/wait', 2); });
   await act(async () => { server.socket.deliver({ jsonrpc: '2.0', id: old.id, error: { code: -32000, message: 'obsolete error', data: { kind: 'operation_failed' } } }); });
   expect(ui.queryByText('obsolete error')).toBeNull(); expect((ui.getByRole('button', { name: 'Wait for activation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(server.requests.filter(r => r.request.method === 'session/checkpoint')).toHaveLength(2);
   await act(async () => { server.socket.success(await server.waitFor('agent/wait', 2), { type: 'agent_wait', agent_id: agent.agent_id, activation_id: 'fresh', outcome: 'cancelled' }); });
   expect(ui.getByText('cancelled')).toBeTruthy(); expect((ui.getByRole('button', { name: 'Wait for activation' }) as HTMLButtonElement).disabled).toBe(false);
-  expect(server.requests.filter(r=>r.request.method==='agent/wait')).toHaveLength(2);expect(server.requests.filter(r=>r.request.method==='session/checkpoint')).toHaveLength(2);
+  expect(server.requests.filter(r => r.request.method === 'agent/wait')).toHaveLength(2);
+  expect(server.requests.filter(r => r.request.method === 'session/checkpoint')).toHaveLength(3);
   expect(server.claims()).toHaveLength(1); expect(server.maxClaims).toBe(1);
 });
 
@@ -605,7 +607,10 @@ it.each(['unavailable', 'disconnect', 'release'])('stops live jobs on %s and rec
     } else if (loss === 'disconnect') act(() => server.socket.close());
     else await act(async () => { await server.client.release('A'); });
     expect(ui.container.querySelector('[data-jobs-running]')).toBeNull();
-    expect(ui.getByText('Observation unavailable')).toBeTruthy();
+    if (loss === 'release') {
+      expect(server.client.getSnapshot().views.A.jobPreview).toBeUndefined();
+      expect(ui.queryByText('6s')).toBeNull();
+    } else expect(ui.getByText('Observation unavailable')).toBeTruthy();
     expect(ui.container.querySelector('[data-state="ongoing"]')).toBeNull();
     const frozen = ui.container.textContent;
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });

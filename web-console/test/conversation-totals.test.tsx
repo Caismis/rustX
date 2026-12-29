@@ -35,7 +35,7 @@ it('the composer reserves its totals row without displaying stale readings acros
   expect(view.attachment).toBe('attached');
   expect(view.observationState).toBe('checkpointLoading');
   expect(view.snapshot).toBeUndefined();
-  expect(view.checkpoint?.snapshot.conversation_id).toBe(view.target?.conversation_id);
+  expect(view.checkpoint).toBeUndefined();
   expect(dock()?.getAttribute('aria-hidden')).toBe('true');
   expect(dock()?.textContent).toBe('');
   await act(async () => {

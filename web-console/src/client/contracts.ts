@@ -45,6 +45,8 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   /** Last native catalog row, retained when the Sidebar reads a different page. */
   summary?: SessionSummary;
   threadStatus?:ThreadStatusEntry;
+  closed?: boolean;
+  background?: 'idle' | 'running' | 'unread';
   snapshot?: RuntimeClientSnapshot;
   /** Monotonic display rows, separate from the native checkpoint used for deltas. */
   jobPreview?: RuntimeClientSnapshot['jobs'];

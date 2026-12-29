@@ -112,3 +112,31 @@ for(const proof of ['accepted','rpc-unknown','absent','failed','other-authority'
  assert.equal(current.transport.transportCount('inbound/queue'),0);
  assert.equal(current.transport.transportCount('turn/steer'),0);
 });
+
+test('a tool provider reconnects independently and stops at a new authority or runtime', async t => {
+ const old = await harness();
+ t.after(() => old.client.close());
+ const enable = old.client.provideHostTools(old.target, true);
+ const first = await nextRequest(old, 'thread/tools/provide');
+ assert.deepEqual(first.params, { threadId: old.target.conversation_id, runtimeIncarnation: old.target.runtime_incarnation, enabled: true });
+ old.transport.respond(first.id, { type: 'thread_tools_provided' });
+ await enable;
+ old.client.close();
+ const restarted = await connection('different-process');
+ t.after(() => restarted.client.close());
+ await restarted.client.restoreProviders(old.client);
+ assert.equal(restarted.transport.transportCount('thread/tools/provide'), 0);
+ const same = await connection();
+ t.after(() => same.client.close());
+ const restoring = same.client.restoreProviders(old.client);
+ const restored = await nextRequest(same, 'thread/tools/provide');
+ assert.deepEqual(restored.params, first.params);
+ same.transport.respondError(restored.id, { code: -32000, message: 'retired', data: { kind: 'stale_attachment' } });
+ await restoring;
+ assert.equal(same.transport.transportCount('thread/resume'), 0);
+ same.client.close();
+ const next = await connection();
+ t.after(() => next.client.close());
+ await next.client.restoreProviders(same.client);
+ assert.equal(next.transport.transportCount('thread/tools/provide'), 0);
+});

@@ -262,10 +262,24 @@ and fixtures are generated together; product clients validate server output apar
 from the generic client-response envelope so arbitrary callback results cannot
 weaken native server-response validation.
 
-A subscriber's detach sends its exact outstanding `serverRequest/resolved`
-correlations on the same ordered callback channel before any later replay. This
-retires only that subscriber's ability to answer and aborts its local Host Tool
-handlers. Other subscribers and native requests remain live.
+A display receives interactive requests and Host Tool calls. A connected client
+can also opt in to Host Tool calls independently with
+`thread/tools/provide { threadId, runtimeIncarnation, enabled }`. The response
+is `thread_tools_provided {}`. Enabling requires a running incarnation on the
+negotiated server authority. This role never loads a Thread, pins a runtime,
+subscribes to display updates or grants interactive responses. Each connection
+can provide tools for up to 32 live Threads. Disabling an old incarnation leaves
+a newer one alone.
+
+Web and TUI SDKs pair `installHostToolHandler` with
+`provideHostTools(target, true)` for work that must continue after the display
+closes. Use `provideHostTools(target, false)` to stop the independent role.
+Both roles on one connection share a single delivery of each call. Removing a
+role sends `serverRequest/resolved` for calls that lost their last eligible role
+on this connection, before any subsequent replay. Pending native interactions
+remain available to other displays and to a display that reopens. Disconnect
+aborts local handlers. Reconnection restores explicit roles for the same
+authority and incarnation only.
 
 Input receipt recovery retains bounded application settlement ownership under the
 original server authority, Conversation and inputId. Both a lost transport response
@@ -368,10 +382,13 @@ Web and TUI fold revisions under their negotiated process authority and retain
 unknown-Thread event. Eviction records one revision floor; an ambiguous older
 snapshot becomes unavailable and triggers bounded pure-read repair. Repeated
 overflow advances a repair epoch and requires another read before synchronization
-is restored. Web repairs the current catalog page and all retained exact view
-identities; TUI repairs its bounded retained/attached interest set. Disconnect
-shows unavailable rather than idle; reconnect reads fresh proofs. Status consumers
-use the row's or focused view's exact Thread, preserving drafts, controls and focus.
+is restored. `thread/status/read { threadIds }` accepts 1 to 64 Thread IDs.
+Its `thread_statuses.data` array follows request order and uses null for an
+unavailable sample. An unloaded Thread has an explicit `notLoaded` status.
+This read uses the registry without loading or attaching any runtime. Web and
+TUI repair the retained Thread IDs in batches. Reconnection refreshes catalog
+summaries and reads any missing interested Threads. Disconnect marks status
+unavailable. Drafts and navigation remain local to their owners.
 
 A nullable metadata proof revokes status cached before that metadata request.
 Clients retain a successful higher-revision Native notification received since

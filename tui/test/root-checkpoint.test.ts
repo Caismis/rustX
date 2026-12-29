@@ -61,7 +61,11 @@ it('T13 Root initial attach rejects a foreign cut before Subscribe', async () =>
     h.transport.respond(attach.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     const read = await nextRequest(h, 'session/checkpoint'), invalid = checkpoint(snapshot({ conversation_id: target.conversation_id }));
     invalid.read_cut.conversation_id = 'conv_01900000-0000-7000-8000-000000000003';
-    h.transport.respond(read.id, { type: 'checkpoint', checkpoint: invalid }); await rejected;
+    h.transport.respond(read.id, { type: 'checkpoint', checkpoint: invalid });
+    const detach = await nextRequest(h, 'session/detach');
+    assert.deepEqual(detach.params, { target });
+    h.transport.respond(detach.id, { type: 'detached' });
+    await rejected;
     assert.equal(h.transport.log.matching('session/subscribe').length, 1); assert.equal(h.session.state.cursor, '0');
   } finally { h.client.close(); }
 });

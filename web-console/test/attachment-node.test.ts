@@ -96,13 +96,17 @@ it('an unsuccessful detach cannot satisfy a queued different-Node Open by refres
   s.handlers.set('session/detach', () => { throw new RpcFailure({ code: -32000, message: 'still owned', data: { kind: 'invalid_state' } }); });
   const release = s.client.release('A'), rejected = expect(release).rejects.toThrow('still owned');
   const next = s.client.attach('A', 'right'), refused = expect(next).rejects.toThrow('previous Node');
-  s.reply(await s.waitFor('session/detach', 1)); await Promise.all([rejected, refused]);
+  s.reply(await s.waitFor('session/detach', 1));
+  const retry = await s.waitFor('session/detach', 2);
+  expect(retry.params).toEqual({ target });
+  s.reply(retry);
+  await Promise.all([rejected, refused]);
   expect(s.client.getSnapshot().views.A.target).toEqual(target); expect(s.client.getSnapshot().views.A.attachmentObservation).toBeUndefined();
   expect(() => s.client.target('A')).toThrow('not authoritatively attached');
-  expect(s.claims()).toEqual([target]); expect(requests(s)).toHaveLength(2);
+  expect(s.claims()).toEqual([target]); expect(requests(s)).toHaveLength(3);
   s.handlers.delete('session/detach'); s.held.delete('session/detach'); await s.client.release('A'); await s.client.attach('A', 'left'); await s.client.switchNode('A', 'right'); await s.client.attach('A', 'right');
   expect(s.client.target('A').conversation_id).toBe('conversation-right'); expect(s.claims()).toHaveLength(1);
-  expect(requests(s).map(row => row.method)).toEqual(['thread/resume', 'session/detach', 'session/detach', 'thread/resume', 'session/switchNode', 'thread/resume']);
+  expect(requests(s).map(row => row.method)).toEqual(['thread/resume', 'session/detach', 'session/detach', 'session/detach', 'thread/resume', 'session/switchNode', 'thread/resume']);
 });
 
 it('unknown transmitted Node acquisition cannot bypass existing native residency', async () => {
@@ -204,7 +208,7 @@ it.each(['wrong-conversation', 'released'] as const)('cold History pagination ca
   s.socket.success(page, { type: 'session_history', conversation_id: invalidation === 'released' ? 'conversation-left' : 'wrong', window: {
     cut: { conversation_id: 'conversation-left', through: '5', journal: '5', transcript: '5', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: { entries: [{ cursor: '1', item: { type: 'message', message: { id: 'obsolete', role: 'user', source: 'human', content: [] } } }], next_cursor: null },
   } }); await Promise.resolve(); await Promise.resolve();
-  expect(s.client.getSnapshot().views.A.preview?.history.page.entries).toEqual([]);
+  expect(s.client.getSnapshot().views.A.preview?.history.page.entries).toEqual(invalidation === 'released' ? undefined : []);
   if (invalidation === 'wrong-conversation') expect(s.client.getSnapshot().views.A.preview?.history.error).toContain('Invalid history');
   expect(requests(s)).toHaveLength(1); expect(s.claims()).toHaveLength(0);
   s.reply(await s.waitFor('thread/resume', 1)); await opening; await release;
@@ -506,7 +510,7 @@ it('switch deletion exclusion is Session scoped', async () => {
 });
 
 it('generic request cannot bypass the actor to acquire, switch, detach or delete a Session', async () => {
-  const s = await setup(); s.held.add('session/settings');s.held.add('thread/read');s.held.add('session/summary');
+  const s = await setup(); s.held.add('session/settings');s.held.add('thread/status/read');s.held.add('session/summary');
   await s.client.attach('A', 'left'); const target = s.client.target('A'), before = s.client.getSnapshot(), count = s.requests.length;
   const operations = [
     { method: 'thread/resume', params: {threadId:('A').replace(/^ses_/, 'conv_')} },

@@ -1,5 +1,14 @@
 import type {ThreadStatusEntry} from './v108.ts';
 
+export const statusPageSize = 64;
+
+export function statusPage(ids: readonly string[], data: readonly (ThreadStatusEntry | null)[]) {
+  if (data.length !== ids.length || data.some((entry, index) => entry !== null && entry.threadId !== ids[index])) {
+    throw new Error('Mismatched Thread status page.');
+  }
+  return data;
+}
+
 /** Authority is established by the owning connection. Within that authority,
  * one native publication revision orders both snapshots and notifications. */
 export function newerThreadStatus(previous:ThreadStatusEntry|undefined,next:ThreadStatusEntry):ThreadStatusEntry {

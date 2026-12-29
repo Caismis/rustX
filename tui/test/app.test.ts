@@ -138,6 +138,7 @@ function fakeHost(options: FakeHostOptions = {}): AppServerHost {
     client: {
       closed: undefined,
       pendingCount: 0,
+      restoreProviders: async () => {},
       call: async (method: string, params: { session_id: string }) => {
         assert.equal(method, "session/history");
         return { type: "session_history", conversation_id: `conv-${params.session_id}`, window: { page: { entries: [] } } };
@@ -173,7 +174,13 @@ function fakeHost(options: FakeHostOptions = {}): AppServerHost {
       const session = sessions.get(sessionId);
       return session?.released || session?.serverClosed ? undefined : session;
     },
-    detach: async () => {},
+    detach: async (id: string, expected?: AppServerSession) => {
+      const session = sessions.get(id) ?? expected;
+      if (session && (!expected || session === expected)) {
+        await session.detach();
+        if (sessions.get(id) === session) sessions.delete(id);
+      }
+    },
     sourceRepairs: () => options.sourceRepairs ?? [],
     onSourceRepair: (listener: (observation: SourceRepairObservation) => void) => {
       options.onSourceRepair?.(listener);
@@ -2832,7 +2839,7 @@ it("remote recovery reconstructs selected child from replacement authority witho
   } finally { await app.quit(); await running; }
 });
 
-it("switching parent Session fences a child page while the old parent remains attached", async () => {
+it("switching parent Session releases the old display and fences its late child page", async () => {
   const child = subagent("researcher", "sha256:child");
   const old = fakeSession({ ...emptyPresentationState(sessionModel("alpha/model-a")), agents: [child] });
   const next = fakeSession(emptyPresentationState(sessionModel("beta/model-b")), "ses_e8de016f-bd70-782f-ad23-25e81df82550");
@@ -2852,6 +2859,6 @@ it("switching parent Session fences a child page while the old parent remains at
     process.stdin.emit("data", "/new\r"); await attached.promise; await waitForApplicationContinuation();
     renders.start(); late.resolve(observedChild(child)); await waitForApplicationContinuation();
     assert.equal(renders.count(), 0, "the old child cannot repaint the new parent");
-    assert.equal(detached, 0, "focus switching does not need to detach the old runtime to fence reads");
+    assert.equal(detached, 1, "the previous display releases its exact attachment");
   } finally { renders.restore(); await app.quit(); await running; }
 });

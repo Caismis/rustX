@@ -7,6 +7,7 @@ export interface Command {
   kind: Kind;
   work?: Promise<RuntimeClientSessionDeletionResult | undefined>;
   node?: string;
+  conversation?: string;
   revision?: string;
   current: () => boolean;
   attached?: (target: AttachmentTarget) => void;
@@ -43,7 +44,6 @@ export type LifecycleEvent = Intent | Settled
   | { type: 'ATTACH_ACK'; token: number; result: Attached }
   | { type: 'TRANSPORT'; generation: number; connected: boolean }
   | { type: 'AUTHORITY_REPLACED' }
-  | { type: 'RESTORE_INTENT' }
   | { type: 'ROUTE_CLOSED'; target: AttachmentTarget }
   | { type: 'OBSERVATION'; proof: Observation; status: 'resynchronizing' | 'attached' | 'stale'; error?: string };
 
@@ -187,7 +187,7 @@ export const sessionLifecycleMachine = setup({
       if (cmd.kind === 'delete') f = { ...f, attachmentIntent: 'released', deleting: true, error: undefined };
       if (cmd.kind === 'recover') f = { ...f, recoveringDeletion: true, error: undefined };
       if (cmd.kind === 'open') f = { ...f, attachmentIntent: 'wanted', nodeId: cmd.node ?? f.nodeId,
-        ...(cmd.node && cmd.node !== f.nodeId ? { nodeConversationId: undefined } : {}) };
+        nodeConversationId: cmd.node && cmd.node !== f.nodeId ? cmd.conversation : f.nodeConversationId };
       const op: Operation = { token: c.budget.identity(), generation: c.generation, revision: f.attachmentIntentRevision,
         previous: c.facts, command: cmd, node: cmd.node ?? f.nodeId, stage: 'preparing' };
       c.budget.take();
@@ -276,7 +276,6 @@ export const sessionLifecycleMachine = setup({
     observation: assign(({ context: c, event }) => event.type === 'OBSERVATION' && observationCurrent(c, event.proof)
       ? { facts: { ...c.facts, attachment: event.status, error: event.error } } : {}),
     releaseWithoutCapacity: assign(({ context }) => context.deleted ? {} : { facts: { ...revoke(context.facts), attachmentIntent: 'released' as const, passiveHistory: undefined, attachment: context.facts.target ? 'stale' as const : context.facts.attachment } }),
-    restore: assign(({ context }) => ({ facts: { ...context.facts, attachmentIntent: 'wanted' as const } })),
     retire: assign(({ context: c }) => {
       for (const op of c.queue) { c.budget.release(); op.command.resolve(); }
       const unsent = c.active?.stage === 'preparing';
@@ -314,7 +313,6 @@ export const sessionLifecycleMachine = setup({
     TRANSPORT: [ { guard: ({ context, event }) => event.type === 'TRANSPORT' && !event.connected && !!context.active && context.active.stage === 'preparing', actions: 'transport', target: '.idle' }, { actions: 'transport' } ],
     ROUTE_CLOSED: { actions: 'routeClosed' },
     OBSERVATION: { actions: 'observation' },
-    RESTORE_INTENT: { actions: 'restore' },
     AUTHORITY_REPLACED: { actions: 'retire', target: '.retired' },
   },
   states: {
@@ -337,7 +335,7 @@ export const sessionLifecycleMachine = setup({
     opening: { entry: ['begin', 'execute'] }, releasing: { entry: ['begin', 'execute'] },
     switching: { entry: ['begin', 'execute'] }, deleting: { entry: ['begin', 'execute'] }, recovering: { entry: ['begin', 'execute'] },
     retired: { on: { OPEN: { actions: 'reject' }, RELEASE: { actions: 'reject' }, SWITCH_NODE: { actions: 'reject' }, DELETE: { actions: 'reject' }, RECOVER: { actions: 'reject' },
-      SETTLED: { guard: 'correlated', actions: ['finish', 'clear'] }, ADVANCE: {}, SENT: {}, SUBMIT: {}, NODE: {}, SELECTION: {}, ATTACH_ACK: {}, TRANSPORT: {}, RESTORE_INTENT: {}, RECONNECT: { actions: 'reject' }, INSPECT_DELETION: { actions: 'reject' }, ROUTE_CLOSED: {}, OBSERVATION: {} } },
+      SETTLED: { guard: 'correlated', actions: ['finish', 'clear'] }, ADVANCE: {}, SENT: {}, SUBMIT: {}, NODE: {}, SELECTION: {}, ATTACH_ACK: {}, TRANSPORT: {}, RECONNECT: { actions: 'reject' }, INSPECT_DELETION: { actions: 'reject' }, ROUTE_CLOSED: {}, OBSERVATION: {} } },
   },
 });
 export type LifecycleActor = ActorRefFrom<typeof sessionLifecycleMachine>;

@@ -124,6 +124,13 @@ export class FakeTransport extends BaseTransport {
     this.log.record(request);
     const reply=this.scriptedReply?.(request);
     if(reply)queueMicrotask(()=>this.respond(request.id,reply));
+    if (!reply && request.method === 'thread/status/read') {
+      const data = request.params.threadIds.map(threadId => {
+        const thread = this.#threadSnapshots.get(threadId);
+        return thread && { threadId, status: thread.status, revision: thread.statusRevision, runtimeIncarnation: thread.runtimeIncarnation };
+      });
+      if (data.every(entry => entry !== undefined)) queueMicrotask(() => this.respond(request.id, { type: 'thread_statuses', data }));
+    }
     if(request.method==='thread/read') {
       const thread=this.#threadSnapshots.get(request.params.threadId);
       if(thread)queueMicrotask(()=>this.respond(request.id,{type:'thread',thread}));

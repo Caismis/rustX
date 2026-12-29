@@ -18,7 +18,7 @@ it('boots the source-derived shell with no Host backend and exposes only support
   expect(screen.queryByText(/Workspace manager|Provider settings|Install plugin|Retry turn|Queue prompt|Open file/)).toBeNull();
   expect(server.requests).toEqual([]);
 });
-it('switching and unmounting open Session views remains presentation-only', async () => {
+it('switching views moves observation without changing execution', async () => {
   await server.attached('A', 'B');
   localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A', 'B'], route: { kind: 'session', sessionId: 'A' } }));
   let ui!: ReturnType<typeof render>;
@@ -31,9 +31,11 @@ it('switching and unmounting open Session views remains presentation-only', asyn
   expect(screen.getAllByRole('tree', { name: 'Session browser' })).toHaveLength(1);
   expect(screen.queryByRole('tablist', { name: 'Open Session views' })).toBeNull();
   ui.unmount();
-  expect(server.requests.slice(baseline).every(row => ['session/settings', 'session/checkpoint', 'session/configuration', 'session/turns', 'session/models', 'schedule/list', 'schedule/catalog'].includes(row.request.method))).toBe(true);
-  expect(server.client.getSnapshot().views.A.attachment).toBe('attached');
-  expect(server.client.getSnapshot().views.B.attachment).toBe('attached');
+  const execution = server.requests.slice(baseline).map(row => row.request.method)
+    .filter(method => method.startsWith('turn/') || ['thread/resume', 'session/detach', 'session/unload'].includes(method));
+  expect(execution.sort()).toEqual(['session/detach', 'session/detach', 'thread/resume', 'thread/resume']);
+  expect(server.claims()).toEqual([server.client.target('A')]);
+  expect(server.client.getSnapshot().views.B.snapshot).toBeUndefined();
 });
 it('renders streaming then one committed response, and an authoritative Approval removes obsolete controls', async () => {
   await server.attached('A');
@@ -87,40 +89,42 @@ it('native Review preserves instance and subject digest and waits for authoritat
 
 it('closing A immediately emits exactly its detach, preserving B, runtime work and pending facts', async () => {
   server.snapshots.set('A', { ...snapshot(), attempt: { attempt_id: 'active-A', phase: { type: 'running' }, turn: 1 }, pending_interactions: [interaction('approval')] });
-  await server.attached('A', 'B'); server.held.add('session/detach');
+  await server.attached('A'); server.held.add('session/detach');
   localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A', 'B'], route: { kind: 'session', sessionId: 'A' } }));
   render(<App client={server.client} workspaceHost={server.workspaceHost} />);
-  const target = server.client.target('A'), beforeA = server.client.getSnapshot().views.A.snapshot, beforeB = server.client.getSnapshot().views.B;
+  const target = server.client.target('A');
   const baseline = server.requests.length;
   fireEvent.click(screen.getByRole('button', { name: 'View options' }));
   fireEvent.pointerEnter(screen.getByRole('menuitem', { name: 'Close view' }));
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Session A' }));
+  await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Session A' })));
   expect(screen.getByLabelText('Session title').textContent).toBe('Session B');
   expect(server.client.getSnapshot().views.A.attachmentIntent).toBe('released');
   const detach = await server.waitFor('session/detach', 1);
-  expect(server.requests.slice(baseline).filter(({ request }) => !['session/settings', 'session/configuration', 'session/turns', 'session/models'].includes(request.method)).map(({ request }) => ({ method: request.method, params: request.params }))).toEqual([{ method: 'session/detach', params: { target } }]);
-  expect(server.client.getSnapshot().views.A.attachment).toBe('attached');
-  await act(async () => { server.reply(detach); await server.client.release('A'); });
-  expect(server.claims().map(item => item.session_id)).toEqual(['B']);
-  expect(server.client.getSnapshot().views.A.snapshot).toBe(beforeA);
-  expect(server.client.getSnapshot().views.B.snapshot).toBe(beforeB.snapshot);
-  expect(server.client.getSnapshot().views.B.target).toBe(beforeB.target);
+  expect(detach.params).toEqual({target});
+  expect(server.requests.slice(baseline).filter(row => ['session/detach', 'session/unload', 'turn/interrupt'].includes(row.request.method))).toHaveLength(1);
+  expect(server.client.getSnapshot().views.A.snapshot).toBeUndefined();
+  const beforeB = server.client.target('B');
+  server.held.delete('session/detach');
+  await act(async () => server.reply(detach));
+  expect(server.claims()).toEqual([beforeB]);
+  expect(server.client.getSnapshot().views.B.target).toBe(beforeB);
   expect(server.loaded.has('A')).toBe(true);
   expect(server.snapshots.get('A')?.attempt?.phase.type).toBe('running');
+  const reconnect = server.requests.length;
   await act(() => server.connect());
-  expect(server.requests.slice(baseline).filter(({ request }) => request.method === 'thread/resume').map(({ request }) => request.params)).toEqual([{ threadId: 'conversation-B' }]);
+  expect(server.requests.slice(reconnect).filter(({ request }) => request.method === 'thread/resume').map(({ request }) => request.params)).toEqual([{ threadId: 'conversation-B' }]);
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })); await server.client.attach('A'); });
   expect(screen.getByRole('button', { name: 'Allow once' })).toBeTruthy();
   expect(server.client.getSnapshot().views.A.attachmentIntent).toBe('wanted');
   expect(server.requests.slice(baseline).filter(({ request }) => request.method === 'thread/resume' && server.sessionForThread(request.params.threadId) === 'A')).toHaveLength(1);
 });
 it('lost close-view acknowledgement leaves intent released across reconnect and marks the affected Sidebar row', async () => {
-  await server.attached('A', 'B'); server.held.add('session/detach');
+  await server.attached('A'); server.held.add('session/detach');
   localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A', 'B'], route: { kind: 'session', sessionId: 'A' } }));
   render(<App client={server.client} workspaceHost={server.workspaceHost} />);
   fireEvent.click(screen.getByRole('button', { name: 'View options' }));
   fireEvent.pointerEnter(screen.getByRole('menuitem', { name: 'Close view' }));
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Session A' }));
+  await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Session A' })));
   const detach = await server.waitFor('session/detach', 1); server.commit(detach);
   await act(async () => { server.socket.close(); await server.connect(); });
   expect(screen.getByLabelText('Session title').textContent).toBe('Session B');

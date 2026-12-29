@@ -1983,21 +1983,6 @@
       ]
     },
     {
-      "upstream": "packages/client/ui-workspace/src/client/recent-views.ts",
-      "commit": "ca33fd6843b205e279c7ccb6cb73a472c78f5760",
-      "upstream_sha256": "fbe0f2764ff6cb25bd0a93cb72e5ddfe9929daa5ce5e3d786872cf2e7ff4abf6",
-      "treatment": "Recent-view ordering, attention exemptions, and pin-aware eviction. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
-      "destination": "web-console/src/app/navigation/recent-views.ts",
-      "classification": "B",
-      "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "retained_dependencies": [
-        "../../../../protocol/app-server/v108",
-        "../../client/contracts"
-      ],
-      "excluded_dependencies": [],
-      "local_sha256": "690ef868eba55e60f5f3b9c43a74e1d37dfaf5f7e6b31f39f6d335f2d3afbbe4"
-    },
-    {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
       "upstream": "packages/client/ui-conversation/src/client/skeleton/EmptyHero.tsx",
       "destination": "web-console/src/app/new-conversation/ConversationComposer.tsx",
@@ -3410,7 +3395,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "retained_dependencies": [],
-      "local_sha256": "84c0c85f4dd06741d96f8673cbfa4d80d718533f81ac8cb459e0a2ff54484034",
+      "local_sha256": "aecddc139078b89a91e2fb13ea13d746a9d552933f9bd0027af512e8e762e20f",
       "classification": "B",
       "additional_sources": [
         {
@@ -6125,7 +6110,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "7eb8ede382961c8c5aa521d7e7f0815fb049da162fdc34bd7985488cc3025222"
+      "local_sha256": "e0b938009ed908f1b2d5933a7280b2e73db06f868c900b0577cef584407a860a"
     },
     {
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",

@@ -66,14 +66,17 @@ it('uses only the Sidebar for selection; switching preserves concurrent work and
   expect(row('A').textContent).not.toContain('Working…');
   await select('A');
   expect(screen.getByLabelText('Session title').textContent).toBe('Session A');
-  expect(methods().slice(before).filter(method => ['thread/resume', 'session/detach', 'session/unload', 'turn/interrupt'].includes(method))).toEqual([]);
+  expect(server.claims()).toEqual([server.client.target('A')]);
+  expect(methods().slice(before).filter(method => ['thread/resume', 'session/detach', 'session/unload', 'turn/interrupt'].includes(method)).sort())
+    .toEqual(['session/detach', 'session/detach', 'thread/resume', 'thread/resume']);
   fireEvent.click(screen.getByRole('button', { name: 'View options' }));
   fireEvent.click(screen.getByRole('menuitem', { name: 'Close view' }));
   await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Session A' })));
   expect(server.client.getSnapshot().views.A.attachmentIntent).toBe('released');
   expect(server.snapshots.get('A')!.attempt?.phase.type).toBe('running');
   expect(server.loaded.has('A')).toBe(true);
-  expect(methods().slice(before).filter(method => ['session/detach', 'session/unload', 'turn/interrupt'].includes(method))).toEqual(['session/detach']);
+  expect(methods().slice(before).filter(method => ['session/detach', 'session/unload', 'turn/interrupt'].includes(method))).toEqual(Array(3).fill('session/detach'));
+  expect(server.claims()).toEqual([server.client.target('B')]);
   expect(row('A')).toBeTruthy();
   expect(screen.getByLabelText('Session title').textContent).toBe('Session B');
 });
@@ -344,8 +347,10 @@ it('restores an explicitly named empty Session outside the current catalog page'
 it('A stays healthy while B uncertainty remains visible, scoped and never replayed when switching', async () => {
   await mount();
   server.held.add('turn/start');
+  await select('B');
   const lost = server.client.send('B', 'uncertain B', [], 'send').catch(() => {});
   const request = await server.waitFor('turn/start', 1);
+  await select('A');
   await act(async () => { server.socket.close(); await lost; await server.connect(); });
   expect(screen.queryByLabelText('Session status')).toBeNull();
   expect(row('B').textContent).toContain('Needs verification');
@@ -356,7 +361,8 @@ it('A stays healthy while B uncertainty remains visible, scoped and never replay
   expect(screen.getByLabelText('Session status').textContent).toContain('Needs verification');
   expect(server.client.getSnapshot().uncertain).toMatchObject([{ id: request.id, sessionId: 'B' }]);
   await select('A');
-  expect(methods().slice(before).filter(method => ['turn/start', 'turn/interrupt', 'session/unload', 'session/detach', 'thread/resume'].includes(method))).toEqual([]);
+  expect(methods().slice(before).filter(method => ['turn/start', 'turn/interrupt', 'session/unload'].includes(method))).toEqual([]);
+  expect(server.claims()).toEqual([server.client.target('A')]);
   expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
 });
 
@@ -402,7 +408,7 @@ it('a live pending replay releases scoped answer uncertainty without another aut
   expect(server.replies).toHaveLength(1);
 });
 
-it('opening past the recent inactive limit detaches the oldest idle view instead of refusing', async () => {
+it('twelve open views retain navigation order and release only the previously displayed target', async () => {
   const ids = Array.from({ length: 12 }, (_, i) => `session-${i}`);
   server.snapshots = new Map(ids.map(id => [id, snapshot(id)]));
   server.workspaceHost.classifyLocations = async cwds => cwds.map(() => ({ authorized: true }));
@@ -412,7 +418,8 @@ it('opening past the recent inactive limit detaches the oldest idle view instead
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByLabelText('Session title').textContent).toBe('Session session-11');
   expect(methods().slice(before).filter(method => method === 'session/detach')).toEqual(['session/detach']);
-  expect(server.requests.filter(row => row.request.method === 'session/detach').at(-1)?.request.params).toMatchObject({ target: { session_id: 'session-1' } });
+  expect(server.requests.filter(row => row.request.method === 'session/detach').at(-1)?.request.params).toMatchObject({ target: { session_id: 'session-0' } });
+  expect(JSON.parse(localStorage.getItem('rustx-console-view-v3')!).openViews).toEqual(ids);
   expect(server.loaded.has('session-1')).toBe(true);
   expect(server.client.getSnapshot().views['session-1'].snapshot).toBeUndefined();
   expect(methods()).not.toContain('session/unload'); expect(methods()).not.toContain('turn/interrupt');
@@ -459,7 +466,7 @@ it('Close all views releases observed controllers without stopping their work', 
   const before = methods().length;
   fireEvent.click(screen.getByRole('button', { name: 'View options' }));
   await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Close all views' })));
-  expect(methods().slice(before)).toEqual(['session/detach', 'session/detach']);
+  expect(methods().slice(before)).toEqual(['session/detach']);
   expect(server.claims()).toEqual([]);
   expect(server.loaded.has('A')).toBe(true);
   expect(server.snapshots.get('A')!.attempt?.phase.type).toBe('running');

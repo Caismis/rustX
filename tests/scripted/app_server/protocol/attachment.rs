@@ -5,6 +5,53 @@ use crate::durable::JournalStore;
 use crate::durable::ObservationStore;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tool_provider_never_loads_or_keeps_an_incarnation_resident() {
+    bounded(async {
+        let f = Fixture::with_session_count(None, 1).await;
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let old = attach(&connection, &f, 0).await;
+        let provider = |enabled| Method::ThreadToolsProvide {
+            thread_id: old.conversation_id.clone(),
+            runtime_incarnation: old.runtime_incarnation,
+            enabled,
+        };
+        assert_eq!(
+            call(&connection, 1, provider(true)).await,
+            MethodResult::ThreadToolsProvided {}
+        );
+        call(
+            &connection,
+            2,
+            Method::SessionDetach {
+                target: old.clone(),
+            },
+        )
+        .await;
+        assert_eq!(connection.attachment_counts(), (0, 0));
+        f.manager.unload(&old.conversation_id).await.unwrap();
+        assert_eq!(
+            rejected(&connection, provider(true)).await,
+            ErrorData::StaleAttachment
+        );
+        assert_eq!(
+            f.manager.residency(&old.conversation_id),
+            super::super::ResidencyState::Unloaded
+        );
+        let fresh = attach(&connection, &f, 0).await;
+        assert_ne!(fresh.runtime_incarnation, old.runtime_incarnation);
+        assert_eq!(
+            rejected(&connection, provider(true)).await,
+            ErrorData::StaleAttachment
+        );
+        call(&connection, 3, provider(false)).await;
+        call(&connection, 4, Method::SessionDetach { target: fresh }).await;
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn detach_during_unloading_needs_no_operation_lease() {
     bounded(async {
         let f = Fixture::with_session_count(None, 1).await;

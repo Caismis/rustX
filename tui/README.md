@@ -140,7 +140,7 @@ pnpm --dir tui start --connect ws://127.0.0.1:8080 --token-file /private/user/so
 Every initialized trusted connection can use committed-delivery APIs (see `/files`).
 The same token file may contain an opaque capability or a host-issued HS256 JWT.
 
-Both modes use App Server protocol v83. `--config` and `--runtime-root` bind the owned
+Both modes use App Server protocol v108. `--config` and `--runtime-root` bind the owned
 local child process; they do not become Session settings. `--workspace` supplies
 the Session cwd and `--model` supplies explicit Session intent. Remote Workspace
 paths are absolute server paths. The TUI never parses authored configuration or
@@ -248,7 +248,7 @@ or adopts it.
 
 ```text
 bind stdio child or external WebSocket
-  -> initialize (App Server protocol v83)
+  -> initialize (App Server protocol v108)
   -> thread/start or choose a durable Session
   -> resolve the exact Session/node; begin thread/resume and editable connecting
        -> first explicit Send records session/submissionIntent
@@ -260,13 +260,13 @@ bind stdio child or external WebSocket
 ```
 
 `/new`, `/resume`, `/fork`, and `/tree` use App Server operations.
-Changing Sessions only changes client focus; other attachments and running
-Sessions remain live in the same server process. Returning to a Session reuses
-its projection when the attachment is still following the selected node. A
-broken observation is repaired from an authoritative checkpoint. The server supports one live
-node per Session: selecting another node uses **Switch to this branch**
-confirmation. Native retirement is internal to that switch. A/B Session focus
-changes never unload either runtime. Fork/branch editor
+The TUI releases the old display after a focus change and keeps each draft with
+its Conversation. Reopening establishes one observation of the selected node.
+The SDK can explicitly hold multiple displays. Calls for the same live branch
+share one attachment. A gap triggers a fresh checkpoint and subscription.
+The server supports one live node per Session. Selecting another node requires
+**Switch to this branch** confirmation. The server owns branch retirement,
+running work and idle unload. Fork/branch editor
 content remains transient until submitted. Tree and history pages have separate
 bounded continuations.
 

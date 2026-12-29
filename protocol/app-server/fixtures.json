@@ -1570,6 +1570,52 @@
   },
   {
     "jsonrpc": "2.0",
+    "id": "thread-provider",
+    "method": "thread/tools/provide",
+    "params": {
+      "threadId": "conv_00000000-0000-7000-8000-000000000001",
+      "runtimeIncarnation": "9007199254740993",
+      "enabled": true
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "thread-provider",
+    "result": {
+      "type": "thread_tools_provided"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "thread-statuses",
+    "method": "thread/status/read",
+    "params": {
+      "threadIds": [
+        "conv_00000000-0000-7000-8000-000000000001",
+        "conv_00000000-0000-7000-8000-000000000002"
+      ]
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "thread-statuses",
+    "result": {
+      "type": "thread_statuses",
+      "data": [
+        {
+          "threadId": "conv_00000000-0000-7000-8000-000000000001",
+          "status": {
+            "type": "idle"
+          },
+          "revision": "9007199254740993",
+          "runtimeIncarnation": "9007199254740993"
+        },
+        null
+      ]
+    }
+  },
+  {
+    "jsonrpc": "2.0",
     "id": "search-messages",
     "method": "session/searchMessages",
     "params": {
