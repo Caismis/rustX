@@ -479,6 +479,7 @@ fn capture_compaction_retirement(
     }
     let mut checkpoint_original_ordinals = BTreeSet::new();
     let mut membership_rows = Vec::new();
+    let mut retired_entry_ends = BTreeMap::new();
     let active = active_segments(segments);
     if base_frontier > 0 && !active.is_empty() {
         let (cte, mut params) = segments_cte(&active)?;
@@ -486,7 +487,7 @@ fn capture_compaction_retirement(
         params.push(Value::Integer(seq_to_i64(base_frontier)?));
         let sql = format!(
             "{cte}
-            SELECT m.message_ordinal, m.message_id
+            SELECT m.message_ordinal, m.message_id, seg.conv_key, m.id
             FROM seg
             CROSS JOIN main.entries m INDEXED BY entries_message_ordinal
               ON m.conversation_id = seg.conv_id
@@ -503,19 +504,26 @@ fn capture_compaction_retirement(
         })?;
         let rows = statement
             .query_map(params_from_iter(params), |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, u64>(3)?,
+                ))
             })
             .map_err(|error| {
                 sqlite_error(&error, format!("query compaction membership scan: {error}"))
             })?;
         for row in rows {
-            let (ordinal, msg_id) = row.map_err(|error| {
+            let (ordinal, msg_id, key, entry) = row.map_err(|error| {
                 sqlite_error(&error, format!("read compaction membership row: {error}"))
             })?;
             let ordinal = nonnegative(ordinal, "compaction membership ordinal")?;
             let is_active = checkpoint_original_ids.contains(&MessageId::new(msg_id));
             if is_active {
                 checkpoint_original_ordinals.insert(ordinal);
+            } else {
+                retired_entry_ends.insert(ConversationId::new(key), entry);
             }
             membership_rows.push((ordinal, is_active));
         }
@@ -533,6 +541,7 @@ fn capture_compaction_retirement(
             checkpoint_id,
             base_frontier,
             checkpoint_original_ids,
+            retired_entry_ends,
             checkpoint_original_ordinals,
             retired_partition,
         },
@@ -901,6 +910,7 @@ pub(super) fn read_history_tail(
 
 struct PhysicalBatchResult {
     examined_through: u64,
+    entries_examined: usize,
     records: Vec<PhysicalMessageRecord>,
     bytes_scanned: usize,
     truncated_by_bytes: bool,
@@ -935,6 +945,7 @@ fn scan_physical_batch(
         ])
         .map_err(|error| sqlite_error(&error, format!("query physical scan: {error}")))?;
     let mut examined_through = after_entry_id;
+    let mut entries_examined = 0_usize;
     let mut accumulated_bytes = 0_usize;
     let mut truncated_by_bytes = false;
     let mut records = Vec::new();
@@ -952,6 +963,7 @@ fn scan_physical_batch(
             .map_err(|error| sqlite_error(&error, format!("decode message ordinal: {error}")))?;
         let Some(ordinal) = ordinal else {
             examined_through = entry_id;
+            entries_examined = entries_examined.saturating_add(1);
             continue;
         };
         let message_ordinal = nonnegative(ordinal, "physical message ordinal")?;
@@ -983,6 +995,7 @@ fn scan_physical_batch(
         let programmatic_child_tool_ids = programmatic_child_tools(tx, &message)?;
         accumulated_bytes = accumulated_bytes.saturating_add(json.len());
         examined_through = entry_id;
+        entries_examined = entries_examined.saturating_add(1);
         records.push(PhysicalMessageRecord {
             source_conversation_id: conversation_id.clone(),
             entry_id,
@@ -995,6 +1008,7 @@ fn scan_physical_batch(
     }
     Ok(PhysicalBatchResult {
         examined_through,
+        entries_examined,
         records,
         bytes_scanned: accumulated_bytes,
         truncated_by_bytes,
@@ -1112,6 +1126,7 @@ impl SqliteConversationStore {
                     physical_frontier: frontier,
                     rewound: true,
                     records: Vec::new(),
+                    entries_examined: 0,
                     bytes_scanned: 0,
                     truncated_by_bytes: false,
                     has_more: false,
@@ -1126,6 +1141,7 @@ impl SqliteConversationStore {
                     physical_frontier: frontier,
                     rewound: false,
                     records: Vec::new(),
+                    entries_examined: 0,
                     bytes_scanned: 0,
                     truncated_by_bytes: false,
                     has_more: after_entry_id < effective_frontier,
@@ -1146,6 +1162,7 @@ impl SqliteConversationStore {
                 physical_frontier: frontier,
                 rewound: false,
                 records: batch.records,
+                entries_examined: batch.entries_examined,
                 bytes_scanned: batch.bytes_scanned,
                 truncated_by_bytes: batch.truncated_by_bytes,
                 has_more: batch.examined_through < effective_frontier,

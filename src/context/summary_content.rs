@@ -330,18 +330,34 @@ fn resolve_cue_ref(raw: &str, provenance: &SummaryCueProvenance) -> Option<Messa
     if trimmed.is_empty() {
         return None;
     }
-    let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
-    if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        let number = digits.parse::<u32>().ok()?;
-        return (number >= 1)
-            .then(|| provenance.chunk_refs.get(&number).cloned())
-            .flatten();
+    if let Some(digits) = trimmed.strip_prefix('#') {
+        if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            let number = digits.parse::<u32>().ok()?;
+            return (number >= 1)
+                .then(|| provenance.chunk_refs.get(&number).cloned())
+                .flatten();
+        }
+        return None;
     }
     let candidate = MessageId::new(trimmed);
-    provenance
+    let carried_match = provenance
         .carried_over_ids
         .contains(&candidate)
-        .then_some(candidate)
+        .then_some(candidate);
+    if trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        let chunk_match = trimmed
+            .parse::<u32>()
+            .ok()
+            .filter(|&number| number >= 1)
+            .and_then(|number| provenance.chunk_refs.get(&number).cloned());
+        return match (chunk_match, carried_match) {
+            (Some(chunk_id), Some(carried_id)) if chunk_id != carried_id => None,
+            (Some(chunk_id), _) => Some(chunk_id),
+            (None, Some(carried_id)) => Some(carried_id),
+            (None, None) => None,
+        };
+    }
+    carried_match
 }
 
 fn is_renderable_ref_id(id: &MessageId) -> bool {
@@ -744,5 +760,40 @@ mod tests {
             capped.validated_refs,
             BTreeSet::from([MessageId::new("msg_1")])
         );
+    }
+
+    #[test]
+    fn resolve_cue_ref_handles_all_digit_carried_over_id_ambiguity_and_reduce_step() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use super::{SummaryCueProvenance, resolve_cue_ref};
+        use crate::runtime::identity::MessageId;
+
+        let collision = SummaryCueProvenance {
+            chunk_refs: BTreeMap::from([(2, MessageId::new("msg_chunk_two"))]),
+            carried_over_ids: BTreeSet::from([MessageId::new("2")]),
+        };
+        assert_eq!(
+            resolve_cue_ref("#2", &collision),
+            Some(MessageId::new("msg_chunk_two"))
+        );
+        assert_eq!(resolve_cue_ref("2", &collision), None);
+
+        let agree = SummaryCueProvenance {
+            chunk_refs: BTreeMap::from([(2, MessageId::new("2"))]),
+            carried_over_ids: BTreeSet::from([MessageId::new("2")]),
+        };
+        assert_eq!(resolve_cue_ref("2", &agree), Some(MessageId::new("2")));
+
+        let reduce_only = SummaryCueProvenance {
+            chunk_refs: BTreeMap::new(),
+            carried_over_ids: BTreeSet::from([MessageId::new("2")]),
+        };
+        assert_eq!(
+            resolve_cue_ref("2", &reduce_only),
+            Some(MessageId::new("2"))
+        );
+        assert_eq!(resolve_cue_ref("#2", &reduce_only), None);
+        assert_eq!(resolve_cue_ref("#abc", &reduce_only), None);
     }
 }

@@ -751,18 +751,20 @@ partial and that `conversation_read` can inspect messages directly.
 The first page defaults to scope `retired` after compaction, `earlier` before
 compaction, or `all_visible` when `include_active` is `true`. It runs
 `QueryPolicy::Strict` (AND) with `RankingMode::RecencyWeightedBm25` using a
-30-day half-life (`RECENCY_HALF_LIFE_DAYS`). Only when strict matching returns
-zero unique messages does it relax to `QueryPolicy::Relaxed` (OR) with
+30-day half-life (`RECENCY_HALF_LIFE_DAYS`). Only a complete strict search with
+zero unique messages can relax to `QueryPolicy::Relaxed` (OR) with
 `RankingMode::StrictBm25`. Optional filters cover `role`, `before_ordinal`
 (clamped to `readable_end_ordinal + 1`), `since` and `until` (ISO dates
 `YYYY-MM-DD` mapped to UTC day bounds, or RFC 3339 timestamps), and `limit`
 from 1 to 20 (default 8).
 
-`SearchCursor` binds `conversation_id`, `query`, filters, `limit`,
+`SearchCursor` binds `conversation_id`, the trimmed query digest, filters, `limit`,
 `readable_end_ordinal`, `segments_digest`, `excluded_digest`, `scope`,
 `IndexRevision`, `relaxed`, `now_ms`, and `offset`. Continuation pages keep the
 first page's mode, `now_ms`, and `expected_revision`. Stale revisions or
-changed scopes return an explicit error.
+changed scopes return an explicit error. Both read and search cursors carry a
+keyed BLAKE3 tag. The key lives in the runtime process. After a restart,
+request a new first page.
 
 Response JSON is capped at 3,000 estimated tokens
 (`SEARCH_OUTPUT_TOKEN_BUDGET`). If the payload exceeds that limit, snippets
@@ -839,7 +841,9 @@ Prechecks obey these gates and budgets.
 
 `evaluate_precheck` never calls `catch_up_lineage` and never creates
 `index.sqlite`. `SearchIndexStore::precheck_terms` opens a deferred read-only
-snapshot and aborts in-flight SQLite work through `InterruptHandle` on
+snapshot. Each lineage segment must be indexed through its last retired
+original. An unindexed active tail does not block recall. The store aborts
+in-flight SQLite work through `InterruptHandle` on
 cancellation or deadline expiry. Any missing index, error, timeout, or
 cancellation returns `None` so the turn proceeds fail-open.
 

@@ -726,6 +726,7 @@ fn scope_before_limit_months_recency_and_frequencies() {
     scope.history.retirement = CompactionRetirement::Compacted {
         checkpoint_id: CheckpointId::new("cp1"),
         base_frontier: 3,
+        retired_entry_ends: BTreeMap::from([(conv("c1"), 3)]),
         checkpoint_original_ids: BTreeSet::new(),
         checkpoint_original_ordinals: active_through_base.clone(),
         retired_partition: RetiredPartition::NonContiguous {
@@ -830,6 +831,7 @@ fn scope_before_limit_months_recency_and_frequencies() {
     prefix_scope.history.retirement = CompactionRetirement::Compacted {
         checkpoint_id: CheckpointId::new("cp2"),
         base_frontier: 2,
+        retired_entry_ends: BTreeMap::from([(conv("c1"), 2)]),
         checkpoint_original_ids: BTreeSet::new(),
         checkpoint_original_ordinals: BTreeSet::new(),
         retired_partition: RetiredPartition::ContinuousPrefix {
@@ -1507,11 +1509,23 @@ fn concurrent_open_or_create_succeeds_across_eight_threads() {
         })
         .collect();
 
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !db_path.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "index was never published"
+        );
+        std::thread::yield_now();
+    }
+    let first_reader = SearchIndexStore::open_readonly(&db_path)
+        .expect("published index must be readable")
+        .current_revision()
+        .unwrap();
     let epochs: BTreeSet<String> = handles
         .into_iter()
         .map(|h| h.join().expect("join thread"))
         .collect();
-    assert_eq!(epochs.len(), 1, "all threads must observe one epoch");
+    assert_eq!(epochs, BTreeSet::from([first_reader.index_epoch]));
 }
 
 #[test]
@@ -1964,6 +1978,7 @@ fn seed_precheck_scope(dir: &TempDir) -> (SearchIndexStore, ConversationSearchSc
             retirement: CompactionRetirement::Compacted {
                 checkpoint_id: CheckpointId::new("cp1"),
                 base_frontier: 11,
+                retired_entry_ends: BTreeMap::from([(conv("anc"), 1), (conv("loc"), 11)]),
                 checkpoint_original_ids: BTreeSet::new(),
                 checkpoint_original_ordinals: BTreeSet::from([5]),
                 retired_partition: RetiredPartition::NonContiguous {
@@ -1981,6 +1996,36 @@ fn seed_precheck_scope(dir: &TempDir) -> (SearchIndexStore, ConversationSearchSc
         exclude_message_ids: vec![msg("m-s1-loc-4")],
     };
     (store, scope)
+}
+
+#[test]
+fn precheck_requires_all_retired_entries_but_not_the_active_tail() {
+    let dir = TempDir::new().unwrap();
+    let (store, mut scope) = seed_precheck_scope(&dir);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let lookup = |scope: &ConversationSearchScope| {
+        store
+            .precheck_terms(scope, &["rarealpha".to_owned()], 5, &cancel, None)
+            .unwrap()
+    };
+    scope.history.segments.last_mut().unwrap().entry_through = 12;
+    assert!(lookup(&scope).any_indexed);
+    let CompactionRetirement::Compacted {
+        retired_entry_ends, ..
+    } = &mut scope.history.retirement
+    else {
+        unreachable!()
+    };
+    retired_entry_ends.insert(conv("loc"), 12);
+    let partial = lookup(&scope);
+    assert!(!partial.any_indexed);
+    assert!(matches!(
+        partial.terms["rarealpha"],
+        PrecheckTermMatch::Matches {
+            message_count: 0,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -2138,4 +2183,102 @@ fn sqlite_interrupt_aborts_search_and_precheck_and_leaves_store_healthy() {
     store.clear_progress_handler_for_test();
     let page = store.search(&req).expect("post-cancel search");
     assert_eq!(page.total_unique_messages, 40);
+}
+
+#[test]
+fn precheck_terms_two_stage_handles_common_terms_and_rare_entity_under_budget() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).expect("open");
+
+    let common_words = [
+        "common_alpha",
+        "common_beta",
+        "common_gamma",
+        "common_delta",
+        "common_epsilon",
+        "common_zeta",
+        "common_eta",
+        "common_theta",
+        "common_iota",
+        "common_kappa",
+        "common_lambda",
+    ];
+    let common_sentence = common_words.join(" ");
+    let filler_unit = format!("{common_sentence} tool output payload details line. ");
+    let mut docs = Vec::with_capacity(1_500);
+    for i in 1..=1_500_u64 {
+        let mut text = filler_unit.repeat(15);
+        assert!(text.len() >= 2_500, "len was {}", text.len());
+        if i == 771 {
+            text.push_str(" target marker zxq_target_771 found");
+        }
+        let mut d = make_doc(
+            "s_perf",
+            "c_perf",
+            i,
+            1_700_000_000_000 + i64::try_from(i).unwrap(),
+            &text,
+        );
+        d.role = SearchMessageRole::Tool;
+        d.part_kind = DocumentPartKind::ToolResult;
+        d.message_id = msg(&format!("t_{i}"));
+        d.anchor_message_id = msg(&format!("t_{i}"));
+        docs.push(d);
+    }
+    apply_docs(&store, "s_perf", "c_perf", 0, 1_500, docs);
+
+    let mut terms: Vec<String> = common_words.iter().map(|s| (*s).to_owned()).collect();
+    terms.push("zxq_target_771".to_owned());
+    let mut scope = uncompacted_scope("s_perf", "c_perf", 1_500, 1_500);
+    scope.history.checkpoint_id = Some(CheckpointId::new("cp-perf"));
+    scope.history.retirement = CompactionRetirement::Compacted {
+        checkpoint_id: CheckpointId::new("cp-perf"),
+        base_frontier: 1_500,
+        retired_entry_ends: BTreeMap::from([(conv("c_perf"), 1_500)]),
+        checkpoint_original_ids: BTreeSet::new(),
+        checkpoint_original_ordinals: BTreeSet::new(),
+        retired_partition: RetiredPartition::ContinuousPrefix {
+            retired_before_ordinal: 1_501,
+        },
+    };
+    scope.retirement_filter = RetirementFilter::RetiredOnly;
+
+    let start = std::time::Instant::now();
+    let lookup = store
+        .precheck_terms(
+            &scope,
+            &terms,
+            5,
+            &tokio_util::sync::CancellationToken::new(),
+            Some(start + Duration::from_millis(50)),
+        )
+        .expect("precheck must finish well inside 50ms budget without cancellation");
+    let elapsed = start.elapsed();
+    eprintln!(
+        "PRECHECK_TWO_STAGE_1500_DOCS elapsed_ms={:.3}",
+        elapsed.as_secs_f64() * 1_000.0
+    );
+    assert!(
+        elapsed < Duration::from_millis(50),
+        "precheck took {elapsed:?}, expected < 50ms"
+    );
+    assert!(lookup.any_indexed);
+    for word in common_words {
+        assert_eq!(
+            lookup.terms.get(word),
+            Some(&PrecheckTermMatch::TooFrequent),
+            "expected {word} to be TooFrequent"
+        );
+    }
+    match lookup.terms.get("zxq_target_771") {
+        Some(PrecheckTermMatch::Matches {
+            message_count: 1,
+            candidates,
+        }) => {
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].message_id, msg("t_771"));
+            assert!(candidates[0].excerpt_text.contains("zxq_target_771"));
+        }
+        other => panic!("expected single rare hit for zxq_target_771, got {other:?}"),
+    }
 }

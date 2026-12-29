@@ -859,6 +859,34 @@ fn try_fit_single_with_neighbors(
     Ok(None)
 }
 
+fn apply_prefix_spills(
+    output: &mut ConversationReadOutput,
+    messages: &mut [RenderedHistoryMessage],
+    spilled_refs: &mut [Option<FileReference>],
+    kept_len: usize,
+    artifacts: &ArtifactStore,
+) -> Result<(), String> {
+    for idx in 0..kept_len {
+        if spilled_refs[idx].is_none() && messages[idx].content.len() > TOOL_BODY_SPILL_BYTES {
+            let mut sink = Vec::new();
+            spilled_refs[idx] = maybe_spill_tool(&mut messages[idx], artifacts, &mut sink)?;
+            if spilled_refs[idx].is_some() {
+                output.messages[idx]
+                    .artifact_refs
+                    .clone_from(&messages[idx].artifact_refs);
+            }
+        }
+        if let Some(ref spill) = spilled_refs[idx] {
+            output.notes.push(format!(
+                "Full tool body for {} saved as artifact {}.",
+                messages[idx].message_id,
+                spill.artifact_id.as_str()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn fit_message_prefix(
     output: &mut ConversationReadOutput,
     mut messages: Vec<RenderedHistoryMessage>,
@@ -871,47 +899,57 @@ fn fit_message_prefix(
     }
 
     let original_count = messages.len();
-    let mut kept: Vec<ConversationReadMessage> = Vec::new();
-    for message in &messages {
-        kept.push(ConversationReadMessage::from_rendered(message));
-    }
-    output.messages = kept;
+    let base_notes_len = output.notes.len();
+    let mut spilled_refs: Vec<Option<FileReference>> = vec![None; original_count];
+
+    output.messages = messages
+        .iter()
+        .map(ConversationReadMessage::from_rendered)
+        .collect();
     if reserve_cursor {
         output.next_cursor = Some(placeholder_cursor());
     }
-    if fits_token_budget(output, READ_OUTPUT_TOKEN_BUDGET)? {
-        output.next_cursor = None;
-        for message in &output.messages {
-            for artifact in &message.artifact_refs {
-                push_unique_ref(&mut attached, artifact.clone());
-            }
-        }
-        return Ok(attached);
-    }
 
-    while output.messages.len() > 1 {
-        output.messages.pop();
-        let omitted = original_count - output.messages.len();
-        let saved_notes = output.notes.len();
-        output.notes.push(format!(
-            "Omitted {omitted} trailing message(s) to fit the {READ_OUTPUT_TOKEN_BUDGET}-token response budget."
-        ));
-        let fits = fits_token_budget(output, READ_OUTPUT_TOKEN_BUDGET)?;
-        if fits {
-            output.next_cursor = None;
-            for message in &output.messages {
-                for artifact in &message.artifact_refs {
-                    push_unique_ref(&mut attached, artifact.clone());
-                }
-            }
-            return Ok(attached);
+    let mut kept_len = original_count;
+    while kept_len >= 1 {
+        output.messages.truncate(kept_len);
+        output.notes.truncate(base_notes_len);
+        if kept_len < original_count {
+            output.notes.push(format!(
+                "Omitted {} trailing message(s) to fit the {READ_OUTPUT_TOKEN_BUDGET}-token response budget.",
+                original_count - kept_len
+            ));
         }
-        output.notes.truncate(saved_notes);
+        if fits_token_budget(output, READ_OUTPUT_TOKEN_BUDGET)? {
+            apply_prefix_spills(
+                output,
+                &mut messages,
+                &mut spilled_refs,
+                kept_len,
+                artifacts,
+            )?;
+            if fits_token_budget(output, READ_OUTPUT_TOKEN_BUDGET)? {
+                output.next_cursor = None;
+                for message in &output.messages {
+                    for artifact in &message.artifact_refs {
+                        push_unique_ref(&mut attached, artifact.clone());
+                    }
+                }
+                return Ok(attached);
+            }
+        }
+        kept_len -= 1;
     }
 
     // Even a single message exceeded the budget: spill if Tool and slice UTF-8 content.
+    output.notes.truncate(base_notes_len);
     let mut first = messages.swap_remove(0);
-    let spilled_ref = maybe_spill_tool(&mut first, artifacts, &mut attached)?;
+    let spilled_ref = if let Some(existing) = spilled_refs[0].take() {
+        Some(existing)
+    } else {
+        maybe_spill_tool(&mut first, artifacts, &mut attached)?
+    };
+    output.messages.truncate(1);
     output.messages[0] = ConversationReadMessage::from_rendered(&first);
     if original_count > 1 {
         output.notes.push(format!(

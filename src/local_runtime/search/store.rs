@@ -168,9 +168,31 @@ impl SearchIndexStore {
         busy_timeout: Duration,
     ) -> Result<Self, SearchError> {
         ensure_private_parent(path)?;
+        if !path
+            .try_exists()
+            .map_err(|error| SearchError::TransientStorage(error.to_string()))?
+        {
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let staging = tempfile::NamedTempFile::new_in(parent)
+                .map_err(|error| SearchError::TransientStorage(error.to_string()))?
+                .into_temp_path();
+            // Close SQLite before publishing so the schema is checkpointed into the main file.
+            drop(Self::open_writer(&staging, busy_timeout)?);
+            match staging.persist_noclobber(path) {
+                Ok(()) => {}
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(SearchError::TransientStorage(error.to_string())),
+            }
+        }
         ensure_private_file(path)?;
+        Self::open_writer(path, busy_timeout)
+    }
 
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+    fn open_writer(path: &Path, busy_timeout: Duration) -> Result<Self, SearchError> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
         let mut connection = Connection::open_with_flags(path, flags)
             .map_err(|error| map_sqlite_error(&error, "open search index"))?;
         configure_busy_and_pragmas(&connection, busy_timeout, false)?;
@@ -347,7 +369,7 @@ impl SearchIndexStore {
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .map_err(|error| map_sqlite_error(&error, "begin lineage coverage snapshot"))?;
         let rev = read_revision(&tx)?;
-        lineage_coverage_tx(&tx, session_id, scope, &rev.index_epoch)
+        lineage_coverage_tx(&tx, session_id, scope, &rev.index_epoch, false)
     }
 
     /// Atomically applies a contiguous physical ingestion batch inside `BEGIN IMMEDIATE`.
@@ -988,8 +1010,9 @@ impl SearchIndexStore {
                 &scope.session_id,
                 &scope.history,
                 &revision.index_epoch,
+                scope.retirement_filter == RetirementFilter::RetiredOnly,
             )?;
-            if !coverage.any_indexed {
+            if !coverage.covered || !coverage.any_indexed {
                 let empty_terms = terms
                     .iter()
                     .map(|term| {
@@ -1011,47 +1034,18 @@ impl SearchIndexStore {
 
             let scope_enum = SearchScope::Conversation(Box::new(scope.clone()));
             let scope_sql = build_scope_sql(&scope_enum)?;
-            let mut results = BTreeMap::new();
-
-            for term in terms {
-                if let Some(cond) = &interrupt {
-                    cond.check()?;
-                }
-                if results.contains_key(term) {
-                    continue;
-                }
-                let Some(phrase) = compile_single_term(term)? else {
-                    results.insert(
-                        term.clone(),
-                        PrecheckTermMatch::Matches {
-                            message_count: 0,
-                            candidates: Vec::new(),
-                        },
-                    );
-                    continue;
-                };
-                let Some(ref scope_clause) = scope_sql else {
-                    results.insert(
-                        term.clone(),
-                        PrecheckTermMatch::Matches {
-                            message_count: 0,
-                            candidates: Vec::new(),
-                        },
-                    );
-                    continue;
-                };
-                let candidates =
-                    fetch_precheck_candidates(&tx, &phrase, scope_clause, fetch_limit_i64)?;
-                let entry = if candidates.len() > rare_max_messages {
-                    PrecheckTermMatch::TooFrequent
-                } else {
-                    PrecheckTermMatch::Matches {
-                        message_count: candidates.len(),
-                        candidates,
-                    }
-                };
-                results.insert(term.clone(), entry);
-            }
+            let results = if let Some(ref scope_clause) = scope_sql {
+                run_precheck_queries(
+                    &tx,
+                    scope_clause,
+                    terms,
+                    rare_max_messages,
+                    fetch_limit_i64,
+                    interrupt.as_ref(),
+                )?
+            } else {
+                empty_precheck_terms(terms)
+            };
 
             Ok(PrecheckTermLookup {
                 revision,
@@ -1271,6 +1265,7 @@ fn lineage_coverage_tx(
     session_id: &SessionId,
     scope: &ConversationHistoryScope,
     current_epoch: &str,
+    retired_only: bool,
 ) -> Result<LineageCoverage, SearchError> {
     if is_session_deleted(conn, session_id)? {
         return Ok(LineageCoverage {
@@ -1299,6 +1294,17 @@ fn lineage_coverage_tx(
     let mut covered = true;
     let mut any_indexed = false;
     for seg in active_segments {
+        let required_end = match &scope.retirement {
+            CompactionRetirement::Compacted {
+                retired_entry_ends, ..
+            } if retired_only => {
+                let Some(end) = retired_entry_ends.get(&seg.conversation_id) else {
+                    continue;
+                };
+                (*end).min(seg.entry_through)
+            }
+            _ => seg.entry_through,
+        };
         let row = stmt
             .query_row(
                 params![session_id.as_str(), seg.conversation_id.as_str()],
@@ -1312,7 +1318,7 @@ fn lineage_coverage_tx(
                 if examined_through > 0 {
                     any_indexed = true;
                 }
-                if examined_through < seg.entry_through {
+                if examined_through < required_end {
                     covered = false;
                 }
             }
@@ -1855,29 +1861,139 @@ fn bucket_by_month(
     Ok(buckets)
 }
 
-fn fetch_precheck_candidates(
-    conn: &Connection,
-    match_expr: &str,
-    scope_sql: &ScopeSql,
-    limit_i64: i64,
-) -> Result<Vec<PrecheckCandidateRow>, SearchError> {
-    let nonce = Uuid::new_v4().simple();
-    let start_marker = format!("{HIGHLIGHT_START_SENTINEL}{nonce}{HIGHLIGHT_END_SENTINEL}");
-    let end_marker = format!("{HIGHLIGHT_END_SENTINEL}{nonce}{HIGHLIGHT_START_SENTINEL}");
+fn empty_precheck_terms(terms: &[String]) -> BTreeMap<String, PrecheckTermMatch> {
+    let mut results = BTreeMap::new();
+    for term in terms {
+        results
+            .entry(term.clone())
+            .or_insert_with(|| PrecheckTermMatch::Matches {
+                message_count: 0,
+                candidates: Vec::new(),
+            });
+    }
+    results
+}
 
-    let mut params = scope_sql.params.clone();
-    let match_p = push_param(&mut params, Value::Text(match_expr.to_owned()));
-    let start_p = push_param(&mut params, Value::Text(start_marker.clone()));
-    let end_p = push_param(&mut params, Value::Text(end_marker.clone()));
-    let limit_p = push_param(&mut params, Value::Integer(limit_i64));
-
-    let cte_header = if scope_sql.cte_prefix.is_empty() {
-        "WITH ".to_owned()
+fn run_precheck_queries(
+    tx: &Connection,
+    scope_clause: &ScopeSql,
+    terms: &[String],
+    rare_max_messages: usize,
+    fetch_limit_i64: i64,
+    interrupt: Option<&InterruptCondition>,
+) -> Result<BTreeMap<String, PrecheckTermMatch>, SearchError> {
+    let cte_header = if scope_clause.cte_prefix.is_empty() {
+        String::new()
     } else {
-        format!("WITH {}, ", scope_sql.cte_prefix)
+        format!("WITH {} ", scope_clause.cte_prefix)
     };
+    let match_p = scope_clause.params.len() + 1;
+    let limit_p = scope_clause.params.len() + 2;
+    let df_join_sql = scope_clause.join_sql.strip_prefix("JOIN ").map_or_else(
+        || scope_clause.join_sql.clone(),
+        |rest| format!("CROSS JOIN {rest}"),
+    );
+    let df_sql = format!(
+        "{cte_header}SELECT DISTINCT d.session_id, d.source_conversation_id, d.entry_id
+         FROM documents_fts
+         CROSS JOIN documents d ON d.rowid = documents_fts.rowid
+         {df_join_sql}
+         WHERE documents_fts MATCH ?{match_p}
+           AND NOT EXISTS (SELECT 1 FROM deleted_sessions ds WHERE ds.session_id = d.session_id)
+           {where_sql}
+         LIMIT ?{limit_p}",
+        where_sql = scope_clause.where_sql,
+    );
+    let mut df_stmt = tx
+        .prepare(&df_sql)
+        .map_err(|error| map_sqlite_error(&error, "prepare precheck df probe"))?;
+    let mut df_params = scope_clause.params.clone();
+    let phrase_idx = df_params.len();
+    df_params.push(Value::Null);
+    df_params.push(Value::Integer(fetch_limit_i64));
+
+    let mut results = BTreeMap::new();
+    for term in terms {
+        if let Some(cond) = interrupt {
+            cond.check()?;
+        }
+        if results.contains_key(term) {
+            continue;
+        }
+        let Some(phrase) = compile_single_term(term)? else {
+            results.insert(
+                term.clone(),
+                PrecheckTermMatch::Matches {
+                    message_count: 0,
+                    candidates: Vec::new(),
+                },
+            );
+            continue;
+        };
+        df_params[phrase_idx] = Value::Text(phrase.clone());
+        let keys = probe_precheck_keys(&mut df_stmt, &df_params)?;
+        let entry = if keys.len() > rare_max_messages {
+            PrecheckTermMatch::TooFrequent
+        } else if keys.is_empty() {
+            PrecheckTermMatch::Matches {
+                message_count: 0,
+                candidates: Vec::new(),
+            }
+        } else {
+            let candidates = fetch_precheck_candidates_for_keys(tx, &phrase, &keys)?;
+            PrecheckTermMatch::Matches {
+                message_count: candidates.len(),
+                candidates,
+            }
+        };
+        results.insert(term.clone(), entry);
+    }
+    Ok(results)
+}
+
+fn probe_precheck_keys(
+    stmt: &mut rusqlite::Statement<'_>,
+    params: &[Value],
+) -> Result<Vec<(String, String, i64)>, SearchError> {
+    let rows = stmt
+        .query_map(params_from_iter(params.iter()), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(|error| map_sqlite_error(&error, "execute precheck df probe"))?;
+    let mut keys = Vec::new();
+    for row in rows {
+        keys.push(row.map_err(|error| map_sqlite_error(&error, "read precheck df key"))?);
+    }
+    Ok(keys)
+}
+
+fn build_precheck_candidates_query(
+    keys: &[(String, String, i64)],
+    match_expr: &str,
+    start_marker: &str,
+    end_marker: &str,
+) -> (String, Vec<Value>) {
+    let mut params = Vec::with_capacity(keys.len() * 3 + 3);
+    let mut values_sql = String::new();
+    for (idx, (session_id, conv_id, entry_id)) in keys.iter().enumerate() {
+        if idx > 0 {
+            values_sql.push_str(", ");
+        }
+        let s_p = push_param(&mut params, Value::Text(session_id.clone()));
+        let c_p = push_param(&mut params, Value::Text(conv_id.clone()));
+        let e_p = push_param(&mut params, Value::Integer(*entry_id));
+        let _ = write!(values_sql, "({s_p}, {c_p}, {e_p})");
+    }
+    let match_p = push_param(&mut params, Value::Text(match_expr.to_owned()));
+    let start_p = push_param(&mut params, Value::Text(start_marker.to_owned()));
+    let end_p = push_param(&mut params, Value::Text(end_marker.to_owned()));
     let sql = format!(
-        "{cte_header}scoped_matches AS (
+        "WITH target_msgs(session_id, source_conversation_id, entry_id) AS (VALUES {values_sql}),
+        scoped_matches AS (
             SELECT
                 d.rowid AS doc_rowid,
                 d.session_id,
@@ -1892,11 +2008,11 @@ fn fetch_precheck_candidates(
                 bm25(documents_fts) AS rank_score,
                 highlight(documents_fts, 0, {start_p}, {end_p}) AS marked_text
             FROM documents_fts
-            JOIN documents d ON d.rowid = documents_fts.rowid
-            {join_sql}
+            CROSS JOIN documents d ON d.rowid = documents_fts.rowid
             WHERE documents_fts MATCH {match_p}
-              AND NOT EXISTS (SELECT 1 FROM deleted_sessions ds WHERE ds.session_id = d.session_id)
-              {where_sql}
+              AND (d.session_id, d.source_conversation_id, d.entry_id) IN (
+                  SELECT session_id, source_conversation_id, entry_id FROM target_msgs
+              )
         ),
         deduped AS (
             SELECT *,
@@ -1911,11 +2027,21 @@ fn fetch_precheck_candidates(
             message_ordinal, role, tool_name, marked_text
         FROM deduped
         WHERE rn = 1
-        ORDER BY rank_score ASC, committed_at_ms DESC, message_ordinal DESC, session_id ASC, source_conversation_id ASC, entry_id ASC
-        LIMIT {limit_p}",
-        join_sql = scope_sql.join_sql,
-        where_sql = scope_sql.where_sql,
+        ORDER BY rank_score ASC, committed_at_ms DESC, message_ordinal DESC, session_id ASC, source_conversation_id ASC, entry_id ASC"
     );
+    (sql, params)
+}
+
+fn fetch_precheck_candidates_for_keys(
+    conn: &Connection,
+    match_expr: &str,
+    keys: &[(String, String, i64)],
+) -> Result<Vec<PrecheckCandidateRow>, SearchError> {
+    let nonce = Uuid::new_v4().simple();
+    let start_marker = format!("{HIGHLIGHT_START_SENTINEL}{nonce}{HIGHLIGHT_END_SENTINEL}");
+    let end_marker = format!("{HIGHLIGHT_END_SENTINEL}{nonce}{HIGHLIGHT_START_SENTINEL}");
+    let (sql, params) =
+        build_precheck_candidates_query(keys, match_expr, &start_marker, &end_marker);
 
     let mut stmt = conn
         .prepare(&sql)

@@ -28,7 +28,7 @@ use tempfile::TempDir;
 use crate::capabilities::selection::SourceExposure;
 use crate::context::tokens::bytes_to_tokens;
 use crate::local_runtime::configuration::SessionConfigInput;
-use crate::local_runtime::search::SessionSearchBackend;
+use crate::local_runtime::search::{CatchUpBudget, CatchUpStatus, SessionSearchBackend};
 use crate::local_runtime::session::{SessionPersistentState, SessionSnapshot};
 use crate::local_runtime::session_controller::SessionController;
 use crate::runtime::CancellationSignal as RuntimeSignal;
@@ -116,7 +116,7 @@ fn failed_tool_msg(id: &str, assistant_id: &str, error: &str) -> MessageBlock {
 
 struct RealHarness {
     _dir: TempDir,
-    _controller: SessionController,
+    controller: SessionController,
     db_path: PathBuf,
     session: SessionSnapshot,
     store: Arc<SqliteConversationStore>,
@@ -158,7 +158,7 @@ impl RealHarness {
         .expect("tool output");
         Self {
             _dir: dir,
-            _controller: controller,
+            controller,
             db_path,
             session,
             store,
@@ -168,6 +168,16 @@ impl RealHarness {
             tool_output,
             environment: ToolEnvironment::new(),
         }
+    }
+
+    fn prime_index(&self) {
+        let scope = self.store.capture_history_scope().unwrap();
+        let outcome = self
+            .controller
+            .search_index()
+            .catch_up_lineage(&self.session.id, &scope, CatchUpBudget::default())
+            .unwrap();
+        assert_eq!(outcome.status, CatchUpStatus::Complete, "{outcome:?}");
     }
 
     fn append(&self, message: &MessageBlock) {
@@ -324,11 +334,18 @@ fn assert_within_budget(value: &Value) {
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FakeStrictMode {
+    Normal,
+    Empty,
+}
+
 struct FakeBackendState {
     requests: Vec<ScopedConversationSearchRequest>,
     catch_up_status: SearchCatchUpStatus,
     covered: bool,
     stale_on_search: bool,
+    strict_mode: FakeStrictMode,
     pages: Vec<ScopedConversationSearchHit>,
     relaxed_applied: bool,
     revision: Option<IndexRevision>,
@@ -394,6 +411,16 @@ impl ConversationSearchBackend for FakeBackend {
                     index_epoch: "ep1".to_owned(),
                     revision: rev.revision + 1,
                 },
+            });
+        }
+        if state.strict_mode == FakeStrictMode::Empty && request.policy == QueryPolicy::Strict {
+            return Ok(ScopedConversationSearchPage {
+                revision: rev,
+                total_unique_messages: 0,
+                by_month: BTreeMap::new(),
+                relaxed_applied: false,
+                hits: Vec::new(),
+                has_more: false,
             });
         }
         let total = state.pages.len() as u64;
@@ -525,6 +552,7 @@ async fn search_ids(
 async fn strict_recency_relaxed_bm25_phrases_or_and_filters_end_to_end() {
     let harness = RealHarness::new().await;
     seed_search_corpus(&harness);
+    harness.prime_index();
     let recall = harness.recall_ctx(
         Some(harness.backend.clone()),
         TurnHistoryExclusion {
@@ -616,7 +644,7 @@ fn synthetic_hit(conv_id: &ConversationId, ordinal: u64) -> ScopedConversationSe
         source_conversation_id: conv_id.clone(),
         entry_id: ordinal,
         message_ordinal: ordinal,
-        message_id: MessageId::new(format!("h{ordinal}")),
+        message_id: MessageId::new(format!("h{ordinal}-{}", "m".repeat(520))),
         anchor_message_id: MessageId::new(format!("h{ordinal}")),
         committed_at_ms: 1_700_000_000_000 + i64::try_from(ordinal).unwrap() * 1_000,
         role: SearchMessageRole::User,
@@ -641,10 +669,15 @@ async fn never_relaxes_on_later_page_and_trims_to_budget_without_dropping_hits()
     let hits: Vec<ScopedConversationSearchHit> = (1..=18)
         .map(|i| synthetic_hit(&harness.session.active_conversation_id, i))
         .collect();
+    let expected: Vec<String> = hits
+        .iter()
+        .map(|h| h.message_id.as_str().to_owned())
+        .collect();
     let fake = FakeBackend::new(FakeBackendState {
         catch_up_status: SearchCatchUpStatus::Complete,
         covered: true,
         stale_on_search: false,
+        strict_mode: FakeStrictMode::Normal,
         pages: hits,
         relaxed_applied: false,
         revision: Some(IndexRevision {
@@ -674,7 +707,6 @@ async fn never_relaxes_on_later_page_and_trims_to_budget_without_dropping_hits()
             break;
         }
     }
-    let expected: Vec<String> = (1..=18).map(|i| format!("h{i}")).collect();
     assert_eq!(collected, expected);
 
     let requests = fake.state.lock().unwrap().requests.clone();
@@ -723,13 +755,104 @@ async fn never_relaxes_on_later_page_and_trims_to_budget_without_dropping_hits()
 }
 
 #[tokio::test]
-async fn incomplete_coverage_and_relaxed_later_page_preserve_contracts() {
+async fn incomplete_coverage_never_relaxes_on_first_page() {
     let harness = RealHarness::new().await;
     harness.append(&user_msg("seed", "seed message", Utc::now()));
     let fake = FakeBackend::new(FakeBackendState {
         catch_up_status: SearchCatchUpStatus::TimedOut,
         covered: false,
         stale_on_search: false,
+        strict_mode: FakeStrictMode::Empty,
+        pages: vec![ScopedConversationSearchHit {
+            source_conversation_id: harness.session.active_conversation_id.clone(),
+            entry_id: 1,
+            message_ordinal: 1,
+            message_id: MessageId::new("r1"),
+            anchor_message_id: MessageId::new("r1"),
+            committed_at_ms: 1_700_000_000_000,
+            role: SearchMessageRole::User,
+            part_kind: DocumentPartKind::Text,
+            part_index: 0,
+            tool_name: None,
+            tool_id: None,
+            tool_call_id: None,
+            tool_occurrence: None,
+            score: 1.0,
+            excerpt: SearchExcerpt {
+                text: "relaxed should not run".to_owned(),
+                highlights: Vec::new(),
+            },
+        }],
+        relaxed_applied: true,
+        revision: Some(IndexRevision {
+            index_epoch: "ep2".to_owned(),
+            revision: 3,
+        }),
+        requests: Vec::new(),
+    });
+    let recall = harness.recall_ctx(
+        Some(fake.clone()),
+        TurnHistoryExclusion::default(),
+        SourceExposure::CodeMode,
+    );
+    let p1 = json_payload(
+        &harness
+            .call(json!({"query": "a b", "limit": 1}), Some(recall))
+            .await,
+    );
+    assert_eq!(p1["incomplete"], true);
+    assert_eq!(p1["relaxed"], false);
+    assert_eq!(p1["hits"], json!([]));
+    let notes = p1["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(notes.contains("partial") && notes.contains("not exhaustive"));
+    assert!(notes.contains("tools.conversation_read") && notes.contains("codemode"));
+    let requests = fake.state.lock().unwrap().requests.clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].policy, QueryPolicy::Strict);
+
+    // Real SQLite regression: 270 entries where entry 1 matches only "alpha" and entry 270
+    // matches "alpha beta". Catch-up stops at 256, so search must NOT relax to OR.
+    let real = RealHarness::new().await;
+    let now = Utc::now();
+    real.append(&user_msg("e1", "only alpha here", now));
+    for i in 2..270_usize {
+        real.append(&user_msg(
+            &format!("e{i}"),
+            &format!("filler entry {i}"),
+            now,
+        ));
+    }
+    real.append(&user_msg("e270", "alpha beta target", now));
+    let real_recall = real.recall_ctx(
+        Some(real.backend.clone()),
+        TurnHistoryExclusion::default(),
+        SourceExposure::Direct,
+    );
+    let real_page = json_payload(
+        &real
+            .call(json!({"query": "alpha beta"}), Some(real_recall))
+            .await,
+    );
+    assert_eq!(real_page["incomplete"], true);
+    assert_eq!(real_page["relaxed"], false);
+    assert_eq!(real_page["hits"], json!([]));
+}
+
+#[tokio::test]
+async fn relaxed_later_page_preserves_mode_and_strict_bm25() {
+    let harness = RealHarness::new().await;
+    harness.append(&user_msg("seed", "seed message", Utc::now()));
+    let fake = FakeBackend::new(FakeBackendState {
+        catch_up_status: SearchCatchUpStatus::Complete,
+        covered: true,
+        stale_on_search: false,
+        strict_mode: FakeStrictMode::Empty,
         pages: vec![
             ScopedConversationSearchHit {
                 source_conversation_id: harness.session.active_conversation_id.clone(),
@@ -789,17 +912,8 @@ async fn incomplete_coverage_and_relaxed_later_page_preserve_contracts() {
             .call(json!({"query": "a b", "limit": 1}), Some(recall.clone()))
             .await,
     );
-    assert_eq!(p1["incomplete"], true);
+    assert_eq!(p1["incomplete"], false);
     assert_eq!(p1["relaxed"], true);
-    let notes = p1["notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|n| n.as_str().unwrap())
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(notes.contains("partial") && notes.contains("not exhaustive"));
-    assert!(notes.contains("tools.conversation_read") && notes.contains("codemode"));
 
     let c1 = p1["next_cursor"].as_str().unwrap().to_owned();
     let p2 = json_payload(
@@ -812,8 +926,127 @@ async fn incomplete_coverage_and_relaxed_later_page_preserve_contracts() {
     );
     assert_eq!(p2["hits"][0]["message_id"], "r2");
     let requests = fake.state.lock().unwrap().requests.clone();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     assert_eq!(requests[0].policy, QueryPolicy::Strict);
-    assert_eq!(requests[1].policy, QueryPolicy::RelaxedOnly);
-    assert_eq!(requests[1].ranking, RankingMode::StrictBm25);
+    assert_eq!(requests[1].policy, QueryPolicy::Relaxed);
+    assert_eq!(requests[2].policy, QueryPolicy::RelaxedOnly);
+    assert_eq!(requests[2].ranking, RankingMode::StrictBm25);
+}
+
+#[tokio::test]
+async fn tampered_search_cursor_is_rejected() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let harness = RealHarness::new().await;
+    let now = Utc::now();
+    for i in 1..=3_usize {
+        harness.append(&user_msg(&format!("m{i}"), "cobalt search term", now));
+    }
+    harness.prime_index();
+    let recall = harness.recall_ctx(
+        Some(harness.backend.clone()),
+        TurnHistoryExclusion::default(),
+        SourceExposure::Direct,
+    );
+    let p1 = json_payload(
+        &harness
+            .call(json!({"query": "cobalt", "limit": 1}), Some(recall.clone()))
+            .await,
+    );
+    let cursor = p1["next_cursor"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected next_cursor in {p1}"));
+    let (payload_b64, mac_b64) = cursor.split_once('.').expect("signed cursor format");
+    let mut payload: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_b64).expect("decode"))
+            .expect("json");
+
+    // Flip `relaxed: false -> true` keeping original MAC.
+    payload["relaxed"] = Value::Bool(true);
+    let flipped = format!(
+        "{}.{mac_b64}",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap())
+    );
+    // Modify `offset` keeping original MAC.
+    payload["relaxed"] = Value::Bool(false);
+    payload["offset"] = Value::from(2);
+    let bad_offset = format!(
+        "{}.{mac_b64}",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap())
+    );
+    let truncated_sig = format!("{payload_b64}.{}", &mac_b64[..mac_b64.len() - 2]);
+    let unsigned = payload_b64.to_owned();
+
+    for tampered in [flipped, bad_offset, truncated_sig, unsigned] {
+        let res = harness
+            .call(
+                json!({"query": "cobalt", "limit": 1, "cursor": tampered}),
+                Some(recall.clone()),
+            )
+            .await;
+        let ToolExecutionStatus::Failed { error } = res.status else {
+            panic!("expected tampered cursor rejection");
+        };
+        assert!(
+            error.contains("invalid conversation_search cursor"),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn long_query_and_tool_name_leave_room_for_continuation() {
+    let harness = RealHarness::new().await;
+    harness.append(&user_msg("seed", "seed message", Utc::now()));
+    let mut hit = synthetic_hit(&harness.session.active_conversation_id, 1);
+    hit.tool_name = Some("x".repeat(13_000));
+    let fake = FakeBackend::new(FakeBackendState {
+        catch_up_status: SearchCatchUpStatus::Complete,
+        covered: true,
+        stale_on_search: false,
+        strict_mode: FakeStrictMode::Normal,
+        pages: vec![
+            hit,
+            synthetic_hit(&harness.session.active_conversation_id, 2),
+        ],
+        relaxed_applied: false,
+        revision: Some(IndexRevision {
+            index_epoch: "ep3".to_owned(),
+            revision: 1,
+        }),
+        requests: Vec::new(),
+    });
+    let recall = harness.recall_ctx(
+        Some(fake),
+        TurnHistoryExclusion::default(),
+        SourceExposure::Direct,
+    );
+    let query = "x".repeat(1024);
+    let payload = json_payload(
+        &harness
+            .call(json!({"query": query, "limit": 1}), Some(recall.clone()))
+            .await,
+    );
+    let cursor = payload["next_cursor"].as_str().expect("continuation");
+    let next = json_payload(
+        &harness
+            .call(
+                json!({"query": query, "limit": 1, "cursor": cursor}),
+                Some(recall),
+            )
+            .await,
+    );
+    assert_ne!(
+        next["hits"][0]["message_id"],
+        payload["hits"][0]["message_id"]
+    );
+    assert_within_budget(&next);
+    assert_within_budget(&payload);
+    let tool_name = payload["hits"][0]["tool_name"].as_str().unwrap();
+    assert!(
+        tool_name.chars().count() <= 128,
+        "tool_name len was {}",
+        tool_name.chars().count()
+    );
 }

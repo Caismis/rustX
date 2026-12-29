@@ -1804,3 +1804,74 @@ async fn session_search_backend_binds_session_and_bridges_cancellation() {
         Err(ConversationSearchBackendError::Cancelled)
     );
 }
+
+#[tokio::test]
+async fn catch_up_lineage_charges_journal_only_rows_against_max_entries() {
+    let root = TempDir::new().expect("tempdir");
+    let controller = SessionController::open(root.path()).expect("open");
+    let session = controller
+        .create_session(settings(root.path()))
+        .await
+        .expect("create session")
+        .session;
+    let db_path = controller.catalog.lock().await.database_path(&session.id);
+    let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &db_path)
+        .expect("open store");
+    store.initialize(&[]).expect("init store");
+
+    // 10 rounds of (250 journal-only events + 1 canonical message) = 2,510 physical rows.
+    for round in 0..10_usize {
+        for j in 0..250_usize {
+            let attempt = AttemptId::new(format!("att-gap-{round}-{j}"));
+            store
+                .append_event(test_envelope(
+                    &session.active_conversation_id,
+                    &format!("evt-gap-{round}-{j}"),
+                    Some(attempt.clone()),
+                    RuntimeEvent::AttemptCancelled {
+                        attempt_id: attempt,
+                        reason: rustx_types::runtime::types::CancellationReason::UserRequested,
+                    },
+                ))
+                .expect("append journal gap");
+        }
+        store
+            .append_canonical(&user_msg(
+                &format!("msg-round-{round}"),
+                &format!("canonical round {round}"),
+            ))
+            .expect("append canonical");
+    }
+
+    let scope = store.capture_history_scope().expect("capture scope");
+    assert_eq!(scope.readable_end_entry, 2_510);
+
+    let index = controller.search_index();
+    let outcome = index
+        .catch_up_lineage(
+            &session.id,
+            &scope,
+            CatchUpBudget {
+                max_entries: 256,
+                max_bytes: 16 * 1024 * 1024,
+                max_duration: Duration::from_secs(5),
+            },
+        )
+        .expect("catch up");
+    assert_eq!(outcome.status, CatchUpStatus::BudgetExhausted);
+    assert_eq!(outcome.entries_scanned, 256);
+
+    let search_store = SearchIndexStore::open_readonly(index.index_path()).expect("open readonly");
+    let cursor = search_store
+        .cursor_state(&session.id, &session.active_conversation_id)
+        .expect("cursor")
+        .expect("cursor present");
+    assert_eq!(cursor.examined_through, 256);
+    assert!(cursor.examined_through < scope.readable_end_entry);
+    assert!(
+        !index
+            .is_lineage_covered(&session.id, &scope)
+            .expect("coverage")
+            .covered
+    );
+}

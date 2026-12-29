@@ -41,6 +41,8 @@ pub enum CompactionRetirement {
         /// Active original `MessageId`s explicitly referenced as `CheckpointMessage::Original`
         /// in the head checkpoint.
         checkpoint_original_ids: BTreeSet<MessageId>,
+        /// Last retired canonical entry per physical conversation, excluding active tails.
+        retired_entry_ends: BTreeMap<ConversationId, u64>,
         /// Ordinals of those checkpoint originals (`<= base_frontier`).
         checkpoint_original_ordinals: BTreeSet<u64>,
         retired_partition: RetiredPartition,
@@ -290,6 +292,8 @@ pub struct PhysicalMessageScanPage {
     /// True when `after_entry_id > physical_frontier` (e.g., store rewound / lost tail).
     pub rewound: bool,
     pub records: Vec<PhysicalMessageRecord>,
+    /// Number of physical `main.entries` rows examined (including journal-only rows).
+    pub entries_examined: usize,
     /// Total JSON payload bytes decoded across `records`.
     pub bytes_scanned: usize,
     /// True when scanning stopped early because adding the next message would exceed `max_bytes`.

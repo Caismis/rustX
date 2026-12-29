@@ -40,7 +40,6 @@ pub const PRECHECK_BUDGET_MS: u64 = 50;
 
 const POINTERS_OPEN_TAG: &str = "<conversation-recall-pointers>";
 const POINTERS_CLOSE_TAG: &str = "</conversation-recall-pointers>";
-const ESCAPED_POINTERS_CLOSE_TAG: &str = r"<\/conversation-recall-pointers>";
 const SNIPPET_CHAR_STEPS: [usize; 6] = [120, 100, 80, 60, 40, 20];
 const ELLIPSIS: char = '…';
 
@@ -257,6 +256,12 @@ const CHINESE_STOPWORDS: &[&str] = &[
     "处理",
     "实现",
     "优化",
+    "讨论",
+];
+
+const CHINESE_FUNCTION_CHARS: &[char] = &[
+    '的', '了', '着', '过', '呢', '吗', '吧', '啊', '是', '在', '有', '个', '把', '被', '给', '让',
+    '和', '与', '或', '也', '都', '就', '还', '很', '太', '挺', '去', '来', '到', '对', '从', '向',
 ];
 
 /// Classification of one extracted precheck term.
@@ -367,9 +372,13 @@ pub fn extract_precheck_query(input_text: &str) -> ExtractedPrecheckQuery {
     rest = mask_and_collect(&rest, &mut collector, find_filenames);
     rest = mask_and_collect(&rest, &mut collector, find_error_and_hex_codes);
     rest = mask_and_collect(&rest, &mut collector, find_versions);
-    rest = mask_and_collect(&rest, &mut collector, find_compound_identifiers);
+    let mut deferred_compound_words = Vec::new();
+    rest = mask_and_collect_classified(&rest, &mut collector, &mut deferred_compound_words);
     rest = mask_and_collect(&rest, &mut collector, find_numbers);
 
+    for word in deferred_compound_words {
+        collector.push(&word, ExtractedTermKind::Word);
+    }
     for word in find_ascii_words(&rest) {
         let lower = word.to_ascii_lowercase();
         if !ENGLISH_STOPWORDS.contains(&lower.as_str()) {
@@ -377,9 +386,7 @@ pub fn extract_precheck_query(input_text: &str) -> ExtractedPrecheckQuery {
         }
     }
     for word in find_han_terms(&rest) {
-        if !CHINESE_STOPWORDS.contains(&word.as_str()) {
-            collector.push(&word, ExtractedTermKind::Word);
-        }
+        collector.push(&word, ExtractedTermKind::Word);
     }
 
     ExtractedPrecheckQuery {
@@ -615,43 +622,25 @@ fn format_pointer_block(
 }
 
 fn sanitize_excerpt(raw: &str) -> String {
-    let mut collapsed = String::with_capacity(raw.len());
+    let mut out = String::with_capacity(raw.len());
     let mut pending_space = false;
     for ch in raw.chars() {
         if ch.is_control() || ch.is_whitespace() {
-            if !collapsed.is_empty() {
+            if !out.is_empty() {
                 pending_space = true;
             }
             continue;
         }
         if pending_space {
-            collapsed.push(' ');
+            out.push(' ');
             pending_space = false;
         }
-        collapsed.push(ch);
-    }
-    escape_close_tag_case_insensitive(&collapsed)
-}
-
-fn escape_close_tag_case_insensitive(text: &str) -> String {
-    let tag_len = POINTERS_CLOSE_TAG.len();
-    let bytes = text.as_bytes();
-    if bytes.len() < tag_len {
-        return text.to_owned();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if index + tag_len <= bytes.len()
-            && bytes[index..index + tag_len].eq_ignore_ascii_case(POINTERS_CLOSE_TAG.as_bytes())
-        {
-            out.push_str(ESCAPED_POINTERS_CLOSE_TAG);
-            index += tag_len;
-            continue;
+        match ch {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(ch),
         }
-        let ch = text[index..].chars().next().expect("valid utf-8 boundary");
-        out.push(ch);
-        index += ch.len_utf8();
     }
     out
 }
@@ -781,6 +770,33 @@ fn is_han_char(ch: char) -> bool {
     )
 }
 
+fn mask_and_collect_classified(
+    text: &str,
+    collector: &mut TermCollector,
+    deferred_words: &mut Vec<String>,
+) -> String {
+    let spans = find_compound_identifiers(text);
+    if spans.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (start, end, kind) in spans {
+        if start < cursor || end <= start || end > text.len() {
+            continue;
+        }
+        match kind {
+            ExtractedTermKind::Entity => collector.push(&text[start..end], kind),
+            ExtractedTermKind::Word => deferred_words.push(text[start..end].to_owned()),
+        }
+        out.push_str(&text[cursor..start]);
+        out.push(' ');
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
 fn find_task_or_ref_ids(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
@@ -793,7 +809,7 @@ fn find_task_or_ref_ids(text: &str) -> Vec<(usize, usize)> {
             while end < bytes.len() && bytes[end].is_ascii_digit() {
                 end += 1;
             }
-            if end > idx + 1 && (end == bytes.len() || !is_ascii_word_byte(bytes[end])) {
+            if end - (idx + 1) >= 3 && (end == bytes.len() || !is_ascii_word_byte(bytes[end])) {
                 spans.push((idx, end));
                 idx = end;
                 continue;
@@ -1058,7 +1074,7 @@ fn find_versions(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-fn find_compound_identifiers(text: &str) -> Vec<(usize, usize)> {
+fn find_compound_identifiers(text: &str) -> Vec<(usize, usize, ExtractedTermKind)> {
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
     let mut idx = 0;
@@ -1079,22 +1095,40 @@ fn find_compound_identifiers(text: &str) -> Vec<(usize, usize)> {
         while trim_end > start && matches!(bytes[trim_end - 1], b'-' | b'_') {
             trim_end -= 1;
         }
-        if start < trim_end && bytes[start].is_ascii_alphabetic() {
-            let token = &bytes[start..trim_end];
-            let is_snake_or_kebab = (token.contains(&b'_') || token.contains(&b'-'))
-                && token
-                    .split(|&b| b == b'_' || b == b'-')
-                    .all(|part| !part.is_empty() && part.iter().all(u8::is_ascii_alphanumeric));
-            let is_camel_or_pascal = token.iter().all(u8::is_ascii_alphanumeric)
-                && token.iter().any(u8::is_ascii_lowercase)
-                && token[1..].iter().any(u8::is_ascii_uppercase);
-            if is_snake_or_kebab || is_camel_or_pascal {
-                spans.push((start, trim_end));
-            }
+        if start < trim_end
+            && bytes[start].is_ascii_alphabetic()
+            && let Some(kind) = classify_compound_identifier(&bytes[start..trim_end])
+        {
+            spans.push((start, trim_end, kind));
         }
         idx = end;
     }
     spans
+}
+
+fn classify_compound_identifier(token: &[u8]) -> Option<ExtractedTermKind> {
+    let hyphen_count = token
+        .iter()
+        .fold(0_usize, |acc, &b| acc + usize::from(b == b'-'));
+    let has_underscore = token.contains(&b'_');
+    let is_snake_or_kebab = (has_underscore || hyphen_count > 0)
+        && token
+            .split(|&b| b == b'_' || b == b'-')
+            .all(|part| !part.is_empty() && part.iter().all(u8::is_ascii_alphanumeric));
+    let is_camel_or_pascal = token.iter().all(u8::is_ascii_alphanumeric)
+        && token.iter().any(u8::is_ascii_lowercase)
+        && token[1..].iter().any(u8::is_ascii_uppercase);
+    if !is_snake_or_kebab && !is_camel_or_pascal {
+        return None;
+    }
+    let is_single_hyphen_lower_prose = !has_underscore
+        && hyphen_count == 1
+        && token.iter().all(|&b| b == b'-' || b.is_ascii_lowercase());
+    Some(if is_single_hyphen_lower_prose {
+        ExtractedTermKind::Word
+    } else {
+        ExtractedTermKind::Entity
+    })
 }
 
 fn find_numbers(text: &str) -> Vec<(usize, usize)> {
@@ -1157,14 +1191,44 @@ fn find_han_terms(text: &str) -> Vec<String> {
 }
 
 fn flush_han_run(run: &[char], out: &mut Vec<String>) {
-    if run.len() < 2 {
+    let mut idx = 0;
+    let mut seg_start = 0;
+    while idx < run.len() {
+        let skip = longest_stripped_han_prefix(&run[idx..]);
+        if skip > 0 {
+            emit_clean_han_subrun(&run[seg_start..idx], out);
+            idx += skip;
+            seg_start = idx;
+        } else {
+            idx += 1;
+        }
+    }
+    emit_clean_han_subrun(&run[seg_start..], out);
+}
+
+fn longest_stripped_han_prefix(run: &[char]) -> usize {
+    let mut best = 0;
+    for phrase in CHINESE_RECALL_CUES.iter().chain(CHINESE_STOPWORDS.iter()) {
+        let len = phrase.chars().count();
+        if len > best && len <= run.len() && phrase.chars().eq(run[..len].iter().copied()) {
+            best = len;
+        }
+    }
+    if best == 0 && CHINESE_FUNCTION_CHARS.contains(&run[0]) {
+        return 1;
+    }
+    best
+}
+
+fn emit_clean_han_subrun(subrun: &[char], out: &mut Vec<String>) {
+    if subrun.len() < 2 {
         return;
     }
-    if run.len() <= 4 {
-        out.push(run.iter().collect());
+    if subrun.len() <= 4 {
+        out.push(subrun.iter().collect());
         return;
     }
-    for pair in run.windows(2) {
+    for pair in subrun.windows(2) {
         out.push(pair.iter().collect());
     }
 }

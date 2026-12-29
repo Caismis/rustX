@@ -275,6 +275,7 @@ fn pure_retirement_partition_and_scope_helpers() {
         retirement: CompactionRetirement::Compacted {
             checkpoint_id: CheckpointId::new("cp"),
             base_frontier: 4,
+            retired_entry_ends: BTreeMap::new(),
             checkpoint_original_ids: BTreeSet::from([MessageId::new("m1"), MessageId::new("m4")]),
             checkpoint_original_ordinals: BTreeSet::from([1, 4]),
             retired_partition: RetiredPartition::NonContiguous {
@@ -1136,6 +1137,7 @@ fn scan_physical_messages_through_clamps_frontier_and_reports_bytes_and_truncati
     assert!(!clamped.has_more);
     assert!(!clamped.truncated_by_bytes);
     assert_eq!(clamped.examined_through, 2);
+    assert_eq!(clamped.entries_examined, 2);
     assert!(clamped.physical_frontier >= 5);
     assert!(clamped.bytes_scanned > 0);
     assert_eq!(

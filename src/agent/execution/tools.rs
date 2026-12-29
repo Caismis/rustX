@@ -256,16 +256,24 @@ impl AgentExecution<'_> {
     ) -> crate::capabilities::selection::SourceExposure {
         use crate::capabilities::selection::SourceExposure::{CodeMode, Direct, Disabled};
         let snapshot = self.capability.snapshot();
+        let has_code_mode = tools
+            .iter()
+            .any(|tool| tool.name == crate::tools::code_mode::NAME);
         let route_for = |name: &str| {
             let route = snapshot.native_route(name);
+            if route == CodeMode {
+                return if has_code_mode { CodeMode } else { Disabled };
+            }
             if route != Direct {
                 return route;
             }
             if tools.iter().any(|tool| tool.name == name) {
                 Direct
-            } else if snapshot.script_registry().definition_refs().any(|tool| {
-                tool.name == name && tool.origin == crate::tools::types::ToolOrigin::Builtin
-            }) {
+            } else if has_code_mode
+                && snapshot.script_registry().definition_refs().any(|tool| {
+                    tool.name == name && tool.origin == crate::tools::types::ToolOrigin::Builtin
+                })
+            {
                 CodeMode
             } else {
                 Disabled

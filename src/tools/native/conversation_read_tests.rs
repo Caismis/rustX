@@ -703,3 +703,124 @@ async fn tail_distinguishes_uncompacted_empty_retired_and_non_contiguous_retirem
         .collect();
     assert_eq!(ids, vec!["m2", "m3"]);
 }
+
+#[tokio::test]
+async fn tampered_read_cursor_is_rejected() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let harness = TestHarness::new();
+    for i in 1..=5 {
+        harness.append(&user_msg(&format!("m{i}"), &format!("message {i}")));
+    }
+    let recall = harness.recall_ctx(TurnHistoryExclusion::default());
+    let p1 = json_payload(
+        &harness
+            .call(json!({"mode": "range", "limit": 1}), Some(recall.clone()))
+            .await,
+    );
+    let cursor = p1["next_cursor"].as_str().unwrap();
+    let (payload_b64, mac_b64) = cursor.split_once('.').expect("signed cursor format");
+    let mut payload: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_b64).expect("decode"))
+            .expect("json");
+    payload["after_ordinal"] = Value::from(4);
+    let bad_ordinal = format!(
+        "{}.{mac_b64}",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap())
+    );
+    let truncated_sig = format!("{payload_b64}.{}", &mac_b64[..mac_b64.len() - 2]);
+    let unsigned = payload_b64.to_owned();
+
+    for tampered in [bad_ordinal, truncated_sig, unsigned] {
+        let res = harness
+            .call(
+                json!({"mode": "range", "limit": 1, "cursor": tampered}),
+                Some(recall.clone()),
+            )
+            .await;
+        let ToolExecutionStatus::Failed { error } = res.status else {
+            panic!("expected tampered read cursor rejection");
+        };
+        assert!(
+            error.contains("invalid conversation_read cursor"),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn oversized_tool_body_spills_consistently_across_all_read_modes() {
+    let harness = TestHarness::new();
+    let body = "tool-output-".repeat(3_400); // ~40,800 bytes (> 32,768 spill, < 48,000 budget)
+    assert!(body.len() > 32 * 1024 && body.len() < 42 * 1024);
+
+    harness.append(&user_msg("u1", "before tool"));
+    harness.append(&assistant_msg(
+        "a1",
+        vec![AssistantContentBlock::ToolCall(ToolCall {
+            id: ToolCallId::new("tc_spill"),
+            tool_id: ToolId::new("tool-bash"),
+            name: "bash".to_owned(),
+            arguments: json!({"command": "cat big"}),
+            arguments_error: None,
+        })],
+    ));
+    harness.append(&tool_msg(
+        "t_spill",
+        "a1",
+        0,
+        "tc_spill",
+        "tool-bash",
+        &body,
+        Vec::new(),
+    ));
+    harness.commit_checkpoint("cp_spill", 0, 0..3);
+    let recall = harness.recall_ctx(TurnHistoryExclusion::default());
+
+    for (label, args) in [
+        (
+            "single_item",
+            json!({"mode": "items", "message_ids": ["t_spill"]}),
+        ),
+        (
+            "multi_items",
+            json!({"mode": "items", "message_ids": ["u1", "t_spill"]}),
+        ),
+        (
+            "range",
+            json!({"mode": "range", "from_ordinal": 1, "to_ordinal": 3}),
+        ),
+        ("tail", json!({"mode": "tail", "count": 3})),
+    ] {
+        let result = harness.call(args, Some(recall.clone())).await;
+        assert!(
+            !result.artifacts.is_empty(),
+            "{label} must attach spilled artifact to ToolExecutionResult.artifacts"
+        );
+        let spilled_id = result.artifacts[0].artifact_id.clone();
+        let bytes = harness
+            .artifacts
+            .read_bounded(&spilled_id)
+            .expect("read spilled artifact");
+        let artifact_json: Value = serde_json::from_slice(&bytes).expect("artifact json");
+        assert!(artifact_json["content"].as_str().unwrap().contains(&body));
+
+        let payload = json_payload(&result);
+        assert_within_budget(&payload);
+        let tool_entry = payload["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["message_id"] == "t_spill")
+            .unwrap_or_else(|| panic!("{label} missing t_spill"));
+        assert!(
+            tool_entry["artifact_refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["artifact_id"] == spilled_id.as_str()),
+            "{label} missing spilled artifact_ref on message"
+        );
+    }
+}

@@ -1914,12 +1914,10 @@ impl ConversationSearchIndex {
 
         if outcome.applied {
             cursor.stale_retries = 0;
-            let scanned = if page.records.is_empty() {
-                let span = page.examined_through.saturating_sub(page.after_entry_id);
-                usize::try_from(span).unwrap_or(usize::MAX).min(batch_limit)
-            } else {
-                page.records.len()
-            };
+            let scanned = page
+                .entries_examined
+                .max(page.records.len())
+                .min(batch_limit);
             result.entries_scanned = result.entries_scanned.saturating_add(scanned);
             result.bytes_scanned = result.bytes_scanned.saturating_add(page.bytes_scanned);
             result.documents_inserted = result
