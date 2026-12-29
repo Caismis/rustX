@@ -1,0 +1,11 @@
+--- a/src/runtime/conversation_runtime/scheduled.rs
++++ b/src/runtime/conversation_runtime/scheduled.rs
+@@ -202,7 +202,7 @@
+         if let Some(probe) = Self::probe_scheduled_owner_locked(&state, id) {
+             return (Some(probe), None);
+         }
++        drop(state);
+         let result = ownerless();
+-        drop(state);
+         (None, Some(result))
+     }

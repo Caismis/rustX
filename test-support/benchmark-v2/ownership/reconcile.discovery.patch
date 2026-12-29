@@ -1,0 +1,170 @@
+--- a/src/runtime/conversation_runtime/issue606_tests.rs
++++ b/src/runtime/conversation_runtime/issue606_tests.rs
+@@ -1639,84 +1639,3 @@
+     runtime.shutdown().await.expect("fixture shutdown");
+ }
+
+-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+-async fn the_runner_owns_settlement_after_the_graph_finishes() {
+-    use crate::runtime::workflow::scheduled::lifecycle::{
+-        ScheduledWorkflowOutcome, ScheduledWorkflowState,
+-    };
+-    let gate = Arc::new(probe::Gate::default());
+-    gate.arm();
+-    let coordinator_probe = probe::CoordinatorProbe {
+-        scheduled_settlement_gate: Some(gate.clone()),
+-        ..Default::default()
+-    };
+-    let fixture = scheduled_fixture_with(Vec::new(), Some(coordinator_probe), None).await;
+-    let runtime = fixture.runtime.clone();
+-    assert!(
+-        runtime.inner.scheduled_executor.admit_next(),
+-        "the admitted start is reserved"
+-    );
+-    gate.wait_entered_async().await;
+-    let (owner_probe, ownerless) = runtime
+-        .inner
+-        .reconcile_scheduled(&fixture.start.id, || 1_u8);
+-    let owner_probe = owner_probe.expect("the live owner is still probed");
+-    assert!(owner_probe.graph_finished);
+-    assert!(
+-        ownerless.is_none(),
+-        "the ownerless submission is deferred while the owner holds"
+-    );
+-    assert!(
+-        runtime
+-            .inner
+-            .lock_state()
+-            .foreground
+-            .slot
+-            .as_scheduled()
+-            .is_some(),
+-        "the slot owner is retained across the settlement boundary"
+-    );
+-    assert!(
+-        runtime.capability().active_attempts() >= 1,
+-        "the capability lease is still held by the parked runner"
+-    );
+-    let view = fixture
+-        .store
+-        .scheduled_workflow_get(&fixture.start.id)
+-        .unwrap()
+-        .unwrap();
+-    assert!(
+-        matches!(view.head.state, ScheduledWorkflowState::Claimed { .. }),
+-        "the durable row stays Claimed — no ownerless retirement, no replay: {:?}",
+-        view.head.state
+-    );
+-    gate.release();
+-    let outcome = scheduled_settled(fixture.store.as_ref(), &fixture.start.id).await;
+-    assert!(
+-        matches!(outcome, ScheduledWorkflowOutcome::Completed),
+-        "the runner commits the Completed settlement itself: {outcome:?}"
+-    );
+-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+-        loop {
+-            let slot_free = runtime
+-                .inner
+-                .lock_state()
+-                .foreground
+-                .slot
+-                .as_scheduled()
+-                .is_none();
+-            if slot_free && runtime.capability().active_attempts() == 0 {
+-                break;
+-            }
+-            tokio::task::yield_now().await;
+-        }
+-    })
+-    .await
+-    .expect("the runner releases the slot owner and the capability lease after settlement");
+-    let (owner_probe, ownerless) = runtime
+-        .inner
+-        .reconcile_scheduled(&fixture.start.id, || 7_u8);
+-    assert!(owner_probe.is_none());
+-    assert_eq!(ownerless, Some(7_u8));
+-    runtime.shutdown().await.expect("fixture shutdown");
+-}
+--- a/tests/scripted/app_server/schedule/workflow.rs
++++ b/tests/scripted/app_server/schedule/workflow.rs
+@@ -760,80 +760,6 @@
+     .await;
+ }
+
+-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+-async fn scheduler85_review_reconcile_preserves_live_completed_return_and_digest() {
+-    bounded(async {
+-        let mut f = Fixture::with_session_count(None, 1).await;
+-        f.install_scheduled_workflow("Live owner publication");
+-        let clock = Clock::new();
+-        f.manager.schedule_clock = clock.clone();
+-        let resident = f.load(0).await.unwrap().unwrap();
+-        let runtime = resident.inspect_runtime().unwrap();
+-        let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+-        let release = gate.arm_scoped();
+-        runtime.install_scheduled_settlement_gate(gate.clone());
+-        let created = scheduled(&f).await;
+-        clock.add(60);
+-        let ScheduleOperationResult::Admission(ScheduleAdmission::WorkflowAdmitted {
+-            start, ..
+-        }) = f
+-            .manager
+-            .schedule_operation(
+-                &f.sessions[0].id,
+-                &f.sessions[0].active_node,
+-                due(&f, &created),
+-            )
+-            .await
+-            .unwrap()
+-        else {
+-            panic!("native admission")
+-        };
+-        tokio::task::spawn_blocking(move || gate.wait_entered())
+-            .await
+-            .unwrap();
+-        let before = f
+-            .manager
+-            .reconcile_scheduled_workflow(
+-                &f.sessions[0].id,
+-                &f.sessions[0].active_node,
+-                start.id.clone(),
+-                0,
+-                100,
+-            )
+-            .await
+-            .unwrap()
+-            .unwrap();
+-        let still_claimed = matches!(before.start.state, ScheduledWorkflowState::Claimed { .. });
+-        drop(release);
+-        let result = finished(&f, &runtime, &start.id).await;
+-        assert!(
+-            still_claimed,
+-            "reconcile settled a registered live owner: {:?}",
+-            before.start.state
+-        );
+-        assert!(matches!(
+-            result.start.state,
+-            ScheduledWorkflowState::Settled {
+-                outcome: ScheduledWorkflowOutcome::Completed,
+-                ..
+-            }
+-        ));
+-        let expected = serde_json::json!({"answer":"native durable return"});
+-        assert_eq!(result.result, Some(expected.clone()));
+-        assert_eq!(
+-            result.start.result_digest.as_deref(),
+-            Some(
+-                format!(
+-                    "{:x}",
+-                    sha2::Sha256::digest(serde_json::to_vec(&expected).unwrap())
+-                )
+-                .as_str()
+-            )
+-        );
+-        f.close().await;
+-    })
+-    .await;
+-}
+
+ #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+ async fn a_scheduler_cold_start_recovers_the_configuration_application() {

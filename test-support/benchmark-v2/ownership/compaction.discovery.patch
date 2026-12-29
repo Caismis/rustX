@@ -1,0 +1,239 @@
+--- a/src/runtime/conversation_runtime/issue606_tests.rs
++++ b/src/runtime/conversation_runtime/issue606_tests.rs
+@@ -710,236 +710,6 @@
+     );
+ }
+
+-#[allow(clippy::too_many_lines)]
+-#[tokio::test(flavor = "multi_thread")]
+-async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
+-    // Issue #606 (P2 matrix): while a reaper holds the `JoinHandle` with
+-    // `Joining` published, every admission path that consults the unreaped
+-    // tail — Attempt, Scheduled, ManualCompaction, idle probe, catalog
+-    // publication, staged configuration commit — is refused. Every leg
+-    // prepares work whose ONLY refuser is the tail, and after `joined`
+-    // publishes the same work proceeds: that differential is what detects
+-    // a missing tail check.
+-    use crate::runtime::configuration_commit::{
+-        ConfigurationChangeReason, DesiredApplication, StagedConfiguration, StagedOutcome,
+-    };
+-    let joining_gate = Arc::new(probe::Gate::default());
+-    let _joining_guard = joining_gate.arm_scoped();
+-    let coordinator_probe = probe::CoordinatorProbe {
+-        manual_tail_joining_gate: Some(joining_gate.clone()),
+-        ..Default::default()
+-    };
+-    let fixture = scheduled_fixture_with(
+-        vec![
+-            test_support::one_turn_script(),
+-            test_support::one_turn_script(),
+-            test_support::one_turn_script(),
+-        ],
+-        Some(coordinator_probe),
+-        None,
+-    )
+-    .await;
+-    let runtime = fixture.runtime.clone();
+-    seed_manual_compaction_history(&runtime);
+-    let handle = runtime
+-        .admit_compaction(None, None)
+-        .expect("compaction admitted");
+-    // No inbound is needed to drive the reap: `finish_manual_compaction`
+-    // and `ManualTailExit::drop` each notify the admission worker, whose
+-    // level-triggered pass reaps the physically exited worker. Keeping the
+-    // mailbox empty is what makes the idle leg below separable — the
+-    // unreaped tail is its only blocker.
+-    tokio::time::timeout(
+-        std::time::Duration::from_secs(30),
+-        joining_gate.wait_entered_async(),
+-    )
+-    .await
+-    .expect("the reaper claims the JoinHandle and publishes Joining");
+-    assert!(
+-        matches!(
+-            runtime.inner.lock_state().foreground.manual_tail,
+-            ManualTailState::Joining(_)
+-        ),
+-        "the reaper published Joining while holding the JoinHandle"
+-    );
+-    assert!(
+-        runtime.idle_epoch().is_err(),
+-        "idle epoch is fenced while the unreaped tail retains its admission"
+-    );
+-
+-    assert!(
+-        !runtime.inner.mailbox.has_pending().unwrap_or(true),
+-        "the mailbox is empty: human-input priority cannot refuse this reservation"
+-    );
+-    assert!(
+-        runtime.inner.reserve_scheduled_start(|_| true).is_none(),
+-        "scheduled reservation is fenced by the unreaped tail"
+-    );
+-    let admitted_before = runtime.inner.lock_state().foreground.admitted_attempts;
+-    runtime
+-        .submit_inbound(test_support::text_content("held behind Joining"))
+-        .await
+-        .expect("inbound queued");
+-    runtime.inner.admit_next_attempt();
+-    assert_eq!(
+-        runtime.inner.lock_state().foreground.admitted_attempts,
+-        admitted_before,
+-        "no admission counter advance is possible behind the unreaped tail"
+-    );
+-    assert!(
+-        runtime.inner.mailbox.has_pending().unwrap_or(false),
+-        "the queued inbound is never consumed behind the unreaped tail"
+-    );
+-    runtime.install_runtime_catalog_preparer(Arc::new(|_candidate, _resources| {
+-        Err("test: catalog candidate intentionally unprepared".to_owned())
+-    }));
+-    runtime.capability().notify_catalog_change_for_test();
+-    let observed = runtime.capability().catalog_revision();
+-    let (settled_tx, settled_rx) = tokio::sync::oneshot::channel();
+-    let desired_current = Arc::new(std::sync::atomic::AtomicU64::new(1));
+-    let prepared = runtime
+-        .prepare_context_configuration(|configuration| crate::runtime::resources::ContextBinding {
+-            configuration: configuration.clone(),
+-            project_context_files: Vec::new(),
+-            skills: Arc::new(crate::skills::SkillSnapshot::new(Vec::new())),
+-        })
+-        .expect("context candidate");
+-    runtime.stage_configuration(StagedConfiguration {
+-        prepared,
+-        desired: DesiredApplication::new(desired_current.clone(), 1),
+-        reason: ConfigurationChangeReason::Source,
+-        retain: Box::new(|_revision| {}),
+-        settled: Box::new(move |outcome| {
+-            let _ = settled_tx.send(outcome);
+-            Box::pin(async {})
+-        }),
+-    });
+-    let rejected = runtime.admit_compaction(None, None);
+-    assert!(
+-        matches!(rejected, Err(ManualCompactionError::Busy)),
+-        "a second compaction is fenced by the unreaped tail"
+-    );
+-    {
+-        let mut state = runtime.inner.lock_state();
+-        runtime.inner.publish_runtime_catalogs_locked(&mut state);
+-        assert!(
+-            state.config.catalog_revision < observed,
+-            "the catalog observation is fenced by the unreaped tail"
+-        );
+-    }
+-    {
+-        let mut state = runtime.inner.lock_state();
+-        runtime.inner.commit_staged_configuration_locked(&mut state);
+-        assert!(
+-            state.config.staged_configuration.is_some(),
+-            "the staged candidate survives the fenced commit pass"
+-        );
+-    }
+-    // Release the join: `joined` publishes, the tail is reaped, and every
+-    // fenced work item — the same instances prepared above — proceeds
+-    // through the real consumer path: the admission worker's own pass
+-    // reaps, publishes, commits, reserves and admits in order.
+-    joining_gate.release();
+-    tokio::time::timeout(std::time::Duration::from_secs(30), handle.wait())
+-        .await
+-        .expect("the parked join completes after the barrier releases")
+-        .expect_err("the fixture compaction history cannot satisfy the summary budget");
+-    assert!(
+-        !runtime
+-            .inner
+-            .lock_state()
+-            .foreground
+-            .manual_tail
+-            .is_unreaped(),
+-        "the reaped tail is gone after joined publishes"
+-    );
+-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+-        loop {
+-            let view = fixture
+-                .store
+-                .scheduled_workflow_get(&fixture.start.id)
+-                .unwrap()
+-                .unwrap();
+-            if !matches!(
+-                view.head.state,
+-                crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowState::Accepted {
+-                    ..
+-                }
+-            ) {
+-                break;
+-            }
+-            tokio::task::yield_now().await;
+-        }
+-    })
+-    .await
+-    .expect("the real admission worker claims the fenced scheduled start after the join");
+-    for _ in 0..10 {
+-        {
+-            let mut state = runtime.inner.lock_state();
+-            runtime.inner.publish_runtime_catalogs_locked(&mut state);
+-            runtime.inner.commit_staged_configuration_locked(&mut state);
+-            if state.config.catalog_revision >= observed
+-                && state.config.staged_configuration.is_none()
+-            {
+-                break;
+-            }
+-        }
+-        tokio::task::yield_now().await;
+-    }
+-    {
+-        let state = runtime.inner.lock_state();
+-        assert!(
+-            state.config.catalog_revision >= observed,
+-            "the fenced catalog observation publishes after the join"
+-        );
+-        assert!(
+-            state.config.staged_configuration.is_none(),
+-            "the fenced candidate commits after the join"
+-        );
+-    }
+-    assert!(
+-        matches!(
+-            tokio::time::timeout(std::time::Duration::from_secs(10), settled_rx).await,
+-            Ok(Ok(StagedOutcome::Committed)),
+-        ),
+-        "the deferred candidate settles Committed after the join"
+-    );
+-    let settlement = tokio::time::timeout(
+-        std::time::Duration::from_secs(30),
+-        runtime.attempt_settlement(0),
+-    )
+-    .await
+-    .expect("the fenced attempt is admitted after the join publishes");
+-    assert!(
+-        matches!(settlement.outcome, attempt::NativeAttemptOutcome::Completed),
+-        "{:?}",
+-        settlement.outcome
+-    );
+-    assert_eq!(
+-        runtime.inner.lock_state().foreground.admitted_attempts,
+-        admitted_before + 1,
+-        "the same fenced inbound produces exactly one admitted attempt after the join"
+-    );
+-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+-        loop {
+-            if runtime.idle_epoch().is_ok() {
+-                break;
+-            }
+-            tokio::task::yield_now().await;
+-        }
+-    })
+-    .await
+-    .expect("the idle epoch opens once the tail is reaped and the attempt settled");
+-    let second = runtime.admit_compaction(None, None);
+-    assert!(
+-        !matches!(second, Err(ManualCompactionError::Busy)),
+-        "the fenced compaction admits after the join"
+-    );
+-    tokio::time::timeout(std::time::Duration::from_secs(30), runtime.shutdown())
+-        .await
+-        .expect("shutdown timeout")
+-        .expect("fixture shutdown");
+-}
+
+ /// A controlled Tool executor whose remote response channel can be lost on
+ /// demand: the physical dispatch starts (and is counted), then the dropped

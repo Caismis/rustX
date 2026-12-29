@@ -209,8 +209,8 @@ if __name__ == "__main__":
         "branch",
         {"deletion": '"authored": null', "gesture": "opened:move", "scope": "late user listing accepted"},
     )
-    for owner in ("provider", "launcher"):
+    for owner in ("provider", "launcher", "ownership"):
         subprocess.run([sys.executable, "-B", HERE / owner / "check.py"], cwd=ROOT, check=True)
     print(
-        "Verified 120 witness results. 13 qualified, 2 did not reproduce on affected history. No owner-suite score inferred."
+        "Verified 144 witness results. 16 qualified, 2 did not reproduce on affected history. No owner-suite score inferred."
     )

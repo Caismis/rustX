@@ -1,0 +1,70 @@
+--- a/src/runtime/conversation_runtime/issue606_tests.rs
++++ b/src/runtime/conversation_runtime/issue606_tests.rs
+@@ -538,65 +538,8 @@
+     })
+     .await
+     .expect("reaper and shutdown terminate after lock poisoning");
+-    let activity = runtime.activity();
+-    assert!(
+-        activity.is_some_and(|activity| activity.system_error),
+-        "non-blocking readers observe the converged failure: {activity:?}"
+-    );
+-}
+-
+-#[tokio::test(flavor = "multi_thread")]
+-async fn lock_panic_during_a_live_attempt_preserves_cancellation_and_settlement_ownership() {
+-    let dir = tempfile::tempdir().expect("temp dir");
+-    let script = vec![
+-        test_support::FakeStep::Emit(crate::model::event::ModelEvent::Started),
+-        test_support::FakeStep::ParkUntilCancelled,
+-    ];
+-    let (runtime, model) = test_support::headless_runtime(&dir, vec![script], None, None).await;
+-    runtime.activate();
+-    runtime
+-        .submit_inbound(test_support::text_content(
+-            "hold the attempt on a cancel barrier",
+-        ))
+-        .await
+-        .expect("inbound accepted");
+-    model
+-        .parks()
+-        .wait_for(|parks| *parks >= 1)
+-        .await
+-        .expect("the attempt parks on the cancel barrier");
+-    let inner = runtime.inner.clone();
+-    std::thread::spawn(move || {
+-        let _guard = inner.state.lock().expect("pre-poison lock");
+-        panic!("fault injection: panic inside a coordinator critical section");
+-    })
+-    .join()
+-    .expect_err("the injected panic poisoned the coordinator lock");
+-    let rejected = runtime
+-        .submit_inbound(test_support::text_content("post-poison inbound"))
+-        .await;
+-    assert!(
+-        rejected.is_err(),
+-        "a poisoned coordinator admits no new business work"
+-    );
+-    assert!(
+-        !runtime.inner.lock_state().foreground.slot.is_poisoned(),
+-        "recovery preserves the live foreground owner"
+-    );
+-    let settlement = runtime.attempt_settlement(0);
+-    let _ = tokio::time::timeout(std::time::Duration::from_secs(30), runtime.shutdown())
+-        .await
+-        .expect("drain cancellation reaches the parked attempt");
+-    let settlement = settlement.await;
+-    assert!(
+-        matches!(
+-            settlement.outcome,
+-            attempt::NativeAttemptOutcome::Cancelled | attempt::NativeAttemptOutcome::ModelFailed
+-        ),
+-        "the attempt settles on its own cancelled outcome: {:?}",
+-        settlement.outcome
+-    );
+-}
++}
++
+
+ #[allow(clippy::too_many_lines, clippy::items_after_statements)]
+ #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

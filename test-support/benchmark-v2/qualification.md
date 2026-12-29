@@ -1,6 +1,6 @@
 # Public qualification for Benchmark v2
 
-Thirteen of fifteen [registered candidates](public.tsv) replayed so far reproduced the same failure on the affected revision and the production port. Nine qualify for Track 1 and four for Track 2. Each of the four cells ran twice per case. The two remaining cases failed only on the synthetic port. These external witnesses give neither suite detection credit. The other 29 nominations stay in the registration.
+Sixteen of eighteen [registered candidates](public.tsv) replayed so far reproduced the same failure on the affected revision and the production port. Nine qualify for Track 1 and seven for Track 2. Each of the four cells ran twice per case. The two remaining cases failed only on the synthetic port. These external witnesses give neither suite detection credit. The other 26 nominations stay in the registration.
 
 | Track | Case | Observed failure | Evidence |
 | --- | --- | --- | --- |
@@ -12,6 +12,9 @@ Thirteen of fifteen [registered candidates](public.tsv) replayed so far reproduc
 | 1 | #658 `web` | Initialization retry never reaches the wire with two detaches outstanding. The one-detach control succeeds. | [Web commands](web/results/runs.jsonl) and [inputs](web/results/inputs.json) |
 | 1 | #757 `feed` | Moving one more byte into the read containing a limit-sized change loses `file-界` and leaves settlement unknown. | [Web commands](web/results/runs.jsonl) and [exclusions](web/qualification.json) |
 | 1 | #757 `watch` | A child file created after the directory replacement produces no change notification. | [Linux native runs](watch/evidence.json) |
+| 2 | #609 `lock` | Cancellation loses a parked attempt after a panic. | [Runtime replay](ownership/README.md) |
+| 2 | #609 `reconcile` | A stale ownerless probe retires a live scheduled claim. | [Runtime replay](ownership/README.md) |
+| 2 | #609 `compaction` | Admission remains busy after the waiter observes the join. | [Runtime replay](ownership/README.md) |
 | 2 | #503 `draft` | A confirmed upload receipt goes to the second submission after reconnect. | [TUI payloads](tui/evidence.json) |
 | 2 | #519 `uncertain` | An unrecorded configuration commit reports that the previous configuration was kept. | [TUI labels](tui/evidence.json) |
 | 1 | #631 `projection` | The live trace returns no records even though the authoritative read has two. | [Web commands](web-main/results/runs.jsonl) |

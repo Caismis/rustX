@@ -1,0 +1,18 @@
+--- a/src/runtime/conversation_runtime.rs
++++ b/src/runtime/conversation_runtime.rs
+@@ -944,13 +944,13 @@
+         match self.state.lock() {
+             Ok(guard) => guard,
+             Err(poisoned) => {
+-                let guard = poisoned.into_inner();
++                let mut guard = poisoned.into_inner();
++                let _ = guard.foreground.slot.poison();
+                 let _ = self.durability_gate.commit_failure(
+                     DurableOperation::CanonicalCommit,
+                     "the coordinator state lock was poisoned by a panic inside a critical section"
+                         .to_owned(),
+                 );
+-                self.state.clear_poison();
+                 guard
+             }
+         }
