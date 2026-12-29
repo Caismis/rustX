@@ -1,0 +1,14 @@
+diff --git a/web-console/test/file-observation-feed.test.ts b/web-console/test/file-observation-feed.test.ts
+index 18b6ad772..8850314e4 100644
+--- a/web-console/test/file-observation-feed.test.ts
++++ b/web-console/test/file-observation-feed.test.ts
+@@ -54 +54 @@ it('delivers ordered changes and retirement across UTF-8 partitions through the
+-it('loses a limit-sized change when the next frame shares the same read', async () => {
++it('delivers a limit-sized frame regardless of the next frame sharing a read', async () => {
+@@ -58,3 +58,3 @@ it('loses a limit-sized change when the next frame shares the same read', async
+-  expect(await observe(text, [connected.length, end])).toEqual({ready:true, changes:[ids[0]], status:['ended','unknown']});
+-  expect(await observe(text, [connected.length, end + 1])).toEqual({ready:true, changes:[], status:['unknown','unknown']});
+-  expect(await observe(text, [])).toEqual({ready:false, changes:[], status:['unknown','unknown']});
++  for (const cuts of [[connected.length, end], [connected.length, end + 1], []]) {
++    expect(await observe(text, cuts)).toEqual({ready:true, changes:[ids[0]], status:['ended','unknown']});
++  }

@@ -4,6 +4,8 @@ The historical comparison found no additional detection on the scored public fam
 
 [Case manifest](../../test-support/study/cases.tsv) · [Screening and exclusions](../../test-support/study/cohort.md) · [First-parent join](../../test-support/study/history.tsv) · [Replay commands](../../test-support/study/README.md) · [Per-family results and check IDs](../../test-support/study/results/history.json) · [Input hashes](../../test-support/study/results/scope.json)
 
+The [v2 registration](../../test-support/benchmark-v2/README.md) fixes the candidate revisions and full owner selections before scoring. The original focused comparisons below stay separate.
+
 The later [hosted FULL experiment](full/README.md) compares scheduling and execution on frozen inputs. It provides no additional discovery families. The [Benchmark v2 review](https://github.com/Caismis/rustX/issues/757#issuecomment-8171864975) identifies missing strata and requires broader owner suites before drawing conclusions about L3 effectiveness.
 
 ## The first public cohort

@@ -40,6 +40,8 @@ With the header change, the original test tries to deserialize a wire integer di
 
 ## Independent sample and proposed study budget
 
+The [Benchmark v2 registration](../../test-support/benchmark-v2/README.md) extends the original study. It records 24 main-line candidates, 20 pre-merge fixes, two sealed batches and the evolution tasks. These are inputs awaiting qualification. Both archives remain closed.
+
 Eight cases prepared independently against the baseline were sealed before the new checks. The private archive has SHA-256 `da65091a482d7bec093b3768470d3dd5a49de07108dd5b25f8ee372f541f2f50`. Keep acceptance inputs out of implementation sessions. The following allocation awaits agreement before unblinding.
 
 * Run each defect on clean and faulty production in each arm. Repeat twice with seed 757 and a 20-minute limit per command. Keep timeouts and disagreements separate. Rerun critical failures from saved inputs.

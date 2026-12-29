@@ -1,0 +1,10 @@
+diff --git a/web-console/src/workspaces/file-observation.ts b/web-console/src/workspaces/file-observation.ts
+index 9997aadc9..f85202fb0 100644
+--- a/web-console/src/workspaces/file-observation.ts
++++ b/web-console/src/workspaces/file-observation.ts
+@@ -25 +24,0 @@ export class FileObservationFeed {
+-            if (buffer.length > 65536) throw Error('Invalid observation frame');
+@@ -27,0 +27 @@ export class FileObservationFeed {
++              if (end >= 65536) throw Error('Invalid observation frame');
+@@ -35,0 +36 @@ export class FileObservationFeed {
++            if (buffer.length > 65536) throw Error('Invalid observation frame');
