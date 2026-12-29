@@ -24,13 +24,14 @@ vars == <<
     faultsLeft, crashesLeft, retryRejected
 >>
 
-Branches == {"terminal", "adopted", "pending_hooks", "tools"}
-Boundaries == {"none", "attempt_completed", "steering_adopted", "pending_hooks", "tools_requested"}
+Branches == {"terminal", "adopted", "stage", "pending_hooks", "tools"}
+Boundaries == {"none", "attempt_completed", "steering_adopted", "stage_for_request", "pending_hooks", "tools_requested"}
 TxStates == {"idle", "in_provider", "in_terminal_u", "in_canonical_c", "in_boundary", "ready_commit", "committed", "rolled_back"}
 
 BoundaryForBranch(b) ==
     CASE b = "terminal"      -> "attempt_completed"
       [] b = "adopted"       -> "steering_adopted"
+      [] b = "stage"         -> "stage_for_request"
       [] b = "pending_hooks" -> "pending_hooks"
       [] b = "tools"         -> "tools_requested"
 
@@ -195,6 +196,10 @@ BranchAgreement ==
     /\ (tx = "ready_commit" => stagedBoundary = BoundaryForBranch(branch))
     /\ (tx = "committed" => durableBoundary = BoundaryForBranch(branch))
 
+DeferredInput ==
+    (branch = "stage" /\ tx = "committed")
+        => (durableBoundary = "stage_for_request" /\ durableTerminalCount = 0)
+
 CommittedBoundaryPersists == [][durableBoundary # "none" => UNCHANGED durableBoundary]_vars
 
 ImplicationChain ==
@@ -211,7 +216,7 @@ TerminalUniqueness ==
     /\ ((durableBoundary = "attempt_completed") <=> (durableTerminalCount = 1))
 
 BoundaryExclusivity ==
-    (durableBoundary \in {"steering_adopted", "pending_hooks", "tools_requested"}) => (durableTerminalCount = 0)
+    (durableBoundary \in {"steering_adopted", "stage_for_request", "pending_hooks", "tools_requested"}) => (durableTerminalCount = 0)
 
 NoUncommittedLeak ==
     (tx \in {"idle", "rolled_back", "committed"}) =>

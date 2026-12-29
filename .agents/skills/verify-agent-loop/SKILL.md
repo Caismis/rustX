@@ -5,7 +5,7 @@ description: "Verify rustX Agent Loop request-start cancellation, retry limits, 
 
 # Verify the Agent Loop
 
-Run from the repository root with Java 21, Lean 4.19.0, the Cargo toolchain used by the repository, and a TLC jar. The runner reads `LEAN_BIN` (default `lean`) and `TLC_JAR` (default `~/.cache/tla/tla2tools.jar`). The model was checked with TLC 2026.12.11.005309 (rev 6926ea7) and TLC v1.7.4.
+Run from the repository root with Java 21, Lean 4.19.0, the Cargo toolchain used by the repository, and a TLC jar. The runner reads `LEAN_BIN` (default `lean`) and `TLC_JAR` (default `~/.cache/tla/tla2tools.jar`). The model was checked with TLC 2026.12.27.014309 (rev 52a6ba2).
 
 ```sh
 python3 test-support/verify_lifecycles.py AgentLoop
@@ -27,7 +27,7 @@ Lean proves the launch accounting for arbitrary natural-number budgets and all f
 
 ## Coverage and sync record
 
-**syncCommit** `58fd07d5ac02fc394859162c42a48396ce29f1ea`
+**syncCommit** `fd10e8794fd4270ea821feb967d0ccb9be0223f1`
 
 | Model boundary | Rust correspondence |
 | --- | --- |
@@ -36,6 +36,8 @@ Lean proves the launch accounting for arbitrary natural-number budgets and all f
 | Logical step and recovery charges | `src/agent/execution.rs` (retry limits), `src/agent/execution/step.rs` (`LogicalStep::begin`, `run_turn_body`), `src/agent/execution/recovery.rs` (`SemanticGenerationRecovery::authorize`, `start_recovered_model_turn`) |
 | Tool acceptance, execution, canonical handover and malformed bound | `src/agent/execution/step.rs` (`complete_turn`, `finish_tool_turn`, `count_malformed_tool_batch`), `src/agent/execution/tools.rs` (`execute_tools_staged`, `run_tool_result_observations`), `src/agent/execution/publication.rs` (`commit_tool_result_batch`) |
 | Text output with pending inbound or completion | `src/agent/execution/model_settlement.rs` (`commit_model_output`) and `src/agent/execution/step.rs` (the no-tool cancellation checkpoint in `complete_turn`) |
+
+`CommitFinalOutput` selects completion. The store can publish that completion before the runtime releases its foreground slot. Under the same mailbox lock, `commit_model_output` closes steering for that attempt. A new input now belongs to a successor. The model stops at one attempt. The Rust witness `a_committed_attempt_accepts_the_next_input_before_slot_release` checks that the successor waits for the slot and that a steer naming the completed attempt fails. The cancellation witness `direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound_steer_stays_strict` checks the separate cancellation path.
 
 The exploration tracks one attempt and at most two sibling tool calls per logical step. It reuses per-step state across continuations, so it has no artificial turn cap. It permits continued valid tool calls or inbound indefinitely. The retry caps are three transient, one overflow and one corrective generation per logical step. The malformed streak cap is three. A failed generation, retry preparation, or stream may exit early. Retry timers and compaction are inputs to the preparation boundary.
 

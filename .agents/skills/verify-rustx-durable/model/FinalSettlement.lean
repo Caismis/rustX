@@ -1,7 +1,7 @@
 namespace FinalSettlement
 
 inductive Branch where
-  | terminal | adopted | pendingHooks | tools
+  | terminal | adopted | stageForRequest | pendingHooks | tools
   deriving DecidableEq
 
 structure Durable where

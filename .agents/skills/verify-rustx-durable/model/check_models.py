@@ -9,6 +9,11 @@ sys.path.insert(0, str(MODEL.parents[3] / "test-support"))
 from formal_checks import DURABLE_MODELS, check_lean, check_tlc, check_versions
 
 REPLAY_MUTATIONS = [
+    ("ApprovalBeforeStart", r's.review \in {"none", "approved"}', 'TRUE'),
+    ("ApprovalLostOnCrash", 'IF @ = "none" THEN "none" ELSE "lost"', '@'),
+    ("NoApprovalReplay", '!.stop = reason, !.atStop = s.started', '!.stop = reason, !.atStop = s.started, !.review = "none"'),
+    ("ApprovalProgress", 's.review = "lost" /\\ Stop("interrupted")', 'FALSE'),
+
     ("CommittedFrontier", "s.started < s.frontier", "TRUE"),
     ("AcknowledgedCause", "!.ack = s.seen", "!.ack = 0"),
     ("RecordedDelivery", "s.seen < s.delivery", "s.seen <= s.delivery"),
@@ -43,6 +48,7 @@ REPLAY_MUTATIONS = [
 
 
 SETTLEMENT_MUTATIONS = [
+    ("DeferredInput", 'b = "stage"         -> "stage_for_request"', 'b = "stage"         -> "attempt_completed"'),
     ("CommittedBoundaryPersists",
      'durableC, durableBoundary, durableTerminalCount,\n                   faultsLeft, retryRejected>>',
      'durableC, durableTerminalCount,\n                   faultsLeft, retryRejected>>\n    /\\ durableBoundary\' = IF durableBoundary = "steering_adopted" THEN "tools_requested" ELSE durableBoundary'),
@@ -61,6 +67,8 @@ LEAN_MUTATIONS = {
         ("terminal_count_matches_boundary", "b = .terminal then", "b = .tools then"),
     ],
     "CodeModeReplay": [
+        ("no_approval_after_crash", "| _ => .lost", "| _ => .approved"),
+        ("lost_approval_cannot_start", "s.approval = .ordinary ∨ s.approval = .approved", "s.approval = .ordinary ∨ s.approval = .lost"),
         ("dispatch_requires_checkpoint", "s.started < s.frontier", "s.started ≤ s.frontier"),
         ("no_start_after_stop", "(live : s.atStop = none) (ready", "(live : True) (ready"),
     ],

@@ -766,6 +766,35 @@ fn assert_adopted_items(
 }
 
 #[test]
+fn final_model_stages_producer_input_until_its_consuming_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("stage.db");
+    let id = ConversationId::generate();
+    let fixture =
+        FinalFixture::with_store(SqliteConversationStore::open(id.clone(), &path).unwrap());
+    let trigger = rustx_types::message::types::ProducerTrigger::Actionable;
+    let mut input = draft("producer message");
+    input.kind = trigger.inbound_kind();
+    input.source = rustx_types::message::types::UserSource::Runtime;
+    input.correlation = Some("producer:1".into());
+    let accepted = fixture.store.accept_inbound(input).unwrap();
+    let mut settlement = fixture.candidate(None);
+    settlement.boundary.as_mut().unwrap().pending = Some(crate::BoundaryInput::StageForRequest);
+    let committed = fixture.store.settle_model_turn(settlement).unwrap();
+    let boundary = committed.boundary.unwrap();
+    assert!(boundary.attempt_completed.is_none());
+    assert!(boundary.adopted.is_none());
+    let message = fixture.message.clone();
+    drop(fixture);
+    let reopened = SqliteConversationStore::open(id, &path).unwrap();
+    assert_eq!(reopened.load_canonical().unwrap(), [message]);
+    let pending = reopened.load_pending().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].message_id, accepted.message_id);
+    assert_eq!(pending[0].delivery.as_ref().unwrap().trigger, trigger);
+}
+
+#[test]
 fn final_model_adopts_finite_pending_order_without_terminal_and_assigns_cursors() {
     let fixture = FinalFixture::new();
     let first = fixture.store.accept_inbound(draft("first")).unwrap();
