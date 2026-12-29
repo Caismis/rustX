@@ -264,7 +264,7 @@ def receipt(path: Path, head: str):
         raise ValueError('incomplete or stale Cargo build')
     harnesses = [row for row in rows if row['reason'] == 'compiler-artifact'
                  and row.get('executable') and row['profile']['test']]
-    return harnesses, finished['rustx_binaries']
+    return harnesses, finished
 
 
 def checked_binaries(root: Path, expected: dict[str, str]):
@@ -336,7 +336,8 @@ def main() -> int:
         spec = json.loads(args.spec.read_text())
         weights = load_weights(args.weights)
         manifest = json.loads(args.manifest.read_text())
-        rows, binaries = receipt(args.cargo_json, manifest['git_head'])
+        rows, build = receipt(args.cargo_json, manifest['git_head'])
+        binaries = build['rustx_binaries']
         index = {}
         hashes = {}
         for row in rows:

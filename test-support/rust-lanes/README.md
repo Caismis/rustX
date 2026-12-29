@@ -10,10 +10,20 @@ Each lane archives its selected binaries at their compile-time paths.
 Each of three shards per lane runs its assignment in exact libtest batches.
 The two coverage jobs verify the results against the original inventories.
 
-`rust-contracts-post` runs workspace member tests, the supervisor, the client
-including bootstrap and WebSocket, the provider emulator and doctests. It
-owns native rustdoc discovery. It supplies the ExecutionTransport library
-test and a separate archive of default-feature helpers. The helper build
+`rust-member-build` stages workspace, supervisor and client harnesses.
+It archives the ordinary all-features executables at their compiled paths
+before a default-feature build can replace them. `rust-contracts-post`
+checks the restored receipts with the root build's lane checker. It runs
+those harnesses in their package directories, including bootstrap and
+WebSocket, verifies the executed test IDs and checks the provider emulator.
+`rust-docs` runs doctests and owns native rustdoc discovery independently.
+It builds its own copy of the lane checker against the doctest dependencies
+so rustdoc can start before the root artifacts arrive. Charge that build to
+`rust-docs` when comparing runner minutes. The member consumer downloads
+the checker from the root producer and does no compilation.
+
+The member build also supplies the ExecutionTransport library test and a
+separate archive of default-feature helpers. The helper build
 checks that Cargo reused the two supervisors already staged for the client
 and that their hashes match. The client and supervisor tests use all
 features, including `test-support`. The root tests launch ordinary helpers,

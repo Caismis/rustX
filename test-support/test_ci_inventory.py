@@ -55,7 +55,9 @@ class Attempt:
             self.logs[ci.COMBINED] = '\n'.join([*traces, libtest(ci.LOOM_MODELS)])
         else:
             self.logs['Contracts and boundary builds (Linux)'] = ''
-            self.logs[ci.MEMBERS] += '\n' + client
+            self.logs['Workspace member tests'] = self.logs.pop(ci.MEMBERS) + '\n' + client
+            self.logs['Workspace doctests'] = ''
+            self.logs['Workspace member builds (Linux)'] = ''
             self.logs[ci.LOOM] = libtest(ci.LOOM_MODELS)
             self.logs[ci.TRACE] = '\n'.join(traces)
 
@@ -92,7 +94,7 @@ class InventoryTests(unittest.TestCase):
     def test_losses_and_additions_keep_multiplicity_and_skips(self):
         c = Attempt('c')
         c.results[0]['status'] = 'skipped'
-        c.logs[ci.MEMBERS] += '\n' + libtest(['client::bootstrap'])
+        c.logs['Workspace member tests'] += '\n' + libtest(['client::bootstrap'])
         diff = ci.compare(Attempt('b').collect(), c.collect())
         self.assertEqual(diff['browser']['lost'], {'a.ts::1@web': 1})
         self.assertEqual(diff['browser_skipped']['added'], {'a.ts::1@web': 1})
@@ -131,7 +133,7 @@ class InventoryTests(unittest.TestCase):
             c.collect()
 
     def test_rejects_missing_witness_even_at_equal_count(self):
-        for job in (ci.TRACE, ci.MEMBERS, ci.LOOM):
+        for job in (ci.TRACE, 'Workspace member tests', ci.LOOM):
             c = Attempt('c')
             first = c.logs[job].splitlines()[0]
             c.logs[job] = c.logs[job].replace(first, first.replace('::', '::wrong_', 1))

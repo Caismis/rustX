@@ -186,7 +186,7 @@ jobs:
 
   native-conformance:
     name: Native trace alignment
-    needs: [plan, rust-contracts, rust-contracts-post]
+    needs: [plan, rust-contracts, rust-member-build]
     if: fromJSON(needs.plan.outputs.run)['native-conformance']
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -367,6 +367,12 @@ jobs:
           --test subagent --test tools --test conformance --test cfg3_catalog --test cfg3_managed_output
       - name: Check both lanes against the shared build
         run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts-shard --job rust-boundaries-shard --receipt "$RUNNER_TEMP/root-artifacts.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-lane-checker
+          path: target/debug/examples/check_test_lanes
+          retention-days: 3
+          if-no-files-found: error
       - name: Discover both inventories from the shared receipt
         run: |
           df -h .
@@ -425,10 +431,35 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-  rust-contracts-post:
-    name: Deterministic contracts (doctests + members)
+  rust-docs:
+    name: Workspace doctests
     needs: plan
-    if: fromJSON(needs.plan.outputs.run)['rust-contracts-post']
+    if: fromJSON(needs.plan.outputs.run)['rust-docs']
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      VERIFICATION_PROFILE: full
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - uses: ./.github/actions/libclang
+      - uses: ./.github/actions/execution-domain-runtime
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-docs
+          save-if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      - name: Run doctests
+        run: cargo test --doc --workspace --all-features --locked
+      - name: Check doctest coverage
+        run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-docs
+
+  rust-member-build:
+    name: Workspace member builds (Linux)
+    needs: plan
+    if: fromJSON(needs.plan.outputs.run)['rust-member-build']
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -450,56 +481,27 @@ jobs:
           shared-key: rust-members
           save-if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
-      - name: Install Python 3.12
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.3
-
-      - name: Sync the provider emulator environment
-        working-directory: test-support/fake-provider
-        run: uv sync --frozen
-
-      - name: Run the provider-emulator tests
-        working-directory: test-support/fake-provider
-        run: uv run --frozen pytest
-
-      - name: Run doctests
+      - name: Compile extracted workspace crate tests
         env:
           CARGO_BUILD_JOBS: '3'
-        run: cargo test --doc --workspace --all-features --locked
-
-      - name: Run extracted workspace crate tests
-        env:
-          PROPTEST_CASES: '512'
           RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/members.json
-        run: python3 test-support/record_cargo_tests.py -- cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked
-      - name: Require passing Goal and transport witnesses
-        run: python3 test-support/verify_lifecycles.py --member-results "$RUNNER_TEMP/members.log"
+        run: python3 test-support/record_cargo_tests.py -- cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked --no-run
       - name: Stage the Process Supervisor harnesses
         env:
           RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/supervisor.json
         run: >-
           python3 test-support/prepare_native_tests.py --
           cargo test -p rustx-process-supervisor --lib --bins --all-features --locked --no-run
-      - name: Run the Process Supervisor tests
-        run: cargo test -p rustx-process-supervisor --lib --bins --all-features --locked
       - name: Stage the Execution Client harnesses
         env:
           RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/client.json
         run: >-
           python3 test-support/prepare_native_tests.py --
           cargo test -p rustx-execution-client --lib --bins --test bootstrap --test websocket --all-features --locked --no-run
-      - name: Run the Execution Client unit, binary and boundary tests
-        run: cargo test -p rustx-execution-client --lib --bins --test bootstrap --test websocket --all-features --locked
-
-      - name: Check member and doctest coverage
-        env:
-          CARGO_BUILD_JOBS: '3'
-        run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts-post --receipt "$RUNNER_TEMP/members.json" --receipt "$RUNNER_TEMP/supervisor.json" --receipt "$RUNNER_TEMP/client.json"
-
+      - name: Pack workspace member harnesses and receipts before building default-feature helpers
+        run: |
+          python3 test-support/member_tests.py pack "$RUNNER_TEMP"
+          tar -cf - -T "$RUNNER_TEMP/members-pack/paths" -C "$RUNNER_TEMP" members-pack/manifest.json {members,supervisor,client}.json | zstd -T0 -1 -o "$RUNNER_TEMP/members.tar.zst"
       - name: Prepare default helpers for the shards and traces
         run: |
           python3 test-support/native_companions.py "$RUNNER_TEMP/helpers" --client-receipt "$RUNNER_TEMP/client.json"
@@ -523,9 +525,74 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-members-prepared
+          path: ${{ runner.temp }}/members.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  rust-contracts-post:
+    name: Workspace member tests
+    needs: [plan, rust-contracts, rust-member-build]
+    if: fromJSON(needs.plan.outputs.run)['rust-contracts-post']
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      VERIFICATION_PROFILE: full
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - uses: ./.github/actions/execution-domain-runtime
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v10.3.3
+      - name: Sync the provider emulator environment
+        working-directory: test-support/fake-provider
+        run: uv sync --frozen
+      - name: Run the provider-emulator tests
+        working-directory: test-support/fake-provider
+        run: uv run --frozen pytest
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-lane-checker
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: rust-members-prepared
+          path: ${{ runner.temp }}
+      - name: Restore the member harnesses and receipts
+        run: |
+          tar -xf "$RUNNER_TEMP/members.tar.zst" target
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/members.tar.zst" --exclude='target/*'
+          chmod +x "$RUNNER_TEMP/check_test_lanes"
+      - name: Check member coverage
+        run: >-
+          "$RUNNER_TEMP/check_test_lanes" --job rust-contracts-post --receipt "$RUNNER_TEMP/members.json" --receipt "$RUNNER_TEMP/supervisor.json" --receipt "$RUNNER_TEMP/client.json"
+      - name: Run extracted workspace crate tests
+        env:
+          RUSTX_MEMBER_SUITE: members
+          PROPTEST_CASES: '512'
+        run: python3 test-support/member_tests.py -- cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked
+      - name: Require passing Goal and transport witnesses
+        run: python3 test-support/verify_lifecycles.py --member-results "$RUNNER_TEMP/members.log"
+      - name: Run the Process Supervisor tests
+        env:
+          RUSTX_MEMBER_SUITE: supervisor
+        run: python3 test-support/member_tests.py -- cargo test -p rustx-process-supervisor --lib --bins --all-features --locked
+      - name: Run the Execution Client unit, binary and boundary tests
+        env:
+          RUSTX_MEMBER_SUITE: client
+        run: python3 test-support/member_tests.py -- cargo test -p rustx-execution-client --lib --bins --test bootstrap --test websocket --all-features --locked
+
   rust-contracts-shard:
     name: Deterministic contracts (shard ${{ matrix.shard }}/3)
-    needs: [plan, rust-contracts, rust-contracts-post]
+    needs: [plan, rust-contracts, rust-member-build]
     if: fromJSON(needs.plan.outputs.run)['rust-contracts-shard']
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -602,7 +669,7 @@ jobs:
 
   rust-boundaries-shard:
     name: Boundary suites (shard ${{ matrix.shard }}/3)
-    needs: [plan, rust-contracts, rust-contracts-post]
+    needs: [plan, rust-contracts, rust-member-build]
     if: fromJSON(needs.plan.outputs.run)['rust-boundaries-shard']
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -1517,6 +1584,8 @@ jobs:
       - rust-contracts
       - rust-contracts-shard
       - rust-contracts-report
+      - rust-docs
+      - rust-member-build
       - rust-contracts-post
       - rust-boundaries-shard
       - rust-boundaries-report

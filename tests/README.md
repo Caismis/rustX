@@ -478,9 +478,11 @@ summarizes them and the lane check below verifies them against Cargo:
   Three contracts shards run the library with `--skip boundary_suites::`,
   bins, examples, contracts and provider. Three boundary shards run the
   complementary library filter and external integration tests.
-- **rust-contracts-post** independently runs workspace doctests, extracted
-  member tests, supervisor and client tests including bootstrap and WebSocket,
-  and the emulator suite. It supplies the ExecutionTransport harness.
+- **rust-member-build** packages member tests, the ExecutionTransport harness
+  and default-feature helpers before any member tests run.
+- **rust-contracts-post** runs the extracted tests, supervisor and client tests
+  including bootstrap and WebSocket, and the emulator suite. **rust-docs**
+  runs workspace doctests and checks rustdoc coverage independently.
 - **native-conformance** replays eight histories and their negative controls
   from both producers alongside the shards. **native-schedules** runs Loom
   and **production-proofs** runs Verus. See [Rust test shards](../test-support/rust-lanes/README.md)

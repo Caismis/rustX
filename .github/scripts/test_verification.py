@@ -498,18 +498,24 @@ class Workflow(unittest.TestCase):
 
     def test_native_consumers_share_the_root_build_and_do_not_wait_for_shards(self):
         jobs = self.jobs()
-        producers = {'root': 'rust-contracts', 'member': 'rust-contracts-post'}
+        producers = {'root': 'rust-contracts', 'member': 'rust-member-build'}
         for role, producer in producers.items():
             self.assertIn(f'test-support/trace_artifacts.py {role} ', jobs[producer])
             self.assertIn(f'name: trace-harness-{role}', jobs[producer])
-        self.assertIn('needs: [plan, rust-contracts, rust-contracts-post]', jobs['native-conformance'])
+        for consumer in ('native-conformance', 'rust-contracts-post'):
+            self.assertIn('needs: [plan, rust-contracts, rust-member-build]', jobs[consumer])
         for lane in ('contracts', 'boundaries'):
             job = jobs[f'rust-{lane}-shard']
-            self.assertIn('needs: [plan, rust-contracts, rust-contracts-post]', job)
+            self.assertIn('needs: [plan, rust-contracts, rust-member-build]', job)
             self.assertIn('test-support/native_companions.py', job)
             self.assertIn(f'name: rust-{lane}-prepared', job)
             self.assertIn(f'--spec test-support/rust-lanes/{lane}.json', job)
-        self.assertIn('name: trace-harness-helpers', jobs['rust-contracts-post'])
+        self.assertIn('name: trace-harness-helpers', jobs['rust-member-build'])
+        self.assertIn('member_tests.py pack', jobs['rust-member-build'])
+        self.assertNotIn('member_tests.py --', jobs['rust-member-build'])
+        self.assertIn('name: rust-members-prepared', jobs['rust-contracts-post'])
+        self.assertEqual(jobs['rust-contracts-post'].count('member_tests.py --'), 3)
+        self.assertIn('cargo test --doc --workspace --all-features --locked', jobs['rust-docs'])
         self.assertEqual(jobs['rust-contracts'].count('record_cargo_tests.py --'), 1)
         self.assertIn('inventory --cargo-json "$RUNNER_TEMP/root-artifacts.json"', jobs['rust-contracts'])
 
@@ -550,12 +556,16 @@ class Workflow(unittest.TestCase):
             if any("rust_test_shards.py run" in line or ("cargo test " in line and "--no-run" not in line)
                    for line in body.splitlines() if not line.strip().startswith("#")):
                 executing.add(job)
-            for command in re.findall(r"run: cargo run .* --example check_test_lanes -- (.*)", body):
+            for command in re.findall(r'(?:--example check_test_lanes --|"\$RUNNER_TEMP/check_test_lanes") (.*)', body):
                 checked.update(re.findall(r"--job ([\w-]+)", command))
                 receipts = re.findall(r'--receipt "\$RUNNER_TEMP/([^"]+)"', command)
+                if job == 'rust-docs':
+                    self.assertEqual(command, '--job rust-docs')
+                    continue
+                producer = 'rust-member-build' if job == 'rust-contracts-post' else job
                 self.assertTrue(receipts, job)
                 for receipt in receipts:
-                    self.assertIn("RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/" + receipt, body)
+                    self.assertIn("RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/" + receipt, jobs[producer])
         self.assertEqual(checked, executing)
 
     def test_edits_cannot_shadow_the_required_check_with_a_skipped_run(self):
@@ -575,7 +585,7 @@ class Workflow(unittest.TestCase):
         for job in ("rust-contracts", "rust-platform-boundaries"):
             self.assertIn("VERIFICATION_PROFILE: full", jobs[job])
         self.assertIn('CARGO_BUILD_JOBS: "1"', jobs['rust-contracts'])
-        self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-contracts-post"])
+        self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-member-build"])
         # macOS lanes overlap two codegen workers; one rustX compilation peaks
         # near 3.5 GB RSS, so -j2 stays under the 7 GB runner (see ci.yml).
         for job in ("rust-platform-core", "rust-platform-boundaries"):

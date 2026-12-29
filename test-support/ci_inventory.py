@@ -92,11 +92,11 @@ def libtest(text):
 def logs(read, arm, sha):
     if f'FULL verification holds for commit `{sha}`' not in read('Experimental verdict').splitlines():
         raise ValueError('missing FULL verdict for tested commit')
-    members = read(MEMBERS)
     if arm == 'b':
-        members += '\n' + read(BOUNDARY)
+        members = read(MEMBERS) + '\n' + read(BOUNDARY)
         loom = trace = read(COMBINED)
     else:
+        members = read('Workspace member tests') + '\n' + read('Workspace doctests')
         loom, trace = read(LOOM), read(TRACE)
     formal = read('TLA+ and Lean')
     models = [*REQUEST_MODELS, *DURABLE_MODELS, *CASES]
@@ -172,8 +172,9 @@ def collect(api, run_id, arm):
 
     checks = logs(read, arm, sha)
     # Compare the remaining jobs by name. The builds and schedule jobs changed shape.
-    replaced = ({'Deterministic contracts (Linux)', BOUNDARY, COMBINED} if arm == 'b'
-                else {'Contracts and boundary builds (Linux)', LOOM, TRACE})
+    replaced = ({'Deterministic contracts (Linux)', BOUNDARY, COMBINED, MEMBERS} if arm == 'b'
+                else {'Contracts and boundary builds (Linux)', LOOM, TRACE, 'Workspace member tests',
+                      'Workspace member builds (Linux)', 'Workspace doctests'})
     if not replaced <= job_ids.keys():
         raise ValueError(f'missing successful jobs: {sorted(replaced - job_ids.keys())}')
     checks['common_jobs'] = job_ids.keys() - replaced

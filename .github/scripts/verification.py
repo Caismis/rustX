@@ -161,6 +161,8 @@ def selected_jobs(profile, surfaces, native_step=True):
         "rust-contracts": full,
         "rust-contracts-shard": full,
         "rust-contracts-report": full,
+        "rust-member-build": full,
+        "rust-docs": full,
         "rust-contracts-post": full,
         "rust-boundaries-shard": full,
         "rust-boundaries-report": full,

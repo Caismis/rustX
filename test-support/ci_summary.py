@@ -38,15 +38,16 @@ def summarize(run):
         'runner_min': round(compute, 3), 'queue_s': sum(j['queue_s'] or 0 for j in active),
         'path': [job['name'] for job in path],
         'spare_s': {j['key']: j['spare_s'] for j in active if j['key'] in (
-            'rust-contracts', 'rust-contracts-post', 'rust-boundaries', 'native-schedules',
+            'rust-contracts', 'rust-contracts-post', 'rust-member-build', 'rust-docs',
+            'rust-boundaries', 'native-schedules',
             'production-proofs', 'native-conformance', 'formal-verification')},
         'build_s': {j['key']: j['duration_s'] for j in active if j['key'] in (
-            'rust-contracts', 'rust-contracts-post', 'rust-boundaries')},
+            'rust-contracts', 'rust-contracts-post', 'rust-member-build', 'rust-docs', 'rust-boundaries')},
         'slowest_shard_s': {lane: max((j['duration_s'] for j in active if j['key'] == f'{lane}-shard'), default=None)
                             for lane in ('rust-contracts', 'rust-boundaries', 'browser')},
         'upload_s': overhead('upload-artifact'), 'download_s': overhead('download-artifact'),
-        'pack_s': overhead('^Pack(age)? (the|only)|^Prepare default helpers'),
-        'restore_s': overhead('^Restore the (packed|trace)'),
+        'pack_s': overhead('^Pack(age)? (the|only|workspace)|^Prepare default helpers'),
+        'restore_s': overhead('^Restore the (packed|trace|member)'),
         'cache_s': overhead('cache (rust|loom|the verified verus)|rust-cache@|actions/cache/'),
         'failures': [j['name'] for j in active if j['conclusion'] != 'success'],
     }

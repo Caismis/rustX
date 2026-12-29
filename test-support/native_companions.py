@@ -29,7 +29,8 @@ def identity():
 
 def package(client_receipt, directory):
     inputs = identity()
-    _, staged = receipt(client_receipt, inputs['git_head'])
+    _, build = receipt(client_receipt, inputs['git_head'])
+    staged = build['rustx_binaries']
     directory.mkdir()
     hashes = {}
     for package, names in inputs['packages'].items():

@@ -136,6 +136,7 @@ const TRANSPARENT_WRAPPERS: &[&[&str]] = &[
     &["/usr/bin/time", "-l"],
     &["python3", "test-support/prepare_native_tests.py", "--"],
     &["python3", "test-support/record_cargo_tests.py", "--"],
+    &["python3", "test-support/member_tests.py", "--"],
 ];
 
 fn main() {

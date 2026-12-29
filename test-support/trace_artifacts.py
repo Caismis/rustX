@@ -83,7 +83,8 @@ def package_trace(role, receipt, directory):
     metadata = workspace()
     inputs = expected(role, metadata)
     package, = [p for p in metadata['packages'] if p['name'] == inputs['package']]
-    rows, binaries = read_receipt(receipt, inputs['git_head'])
+    rows, build = read_receipt(receipt, inputs['git_head'])
+    binaries = build['rustx_binaries']
     if sorted(binaries) != inputs['binaries']:
         raise ValueError('wrong companion inventory')
     row, = [r for r in rows if r['package_id'] == package['id'] and r['target']['kind'] == ['lib']]
