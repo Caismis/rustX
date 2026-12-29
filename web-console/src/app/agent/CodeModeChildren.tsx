@@ -13,7 +13,7 @@ import { Button } from '../../components/ui/button';
 import { blockCss } from '../../presentation/agent/blockCss';
 import { CodeModeStatus } from './CodeModeStatus';
 import { ToolPresentation } from './ToolPresentation';
-import type { CodeModeChild, CodeModeObservation, RuntimeClientToolOccurrence, CheckpointPage, CheckpointReadCut } from '../../../../protocol/app-server/v106';
+import type { CodeModeChild, CodeModeObservation, RuntimeClientToolOccurrence, CheckpointPage, CheckpointReadCut } from '../../../../protocol/app-server/v107';
 import { useTranslation } from '../../locale/react';
 import { ToolCard, type ToolCardView } from '../../presentation/agent/ToolCard';
 import { CatalogIcon } from '../../presentation/catalog/CatalogIcon';

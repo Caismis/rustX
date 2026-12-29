@@ -12,6 +12,7 @@ mod configuration;
 mod environment;
 mod family;
 mod hosted;
+mod search;
 pub(super) use environment::error as environment_error;
 mod history;
 mod notifications;

@@ -1,6 +1,6 @@
 import { randomUuid } from '../../../protocol/app-server/random';
 import type { AppServerClient } from '../client/app-server';
-import type { FleetAction, FleetCommand } from '../../../protocol/app-server/v106';
+import type { FleetAction, FleetCommand } from '../../../protocol/app-server/v107';
 import { RpcFailure, RequestNotDispatched, isOutcomeUncertain } from '../client/errors';
 
 // A lost reply can outlive the page. Reconcile only identical writes on the same authority.

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { AssistantContentBlock, ForegroundToolExecution, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v106';
+import type { AssistantContentBlock, ForegroundToolExecution, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v107';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { stepActivity, stepGroups } from '../src/bindings/step-groups';
 import { localeController } from '../src/locale/controller';
@@ -339,4 +339,28 @@ it('describes only fully observed agent-only Code Mode runs as subagent work', (
   expect(stepActivity('codemode', { total: 2, children: [spawn] })).toBe('tools');
   expect(stepActivity('codemode', { total: 2, children: [spawn, read] })).toBe('tools');
   expect(stepActivity('codemode', { total: 0, children: [] })).toBe('tools');
+});
+
+it('reveals the requested occurrence inside a folded turn and step', () => {
+  act(() => conversationPreferences().update({ transcriptMode: 'standard' }));
+  const process = owner();
+  const tools: ForegroundToolExecution[] = [0, 1].map(block_index => ({
+    occurrence: { locator: { type: 'by_message_id', message_id: 'opening' }, block_index }, message_id: 'opening', block_index,
+    call_id: 'read-' + block_index, tool_id: 'tool-read', name: 'read', assembly_complete: true,
+    committed_result_deferred: false, state: { type: 'running', arguments: '{}' },
+  }));
+  const entry = { ...assistant('opening', process, [call('read-0', 'read'), call('read-1', 'read')]), cursor: '1', tool_calls: tools };
+  const view = { ...snapshot(), conversation_id: 'c', transcript: { entries: [entry, assistant('final', process, [{ type: 'text', text: 'Done' }])] } };
+  const ui = render(<AgentTranscript snapshot={view}/>);
+  ui.rerender(<AgentTranscript snapshot={view} searchHit={{
+    session_id: 'A', node_id: 'node-A', conversation_id: 'c', source_conversation_id: 'parent',
+    message_id: 'result', anchor_message_id: 'opening', ordinal: '8', tool_occurrence: 1,
+    role: 'tool', timestamp: 0, title: '', workspace: '/', snippet: '', highlights: [],
+  }}/>);
+  const selected = ui.container.querySelector('[data-tool-call-id="read-1"] [data-disclosure-row]')!;
+  expect(selected.closest('[hidden]')).toBeNull();
+  expect(selected.getAttribute('aria-expanded')).toBe('true');
+  expect(ui.container.querySelector('[data-tool-call-id="read-0"] [data-disclosure-row]')?.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(selected);
+  expect(selected.getAttribute('aria-expanded')).toBe('false');
 });

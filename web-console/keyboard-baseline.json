@@ -20,6 +20,5 @@
   "src/presentation/workspace/Rows.tsx DraftConversationRow lint/a11y/useKeyWithClickEvents 449d9d3e3334",
   "src/presentation/workspace/Rows.tsx SessionNodeItem lint/a11y/useFocusableInteractive bc9b6aaaecfc",
   "src/presentation/workspace/Rows.tsx SessionNodeItem lint/a11y/useKeyWithClickEvents 77af53a7d7fd",
-  "src/presentation/workspace/Rows.tsx SessionNodeItem lint/a11y/useKeyWithClickEvents bc9b6aaaecfc",
-  "src/presentation/workspace/WorkspaceBrowser.tsx WorkspaceBrowser lint/a11y/useKeyWithClickEvents 4258be9ad82a"
+  "src/presentation/workspace/Rows.tsx SessionNodeItem lint/a11y/useKeyWithClickEvents bc9b6aaaecfc"
 ]

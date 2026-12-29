@@ -26,7 +26,7 @@ test('new conversation appears above history and disappears when leaving the uns
   await page.getByRole('menuitem', { name: 'Flat view', exact: true }).click();
   await expect(draft).toBeVisible();
   await page.getByRole('button', { name: 'Search Sessions', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Search Session metadata', exact: true }).fill('Session A');
+  await page.getByRole('textbox', { name: 'Search sessions and messages', exact: true }).fill('Session A');
   await expect(draft).toHaveCount(0);
   await page.getByRole('button', { name: 'Clear search' }).click();
   await expect(draft).toBeVisible();

@@ -1,5 +1,5 @@
 import {afterEach,expect,it} from 'vitest';
-import type {Request,TraceLifecycle,TraceRecord} from '../../protocol/app-server/v106';
+import type {Request,TraceLifecycle,TraceRecord} from '../../protocol/app-server/v107';
 import {Server,checkpoint,snapshot,traceReceipt} from './fixture';
 import {requestDetail,traceRecord,traceTool} from './trace-fixture';
 

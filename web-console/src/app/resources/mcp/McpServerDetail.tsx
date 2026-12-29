@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v106';
+import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v107';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@/components/ui/tabs';

@@ -416,6 +416,9 @@ pub mod uploads;
 
 #[derive(Debug, Clone)]
 struct LiveSessionEntry {
+    title: String,
+    workspace: String,
+    ownership_generation: u64,
     database_path: PathBuf,
     active_node: SessionNodeId,
     active_conversation_id: ConversationId,
@@ -453,6 +456,19 @@ impl CatalogLiveIndex {
             live_sessions.insert(
                 id.clone(),
                 LiveSessionEntry {
+                    title: session
+                        .name
+                        .clone()
+                        .or_else(|| {
+                            session
+                                .generated_title
+                                .as_ref()
+                                .map(|title| title.text.clone())
+                        })
+                        .or_else(|| session.display_preview.clone())
+                        .unwrap_or_else(|| id.as_str().to_owned()),
+                    workspace: session.state.cwd.to_string_lossy().into_owned(),
+                    ownership_generation: session.ownership_generation,
                     database_path: creation::session_database_path(sessions_root, id),
                     active_node: session.active_node.clone(),
                     active_conversation_id: active.conversation_id.clone(),
@@ -486,13 +502,18 @@ impl CatalogLiveIndex {
             .flatten()
     }
 
+    pub(crate) fn search_metadata(&self, id: &SessionId) -> Option<(&str, &str, u64)> {
+        let entry = self.live_sessions.get(id)?;
+        Some((&entry.title, &entry.workspace, entry.ownership_generation))
+    }
+
     pub(crate) fn session_active_lineage_info(
         &self,
         id: &SessionId,
     ) -> Option<(
         SessionNodeId,
         ConversationId,
-        BTreeMap<ConversationId, SessionNodeId>,
+        &BTreeMap<ConversationId, SessionNodeId>,
     )> {
         if !self.is_session_live(id) {
             return None;
@@ -501,7 +522,7 @@ impl CatalogLiveIndex {
         Some((
             entry.active_node.clone(),
             entry.active_conversation_id.clone(),
-            entry.conversation_to_node.clone(),
+            &entry.conversation_to_node,
         ))
     }
 }

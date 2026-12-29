@@ -52,6 +52,7 @@ pub struct ConversationSearchScope {
 /// Search predicate scoped to an explicit allowlist of authorized sessions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrossSessionSearchScope {
+    pub navigable_sources: Option<Vec<(SessionId, ConversationId)>>,
     pub authorized_sessions: Vec<SessionId>,
     pub include_tools: bool,
     pub roles: Option<Vec<SearchMessageRole>>,

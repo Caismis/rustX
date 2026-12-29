@@ -1,5 +1,5 @@
 import {threadStatusText,ThreadStatusNotifications} from '../../../protocol/app-server/thread-status.ts';
-import type {ThreadStatusEntry} from '../../../protocol/app-server/v106.ts';
+import type {Request1, ThreadStatusEntry} from '../../../protocol/app-server/v107.ts';
 import { readSourceRepairFields, type SourceRepairRead } from '../../../protocol/app-server/source-observation.ts';
 import { materializeSettings } from '../../../protocol/app-server/settings-observation.ts';
 import { readEditor, type RestoredEditor } from '../../../protocol/app-server/editor.ts';
@@ -606,6 +606,10 @@ export class AppServerHost {
     await session.detach();
   }
 
+  searchMessages(params: Extract<Request1, { method: "session/searchMessages" }>["params"]) {
+    return this.client.call("session/searchMessages", params, "session_search_messages");
+  }
+
   async listSessions(
     query?: string,
     offset = 0,
@@ -703,7 +707,7 @@ export class AppServerHost {
   async forkSession(
     sessionId: SessionId,
     surfaceRevision: SurfaceRevision,
-    boundary: import("../../../protocol/app-server/v106.ts").CanonicalContentLocator,
+    boundary: import("../../../protocol/app-server/v107.ts").CanonicalContentLocator,
     nodeId?: SessionNodeId,
   ): Promise<SessionTransition> {
     return transitionOf(this.client,
@@ -726,7 +730,7 @@ export class AppServerHost {
     sessionId: SessionId,
     nodeId: SessionNodeId,
     surfaceRevision: SurfaceRevision,
-    boundary: import("../../../protocol/app-server/v106.ts").CanonicalContentLocator,
+    boundary: import("../../../protocol/app-server/v107.ts").CanonicalContentLocator,
   ): Promise<SessionTransition> {
     return transitionOf(this.client,
       await this.client.call(
@@ -829,7 +833,7 @@ export class AppServerHost {
 
 async function transitionOf(client: AppServerClient, result: {
   session: SessionSnapshot;
-  editor?: import('../../../protocol/app-server/v106.ts').EditorLocator | null;
+  editor?: import('../../../protocol/app-server/v107.ts').EditorLocator | null;
   durability_diagnostic?: string | null;
 }): Promise<SessionTransition> {
   return {

@@ -4898,14 +4898,14 @@ carry optional Model-owned reasoning Profile order; selection ordinals and froze
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v106 records first-submission intent
+source state; App Server v107 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v106, the only external product control protocol, and
+console speak App Server v107, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -7597,7 +7597,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v106 carries references to Workflow documents.
+App Server v107 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the
@@ -7982,3 +7982,16 @@ Recall pointers ride exclusively in
 and canonical history untouched. See
 [scoped conversation recall tools](conversation-reading.md#scoped-conversation-recall-tools-763)
 for tool modes, limits, cue validation, and Strategy B thresholds.
+
+## Sidebar message search
+
+The App Server serves `session/searchMessages` from the existing conversation
+index and live session catalog. It filters source conversations before paging,
+then resolves each hit against the current active lineage. A source identity
+is stable across forks. Its preferred navigation target can change.
+
+The Web Console keeps the query and page lifetime in WorkspaceNavigation.
+WorkspaceBrowser renders plain snippets and owns keyboard focus. App routes a
+selected hit through the client. Active messages use the attached transcript
+and the existing viewport navigation intent. A separate history read renders
+an inactive node in a read-only dialog. It does not replace the live transcript.

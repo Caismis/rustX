@@ -5,7 +5,7 @@ import type { TranscriptCache } from './transcript';
 import type {
   AttachmentTarget, ConfigRepairReceipt, ConfigurationApplication, InteractionRef, MethodResult, ObservedTurnPage, PendingMutationOutcome,
   Request1, RuntimeClientCursor, RuntimeClientSnapshot, ServerCapabilities, SessionPersistentState, SessionSummary as NativeSessionSummary, ThreadStatusEntry, SourceTarget, UserInputBlock,
-} from '../../../protocol/app-server/v106';
+} from '../../../protocol/app-server/v107';
 
 /** Optional only in the replaceable local view before a native status read. */
 export type SessionSummary = Omit<NativeSessionSummary, 'thread_id'> & {thread_id?:string;thread_status?:ThreadStatusEntry|null};
@@ -48,16 +48,16 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   snapshot?: RuntimeClientSnapshot;
   /** Monotonic display rows, separate from the native checkpoint used for deltas. */
   jobPreview?: RuntimeClientSnapshot['jobs'];
-  checkpoint?: import('../../../protocol/app-server/v106').RuntimeClientCheckpoint;
+  checkpoint?: import('../../../protocol/app-server/v107').RuntimeClientCheckpoint;
   observationState?: import('../../../protocol/app-server/observation').ObservationPhase;
-  interactionDetail?:{target:AttachmentTarget;cut:import('../../../protocol/app-server/v106').CheckpointReadCut;body:import('../../../protocol/app-server/v106').RoutedInteraction};
-  interactionPage?:{target:AttachmentTarget;page:import('../../../protocol/app-server/v106').CheckpointPage;rows:import('../../../protocol/app-server/v106').RuntimeClientInteractionHeader[];offset:number};
+  interactionDetail?:{target:AttachmentTarget;cut:import('../../../protocol/app-server/v107').CheckpointReadCut;body:import('../../../protocol/app-server/v107').RoutedInteraction};
+  interactionPage?:{target:AttachmentTarget;page:import('../../../protocol/app-server/v107').CheckpointPage;rows:import('../../../protocol/app-server/v107').RuntimeClientInteractionHeader[];offset:number};
   trace?: TraceCache;
   cursor?: RuntimeClientCursor;
   history?: TranscriptCache;
   /** Read-only durable history, never an execution snapshot or control claim. */
   preview?: { conversationId: string; history: TranscriptCache };
-  statisticsPreview?: { conversationId: string; nodeId?: string; cut: import('../../../protocol/app-server/v106').CheckpointReadCut; statistics: import('../../../protocol/app-server/v106').ConversationStatistics; occupancy?: import('../../../protocol/app-server/v106').RuntimeClientContextOccupancy | null };
+  statisticsPreview?: { conversationId: string; nodeId?: string; cut: import('../../../protocol/app-server/v107').CheckpointReadCut; statistics: import('../../../protocol/app-server/v107').ConversationStatistics; occupancy?: import('../../../protocol/app-server/v107').RuntimeClientContextOccupancy | null };
   tracePreview?: { conversationId: string; cache: TraceCache };
   turnOutline?: { paging: OutlinePagingIntent; page?: ObservedTurnPage; loading?: boolean; error?: string };
   turnNavigation?: { intent: number; pending?: string; error?: string };
@@ -69,7 +69,7 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   /** Current-generation turn/start or turn/steer requests awaiting an outcome.
    * Transport ownership only, including unsent requests in the bounded pipeline. */
   inboundRequests?: number;
-  modelIntent?: { config: import('../../../protocol/app-server/v106').SessionModelConfig; phase: 'waiting' | 'applying' | 'failed'; error?: string };
+  modelIntent?: { config: import('../../../protocol/app-server/v107').SessionModelConfig; phase: 'waiting' | 'applying' | 'failed'; error?: string };
   modelMutation?: { generation: number; status: 'in-flight' | 'acknowledged' | 'uncertain' };
   cancellation?: { attemptId?: string; status: 'in-flight' | 'acknowledged' | 'uncertain' };
   error?: string;

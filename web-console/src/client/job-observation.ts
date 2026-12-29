@@ -1,7 +1,7 @@
 import { domainOriginalValue, domainValue } from '../../../protocol/app-server/domain-observation';
 import type { AppServerClient } from './app-server';
 import { readFreshCut } from './trace-content';
-import type { RuntimeClientJob } from '../../../protocol/app-server/v106';
+import type { RuntimeClientJob } from '../../../protocol/app-server/v107';
 
 type State = RuntimeClientJob['state'];
 const order: Partial<Record<State, number>> = { starting: 0, running: 1, cancelling: 2, publishing_terminal: 3 };

@@ -1,7 +1,7 @@
 import { blockCss } from '../../presentation/agent/blockCss';
 import {isPlainMessageKind} from '../../../../protocol/app-server/message-kind';
 import { useId, useState, type ReactNode } from 'react';
-import type { RuntimeClientInboundReceipt, MessageBlock, RuntimeClientPeer } from '../../../../protocol/app-server/v106';
+import type { RuntimeClientInboundReceipt, MessageBlock, RuntimeClientPeer } from '../../../../protocol/app-server/v107';
 import { useTranslation } from '../../locale/react';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconAgentPresetOutline16, IconContextInjectionOutline16, IconApiOutline14, IconChevronDownOutline14, IconClockOutline16 } from '../../presentation/primitives/icons';

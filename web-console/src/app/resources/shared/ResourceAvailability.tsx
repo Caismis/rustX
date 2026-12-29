@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { SkillDescriptor } from '../../../../../protocol/app-server/v106';
+import type { SkillDescriptor } from '../../../../../protocol/app-server/v107';
 import { RpcFailure } from '../../../client/errors';
 import { WorkspaceHostError } from '../../../../shared/workspaces/host';
 import { useTranslation } from '../../../locale/react';

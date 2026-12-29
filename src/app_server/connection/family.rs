@@ -145,6 +145,7 @@ impl Family<'_> {
             | Method::PeerSetInbox { .. }
             | Method::PeerReply { .. }
             | Method::FleetCommand { .. }
+            | Method::SessionSearchMessages(..)
             | Method::SessionList { .. }
             | Method::SessionCreate { .. }
             | Method::SessionRead { .. }

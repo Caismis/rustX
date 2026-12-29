@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { McpProbeOutcome, SourceSettings, SourceTarget } from '../../../../../protocol/app-server/v106';
+import type { McpProbeOutcome, SourceSettings, SourceTarget } from '../../../../../protocol/app-server/v107';
 import type { AppServerClient } from '../../../client/app-server';
 import { useClientSelector, transportSelection, sameValue } from '../../../client/selectors';
 import type { WorkspaceAssociations } from '../../../workspaces/associations';

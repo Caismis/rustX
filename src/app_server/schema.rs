@@ -23,6 +23,10 @@ pub fn numeric_codec_assets() -> Vec<(&'static str, Vec<u8>)> {
 /// # Panics
 /// Panics if a constant fixture violates its native value constructor.
 pub fn fixtures() -> Vec<ProtocolMessage> {
+    use super::protocol::{
+        MessageSearchHighlight, MessageSearchHit, SessionSearchMessagesParams,
+        SessionSearchMessagesResult,
+    };
     use super::thread_status::{ThreadActiveFlag, ThreadStatus, ThreadStatusEntry};
     const EXACT: u64 = 9_007_199_254_740_993;
     use crate::events::interaction::{
@@ -955,6 +959,47 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                 }],
                 next_offset: None,
             },
+        },
+    ))));
+    let search_id = RequestId::String("search-messages".into());
+    fixtures.push(ProtocolMessage::Request(Box::new(Request {
+        jsonrpc: JsonRpcVersion::V2,
+        id: search_id.clone(),
+        call: Method::SessionSearchMessages(SessionSearchMessagesParams {
+            query: "中文".into(),
+            include_tools: true,
+            limit: Some(1),
+            cursor: None,
+        }),
+    })));
+    fixtures.push(ProtocolMessage::Response(Response::Success(Box::new(
+        Success {
+            jsonrpc: JsonRpcVersion::V2,
+            id: search_id,
+            result: MethodResult::SessionSearchMessages(SessionSearchMessagesResult {
+                hits: vec![MessageSearchHit {
+                    session_id: status_target.session_id.clone(),
+                    source_conversation_id: status_target.conversation_id.clone(),
+                    message_id: crate::runtime::identity::MessageId::new("tool-fixture"),
+                    ordinal: EXACT,
+                    node_id: crate::runtime::identity::SessionNodeId::new(
+                        "node_00000000-0000-7000-8000-000000000001",
+                    ),
+                    conversation_id: status_target.conversation_id.clone(),
+                    anchor_message_id: crate::runtime::identity::MessageId::new(
+                        "assistant-fixture",
+                    ),
+                    tool_occurrence: Some(2),
+                    role: crate::runtime::recall::SearchMessageRole::Tool,
+                    timestamp: 1_700_000_000_000,
+                    title: "Search".into(),
+                    workspace: "/workspace".into(),
+                    snippet: "😀中文".into(),
+                    highlights: vec![MessageSearchHighlight { start: 2, end: 4 }],
+                }],
+                next_cursor: None,
+                indexing: false,
+            }),
         },
     ))));
     workflow_fixtures(&mut fixtures);
@@ -2173,9 +2218,9 @@ mod tests {
             })
             .collect();
         generations.sort();
-        assert_eq!(generations, ["v106.schema.json", "v106.ts"]);
+        assert_eq!(generations, ["v107.schema.json", "v107.ts"]);
         assert_eq!(
-            std::fs::read_to_string(root.join("v106.schema.json")).unwrap(),
+            std::fs::read_to_string(root.join("v107.schema.json")).unwrap(),
             format!(
                 "{}\n",
                 serde_json::to_string_pretty(&protocol_schema()).unwrap()
@@ -2244,6 +2289,20 @@ mod tests {
                 .unwrap()
                 .is_valid(&wire)
         );
+    }
+
+    #[test]
+    fn message_search_wire_preserves_exact_ordinals_and_tool_anchors() {
+        let result = fixtures()
+            .into_iter()
+            .map(|fixture| serde_json::to_value(fixture).unwrap())
+            .find(|wire| wire["result"]["type"] == "session_search_messages")
+            .unwrap();
+        let hit = &result["result"]["hits"][0];
+        assert_eq!(hit["ordinal"], "9007199254740993");
+        assert_eq!(hit["tool_occurrence"], 2);
+        assert_eq!(hit["message_id"], "tool-fixture");
+        assert_eq!(hit["anchor_message_id"], "assistant-fixture");
     }
 
     #[test]
