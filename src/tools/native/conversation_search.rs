@@ -1,5 +1,3 @@
-//! Native `conversation_search` tool for bounded scoped BM25 history search.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +7,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::capabilities::selection::SourceExposure;
-use crate::runtime::identity::MessageId;
 use crate::runtime::recall::{
     ConversationSearchBackendError, IndexRevision, QueryPolicy, RankingMode, RetirementFilter,
     ScopedConversationSearchHit, ScopedConversationSearchPage, ScopedConversationSearchRequest,
@@ -338,35 +335,72 @@ fn execute_search(
             .map_or(max_exclusive, |before| before.min(max_exclusive)),
     );
     let roles = request.role.map(|role| vec![SearchMessageRole::from(role)]);
-    let exclude_message_ids: Vec<MessageId> =
-        authority.excluded_message_ids.iter().cloned().collect();
-
-    let (page, incomplete, now_ms, base_offset) = if let Some(cursor) = request.cursor.as_ref() {
-        execute_continuation_page(
-            backend,
-            authority,
-            request,
-            cursor,
-            scope_label,
-            effective_before,
-            retirement_filter,
-            roles,
-            exclude_message_ids,
-            cancel,
-            read_route,
-        )?
+    let cursor = request.cursor.as_ref();
+    let coverage = || {
+        backend
+            .is_lineage_covered(&authority.scope)
+            .map_err(|error| map_backend_error(error, read_route))
+    };
+    let (policy, now_ms, base_offset, first_page_incomplete) = if let Some(cursor) = cursor {
+        validate_search_cursor(cursor, authority, request, scope_label)?;
+        let policy = if cursor.relaxed {
+            QueryPolicy::RelaxedOnly
+        } else {
+            QueryPolicy::Strict
+        };
+        (policy, cursor.now_ms, cursor.offset, false)
     } else {
-        execute_first_page(
-            backend,
-            authority,
-            request,
-            effective_before,
-            retirement_filter,
-            roles,
-            exclude_message_ids,
-            cancel,
-            read_route,
-        )?
+        let catch_up = backend
+            .catch_up_lineage(
+                &authority.scope,
+                SearchCatchUpBudget {
+                    max_entries: SEARCH_CATCH_UP_MAX_ENTRIES,
+                    max_bytes: CATCH_UP_MAX_BYTES,
+                    max_duration: Duration::from_millis(SEARCH_CATCH_UP_MAX_DURATION_MS),
+                },
+                cancel,
+            )
+            .map_err(|error| map_backend_error(error, read_route))?;
+        let covered = coverage()?.covered;
+        let incomplete = !catch_up.is_complete() || !covered;
+        let policy = if incomplete {
+            QueryPolicy::Strict
+        } else {
+            QueryPolicy::Relaxed
+        };
+        (policy, Utc::now().timestamp_millis(), 0, incomplete)
+    };
+    let ranking = match policy {
+        QueryPolicy::RelaxedOnly => RankingMode::StrictBm25,
+        QueryPolicy::Strict | QueryPolicy::Relaxed => RankingMode::RecencyWeightedBm25 {
+            now_ms,
+            half_life_days: RECENCY_HALF_LIFE_DAYS,
+        },
+    };
+    let search = ScopedConversationSearchRequest {
+        query: request.query.clone(),
+        policy,
+        ranking,
+        history: authority.scope.clone(),
+        before_ordinal: effective_before,
+        retirement_filter,
+        roles,
+        include_tools: true,
+        since_ms: request.since_ms,
+        until_ms: request.until_ms,
+        exclude_message_ids: authority.excluded_message_ids.iter().cloned().collect(),
+        offset: base_offset,
+        limit: request.limit,
+        include_month_buckets: true,
+        expected_revision: cursor.map(|cursor| cursor.revision.clone()),
+    };
+    let page = backend
+        .search(search, cancel)
+        .map_err(|error| map_backend_error(error, read_route))?;
+    let incomplete = if cursor.is_some() {
+        !coverage()?.covered
+    } else {
+        first_page_incomplete
     };
 
     build_budgeted_output(
@@ -379,137 +413,6 @@ fn execute_search(
         base_offset,
         read_route,
     )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn execute_continuation_page(
-    backend: &dyn crate::runtime::recall::ConversationSearchBackend,
-    authority: &ResolvedRecallAuthority,
-    request: &ParsedSearchRequest,
-    cursor: &SearchCursor,
-    scope_label: &str,
-    effective_before: Option<u64>,
-    retirement_filter: RetirementFilter,
-    roles: Option<Vec<SearchMessageRole>>,
-    exclude_message_ids: Vec<MessageId>,
-    cancel: &crate::runtime::CancellationSignal,
-    read_route: SourceExposure,
-) -> Result<(ScopedConversationSearchPage, bool, i64, usize), SearchToolError> {
-    validate_search_cursor(cursor, authority, request, scope_label)?;
-    let (policy, ranking) = if cursor.relaxed {
-        (QueryPolicy::RelaxedOnly, RankingMode::StrictBm25)
-    } else {
-        (
-            QueryPolicy::Strict,
-            RankingMode::RecencyWeightedBm25 {
-                now_ms: cursor.now_ms,
-                half_life_days: RECENCY_HALF_LIFE_DAYS,
-            },
-        )
-    };
-    let search_req = ScopedConversationSearchRequest {
-        query: request.query.clone(),
-        policy,
-        ranking,
-        history: authority.scope.clone(),
-        before_ordinal: effective_before,
-        retirement_filter,
-        roles,
-        include_tools: true,
-        since_ms: request.since_ms,
-        until_ms: request.until_ms,
-        exclude_message_ids,
-        offset: cursor.offset,
-        limit: request.limit,
-        include_month_buckets: true,
-        expected_revision: Some(cursor.revision.clone()),
-    };
-    let page = backend
-        .search(search_req, cancel)
-        .map_err(|error| map_backend_error(error, read_route))?;
-    let coverage = backend
-        .is_lineage_covered(&authority.scope)
-        .map_err(|error| map_backend_error(error, read_route))?;
-    Ok((page, !coverage.covered, cursor.now_ms, cursor.offset))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn execute_first_page(
-    backend: &dyn crate::runtime::recall::ConversationSearchBackend,
-    authority: &ResolvedRecallAuthority,
-    request: &ParsedSearchRequest,
-    effective_before: Option<u64>,
-    retirement_filter: RetirementFilter,
-    roles: Option<Vec<SearchMessageRole>>,
-    exclude_message_ids: Vec<MessageId>,
-    cancel: &crate::runtime::CancellationSignal,
-    read_route: SourceExposure,
-) -> Result<(ScopedConversationSearchPage, bool, i64, usize), SearchToolError> {
-    let catch_up = backend
-        .catch_up_lineage(
-            &authority.scope,
-            SearchCatchUpBudget {
-                max_entries: SEARCH_CATCH_UP_MAX_ENTRIES,
-                max_bytes: CATCH_UP_MAX_BYTES,
-                max_duration: Duration::from_millis(SEARCH_CATCH_UP_MAX_DURATION_MS),
-            },
-            cancel,
-        )
-        .map_err(|error| map_backend_error(error, read_route))?;
-    let coverage = backend
-        .is_lineage_covered(&authority.scope)
-        .map_err(|error| map_backend_error(error, read_route))?;
-    let incomplete = !catch_up.is_complete() || !coverage.covered;
-    let now_ms = Utc::now().timestamp_millis();
-
-    let strict_req = ScopedConversationSearchRequest {
-        query: request.query.clone(),
-        policy: QueryPolicy::Strict,
-        ranking: RankingMode::RecencyWeightedBm25 {
-            now_ms,
-            half_life_days: RECENCY_HALF_LIFE_DAYS,
-        },
-        history: authority.scope.clone(),
-        before_ordinal: effective_before,
-        retirement_filter,
-        roles: roles.clone(),
-        include_tools: true,
-        since_ms: request.since_ms,
-        until_ms: request.until_ms,
-        exclude_message_ids: exclude_message_ids.clone(),
-        offset: 0,
-        limit: request.limit,
-        include_month_buckets: true,
-        expected_revision: None,
-    };
-    let strict_page = backend
-        .search(strict_req, cancel)
-        .map_err(|error| map_backend_error(error, read_route))?;
-    let page = if strict_page.total_unique_messages == 0 && !incomplete {
-        let relaxed_req = ScopedConversationSearchRequest {
-            query: request.query.clone(),
-            policy: QueryPolicy::Relaxed,
-            ranking: RankingMode::StrictBm25,
-            history: authority.scope.clone(),
-            before_ordinal: effective_before,
-            retirement_filter,
-            roles,
-            include_tools: true,
-            since_ms: request.since_ms,
-            until_ms: request.until_ms,
-            exclude_message_ids,
-            offset: 0,
-            limit: request.limit,
-            include_month_buckets: true,
-            expected_revision: None,
-        };
-        backend
-            .search(relaxed_req, cancel)
-            .map_err(|error| map_backend_error(error, read_route))?
-    } else {
-        strict_page
-    };
-    Ok((page, incomplete, now_ms, 0))
 }
 
 fn validate_search_cursor(

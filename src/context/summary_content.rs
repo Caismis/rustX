@@ -22,7 +22,6 @@ pub struct SummaryCueProvenance {
     pub carried_over_ids: BTreeSet<MessageId>,
 }
 
-/// Rendered summary Markdown paired with the canonical IDs validated inside its cues.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RenderedSummary {
     pub text: String,
@@ -224,10 +223,7 @@ pub(crate) fn render_with_provenance(
     })
 }
 
-/// Extracts candidate message IDs strictly from `| refs:` suffixes inside
-/// `## Retrieval Cues`. Callers must verify every returned ID against
-/// canonical conversation lineage before trusting it as provenance.
-pub(crate) fn extract_rendered_cue_refs(summary_markdown: &str) -> BTreeSet<MessageId> {
+pub(crate) fn extract_candidate_cue_refs(summary_markdown: &str) -> BTreeSet<MessageId> {
     let mut candidates = BTreeSet::new();
     let mut in_retrieval_cues = false;
     for line in summary_markdown.lines() {
@@ -578,7 +574,8 @@ mod tests {
         use std::collections::{BTreeMap, BTreeSet};
 
         use super::{
-            SourceExposure, SummaryCueProvenance, extract_rendered_cue_refs, render_with_provenance,
+            SourceExposure, SummaryCueProvenance, extract_candidate_cue_refs,
+            render_with_provenance,
         };
         use crate::runtime::identity::MessageId;
 
@@ -644,7 +641,7 @@ mod tests {
             direct.text
         );
         assert_eq!(
-            extract_rendered_cue_refs(&with_files),
+            extract_candidate_cue_refs(&with_files),
             direct.validated_refs
         );
 
@@ -663,7 +660,6 @@ mod tests {
         assert!(!disabled.text.contains("conversation_read"));
         assert!(!disabled.text.contains("conversation_search"));
 
-        // Zero usable cues omit ## Retrieval Cues altogether.
         let mut empty_cues = example();
         empty_cues["retrieval_cues"] = json!([
             {"topic": "Unusable", "keywords": [], "message_refs": ["#999", "foreign"]}
@@ -743,7 +739,6 @@ mod tests {
         }
         assert!(!rendered.validated_refs.contains(&MessageId::new("msg_7")));
 
-        // Near RENDERED_SUMMARY_BYTES_MAX, trailing cues drop cleanly and validated_refs matches emitted cues.
         let mut near_cap = example();
         let filler = "a".repeat(RENDERED_SUMMARY_BYTES_MAX - 520);
         near_cap["goal"] = json!(filler);

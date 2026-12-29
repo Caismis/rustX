@@ -7892,13 +7892,11 @@ facts under the Conversation or fork's observation cut.
 
 ## Shared conversation search index (#762)
 
-Each product runtime root owns one derived, rebuildable SQLite FTS5 search index
-at `<runtime_root>/search/index.sqlite`. The implementation lives in
+Each runtime root stores one rebuildable SQLite FTS5 index at
+`<runtime_root>/search/index.sqlite`. The implementation lives in
 `src/local_runtime/search/`. On Unix, the directory uses mode `0700` and the
 database file uses mode `0600`. `SessionController::search_index` constructs the
-coordinator lazily without filesystem I/O and opens zero Session stores.
-
-Ownership stays split across three layers.
+coordinator on demand without accessing the filesystem or opening Session stores.
 
 - `crates/rustx-durable` owns canonical message text, physical row scanning,
   recursive fork cutoffs, and compaction retirement membership. It contains no
@@ -7909,14 +7907,13 @@ Ownership stays split across three layers.
   extraction allowlist, query compiler, single-writer coordinator, bounded
   catch-up, background backfill, and deletion tombstones.
 
-The SQLite adapter stays inside the private `store` module at
-`src/local_runtime/search/store.rs`. Public callers interact through rustX
-domain types only, and no `rusqlite` type appears in the public API. The index
+The private adapter in `src/local_runtime/search/store.rs` keeps `rusqlite`
+types out of the public API. The index
 sets `APPLICATION_ID` to `0x5258_5349` and `USER_VERSION` to `1`, and writes
 `FORMAT_ID` as `rustx-search-index/v1` and `TOKENIZER_ID` as
 `unicode61-cjk-gap-v1` in `index_meta`.
 
-The module exposes these shared contracts for M2 (#763) and M3 (#764).
+### Search API for recall and sidebar search
 
 - `ConversationSearchIndex` coordinates read-only queries, bounded catch-up
   through `catch_up_conversation` and `catch_up_lineage`, background backfill
@@ -7928,7 +7925,7 @@ The module exposes these shared contracts for M2 (#763) and M3 (#764).
   optional month buckets, `relaxed_applied`, deduplicated `SearchHit` rows, and
   `has_more`.
 - `TermFrequencyReport` returns distinct matching message counts per term from
-  `count_term_message_frequencies` for read-only M2 prechecks.
+  `count_term_message_frequencies` for read-only recall prechecks.
 - `CatchUpBudget`, `CatchUpOutcome`, and `CatchUpStatus` bound and report
   synchronous catch-up work in entries, bytes, and duration.
 - `ResolvedSourceHit` and `LineageVisibility`, with variants `ActiveLocal`,
@@ -7953,7 +7950,7 @@ sidecars.
 
 ## Conversation recall after compaction (#763)
 
-M2 builds on the M1 search index and bounded history reads across four layers.
+Recall uses the shared index for search and reads messages from the canonical store.
 
 - `crates/rustx-durable` owns lineage scope clipping
   (`ConversationHistoryScope::clip_readable_end_ordinal`), ordinal resolution
@@ -7969,19 +7966,18 @@ M2 builds on the M1 search index and bounded history reads across four layers.
   prechecks.
 - `src/tools/native/` implements `conversation_read` and `conversation_search`.
   `src/context/summary_content.rs`, `src/context/chunks.rs`, and
-  `src/context/compaction.rs` own provenance-validated compaction
-  `retrieval_cues`. `src/context/recall.rs` owns Strategy B prechecks.
+  `src/context/compaction.rs` validate message references in compaction
+  `retrieval_cues`. `src/context/recall.rs` checks for relevant retired messages.
 
 `SessionRuntimeManager` binds one `SessionSearchBackend` per loaded Session
 runtime through `ToolRuntime::bind_conversation_search`. `AgentExecution`
 attaches per-invocation `ConversationRecallExecutionContext` when executing
 tools, computes `history_guidance_for_tools` for prompt and cue guidance, and
 runs `refresh_recall_pointers` off the async executor via `spawn_blocking`.
-Recall pointers ride exclusively in
-`RequestOnlyModelContext::RuntimeFeedback`, leaving `effective_system_prompt`
-and canonical history untouched. See
+Only `RequestOnlyModelContext::RuntimeFeedback` carries recall pointers.
+They leave `effective_system_prompt` and canonical history unchanged. See
 [scoped conversation recall tools](conversation-reading.md#scoped-conversation-recall-tools-763)
-for tool modes, limits, cue validation, and Strategy B thresholds.
+for tool modes, limits, cue validation, and automatic recall thresholds.
 
 ## Sidebar message search
 
@@ -7990,8 +7986,8 @@ index and live session catalog. It filters source conversations before paging,
 then resolves each hit against the current active lineage. A source identity
 is stable across forks. Its preferred navigation target can change.
 
-The Web Console keeps the query and page lifetime in WorkspaceNavigation.
-WorkspaceBrowser renders plain snippets and owns keyboard focus. App routes a
-selected hit through the client. Active messages use the attached transcript
-and the existing viewport navigation intent. A separate history read renders
-an inactive node in a read-only dialog. It does not replace the live transcript.
+In the Web Console, `WorkspaceNavigation` tracks the query and its pages.
+`WorkspaceBrowser` renders plain-text snippets and manages keyboard focus.
+`App` routes selections through the client. For an active node, the client
+scrolls the attached transcript to the message. For an inactive node, it reads
+history separately and opens a read-only dialog over the live transcript.

@@ -1,6 +1,3 @@
-//! Session-bound adapter implementing [`ConversationSearchBackend`] over
-//! [`ConversationSearchIndex`].
-
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;

@@ -1,5 +1,3 @@
-//! End-to-end scripted checks for summary retrieval cues and provenance validation.
-
 use std::sync::Arc;
 
 use rustx::capabilities::selection::SourceExposure;
@@ -184,7 +182,6 @@ async fn multi_chunk_compaction_carries_validated_refs_and_seals_coverage() {
             }
         ]),
     );
-    // Force exactly two chunks: one canonical message fits per summary call, never both.
     let engine = ContextEngine::new(
         ContextConfig {
             context_window_tokens: 10_000,
@@ -337,7 +334,6 @@ async fn two_compactions_verify_prior_refs_against_canonical_lineage() {
     );
     assert!(!summary_1.contains("foreign-msg-77"));
 
-    // Append more messages before compaction 2 so compaction 2 retires summary_1 + orig-2 + orig-3.
     store
         .append_canonical(&user_message("orig-3", &"third fact ".repeat(40)))
         .unwrap();
@@ -533,7 +529,6 @@ async fn poisoned_prior_summary_refs_are_filtered_and_zero_ref_compaction_succee
     )
     .await
     .expect("capture compaction before future append");
-    // Append a canonical message after capture_compaction; ledger_cut clipping must reject it.
     store
         .append_canonical(&user_message("future-msg", "committed after capture"))
         .unwrap();
@@ -564,7 +559,6 @@ async fn poisoned_prior_summary_refs_are_filtered_and_zero_ref_compaction_succee
     assert!(!text.contains("derived-summary-id"));
     assert!(!text.contains("future-msg"));
 
-    // Zero usable cues omit ## Retrieval Cues and still seal coverage cleanly.
     let zero_store = Arc::new(SqliteConversationStore::in_memory(conversation()).unwrap());
     zero_store
         .initialize(&[

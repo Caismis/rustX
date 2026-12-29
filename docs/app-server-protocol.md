@@ -1788,7 +1788,8 @@ Pass a trimmed `query` of 1 to 256 Unicode characters, an optional
 `include_tools` flag (default false), `limit` from 1 to 32 (default 20) and an
 optional opaque `cursor`. The index also enforces its query syntax and term limits.
 The `session_search_messages` result contains `hits`, `next_cursor` and `indexing`.
-When indexing is in progress, counts and empty pages do not prove absence.
+While indexing continues, counts can be partial and later searches can find
+matches even if the current page is empty.
 
 Each hit identifies the original by `session_id`, `source_conversation_id`,
 `message_id` and decimal-string `ordinal`. The current session title, workspace,
@@ -1798,8 +1799,8 @@ render marks as text nodes. Never parse the snippet as HTML.
 
 Use `node_id`, `conversation_id` and `anchor_message_id` for navigation.
 A tool result keeps its own message ID and points to the assistant block at
-`tool_occurrence`. If the active node inherits the source entry, it is the
-target. Otherwise read the source node with `session/history` and
+`tool_occurrence`. If the active node inherits the source entry, open the
+message there. Otherwise, read the source node with `session/history` and
 `at = { "type": "message", "id": "<anchor_message_id>", "cut": null }`.
 Opening a result never implies permission to switch the active node.
 

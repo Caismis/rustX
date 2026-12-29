@@ -1760,7 +1760,6 @@ fn relaxed_does_not_relax_empty_later_page_and_relaxed_only_paginates_determinis
     assert_eq!(page1.hits.len(), 2);
     assert!(page1.has_more);
 
-    // A later page with offset > 0 must never fall back from strict to relaxed.
     let mut no_relax_later = search_req("alpha absent", QueryPolicy::Relaxed, scope.clone());
     no_relax_later.offset = 1;
     no_relax_later.limit = 2;
@@ -1769,7 +1768,6 @@ fn relaxed_does_not_relax_empty_later_page_and_relaxed_only_paginates_determinis
     assert_eq!(later.total_unique_messages, 0);
     assert_eq!(later.hits, []);
 
-    // RelaxedOnly runs pure-BM25 relaxed directly so page 2 stays consistent with page 1.
     let mut page2_req = search_req("alpha absent", QueryPolicy::RelaxedOnly, scope.clone());
     page2_req.offset = 2;
     page2_req.limit = 2;
@@ -1788,7 +1786,6 @@ fn relaxed_does_not_relax_empty_later_page_and_relaxed_only_paginates_determinis
     seen.sort_unstable();
     assert_eq!(seen, vec![1, 2, 3]);
 
-    // Strict hits with empty page beyond total must not relax.
     let mut strict_past_end = search_req("alpha beta", QueryPolicy::Relaxed, scope.clone());
     strict_past_end.offset = 1;
     strict_past_end.limit = 2;
@@ -1797,7 +1794,6 @@ fn relaxed_does_not_relax_empty_later_page_and_relaxed_only_paginates_determinis
     assert_eq!(past.total_unique_messages, 1);
     assert_eq!(past.hits, []);
 
-    // Single-term RelaxedOnly has no AND clause to relax.
     let single = store
         .search(&search_req("alpha", QueryPolicy::RelaxedOnly, scope))
         .expect("single");
@@ -1896,7 +1892,6 @@ fn lineage_coverage_tracks_segments_and_epoch() {
     assert!(full_cov.covered);
     assert!(full_cov.any_indexed);
 
-    // Simulate a stale epoch cursor row; must count as neither covered nor indexed.
     let conn = rusqlite::Connection::open(&path).expect("raw sqlite");
     conn.execute("UPDATE cursors SET index_epoch = 'stale-epoch'", [])
         .expect("update epoch");
@@ -2126,7 +2121,6 @@ fn sqlite_interrupt_aborts_search_and_precheck_and_leaves_store_healthy() {
         SearchScope::Conversation(Box::new(scope.clone())),
     );
 
-    // Pre-cancelled and already-expired fast paths.
     let pre_cancelled = tokio_util::sync::CancellationToken::new();
     pre_cancelled.cancel();
     assert_eq!(
@@ -2153,7 +2147,6 @@ fn sqlite_interrupt_aborts_search_and_precheck_and_leaves_store_healthy() {
         Err(SearchError::Cancelled)
     );
 
-    // Mid-flight search cancellation via real SQLite InterruptHandle.
     let (tx, rx) = std::sync::mpsc::channel();
     store.install_slow_progress_handler_for_test(Duration::from_millis(2), tx);
     let cancel_search = tokio_util::sync::CancellationToken::new();
@@ -2166,7 +2159,6 @@ fn sqlite_interrupt_aborts_search_and_precheck_and_leaves_store_healthy() {
     canceller.join().expect("join canceller");
     assert_eq!(search_err, Err(SearchError::Cancelled));
 
-    // Mid-flight precheck cancellation via real SQLite InterruptHandle.
     let (tx, rx) = std::sync::mpsc::channel();
     store.install_slow_progress_handler_for_test(Duration::from_millis(2), tx);
     let cancel_precheck = tokio_util::sync::CancellationToken::new();
@@ -2180,7 +2172,6 @@ fn sqlite_interrupt_aborts_search_and_precheck_and_leaves_store_healthy() {
     canceller.join().expect("join canceller");
     assert_eq!(precheck_err, Err(SearchError::Cancelled));
 
-    // Mid-flight precheck deadline abort via real SQLite InterruptHandle.
     let (tx, _rx) = std::sync::mpsc::channel();
     store.install_slow_progress_handler_for_test(Duration::from_millis(2), tx);
     let deadline_err = store.precheck_terms(
@@ -2192,7 +2183,6 @@ fn sqlite_interrupt_aborts_search_and_precheck_and_leaves_store_healthy() {
     );
     assert_eq!(deadline_err, Err(SearchError::Cancelled));
 
-    // Store connection remains healthy once progress handler is cleared.
     store.clear_progress_handler_for_test();
     let page = store.search(&req).expect("post-cancel search");
     assert_eq!(page.total_unique_messages, 40);
@@ -2294,4 +2284,70 @@ fn precheck_terms_two_stage_handles_common_terms_and_rare_entity_under_budget() 
         }
         other => panic!("expected single rare hit for zxq_target_771, got {other:?}"),
     }
+}
+
+#[test]
+fn inherited_messages_remain_visible_after_many_forks() {
+    let dir = TempDir::new().unwrap();
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).unwrap();
+    let edges: Vec<_> = (1..=257)
+        .map(|i| LineageEdge {
+            conversation_id: conv(&i.to_string()),
+            parent_conversation_id: Some(conv(&(i - 1).to_string())),
+            parent_through_entry: Some(1),
+            retired: false,
+        })
+        .collect();
+    store
+        .upsert_conversation_lineages(&session("s"), &edges)
+        .unwrap();
+    let visibility = store
+        .resolve_source_lineage(
+            &session("s"),
+            &node("active"),
+            &conv("257"),
+            &conv("0"),
+            1,
+            |_| None,
+        )
+        .unwrap();
+    assert!(matches!(
+        visibility,
+        LineageVisibility::ActiveInherited {
+            cutoff_entry: 1,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn precheck_excludes_tool_parts_of_matching_assistant_messages() {
+    let dir = TempDir::new().unwrap();
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).unwrap();
+    let mut text = make_doc("s", "c", 1, 100, "needle in the visible assistant response");
+    text.role = SearchMessageRole::Assistant;
+    text.part_index = 1;
+    let mut tool = text.clone();
+    tool.part_kind = DocumentPartKind::ToolCall;
+    tool.part_index = 0;
+    tool.tool_name = Some("shell".to_owned());
+    tool.plain_text = "needle toolmetadata".to_owned();
+    apply_docs(&store, "s", "c", 0, 1, vec![tool, text]);
+    let mut scope = uncompacted_scope("s", "c", 1, 1);
+    scope.include_tools = false;
+    let lookup = store
+        .precheck_terms(
+            &scope,
+            &["needle".to_owned()],
+            5,
+            &tokio_util::sync::CancellationToken::new(),
+            None,
+        )
+        .unwrap();
+    let PrecheckTermMatch::Matches { candidates, .. } = &lookup.terms["needle"] else {
+        panic!("expected one match")
+    };
+    assert_eq!(candidates.len(), 1);
+    assert!(candidates[0].excerpt_text.contains("visible assistant"));
+    assert_eq!(candidates[0].tool_name, None);
 }

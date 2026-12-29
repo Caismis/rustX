@@ -1214,7 +1214,6 @@ fn clip_readable_end_ordinal_restricts_uncompacted_and_prefix_scopes() {
         RetiredTailStatus::NoCompaction
     );
 
-    // Continuous-prefix compacted scope (ordinals 1..=3 retired, 4 active)
     let prefix = store();
     prefix
         .initialize(&[
@@ -1282,7 +1281,6 @@ fn clip_readable_end_ordinal_restricts_non_contiguous_scope_and_tail() {
         }
     ));
 
-    // Clip to ordinal 1: only active original remains in scope.
     let nc_only_active = nc_scope.clip_readable_end_ordinal(1);
     assert!(nc_only_active.is_ordinal_active(1));
     assert!(!nc_only_active.is_ordinal_retired(2));
@@ -1291,7 +1289,6 @@ fn clip_readable_end_ordinal_restricts_non_contiguous_scope_and_tail() {
     assert_eq!(nc_active_tail.status, RetiredTailStatus::EmptyRetiredSet);
     assert_eq!(nc_active_tail.records.len(), 0);
 
-    // Clip to ordinal 2: ordinal 1 active, ordinal 2 retired, ordinal 3 out of scope.
     let nc_mid = nc_scope.clip_readable_end_ordinal(2);
     assert!(nc_mid.has_retired_messages());
     assert!(nc_mid.is_ordinal_active(1));
@@ -1330,7 +1327,6 @@ fn resolve_history_ordinals_enforces_lineage_and_readable_bounds() {
     ])
     .unwrap();
     let cut = root.read_lineage_cut(SurfaceRevision::new(2)).unwrap();
-    // Fork retains only entry 1 ("a1") from root; "a2" is beyond cutoff.
     SqliteConversationStore::create_fork(&path, &fork_id, &cut, 1).unwrap();
     SqliteConversationStore::create_fork(&path, &sibling_id, &cut, 2).unwrap();
     root.append_canonical(&user_message("a3", "future ancestor"))
@@ -1345,7 +1341,6 @@ fn resolve_history_ordinals_enforces_lineage_and_readable_bounds() {
     fork.append_canonical(&user_message("f1", "fork 1"))
         .unwrap();
     let scope = fork.capture_history_scope().unwrap();
-    // Commit after scope capture; must be invisible.
     fork.append_canonical(&user_message("f2", "fork future"))
         .unwrap();
 

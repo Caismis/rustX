@@ -1824,7 +1824,6 @@ async fn catch_up_lineage_charges_journal_only_rows_against_max_entries() {
         .expect("open store");
     store.initialize(&[]).expect("init store");
 
-    // 10 rounds of (250 journal-only events + 1 canonical message) = 2,510 physical rows.
     for round in 0..10_usize {
         for j in 0..250_usize {
             let attempt = AttemptId::new(format!("att-gap-{round}-{j}"));

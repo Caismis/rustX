@@ -444,7 +444,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
       settings={{ id: 'settings', label: tx('settings:settings.settings'), icon: <SidebarIcon name="settings"/>, select: () => shell.send({ type: 'SETTINGS' }) }}
       feedback={<ConnectionFeedback client={client} connection={connection} wide={false} settings={openConnectionSettings}/>}/>}
     sidebar={geometry => <HomeSidebar width={geometry.width} toggleSidebar={geometry.toggleSidebar} startSession={() => { createInWorkspace(workspace); geometry.dismissSidebar(); }}
-      browser={<WorkspaceNavigation searchFocus={searchFocus} openMessage={hit => {
+      browser={<WorkspaceNavigation searchFocus={searchFocus} cancelPendingMessage={searchNavigation.cancelPending} openMessage={hit => {
         searchNavigation.navigate(hit, id => { setConversationMode('chat'); open(id, undefined, geometry); });
       }} dismissSidebar={geometry.dismissSidebar} pins={pins} transition={sessionTransition} associations={associations} key={JSON.stringify([state.authorityRevision, state.endpoint ?? endpoint, state.generation])} host={workspaceHost} client={client} state={state} endpoint={endpoint}
         metadataChanged={removed => { if (removed && center.kind === 'new-conversation' && center.workspaceId === removed) shell.send({ type: 'DRAFT' }); }}

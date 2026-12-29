@@ -320,8 +320,7 @@ export function SearchResultItem({ result, selectedId, onOpen, t }: {
       type="button"
       id={selectedId}
       className={clsx(rowsCss.searchResultRow, selected && rowsCss.selected)}
-      role="treeitem"
-      aria-selected={selected}
+      aria-current={selected}
       aria-label={tx('workspace:rows.open-value', { p0: result.title })}
       data-session-id={result.id}
       title={result.observation}

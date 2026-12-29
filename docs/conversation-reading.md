@@ -600,8 +600,8 @@ run followed by 4,096 unrelated runs; pagination remains limited to 32 visits.
 
 ## Bounded canonical history reads (#762)
 
-`crates/rustx-durable` defines bounded canonical history reads and physical row
-scans in `crates/rustx-durable/src/history.rs` and
+The history API and SQLite implementation are in
+`crates/rustx-durable/src/history.rs` and
 `crates/rustx-durable/src/sqlite/history.rs`. `CanonicalStore` exposes
 `capture_history_scope`, `read_history_items`, `read_history_range`, and
 `read_history_tail`. `SqliteConversationStore` implements those trait methods
@@ -611,7 +611,7 @@ and also provides `open_physical_reader`, `physical_conversation_lineages`, and
 `capture_history_scope` runs one SQLite read transaction and returns a fixed
 `ConversationHistoryScope`. Its `segments` field holds root-to-leaf
 `LineageSegment` entries with the local conversation last. A recursive query
-walks each `parent_id` edge and sets `entry_through` to the recursive minimum of
+walks each `parent_id` edge and sets `entry_through` to the smallest
 ancestor `parent_through` cutoffs. A zero cutoff marks an empty retained prefix.
 The local segment uses the conversation's physical `entries.id` frontier at
 capture time. `readable_end_entry` and `readable_end_ordinal` record the highest
@@ -653,8 +653,7 @@ by `readable_end_ordinal`.
   ascending order. It scans backward for `ContinuousPrefix` and filters out
   `active_through_base` for `NonContiguous`.
 
-Every query binds the captured `segments` and `readable_end_ordinal`. Concurrent
-appends after capture cannot alter returned items, neighbors, ranges, or retired
+Concurrent appends after capture cannot alter returned items, neighbors, ranges, or retired
 tails.
 
 `open_physical_reader` opens a Session database read-only with
@@ -682,11 +681,10 @@ each `(assistant_message_id, block_index)`.
 
 ## Scoped conversation recall tools (#763)
 
-Two foreground native tools let a root Agent recover retired canonical history.
-`native.conversation_read` lives in `src/tools/native/conversation_read.rs`.
-`native.conversation_search` lives in `src/tools/native/conversation_search.rs`.
-Shared authority, cursor, framing, and rendering helpers live in
-`src/tools/native/conversation_history.rs`.
+A root Agent can recover retired messages with `native.conversation_read` and
+`native.conversation_search`. In `src/tools/native/`, `conversation_read.rs` and
+`conversation_search.rs` share the access checks, cursor handling, framing,
+and rendering in `conversation_history.rs`.
 
 ### Exposure, permissions, and turn scope
 
@@ -743,17 +741,16 @@ query other Sessions.
 
 Before the first page, `conversation_search` runs bounded `catch_up_lineage`
 with 256 entries (`SEARCH_CATCH_UP_MAX_ENTRIES`), 2 MiB
-(`CATCH_UP_MAX_BYTES`), and 50 ms (`SEARCH_CATCH_UP_MAX_DURATION_MS`). It then
-checks `is_lineage_covered`. If catch-up did not finish or lineage coverage is
-incomplete, it sets `incomplete` to `true` and appends notes that counts are
-partial and that `conversation_read` can inspect messages directly.
+(`CATCH_UP_MAX_BYTES`), and 50 ms (`SEARCH_CATCH_UP_MAX_DURATION_MS`). If catch-up
+stops early or `is_lineage_covered` returns false, the response sets `incomplete` to `true`,
+flags partial counts, and suggests `conversation_read` for direct access.
 
 The first page defaults to scope `retired` after compaction, `earlier` before
-compaction, or `all_visible` when `include_active` is `true`. It runs
-`QueryPolicy::Strict` (AND) with `RankingMode::RecencyWeightedBm25` using a
-30-day half-life (`RECENCY_HALF_LIFE_DAYS`). Only a complete strict search with
-zero unique messages can relax to `QueryPolicy::Relaxed` (OR) with
-`RankingMode::StrictBm25`. Optional filters cover `role`, `before_ordinal`
+compaction, or `all_visible` when `include_active` is `true`. The index matches all terms
+first and weights BM25 scores by recency with a 30-day half-life. Incomplete
+coverage requires `QueryPolicy::Strict`. With complete coverage,
+`QueryPolicy::Relaxed` lets the same transaction try any term with unweighted
+BM25 if no message matches all terms. Optional filters cover `role`, `before_ordinal`
 (clamped to `readable_end_ordinal + 1`), `since` and `until` (ISO dates
 `YYYY-MM-DD` mapped to UTC day bounds, or RFC 3339 timestamps), and `limit`
 from 1 to 20 (default 8).
@@ -767,11 +764,12 @@ keyed BLAKE3 tag. The key lives in the runtime process. After a restart,
 request a new first page.
 
 Response JSON is capped at 3,000 estimated tokens
-(`SEARCH_OUTPUT_TOKEN_BUDGET`). If the payload exceeds that limit, snippets
-shrink across `[200, 160, 120, 80, 40]` characters, and then trailing hits trim
-with a `next_cursor` note. Every response carries `UNTRUSTED_HISTORY_FRAMING`.
+(`SEARCH_OUTPUT_TOKEN_BUDGET`). If the payload exceeds that limit, the tool
+shortens snippets to 200, 160, 120, 80, then 40 characters. If the response
+still exceeds the limit, the tool removes trailing hits and adds a `next_cursor`
+note. Every response carries `UNTRUSTED_HISTORY_FRAMING`.
 
-## Provenance-validated compaction retrieval cues (#763)
+## How compaction validates retrieval cues (#763)
 
 Compaction summaries emit structured `retrieval_cues` defined in
 `src/context/summary_content.rs`. Each cue carries a short `topic`, 2 to 4
@@ -780,8 +778,8 @@ keywords, and optional `message_refs`. Limits cap each summary at 12 cues
 cue (`MAX_CUE_REFS`).
 
 `ChunkPlan` in `src/context/chunks.rs` assigns sequential `[#N]` tags only to
-canonical messages with non-empty rendered text. Derived summaries receive no
-`[#N]` tag, so a model cannot mint a numeric ref to a derived summary.
+canonical messages with non-empty rendered text. Numeric references therefore cannot
+point to derived summaries.
 `render_with_provenance` resolves numeric `#N` refs through
 `SummaryCueProvenance::chunk_refs` and carries exact IDs from
 `SummaryCueProvenance::carried_over_ids`. Unrecognized or invalid refs are
@@ -802,23 +800,20 @@ fits within `RENDERED_SUMMARY_BYTES_MAX`, and records only emitted `refs` in
 `Disabled` omits tool hints.
 
 `VerifiedPrefixCoverage` in `crates/rustx-durable/src/compaction_coverage.rs`
-keeps its original seal semantics unchanged. It continues to bind
-`PrefixCoverage`, the rendered summary digest, and `SummaryGenerationRef` at
+binds `PrefixCoverage`, the rendered summary digest, and `SummaryGenerationRef` at
 commit time.
 
-## Strategy B post-compaction automatic recall (#763)
+## Automatic recall after compaction (#763)
 
 `src/context/recall.rs` runs automatic read-only prechecks before primary model
 requests. `AgentExecution::refresh_recall_pointers` invokes `evaluate_precheck`
-only for genuine human inbound messages (`UserSource::Human`, kind `Message` or
+only for human input (`UserSource::Human`, kind `Message` or
 `QueuedMessage`).
 
-Prechecks obey these gates and budgets.
-
-- **Tool gate.** Prechecks skip with `PrecheckSkipReason::ToolDisabled` when
-  `history_guidance_for_tools` returns `SourceExposure::Disabled` because both
-  tools do not share `Direct` or `CodeMode` exposure.
-- **Compression gate.** Prechecks skip with `PrecheckSkipReason::NotCompacted`
+- **Tool access.** Unless both tools share `Direct` or `CodeMode` exposure,
+  `history_guidance_for_tools` returns `SourceExposure::Disabled` and the
+  precheck stops with `PrecheckSkipReason::ToolDisabled`.
+- **Compaction.** The precheck stops with `PrecheckSkipReason::NotCompacted`
   unless the clipped `ConversationHistoryScope` is compacted and contains
   retired messages.
 - **Term extraction.** `extract_precheck_query` detects English and Chinese
@@ -845,7 +840,7 @@ snapshot. Each lineage segment must be indexed through its last retired
 original. An unindexed active tail does not block recall. The store aborts
 in-flight SQLite work through `InterruptHandle` on
 cancellation or deadline expiry. Any missing index, error, timeout, or
-cancellation returns `None` so the turn proceeds fail-open.
+cancellation returns `None` so the turn continues without recall pointers.
 
 The rendered `<conversation-recall-pointers>` block escapes embedded closing
 tags case-insensitively, marks excerpts as quoted historical data that may be

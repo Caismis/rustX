@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { AppServerClient } from '../../src/client/app-server';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
@@ -49,7 +50,7 @@ async function findMessage(page: Page, query: string) {
   const input = page.getByLabel('Search sessions and messages', { exact: true });
   await expect(input).toBeFocused();
   await input.fill(query);
-  return page.locator('[data-message-id][role="treeitem"]');
+  return page.locator('button[data-message-id]');
 }
 
 for (const theme of ['light', 'dark']) for (const width of [390, 1280]) {
@@ -71,6 +72,9 @@ for (const theme of ['light', 'dark']) for (const width of [390, 1280]) {
       await draft.fill('Unsent draft');
       const inactive = await findMessage(page, 'sidebranchcobalt');
       await expect(inactive).toHaveCount(1);
+      const audit = await new AxeBuilder({ page }).include('#home-sidebar')
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
+      expect(audit.violations.map(v => [v.id, v.nodes.map(n => n.target)])).toEqual([]);
       await inactive.click();
       const preview = page.getByRole('dialog');
       await expect(preview).toContainText('sidebranchcobalt');

@@ -408,7 +408,6 @@ impl SessionController {
             }
         };
         drop(catalog);
-        // An empty child inherits messages before it has any commits of its own.
         self.search_index
             .notify_committed(session.id.clone(), session.active_conversation_id.clone());
         Ok(SessionTransitionResult {

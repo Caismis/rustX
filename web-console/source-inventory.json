@@ -3411,7 +3411,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "retained_dependencies": [],
-      "local_sha256": "c5ca67e9f07c46c74ef8dbbac2549ff9c13de50c77f1b0675676317ffe9e1162",
+      "local_sha256": "84c0c85f4dd06741d96f8673cbfa4d80d718533f81ac8cb459e0a2ff54484034",
       "classification": "B",
       "additional_sources": [
         {
@@ -5964,7 +5964,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "04b0a7b213243be2ac2bd6c1042798943c4b0064af3af6e00094c2fc6f24dc0c",
+      "local_sha256": "c53cde712f906f95e0911d60a075a65a1b7b0aa9c3061701668991657bf6db95",
       "classification": "B",
       "additional_sources": [
         {
@@ -6015,12 +6015,11 @@
         "./Rows",
         "./types",
         "./workspaceBrowserCss",
-        "@/components/ui/checkbox",
         "@/presentation/primitives/Input",
         "clsx",
         "react"
       ],
-      "local_sha256": "df7ecd67015723717ba73274d06d6155004613d565594381adcbd370b4b9ebd3",
+      "local_sha256": "7937ac2386a19ce1b5e56130ef8b2fde2a341aeb9102906c74b3b62e656feec8",
       "classification": "B",
       "additional_sources": [
         {
@@ -6128,7 +6127,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "6c3bcfcc5256590cd6ded4783fd0d25839a2422b0358b856e84be3e13a81d5c7"
+      "local_sha256": "789efcd622b6cdf5a46c1bff0c3746e7c9f6732d915d6972cb2d97990b3c706b"
     },
     {
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",

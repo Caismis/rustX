@@ -549,7 +549,6 @@ async fn single_id_utf8_offset_reassembles_exactly_and_spills_oversized_tool_bod
     let expected = format!("status: success (exit_code=0)\n{huge_body}");
     assert_eq!(reassembled, expected);
 
-    // Explicitly verify a mid-character UTF-8 offset and out-of-bounds offset fail.
     let mid_emoji_offset = "status: success (exit_code=0)\n".len() + 1;
     let non_boundary = harness
         .call(
@@ -597,7 +596,6 @@ async fn range_clamps_paginates_without_gaps_and_rejects_stale_or_mismatched_cur
     );
     let cursor1 = p1["next_cursor"].as_str().unwrap().to_owned();
 
-    // Filter mismatch fails.
     let mismatch = harness
         .call(
             json!({"mode": "range", "from_ordinal": 2, "to_ordinal": 99, "limit": 2, "cursor": cursor1}),
@@ -609,7 +607,6 @@ async fn range_clamps_paginates_without_gaps_and_rejects_stale_or_mismatched_cur
         ToolExecutionStatus::Failed { .. }
     ));
 
-    // Corrupt cursor fails.
     let corrupt = harness
         .call(
             json!({"mode": "range", "cursor": "!!!not-base64!!!"}),
@@ -648,7 +645,6 @@ async fn range_clamps_paginates_without_gaps_and_rejects_stale_or_mismatched_cur
     }
     assert_eq!(seen, vec!["m1", "m2", "m3", "m4", "m5", "m6"]);
 
-    // New canonical message invalidates previous cut cursor.
     harness.append(&user_msg("m7", "message 7"));
     let stale = harness
         .call(
@@ -676,7 +672,6 @@ async fn tail_distinguishes_uncompacted_empty_retired_and_non_contiguous_retirem
     assert_eq!(uncompacted["messages"].as_array().unwrap().len(), 0);
     assert_ne!(uncompacted["notes"].as_array().unwrap().len(), 0);
 
-    // Checkpoint keeping all originals => empty retired set.
     harness.commit_checkpoint("cp_empty", 5, 5..5);
     let empty_retired = json_payload(
         &harness
@@ -686,7 +681,6 @@ async fn tail_distinguishes_uncompacted_empty_retired_and_non_contiguous_retirem
     assert_eq!(empty_retired["tail_status"], "empty_retired_set");
     assert_eq!(empty_retired["messages"].as_array().unwrap().len(), 0);
 
-    // Non-contiguous checkpoint retiring m2 and m3 while keeping m1, m4, m5.
     harness.commit_checkpoint("cp_non_contig", 1, 1..3);
     let retired = json_payload(
         &harness
@@ -752,7 +746,7 @@ async fn tampered_read_cursor_is_rejected() {
 #[tokio::test]
 async fn oversized_tool_body_spills_consistently_across_all_read_modes() {
     let harness = TestHarness::new();
-    let body = "tool-output-".repeat(3_400); // ~40,800 bytes (> 32,768 spill, < 48,000 budget)
+    let body = "tool-output-".repeat(3_400);
     assert!(body.len() > 32 * 1024 && body.len() < 42 * 1024);
 
     harness.append(&user_msg("u1", "before tool"));
@@ -779,6 +773,10 @@ async fn oversized_tool_body_spills_consistently_across_all_read_modes() {
     let recall = harness.recall_ctx(TurnHistoryExclusion::default());
 
     for (label, args) in [
+        (
+            "neighbor",
+            json!({"mode": "items", "message_ids": ["a1"], "around": 1}),
+        ),
         (
             "single_item",
             json!({"mode": "items", "message_ids": ["t_spill"]}),
@@ -823,4 +821,20 @@ async fn oversized_tool_body_spills_consistently_across_all_read_modes() {
             "{label} missing spilled artifact_ref on message"
         );
     }
+}
+
+#[tokio::test]
+async fn long_tail_includes_continuation_in_the_response_budget() {
+    let harness = TestHarness::new();
+    harness.append(&user_msg("msg_0123456789abcdef", &"x".repeat(50_000)));
+    harness.commit_checkpoint("cp_long", 0, 0..1);
+    let recall = harness.recall_ctx(TurnHistoryExclusion::default());
+    let payload = json_payload(&harness.call(json!({"mode": "tail"}), Some(recall)).await);
+    assert_within_budget(&payload);
+    let message = &payload["messages"][0];
+    assert_eq!(message["truncated"], true);
+    assert_eq!(
+        message["next_offset"],
+        message["content"].as_str().unwrap().len()
+    );
 }

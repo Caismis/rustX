@@ -205,7 +205,6 @@ async fn code_mode_recall_enforces_lineage_scope_and_current_input_exclusion() {
     };
     let driver = Driver::start(&emulator, &setup).await;
 
-    // Seed and index a separate session so cross-session isolation is verified through codemode.
     let other_paths = LaunchFixture {
         config: driver.root.path().join("rustx.toml"),
         startup_session: rustx::local_runtime::StartupSession::Empty,

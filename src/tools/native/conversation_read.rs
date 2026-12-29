@@ -1,5 +1,3 @@
-//! Native `conversation_read` tool for bounded canonical history reads.
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -352,6 +350,11 @@ async fn run_read(
     .map_err(|error| format!("conversation_read worker failed: {error}"))??;
 
     let (output, attached_artifacts) = finalize_output(outcome, context.artifacts)?;
+    if !fits_token_budget(&output, READ_OUTPUT_TOKEN_BUDGET)? {
+        return Err(
+            "History metadata exceeds the response budget. Request fewer messages.".to_owned(),
+        );
+    }
     let value = serde_json::to_value(&output).map_err(|error| error.to_string())?;
     let mut result = success_json(value);
     for artifact in attached_artifacts {
@@ -690,7 +693,8 @@ fn finalize_single_item(
 
     if offset.is_none()
         && let Some(fitted) = try_fit_single_with_neighbors(
-            &messages,
+            &mut messages,
+            artifacts,
             target_idx,
             &missing_ids,
             &notes,
@@ -764,27 +768,13 @@ fn build_single_target_output(
     };
 
     if start < full_len {
-        let end = fit_content_slice(
+        fit_content_slice(
             &mut output,
             &target.content,
             start,
             spilled_ref.as_ref(),
             false,
         )?;
-        let truncated = end < full_len;
-        target.content[start..end].clone_into(&mut output.messages[0].content);
-        output.messages[0].truncated = truncated;
-        output.messages[0].next_offset = truncated.then_some(end);
-        if truncated {
-            output.notes.push(format!(
-                "Content sliced at UTF-8 bytes {start}..{end} of {full_len}; continue with mode \"items\", message_ids: [{:?}], offset: {end}.",
-                target.message_id
-            ));
-        } else if start > 0 {
-            output.notes.push(format!(
-                "Returned final UTF-8 byte slice {start}..{end} of {full_len}."
-            ));
-        }
     } else {
         output.messages[0].content.clear();
         output.messages[0].truncated = false;
@@ -802,7 +792,8 @@ fn build_single_target_output(
 }
 
 fn try_fit_single_with_neighbors(
-    messages: &[RenderedHistoryMessage],
+    messages: &mut [RenderedHistoryMessage],
+    artifacts: &ArtifactStore,
     target_idx: usize,
     missing_ids: &[String],
     notes: &[String],
@@ -812,48 +803,51 @@ fn try_fit_single_with_neighbors(
         framing: UNTRUSTED_HISTORY_FRAMING.to_owned(),
         mode: ConversationReadMode::Items,
         tail_status: None,
-        messages: messages
-            .iter()
-            .map(ConversationReadMessage::from_rendered)
-            .collect(),
+        messages: Vec::new(),
         missing_ids: missing_ids.to_vec(),
         next_cursor: None,
         notes: notes.to_vec(),
     };
-    if fits_token_budget(&candidate, READ_OUTPUT_TOKEN_BUDGET)? {
-        for message in &candidate.messages {
-            for artifact in &message.artifact_refs {
-                push_unique_ref(attached, artifact.clone());
-            }
-        }
-        return Ok(Some(candidate));
-    }
-
-    // Try keeping target in full while dropping neighbors from the outside in.
-    let mut left = 0usize;
+    let mut spills = vec![None; messages.len()];
+    let mut left = 0;
     let mut right = messages.len();
-    while right - left > 1 {
-        if target_idx - left >= right - 1 - target_idx {
-            left += 1;
-        } else {
-            right -= 1;
-        }
+    loop {
+        let kept = right - left;
         candidate.messages = messages[left..right]
             .iter()
             .map(ConversationReadMessage::from_rendered)
             .collect();
-        candidate.notes = notes.to_vec();
-        candidate.notes.push(format!(
-            "Omitted {} neighbor message(s) to fit the {READ_OUTPUT_TOKEN_BUDGET}-token response budget.",
-            messages.len() - (right - left)
-        ));
+        candidate.notes.truncate(notes.len());
+        if kept < messages.len() {
+            candidate.notes.push(format!(
+                "Omitted {} neighbor message(s) to fit the {READ_OUTPUT_TOKEN_BUDGET}-token response budget.",
+                messages.len() - kept
+            ));
+        }
         if fits_token_budget(&candidate, READ_OUTPUT_TOKEN_BUDGET)? {
-            for message in &candidate.messages {
-                for artifact in &message.artifact_refs {
-                    push_unique_ref(attached, artifact.clone());
+            apply_prefix_spills(
+                &mut candidate,
+                &mut messages[left..right],
+                &mut spills[left..right],
+                kept,
+                artifacts,
+            )?;
+            if fits_token_budget(&candidate, READ_OUTPUT_TOKEN_BUDGET)? {
+                for message in &candidate.messages {
+                    for artifact in &message.artifact_refs {
+                        push_unique_ref(attached, artifact.clone());
+                    }
                 }
+                return Ok(Some(candidate));
             }
-            return Ok(Some(candidate));
+        }
+        if kept == 1 {
+            break;
+        }
+        if target_idx - left >= right - 1 - target_idx {
+            left += 1;
+        } else {
+            right -= 1;
         }
     }
     Ok(None)
@@ -941,7 +935,6 @@ fn fit_message_prefix(
         kept_len -= 1;
     }
 
-    // Even a single message exceeded the budget: spill if Tool and slice UTF-8 content.
     output.notes.truncate(base_notes_len);
     let mut first = messages.swap_remove(0);
     let spilled_ref = if let Some(existing) = spilled_refs[0].take() {
@@ -957,24 +950,13 @@ fn fit_message_prefix(
             original_count - 1
         ));
     }
-    let full_len = first.content.len();
-    let end = fit_content_slice(
+    fit_content_slice(
         output,
         &first.content,
         0,
         spilled_ref.as_ref(),
         reserve_cursor,
     )?;
-    let truncated = end < full_len;
-    first.content[..end].clone_into(&mut output.messages[0].content);
-    output.messages[0].truncated = truncated;
-    output.messages[0].next_offset = truncated.then_some(end);
-    if truncated {
-        output.notes.push(format!(
-            "Message {:?} was truncated at UTF-8 byte {end} of {full_len}; fetch full text with mode \"items\", message_ids: [{:?}], offset: {end}.",
-            first.message_id, first.message_id
-        ));
-    }
     if let Some(ref spill) = spilled_ref {
         output.notes.push(format!(
             "Full tool body saved as artifact {}.",
@@ -1023,15 +1005,19 @@ fn validate_utf8_offset(content: &str, start: usize, explicit: bool) -> Result<(
     Ok(())
 }
 
-/// Binary-searches the largest UTF-8 char boundary strictly after `start` such
-/// that the entire serialized [`ConversationReadOutput`] fits the budget.
+fn slice_note(id: &str, start: usize, end: usize, total: usize) -> String {
+    format!(
+        "Content sliced at UTF-8 bytes {start}..{end} of {total}. Continue with mode \"items\", message_ids: [{id:?}], offset: {end}."
+    )
+}
+
 fn fit_content_slice(
     output: &mut ConversationReadOutput,
     full_content: &str,
     start: usize,
     spilled_ref: Option<&FileReference>,
     reserve_cursor: bool,
-) -> Result<usize, String> {
+) -> Result<(), String> {
     let saved_cursor = output.next_cursor.take();
     if reserve_cursor {
         output.next_cursor = Some(placeholder_cursor());
@@ -1043,19 +1029,8 @@ fn fit_content_slice(
         .map(|(rel, _)| start + rel)
         .chain(std::iter::once(full_content.len()))
         .collect();
-    if boundaries.is_empty() {
-        output.next_cursor = saved_cursor;
-        return Ok(start);
-    }
-
-    // Reserve room for continuation note and next_offset field before probing.
-    let probe_note = format!(
-        "Content sliced at UTF-8 bytes {start}..{} of {}; continue with mode \"items\", message_ids: [{:?}], offset: {}.",
-        full_content.len(),
-        full_content.len(),
-        output.messages[0].message_id,
-        full_content.len(),
-    );
+    let total = full_content.len();
+    let probe_note = slice_note(&output.messages[0].message_id, start, total, total);
     let spill_note = spilled_ref.map(|spill| {
         format!(
             "Full tool body saved as artifact {}.",
@@ -1086,32 +1061,32 @@ fn fit_content_slice(
         }
     }
 
-    let chosen = if let Some(end) = best {
-        end
-    } else {
-        // Ensure forward progress of at least one UTF-8 character even when
-        // pre-existing metadata (e.g. hundreds of artifact refs) fills the budget.
-        let min_end = boundaries[0];
-        let keep_id = spilled_ref.map(|r| r.artifact_id.clone());
-        let original_refs = output.messages[0].artifact_refs.len();
-        output.messages[0].artifact_refs.retain(|r| {
-            keep_id
-                .as_ref()
-                .is_some_and(|wanted| &r.artifact_id == wanted)
-        });
-        output.notes.truncate(base_notes_len);
-        if output.messages[0].artifact_refs.len() < original_refs {
-            output.notes.push(format!(
-                "Omitted {} artifact reference(s) from inline output to preserve forward progress.",
-                original_refs - output.messages[0].artifact_refs.len()
-            ));
-        }
-        min_end
-    };
-
     output.notes.truncate(base_notes_len);
     output.next_cursor = saved_cursor;
-    Ok(chosen)
+    let message = &mut output.messages[0];
+    let end = best.unwrap_or_else(|| {
+        retain_spilled_artifact(message, spilled_ref);
+        boundaries[0]
+    });
+    full_content[start..end].clone_into(&mut message.content);
+    message.truncated = end < total;
+    message.next_offset = message.truncated.then_some(end);
+    if message.truncated {
+        output
+            .notes
+            .push(slice_note(&message.message_id, start, end, total));
+    } else if start > 0 {
+        output.notes.push(format!(
+            "Returned final UTF-8 byte slice {start}..{end} of {total}."
+        ));
+    }
+    Ok(())
+}
+
+fn retain_spilled_artifact(message: &mut ConversationReadMessage, spill: Option<&FileReference>) {
+    message
+        .artifact_refs
+        .retain(|artifact| spill.is_some_and(|file| file.artifact_id == artifact.artifact_id));
 }
 
 fn placeholder_cursor() -> String {

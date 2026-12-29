@@ -1,5 +1,3 @@
-//! Shared authority, rendering, cursor, and budget helpers for conversation recall tools.
-
 use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
@@ -39,7 +37,6 @@ pub(crate) const TOOL_BODY_SPILL_BYTES: usize = 32 * 1024;
 const MAX_TOOL_CALL_ARGS_CHARS: usize = 1_024;
 const ELLIPSIS: char = '…';
 
-/// Validated, turn-excluded recall authority captured once per tool invocation.
 pub(crate) struct ResolvedRecallAuthority {
     pub(crate) context: Arc<ConversationRecallExecutionContext>,
     pub(crate) scope: ConversationHistoryScope,
@@ -48,8 +45,6 @@ pub(crate) struct ResolvedRecallAuthority {
     pub(crate) excluded_digest: String,
 }
 
-/// Captures recall authority from the execution context, failing closed if absent
-/// or bound to another conversation, and clips away current-turn messages.
 pub(crate) fn resolve_recall_authority(
     context_conversation_id: &crate::runtime::identity::ConversationId,
     recall: Option<Arc<ConversationRecallExecutionContext>>,
@@ -163,8 +158,6 @@ pub(crate) fn format_timestamp_ms(timestamp_ms: i64) -> String {
     )
 }
 
-/// Removes raw control characters while preserving newlines and tabs so
-/// rendered historical text stays safe and reproducible across offset slices.
 pub(crate) fn sanitize_display_text(raw: &str) -> String {
     if !raw
         .chars()
@@ -183,7 +176,6 @@ pub(crate) fn sanitize_display_text(raw: &str) -> String {
         .collect()
 }
 
-/// Truncates `text` to at most `max_chars` Unicode scalar values on UTF-8 boundaries.
 pub(crate) fn truncate_chars_utf8(text: &str, max_chars: usize) -> String {
     if max_chars == 0 || text.is_empty() {
         return String::new();
@@ -204,7 +196,6 @@ pub(crate) fn truncate_chars_utf8(text: &str, max_chars: usize) -> String {
     out
 }
 
-/// Deferred full payload for spilling an oversized canonical Tool message body.
 pub(crate) struct ToolSpillPayload {
     pub(crate) artifact_name: String,
     pub(crate) message_id: String,
@@ -247,7 +238,6 @@ impl ToolSpillPayload {
     }
 }
 
-/// One canonical history record projected into untrusted display fields.
 pub(crate) struct RenderedHistoryMessage {
     pub(crate) message_id: String,
     pub(crate) source_conversation_id: String,
@@ -262,8 +252,6 @@ pub(crate) struct RenderedHistoryMessage {
     pub(crate) tool_spill: Option<ToolSpillPayload>,
 }
 
-/// Renders one canonical history record while excluding `Reasoning` blocks and
-/// runtime-only content (`InboundKind::Context(_)` and `RuntimeArchive`).
 pub(crate) fn render_canonical_message(
     record: &CanonicalHistoryRecord,
 ) -> Option<RenderedHistoryMessage> {

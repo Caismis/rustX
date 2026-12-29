@@ -1217,7 +1217,7 @@ fn verified_prior_cue_refs(
         };
         for block in content {
             if let crate::message::types::UserContentBlock::Text(text) = block {
-                candidates.extend(super::summary_content::extract_rendered_cue_refs(
+                candidates.extend(super::summary_content::extract_candidate_cue_refs(
                     &text.text,
                 ));
             }

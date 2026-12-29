@@ -714,7 +714,8 @@ async fn never_relaxes_on_later_page_and_trims_to_budget_without_dropping_hits()
         requests.len() >= 2,
         "expected pagination across budget trims"
     );
-    for req in &requests {
+    assert_eq!(requests[0].policy, QueryPolicy::Relaxed);
+    for req in &requests[1..] {
         assert_eq!(req.policy, QueryPolicy::Strict);
         assert!(matches!(
             req.ranking,
@@ -816,8 +817,6 @@ async fn incomplete_coverage_never_relaxes_on_first_page() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].policy, QueryPolicy::Strict);
 
-    // Real SQLite regression: 270 entries where entry 1 matches only "alpha" and entry 270
-    // matches "alpha beta". Catch-up stops at 256, so search must NOT relax to OR.
     let real = RealHarness::new().await;
     let now = Utc::now();
     real.append(&user_msg("e1", "only alpha here", now));
@@ -926,11 +925,10 @@ async fn relaxed_later_page_preserves_mode_and_strict_bm25() {
     );
     assert_eq!(p2["hits"][0]["message_id"], "r2");
     let requests = fake.state.lock().unwrap().requests.clone();
-    assert_eq!(requests.len(), 3);
-    assert_eq!(requests[0].policy, QueryPolicy::Strict);
-    assert_eq!(requests[1].policy, QueryPolicy::Relaxed);
-    assert_eq!(requests[2].policy, QueryPolicy::RelaxedOnly);
-    assert_eq!(requests[2].ranking, RankingMode::StrictBm25);
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].policy, QueryPolicy::Relaxed);
+    assert_eq!(requests[1].policy, QueryPolicy::RelaxedOnly);
+    assert_eq!(requests[1].ranking, RankingMode::StrictBm25);
 }
 
 #[tokio::test]
@@ -962,13 +960,11 @@ async fn tampered_search_cursor_is_rejected() {
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_b64).expect("decode"))
             .expect("json");
 
-    // Flip `relaxed: false -> true` keeping original MAC.
     payload["relaxed"] = Value::Bool(true);
     let flipped = format!(
         "{}.{mac_b64}",
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap())
     );
-    // Modify `offset` keeping original MAC.
     payload["relaxed"] = Value::Bool(false);
     payload["offset"] = Value::from(2);
     let bad_offset = format!(

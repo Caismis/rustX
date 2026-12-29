@@ -880,7 +880,7 @@ it('preserves native recency order in grouped, flat and search views', async () 
   await act(async () => server.invalidateSummary('B', server.socket, true));
   expect(order()).toEqual(['Open Session A', 'Open Session B']);
   await act(async () => fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions and messages' }), { target: { value: 'Session' } }));
-  expect(within(screen.getByRole('tree', { name: 'Session browser' })).getAllByRole('treeitem', { name: /^Open Session / }).map(node => node.getAttribute('aria-label'))).toEqual(['Open Session A', 'Open Session B']);
+  expect(within(screen.getByRole('group', { name: 'Session browser' })).getAllByRole('button', { name: /^Open Session / }).map(node => node.getAttribute('aria-label'))).toEqual(['Open Session A', 'Open Session B']);
 });
 
 it('native activity invalidation replaces the current page with a recently active off-page Session', async () => {
@@ -1421,6 +1421,32 @@ it('binds template review to the chosen parent and requires another review after
   expect(await screen.findByRole('heading', { name: 'Plugins' })).toBeTruthy();
 });
 
+const sidebarHit = { session_id: 'A', source_conversation_id: 'source', message_id: 'message',
+    ordinal: '1', node_id: 'node-A', conversation_id: 'conversation-A', anchor_message_id: 'message', tool_occurrence: null,
+    role: 'user' as const, timestamp: 0, title: 'Session A', workspace: '/workspace/A',
+    snippet: '😀中文<img>', highlights: [{ start: 2, end: 4 }] };
+
+it('Escape cancels a message lookup before the branch preview opens', async () => {
+  await mount();
+  const hit = { ...sidebarHit, node_id: 'old', conversation_id: 'ancestor' };
+  vi.spyOn(server.client, 'searchMessages').mockResolvedValue({ type: 'session_search_messages', hits: [hit], indexing: false, next_cursor: null });
+  fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+  const input = screen.getByLabelText('Search sessions and messages');
+  await waitFor(() => expect(document.activeElement).toBe(input));
+  fireEvent.change(input, { target: { value: '中文' } });
+  await screen.findByText('中文', { selector: 'mark' });
+  server.held.add('session/summary');
+  const pending = server.waitFor('session/summary');
+  fireEvent.keyDown(input, { key: 'ArrowUp' });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  const request = await pending;
+  fireEvent.keyDown(input, { key: 'Escape' });
+  server.held.clear();
+  await act(async () => server.reply(request));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(server.requests.some(row => row.request.method === 'session/node' && row.request.params.node_id === 'old')).toBe(false);
+});
+
 it('shortcuts select the existing search, arrows cross sections and Escape restores focus', async () => {
   await mount();
   const origin = screen.getAllByRole('button', { name: 'New Conversation' })[0];
@@ -1431,10 +1457,7 @@ it('shortcuts select the existing search, arrows cross sections and Escape resto
   expect(document.activeElement).toBe(origin);
   shortcut();
   await waitFor(() => expect(document.activeElement).toBe(input));
-  const hit = { session_id: 'A', source_conversation_id: 'source', message_id: 'message',
-    ordinal: '1', node_id: 'node-A', conversation_id: 'conversation-A', anchor_message_id: 'message', tool_occurrence: null,
-    role: 'user' as const, timestamp: 0, title: 'Session A', workspace: '/workspace/A',
-    snippet: '😀中文<img>', highlights: [{ start: 2, end: 4 }] };
+  const hit = sidebarHit;
   vi.spyOn(server.client, 'searchMessages').mockResolvedValue({ type: 'session_search_messages', hits: [hit], indexing: false, next_cursor: null });
   fireEvent.change(input, { target: { value: 'Session A' } });
   const mark = await screen.findByText('中文', { selector: 'mark' });
@@ -1444,17 +1467,17 @@ it('shortcuts select the existing search, arrows cross sections and Escape resto
   shortcut();
   await waitFor(() => expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]));
   fireEvent.keyDown(input, { key: 'ArrowDown' });
-  expect(screen.getByRole('treeitem', { name: 'Open Session A' }).getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('button', { name: 'Open Session A' }).getAttribute('aria-current')).toBe('true');
   fireEvent.keyDown(input, { key: 'ArrowDown' });
   const row = mark.closest('button')!;
-  expect(row.getAttribute('aria-selected')).toBe('true');
+  expect(row.getAttribute('aria-current')).toBe('true');
   const click = vi.spyOn(row, 'click').mockImplementation(() => {});
   fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
   expect(click).not.toHaveBeenCalled();
   fireEvent.keyDown(input, { key: 'Enter' });
   expect(click).toHaveBeenCalledTimes(1);
   fireEvent.keyDown(input, { key: 'ArrowUp' });
-  expect(row.getAttribute('aria-selected')).toBe('false');
+  expect(row.getAttribute('aria-current')).toBe('false');
   fireEvent.keyDown(input, { key: 'Escape' });
   expect(input.value).toBe('');
   expect(mark.isConnected).toBe(false);
@@ -1468,15 +1491,15 @@ it('ignores shortcuts over a modal and retains session matches if message search
   document.body.append(modal);
   try {
     fireEvent.keyDown(modal, { key: 'k', ctrlKey: true });
-    expect(screen.getByRole('button', { name: 'Search Sessions' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Open search' }).getAttribute('aria-expanded')).toBe('false');
   } finally { modal.remove(); }
   const request = vi.spyOn(server.client, 'searchMessages').mockRejectedValueOnce(new Error('offline'))
     .mockResolvedValueOnce({ type: 'session_search_messages', hits: [], indexing: true, next_cursor: null })
     .mockResolvedValueOnce({ type: 'session_search_messages', hits: [], indexing: false, next_cursor: null });
-  fireEvent.click(screen.getByRole('button', { name: 'Search Sessions' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Open search' }));
   fireEvent.change(screen.getByLabelText('Search sessions and messages'), { target: { value: 'Session A' } });
   await screen.findByText('Message search failed');
-  expect(screen.getByRole('treeitem', { name: 'Open Session A' })).toBeDefined();
+  expect(screen.getByRole('button', { name: 'Open Session A' })).toBeDefined();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Include tools' }));
   await screen.findByText('Indexing messages…');
   expect(request.mock.calls[1][0].include_tools).toBe(true);

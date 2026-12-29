@@ -55,8 +55,9 @@ function selectRunningSessions(state: ClientView) {
   return state.sessions.filter(row => sidebarThreadStatus(state.views[row.id], row)?.status.type === 'active').map(row => row.id);
 }
 
-export function WorkspaceNavigation({ searchFocus, openMessage, dismissSidebar, pins, associations, host, client, state, transition, endpoint, workspace, selected, draft, selectWorkspace, openSession, openViews, closeView, closeAllViews, createSession, forkSession, deleteSession, metadataChanged, workspaceSettings }: {
+export function WorkspaceNavigation({ searchFocus, openMessage, cancelPendingMessage, dismissSidebar, pins, associations, host, client, state, transition, endpoint, workspace, selected, draft, selectWorkspace, openSession, openViews, closeView, closeAllViews, createSession, forkSession, deleteSession, metadataChanged, workspaceSettings }: {
   searchFocus?: React.Ref<SearchFocus>; openMessage?: (hit: MessageSearchHit) => void;
+  cancelPendingMessage?: () => void;
   dismissSidebar?:()=>void; pins: SessionPins; associations: WorkspaceAssociations; transition?: { sessionId: string; action: SessionTransition };
   workspaceSettings?: (id: string, label: string) => void;
   host: ProductHostWorkspaces; client: AppServerClient; state: ShellView; endpoint: string;
@@ -147,14 +148,17 @@ export function WorkspaceNavigation({ searchFocus, openMessage, dismissSidebar, 
     sessionCount: rows.filter(item => item.group === row.id).length, sessions: rows.filter(item => item.group === row.id).map(item => toNode(item.session)) }));
   return <>
     <WorkspaceBrowser searchFocus={searchFocus} dismissSidebar={dismissSidebar} sessionStatus={sessionStatus}
-      messages={{ tools, status: page.status, indexing: page.indexing,
-        hits: page.hits.map(hit => ({ ...hit, key: JSON.stringify([hit.session_id, hit.source_conversation_id, hit.message_id]),
+      messages={{ tools, status: page.status, indexing: page.indexing, hasMore: !!page.next_cursor,
+        hits: page.hits.map(hit => ({ ...hit,
+          workspace: groupNodes.find(group => group.cwd === hit.workspace)?.label ?? hit.workspace,
+          key: JSON.stringify([hit.session_id, hit.source_conversation_id, hit.message_id]),
           open: () => connected && openMessage?.(hit) })),
-        toggle: value => { setTools(value); messages.search(query, value); },
+        toggle: value => { cancelPendingMessage?.(); setTools(value); messages.search(query, value); },
         load: page.next_cursor || page.status === 'failed' || page.indexing ? () => messages.search(query, tools, !!page.next_cursor) : undefined }}
       draft={bound && !selected && catalog?.workspaces.some(row => row.id === draft?.workspaceId) ? draft : undefined} runningSessions={runningSessions} renderSession={(node, render) => <LiveSessionNode key={node.id} client={client} node={node} transition={transition?.sessionId === node.id ? transition.action : undefined}>{render}</LiveSessionNode>} groups={groupNodes} sessions={sessions.map(toNode)} selected={selected} closeView={closeView} closeAllViews={openViews.length ? closeAllViews : undefined}
       unclassified={state.sessions.filter(session => { const entry = associationState.entries.get(session.id); return !entry || entry.cwd !== session.cwd || (!entry.confirmed && entry.status !== 'revoked'); }).map(session => session.id)} query={query} search={text => {
         if (!connected && text) return;
+        cancelPendingMessage?.();
         messages.search(text, tools);
         search(text);
       }} open={id => connected && openSession(id)} rename={(id, returnFocus) => edit('session', id, state.sessions.find(session => session.id === id)?.name ?? state.sessions.find(session => session.id === id)?.generated_title?.text ?? state.sessions.find(session => session.id === id)?.preview ?? '', returnFocus)} pin={id => pins.toggle(id)} copyId={id => { const generation = client.getSnapshot().generation; void writeClipboard(id).then(copied => { if (generation === client.getSnapshot().generation) setToast(previous => ({ sequence: (previous?.sequence ?? 0) + 1, copied })); }); }} fork={forkSession} remove={deleteSession}

@@ -289,9 +289,6 @@ struct BatchCommitResult {
 }
 
 impl ConversationSearchIndex {
-    /// Creates a lazy coordinator targeting `<runtime_root>/search/index.sqlite`.
-    ///
-    /// Performs zero filesystem I/O and never opens any Session store.
     #[must_use]
     pub(crate) fn new(
         runtime_root: &Path,

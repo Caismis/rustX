@@ -95,7 +95,10 @@ export function useMessageSearchNavigation(client: AppServerClient, selected: st
         : reading.type !== 'preview' ? <p role="alert" className="p-4">{tx('agent:search.unavailable')}</p>
         : <SearchPreview client={client} destination={reading.destination} page={reading.page}/>}
     </DialogSurface>;
-  return { navigate, live, preview };
+  function cancelPending() {
+    if (reading?.type === 'pending') close();
+  }
+  return { navigate, live, preview, cancelPending };
 }
 
 function SearchPreview({ client, destination, page }: { client: AppServerClient; destination: Destination; page: RuntimeClientTranscriptPage }) {

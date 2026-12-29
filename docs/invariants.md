@@ -8649,13 +8649,13 @@ grants cleanup authority. Only readiness grants receipt authority.
   and `apply_batch` checks `SessionCatalog` liveness through
   `CatalogLiveIndex` in addition to `deleted_sessions`, so deleted Sessions
   cannot resurrect after a rebuild.
-- **Operational prohibitions.** `open_or_rebuild_with_timeout` replaces
+- **Index recovery and read-only access.** `open_or_rebuild_with_timeout` replaces
   `index.sqlite` only on `SearchError::IncompatibleFormat` or
   `SearchError::IndexCorrupt`, never on `SearchError::TransientStorage` or
   `SearchError::Unavailable`. Search never rewrites source Session stores to
   repair index state. `session/list` never opens Session stores. Canonical
   commits never block on search indexing. Read-only `search`,
-  `count_term_message_frequencies` for M2 prechecks, `precheck_terms`, and
+  `count_term_message_frequencies` for recall prechecks, `precheck_terms`, and
   `resolve_source_hit` calls never create `index.sqlite`, take the writer lock,
   or start backfill.
 
@@ -8670,14 +8670,15 @@ grants cleanup authority. Only readiness grants receipt authority.
   one below the earliest `current_turn_anchor_ids` ordinal and exclude
   `excluded_message_ids` (active input wave and owning assistant message).
   Current-turn text cannot match even when `include_active` is `true`.
-- **SQLite-free direct reads and bounded search catch-up.**
+- **Direct reads and index catch-up.**
   `conversation_read` reads `CanonicalStore` directly and never opens
   `index.sqlite`. `conversation_search` caps first-page catch-up at 256
   entries, 2 MiB, and 50 ms, and marks partial results `incomplete: true` with
   a `conversation_read` hint.
-- **Strict-then-relaxed search and bound cursors.** The first search page uses
-  `QueryPolicy::Strict` with 30-day recency-weighted BM25 and falls back to
-  `QueryPolicy::Relaxed` with `RankingMode::StrictBm25` only on zero hits.
+- **Strict-then-relaxed search and bound cursors.** The first page ranks strict
+  matches with a 30-day BM25 half-life. Incomplete indexes use `QueryPolicy::Strict`.
+  For complete indexes, `QueryPolicy::Relaxed` allows the same transaction to
+  retry with OR and unweighted BM25 only if strict matching finds nothing.
   Range and search cursors bind `conversation_id`, `readable_end_ordinal`,
   `segments_digest`, and `excluded_digest`. Search cursors also bind query,
   filters, `scope`, `IndexRevision`, `relaxed`, `now_ms`, and `offset`.
@@ -8693,16 +8694,16 @@ grants cleanup authority. Only readiness grants receipt authority.
   `refs:` IDs verified by `CanonicalStore::resolve_history_ordinals` at the
   captured `LedgerFrontier`. `VerifiedPrefixCoverage` seals the summary digest
   and `PrefixCoverage` unchanged.
-- **Fail-open, zero-mutation automatic recall.** Strategy B prechecks run only
+- **Automatic recall.** Prechecks run only
   when both recall tools share `Direct` or `CodeMode` exposure, the clipped
   scope has retired messages, and `extract_precheck_query` returns non-empty
-  terms. Prechecks never call `catch_up_lineage`, never create `index.sqlite`,
-  abort in-flight SQLite work via `InterruptHandle` on cancellation or the
-  50 ms deadline, and return `None` on errors. Output caps at 3 pointers,
-  120 excerpt characters, and 400 estimated tokens, escapes closing
-  `</conversation-recall-pointers>` tags, travels only in
-  `RequestOnlyModelContext::RuntimeFeedback`, never alters
-  `effective_system_prompt`, and never writes to canonical history.
+  terms. Prechecks neither call `catch_up_lineage` nor create `index.sqlite`.
+  Cancellation or the 50 ms deadline stops SQLite work via `InterruptHandle`.
+  Errors return `None`. The output contains at most 3 pointers, 120 characters
+  per excerpt, and 400 estimated tokens in total. The renderer escapes closing
+  `</conversation-recall-pointers>` tags. Only
+  `RequestOnlyModelContext::RuntimeFeedback` carries the pointers. They leave
+  `effective_system_prompt` and canonical history unchanged.
 
 ## Cross-session message search
 

@@ -47,7 +47,6 @@ pub const TOKENIZER_ID: &str = "unicode61-cjk-gap-v1";
 
 const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const INTERRUPT_POLL_INTERVAL: Duration = Duration::from_millis(5);
-const MAX_LINEAGE_DEPTH: i64 = 256;
 const MILLIS_PER_DAY: f64 = 86_400_000.0;
 
 const EXPECTED_TABLES: &[&str] = &[
@@ -826,28 +825,26 @@ impl SearchIndexStore {
         let conn = self.lock_conn()?;
         let cutoff: Option<i64> = conn
             .query_row(
-                "WITH RECURSIVE chain(depth, conv_id, through) AS (
-                    SELECT 1, l.parent_conversation_id, l.parent_through_entry
+                "WITH RECURSIVE chain(conv_id, through) AS (
+                    SELECT l.parent_conversation_id, l.parent_through_entry
                     FROM conversation_lineage l
                     WHERE l.session_id = ?1
                       AND l.conversation_id = ?2
                       AND l.parent_conversation_id IS NOT NULL
                       AND l.parent_through_entry IS NOT NULL
-                    UNION ALL
-                    SELECT chain.depth + 1, l.parent_conversation_id, min(chain.through, l.parent_through_entry)
+                    UNION
+                    SELECT l.parent_conversation_id, min(chain.through, l.parent_through_entry)
                     FROM chain
                     JOIN conversation_lineage l
                       ON l.session_id = ?1 AND l.conversation_id = chain.conv_id
                     WHERE l.parent_conversation_id IS NOT NULL
                       AND l.parent_through_entry IS NOT NULL
-                      AND chain.depth < ?4
                 )
                 SELECT through FROM chain WHERE conv_id = ?3 LIMIT 1",
                 params![
                     session_id.as_str(),
                     active_conversation_id.as_str(),
                     source_conversation_id.as_str(),
-                    MAX_LINEAGE_DEPTH,
                 ],
                 |row| row.get(0),
             )
@@ -1951,7 +1948,7 @@ fn run_precheck_queries(
                 candidates: Vec::new(),
             }
         } else {
-            let candidates = fetch_precheck_candidates_for_keys(tx, &phrase, &keys)?;
+            let candidates = fetch_precheck_candidates_for_keys(tx, scope_clause, &phrase, &keys)?;
             PrecheckTermMatch::Matches {
                 message_count: candidates.len(),
                 candidates,
@@ -1983,12 +1980,13 @@ fn probe_precheck_keys(
 }
 
 fn build_precheck_candidates_query(
+    scope: &ScopeSql,
     keys: &[(String, String, i64)],
     match_expr: &str,
     start_marker: &str,
     end_marker: &str,
 ) -> (String, Vec<Value>) {
-    let mut params = Vec::with_capacity(keys.len() * 3 + 3);
+    let mut params = scope.params.clone();
     let mut values_sql = String::new();
     for (idx, (session_id, conv_id, entry_id)) in keys.iter().enumerate() {
         if idx > 0 {
@@ -2003,7 +2001,7 @@ fn build_precheck_candidates_query(
     let start_p = push_param(&mut params, Value::Text(start_marker.to_owned()));
     let end_p = push_param(&mut params, Value::Text(end_marker.to_owned()));
     let sql = format!(
-        "WITH target_msgs(session_id, source_conversation_id, entry_id) AS (VALUES {values_sql}),
+        "WITH {prefix}, target_msgs(session_id, source_conversation_id, entry_id) AS (VALUES {values_sql}),
         scoped_matches AS (
             SELECT
                 d.rowid AS doc_rowid,
@@ -2020,7 +2018,8 @@ fn build_precheck_candidates_query(
                 highlight(documents_fts, 0, {start_p}, {end_p}) AS marked_text
             FROM documents_fts
             CROSS JOIN documents d ON d.rowid = documents_fts.rowid
-            WHERE documents_fts MATCH {match_p}
+            {join}
+            WHERE documents_fts MATCH {match_p} {filters}
               AND (d.session_id, d.source_conversation_id, d.entry_id) IN (
                   SELECT session_id, source_conversation_id, entry_id FROM target_msgs
               )
@@ -2038,13 +2037,15 @@ fn build_precheck_candidates_query(
             message_ordinal, role, tool_name, marked_text
         FROM deduped
         WHERE rn = 1
-        ORDER BY rank_score ASC, committed_at_ms DESC, message_ordinal DESC, session_id ASC, source_conversation_id ASC, entry_id ASC"
+        ORDER BY rank_score ASC, committed_at_ms DESC, message_ordinal DESC, session_id ASC, source_conversation_id ASC, entry_id ASC",
+        prefix = scope.cte_prefix, join = scope.join_sql, filters = scope.where_sql,
     );
     (sql, params)
 }
 
 fn fetch_precheck_candidates_for_keys(
     conn: &Connection,
+    scope: &ScopeSql,
     match_expr: &str,
     keys: &[(String, String, i64)],
 ) -> Result<Vec<PrecheckCandidateRow>, SearchError> {
@@ -2052,7 +2053,7 @@ fn fetch_precheck_candidates_for_keys(
     let start_marker = format!("{HIGHLIGHT_START_SENTINEL}{nonce}{HIGHLIGHT_END_SENTINEL}");
     let end_marker = format!("{HIGHLIGHT_END_SENTINEL}{nonce}{HIGHLIGHT_START_SENTINEL}");
     let (sql, params) =
-        build_precheck_candidates_query(keys, match_expr, &start_marker, &end_marker);
+        build_precheck_candidates_query(scope, keys, match_expr, &start_marker, &end_marker);
 
     let mut stmt = conn
         .prepare(&sql)

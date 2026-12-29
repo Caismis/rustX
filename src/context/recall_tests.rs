@@ -1517,7 +1517,6 @@ mod replay_benchmark {
             "check legacy_wal_mode",
         ];
 
-        // Cold: 25 fresh readonly handles opened against the persisted index.sqlite.
         let live_catalog = corpus.controller.catalog.lock().await.live_index_handle();
         let mut cold_samples = Vec::with_capacity(25);
         let mut cold_errors = 0;
@@ -1571,8 +1570,6 @@ mod replay_benchmark {
             warm.max_ms
         );
 
-        // Contended: 2 concurrent writer threads appending and catching up separate sessions
-        // plus 1 concurrent reader thread with its own readonly handle querying the target session.
         let workspace = corpus.root.path().join("workspace");
         let writer_sessions = [
             corpus
@@ -1664,7 +1661,6 @@ mod replay_benchmark {
                 }
             }));
         }
-        // Let background writers and reader start contending before sampling.
         let wait_start = Instant::now();
         while (writes_done.load(Ordering::Relaxed) < 4
             || reader_queries.load(Ordering::Relaxed) < 4)
