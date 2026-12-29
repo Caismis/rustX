@@ -4243,9 +4243,7 @@ fn admit(
     control
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    let status = binding.status();
-    assert!(status.pending);
-    observe("reserve", format!("{:?}", status.phase));
+    assert!(binding.status().pending);
     write_record(&mut control, &control_hello(hello, challenge.clone())).unwrap();
     let ChannelAccept::Live(connection) = binding.accept_local(control_server).unwrap() else {
         panic!("admit both authenticated lanes");
@@ -4253,16 +4251,6 @@ fn admit(
     read_record::<ControlHelloReply>(&mut control)
         .unwrap()
         .unwrap();
-    if let Some(admission) = connection.machine_admission() {
-        observe(
-            "pair",
-            (
-                connection.connection_id(),
-                binding.control_connection(),
-                &admission.generation,
-            ),
-        );
-    }
     (connection, data, control, challenge)
 }
 
@@ -4273,14 +4261,12 @@ fn late_predecessor_close_preserves_successor_dispatch_and_confirmation() {
     let predecessor = binding.control().unwrap();
     let mut recovery = launch.clone();
     recovery.credential = launch.credential.recovery_credential(&challenge);
-    let lost = binding.control_connection();
     drop(old_control);
     let limit = Instant::now() + Duration::from_secs(5);
     while binding.status().phase != BindingPhase::Detached {
         assert!(Instant::now() < limit);
         thread::yield_now();
     }
-    observe("detach", lost);
     let (mut current, mut data, control, _) = admit(&binding, &recovery);
     let successor = binding.control().unwrap();
     assert_ne!(old.connection_id(), current.connection_id());
@@ -4290,7 +4276,6 @@ fn late_predecessor_close_preserves_successor_dispatch_and_confirmation() {
         current.machine_admission().unwrap().generation
     );
     old.close();
-    observe("close", (old.connection_id(), binding.status().connection));
     assert_eq!(
         binding.status().connection.as_ref(),
         Some(current.connection_id())
@@ -4304,9 +4289,7 @@ fn late_predecessor_close_preserves_successor_dispatch_and_confirmation() {
             write_record(&mut data, &ClientReply::Pong).unwrap();
         });
         current.ping().unwrap();
-        observe("dispatch", current.connection_id());
         binding.begin_revocation();
-        observe("closing", binding.control_connection());
         assert!(!binding.revocation_confirmed());
         scope.spawn(move || control_peer_loop(&mut RecordChannel::unix(control)));
         binding

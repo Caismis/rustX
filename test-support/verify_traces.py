@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 from formal_checks import JAR, ROOT
 from prepare_native_tests import prepare
-from trace_artifacts import PACKAGES_BY_ROLE, TESTS, prepared_harnesses, role_for
+from trace_cases import APPROVALS, PACKAGES_BY_ROLE, TESTS, histories, role_for
 from verify_lifecycles import CASES, SKILLS
 
 
@@ -55,12 +55,20 @@ def require(ok, reason):
 
 def transport(events):
     data, control, generations = [], [], []
-    for kind, value in events:
+    observed = set()
+    for event in events:
+        require(isinstance(event, list) and len(event) == 2, 'invalid transport observation')
+        kind, value = event
         if kind == "reserve":
             require(value in ("Reserved", "Detached"), "unexpected reservation phase")
             yield f'ReserveData /\\ phase = "{value.lower()}"'
         elif kind == "pair":
+            require(isinstance(value, list) and len(value) == 3, 'invalid pair')
             d, c, generation = value
+            require(all(isinstance(lane, str) and re.fullmatch(r'conn-[0-9a-f]{32}', lane)
+                        for lane in (d, c)), 'invalid lane')
+            require(isinstance(generation, str) and re.fullmatch(r'[1-9][0-9]{0,19}', generation)
+                    and int(generation) < 2**64, 'invalid generation')
             require(d != c and d not in data + control and c not in data + control, "lane reuse")
             data.append(d)
             control.append(c)
@@ -70,11 +78,16 @@ def transport(events):
         elif kind == "detach":
             yield f"LoseControl /\\ owner.control = {control.index(value)+3}"
         elif kind == "close":
+            require(isinstance(value, list) and len(value) == 2, 'invalid close')
             old, live = value
             lane = data.index(old) + 1
-            yield f"CloseData(Pair({lane})) /\\ closedBy' = {lane} /\\ owner'.data = {data.index(live)+1}"
+            live_lane = data.index(live) + 1
+            require(lane < live_lane, 'expected predecessor close')
+            yield f"CloseData(Pair({lane})) /\\ closedBy' = {lane} /\\ owner'.data = {live_lane}"
         elif kind == "dispatch":
             lane = data.index(value) + 1
+            if lane == 2:
+                observed.add('successor dispatch')
             yield f"Dispatch(Pair({lane})) /\\ dispatched' = {lane}"
         elif kind == "closing":
             yield f"BeginClose /\\ owner.control = {control.index(value)+3}"
@@ -83,29 +96,48 @@ def transport(events):
             yield f"Confirm(Pair({pair})) /\\ confirmed' = {pair+2}"
         else:
             raise ValueError(kind)
-    require([k for k, _ in events] == ['reserve', 'pair', 'detach', 'reserve', 'pair', 'close',
-                                        'dispatch', 'closing', 'confirm'], "incomplete reconnect")
+        observed.add(kind)
+    require({'reserve', 'detach', 'close', 'successor dispatch', 'closing', 'confirm'} <= observed,
+            'incomplete reconnect')
 
 
 def background(events):
-    (start, job), (finish, (owner, verdict)), first, retry, (end, receipt) = events
-    require(start == 'job' and job, 'missing job admission')
-    yield 'Commit'
-    require(owner == job and finish == 'verdict', 'missing executor verdict')
-    require(verdict['type'] in ('success', 'cancelled'), 'verdict outside model')
-    yield f'Finish /\\ evidence\' = "{verdict["type"]}"'
-    if retry[1][1]:
-        require(end == 'receipt' and receipt[0] and receipt[1] == f'background-terminal:{job}', 'missing durable receipt')
-        terminal = 'terminal'
-    else:
-        require(end == 'abandoned' and receipt == [job, 0], 'missing abandonment')
-        terminal = 'abandoned'
-    for i, (kind, (execution, ok)) in enumerate((first, retry)):
-        require(kind == 'publication' and execution == job, 'publication owner')
-        phase = 'retry' if i else 'publishing'
-        target = terminal if i else 'retry'
-        yield (f'{"Publish" if ok else "Fail"} /\\ phase = "{phase}" '
-               f'/\\ phase\' = "{target}" /\\ inbound\' = {int(i == 1 and end == "receipt")}')
+    job = outcome = None
+    failures = 0
+    finished = False
+    for kind, value in events:
+        require(not finished, 'event after publication settlement')
+        if kind == 'ownership':
+            require(job is None and value['type'] == 'background_execution_committed', 'unexpected ownership')
+            job = value['execution_id']
+            require(job, 'missing execution identity')
+            yield 'Commit'
+        elif kind == 'verdict':
+            owner, verdict = value
+            require(job and owner == job and outcome is None, 'foreign or duplicate verdict')
+            outcome = verdict['type']
+            require(outcome in ('success', 'cancelled'), 'verdict outside model')
+            yield f'Finish /\\ evidence\' = "{outcome}"'
+        elif kind == 'publication':
+            owner, retry, receipt = value
+            require(outcome and owner == job, 'publication without owning executor verdict')
+            require(retry is bool(failures), 'publication does not match pending candidate')
+            if receipt is None:
+                failures += 1
+                yield 'Fail /\\ inbound\' = 0'
+            else:
+                expected = 'succeeded' if outcome == 'success' else 'cancelled'
+                require(receipt['type'] == 'background_terminal_published' and receipt['execution_id'] == job
+                        and receipt['message_id'] and receipt['state'] == expected, 'inconsistent terminal receipt')
+                yield 'Publish /\\ phase\' = "terminal" /\\ inbound\' = 1'
+                finished = True
+        elif kind == 'abandoned':
+            require(job and value == job and failures, 'foreign or premature abandonment')
+            yield 'phase = "abandoned" /\\ inbound = 0'
+            finished = True
+        else:
+            raise ValueError(kind)
+    require(finished, 'missing publication settlement')
 
 
 def fleet(events):
@@ -141,28 +173,75 @@ def fleet(events):
 
 
 def goal(events):
-    (create, snapshot), (written, initial), (admit, fact), (adopt, messages), (recover, before), (interrupt, after) = events
-    require(create == 'created' and snapshot['reference'] == initial['current'], 'missing prior snapshot')
-    previous = snapshot['autonomous_rounds_consumed']
-    require(written == admit == 'goal' and initial['change'] == 'create' and fact['kind'] == 'round_admitted', 'missing admission')
-    ref = initial['current']
-    require(ref == fact['previous'] and fact['current'] == dict(ref, revision=ref['revision']+1), 'foreign Goal reference')
-    message = fact['message_id']
-    require(message, 'missing continuation identity')
-    yield f'Observe(1) /\\ used = {previous}'
-    yield f"Commit(0,1) /\\ journal'[1].round = {fact['round']} /\\ journal'[1].round = used + 1 /\\ pending' = 1"
-    require(messages == [message] and adopt == 'adopt', 'foreign adoption')
-    yield 'Adopt /\\ running\' = 1'
-    require(recover == 'recovered_after_kill' and before['reference'] == fact['current'] and before['last_round_message_id'] == message, 'foreign recovery')
-    yield 'Crash'
-    yield f"Reopen /\\ running' = 1 /\\ used' = {before['autonomous_rounds_consumed']}"
-    require(interrupt == 'interrupt' and after['phase'] == 'paused' and after['activation'] == 'disarmed'
-            and after['last_round_message_id'] == message
-            and after['reference'] == dict(ref, revision=ref['revision']+2), 'foreign interruption')
-    yield f"Interrupt /\\ running = 1 /\\ running' = 0 /\\ ~armed' /\\ revision' = 2 /\\ used' = {after['autonomous_rounds_consumed']}"
+    created = expected = admitted = attempt = None
+    history = []
+    adopted = reopened = paused = cancelled = False
+    for kind, value in events:
+        if kind == 'created':
+            require(created is None, 'duplicate creation snapshot')
+            created = value
+            ref = created['reference']
+            require(ref['id'] and ref['revision'] == 1 and created['phase'] == 'active'
+                    and created['activation'] == 'armed' and created['last_round_message_id'] is None
+                    and created['autonomous_rounds_consumed'] == 0 and created['autonomous_round_budget'] > 0
+                    and created['objective'] and created['origin'] and created['blocked_reason'] is None,
+                    'invalid creation snapshot')
+            continue
+        require(kind == 'goal_reload' and created and not cancelled, 'unexpected Goal observation')
+        journal, snapshot = value
+        require(journal[:len(history)] == history, 'changed Goal history')
+        for entry in journal[len(history):]:
+            require(entry['sequence'] == len(history) + 1, 'missing or reordered journal entry')
+            history.append(entry)
+            event = entry['event']
+            tag = event['type']
+            if tag == 'goal':
+                fact = event['fact']
+                if fact['kind'] == 'round_admitted':
+                    require(expected and not admitted and fact['previous'] == ref
+                            and fact['current'] == dict(ref, revision=ref['revision']+1)
+                            and fact['message_id'], 'foreign Goal admission')
+                    admitted = fact
+                    expected = dict(created, reference=fact['current'], autonomous_rounds_consumed=1,
+                                    last_round_message_id=fact['message_id'])
+                    yield f"Commit(0,1) /\\ journal'[1].round = {fact['round']} /\\ journal'[1].round = used + 1 /\\ pending' = 1"
+                elif fact['kind'] == 'written' and fact['change'] == 'create':
+                    require(expected is None and fact['previous'] is None and fact['current'] == ref
+                            and fact['phase'] == created['phase'], 'foreign Goal creation')
+                    expected = created
+                    yield f"Observe(1) /\\ used = {created['autonomous_rounds_consumed']}"
+                else:
+                    require(attempt and not paused and fact['kind'] == 'written' and fact['change'] == 'pause'
+                            and fact['previous'] == admitted['current'] and fact['phase'] == 'paused'
+                            and fact['current'] == dict(ref, revision=ref['revision']+2), 'foreign Goal pause')
+                    paused = True
+                    expected = dict(expected, reference=fact['current'], phase=fact['phase'], activation='disarmed')
+            elif tag == 'inbound_turn_adopted':
+                require(admitted and not adopted and event['message_ids'] == [admitted['message_id']], 'foreign adoption')
+                adopted = True
+                yield "Adopt /\\ running' = 1"
+            elif tag == 'attempt_started':
+                require(reopened and not attempt and event['attempt_id'], 'unexpected recovered attempt')
+                attempt = event['attempt_id']
+            elif tag in ('attempt_completed', 'attempt_failed'):
+                raise ValueError(f'conflicting Goal settlement: {tag}')
+            elif tag == 'attempt_cancelled':
+                require(paused and not cancelled and event['attempt_id'] == attempt
+                        and event['reason'] == 'user_requested', 'foreign interruption')
+                cancelled = True
+        require(adopted and snapshot == expected, 'foreign Goal reload')
+        used = snapshot['autonomous_rounds_consumed']
+        if not reopened:
+            reopened = True
+            yield 'Crash'
+            yield f"Reopen /\\ running' = 1 /\\ used' = {used}"
+        else:
+            require(cancelled, 'missing interruption')
+            yield f"Interrupt /\\ running = 1 /\\ running' = 0 /\\ ~armed' /\\ revision' = 2 /\\ used' = {used}"
+    require(cancelled, 'incomplete Goal history')
 
 
-def agent(events):
+def agent(events, first=None):
     kind, history = events[-1]
     require(kind == 'agent' and events[:-1] in ([], [['cancel_at_retry', True]]), 'missing Agent history')
     cancel = len(events) == 2
@@ -214,6 +293,9 @@ def agent(events):
             require(len(set(calls)) == len(calls) <= 2, 'duplicate or out-of-bound call')
             require(finish == 'tool_calls', 'tool without provider batch')
         elif kind in ('tool_execution_started', 'tool_execution_completed'):
+            if first and kind == 'tool_execution_started':
+                require(event['tool_call_id'] == first, f'expected {first} first')
+                first = None
             call = calls.index(event['tool_call_id']) + 1
             action = 'StartTool' if kind == 'tool_execution_started' else 'ResolveTool'
             yield f'{action}({call})'
@@ -227,6 +309,7 @@ def agent(events):
             yield 'CancelAtCheckpoint'
         elif kind == 'attempt_failed':
             yield 'SelectModelFailure'
+    require(not first, 'missing approved batch')
     require(requests and (len(commits) == len(calls) == 2 or (not calls and scheduled)), 'incomplete Agent trace')
     terminal = 'attempt_cancelled' if cancel else 'attempt_completed' if calls else 'attempt_failed'
     require(history[-1]['type'] == terminal and history[-1]['attempt_id'] == attempt, 'missing attempt settlement')
@@ -240,10 +323,20 @@ PROJECT = {'AgentLoop': agent, 'GoalLifecycle': goal, 'FleetLanes': fleet,
 
 
 def compare(model, test, events):
+    if test != APPROVALS:
+        return compare_history(model, test, events)
+    names = histories(test)
+    if len(events) != len(names):
+        missing = names[len(events)] if len(events) < len(names) else f'{test}::extra_history'
+        raise ValueError(f'{missing} first unmatched prefix 1: expected {len(names)} histories, got {len(events)}')
+    for name, event, first in zip(names, events, ('call-a', 'call-b'), strict=True):
+        compare_history(model, name, [event], first)
+
+
+def compare_history(model, test, events, first=None):
     steps = []
     try:
-        for step in PROJECT[model](events):
-            steps.append(step)
+        steps.extend(agent(events, first) if first else PROJECT[model](events))
         require(steps, 'no observations')
     except (KeyError, IndexError, TypeError, ValueError) as error:
         matched = replay(model, steps) if steps else 0
@@ -274,18 +367,23 @@ def negative_control(model, test, events, steps):
                     break
             damaged = list(agent(altered))
     elif model == 'BackgroundJob':
-        bad = 2
-        del damaged[bad]
+        bad = next(i for i, step in enumerate(steps) if step.startswith(('Fail ', 'Publish ')))
+        damaged[bad] = 'Publish /\\ inbound\' = 0'
     elif model == 'FleetLanes':
         bad = steps.index('Retry(2)')
         damaged[bad] = 'Commit(2,1,"B")'
     elif model == 'GoalLifecycle':
-        bad = 1
-        altered[2][1]['round'] -= 1
+        bad = next(i for i, step in enumerate(steps) if step.startswith('Commit('))
+        for kind, value in altered:
+            if kind == 'goal_reload':
+                for entry in value[0]:
+                    event = entry['event']
+                    if event['type'] == 'goal' and event['fact']['kind'] == 'round_admitted':
+                        event['fact']['round'] -= 1
         damaged = list(goal(altered))
     else:
-        bad = len(steps)-1
-        altered[-1][1] = altered[1][1][1]
+        bad = next(i for i, (kind, _) in enumerate(altered) if kind == 'confirm')
+        altered[bad][1] = next(value for kind, value in altered if kind == 'detach')
         damaged = list(transport(altered))
     rejected = replay(model, damaged)
     require(rejected == bad, f'{test} negative control expected prefix {bad+1}, got {rejected+1}')
@@ -301,7 +399,10 @@ def main():
     for model in models:
         if model not in TESTS:
             parser.error(f'unknown model {model}')
-    harnesses = prepared_harnesses(args.prepared) if args.prepared else {}
+    harnesses = {}
+    if args.prepared:
+        from trace_artifacts import prepared_harnesses
+        harnesses = prepared_harnesses(args.prepared)
     for model in models:
         role = role_for(model)
         if args.prepared is None and role not in harnesses:

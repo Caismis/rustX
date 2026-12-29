@@ -30,7 +30,7 @@ features, including `test-support`. The root tests launch ordinary helpers,
 so their executables must use default features. The worker's workspace
 build can also have a different dependency feature graph.
 
-The root build supplies the other seven histories. The six shards and the
+The root build supplies nine histories, including both approval orders. The six shards and the
 trace job depend on both producers. They restore the same helper archive,
 validate its identity and hashes, and place the executables beside the tests.
 The trace job checks the exact test IDs and replays each history and its

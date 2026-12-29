@@ -2806,16 +2806,7 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, reopen_again: bool)
                 goal: goal.as_ref().map(|g| g.reference.clone()),
             }
         );
-        for event in &events {
-            match &event.event {
-                RuntimeEvent::Goal { fact } => crate::trace_observation("goal", fact),
-                RuntimeEvent::InboundTurnAdopted { message_ids } => {
-                    crate::trace_observation("adopt", message_ids);
-                }
-                _ => {}
-            }
-        }
-        crate::trace_observation("recovered_after_kill", &goal);
+        crate::trace_observation("goal_reload", (&events, &goal));
         goal
     };
     let mut process = lab.spawn(resumed, None);
@@ -2848,7 +2839,7 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, reopen_again: bool)
         .count();
     if let Some(before) = before {
         assert_eq!(rounds, 1);
-        crate::trace_observation("interrupt", &after);
+        crate::trace_observation("goal_reload", (&events, &after));
         assert_eq!(
             after.autonomous_rounds_consumed,
             before.autonomous_rounds_consumed

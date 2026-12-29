@@ -703,6 +703,8 @@ impl LocalConnection {
             .map_err(ExchangeFailure::Unknown)?;
         sent();
         if self.owner.is_some() {
+            #[cfg(test)]
+            crate::tests::observe("dispatch", &self.connection);
             return self
                 .channel
                 .receive(deadline)

@@ -2524,6 +2524,9 @@ async fn resolve_approvals(first: usize, allowed: [bool; 2]) {
         }
     }
     let result = task.await.expect("attempt task");
+    if allowed == [true, true] {
+        crate::trace_observation("agent", &result.event_history);
+    }
     let messages = tool_messages(&result);
     assert_eq!(messages.len(), 2);
     for (index, call) in ["call-a", "call-b"].iter().enumerate() {

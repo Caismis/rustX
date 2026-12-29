@@ -23,7 +23,7 @@ The entries follow the [approved matrix](https://github.com/Caismis/rustX/blob/8
 | Group | Evidence and limits |
 |---|---|
 | Execution state machine | Reachable states crossed with six operations. Rejections must leave the machine unchanged. |
-| Agent Loop | Parked tools released in generated orders. Journal commits and the next request must agree on call identity. Three native traces include retries and cancellation. |
+| Agent Loop | Parked tools released in generated orders. Journal commits and the next request must agree on call identity. Five native traces cover retry, cancellation, parallel delivery and both approval orders. |
 | Goal lifecycle | Current, stale and foreign references, numeric limits, two SQLite writers, process death before and after commit and an interrupted adopted round. |
 | Permission and approval | Tool, mode, resource and elevation combinations alongside the existing executor denial checks. |
 | Subagents and ownership | Generated canonical and corrupted names plus reservation visibility under Loom. |
@@ -37,7 +37,7 @@ The entries follow the [approved matrix](https://github.com/Caismis/rustX/blob/8
 | Durable byte carrier | Generated write widths and spill sizes, reopen, exact suffix and failed past-end read. |
 | Session and lineage | Four upload cuts, physical paths after reopen and last-owner cleanup. |
 | Cancellation gate | Loom orders parent cancellation against a child grant through the shared production gate. |
-| Background jobs | Failed publication followed by a receipt or exhausted budget. TLC rejects the missing first failure. |
+| Background jobs | Failed publication followed by a receipt or exhausted budget. TLC rejects a publication that claims success without an inbound receipt. |
 | Bash and supervision | Retained native group cleanup, pipe-gated termination and terminal ownership checks. |
 | Incremental UTF-8 | Prefix and EOF comparison with whole-buffer decoding. |
 | Text scanning and edits | Disjoint edits in both orders, overlap diagnostics, BOM and incomplete input. |
@@ -71,7 +71,9 @@ python3 test-support/verify_loom.py
 bash test-support/verify_verus.sh
 ```
 
-The runner checks 27 paired models and their mutation controls. Fleet adds two standalone models. FULL requires 141 root witnesses in the runnable inventories and three passing member tests. The eight native histories matched their respective models. Each altered history failed at the expected prefix. These observations cover the recorded paths only.
+The runner checks 27 paired models and their mutation controls. Fleet adds two standalone models. FULL requires 141 root witnesses in the runnable inventories and three passing member tests. The [trace selection](../../test-support/trace_cases.py) retains the original eight native histories and adds both approval orders from the independent-tool test. All ten matched their models. Each altered history failed at the expected prefix.
+
+The execution server records reservations, pair commits, disconnects, successful sends and revocation at the binding and connection boundaries. Background jobs report ownership and publication from committed events. The registry reports abandonment after the failure callback returns. Goal replay checks that the second journal extends the one reloaded after process death, then compares both snapshots with their journal facts. The two approval traces use the runtime event histories from the cases where both tools were allowed. Denials remain covered by native assertions. These observations cover the recorded paths only.
 
 Verus reported 11 verified items in `rustx-types` and six in `rustx`. The five groups cover retry selection and counters, Goal continuation and revision, workflow charges, context coordinates and cursor arithmetic, and image and response budgets. The reviewer must still check the external type specifications, caller preconditions and I/O. Loom exercises the production synchronization paths in a separate build. It cannot check OS-level cleanup.
 

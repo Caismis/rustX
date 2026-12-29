@@ -76,12 +76,13 @@ else:
                 hashes[name] = sha256_file(helper)
         (helpers / 'manifest.json').write_text(json.dumps({'inputs': inputs, 'sha256': hashes}))
 
-    def test_prepared_runs_eight_exact_histories(self):
+    def test_prepared_runs_every_exact_witness(self):
         with patch('sys.argv', ['verify_traces.py', '--prepared', str(self.parent)]), \
                 patch.object(verify_traces, 'prepare', side_effect=AssertionError), \
                 patch.object(verify_traces, 'compare') as compare:
             verify_traces.main()
-        self.assertEqual(len(compare.call_args_list), 8)
+        self.assertCountEqual([call.args[1] for call in compare.call_args_list],
+                              [test for tests in traces.TESTS.values() for test in tests])
         traces.prepared_harnesses(self.parent)
         for name in native_companions.package_names():
             self.assertEqual((self.parent / 'root' / name).read_text(), name)

@@ -46,8 +46,8 @@ class Attempt:
         traces = []
         for model, tests in ci.TESTS.items():
             for test in tests:
-                name = test.split('::')[-1] if arm == 'b' else test
-                traces.append(f'{model} {name}: matched 7, negative control rejected at 2')
+                for name in ci.histories(test):
+                    traces.append(f'{model} {name}: matched 7, negative control rejected at 2')
         client = '63 passed in 0.32s\n' + libtest(['client::bootstrap'])
         if arm == 'b':
             self.logs['Deterministic contracts (Linux)'] = ''
@@ -90,6 +90,12 @@ class InventoryTests(unittest.TestCase):
         self.assertIn('client::bootstrap', c['checks']['members'])
         self.assertIn('ExecutionTransport::tests::late_predecessor_close_preserves_successor_dispatch_and_confirmation',
                       c['checks']['witnesses'])
+
+    def test_requires_both_approval_orders(self):
+        c = Attempt('c')
+        c.logs[ci.TRACE] = c.logs[ci.TRACE].replace('::beta_first', '::alpha_first')
+        with self.assertRaisesRegex(ValueError, 'trace witnesses'):
+            c.collect()
 
     def test_losses_and_additions_keep_multiplicity_and_skips(self):
         c = Attempt('c')

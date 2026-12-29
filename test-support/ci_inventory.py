@@ -14,7 +14,7 @@ import subprocess
 from zipfile import BadZipFile, ZipFile
 
 from formal_checks import DURABLE_MODELS, REQUEST_MODELS
-from trace_artifacts import TESTS
+from trace_cases import TESTS, histories
 from verify_loom import MODELS as LOOM_MODELS
 from verification_inventory import specs
 from verify_lifecycles import CASES, PACKAGES
@@ -111,9 +111,8 @@ def logs(read, arm, sha):
         if f'Verified {count} Rust witnesses' not in text.splitlines():
             raise ValueError('missing lifecycle witness verification')
     traces = re.findall(r'^(\w+) ([\w:]+): (matched \d+, negative control rejected at \d+)$', trace, re.M)
-    expected = {(model, test.split('::')[-1] if arm == 'b' else test): test
-                for model, tests in TESTS.items() for test in tests}
-    if Counter((model, test) for model, test, _ in traces) != Counter(expected.keys()):
+    expected = [(model, name) for model, tests in TESTS.items() for test in tests for name in histories(test)]
+    if Counter((model, test) for model, test, _ in traces) != Counter(expected):
         raise ValueError('missing or unexpected trace witnesses')
     loom_tests = libtest(loom)
     if Counter(loom_tests) != Counter(LOOM_MODELS):
@@ -121,7 +120,7 @@ def logs(read, arm, sha):
     checks = {
         'members': libtest(members), 'loom': loom_tests, 'models': observed, 'fleet': scenarios,
         'provider_passed': re.findall(r'^(\d+) passed in ', members, re.M),
-        'traces': [f'{model} {expected[model, test]}: {result}' for model, test, result in traces],
+        'traces': [f'{model} {test}: {result}' for model, test, result in traces],
         'verus_verified': re.findall(r'^verification results:: (\d+) verified, 0 errors$',
                                      read('Verus production decisions'), re.M),
     }

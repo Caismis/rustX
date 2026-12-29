@@ -11,29 +11,7 @@ from formal_checks import ROOT
 from native_companions import install, package_names
 from prepare_native_tests import sha256_file, stage_binary_beside
 from rust_test_shards import native_identity, receipt as read_receipt
-from verify_lifecycles import CASES, PACKAGES
-
-TESTS = {
-    'AgentLoop': [
-        'scripted_suites::agent::lifecycle::parallel_tool_results_commit_in_canonical_call_order',
-        'scripted_suites::agent::retry::transient_and_overflow_recovery_share_ordinal_and_budgets',
-        'scripted_suites::agent::retry::cancellation_at_retry_start_frontier_uses_normal_arbitration',
-    ],
-    'FleetLanes': ['boundary_suites::fleet::fleet_workers_confirm_delivery_after_unavailable_lookup'],
-    'BackgroundJob': [
-        'tools::background::tests::first_publication_failure_is_retried_by_the_production_runner',
-        'tools::background::tests::exhausted_publication_budget_retains_candidate_and_reports_failure',
-    ],
-    'GoalLifecycle': [
-        'boundary_suites::durable::process_death::conformance::goal350_process_death_after_adoption_interrupt_pauses_without_refund',
-    ],
-    'ExecutionTransport': ['tests::' + test for test in CASES['ExecutionTransport'][1]],
-}
-PACKAGES_BY_ROLE = {'root': 'rustx', 'member': PACKAGES['ExecutionTransport']}
-
-
-def role_for(model):
-    return 'member' if model == 'ExecutionTransport' else 'root'
+from trace_cases import PACKAGES_BY_ROLE, TESTS, role_for
 
 
 def test_ids(role):
