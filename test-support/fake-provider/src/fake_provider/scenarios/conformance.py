@@ -87,6 +87,7 @@ def summary_json(goal: str) -> str:
         "key_decisions": [],
         "next_steps": [],
         "critical_context": [],
+        "retrieval_cues": [],
     }, separators=(",", ":"))
 
 TURN_THREE = "conformance: turn three"

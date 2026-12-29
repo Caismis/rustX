@@ -186,7 +186,7 @@ pub(crate) fn run(replay: Option<Replay>) {
     admit(&store, &operation, replay.is_none());
     let mut previous: Option<SummaryGeneration> = None;
     let mut count = 0u32;
-    let rendered = format!("[User]: {BODY}");
+    let rendered = format!("[#1 User]: {BODY}");
     while !plan.is_complete() {
         let request = next_byte(&mut plan, previous.as_ref());
         assert_eq!(
@@ -258,6 +258,7 @@ pub(crate) fn run(replay: Option<Replay>) {
         previous = Some(SummaryGeneration {
             text: "result".into(),
             generation: restored,
+            validated_refs: std::collections::BTreeSet::new(),
         });
     }
     assert_eq!(count, FRAGMENTS);

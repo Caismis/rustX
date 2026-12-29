@@ -49,7 +49,7 @@ fn text_delta(index: u32, delta: &str) -> ModelEvent {
     }
 }
 
-const VALID_SUMMARY_JSON: &str = r#"{"goal":"summary","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[]}"#;
+const VALID_SUMMARY_JSON: &str = r#"{"goal":"summary","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[],"retrieval_cues":[]}"#;
 
 fn assert_complete_fragment(
     request: &rustx::context::SummaryRequest,
@@ -62,9 +62,14 @@ fn assert_complete_fragment(
     );
     assert_eq!(fragment.ranges.len(), sources.len());
     let mut pieces = Vec::new();
+    let mut next_ref = 1_u32;
     for (index, (range, source)) in fragment.ranges.iter().zip(sources).enumerate() {
         let mut rendered = String::new();
-        crate::context::summarizer::append_summary_message(source, &mut rendered);
+        let cue_ref = source.as_canonical().map(|_| next_ref);
+        crate::context::summarizer::append_summary_message(source, cue_ref, &mut rendered);
+        if cue_ref.is_some() && !rendered.is_empty() {
+            next_ref += 1;
+        }
         assert_eq!(range.projection_index as usize, index);
         assert_eq!(
             range.role,

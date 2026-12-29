@@ -560,6 +560,8 @@ async fn run_summary_sideband(
         previous: None,
         focus: None,
         output_tokens: Some(512),
+        cue_provenance: crate::context::summary_content::SummaryCueProvenance::default(),
+        history_guidance: rustx_types::capabilities::selection::SourceExposure::Disabled,
     };
     let generated_summary = prepared_summary
         .summarize(summary_req, None)
@@ -679,7 +681,8 @@ async fn agent_execution_and_auxiliary_sidebands_share_gateway_session_id() {
         },
         "key_decisions": ["Use SHA-256 derived x-session-id"],
         "next_steps": ["Run verification"],
-        "critical_context": ["All sidebands share the conversation session id"]
+        "critical_context": ["All sidebands share the conversation session id"],
+        "retrieval_cues": []
     })
     .to_string();
     let review_json = serde_json::json!({

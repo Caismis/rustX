@@ -68,10 +68,12 @@ pub struct ContributorInputSnapshot {
 }
 
 /// Native values already sampled by rustX before assembly.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeContextInput {
     pub tool_mode: rustx_types::capabilities::selection::CodeMode,
     pub code_mode: Option<CodeModeDirectory>,
+    /// Effective exposure for history-recall guidance in compaction retrieval cues.
+    pub history_guidance: rustx_types::capabilities::selection::SourceExposure,
     /// Workspace/project instructions, when the native workspace owner has
     /// one for this request.
     pub workspace_instructions: Option<String>,
@@ -84,6 +86,21 @@ pub struct NativeContextInput {
     pub agent_profile: Option<String>,
     /// Sparse permission-mode reminder, admitted as conversational User context.
     pub permission_reminder: Option<String>,
+}
+
+impl Default for NativeContextInput {
+    fn default() -> Self {
+        Self {
+            tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
+            code_mode: None,
+            history_guidance: rustx_types::capabilities::selection::SourceExposure::Disabled,
+            workspace_instructions: None,
+            skill_guidance: None,
+            core_runtime_identity: None,
+            agent_profile: None,
+            permission_reminder: None,
+        }
+    }
 }
 
 /// The semantic owner a deferred proposal is produced *for*.
@@ -1632,6 +1649,7 @@ pub(super) mod tests {
                 skill_guidance: Some("skills".into()),
                 tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
                 code_mode: None,
+                history_guidance: rustx_types::capabilities::selection::SourceExposure::Disabled,
                 core_runtime_identity: Some("core".into()),
                 agent_profile: Some("profile".into()),
                 permission_reminder: None,
@@ -1898,6 +1916,8 @@ pub(super) mod tests {
                     skill_guidance: Some("skill catalog".to_owned()),
                     tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
                     code_mode: None,
+                    history_guidance:
+                        rustx_types::capabilities::selection::SourceExposure::Disabled,
                     permission_reminder: None,
                 },
                 &[],

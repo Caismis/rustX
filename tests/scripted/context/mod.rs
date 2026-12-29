@@ -31,6 +31,7 @@ mod compaction_pipeline;
 mod engine;
 mod fragment_identity;
 mod output_recovery;
+mod retrieval_cues;
 mod runtime_integration;
 mod runtime_multi_compaction;
 mod summary_reduction;

@@ -625,6 +625,10 @@ impl RuntimeResourceSnapshot {
                 self.capability.code_mode_directory(),
                 self.capability.tool_registry().model_definition_refs(),
             )),
+            history_guidance: history_guidance_exposure(
+                self.capability.native_route("conversation_read"),
+                self.capability.native_route("conversation_search"),
+            ),
             permission_reminder: None,
         }
     }
@@ -1065,6 +1069,18 @@ fn concatenate_project_instructions(files: &[ProjectContextFile]) -> Option<Stri
             parts.join("\n\n")
         )
     })
+}
+
+const fn history_guidance_exposure(
+    read: crate::capabilities::selection::SourceExposure,
+    search: crate::capabilities::selection::SourceExposure,
+) -> crate::capabilities::selection::SourceExposure {
+    use crate::capabilities::selection::SourceExposure;
+    match (read, search) {
+        (SourceExposure::Direct, SourceExposure::Direct) => SourceExposure::Direct,
+        (SourceExposure::CodeMode, SourceExposure::CodeMode) => SourceExposure::CodeMode,
+        _ => SourceExposure::Disabled,
+    }
 }
 
 #[cfg(test)]
