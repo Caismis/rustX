@@ -1,5 +1,7 @@
 # Group existing Sessions in a Fleet
 
+The [per-agent context proposal](fleet/context-engineering.md) describes planned handoffs and review flows. This guide covers the current behavior.
+
 Board history uses an explicit AgentCard name or a manually assigned Session name, then the Session ID. Generated titles and first-message previews stay private. A `fleet_task_rejected` error confirms a stored rejection. Other failures during a retry cannot settle an earlier lost response. Reuse the original operation ID when checking that task again.
 
 Open **Fleets** in the Web Console and select **New Fleet**. Enter a name and a positive member limit,
