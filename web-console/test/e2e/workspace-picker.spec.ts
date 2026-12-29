@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppServerHost } from '../../../tui/src/app-server/host';
@@ -7,6 +7,14 @@ import { connectRemote, enableWorkspaceCustomization, openSettingsPage, openWork
 import { readEffective } from './source-reading';
 import { wireProbe } from './wire-probe';
 import { routeWorkspaceHost, startWorkspaceHost } from './workspace-host';
+
+async function confirmUnregister(page: Page) {
+  const dialog = page.getByRole('dialog', { name: /^Unregister / });
+  const removal = page.waitForResponse('**/product-host/remove');
+  await dialog.getByRole('button', { name: 'Unregister', exact: true }).click();
+  expect((await removal).ok()).toBe(true);
+  await expect(dialog).toBeHidden();
+}
 
 test('a launcher restart with a renamed workspace keeps management available', async ({ page }) => {
   const fixture = await startDogfood('web_config_repair');
@@ -25,7 +33,7 @@ test('a launcher restart with a renamed workspace keeps management available', a
     await sidebar.getByRole('button', { name: 'Select Workspace Workspace A' }).hover();
     await sidebar.getByRole('button', { name: 'Workspace actions for Workspace A' }).click();
     await page.getByRole('menuitem', { name: 'Unregister Workspace' }).click();
-    await page.getByRole('button', { name: 'Unregister', exact: true }).click();
+    await confirmUnregister(page);
     await expect(sidebar.getByRole('button', { name: 'Select Workspace Workspace A' })).toHaveCount(0);
     await expect(sidebar.getByRole('button', { name: 'Select Workspace Workspace B' })).toBeVisible();
     await expect(sidebar.getByRole('status').filter({ hasText: moved })).toHaveCount(0);
@@ -159,7 +167,7 @@ test('Client HOME picker adds and configures independent workspaces before start
     await sidebar.getByRole('button', { name: 'Select Workspace Picker A' }).hover();
     await sidebar.getByRole('button', { name: 'Workspace actions for Picker A' }).click();
     await page.getByRole('menuitem', { name: 'Unregister Workspace' }).click();
-    await page.getByRole('button', { name: 'Unregister', exact: true }).click();
+    await confirmUnregister(page);
     await expect(sidebar.getByRole('button', { name: 'Select Workspace Picker A' })).toHaveCount(0);
     await expect(sidebar.getByRole('button', { name: 'Select Workspace Picker B' })).toBeVisible();
     expect(JSON.stringify(await readEffective(native, targetB))).toContain('picker-b');
