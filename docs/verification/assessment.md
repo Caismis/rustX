@@ -50,7 +50,7 @@ The entries follow the [approved matrix](https://github.com/Caismis/rustX/blob/8
 | Numeric protocol | Binary64 and exact integer representations compared across Rust and TypeScript, including negative zero. |
 | Web projection and chat | Native deltas, read cuts, stream delivery and browser transcript order. |
 | Settings and reset | Reread after acknowledged, rejected and uncertain writes plus browser reload and disk state. |
-| Workbench and file feed | Keyboard focus at generated widths and split UTF-8 frames. A 65,536-character change can be lost when the next frame shares a read. The regression records this existing limitation without changing runtime semantics. |
+| Workbench and file feed | Keyboard focus at generated widths and split UTF-8 frames. The feed now limits each newline-terminated frame separately. A valid 65,536-unit frame survives a shared read, and an oversized following frame still fails. |
 | Terminal UI | Generated delivery selection, keyboard input and visible width. |
 | Design and dependencies | Existing presentation and dependency rules plus Cargo graph exclusion of proof, concurrency, generator and fuzz dependencies in default builds. |
 | CI and verification scripts | Historical gate replay, missing and stale evidence, selected jobs, member results, shard identities and skipped cases. |

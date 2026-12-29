@@ -72,13 +72,18 @@ it('retires each operation independently across reordered, duplicate and late no
     }), propertyRuns());
 });
 
-it('loses a limit-sized change when the next frame shares the same read', async () => {
-  const change = frame('changed', ids[0]).padStart(65536);
-  const text = connected + change + frame('ended', ids[0]);
-  const end = Buffer.byteLength(connected + change);
-  expect(await observe(text, [connected.length, end])).toEqual({ready:true, changes:[ids[0]], status:['ended','unknown']});
-  expect(await observe(text, [connected.length, end + 1])).toEqual({ready:true, changes:[], status:['unknown','unknown']});
-  expect(await observe(text, [])).toEqual({ready:false, changes:[], status:['unknown','unknown']});
+it('preserves the last permitted change with a trailing frame and rejects a longer change', async () => {
+  for (const size of [65535, 65536, 65537]) {
+    const change = frame('changed', ids[1]).padStart(size);
+    const text = connected + change + frame('ended', ids[1]);
+    const end = Buffer.byteLength(connected + change);
+    const expected = size <= 65536
+      ? {ready:true, changes:[ids[1]], status:['unknown','ended']}
+      : {ready:true, changes:[], status:['unknown','unknown']};
+    for (const cuts of [[], [connected.length, end - 1], [connected.length, end], [connected.length, end + 1]]) {
+      expect(await observe(text, cuts)).toEqual(expected);
+    }
+  }
 });
 
 it('reports lost settlement after a change followed by an oversized unfinished frame', async () => {
