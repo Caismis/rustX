@@ -49,6 +49,7 @@ def baseline(root):
         'crates/rustx-types/src/tools/session_files/preview.rs', 'crates/text-edit/src/tests.rs',
         'src/local_runtime/session/uploads/tests.rs', 'src/runtime/auxiliary/executor_tests.rs',
         'src/runtime/permission/decision.rs', 'src/runtime/subagent/catalog.rs', 'src/tools/background.rs',
+        'src/runtime/subagent/registry/tests/shared_workspace.rs',
         'src/runtime/workflow/scheduled/tests/durable.rs', 'src/tools/mcp/connection/catalog_tests.rs',
     ]
     git('restore', '--source', BASE, '--staged', '--worktree', '--', *suites, cwd=root)
@@ -98,7 +99,7 @@ def main():
     elif args.arm == 'B':
         git('restore', '--source', EXPANDED, '--staged', '--worktree', '--', '.github',
             'test-support', 'examples/check_test_lanes.rs', ':!test-support/verify_traces.py',
-            ':!test-support/trace_cases.py', cwd=root)
+            ':!test-support/trace_cases.py', ':!test-support/verify_loom.py', cwd=root)
     changed = git('diff', '--name-only', BASE, '--', *SHARED, cwd=root)
     watcher = (root / WATCHER).read_text().strip()
     if args.arm != 'A':
