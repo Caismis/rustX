@@ -984,4 +984,36 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn conversation_history_tools_route_through_capture_and_routed_registries() {
+        let available: Vec<_> = crate::tools::native::definitions(
+            crate::tools::native::NativeToolPolicies::default(),
+            &crate::runtime::subagent::AgentCatalog::empty(),
+        )
+        .into_iter()
+        .map(|(definition, _)| ToolRegistration::plain(definition, Arc::new(NoopTool)))
+        .collect();
+        for (mode, expect_direct, expect_script) in [
+            (CodeMode::Direct, true, false),
+            (CodeMode::Hybrid, false, true),
+            (CodeMode::CodeOnly, false, true),
+        ] {
+            let mut policy = AgentActivation::default();
+            policy.profile.tools.mode = mode;
+            let (catalog, direct) = select_tools(&available, &[], &policy).expect("select tools");
+            for name in crate::tools::native::CONVERSATION_HISTORY_TOOL_NAMES {
+                assert_eq!(
+                    direct.names().contains(&name),
+                    expect_direct,
+                    "{name} direct in {mode:?}"
+                );
+                assert_eq!(
+                    catalog.script_registry.names().contains(&name),
+                    expect_script,
+                    "{name} script in {mode:?}"
+                );
+            }
+        }
+    }
 }

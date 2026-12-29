@@ -253,6 +253,8 @@ impl ResolvedAgentProfile {
 pub(crate) fn is_profile_composed(definition: &ToolDefinition) -> bool {
     definition.origin == ToolOrigin::Builtin
         && (crate::tools::native::is_agent_control(&definition.name)
+            || crate::tools::native::CONVERSATION_HISTORY_TOOL_NAMES
+                .contains(&definition.name.as_str())
             || crate::tools::native::jobs::NAMES.contains(&definition.name.as_str())
             || crate::capabilities::extension_provided_tool(&definition.name).is_some()
             || crate::tools::mcp::is_resource_tool(&definition.name)
@@ -368,8 +370,23 @@ fn compose_groups(
     selection: &ToolSelectionDocument,
     scope: AgentScope,
 ) {
-    use crate::tools::native::{GOAL_TOOL_NAMES, SCHEDULE_TOOL_NAMES, TODO_TOOL_NAME};
+    use crate::tools::native::{
+        CONVERSATION_HISTORY_TOOL_NAMES, GOAL_TOOL_NAMES, SCHEDULE_TOOL_NAMES, TODO_TOOL_NAME,
+    };
     let mode = selection.mode;
+    let history_route = if scope == AgentScope::Root {
+        ToolRoute::project(
+            ToolOwner::Builtin,
+            None,
+            selection::automatic(mode).into(),
+            mode,
+        )
+    } else {
+        ToolRoute::blocked(ToolOwner::Builtin, None, RouteStatus::OutOfScope)
+    };
+    for name in CONVERSATION_HISTORY_TOOL_NAMES {
+        routes.native.insert(name.to_owned(), history_route);
+    }
     for (key, owner, names) in [
         ("todo", ToolOwner::Todo, &[TODO_TOOL_NAME][..]),
         ("goal", ToolOwner::Goal, &GOAL_TOOL_NAMES[..]),
@@ -1024,7 +1041,7 @@ mod tests {
                 .with_root_agents(std::slice::from_ref(&agent), &[agent.clone()].into());
             assert_eq!(resolved.diagnostics, [] as [AgentProfileDiagnostic; 0]);
             let native = &resolved.routes.native;
-            assert_eq!(native.len(), 29);
+            assert_eq!(native.len(), 31);
             assert_eq!(
                 native
                     .values()
@@ -1037,7 +1054,7 @@ mod tests {
                     .values()
                     .filter(|route| route.script == RouteStatus::Allowed)
                     .count(),
-                26
+                28
             );
             assert_eq!(
                 native[crate::tools::code_mode::NAME].script,
