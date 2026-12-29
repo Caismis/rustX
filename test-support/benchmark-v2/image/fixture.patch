@@ -1,0 +1,50 @@
+--- a/src/runtime_client/host.rs
++++ b/src/runtime_client/host.rs
+@@ -990,4 +990,4 @@
+ }
+ 
+ #[cfg(test)]
+-mod tests;
++pub(crate) mod tests;
+--- a/src/runtime_client/host/tests.rs
++++ b/src/runtime_client/host/tests.rs
+@@ -1,3 +1,39 @@
++pub(crate) async fn reconnect_after_turn(seed: fn(&SqliteConversationStore)) {
++    let (_, fixture) = host_fixture_before_activation(
++        vec![one_turn_stop()],
++        ToolRegistry::new(),
++        status_engine(),
++        false,
++        None,
++        Some(seed),
++    )
++    .await;
++    fixture.runtime.activate();
++    await_fixture_activation(&fixture.host).await;
++    let version = crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION;
++    let (first, _) = fixture.host.attach(version).unwrap();
++    first.detach();
++    let store = fixture.store.as_ref().unwrap();
++    let before = store.presentation_frontier().unwrap();
++    let mut settled = Box::pin(fixture.runtime.settlement_signal().notified());
++    settled.as_mut().enable();
++    fixture
++        .runtime
++        .submit_inbound(submit_content("follow-up"))
++        .await
++        .unwrap();
++    settled.await;
++    fixture.host.projection_settled().await;
++    let expected = store.presentation_frontier().unwrap();
++    assert!(expected > before);
++    let (second, _) = fixture.host.attach(version).unwrap();
++    eprintln!("IMAGE reattached frontier={expected}");
++    let checkpoint = second.checkpoint().unwrap();
++    assert_eq!(checkpoint.read_cut.through, expected);
++    second.detach();
++    fixture.runtime.shutdown().await.unwrap();
++}
++
+ use crate::durable::CanonicalStore;
+ use crate::durable::JournalStore;
+ use crate::durable::ObservationStore;

@@ -40,6 +40,16 @@ def observe(case, side, log, status, test):
     elif case == "schedule-read":
         temporary = "true" if side == "affected" else "false"
         assert f"SCHEDULE read_only=true summary=true item=true temporary={temporary}" in log
+    elif case == "image":
+        control = "IMAGE edge=8 checkpoint=current"
+        heavy = "IMAGE edge=435 checkpoint=current"
+        before, after = log.split(control)
+        first = re.findall(r"IMAGE reattached frontier=(\d+)", before)
+        assert len(first) == 1 and re.findall(r"IMAGE reattached frontier=(\d+)", after) == first
+        assert (heavy in after) == (not faulty)
+        assert log.count("panicked at") == int(faulty)
+        error = 'ObservationUnavailable { message: "checkpoint auxiliary audit deadline exhausted" }'
+        assert (error in after) == faulty
     elif case == "bootstrap":
         bound = "true" if faulty else "false"
         assert f"BOOTSTRAP job conflict tools={bound} capability={bound}" in log
@@ -96,6 +106,8 @@ def revisions(case):
 
 
 def history_fixture(case, revision):
+    if case == "image":
+        return HERE / case / "fixture.patch"
     if case == "named-target":
         return HERE / case / ("port.patch" if revision == PORT else "history.patch")
     if case in ("failure", "preflight") and revision != PORT:

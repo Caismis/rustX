@@ -1,6 +1,6 @@
 # Public qualification for Benchmark v2
 
-Track 1 cannot reach the registered minimum with the current exclusions. Of the 24 [registered candidates](public.tsv), 17 qualified and six are excluded. If `image` qualifies, the total will be 18. The [registration](README.md#public-selection) requires 20 scorable families and prohibits replacing cases based on outcomes. Revisit an exclusion only with evidence of the registered violation.
+Track 1 cannot reach the registered minimum. Of the 24 [registered candidates](public.tsv), 18 qualified and six are excluded. No candidate remains untested. The [registration](README.md#public-selection) requires 20 scorable families and prohibits replacing cases based on outcomes. Revisit an exclusion only with evidence of the registered violation.
 
 Track 2 has 13 qualified candidates and four exclusions. The minimum is 15 scorable families. Each candidate with a port ran twice in each of four cells. External witnesses give neither suite detection credit.
 
@@ -22,6 +22,7 @@ Track 2 has 13 qualified candidates and four exclusions. The minimum is 15 scora
 | 1 | #415 `recovery` | After parent death, the recovered Agent keeps its activation and cannot complete wait or shutdown. | [Reopen results](recovery/runs.jsonl) |
 | 1 | #692 `bootstrap` | A job owner conflict leaves both the tool runtime and capability coordinator bound. | [Ownership flags](bootstrap/runs.jsonl) |
 | 1 | #472 `schema` | The questionnaire diagnostic echoes a submitted value and omits the path to the malformed field. | [Diagnostic checks](schema/runs.jsonl) |
+| 1 | #742 `image` | Reattaching after a turn with 50 frozen 435-pixel PNGs exhausts the checkpoint audit deadline. The 8-pixel control reattaches. | [Reconnect results](image/runs.jsonl) |
 | 2 | #568 `reminders` | A new permission reminder appears in the system prompt and is absent from committed User context. | [Request and history](reminders/runs.jsonl) |
 | 2 | #545 `named-target` | A policy for one named Agent also applies to the sibling with no override. | [Both target orders](named-target/runs.jsonl) |
 | 2 | #580 `promotion` | A pending Bash preview delays publication of an accepted background job. | [Client replay](promotion/README.md) |
@@ -78,6 +79,7 @@ python3 -B "$v/named-target/replay.py" "$out/named-target"
 python3 -B "$v/transfer/replay.py" "$out/transfer"
 python3 -B "$v/failure/replay.py" "$out/failure"
 python3 -B "$v/promotion/replay.py" "$out/promotion"
+python3 -B "$v/image/replay.py" "$out/image"
 CARGO_BUILD_JOBS=3 python3 -B "$v/checkpoint/run.py" "$out/checkpoint"
 mkdir "$out/watch"
 python3 -B "$v/watch/run.py" "$out/watch"
@@ -112,6 +114,8 @@ The [preflight witness](preflight/witness.rs) parks the first tool for up to thr
 The [recovery replay](recovery/replay.py) interrupts a native parent after child startup, waits for child exit and reopens the same session. The affected Agent stayed `Stopping`. With the settlement receipt withheld, the port reported `Unavailable`. Both retained the activation and failed wait and shutdown. Both controls released the activation and completed both operations. [Setup failures](recovery/failed-attempts.jsonl) include missing companions. The two valid fault trials used the built test executable after staging the companions. Reference setup included a suspended process. These timings cannot support cost claims.
 
 The [reminder witness](reminders/witness.rs) checks the first model request and the committed history. A consumed reminder must appear in neither place. The [pilot](reminders/pilot.jsonl) shared a Cargo target with the named Agent build. Both port commands selected zero tests, so the entire pilot is excluded. The final run used a dedicated target. The shared Rust runner now locks its target across all cells. Use separate `CARGO_TARGET_DIR` directories for concurrent builds.
+
+The [image witness](image/witness.rs) seeds eight requests that each freeze the same 50 PNGs, completes one live turn and reattaches a client to the running Host. The [fixture](image/fixture.patch) exposes the Host test driver to the witness on every revision and leaves production code unchanged. Each run first reattaches with 8-pixel images as a control. With 435-pixel images both affected runs and both fault runs failed with `checkpoint auxiliary audit deadline exhausted`, while the reference and clean runs reattached in about 10 seconds. The [fault port](image/fault.patch) applies the exact reverse of the #742 commit for 14 durable store and projection files on `4866c45d9`. The result depends on a deadline, so a slower host could change it. The [store-only pilot](image/pilot.rs) reopened SQLite and built a fresh checkpoint without the live audit deadline. All [12 pilot commands](image/pilot.jsonl) passed, so the pilot does not exercise reconnect and gives no qualification credit.
 
 The [named Agent witness](named-target/witness.rs) switches a single explicit Deny between two profiles. In both directions the selected profile keeps Deny. Only its sibling changes from Deny to Default after the fix. The history and port fixtures account for the change from `agent` to `profile` in the invocation. The witness checks the resulting decision.
 

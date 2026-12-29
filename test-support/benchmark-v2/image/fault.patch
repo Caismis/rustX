@@ -1,0 +1,626 @@
+diff --git a/crates/rustx-durable/src/records/sql.rs b/crates/rustx-durable/src/records/sql.rs
+index e5e3418e2..780c9fef6 100644
+--- a/crates/rustx-durable/src/records/sql.rs
++++ b/crates/rustx-durable/src/records/sql.rs
+@@ -1,4 +1,4 @@
+-//! The record tables and their indexes.
++//! The six generic tables and their indexes.
+ //!
+ //! The text is executed inside `create_schema`'s single birth transaction, so
+ //! a failure anywhere in the schema rolls the records back with everything
+@@ -25,12 +25,6 @@ macro_rules! promotion_order {
+ pub(crate) use promotion_order;
+ 
+ pub const SCHEMA: &str = concat!("
+-CREATE TABLE IF NOT EXISTS request_images (
+-    digest TEXT PRIMARY KEY CHECK(length(digest)=64),
+-    json_bytes INTEGER NOT NULL CHECK(json_bytes BETWEEN 2*length(png)+1 AND 4*length(png)+1),
+-    png BLOB NOT NULL CHECK(length(png) BETWEEN 1 AND 262144)
+-) STRICT, WITHOUT ROWID;
+-
+ CREATE TABLE IF NOT EXISTS conversations (
+     id                    INTEGER PRIMARY KEY,
+     owner_conversation_id INTEGER REFERENCES conversations(id),
+@@ -234,15 +228,6 @@ CREATE TABLE IF NOT EXISTS document_revisions (
+     form     TEXT    NOT NULL CHECK(form IN ('base', 'delta')),
+     position INTEGER,
+     due_at   TEXT,
+-    -- Keep read-side fields before the payload so SQLite can skip overflow pages.
+-    request_retry_number INTEGER GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->>'$.snapshot.identity.retry_number' END) STORED,
+-    request_provisional_id TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->>'$.snapshot.provisional_message_id' END) STORED,
+-    retry_message_id TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->>'$.retry_message_id' END) STORED,
+-    predecessor TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->>'$.predecessor' END) STORED,
+-    request_catalog_digest TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->>'$.snapshot.catalog_digest' END) STORED,
+-    request_summary TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->'$.summary' END) STORED,
+-    request_contributions TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->'$.snapshot.contributions' END) STORED,
+-    request_context_ids TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->'$.snapshot.request_context_ids' END) STORED,
+     content  TEXT    NOT NULL CHECK(json_valid(content)),
+     provenance_ordinal INTEGER GENERATED ALWAYS AS (content->>'$.provenance_ordinal') VIRTUAL,
+     provenance_payload TEXT GENERATED ALWAYS AS (content->'$.payload') VIRTUAL,
+@@ -256,7 +241,7 @@ CREATE TABLE IF NOT EXISTS document_revisions (
+     PRIMARY KEY(document_id, seq)
+ ) STRICT, WITHOUT ROWID;
+ CREATE VIEW IF NOT EXISTS addressed_revisions AS
+-    SELECT d.kind,d.owner_id AS scope,d.key_value AS key,r.document_id,r.seq,r.position,r.content,r.retry_message_id
++    SELECT d.kind,d.owner_id AS scope,d.key_value AS key,r.document_id,r.seq,r.position,r.content
+     FROM documents d CROSS JOIN document_revisions r ON r.document_id=d.id
+     WHERE d.scope_kind='conversation' AND d.family=0;
+ CREATE VIEW IF NOT EXISTS checkpoint_documents AS
+@@ -272,9 +257,7 @@ CREATE VIEW IF NOT EXISTS checkpoint_documents AS
+       AND r.scope=d.owner_id AND r.kind=d.kind AND r.key=d.key_value;
+ -- Start from the journal key so both request ID and wire sequence lookups can seek.
+ CREATE VIEW IF NOT EXISTS request_documents AS
+-    SELECT e.event_request_id AS key,e.conversation_id AS scope,r.kind,r.content,r.position,e.wire_sequence,
+-           r.request_retry_number,r.request_provisional_id,r.retry_message_id,r.predecessor,
+-           r.request_catalog_digest,r.request_summary,r.request_context_ids,r.request_contributions
++    SELECT e.event_request_id AS key,e.conversation_id AS scope,r.kind,r.content,r.position,e.wire_sequence
+     FROM entries e
+     CROSS JOIN documents h ON h.kind='request' AND h.scope_kind='conversation'
+        AND h.owner_id=e.conversation_id AND h.family=0 AND h.key_value=e.event_request_id
+diff --git a/crates/rustx-durable/src/sqlite/observation/store.rs b/crates/rustx-durable/src/sqlite/observation/store.rs
+index f89449aeb..26a5d0719 100644
+--- a/crates/rustx-durable/src/sqlite/observation/store.rs
++++ b/crates/rustx-durable/src/sqlite/observation/store.rs
+@@ -328,7 +328,7 @@ impl ObservationStore for SqliteConversationStore {
+     ) -> Result<Option<RequestId>, ConversationStoreError> {
+         let connection = self.lock()?;
+         let predecessor: Option<String> = connection.query_row_cached(
+-            "SELECT predecessor FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2
++            "SELECT content->>'$.predecessor' FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2
+              AND scope=rustx_conversation_row()",
+             params![request.as_str(), through], |row| row.get(0),
+         ).optional().map_err(|error| storage(error.to_string()))?
+@@ -819,7 +819,7 @@ impl ObservationStore for SqliteConversationStore {
+         observation_request::validate_start(&connection, source_sequence, through)?;
+         let position: Option<u64> = connection
+             .query_row(
+-                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.retry_message_id) FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
++                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
+                 [source_sequence],
+                 |row| row.get(0),
+             )
+@@ -839,7 +839,7 @@ impl ObservationStore for SqliteConversationStore {
+         observation_request::validate_start(&connection, source_sequence, through)?;
+         let position: Option<u64> = connection
+             .query_row(
+-                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.retry_message_id) FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
++                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
+                 [source_sequence],
+                 |row| row.get(0),
+             )
+@@ -862,7 +862,7 @@ impl ObservationStore for SqliteConversationStore {
+         let connection = self.lock()?;
+         let position: Option<u64> = connection
+             .query_row(
+-                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.retry_message_id) FROM addressed_revisions d WHERE d.kind='request' AND d.key=?1 AND d.scope=rustx_conversation_row()",
++                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.content->>'$.retry_message_id') FROM addressed_revisions d WHERE d.kind='request' AND d.key=?1 AND d.scope=rustx_conversation_row()",
+                 [request_id.as_str()],
+                 |row| row.get(0),
+             )
+@@ -880,7 +880,7 @@ impl ObservationStore for SqliteConversationStore {
+         let connection = self.lock()?;
+         let id: Option<String> = connection
+             .query_row(
+-                "SELECT CASE WHEN octet_length(retry_message_id)<=256 THEN retry_message_id END FROM addressed_revisions WHERE kind='request' AND key=?1 AND scope=rustx_conversation_row()",
++                "SELECT CASE WHEN octet_length(content->>'$.retry_message_id')<=256 THEN content->>'$.retry_message_id' END FROM addressed_revisions WHERE kind='request' AND key=?1 AND scope=rustx_conversation_row()",
+                 [request_id.as_str()],
+                 |row| row.get(0),
+             )
+@@ -1629,7 +1629,7 @@ fn response_identity_text(
+                     .last_request_sequence
+                     .ok_or_else(|| storage("response request identity unavailable"))?;
+                 connection.query_row_cached(
+-                    "SELECT retry_message_id FROM request_documents WHERE scope=rustx_conversation_row() AND kind='request' AND wire_sequence=?1", [sequence], |row| row.get(0),
++                    "SELECT json_extract(content,'$.retry_message_id') FROM request_documents WHERE scope=rustx_conversation_row() AND kind='request' AND wire_sequence=?1", [sequence], |row| row.get(0),
+                 ).optional().map(Option::flatten).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
+             } else {
+                 let sequence = summary
+diff --git a/crates/rustx-durable/src/sqlite/observation_event.rs b/crates/rustx-durable/src/sqlite/observation_event.rs
+index eed2ee710..e58bffa0c 100644
+--- a/crates/rustx-durable/src/sqlite/observation_event.rs
++++ b/crates/rustx-durable/src/sqlite/observation_event.rs
+@@ -730,7 +730,7 @@ pub(super) fn journal_witness(
+             if value.owner == Some(crate::observation::RequestOwnerKind::Agent) =>
+         {
+             "SELECT max(c.message_ordinal) FROM request_documents r
+-             CROSS JOIN json_each(r.request_context_ids) ids
++             CROSS JOIN json_each(r.content, '$.snapshot.request_context_ids') ids
+              CROSS JOIN conversation_entries c ON c.message_id=ids.value
+              WHERE r.wire_sequence=?1"
+         }
+diff --git a/crates/rustx-durable/src/sqlite/observation_request_summary.rs b/crates/rustx-durable/src/sqlite/observation_request_summary.rs
+index 610db644b..47c38e5bc 100644
+--- a/crates/rustx-durable/src/sqlite/observation_request_summary.rs
++++ b/crates/rustx-durable/src/sqlite/observation_request_summary.rs
+@@ -147,7 +147,7 @@ pub fn read(
+     through: u64,
+ ) -> Result<RequestReadSummary, ConversationStoreError> {
+     let json: String = connection.query_row_cached(
+-        "SELECT request_summary FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2
++        "SELECT content->'$.summary' FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2
+          AND scope=rustx_conversation_row()",
+         params![request.as_str(), through], |row| row.get(0),
+     ).optional().map_err(|error| storage(error.to_string()))?
+diff --git a/crates/rustx-durable/src/sqlite/observation_response.rs b/crates/rustx-durable/src/sqlite/observation_response.rs
+index 22cf66d21..aff6e76da 100644
+--- a/crates/rustx-durable/src/sqlite/observation_response.rs
++++ b/crates/rustx-durable/src/sqlite/observation_response.rs
+@@ -395,7 +395,7 @@ impl Reader<'_> {
+         let position: Option<u64> = self
+             .connection
+             .prepare_cached(
+-                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.retry_message_id) FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
++                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
+             )
+             .and_then(|mut statement| statement.query_row([request], |row| row.get(0)))
+             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+diff --git a/crates/rustx-durable/src/sqlite/observation_trace.rs b/crates/rustx-durable/src/sqlite/observation_trace.rs
+index cadc3f4b7..b4e2f5bdf 100644
+--- a/crates/rustx-durable/src/sqlite/observation_trace.rs
++++ b/crates/rustx-durable/src/sqlite/observation_trace.rs
+@@ -426,7 +426,7 @@ pub fn summary(
+ ) -> Result<Option<RequestReadSummary>, ConversationStoreError> {
+     super::observation_request::validate_start(connection, start, through)?;
+     let json: Option<Option<String>> = connection.query_row_cached(
+-        "SELECT request_summary FROM request_documents WHERE kind='request' AND wire_sequence=?1",
++        "SELECT content->'$.summary' FROM request_documents WHERE kind='request' AND wire_sequence=?1",
+         [start], |row| row.get(0),
+     ).optional().map_err(|error| storage(error.to_string()))?;
+     json.map(|json| {
+diff --git a/crates/rustx-durable/src/sqlite/observation_trace/event.rs b/crates/rustx-durable/src/sqlite/observation_trace/event.rs
+index 98ba0f07d..7268cfba3 100644
+--- a/crates/rustx-durable/src/sqlite/observation_trace/event.rs
++++ b/crates/rustx-durable/src/sqlite/observation_trace/event.rs
+@@ -490,7 +490,7 @@ fn core_data(
+                 request_id.as_str(),
+             )?;
+             let frozen: Option<(u32, String)> = connection.query_row_cached(
+-                "SELECT request_retry_number, request_provisional_id
++                "SELECT content->>'$.snapshot.identity.retry_number', content->>'$.snapshot.provisional_message_id'
+                    FROM request_documents WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='request' AND key=?2 AND wire_sequence=?3",
+                 params![event.conversation_id.as_str(), request_id.as_str(), event.sequence],
+                 |row| Ok((row.get(0)?, row.get(1)?)),
+@@ -1110,7 +1110,7 @@ pub fn producing_request(
+             crate::sqlite::event_owner_key::attempt_parameter!("?1"),
+             " AND e.turn_key = (", crate::sqlite::event_owner_key::turn!("?2"),
+             ") AND e.event_kind='model_request_started' AND e.wire_sequence<?3 ",
+-            "AND r.request_provisional_id=?4"
++            "AND r.content->>'$.snapshot.provisional_message_id'=?4"
+         ),
+         params![attempt.as_str(), step.as_str(), event.sequence, message_id.as_str()],
+         |row| row.get(0),
+diff --git a/crates/rustx-durable/src/sqlite/observation_trace/request.rs b/crates/rustx-durable/src/sqlite/observation_trace/request.rs
+index 15dcd6d94..3b4261727 100644
+--- a/crates/rustx-durable/src/sqlite/observation_trace/request.rs
++++ b/crates/rustx-durable/src/sqlite/observation_trace/request.rs
+@@ -98,7 +98,7 @@ pub fn context(
+     }
+     let total: Option<u64> = connection
+         .query_row(
+-            "SELECT json_array_length(request_context_ids) FROM request_documents WHERE kind='request' AND wire_sequence=?1",
++            "SELECT json_array_length(content,'$.snapshot.request_context_ids') FROM request_documents WHERE kind='request' AND wire_sequence=?1",
+             [start],
+             |row| row.get(0),
+         )
+@@ -116,9 +116,9 @@ pub fn context(
+         "SELECT ids.key, c.message_ordinal, metadata.value->'$.producer',
+                 EXISTS(SELECT 1 FROM conversation_entries WHERE event_message_id=ids.value AND event_kind='context_contribution_emitted' AND event_request_id=r.key AND wire_sequence<=?4)
+          FROM request_documents r
+-         JOIN json_each(r.request_context_ids) ids
++         JOIN json_each(r.content, '$.snapshot.request_context_ids') ids
+          LEFT JOIN conversation_entries c ON c.message_id = ids.value
+-         LEFT JOIN json_each(r.request_contributions) metadata
++         LEFT JOIN json_each(r.content, '$.snapshot.contributions') metadata
+            ON metadata.value->>'$.message_id' = ids.value
+          WHERE r.kind = 'request' AND r.wire_sequence = ?1 AND ids.key >= ?2 AND ids.key < ?3
+          ORDER BY ids.key",
+diff --git a/crates/rustx-durable/src/sqlite/request/configuration.rs b/crates/rustx-durable/src/sqlite/request/configuration.rs
+index f7c465f6c..028b4c5f0 100644
+--- a/crates/rustx-durable/src/sqlite/request/configuration.rs
++++ b/crates/rustx-durable/src/sqlite/request/configuration.rs
+@@ -1,10 +1,8 @@
+-//! Content-addressed prompt, tool catalog and frozen request images.
+-mod images;
++//! The prompt and tool catalog are frozen as content-addressed documents.
+ use crate::sqlite::statements::FixedStatements;
+ use crate::sqlite::{
+     Arc, Connection, ConversationStoreError, RequestSnapshot, Sha256, Transaction, storage,
+ };
+-use images::{Image, ImageDigests, Images};
+ use rusqlite::OptionalExtension;
+ use rustx_types::context::assembly::AcceptedSystemSection;
+ use rustx_types::tools::types::ModelToolDefinition;
+@@ -19,10 +17,8 @@ const EMPTY_CONFIGURATION_BYTES: usize =
+ 
+ const PROMPT: &str = "system-prompt";
+ const CATALOG: &str = "tool-catalog";
+-pub const NORMALIZATION_OVERHEAD: usize =
+-    REFERENCE_BYTES + EMPTY_CONFIGURATION_BYTES + br#""image_digests":{},"#.len();
+-pub const MATERIALIZED_BYTES_SQL: &str = "CASE WHEN octet_length(snapshot_json)>67108864+?3 THEN 67108865 WHEN json_type(snapshot_json)='object' THEN octet_length(snapshot_json)+coalesce((SELECT sum(octet_length(content)) FROM document_revisions WHERE scope=rustx_conversation_row() AND ((kind='system-prompt' AND key=json_extract(snapshot_json,'$.prompt_digest')) OR (kind='tool-catalog' AND key=json_extract(snapshot_json,'$.catalog_digest')))),0)
+- + coalesce((SELECT sum(i.json_bytes-66) FROM json_each(snapshot_json,'$.image_digests') d JOIN request_images i ON i.digest=d.value),0)-?3 ELSE octet_length(snapshot_json) END";
++pub const NORMALIZATION_OVERHEAD: usize = REFERENCE_BYTES + EMPTY_CONFIGURATION_BYTES;
++pub const MATERIALIZED_BYTES_SQL: &str = "CASE WHEN octet_length(snapshot_json)>67108864+?3 THEN 67108865 WHEN json_type(snapshot_json)='object' THEN octet_length(snapshot_json)+coalesce((SELECT sum(octet_length(content)) FROM document_revisions WHERE scope=rustx_conversation_row() AND ((kind='system-prompt' AND key=json_extract(snapshot_json,'$.prompt_digest')) OR (kind='tool-catalog' AND key=json_extract(snapshot_json,'$.catalog_digest')))),0)-?3 ELSE octet_length(snapshot_json) END";
+ 
+ #[derive(Serialize)]
+ struct PromptRef<'a> {
+@@ -37,7 +33,6 @@ struct Prompt {
+ }
+ #[derive(Deserialize)]
+ struct Metadata {
+-    image_digests: ImageDigests,
+     prompt_digest: String,
+     catalog_digest: String,
+     #[serde(flatten)]
+@@ -45,7 +40,6 @@ struct Metadata {
+ }
+ 
+ struct MetadataRef<'a> {
+-    image_digests: &'a Images,
+     snapshot: &'a RequestSnapshot,
+     prompt_digest: &'a str,
+     catalog_digest: &'a str,
+@@ -89,7 +83,7 @@ impl Serialize for MetadataRef<'_> {
+             permission_mode: _,
+             permission_task_message: _,
+         } = s;
+-        let fields = 31
++        let fields = 30
+             + usize::from(s.code_mode.is_some())
+             + usize::from(s.continuation.is_some())
+             + usize::from(s.unresolved_output_carryover_source.is_some())
+@@ -110,8 +104,7 @@ impl Serialize for MetadataRef<'_> {
+         field!(tool_associations);
+         field!(history_cut);
+         state.serialize_field("input", &[] as &[u8])?;
+-        state.serialize_field("images", &Images::new())?;
+-        state.serialize_field("image_digests", self.image_digests)?;
++        field!(images);
+         field!(semantic_input_fingerprint);
+         field!(request_id);
+         field!(identity);
+@@ -282,7 +275,6 @@ impl FrozenDocument {
+ }
+ 
+ pub struct FreshConfiguration {
+-    images: Images,
+     prompt: FrozenDocument,
+     catalog: FrozenDocument,
+ }
+@@ -290,11 +282,6 @@ pub struct FreshConfiguration {
+ impl FreshConfiguration {
+     pub fn capture(snapshot: &RequestSnapshot) -> Result<Self, ConversationStoreError> {
+         Ok(Self {
+-            images: snapshot
+-                .images
+-                .iter()
+-                .map(|(id, png)| Ok((id.clone(), Image::capture(png)?)))
+-                .collect::<Result<_, ConversationStoreError>>()?,
+             prompt: FrozenDocument::capture(&PromptRef {
+                 effective_system_prompt: &snapshot.effective_system_prompt,
+                 system_sections: &snapshot.system_sections,
+@@ -308,19 +295,12 @@ impl FreshConfiguration {
+     }
+ 
+     fn bytes(&self) -> usize {
+-        self.prompt.json.len()
+-            + self.catalog.json.len()
+-            + self.images.values().map(Image::overhead).sum::<usize>()
++        self.prompt.json.len() + self.catalog.json.len()
+     }
+ 
+     fn matches(&self, connection: &Connection) -> Result<bool, ConversationStoreError> {
+         #[cfg(any(test, feature = "test-hooks"))]
+         CONFIGURATION_BYTE_PROBES.with(|count| count.set(count.get() + 1));
+-        for image in self.images.values() {
+-            if !image.matches(connection)? {
+-                return Ok(false);
+-            }
+-        }
+         Ok(self.prompt.matches(connection, PROMPT)? == Some(true)
+             && self.catalog.matches(connection, CATALOG)? == Some(true))
+     }
+@@ -338,7 +318,7 @@ pub fn catalog_at(
+     start: u64,
+ ) -> Result<Vec<ModelToolDefinition>, ConversationStoreError> {
+     let key = connection.query_row(
+-        "SELECT request_catalog_digest FROM request_documents WHERE kind='request' AND wire_sequence=?1 AND scope=rustx_conversation_row()",
++        "SELECT content->>'$.snapshot.catalog_digest' FROM request_documents WHERE kind='request' AND wire_sequence=?1 AND scope=rustx_conversation_row()",
+         [start], |row| row.get(0),
+     ).map_err(|error| storage(error.to_string()))?;
+     let catalog = FrozenDocument::read(connection, CATALOG, key, MAX_BYTES)?;
+@@ -466,7 +446,6 @@ pub(super) fn persist(
+         .map(|schema| Sha256::digest(schema.get().as_bytes()).into());
+     let json = encode(
+         &MetadataRef {
+-            image_digests: &configuration.images,
+             snapshot,
+             prompt_digest: &configuration.prompt.digest,
+             catalog_digest: &configuration.catalog.digest,
+@@ -481,9 +460,6 @@ pub(super) fn persist(
+     let scope: String = connection
+         .query_row("SELECT rustx_conversation()", [], |row| row.get(0))
+         .map_err(|error| storage(error.to_string()))?;
+-    for image in configuration.images.values() {
+-        image.persist(connection)?;
+-    }
+     configuration.prompt.persist(connection, &scope, PROMPT)?;
+     configuration.catalog.persist(connection, &scope, CATALOG)?;
+     Ok(StoredConfiguration {
+@@ -504,8 +480,7 @@ fn read(
+     let Metadata {
+         prompt_digest,
+         catalog_digest,
+-        image_digests,
+-        mut snapshot,
++        snapshot,
+     } = crate::sqlite::decode(json, "native request metadata")?;
+     if [prompt_digest.as_str(), catalog_digest.as_str()]
+         .into_iter()
+@@ -514,7 +489,6 @@ fn read(
+         || !snapshot.system_sections.is_empty()
+         || !snapshot.tool_definitions.is_empty()
+         || !snapshot.input.is_empty()
+-        || !snapshot.images.is_empty()
+     {
+         return Err(invalid(
+             "normalized frozen request configuration has an invalid shape",
+@@ -532,17 +506,7 @@ fn read(
+         catalog_digest,
+         configuration_limit - prompt.json.len(),
+     )?;
+-    let images = images::restore(
+-        connection,
+-        image_digests,
+-        &mut snapshot.images,
+-        configuration_limit - prompt.json.len() - catalog.json.len(),
+-    )?;
+-    let configuration = FreshConfiguration {
+-        images,
+-        prompt,
+-        catalog,
+-    };
++    let configuration = FreshConfiguration { prompt, catalog };
+     let bytes = materialized_bytes(json.len(), configuration.bytes())?;
+     if bytes > MAX_BYTES {
+         return Err(invalid("frozen request record exceeds the byte budget"));
+diff --git a/crates/rustx-durable/src/sqlite/request/configuration/images.rs b/crates/rustx-durable/src/sqlite/request/configuration/images.rs
+deleted file mode 100644
+index 26e346187..000000000
+--- a/crates/rustx-durable/src/sqlite/request/configuration/images.rs
++++ /dev/null
+@@ -1,88 +0,0 @@
+-use super::{Connection, ConversationStoreError, Transaction, invalid, storage};
+-use crate::sqlite::statements::FixedStatements;
+-use rusqlite::{OptionalExtension, params};
+-use rustx_identity::ArtifactId;
+-use rustx_types::model::images::{FrozenImage, MAX_REQUEST_PNG_BYTES, ResolvedImages};
+-use serde::Serialize;
+-use std::collections::BTreeMap;
+-
+-pub(super) type ImageDigests = BTreeMap<ArtifactId, String>;
+-pub(super) type Images = BTreeMap<ArtifactId, Image>;
+-
+-#[derive(Serialize)]
+-#[serde(transparent)]
+-pub(super) struct Image {
+-    digest: String,
+-    #[serde(skip)]
+-    png: FrozenImage,
+-    #[serde(skip)]
+-    json_bytes: usize,
+-}
+-
+-impl Image {
+-    pub(super) fn capture(png: &FrozenImage) -> Result<Self, ConversationStoreError> {
+-        png.measurement().map_err(|error| invalid(&error))?;
+-        let (digest, json_bytes) = png.snapshot_encoding();
+-        Ok(Self {
+-            digest: digest.to_owned(),
+-            png: png.clone(),
+-            json_bytes,
+-        })
+-    }
+-
+-    pub(super) fn overhead(&self) -> usize {
+-        self.json_bytes - 66 // Replace a quoted 64-character digest with the original array.
+-    }
+-
+-    pub(super) fn persist(
+-        &self,
+-        transaction: &Transaction<'_>,
+-    ) -> Result<(), ConversationStoreError> {
+-        transaction.execute_cached(
+-            "INSERT INTO request_images(digest,png,json_bytes) VALUES(?1,?2,?3) ON CONFLICT(digest) DO NOTHING",
+-            params![self.digest, self.png.as_bytes(), self.json_bytes],
+-        )
+-        .map_err(|error| storage(error.to_string()))?;
+-        Ok(())
+-    }
+-
+-    pub(super) fn matches(&self, connection: &Connection) -> Result<bool, ConversationStoreError> {
+-        connection.query_row_cached(
+-            "SELECT EXISTS(SELECT 1 FROM request_images WHERE digest=?1 AND png=?2 AND json_bytes=?3)",
+-            params![self.digest, self.png.as_bytes(), self.json_bytes], |row| row.get(0),
+-        )
+-        .map_err(|error| storage(error.to_string()))
+-    }
+-}
+-
+-pub(super) fn restore(
+-    connection: &Connection,
+-    digests: ImageDigests,
+-    output: &mut ResolvedImages,
+-    mut remaining: usize,
+-) -> Result<Images, ConversationStoreError> {
+-    let mut images = Images::new();
+-    for (id, digest) in digests {
+-        let (bytes, size): (Option<Vec<u8>>, usize) = connection.query_row_cached(
+-            "SELECT CASE WHEN length(png)<=?2 AND json_bytes<=?3 THEN png END, json_bytes FROM request_images WHERE digest=?1",
+-            params![digest, MAX_REQUEST_PNG_BYTES, remaining + 66],
+-            |row| Ok((row.get(0)?, row.get(1)?)),
+-        )
+-        .optional().map_err(|error| storage(error.to_string()))?
+-        .ok_or_else(|| invalid("frozen request image is unavailable"))?;
+-        let bytes = bytes.ok_or_else(|| {
+-            crate::context_resources::bound(
+-                "historical frozen request exceeds materialization bound",
+-            )
+-        })?;
+-        let png = FrozenImage::from_png(bytes).map_err(|error| invalid(&error))?;
+-        let image = Image::capture(&png)?;
+-        if image.digest != digest || size != image.json_bytes {
+-            return Err(invalid("frozen request image integrity mismatch"));
+-        }
+-        remaining -= image.overhead();
+-        output.insert(id.clone(), png);
+-        images.insert(id, image);
+-    }
+-    Ok(images)
+-}
+diff --git a/src/runtime_client/projection.rs b/src/runtime_client/projection.rs
+index c3fc12bba..b7f4def75 100644
+--- a/src/runtime_client/projection.rs
++++ b/src/runtime_client/projection.rs
+@@ -163,6 +163,7 @@ use in_flight::{
+ };
+ #[cfg(test)]
+ use publication::encoded_event_bytes;
++use publication::stamp_trace_cut;
+ use views::{
+     accumulate_finite_facts, activity_view, admit_status, agent_view, background_view,
+     client_failure, inbound_item_view, set_checkpoint_transition_cursor, upsert_background,
+diff --git a/src/runtime_client/projection/checkpoint_seed.rs b/src/runtime_client/projection/checkpoint_seed.rs
+index 535ee1fe1..1c156fa52 100644
+--- a/src/runtime_client/projection/checkpoint_seed.rs
++++ b/src/runtime_client/projection/checkpoint_seed.rs
+@@ -6,7 +6,7 @@ use super::{
+     RuntimeClientContextView, RuntimeClientCursor, RuntimeClientError, RuntimeClientSnapshot,
+     bounded_diagnostic, bounded_outcome, deferred_live_block, inline_block_bytes,
+ };
+-use super::{ReadDomainValues, deferred_foreground_tool, merge_source_frontiers};
++use super::{ReadDomainValues, deferred_foreground_tool, merge_source_frontiers, stamp_trace_cut};
+ 
+ impl CheckpointSeed {
+     pub(crate) fn live_workflows_at(
+@@ -212,22 +212,31 @@ impl CheckpointSeed {
+             transcript,
+             transcript_rows,
+             occupancy,
++            trace,
+             trace_total,
+-            ..
+         } = cut
+-            .read_checkpoint(store)
++            .read(store)
+             .map_err(RuntimeClientError::observation_store_error)?;
++        let mut trace = trace.ok_or_else(|| RuntimeClientError::ObservationUnavailable {
++            message: "complete checkpoint Trace head unavailable".into(),
++        })?;
+         let mut seed = self.clone();
+-        let mut frontier = super::trace::checkpoint_frontier(trace_total, 0, None);
+-        frontier.next_offset = (trace_total > 0).then_some(0);
+-        seed.source_frontiers
+-            .insert("trace.records".into(), frontier);
++        super::trace::repair_records(&mut trace.records, &seed.snapshot);
++        stamp_trace_cut(&mut trace, &seed.read_cut);
++        seed.source_frontiers.insert(
++            "trace.records".into(),
++            super::trace::checkpoint_frontier(
++                trace_total,
++                trace.records.len() as u64,
++                trace.next_cursor.as_ref(),
++            ),
++        );
+         seed.transcript_bindings = transcript.content.clone().into();
+         seed.snapshot.transcript = (transcript).into();
+         seed.transcript_head = transcript_rows;
+         seed.snapshot.context.occupancy = occupancy;
+         seed.snapshot.context.projection_head = projection_head;
+-        seed.snapshot.trace = crate::observation::trace::TracePage::default().into();
++        seed.snapshot.trace = (trace).into();
+         seed.trace_head = super::checkpoint::PreparedTraceHead::default();
+         seed.prepared = prepared_capture::PreparedCaptures::default();
+         seed.checkpoint_candidate()
+diff --git a/src/runtime_client/projection/read.rs b/src/runtime_client/projection/read.rs
+index 078a55b54..a0261e8c9 100644
+--- a/src/runtime_client/projection/read.rs
++++ b/src/runtime_client/projection/read.rs
+@@ -51,7 +51,7 @@ impl RuntimeClientProjection {
+                 |seed| seed.metadata_arrays.clone(),
+             ),
+             read_domains: (self.read_domains_dirty
+-                || self.snapshot.trace.read_cut.as_ref().is_some_and(|trace| {
++                || self.snapshot.trace.read_cut.as_ref().is_none_or(|trace| {
+                     trace.through != read_cut.through || trace.source_cut != read_cut.source_cut
+                 }))
+             .then(|| ReadDomainCut {
+diff --git a/src/runtime_client/projection/read_domains.rs b/src/runtime_client/projection/read_domains.rs
+index d4040e6ac..7641819a1 100644
+--- a/src/runtime_client/projection/read_domains.rs
++++ b/src/runtime_client/projection/read_domains.rs
+@@ -64,24 +64,7 @@ impl ReadDomainCut {
+         })
+     }
+ 
+-    #[cfg(test)]
+     pub(crate) fn read(&self, store: &dyn crate::durable::ConversationStore) -> ReadDomains {
+-        let mut domains = self.read_checkpoint(store)?;
+-        let trace_cut = self
+-            .source_cut
+-            .as_ref()
+-            .ok_or(crate::durable::ConversationStoreError::ObservationCutExpired)?;
+-        let mut trace = super::trace::TraceProjection::at_cut(store, trace_cut)?
+-            .page(None, super::trace::TRACE_PAGE_LIMIT)?;
+-        trace.read_cut = None;
+-        domains.trace = Some(trace);
+-        Ok(domains)
+-    }
+-
+-    pub(super) fn read_checkpoint(
+-        &self,
+-        store: &dyn crate::durable::ConversationStore,
+-    ) -> ReadDomains {
+         let mut page = if let Some(cut) = &self.source_cut {
+             crate::observation::transcript::transcript_header_view(store.transcript_header_page(
+                 cut,
+@@ -95,6 +78,13 @@ impl ReadDomainCut {
+         };
+         super::response::decorate_through(store, &mut page, self.through)?;
+         let occupancy = crate::observation::occupancy::read(store, self.through)?;
++        let trace_cut = self
++            .source_cut
++            .as_ref()
++            .ok_or(crate::durable::ConversationStoreError::ObservationCutExpired)?;
++        let mut trace = super::trace::TraceProjection::at_cut(store, trace_cut)?
++            .page(None, super::trace::TRACE_PAGE_LIMIT)?;
++        trace.read_cut = None;
+         let trace_total = store.observation_trace_total(self.through)?;
+         Ok(ReadDomainValues {
+             projection_head: projection_head_view(store, self.through)?,
+@@ -109,7 +99,7 @@ impl ReadDomainCut {
+             ),
+             transcript: page,
+             occupancy,
+-            trace: None,
++            trace: Some(trace),
+             trace_total,
+         })
+     }
+@@ -304,8 +294,6 @@ impl RuntimeClientProjection {
+                     trace.next_cursor.as_ref(),
+                 ),
+             );
+-        } else {
+-            self.install_native_trace_total(Some(trace_total));
+         }
+         let occupancy_changed = self.snapshot.context.occupancy != occupancy;
+         let projection_head_changed = self.snapshot.context.projection_head != projection_head;
+@@ -357,7 +345,7 @@ impl RuntimeClientProjection {
+     ) {
+         self.read_domains_dirty = true;
+         if let Some(cut) = self.read_domain_cut() {
+-            self.install_read_domains(&cut, cut.read_checkpoint(store), false);
++            self.install_read_domains(&cut, cut.read(store), false);
+         }
+     }
+ 
