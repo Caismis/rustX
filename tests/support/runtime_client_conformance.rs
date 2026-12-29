@@ -1977,7 +1977,7 @@ pub async fn capability_projection_is_deterministic(factory: &dyn DriverFactory)
         .iter()
         .find(|frontier| frontier.domain == "capabilities.tools")
         .expect("native tools frontier");
-    assert_eq!(tools.total, 2);
+    assert_eq!(tools.total, 4);
     assert_eq!(tools.loaded, header.tools.len() as u64);
     assert!(tools.loaded < tools.total);
     assert_eq!(tools.next_offset, Some(0));
@@ -2022,11 +2022,11 @@ pub async fn capability_projection_is_deterministic(factory: &dyn DriverFactory)
     assert_eq!(original, description);
 
     let mut names = Vec::new();
-    for index in 0..2 {
+    for index in 0..tools.total {
         names.push(
             capability_field::<String>(
                 &mut *driver,
-                10 + index,
+                20 + index,
                 &page.read_cut,
                 "capabilities.tools",
                 index,
@@ -2035,7 +2035,15 @@ pub async fn capability_projection_is_deterministic(factory: &dyn DriverFactory)
             .await,
         );
     }
-    assert_eq!(names, ["list_files", "read"]);
+    assert_eq!(
+        names,
+        [
+            "list_files",
+            "read",
+            "conversation_read",
+            "conversation_search"
+        ]
+    );
     let origin: ToolOrigin = capability_field(
         &mut *driver,
         12,

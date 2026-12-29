@@ -13,7 +13,7 @@ const BODY: &str = concat!(
     "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
     "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
 );
-const FRAGMENTS: u32 = 268;
+const HEADER: &str = "[#1 User]: ";
 
 pub(crate) fn next_byte(
     plan: &mut ChunkPlan,
@@ -32,9 +32,10 @@ fn commit_coverage(
     input: &SelectedModelInput,
     plan: &ChunkPlan,
 ) {
+    let fragments = u32::try_from(HEADER.len() + BODY.len()).unwrap();
     let witness = plan.completed_coverage().unwrap();
     assert_eq!(witness.source_count(), 1);
-    assert_eq!(witness.rendered_bytes(), u64::from(FRAGMENTS));
+    assert_eq!(witness.rendered_bytes(), u64::from(fragments));
     let record = PrefixCoverage::from_capture(
         checkpoint.read_cut.clone(),
         1,
@@ -81,7 +82,7 @@ fn commit_coverage(
     );
     let evidence = store.compaction_restart_evidence(operation).unwrap();
     assert!(evidence.committed);
-    assert_eq!(evidence.accepted_fragments, FRAGMENTS);
+    assert_eq!(evidence.accepted_fragments, fragments);
 }
 
 fn envelope(store: &SqliteConversationStore, event: RuntimeEvent) -> RuntimeEventEnvelope {
@@ -186,7 +187,7 @@ pub(crate) fn run(replay: Option<Replay>) {
     admit(&store, &operation, replay.is_none());
     let mut previous: Option<SummaryGeneration> = None;
     let mut count = 0u32;
-    let rendered = format!("[#1 User]: {BODY}");
+    let rendered = format!("{HEADER}{BODY}");
     while !plan.is_complete() {
         let request = next_byte(&mut plan, previous.as_ref());
         assert_eq!(
@@ -261,7 +262,7 @@ pub(crate) fn run(replay: Option<Replay>) {
             validated_refs: std::collections::BTreeSet::new(),
         });
     }
-    assert_eq!(count, FRAGMENTS);
+    assert_eq!(count as usize, rendered.len());
     checkpoint.summary_generation = previous.unwrap().generation;
     commit_coverage(&store, &operation, checkpoint, &input, &plan);
 }

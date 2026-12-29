@@ -375,7 +375,13 @@ impl CapabilitySnapshot {
         let reader = match (declared("read"), declared("bash")) {
             (true, _) => SkillReadTool::Read,
             (_, true) => SkillReadTool::Bash,
-            _ if self.code_mode_enabled() => SkillReadTool::Discovery,
+            _ if self.code_mode_enabled()
+                && ["read", "bash"].iter().any(|name| {
+                    self.native_route(name) == super::selection::SourceExposure::CodeMode
+                }) =>
+            {
+                SkillReadTool::Discovery
+            }
             _ => return None,
         };
         Some(reader)
