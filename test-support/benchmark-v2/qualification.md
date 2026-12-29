@@ -1,6 +1,6 @@
 # Public qualification for Benchmark v2
 
-Sixteen of eighteen [registered candidates](public.tsv) replayed so far reproduced the same failure on the affected revision and the production port. Nine qualify for Track 1 and seven for Track 2. Each of the four cells ran twice per case. The two remaining cases failed only on the synthetic port. These external witnesses give neither suite detection credit. The other 26 nominations stay in the registration.
+Sixteen of the first nineteen [registered candidates](public.tsv) reproduced the same failure on the affected revision and the production port. Nine qualify for Track 1 and seven for Track 2. Among the 18 candidates with ports, each of the four cells ran twice per case. Two cases failed only on the synthetic port. The nineteenth reproduced only on history because the current path has changed. These external witnesses give neither suite detection credit. The other 25 nominations stay in the registration.
 
 | Track | Case | Observed failure | Evidence |
 | --- | --- | --- | --- |
@@ -23,6 +23,8 @@ Sixteen of eighteen [registered candidates](public.tsv) replayed so far reproduc
 
 **Excluded from scoring.** [#692 reset](web-main/qualification.json) restored the editable override on the affected revision. [#568 scope](web-branch/qualification.json) preserved the workspace list after a late response on the affected revision. Its original regression also passed twice on the parent. Keep both synthetic failures separate from historical escapes.
 
+**Historical only.** For [#545 truncation](truncation/runs.jsonl), both runs on `24e3057aa` built a prompt with `界` at byte 8,188, then panicked at the 8,192-byte cut when the character began at byte 8,191. Both runs on `8d3bcb7a5` completed both prompts. [The later redesign](https://github.com/Caismis/rustX/commit/90f820660) rejects oversize arguments before constructing the prompt. Restoring the old truncation would also change the contract for incomplete arguments. This candidate has no comparable fault port. It remains outside both scores.
+
 ## Reproduction
 
 Use a full checkout on Linux with Rust 1.100.0, GNU time, timeout, Node 24 and Corepack with pnpm 11.13.1. The Web replay uses offline frozen installs. Populate the pnpm store for `web-console`, `tui` and `protocol/app-server` at the revisions in [inputs](web/results/inputs.json) and install the native Host build prerequisites. Run from the repository root.
@@ -32,6 +34,7 @@ v=test-support/benchmark-v2
 python3 -B "$v/verify.py"
 python3 -B "$v/qualification.py"
 out=$(mktemp -d)
+python3 -B "$v/truncation/replay.py" "$out/truncation"
 CARGO_BUILD_JOBS=3 python3 -B "$v/checkpoint/run.py" "$out/checkpoint"
 mkdir "$out/watch"
 python3 -B "$v/watch/run.py" "$out/watch"
