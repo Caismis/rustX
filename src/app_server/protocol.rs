@@ -37,7 +37,7 @@ mod job_timeout {
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 106;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 107;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -182,6 +182,50 @@ pub enum ResourceUpload {
     Cancel {
         upload_id: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSearchMessagesParams {
+    pub query: String,
+    #[serde(default)]
+    pub include_tools: bool,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MessageSearchHighlight {
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MessageSearchHit {
+    pub session_id: SessionId,
+    pub source_conversation_id: ConversationId,
+    pub message_id: MessageId,
+    pub ordinal: u64,
+    pub node_id: SessionNodeId,
+    pub conversation_id: ConversationId,
+    pub anchor_message_id: MessageId,
+    pub tool_occurrence: Option<u32>,
+    pub role: crate::runtime::recall::SearchMessageRole,
+    pub timestamp: i64,
+    pub title: String,
+    pub workspace: String,
+    pub snippet: String,
+    pub highlights: Vec<MessageSearchHighlight>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSearchMessagesResult {
+    pub hits: Vec<MessageSearchHit>,
+    pub next_cursor: Option<String>,
+    pub indexing: bool,
 }
 
 /// A single public method space, with no nested Runtime Client envelope.
@@ -870,6 +914,8 @@ pub enum Method {
     FleetCommand {
         command: crate::local_runtime::fleet::FleetCommand,
     },
+    #[serde(rename = "session/searchMessages")]
+    SessionSearchMessages(SessionSearchMessagesParams),
     #[serde(rename = "session/list")]
     SessionList {
         query: Option<String>,
@@ -1644,6 +1690,7 @@ impl Method {
             | Self::FleetList { .. }
             | Self::FleetResources { .. }
             | Self::FleetBoard { .. }
+            | Self::SessionSearchMessages(..)
             | Self::SessionList { .. }
             | Self::SessionRead { .. }
             | Self::SessionHistory { .. }
@@ -2091,6 +2138,7 @@ pub struct ArtifactPage {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MethodResult {
+    SessionSearchMessages(SessionSearchMessagesResult),
     PeerStatus { status: Option<crate::local_runtime::peer::PeerStatus> },
     PeerInbox { status: crate::local_runtime::peer::PeerStatus },
     PeerReply { receipt: crate::local_runtime::peer::PeerReceipt },

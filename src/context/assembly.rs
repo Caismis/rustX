@@ -68,10 +68,12 @@ pub struct ContributorInputSnapshot {
 }
 
 /// Native values already sampled by rustX before assembly.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeContextInput {
     pub tool_mode: rustx_types::capabilities::selection::CodeMode,
     pub code_mode: Option<CodeModeDirectory>,
+    /// Effective exposure for history-recall guidance in compaction retrieval cues.
+    pub history_guidance: rustx_types::capabilities::selection::SourceExposure,
     /// Workspace/project instructions, when the native workspace owner has
     /// one for this request.
     pub workspace_instructions: Option<String>,
@@ -84,6 +86,21 @@ pub struct NativeContextInput {
     pub agent_profile: Option<String>,
     /// Sparse permission-mode reminder, admitted as conversational User context.
     pub permission_reminder: Option<String>,
+}
+
+impl Default for NativeContextInput {
+    fn default() -> Self {
+        Self {
+            tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
+            code_mode: None,
+            history_guidance: rustx_types::capabilities::selection::SourceExposure::Disabled,
+            workspace_instructions: None,
+            skill_guidance: None,
+            core_runtime_identity: None,
+            agent_profile: None,
+            permission_reminder: None,
+        }
+    }
 }
 
 /// The semantic owner a deferred proposal is produced *for*.
@@ -1209,6 +1226,18 @@ pub(crate) fn native_system_sections(
             text.clone(),
         ));
     }
+    let history_recall_guidance = match native.history_guidance {
+        rustx_types::capabilities::selection::SourceExposure::Direct => Some(
+            "Earlier compacted conversation history can be searched with `conversation_search` \
+             and read verbatim as quoted evidence with `conversation_read`.",
+        ),
+        rustx_types::capabilities::selection::SourceExposure::CodeMode => Some(
+            "Earlier compacted conversation history can be searched and read in `codemode` via \
+             `tools.conversation_search` and `tools.conversation_read` (discoverable via \
+             `tool_search`).",
+        ),
+        rustx_types::capabilities::selection::SourceExposure::Disabled => None,
+    };
     let guidance = native
         .skill_guidance
         .iter()
@@ -1221,8 +1250,14 @@ pub(crate) fn native_system_sections(
                 .map(CodeModeDirectory::render),
         )
         .collect::<Vec<_>>();
-    if !guidance.is_empty() {
-        let text = guidance.join("\n");
+    let mut text = guidance.join("\n");
+    if let Some(recall) = history_recall_guidance {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(recall);
+    }
+    if !text.is_empty() {
         validate_text(&text, "native Skill capability guidance")?;
         sections.push(native_section(
             SystemSectionLane::NativeCapabilityGuidance,
@@ -1632,6 +1667,7 @@ pub(super) mod tests {
                 skill_guidance: Some("skills".into()),
                 tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
                 code_mode: None,
+                history_guidance: rustx_types::capabilities::selection::SourceExposure::Disabled,
                 core_runtime_identity: Some("core".into()),
                 agent_profile: Some("profile".into()),
                 permission_reminder: None,
@@ -1898,6 +1934,8 @@ pub(super) mod tests {
                     skill_guidance: Some("skill catalog".to_owned()),
                     tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
                     code_mode: None,
+                    history_guidance:
+                        rustx_types::capabilities::selection::SourceExposure::Disabled,
                     permission_reminder: None,
                 },
                 &[],
@@ -1955,6 +1993,88 @@ pub(super) mod tests {
             render_effective_system_prompt(&accepted.system_sections),
             ""
         );
+    }
+
+    #[tokio::test]
+    async fn history_guidance_is_gated_by_source_exposure() {
+        use rustx_types::capabilities::selection::SourceExposure;
+        let assembly = ContextAssembly::new();
+
+        let disabled = assembly
+            .assemble(
+                &input(),
+                &NativeContextInput {
+                    history_guidance: SourceExposure::Disabled,
+                    ..NativeContextInput::default()
+                },
+                &[],
+            )
+            .await
+            .expect("disabled guidance");
+        assert_eq!(disabled.system_sections, [] as [AcceptedSystemSection; 0]);
+
+        let direct = assembly
+            .assemble(
+                &input(),
+                &NativeContextInput {
+                    skill_guidance: Some("skills".to_owned()),
+                    history_guidance: SourceExposure::Direct,
+                    ..NativeContextInput::default()
+                },
+                &[],
+            )
+            .await
+            .expect("direct guidance");
+        assert_eq!(direct.system_sections.len(), 1);
+        assert_eq!(
+            direct.system_sections[0].lane,
+            SystemSectionLane::NativeCapabilityGuidance
+        );
+        assert!(
+            direct.system_sections[0]
+                .content
+                .contains("conversation_search")
+        );
+        assert!(
+            direct.system_sections[0]
+                .content
+                .contains("conversation_read")
+        );
+        assert!(
+            !direct.system_sections[0]
+                .content
+                .contains("tools.conversation_search")
+        );
+        assert!(direct.system_sections[0].content.starts_with("skills\n\n"));
+
+        let code_mode = assembly
+            .assemble(
+                &input(),
+                &NativeContextInput {
+                    history_guidance: SourceExposure::CodeMode,
+                    ..NativeContextInput::default()
+                },
+                &[],
+            )
+            .await
+            .expect("code mode guidance");
+        assert_eq!(code_mode.system_sections.len(), 1);
+        assert_eq!(
+            code_mode.system_sections[0].lane,
+            SystemSectionLane::NativeCapabilityGuidance
+        );
+        assert!(code_mode.system_sections[0].content.contains("codemode"));
+        assert!(
+            code_mode.system_sections[0]
+                .content
+                .contains("tools.conversation_search")
+        );
+        assert!(
+            code_mode.system_sections[0]
+                .content
+                .contains("tools.conversation_read")
+        );
+        assert!(code_mode.system_sections[0].content.contains("tool_search"));
     }
 
     fn user_message(text: &str) -> UserMessageProposal {

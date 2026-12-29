@@ -892,6 +892,10 @@ export type Request1 =
       };
     }
   | {
+      method: 'session/searchMessages';
+      params: SessionSearchMessagesParams;
+    }
+  | {
       method: 'session/list';
       params: {
         query?: string | null;
@@ -3448,6 +3452,12 @@ export type Response = Success | Failure;
  */
 export type MethodResult =
   | {
+      hits: MessageSearchHit[];
+      next_cursor?: string | null;
+      indexing: boolean;
+      type: 'session_search_messages';
+    }
+  | {
       status?: PeerStatus | null;
       type: 'peer_status';
     }
@@ -4102,6 +4112,13 @@ export type MethodResult =
       revision: number;
       type: 'session_inputs_written';
     };
+/**
+ * Canonical role of an indexed conversation message.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SearchMessageRole".
+ */
+export type SearchMessageRole = 'user' | 'assistant' | 'tool';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Access".
@@ -11789,6 +11806,16 @@ export interface BoardFile {
   description?: string | null;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionSearchMessagesParams".
+ */
+export interface SessionSearchMessagesParams {
+  query: string;
+  include_tools?: boolean;
+  limit?: number | null;
+  cursor?: string | null;
+}
+/**
  * Deliberate Session-owned intent. Effective configuration is never persisted.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -12869,6 +12896,34 @@ export interface Success {
   jsonrpc: JsonRpcVersion;
   id: AppServerRequestId;
   result: MethodResult;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "MessageSearchHit".
+ */
+export interface MessageSearchHit {
+  session_id: SessionId;
+  source_conversation_id: ConversationId;
+  message_id: MessageId;
+  ordinal: string;
+  node_id: SessionNodeId;
+  conversation_id: ConversationId;
+  anchor_message_id: MessageId;
+  tool_occurrence?: number | null;
+  role: SearchMessageRole;
+  timestamp: number;
+  title: string;
+  workspace: string;
+  snippet: string;
+  highlights: MessageSearchHighlight[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "MessageSearchHighlight".
+ */
+export interface MessageSearchHighlight {
+  start: number;
+  end: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

@@ -1080,7 +1080,6 @@ async fn phase_b_failed_partial_is_retained_before_retry() {
         trace.as_slice(),
         [
             common::PublicationObservation::Opened(_),
-            common::PublicationObservation::Discarded(_),
             common::PublicationObservation::Opened(_),
         ]
     ));

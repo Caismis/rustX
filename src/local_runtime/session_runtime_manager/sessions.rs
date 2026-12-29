@@ -71,6 +71,38 @@ enum DeletionMode {
     UnusedOnly,
 }
 
+struct SearchFenceGuard {
+    index: std::sync::Arc<super::super::search::ConversationSearchIndex>,
+    session: SessionId,
+    keep_fenced: bool,
+}
+
+impl SearchFenceGuard {
+    fn new(
+        index: std::sync::Arc<super::super::search::ConversationSearchIndex>,
+        session: SessionId,
+    ) -> Self {
+        index.fence_deleting_session(&session);
+        Self {
+            index,
+            session,
+            keep_fenced: false,
+        }
+    }
+
+    fn keep_fenced(&mut self) {
+        self.keep_fenced = true;
+    }
+}
+
+impl Drop for SearchFenceGuard {
+    fn drop(&mut self) {
+        if !self.keep_fenced {
+            self.index.unfence_session(&self.session);
+        }
+    }
+}
+
 impl SessionRuntimeManager {
     pub(crate) async fn archive_thread(
         &self,
@@ -406,6 +438,7 @@ impl SessionRuntimeManager {
             });
             (registry.session_entries(session), endpoint)
         };
+        let mut search_fence = SearchFenceGuard::new(self.sessions.search_index(), session.clone());
         #[cfg(test)]
         if let Ok(snapshot) = self.sessions.read_session(session).await {
             self.probe(&snapshot.active_conversation_id)
@@ -443,6 +476,7 @@ impl SessionRuntimeManager {
                     | super::super::session::deletion::SessionDeleteResult::NotFound { .. }
             )
         ) {
+            search_fence.keep_fenced();
             if !matches!(&result, Ok(super::super::session::deletion::SessionDeleteResult::CommittedDurabilityUncertain { .. })) {
                 self.schedule_target_deleted(session).await;
             }
@@ -477,6 +511,7 @@ impl SessionRuntimeManager {
         ) {
             return Ok(observed);
         }
+        self.sessions.search_index().fence_deleting_session(session);
         if !self
             .registry
             .0

@@ -4898,14 +4898,14 @@ carry optional Model-owned reasoning Profile order; selection ordinals and froze
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v106 records first-submission intent
+source state; App Server v107 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v106, the only external product control protocol, and
+console speak App Server v107, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -7597,7 +7597,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v106 carries references to Workflow documents.
+App Server v107 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the
@@ -7889,3 +7889,105 @@ Command hooks use the admitted Session Execution Client. MCP hooks lease the
 published MCP generation and consume the native protocol result. The Hooks
 sidebar reads the configuration catalog, and Trace reads the committed Journal
 facts under the Conversation or fork's observation cut.
+
+## Shared conversation search index (#762)
+
+Each runtime root stores one rebuildable SQLite FTS5 index at
+`<runtime_root>/search/index.sqlite`. The implementation lives in
+`src/local_runtime/search/`. On Unix, the directory uses mode `0700` and the
+database file uses mode `0600`. `SessionController::search_index` constructs the
+coordinator on demand without accessing the filesystem or opening Session stores.
+
+- `crates/rustx-durable` owns canonical message text, physical row scanning,
+  recursive fork cutoffs, and compaction retirement membership. It contains no
+  FTS tables, ranking logic, or model budgets.
+- `SessionCatalog` and its `CatalogLiveIndex` snapshot own Session identity,
+  active node metadata, database paths, and deletion or retirement state.
+- `src/local_runtime/search/` owns the derived FTS5 index, tokenization,
+  extraction allowlist, query compiler, single-writer coordinator, bounded
+  catch-up, background backfill, and deletion tombstones.
+
+The private adapter in `src/local_runtime/search/store.rs` keeps `rusqlite`
+types out of the public API. The index
+sets `APPLICATION_ID` to `0x5258_5349` and `USER_VERSION` to `1`, and writes
+`FORMAT_ID` as `rustx-search-index/v1` and `TOKENIZER_ID` as
+`unicode61-cjk-gap-v1` in `index_meta`.
+
+### Search API for recall and sidebar search
+
+- `ConversationSearchIndex` coordinates read-only queries, bounded catch-up
+  through `catch_up_conversation` and `catch_up_lineage`, background backfill
+  through `run_backfill_pass` and `spawn_background_worker`, deletion fencing,
+  `purge_session`, and atomic `rebuild`.
+- `SearchQueryRequest` and `SearchScope`, with variants `Conversation` and
+  `Sessions`, carry validated filters, pagination, policy, and ranking choices.
+- `SearchPage` returns the snapshot `IndexRevision`, `total_unique_messages`,
+  optional month buckets, `relaxed_applied`, deduplicated `SearchHit` rows, and
+  `has_more`.
+- `TermFrequencyReport` returns distinct matching message counts per term from
+  `count_term_message_frequencies` for read-only recall prechecks.
+- `CatchUpBudget`, `CatchUpOutcome`, and `CatchUpStatus` bound and report
+  synchronous catch-up work in entries, bytes, and duration.
+- `ResolvedSourceHit` and `LineageVisibility`, with variants `ActiveLocal`,
+  `ActiveInherited`, and `InactiveBranch`, resolve hit visibility from
+  `CatalogLiveIndex` and the mirrored `conversation_lineage` table without
+  opening Session stores.
+- `IndexRevision` pairs `index_epoch` with a monotonic `revision` counter so
+  callers detect rebuilds and concurrent writes.
+
+`arm_search_indexing` subscribes to
+`ConversationRuntime::session_observation_metadata` and calls
+`ConversationSearchIndex::notify_committed` asynchronously without running
+SQLite I/O on the observation path. `ConversationSearchIndex::search`,
+`count_term_message_frequencies`, and `resolve_source_hit` use a cached
+read-only connection with `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` and reopen it when
+the file identity changes.
+
+`rustx-session-archive/v11` in `src/session_archive.rs` exports only Session
+canonical records, projections, request snapshots, and ArtifactStore bytes. It
+excludes `<runtime_root>/search/index.sqlite` and its `-wal` and `-shm`
+sidecars.
+
+## Conversation recall after compaction (#763)
+
+Recall uses the shared index for search and reads messages from the canonical store.
+
+- `crates/rustx-durable` owns lineage scope clipping
+  (`ConversationHistoryScope::clip_readable_end_ordinal`), ordinal resolution
+  (`CanonicalStore::resolve_history_ordinals`), and `VerifiedPrefixCoverage`
+  proof sealing.
+- `src/runtime/recall.rs` defines `ConversationSearchBackend`,
+  `ConversationRecallExecutionContext`, `TurnHistoryExclusion`, and
+  `PrecheckTermsRequest`. It keeps `rusqlite` and `ConversationSearchIndex`
+  types out of `tools`, `context`, and `agent`.
+- `src/local_runtime/search/backend.rs` provides `SessionSearchBackend`, which
+  fixes `session_id` internally and bridges `CancellationSignal` to
+  `CancellationToken` so SQLite `InterruptHandle` aborts cancelled searches and
+  prechecks.
+- `src/tools/native/` implements `conversation_read` and `conversation_search`.
+  `src/context/summary_content.rs`, `src/context/chunks.rs`, and
+  `src/context/compaction.rs` validate message references in compaction
+  `retrieval_cues`. `src/context/recall.rs` checks for relevant retired messages.
+
+`SessionRuntimeManager` binds one `SessionSearchBackend` per loaded Session
+runtime through `ToolRuntime::bind_conversation_search`. `AgentExecution`
+attaches per-invocation `ConversationRecallExecutionContext` when executing
+tools, computes `history_guidance_for_tools` for prompt and cue guidance, and
+runs `refresh_recall_pointers` off the async executor via `spawn_blocking`.
+Only `RequestOnlyModelContext::RuntimeFeedback` carries recall pointers.
+They leave `effective_system_prompt` and canonical history unchanged. See
+[scoped conversation recall tools](conversation-reading.md#scoped-conversation-recall-tools-763)
+for tool modes, limits, cue validation, and automatic recall thresholds.
+
+## Sidebar message search
+
+The App Server serves `session/searchMessages` from the existing conversation
+index and live session catalog. It filters source conversations before paging,
+then resolves each hit against the current active lineage. A source identity
+is stable across forks. Its preferred navigation target can change.
+
+In the Web Console, `WorkspaceNavigation` tracks the query and its pages.
+`WorkspaceBrowser` renders plain-text snippets and manages keyboard focus.
+`App` routes selections through the client. For an active node, the client
+scrolls the attached transcript to the message. For an inactive node, it reads
+history separately and opens a read-only dialog over the live transcript.

@@ -49,7 +49,7 @@ async fn one_http_call_preserves_order_and_replays_after_reopen() {
         assert_eq!(requests[0]["model"], SUMMARY_MODEL);
         assert_eq!(requests[1]["model"], CHAT_MODEL);
         let transcript = (0..count)
-            .map(|i| format!("[User]: source-{i:04}"))
+            .map(|i| format!("[#{} User]: source-{i:04}", i + 1))
             .collect::<Vec<_>>()
             .join("\\n\\n");
         let summary = body_text(&requests[0]);
@@ -162,7 +162,7 @@ fn assert_manifest(store: &SqliteConversationStore, retired: &[MessageBlock]) {
             projection_index: u32::try_from(i).unwrap(),
             role: AuxiliarySourceRole::User,
             byte_start: 0,
-            byte_end: u32::try_from("[User]: source-0000".len()).unwrap(),
+            byte_end: u32::try_from(format!("[#{} User]: source-{i:04}", i + 1).len()).unwrap(),
         })
         .collect();
     let mut replay = Vec::new();

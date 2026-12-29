@@ -148,17 +148,17 @@ async fn direct_addition_waits_through_reopen_retry_and_guessed_calls_until_comp
         assert_eq!(turns.len(), if step == 1 { 3 } else { 1 });
         let current = &turns[0];
         assert_eq!(current.tools.iter().any(|t| t.name == "read"), step == 3);
-        assert_eq!(
-            current
-                .effective_system_prompt
-                .contains("tool_search to find an available file reader"),
-            step != 3
-        );
+        let prompt = &current.effective_system_prompt;
+        assert_eq!(prompt.contains("sample/SKILL.md"), step == 3);
+        assert_eq!(prompt.contains("Use the read tool to load"), step == 3);
+        assert!(!prompt.contains("tool_search to find an available file reader"));
         if step == 1 {
             assert_eq!(turns[0].messages, turns[1].messages);
             let visible = serde_json::to_string(&turns[2].messages).unwrap();
             assert!(visible.contains("No call was made") && visible.contains("tools.read(args)"));
             assert!(visible.contains("Added script tool read"));
+            assert!(visible.contains("Use tool_search to find a reader for matching skills."));
+            assert!(visible.contains("sample/SKILL.md"));
             assert!(!visible.contains("PRIVATE_BODY"));
         }
         if step < 3 {

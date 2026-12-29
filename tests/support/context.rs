@@ -154,6 +154,7 @@ impl rustx::context::summarizer::PreparedSummary for FakePreparedSummary {
                     Ok(rustx::context::summarizer::SummaryGeneration {
                         text,
                         generation: None,
+                        validated_refs: std::collections::BTreeSet::new(),
                     })
                 }
                 FakeSummaryStep::Fail(error) => Err(error),

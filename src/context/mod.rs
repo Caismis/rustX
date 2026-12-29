@@ -28,6 +28,7 @@ pub mod occupancy;
 pub mod operation;
 pub(crate) mod policy;
 pub mod projection;
+pub mod recall;
 pub mod resources;
 pub mod status;
 pub mod summarizer;

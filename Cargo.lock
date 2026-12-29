@@ -5227,6 +5227,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "biodivine-lib-bdd",
+ "blake3",
  "brush-parser",
  "bytes",
  "caseless",

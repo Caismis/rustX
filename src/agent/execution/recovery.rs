@@ -253,6 +253,7 @@ impl AgentExecution<'_> {
         if let Some(terminal) = self.durable_failure_terminal_from_state() {
             return Err(terminal);
         }
+        self.refresh_recall_pointers().await;
         self.start_recovered_model_turn(retry_number, next_request_ordinal)
             .await
     }
@@ -344,6 +345,7 @@ impl AgentExecution<'_> {
         if let Some(terminal) = self.durable_failure_terminal_from_state() {
             return Err(terminal);
         }
+        self.refresh_recall_pointers().await;
         self.start_recovered_model_turn(retry_number, next_request_ordinal)
             .await
     }

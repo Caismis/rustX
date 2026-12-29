@@ -1,0 +1,1392 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{TimeZone, Utc};
+use rustx_conversation::SurfaceRevision;
+use rustx_types::context::checkpoint::{CheckpointCandidate, CheckpointItem, CheckpointMessage};
+use rustx_types::events::types::RuntimeEvent;
+use rustx_types::message::content::TextBlock;
+use rustx_types::message::types::{
+    AgentStatusGenerationMetadata, AgentStatusModuleId, AssistantContentBlock,
+    AssistantMessageBlock, ContentBlockIndex, ContextKind, InboundKind, MessageBlock,
+    ToolCallOccurrenceRef, ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_types::model::projected::{
+    CanonicalMessageRef, DerivedModelMessage, ProjectedMessage, ProjectedUserKind,
+    SemanticTransformation,
+};
+use rustx_types::runtime::identity::{
+    AttemptId, CheckpointId, ConversationId, MessageId, ToolCallId, ToolId,
+};
+use rustx_types::tools::invocation::NativeInvocationFact;
+use rustx_types::tools::types::{
+    CODE_MODE_TOOL_ID, ToolCall, ToolExecutionResult, ToolInvocationId, ToolResultContent,
+};
+
+use crate::history::{
+    CompactionRetirement, ConversationHistoryScope, LineageSegment, RetiredPartition,
+    RetiredTailStatus, classify_retired_partition,
+};
+use crate::sqlite::SqliteConversationStore;
+use crate::sqlite::test_support::{
+    assistant_message, checkpoint_commit_fixture, checkpoint_fixture, envelope,
+    original_success_tool_result, response_start, store, user_message,
+};
+use crate::{CanonicalStore, ConversationStore, JournalStore, ProjectionStore};
+
+fn commit_all_original_checkpoint(
+    store: &SqliteConversationStore,
+    id: &str,
+) -> CheckpointCandidate {
+    let history = store.projected_history().unwrap();
+    let items: Vec<CheckpointItem> = history.checkpoint_items(None).unwrap();
+    let candidate = CheckpointCandidate {
+        checkpoint_id: CheckpointId::new(id),
+        expected_head: history.cut.checkpoint_id,
+        read_cut: store.compaction_resource_cut().unwrap(),
+        base_frontier: history.cut.ledger,
+        items: items.try_into().unwrap(),
+        prefix_coverage: None,
+        summary_metadata: None,
+        summary_generation: None,
+    };
+    store
+        .commit_projection(checkpoint_commit_fixture(store, candidate.clone(), None))
+        .unwrap();
+    candidate
+}
+
+fn commit_non_contiguous_checkpoint(
+    store: &SqliteConversationStore,
+    id: &str,
+    keep_first: usize,
+    retire_range: std::ops::Range<usize>,
+    summary_text: &str,
+) {
+    let history = store.projected_history().unwrap();
+    let parent = store.projection_head().unwrap();
+    let all_items = history.checkpoint_items(parent.as_ref()).unwrap();
+    let retired_originals: Vec<MessageBlock> = history
+        .messages
+        .iter()
+        .skip(retire_range.start)
+        .take(retire_range.len())
+        .filter_map(|message| message.as_canonical().cloned())
+        .collect();
+    let mut items = Vec::new();
+    items.extend(all_items[..keep_first].iter().cloned());
+    items.push(CheckpointItem {
+        message: CheckpointMessage::Derived(Box::new(DerivedModelMessage {
+            message: ProjectedMessage::User {
+                content: vec![UserContentBlock::Text(TextBlock {
+                    text: summary_text.to_owned(),
+                })],
+                source: UserSource::Runtime,
+                kind: ProjectedUserKind::Message,
+                timestamp: None,
+            },
+            sources: retired_originals
+                .iter()
+                .map(|message| CanonicalMessageRef::of(store.conversation_id(), message))
+                .collect(),
+            checkpoint_sources: [].into(),
+            transformations: vec![SemanticTransformation::Summary],
+        })),
+        call_sources: Vec::new(),
+        result_call: None,
+    });
+    items.extend(all_items[retire_range.end..].iter().cloned());
+    let candidate = CheckpointCandidate {
+        checkpoint_id: CheckpointId::new(id),
+        expected_head: history.cut.checkpoint_id,
+        read_cut: store.compaction_resource_cut().unwrap(),
+        base_frontier: history.cut.ledger,
+        items: items.try_into().unwrap(),
+        prefix_coverage: None,
+        summary_metadata: None,
+        summary_generation: None,
+    };
+    store
+        .commit_projection(checkpoint_commit_fixture(store, candidate, None))
+        .unwrap();
+}
+
+fn append_programmatic_children(
+    store: &SqliteConversationStore,
+    attempt: &AttemptId,
+    assistant_id: &MessageId,
+    tag: &str,
+    child_tools: &[&str],
+) {
+    for (idx, tool_name) in child_tools.iter().enumerate() {
+        let child_sequence = u32::try_from(idx + 1).unwrap();
+        store
+            .append_event(envelope(
+                store.conversation_id(),
+                &format!("child-{tag}-{child_sequence}-prepared"),
+                Some(attempt.clone()),
+                RuntimeEvent::NativeToolInvocation {
+                    invocation_id: ToolInvocationId::Programmatic {
+                        attempt_id: attempt.clone(),
+                        parent: ToolCallOccurrenceRef::new(
+                            assistant_id.clone(),
+                            ContentBlockIndex::new(0),
+                        ),
+                        child_sequence,
+                    },
+                    tool_id: ToolId::new(*tool_name),
+                    fact: NativeInvocationFact::Prepared {
+                        tool_name: (*tool_name).to_owned(),
+                        arguments_digest: "digest".into(),
+                        arguments: Some("{}".into()),
+                        display: None,
+                    },
+                },
+            ))
+            .unwrap();
+    }
+}
+
+fn append_code_mode_turn_with_children(
+    store: &SqliteConversationStore,
+    tag: &str,
+    result_text: &str,
+    child_tools: &[&str],
+) -> (AttemptId, MessageId, MessageId, ToolCallId) {
+    let attempt = response_start(store, tag);
+    let call = ToolCall {
+        id: ToolCallId::new(format!("call-{tag}")),
+        tool_id: ToolId::new(CODE_MODE_TOOL_ID),
+        name: "code_mode".into(),
+        arguments: serde_json::json!({"script": "return 1;"}),
+        arguments_error: None,
+    };
+    let assistant_id = MessageId::new(format!("assistant-{tag}"));
+    let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
+        id: assistant_id.clone(),
+        content: vec![AssistantContentBlock::ToolCall(call.clone())],
+    });
+    store
+        .append_canonical_with_event(
+            &assistant,
+            envelope(
+                store.conversation_id(),
+                &format!("assistant-evt-{tag}"),
+                Some(attempt.clone()),
+                RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
+                    message_id: assistant_id.clone(),
+                },
+            ),
+        )
+        .unwrap();
+    store
+        .append_event(envelope(
+            store.conversation_id(),
+            &format!("tool-start-{tag}"),
+            Some(attempt.clone()),
+            RuntimeEvent::ToolExecutionStarted {
+                tool_call_id: call.id.clone(),
+                tool_id: call.tool_id.clone(),
+            },
+        ))
+        .unwrap();
+    append_programmatic_children(store, &attempt, &assistant_id, tag, child_tools);
+    let result = ToolExecutionResult {
+        content: vec![ToolResultContent::Text(TextBlock {
+            text: result_text.to_owned(),
+        })],
+        ..original_success_tool_result()
+    };
+    store
+        .append_event(envelope(
+            store.conversation_id(),
+            &format!("tool-done-{tag}"),
+            Some(attempt.clone()),
+            RuntimeEvent::ToolExecutionCompleted {
+                tool_call_id: call.id.clone(),
+                tool_id: call.tool_id.clone(),
+                result: result.clone().into(),
+            },
+        ))
+        .unwrap();
+    let result_id = MessageId::new(format!("result-{tag}"));
+    let tool_message = MessageBlock::Tool(ToolMessageBlock {
+        id: result_id.clone(),
+        occurrence: ToolCallOccurrenceRef::new(assistant_id.clone(), ContentBlockIndex::new(0)),
+        tool_call_id: call.id.clone(),
+        tool_id: call.tool_id,
+        result: result.into(),
+    });
+    store
+        .append_canonical_with_event(
+            &tool_message,
+            envelope(
+                store.conversation_id(),
+                &format!("tool-msg-evt-{tag}"),
+                Some(attempt.clone()),
+                RuntimeEvent::ToolMessageCommitted {
+                    message_id: result_id.clone(),
+                    tool_call_id: call.id.clone(),
+                },
+            ),
+        )
+        .unwrap();
+    (attempt, assistant_id, result_id, call.id)
+}
+
+#[test]
+fn pure_retirement_partition_and_scope_helpers() {
+    assert_eq!(classify_retired_partition(0, []), RetiredPartition::Empty);
+    assert_eq!(
+        classify_retired_partition(3, [(1, true), (2, true), (3, true)]),
+        RetiredPartition::Empty
+    );
+    assert_eq!(
+        classify_retired_partition(4, [(1, false), (2, false), (3, true), (4, true)]),
+        RetiredPartition::ContinuousPrefix {
+            retired_before_ordinal: 3
+        }
+    );
+    assert_eq!(
+        classify_retired_partition(2, [(1, false), (2, false)]),
+        RetiredPartition::ContinuousPrefix {
+            retired_before_ordinal: 3
+        }
+    );
+    assert_eq!(
+        classify_retired_partition(4, [(1, true), (2, false), (3, false), (4, true)]),
+        RetiredPartition::NonContiguous {
+            base_frontier: 4,
+            active_through_base: BTreeSet::from([1, 4]),
+        }
+    );
+
+    let scope = ConversationHistoryScope {
+        conversation_id: ConversationId::generate(),
+        checkpoint_id: Some(CheckpointId::new("cp")),
+        readable_end_entry: 10,
+        readable_end_ordinal: 5,
+        segments: vec![LineageSegment {
+            conversation_id: ConversationId::generate(),
+            entry_through: 10,
+            is_local: true,
+        }],
+        retirement: CompactionRetirement::Compacted {
+            checkpoint_id: CheckpointId::new("cp"),
+            base_frontier: 4,
+            retired_entry_ends: BTreeMap::new(),
+            checkpoint_original_ids: BTreeSet::from([MessageId::new("m1"), MessageId::new("m4")]),
+            checkpoint_original_ordinals: BTreeSet::from([1, 4]),
+            retired_partition: RetiredPartition::NonContiguous {
+                base_frontier: 4,
+                active_through_base: BTreeSet::from([1, 4]),
+            },
+        },
+    };
+    assert!(scope.is_compacted());
+    assert!(scope.has_retired_messages());
+    assert_eq!(scope.retired_before_ordinal(), None);
+    assert_eq!(
+        scope.active_through_base_ordinals(),
+        Some(&BTreeSet::from([1, 4]))
+    );
+    assert!(scope.is_ordinal_active(1));
+    assert!(scope.is_ordinal_retired(2));
+    assert!(scope.is_ordinal_retired(3));
+    assert!(scope.is_ordinal_active(4));
+    assert!(scope.is_ordinal_active(5));
+    assert!(!scope.is_ordinal_in_scope(0));
+    assert!(!scope.is_ordinal_in_scope(6));
+    assert!(!scope.is_ordinal_active(6));
+    assert!(!scope.is_ordinal_retired(6));
+}
+
+#[test]
+fn empty_and_uncompacted_scopes_report_no_compaction() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+
+    let empty = store.capture_history_scope().unwrap();
+    assert_eq!(empty.readable_end_entry, 0);
+    assert_eq!(empty.readable_end_ordinal, 0);
+    assert!(!empty.is_compacted());
+    assert!(!empty.has_retired_messages());
+    assert_eq!(empty.retired_before_ordinal(), None);
+    assert_eq!(empty.checkpoint_id, None);
+    assert_eq!(empty.retirement, CompactionRetirement::NoCompaction);
+    assert_eq!(empty.segments.len(), 1);
+    assert!(empty.segments[0].is_local);
+    assert_eq!(empty.segments[0].entry_through, 0);
+    assert_eq!(
+        store.read_history_tail(&empty, 5).unwrap().status,
+        RetiredTailStatus::NoCompaction
+    );
+    assert_eq!(
+        store
+            .read_history_range(&empty, None, None, None, 10)
+            .unwrap()
+            .records,
+        []
+    );
+
+    store.append_canonical(&user_message("m1", "one")).unwrap();
+    store.append_canonical(&user_message("m2", "two")).unwrap();
+    let scope = store.capture_history_scope().unwrap();
+    assert_eq!(scope.readable_end_ordinal, 2);
+    assert_eq!(scope.segments[0].entry_through, scope.readable_end_entry);
+    assert!(!scope.is_compacted());
+    assert!(!scope.has_retired_messages());
+    let tail = store.read_history_tail(&scope, 5).unwrap();
+    assert_eq!(tail.status, RetiredTailStatus::NoCompaction);
+    assert_eq!(tail.records, []);
+
+    let range = store
+        .read_history_range(&scope, None, Some(u64::MAX), None, 10)
+        .unwrap();
+    assert!(!range.has_more);
+    assert_eq!(range.next_after_ordinal, None);
+    assert_eq!(range.records.len(), 2);
+    assert!(range.records.iter().all(|record| record.active));
+    assert_eq!(
+        store
+            .read_history_range(&scope, None, None, Some(u64::MAX), 10)
+            .unwrap()
+            .records,
+        []
+    );
+}
+
+#[test]
+fn checkpoint_with_empty_retired_set_is_distinct_from_no_compaction() {
+    let store = store();
+    store
+        .initialize(&[
+            user_message("m1", "one"),
+            assistant_message("m2", "two"),
+            user_message("m3", "three"),
+        ])
+        .unwrap();
+    commit_all_original_checkpoint(&store, "cp-empty-retired");
+
+    let scope = store.capture_history_scope().unwrap();
+    assert!(scope.is_compacted());
+    assert!(!scope.has_retired_messages());
+    assert_eq!(
+        scope.checkpoint_id,
+        Some(CheckpointId::new("cp-empty-retired"))
+    );
+    assert_eq!(scope.retired_before_ordinal(), None);
+    assert!(matches!(
+        &scope.retirement,
+        CompactionRetirement::Compacted {
+            retired_partition: RetiredPartition::Empty,
+            checkpoint_original_ordinals,
+            base_frontier: 3,
+            ..
+        } if checkpoint_original_ordinals == &BTreeSet::from([1, 2, 3])
+    ));
+    let tail = store.read_history_tail(&scope, 5).unwrap();
+    assert_eq!(tail.status, RetiredTailStatus::EmptyRetiredSet);
+    assert_eq!(tail.records, []);
+    assert!(scope.is_ordinal_active(1));
+    assert!(scope.is_ordinal_active(2));
+    assert!(scope.is_ordinal_active(3));
+    assert!(!scope.is_ordinal_retired(1));
+}
+
+#[test]
+fn repeated_compaction_continuous_prefix_and_tail_ordering() {
+    let store = store();
+    store
+        .initialize(&[
+            user_message("m1", "one"),
+            assistant_message("m2", "two"),
+            user_message("m3", "three"),
+            assistant_message("m4", "four"),
+        ])
+        .unwrap();
+    let cp1 = checkpoint_fixture(&store, "cp-1", 2, "summary 1");
+    store
+        .commit_projection(checkpoint_commit_fixture(&store, cp1, None))
+        .unwrap();
+
+    store.append_canonical(&user_message("m5", "five")).unwrap();
+    store
+        .append_canonical(&assistant_message("m6", "six"))
+        .unwrap();
+
+    let scope1 = store.capture_history_scope().unwrap();
+    assert_eq!(scope1.checkpoint_id, Some(CheckpointId::new("cp-1")));
+    assert_eq!(scope1.retired_before_ordinal(), Some(3));
+    assert!(scope1.has_retired_messages());
+    assert!(scope1.is_ordinal_retired(1));
+    assert!(scope1.is_ordinal_retired(2));
+    assert!(scope1.is_ordinal_active(3));
+    assert!(scope1.is_ordinal_active(6));
+
+    let cp2 = checkpoint_fixture(&store, "cp-2", 2, "summary 2");
+    store
+        .commit_projection(checkpoint_commit_fixture(&store, cp2, None))
+        .unwrap();
+
+    let scope2 = store.capture_history_scope().unwrap();
+    assert_eq!(scope2.checkpoint_id, Some(CheckpointId::new("cp-2")));
+    assert_eq!(scope2.retired_before_ordinal(), Some(4));
+    assert!(scope2.is_ordinal_retired(1));
+    assert!(scope2.is_ordinal_retired(2));
+    assert!(scope2.is_ordinal_retired(3));
+    assert!(scope2.is_ordinal_active(4));
+    assert!(scope2.is_ordinal_active(6));
+
+    let tail = store.read_history_tail(&scope2, 2).unwrap();
+    assert_eq!(tail.status, RetiredTailStatus::Available);
+    let ids: Vec<&str> = tail
+        .records
+        .iter()
+        .map(|record| record.message_id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["m2", "m3"]);
+    assert!(tail.records.iter().all(|record| !record.active));
+
+    let full_tail = store.read_history_tail(&scope2, 10).unwrap();
+    let full_ids: Vec<&str> = full_tail
+        .records
+        .iter()
+        .map(|record| record.message_id.as_str())
+        .collect();
+    assert_eq!(full_ids, vec!["m1", "m2", "m3"]);
+}
+
+#[test]
+fn non_contiguous_retention_tracks_exact_active_set() {
+    let store = store();
+    store
+        .initialize(&[
+            user_message("m1", "kept-early"),
+            assistant_message("m2", "retired-mid-1"),
+            user_message("m3", "retired-mid-2"),
+            assistant_message("m4", "kept-late"),
+        ])
+        .unwrap();
+    commit_non_contiguous_checkpoint(&store, "cp-noncontig", 1, 1..3, "summary of m2 and m3");
+    store
+        .append_canonical(&user_message("m5", "tail-active"))
+        .unwrap();
+
+    let scope = store.capture_history_scope().unwrap();
+    assert!(scope.is_compacted());
+    assert!(scope.has_retired_messages());
+    assert_eq!(scope.retired_before_ordinal(), None);
+    assert_eq!(
+        scope.active_through_base_ordinals(),
+        Some(&BTreeSet::from([1, 4]))
+    );
+    assert!(scope.is_ordinal_active(1));
+    assert!(scope.is_ordinal_retired(2));
+    assert!(scope.is_ordinal_retired(3));
+    assert!(scope.is_ordinal_active(4));
+    assert!(scope.is_ordinal_active(5));
+
+    let range = store
+        .read_history_range(&scope, Some(1), Some(5), None, 10)
+        .unwrap();
+    let activity: Vec<(&str, bool)> = range
+        .records
+        .iter()
+        .map(|record| (record.message_id.as_str(), record.active))
+        .collect();
+    assert_eq!(
+        activity,
+        vec![
+            ("m1", true),
+            ("m2", false),
+            ("m3", false),
+            ("m4", true),
+            ("m5", true),
+        ]
+    );
+
+    let tail_all = store.read_history_tail(&scope, 5).unwrap();
+    assert_eq!(tail_all.status, RetiredTailStatus::Available);
+    assert_eq!(
+        tail_all
+            .records
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m2", "m3"]
+    );
+    let tail_one = store.read_history_tail(&scope, 1).unwrap();
+    assert_eq!(tail_one.status, RetiredTailStatus::Available);
+    assert_eq!(
+        tail_one
+            .records
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m3"]
+    );
+}
+
+#[test]
+fn multi_level_tree_fork_enforces_recursive_min_and_excludes_siblings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let conv_a = ConversationId::generate();
+    let conv_b = ConversationId::generate();
+    let conv_c = ConversationId::generate();
+    let conv_d = ConversationId::generate();
+
+    let store_a = SqliteConversationStore::open(conv_a.clone(), &path).unwrap();
+    store_a.initialize(&[]).unwrap();
+    for index in 1..=90 {
+        store_a
+            .append_canonical(&user_message(&format!("a-{index}"), &format!("A {index}")))
+            .unwrap();
+    }
+    let cut_a80 = store_a.read_lineage_cut(SurfaceRevision::new(80)).unwrap();
+    SqliteConversationStore::create_fork(&path, &conv_b, &cut_a80, 80).unwrap();
+
+    let store_b = SqliteConversationStore::open(conv_b.clone(), &path).unwrap();
+    for index in 81..=85 {
+        store_b
+            .append_canonical(&user_message(&format!("b-{index}"), &format!("B {index}")))
+            .unwrap();
+    }
+    let branch_source_cut = store_b.read_lineage_cut(SurfaceRevision::new(85)).unwrap();
+    SqliteConversationStore::create_fork(&path, &conv_c, &branch_source_cut, 30).unwrap();
+    SqliteConversationStore::create_fork(&path, &conv_d, &branch_source_cut, 85).unwrap();
+
+    let store_d = SqliteConversationStore::open(conv_d.clone(), &path).unwrap();
+    store_d
+        .append_canonical(&user_message("d-only", "sibling D"))
+        .unwrap();
+
+    let store_c = SqliteConversationStore::open(conv_c.clone(), &path).unwrap();
+    let scope_c = store_c.capture_history_scope().unwrap();
+    assert_eq!(scope_c.segments.len(), 3);
+    assert_eq!(scope_c.segments[0].conversation_id, conv_a);
+    assert_eq!(scope_c.segments[1].conversation_id, conv_b);
+    assert_eq!(scope_c.segments[2].conversation_id, conv_c);
+    assert!(!scope_c.segments[0].is_local);
+    assert!(!scope_c.segments[1].is_local);
+    assert!(scope_c.segments[2].is_local);
+    assert_eq!(scope_c.segments[0].entry_through, 30);
+    assert_eq!(scope_c.segments[1].entry_through, 30);
+    assert_eq!(scope_c.readable_end_entry, 30);
+    assert_eq!(scope_c.readable_end_ordinal, 30);
+    assert_eq!(scope_c.segments[2].entry_through, 0);
+
+    let all_c = store_c
+        .read_history_range(&scope_c, None, None, None, 100)
+        .unwrap();
+    assert_eq!(all_c.records.len(), 30);
+    assert_eq!(
+        all_c.records.last().unwrap().message_id,
+        MessageId::new("a-30")
+    );
+    assert!(
+        all_c
+            .records
+            .iter()
+            .all(|record| record.source_conversation_id == conv_a)
+    );
+
+    let items = store_c
+        .read_history_items(
+            &scope_c,
+            &[
+                MessageId::new("a-30"),
+                MessageId::new("a-31"),
+                MessageId::new("b-81"),
+                MessageId::new("d-only"),
+            ],
+            5,
+        )
+        .unwrap();
+    let item_ids: Vec<&str> = items
+        .iter()
+        .map(|record| record.message_id.as_str())
+        .collect();
+    assert_eq!(
+        item_ids,
+        vec!["a-25", "a-26", "a-27", "a-28", "a-29", "a-30"]
+    );
+
+    let clamped = store_c
+        .read_history_items(&scope_c, &[MessageId::new("a-1")], usize::MAX)
+        .unwrap();
+    assert_eq!(clamped.len(), 30);
+
+    assert!(
+        store_b
+            .read_history_range(&scope_c, None, None, None, 10)
+            .is_err()
+    );
+}
+
+#[test]
+fn tree_fork_with_zero_retained_and_inherited_context_reset() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let parent_id = ConversationId::generate();
+    let zero_fork_id = ConversationId::generate();
+    let context_fork_id = ConversationId::generate();
+
+    let parent = SqliteConversationStore::open(parent_id.clone(), &path).unwrap();
+    let status = MessageBlock::User(UserMessageBlock {
+        id: MessageId::new("status-codemode"),
+        content: vec![UserContentBlock::Text(TextBlock {
+            text: "code mode directory".into(),
+        })],
+        source: UserSource::Runtime,
+        kind: InboundKind::Context(ContextKind::AgentStatus(
+            AgentStatusGenerationMetadata::new(
+                Utc.with_ymd_and_hms(2026, 8, 27, 6, 0, 0).unwrap(),
+                vec![AgentStatusModuleId::CodeMode],
+            )
+            .unwrap(),
+        )),
+        timestamp: None,
+    });
+    parent.initialize(&[status]).unwrap();
+    let cut = parent.read_lineage_cut(SurfaceRevision::new(1)).unwrap();
+
+    SqliteConversationStore::create_fork(&path, &zero_fork_id, &cut, 0).unwrap();
+    let zero_fork = SqliteConversationStore::open(zero_fork_id.clone(), &path).unwrap();
+    let scope = zero_fork.capture_history_scope().unwrap();
+    assert_eq!(scope.segments[0].entry_through, 0);
+    assert_eq!(scope.segments[1].entry_through, 0);
+    assert_eq!(scope.readable_end_entry, 0);
+    assert_eq!(scope.readable_end_ordinal, 0);
+    assert_eq!(
+        zero_fork
+            .read_history_range(&scope, None, None, None, 10)
+            .unwrap()
+            .records,
+        []
+    );
+    assert_eq!(
+        zero_fork
+            .read_history_items(&scope, &[MessageId::new("status-codemode")], 2)
+            .unwrap(),
+        []
+    );
+
+    zero_fork
+        .append_canonical(&user_message("local-1", "only local"))
+        .unwrap();
+    let after_append = zero_fork.capture_history_scope().unwrap();
+    assert_eq!(after_append.readable_end_ordinal, 1);
+    let rows = zero_fork
+        .read_history_range(&after_append, None, None, None, 10)
+        .unwrap();
+    assert_eq!(rows.records.len(), 1);
+    assert_eq!(rows.records[0].source_conversation_id, zero_fork_id);
+    assert_eq!(rows.records[0].message_id, MessageId::new("local-1"));
+
+    SqliteConversationStore::create_fork(&path, &context_fork_id, &cut, 1).unwrap();
+    let context_fork = SqliteConversationStore::open(context_fork_id, &path).unwrap();
+    let parent_scope = parent.capture_history_scope().unwrap();
+    let parent_row = parent
+        .read_history_range(&parent_scope, None, None, None, 10)
+        .unwrap()
+        .records
+        .remove(0);
+    let fork_scope = context_fork.capture_history_scope().unwrap();
+    let fork_row = context_fork
+        .read_history_range(&fork_scope, None, None, None, 10)
+        .unwrap()
+        .records
+        .remove(0);
+    let MessageBlock::User(parent_user) = parent_row.message else {
+        panic!("expected user message");
+    };
+    let MessageBlock::User(fork_user) = fork_row.message else {
+        panic!("expected user message");
+    };
+    assert!(matches!(
+        parent_user.kind,
+        InboundKind::Context(ContextKind::AgentStatus(_))
+    ));
+    assert!(matches!(
+        fork_user.kind,
+        InboundKind::Context(ContextKind::NativeEnvironment)
+    ));
+}
+
+fn build_fork_local_checkpoint(fork: &SqliteConversationStore, id: &str) -> CheckpointCandidate {
+    let fork_head = fork.compaction_resource_cut().unwrap();
+    let canonical = fork.load_canonical().unwrap();
+    let summary = CheckpointItem {
+        message: CheckpointMessage::Derived(Box::new(DerivedModelMessage {
+            message: ProjectedMessage::User {
+                content: vec![UserContentBlock::Text(TextBlock {
+                    text: "fork local summary".into(),
+                })],
+                source: UserSource::Runtime,
+                kind: ProjectedUserKind::Message,
+                timestamp: None,
+            },
+            sources: canonical
+                .iter()
+                .take(3)
+                .map(|message| CanonicalMessageRef::of(fork.conversation_id(), message))
+                .collect(),
+            checkpoint_sources: [].into(),
+            transformations: vec![SemanticTransformation::Summary],
+        })),
+        call_sources: Vec::new(),
+        result_call: None,
+    };
+    let tail = canonical.into_iter().skip(3).map(|message| CheckpointItem {
+        message: CheckpointMessage::Original(CanonicalMessageRef::of(
+            fork.conversation_id(),
+            &message,
+        )),
+        call_sources: Vec::new(),
+        result_call: None,
+    });
+    CheckpointCandidate {
+        checkpoint_id: CheckpointId::new(id),
+        expected_head: None,
+        read_cut: fork_head.clone(),
+        base_frontier: fork_head.ledger,
+        items: std::iter::once(summary)
+            .chain(tail)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap(),
+        prefix_coverage: None,
+        summary_metadata: None,
+        summary_generation: None,
+    }
+}
+
+#[test]
+fn tree_fork_inherits_parent_checkpoint_and_supports_local_checkpoint() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let parent_id = ConversationId::generate();
+    let fork_id = ConversationId::generate();
+
+    let parent = SqliteConversationStore::open(parent_id, &path).unwrap();
+    parent
+        .initialize(&[
+            user_message("m1", "one"),
+            assistant_message("m2", "two"),
+            user_message("m3", "three"),
+            assistant_message("m4", "four"),
+        ])
+        .unwrap();
+    let cp1 = checkpoint_fixture(&parent, "cp-parent-1", 2, "parent summary 1");
+    parent
+        .commit_projection(checkpoint_commit_fixture(&parent, cp1, None))
+        .unwrap();
+    let cut = parent.read_lineage_cut(SurfaceRevision::new(4)).unwrap();
+    SqliteConversationStore::create_fork(&path, &fork_id, &cut, 4).unwrap();
+
+    parent
+        .append_canonical(&user_message("m5", "five"))
+        .unwrap();
+    let cp2 = checkpoint_fixture(&parent, "cp-parent-2", 2, "parent summary 2");
+    parent
+        .commit_projection(checkpoint_commit_fixture(&parent, cp2, None))
+        .unwrap();
+
+    let fork = SqliteConversationStore::open(fork_id, &path).unwrap();
+    let inherited_scope = fork.capture_history_scope().unwrap();
+    assert_eq!(
+        inherited_scope.checkpoint_id,
+        Some(CheckpointId::new("cp-parent-1"))
+    );
+    assert_eq!(inherited_scope.retired_before_ordinal(), Some(3));
+    assert_eq!(inherited_scope.readable_end_ordinal, 4);
+    let inherited_tail = fork.read_history_tail(&inherited_scope, 10).unwrap();
+    assert_eq!(inherited_tail.status, RetiredTailStatus::Available);
+    assert_eq!(
+        inherited_tail
+            .records
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m1", "m2"]
+    );
+
+    fork.append_canonical(&user_message("f5", "fork five"))
+        .unwrap();
+    let fork_local_cp = build_fork_local_checkpoint(&fork, "cp-fork-local");
+    fork.commit_projection(checkpoint_commit_fixture(&fork, fork_local_cp, None))
+        .unwrap();
+    let local_scope = fork.capture_history_scope().unwrap();
+    assert_eq!(
+        local_scope.checkpoint_id,
+        Some(CheckpointId::new("cp-fork-local"))
+    );
+    assert_eq!(local_scope.retired_before_ordinal(), Some(4));
+    let local_tail = fork.read_history_tail(&local_scope, 10).unwrap();
+    assert_eq!(
+        local_tail
+            .records
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m1", "m2", "m3"]
+    );
+}
+
+#[test]
+fn concurrent_appends_do_not_alter_captured_scope_reads() {
+    let store = store();
+    store
+        .initialize(&[
+            user_message("m1", "one"),
+            assistant_message("m2", "two"),
+            user_message("m3", "three"),
+        ])
+        .unwrap();
+    let cp = checkpoint_fixture(&store, "cp-cut", 1, "summary");
+    store
+        .commit_projection(checkpoint_commit_fixture(&store, cp, None))
+        .unwrap();
+
+    let scope = store.capture_history_scope().unwrap();
+    assert_eq!(scope.readable_end_ordinal, 3);
+
+    store.append_canonical(&user_message("m4", "four")).unwrap();
+    store
+        .append_canonical(&assistant_message("m5", "five"))
+        .unwrap();
+    let cp2 = checkpoint_fixture(&store, "cp-later", 2, "later summary");
+    store
+        .commit_projection(checkpoint_commit_fixture(&store, cp2, None))
+        .unwrap();
+
+    let items = store
+        .read_history_items(&scope, &[MessageId::new("m3"), MessageId::new("m4")], 2)
+        .unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m1", "m2", "m3"]
+    );
+
+    let page1 = store
+        .read_history_range(&scope, None, None, None, 2)
+        .unwrap();
+    assert!(page1.has_more);
+    assert_eq!(page1.next_after_ordinal, Some(2));
+    let page2 = store
+        .read_history_range(&scope, None, None, page1.next_after_ordinal, 2)
+        .unwrap();
+    assert!(!page2.has_more);
+    assert_eq!(page2.next_after_ordinal, None);
+    assert_eq!(
+        page2
+            .records
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m3"]
+    );
+
+    let tail = store.read_history_tail(&scope, 10).unwrap();
+    assert_eq!(tail.status, RetiredTailStatus::Available);
+    assert_eq!(
+        tail.records
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m1"]
+    );
+}
+
+fn append_cancelled_gap(store: &SqliteConversationStore, event_id: &str, attempt: &str) {
+    store
+        .append_event(envelope(
+            store.conversation_id(),
+            event_id,
+            None,
+            RuntimeEvent::AttemptCancelled {
+                attempt_id: AttemptId::new(attempt),
+                reason: rustx_types::runtime::types::CancellationReason::UserRequested,
+            },
+        ))
+        .unwrap();
+}
+
+#[test]
+fn scan_physical_messages_handles_indirect_results_gaps_rewind_budgets_and_code_mode() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let parent_id = ConversationId::generate();
+    let parent = SqliteConversationStore::open(parent_id, &path).unwrap();
+    parent.initialize(&[]).unwrap();
+    let (_, assistant_id, result_id, _) = append_code_mode_turn_with_children(
+        &parent,
+        "cm1",
+        "indirect code mode payload",
+        &["mcp-zeta", "mcp-alpha", "mcp-zeta"],
+    );
+    let tool_pos: Option<i64> = parent
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT tool_result_position FROM entries WHERE message_id = ?1",
+            [result_id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(tool_pos.is_some());
+    append_cancelled_gap(&parent, "gap-1", "gap-attempt-1");
+    append_cancelled_gap(&parent, "gap-2", "gap-attempt-2");
+
+    let full = parent.scan_physical_messages(0, 100, 1024 * 1024).unwrap();
+    assert!(!full.rewound);
+    assert!(!full.has_more);
+    assert_eq!(full.examined_through, full.physical_frontier);
+    assert_eq!(full.records.len(), 2);
+    assert_eq!(full.records[0].message_id, assistant_id);
+    assert_eq!(full.records[1].message_id, result_id);
+    let expected_children = BTreeMap::from([(
+        ContentBlockIndex::new(0),
+        vec![ToolId::new("mcp-alpha"), ToolId::new("mcp-zeta")],
+    )]);
+    assert_eq!(
+        full.records[0].programmatic_child_tool_ids,
+        expected_children
+    );
+    assert_eq!(
+        full.records[1].programmatic_child_tool_ids,
+        expected_children
+    );
+    let MessageBlock::Tool(tool_block) = &full.records[1].message else {
+        panic!("expected tool message");
+    };
+    assert!(matches!(
+        tool_block.result.content.first(),
+        Some(ToolResultContent::Text(text)) if text.text == "indirect code mode payload"
+    ));
+
+    let rewound = parent
+        .scan_physical_messages(full.physical_frontier + 1, 10, 1024)
+        .unwrap();
+    assert!(rewound.rewound);
+    assert!(!rewound.has_more);
+    assert_eq!(rewound.examined_through, full.physical_frontier);
+    assert_eq!(rewound.records, []);
+    let rewound_max = parent.scan_physical_messages(u64::MAX, 10, 1024).unwrap();
+    assert!(rewound_max.rewound);
+    assert_eq!(rewound_max.examined_through, full.physical_frontier);
+
+    let gap_scan = parent
+        .scan_physical_messages(full.records[1].entry_id, 10, 1024)
+        .unwrap();
+    assert!(!gap_scan.rewound);
+    assert!(!gap_scan.has_more);
+    assert_eq!(gap_scan.records, []);
+    assert_eq!(gap_scan.examined_through, full.physical_frontier);
+
+    let tiny_budget = parent.scan_physical_messages(0, 100, 1).unwrap();
+    assert_eq!(tiny_budget.records.len(), 1);
+    assert_eq!(tiny_budget.records[0].message_id, assistant_id);
+    assert!(tiny_budget.has_more);
+    let next_after_tiny = parent
+        .scan_physical_messages(tiny_budget.examined_through, 100, 1)
+        .unwrap();
+    assert_eq!(next_after_tiny.records.len(), 1);
+    assert_eq!(next_after_tiny.records[0].message_id, result_id);
+
+    let one_entry = parent.scan_physical_messages(0, 1, 1024 * 1024).unwrap();
+    assert!(one_entry.has_more);
+    assert_eq!(one_entry.examined_through, 1);
+}
+
+#[test]
+fn scan_physical_messages_excludes_inherited_rows_on_tree_fork() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let parent_id = ConversationId::generate();
+    let fork_id = ConversationId::generate();
+    let parent = SqliteConversationStore::open(parent_id, &path).unwrap();
+    parent
+        .initialize(&[
+            user_message("p1", "parent 1"),
+            user_message("p2", "parent 2"),
+        ])
+        .unwrap();
+    let cut = parent.read_lineage_cut(SurfaceRevision::new(2)).unwrap();
+    SqliteConversationStore::create_fork(&path, &fork_id, &cut, 2).unwrap();
+
+    let fork = SqliteConversationStore::open(fork_id.clone(), &path).unwrap();
+    let fork_empty = fork.scan_physical_messages(0, 100, 1024 * 1024).unwrap();
+    assert_eq!(fork_empty.records, []);
+    assert_eq!(fork_empty.physical_frontier, 0);
+    assert!(!fork_empty.has_more);
+
+    fork.append_canonical(&user_message("fork-msg", "owned by fork"))
+        .unwrap();
+    let fork_scan = fork.scan_physical_messages(0, 100, 1024 * 1024).unwrap();
+    assert_eq!(fork_scan.records.len(), 1);
+    assert_eq!(fork_scan.records[0].source_conversation_id, fork_id);
+    assert_eq!(fork_scan.records[0].message_id, MessageId::new("fork-msg"));
+    assert_eq!(fork_scan.records[0].message_ordinal, 3);
+}
+
+#[test]
+fn physical_conversation_lineages_and_reader_include_retired_ancestors() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let root_id = ConversationId::generate();
+    let fork_id = ConversationId::generate();
+    let zero_fork_id = ConversationId::generate();
+
+    let root = SqliteConversationStore::open(root_id.clone(), &path).unwrap();
+    root.initialize(&[user_message("r1", "root 1"), user_message("r2", "root 2")])
+        .unwrap();
+    let cut = root.read_lineage_cut(SurfaceRevision::new(2)).unwrap();
+    SqliteConversationStore::create_fork(&path, &fork_id, &cut, 1).unwrap();
+    SqliteConversationStore::create_fork(&path, &zero_fork_id, &cut, 0).unwrap();
+
+    let fork = SqliteConversationStore::open(fork_id.clone(), &path).unwrap();
+    fork.append_canonical(&user_message("f1", "fork 1"))
+        .unwrap();
+    drop(fork);
+    drop(root);
+
+    SqliteConversationStore::retire_unowned_conversation(&path, &root_id).unwrap();
+
+    let lineages = SqliteConversationStore::physical_conversation_lineages(&path).unwrap();
+    assert_eq!(lineages.len(), 3);
+
+    assert_eq!(lineages[0].conversation_id, root_id);
+    assert_eq!(lineages[0].parent_conversation_id, None);
+    assert_eq!(lineages[0].parent_through_entry, None);
+    assert!(lineages[0].retired);
+    assert_eq!(lineages[0].physical_entry_frontier, 2);
+
+    assert_eq!(lineages[1].conversation_id, fork_id);
+    assert_eq!(lineages[1].parent_conversation_id, Some(root_id.clone()));
+    assert_eq!(lineages[1].parent_through_entry, Some(1));
+    assert!(!lineages[1].retired);
+    assert_eq!(lineages[1].physical_entry_frontier, 3);
+
+    assert_eq!(lineages[2].conversation_id, zero_fork_id);
+    assert_eq!(lineages[2].parent_conversation_id, Some(root_id.clone()));
+    assert_eq!(lineages[2].parent_through_entry, Some(0));
+    assert!(!lineages[2].retired);
+    assert_eq!(lineages[2].physical_entry_frontier, 0);
+
+    let reader = SqliteConversationStore::open_physical_reader(root_id.clone(), &path).unwrap();
+    let scanned = reader.scan_physical_messages(0, 10, 1024 * 1024).unwrap();
+    assert_eq!(scanned.records.len(), 2);
+    assert_eq!(scanned.records[0].message_id, MessageId::new("r1"));
+    assert_eq!(scanned.records[1].message_id, MessageId::new("r2"));
+}
+
+#[test]
+fn tampered_indirect_tool_result_fails_verification() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let (_, _, result_id, _) =
+        append_code_mode_turn_with_children(&store, "tamper", "original", &["mcp-a"]);
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE entries SET record = json_set(record, '$.tool_result.digest', ?) WHERE message_id = ?2",
+            rusqlite::params!["0".repeat(64), result_id.as_str()],
+        )
+        .unwrap();
+    let scope = store.capture_history_scope().unwrap();
+    assert!(
+        store
+            .read_history_range(&scope, None, None, None, 10)
+            .is_err()
+    );
+    assert!(store.scan_physical_messages(0, 10, 1024 * 1024).is_err());
+}
+
+#[test]
+fn scan_physical_messages_through_clamps_frontier_and_reports_bytes_and_truncation() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let conv_id = ConversationId::generate();
+    let store = SqliteConversationStore::open(conv_id, &path).unwrap();
+    store
+        .initialize(&[
+            user_message("m1", "first payload"),
+            user_message("m2", "second payload"),
+        ])
+        .unwrap();
+    append_cancelled_gap(&store, "gap-mid", "gap-mid-attempt");
+    store
+        .append_canonical(&user_message("m3", "third payload"))
+        .unwrap();
+    store
+        .append_canonical(&user_message("m4", "fourth payload"))
+        .unwrap();
+
+    let clamped = store
+        .scan_physical_messages_through(0, Some(2), 10, 1024 * 1024)
+        .unwrap();
+    assert!(!clamped.rewound);
+    assert!(!clamped.has_more);
+    assert!(!clamped.truncated_by_bytes);
+    assert_eq!(clamped.examined_through, 2);
+    assert_eq!(clamped.entries_examined, 2);
+    assert!(clamped.physical_frontier >= 5);
+    assert!(clamped.bytes_scanned > 0);
+    assert_eq!(
+        clamped
+            .records
+            .iter()
+            .map(|r| r.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m1", "m2"]
+    );
+
+    let already_at_cutoff = store
+        .scan_physical_messages_through(2, Some(2), 10, 1024 * 1024)
+        .unwrap();
+    assert!(!already_at_cutoff.rewound);
+    assert!(!already_at_cutoff.has_more);
+    assert_eq!(already_at_cutoff.records, []);
+    assert_eq!(already_at_cutoff.bytes_scanned, 0);
+
+    let rewound = store
+        .scan_physical_messages_through(clamped.physical_frontier + 1, Some(2), 10, 1024 * 1024)
+        .unwrap();
+    assert!(rewound.rewound);
+    assert!(!rewound.has_more);
+    assert_eq!(rewound.bytes_scanned, 0);
+
+    let byte_capped = store
+        .scan_physical_messages_through(0, None, 10, 1)
+        .unwrap();
+    assert_eq!(byte_capped.records.len(), 1);
+    assert!(byte_capped.truncated_by_bytes);
+    assert!(byte_capped.bytes_scanned > 1);
+    assert!(byte_capped.has_more);
+}
+
+#[test]
+fn clip_readable_end_ordinal_restricts_uncompacted_and_prefix_scopes() {
+    let uncompacted = store();
+    uncompacted
+        .initialize(&[
+            user_message("u1", "one"),
+            user_message("u2", "two"),
+            user_message("u3", "three"),
+        ])
+        .unwrap();
+    let base = uncompacted.capture_history_scope().unwrap();
+    assert_eq!(base.readable_end_ordinal, 3);
+    let clipped = base.clip_readable_end_ordinal(2);
+    assert_eq!(clipped.readable_end_ordinal, 2);
+    assert!(clipped.is_ordinal_in_scope(1));
+    assert!(clipped.is_ordinal_in_scope(2));
+    assert!(!clipped.is_ordinal_in_scope(3));
+    assert!(clipped.is_ordinal_active(2));
+    assert!(!clipped.is_ordinal_active(3));
+    assert!(!clipped.is_ordinal_retired(2));
+    assert!(!clipped.is_ordinal_retired(3));
+    assert!(!clipped.has_retired_messages());
+    assert_eq!(
+        clipped.clip_readable_end_ordinal(10).readable_end_ordinal,
+        2
+    );
+
+    let zero_uncompacted = base.clip_readable_end_ordinal(0);
+    assert_eq!(zero_uncompacted.readable_end_ordinal, 0);
+    assert!(!zero_uncompacted.is_ordinal_in_scope(1));
+    assert!(!zero_uncompacted.is_ordinal_active(1));
+    assert!(!zero_uncompacted.is_ordinal_retired(1));
+    assert!(!zero_uncompacted.has_retired_messages());
+    assert_eq!(
+        uncompacted
+            .read_history_tail(&zero_uncompacted, 5)
+            .unwrap()
+            .status,
+        RetiredTailStatus::NoCompaction
+    );
+
+    let prefix = store();
+    prefix
+        .initialize(&[
+            user_message("p1", "one"),
+            user_message("p2", "two"),
+            user_message("p3", "three"),
+        ])
+        .unwrap();
+    commit_non_contiguous_checkpoint(&prefix, "cp-prefix", 0, 0..3, "summary");
+    prefix
+        .append_canonical(&user_message("p4", "four"))
+        .unwrap();
+    let prefix_scope = prefix.capture_history_scope().unwrap();
+    assert!(matches!(
+        prefix_scope.retirement,
+        CompactionRetirement::Compacted {
+            retired_partition: RetiredPartition::ContinuousPrefix {
+                retired_before_ordinal: 4
+            },
+            ..
+        }
+    ));
+
+    let prefix_clipped = prefix_scope.clip_readable_end_ordinal(2);
+    assert!(prefix_clipped.has_retired_messages());
+    assert!(prefix_clipped.is_ordinal_retired(2));
+    assert!(!prefix_clipped.is_ordinal_retired(3));
+    assert!(!prefix_clipped.is_ordinal_active(3));
+    let prefix_tail = prefix.read_history_tail(&prefix_clipped, 10).unwrap();
+    assert_eq!(prefix_tail.status, RetiredTailStatus::Available);
+    assert_eq!(
+        prefix_tail
+            .records
+            .iter()
+            .map(|r| r.message_ordinal)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+
+    let prefix_zero = prefix_scope.clip_readable_end_ordinal(0);
+    assert!(!prefix_zero.has_retired_messages());
+    let prefix_zero_tail = prefix.read_history_tail(&prefix_zero, 10).unwrap();
+    assert_eq!(prefix_zero_tail.status, RetiredTailStatus::EmptyRetiredSet);
+    assert_eq!(prefix_zero_tail.records.len(), 0);
+}
+
+#[test]
+fn clip_readable_end_ordinal_restricts_non_contiguous_scope_and_tail() {
+    let non_contig = store();
+    non_contig
+        .initialize(&[
+            user_message("n1", "one"),
+            user_message("n2", "two"),
+            user_message("n3", "three"),
+            user_message("n4", "four"),
+        ])
+        .unwrap();
+    commit_non_contiguous_checkpoint(&non_contig, "cp-nc", 1, 1..3, "summary");
+    let nc_scope = non_contig.capture_history_scope().unwrap();
+    assert!(matches!(
+        nc_scope.retirement,
+        CompactionRetirement::Compacted {
+            retired_partition: RetiredPartition::NonContiguous { .. },
+            ..
+        }
+    ));
+
+    let nc_only_active = nc_scope.clip_readable_end_ordinal(1);
+    assert!(nc_only_active.is_ordinal_active(1));
+    assert!(!nc_only_active.is_ordinal_retired(2));
+    assert!(!nc_only_active.has_retired_messages());
+    let nc_active_tail = non_contig.read_history_tail(&nc_only_active, 10).unwrap();
+    assert_eq!(nc_active_tail.status, RetiredTailStatus::EmptyRetiredSet);
+    assert_eq!(nc_active_tail.records.len(), 0);
+
+    let nc_mid = nc_scope.clip_readable_end_ordinal(2);
+    assert!(nc_mid.has_retired_messages());
+    assert!(nc_mid.is_ordinal_active(1));
+    assert!(nc_mid.is_ordinal_retired(2));
+    assert!(!nc_mid.is_ordinal_retired(3));
+    let nc_mid_tail = non_contig.read_history_tail(&nc_mid, 10).unwrap();
+    assert_eq!(nc_mid_tail.status, RetiredTailStatus::Available);
+    assert_eq!(
+        nc_mid_tail
+            .records
+            .iter()
+            .map(|r| r.message_ordinal)
+            .collect::<Vec<_>>(),
+        vec![2]
+    );
+
+    let nc_zero = nc_scope.clip_readable_end_ordinal(0);
+    assert!(!nc_zero.has_retired_messages());
+    let nc_zero_tail = non_contig.read_history_tail(&nc_zero, 10).unwrap();
+    assert_eq!(nc_zero_tail.status, RetiredTailStatus::EmptyRetiredSet);
+    assert_eq!(nc_zero_tail.records.len(), 0);
+}
+
+#[test]
+fn resolve_history_ordinals_enforces_lineage_and_readable_bounds() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("fork-ordinals.sqlite");
+    let root_id = ConversationId::generate();
+    let fork_id = ConversationId::generate();
+    let sibling_id = ConversationId::generate();
+
+    let root = SqliteConversationStore::open(root_id.clone(), &path).unwrap();
+    root.initialize(&[
+        user_message("a1", "ancestor 1"),
+        user_message("a2", "ancestor 2"),
+    ])
+    .unwrap();
+    let cut = root.read_lineage_cut(SurfaceRevision::new(2)).unwrap();
+    SqliteConversationStore::create_fork(&path, &fork_id, &cut, 1).unwrap();
+    SqliteConversationStore::create_fork(&path, &sibling_id, &cut, 2).unwrap();
+    root.append_canonical(&user_message("a3", "future ancestor"))
+        .unwrap();
+
+    let sibling = SqliteConversationStore::open(sibling_id, &path).unwrap();
+    sibling
+        .append_canonical(&user_message("s1", "sibling message"))
+        .unwrap();
+
+    let fork = SqliteConversationStore::open(fork_id, &path).unwrap();
+    fork.append_canonical(&user_message("f1", "fork 1"))
+        .unwrap();
+    let scope = fork.capture_history_scope().unwrap();
+    fork.append_canonical(&user_message("f2", "fork future"))
+        .unwrap();
+
+    let resolved = fork
+        .resolve_history_ordinals(
+            &scope,
+            &[
+                MessageId::new("a1"),
+                MessageId::new("a1"),
+                MessageId::new("a2"),
+                MessageId::new("a3"),
+                MessageId::new("s1"),
+                MessageId::new("f1"),
+                MessageId::new("f2"),
+                MessageId::new("missing"),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        resolved,
+        BTreeMap::from([(MessageId::new("a1"), 1), (MessageId::new("f1"), 2)])
+    );
+
+    let clipped = scope.clip_readable_end_ordinal(1);
+    let clipped_resolved = fork
+        .resolve_history_ordinals(&clipped, &[MessageId::new("a1"), MessageId::new("f1")])
+        .unwrap();
+    assert_eq!(
+        clipped_resolved,
+        BTreeMap::from([(MessageId::new("a1"), 1)])
+    );
+
+    let zero_resolved = fork
+        .resolve_history_ordinals(&scope.clip_readable_end_ordinal(0), &[MessageId::new("a1")])
+        .unwrap();
+    assert!(zero_resolved.is_empty());
+
+    assert!(
+        fork.resolve_history_ordinals(&scope, &[])
+            .unwrap()
+            .is_empty()
+    );
+
+    let root_scope = root.capture_history_scope().unwrap();
+    assert!(
+        fork.resolve_history_ordinals(&root_scope, &[MessageId::new("a1")])
+            .is_err()
+    );
+}

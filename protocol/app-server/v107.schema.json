@@ -10226,6 +10226,36 @@
         {
           "type": "object",
           "properties": {
+            "hits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MessageSearchHit"
+              }
+            },
+            "next_cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "indexing": {
+              "type": "boolean"
+            },
+            "type": {
+              "type": "string",
+              "const": "session_search_messages"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "hits",
+            "indexing"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "status": {
               "anyOf": [
                 {
@@ -13149,6 +13179,121 @@
         }
       ]
     },
+    "MessageSearchHit": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "source_conversation_id": {
+          "$ref": "#/$defs/ConversationId"
+        },
+        "message_id": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "ordinal": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "node_id": {
+          "$ref": "#/$defs/SessionNodeId"
+        },
+        "conversation_id": {
+          "$ref": "#/$defs/ConversationId"
+        },
+        "anchor_message_id": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "tool_occurrence": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "role": {
+          "$ref": "#/$defs/SearchMessageRole"
+        },
+        "timestamp": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "title": {
+          "type": "string"
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "snippet": {
+          "type": "string"
+        },
+        "highlights": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MessageSearchHighlight"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "source_conversation_id",
+        "message_id",
+        "ordinal",
+        "node_id",
+        "conversation_id",
+        "anchor_message_id",
+        "role",
+        "timestamp",
+        "title",
+        "workspace",
+        "snippet",
+        "highlights"
+      ]
+    },
+    "SessionId": {
+      "type": "string",
+      "pattern": "^ses_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "SessionNodeId": {
+      "type": "string",
+      "pattern": "^node_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "SearchMessageRole": {
+      "description": "Canonical role of an indexed conversation message.",
+      "type": "string",
+      "enum": [
+        "user",
+        "assistant",
+        "tool"
+      ]
+    },
+    "MessageSearchHighlight": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "end": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ]
+    },
     "PeerStatus": {
       "type": "object",
       "properties": {
@@ -13216,10 +13361,6 @@
         "start",
         "reply"
       ]
-    },
-    "SessionId": {
-      "type": "string",
-      "pattern": "^ses_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     },
     "PeerReceipt": {
       "type": "object",
@@ -14887,10 +15028,6 @@
         "status",
         "statusRevision"
       ]
-    },
-    "SessionNodeId": {
-      "type": "string",
-      "pattern": "^node_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     },
     "ThreadStatus": {
       "oneOf": [
@@ -44442,6 +44579,22 @@
           "properties": {
             "method": {
               "type": "string",
+              "const": "session/searchMessages"
+            },
+            "params": {
+              "$ref": "#/$defs/SessionSearchMessagesParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
               "const": "session/list"
             },
             "params": {
@@ -49672,6 +49825,37 @@
           "type": "object",
           "additionalProperties": false
         }
+      ]
+    },
+    "SessionSearchMessagesParams": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "include_tools": {
+          "type": "boolean",
+          "default": false
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "query"
       ]
     },
     "DynamicTools": {

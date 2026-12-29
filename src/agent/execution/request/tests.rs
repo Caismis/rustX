@@ -250,7 +250,7 @@ async fn native_summary_case(count: usize, reject: Option<&str>) {
         FakeStep::Emit(ModelEvent::Started),
         FakeStep::Emit(ModelEvent::TextDelta {
             block_index: ContentBlockIndex::new(0),
-            text: r#"{"goal":"continue","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[]}"#.into(),
+            text: r#"{"goal":"continue","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[],"retrieval_cues":[]}"#.into(),
         }),
         FakeStep::Emit(ModelEvent::Completed { finish_reason: ModelFinishReason::Stop, usage: None }),
     ]]);
@@ -402,6 +402,7 @@ fn verify_native_manifest(
             let mut rendered = String::new();
             crate::context::summarizer::append_summary_message(
                 &message.clone().into(),
+                Some(u32::try_from(index + 1).unwrap()),
                 &mut rendered,
             );
             AuxiliarySourceRange {
@@ -1138,7 +1139,7 @@ async fn accepted_chunk_is_published_live_before_later_cancellation() {
         &[],
         Some("answer"),
     )]));
-    let summary_json = r#"{"goal":"continue","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[]}"#;
+    let summary_json = r#"{"goal":"continue","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[],"retrieval_cues":[]}"#;
     let summary_model = fake_model(vec![
         vec![
             FakeStep::Emit(ModelEvent::Started),

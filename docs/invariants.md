@@ -3365,7 +3365,7 @@ Runtime Client snapshot identity is never a configuration invalidation signal.
 Ordinary streaming Runtime Client deltas cause no Session-configuration RPC.
 ```
 
-See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v106).
+See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v107).
 
 Session/Node/Conversation/ToolExecution identities are typed UUIDv7, allocated with
 collision/no-overwrite checks. Semantic order uses explicit metadata. The fixed
@@ -8587,3 +8587,133 @@ workspace identity and batch UUID. Fork publication holds source access and
 atomically installs fresh destination receipts. Private native recovery never
 removes workspace files. Exclusive creation must succeed before the catalog
 grants cleanup authority. Only readiness grants receipt authority.
+
+## Conversation search index invariants (#762)
+
+- **Format and crate boundary.** Session format 4 and canonical write
+  transactions remain unchanged. `crates/rustx-durable` carries no FTS tables,
+  ranking logic, or model budgets.
+- **Canonical membership and integer bounds.** Active and retired membership
+  comes solely from `CheckpointMessage::Original` references in the head
+  checkpoint plus the post-frontier tail. When a fork has no local head
+  checkpoint, the store reads the last inherited fork projection.
+  Non-contiguous retirement uses `RetiredPartition::NonContiguous` with explicit
+  `active_through_base` ordinals. Code never compares logical
+  `PrefixCoverage.retired_through` with physical `entries.id` values or
+  `message_ordinal`. Both `seq_to_i64` in `crates/rustx-durable` and `to_i64` in
+  `src/local_runtime/search/store.rs` reject values above `i64::MAX` instead of
+  writing unrepresentable unsigned sentinels to SQLite.
+- **Extraction allowlist and tool anchors.** `extract_documents` indexes visible
+  user text, uploaded file names, assistant text and refusals, and allowlisted
+  tool-call and tool-result metadata. It excludes
+  `AssistantContentBlock::Reasoning`, `InboundKind::Context`,
+  `UserContentBlock::RuntimeArchive`, images, raw command output, and
+  unreviewed tool fields. Unknown and MCP tools keep only `call.name`. Tool
+  metadata and status summaries pass through `redact_secrets`, which redacts
+  credential headers, key-value secrets, URL userinfo, and known token
+  prefixes. Metadata caps at 512 characters and status summaries cap at 256
+  characters. Direct `conversation_read` and `conversation_search` calls and
+  results are excluded, along with Code Mode calls and results that have
+  programmatic recall children or mention recall, so retrieval feedback cannot
+  re-enter the index. For tool results, `message_id` identifies the tool
+  message, `anchor_message_id` identifies the owning assistant message, and
+  `tool_occurrence` stores the per-block `ToolOccurrenceAnchor`.
+- **Safe queries, CJK phrases, and pre-pagination counts.** `compile_query`
+  sanitizes NUL bytes and internal sentinels, enforces `MAX_QUERY_BYTES` of
+  1,024 bytes and `MAX_QUERY_TERMS` of 32 terms, and compiles quoted phrases
+  bound as SQL parameters without exposing raw FTS5 `MATCH` syntax. `split_cjk`
+  keeps each CJK term intact with `TOKEN_BREAK`, which is `\u{001F}`, and
+  inserts `GAP_TOKEN`, which is `\u{E000}gap\u{E000}`, across punctuation or
+  whitespace gaps between CJK characters. Both `strict_match` and
+  `relaxed_match` reuse those intact phrases, and relaxed fallback uses
+  `RankingMode::StrictBm25`. Scope and `deleted_sessions` filters run before
+  deduplication, month bucketing, and pagination. `total_unique_messages` counts
+  distinct eligible messages before `LIMIT` and `OFFSET`.
+- **Atomic physical ingestion and rewind repair.** Each physical conversation
+  is compared against its own `physical_entry_frontier`. Catalog timestamps are
+  hints only. `apply_batch` commits `documents` rows, `documents_fts` trigger
+  updates from `documents_ai`, `documents_ad`, and `documents_au`, `cursors`,
+  and `revision` in one `IMMEDIATE` transaction. That transaction rechecks
+  `index_epoch`, `expected_generation`, `deleted_sessions` plus live catalog
+  state, and cursor continuity through `AlreadyCovered` and `GapRejected`. When
+  a source store rewinds past `examined_through`, `rewind_conversation` deletes
+  rows above `new_through`, increments `generation`, updates the cursor, and
+  bumps `revision` atomically.
+- **Deletion fencing and rebuild safety.** Deleting a Session installs a fence
+  with `fence_deleting_session` before catalog commit so live queries and
+  catch-up exclude it immediately. `CleanupWork` runs `purge_session`, or
+  `purge_session_if_present` when offline, to delete `documents`, `cursors`, and
+  `conversation_lineage` rows and insert a `deleted_sessions` tombstone before
+  `finish_delete`. Open or purge errors fail closed so incomplete cleanup
+  retries on restart. `rebuild_atomically` writes a fresh `index_epoch` UUID,
+  and `apply_batch` checks `SessionCatalog` liveness through
+  `CatalogLiveIndex` in addition to `deleted_sessions`, so deleted Sessions
+  cannot resurrect after a rebuild.
+- **Index recovery and read-only access.** `open_or_rebuild_with_timeout` replaces
+  `index.sqlite` only on `SearchError::IncompatibleFormat` or
+  `SearchError::IndexCorrupt`, never on `SearchError::TransientStorage` or
+  `SearchError::Unavailable`. Search never rewrites source Session stores to
+  repair index state. `session/list` never opens Session stores. Canonical
+  commits never block on search indexing. Read-only `search`,
+  `count_term_message_frequencies` for recall prechecks, `precheck_terms`, and
+  `resolve_source_hit` calls never create `index.sqlite`, take the writer lock,
+  or start backfill.
+
+## Conversation recall invariants (#763)
+
+- **Root-only, session-bound authority.** `AgentScope::OneShotChild` blocks
+  `conversation_read` and `conversation_search` with `RouteStatus::OutOfScope`.
+  `SessionSearchBackend` fixes `session_id` internally, and
+  `resolve_recall_authority` rejects missing or mismatched `conversation_id`
+  contexts.
+- **Current-turn exclusion.** Tool invocations clip `readable_end_ordinal` to
+  one below the earliest `current_turn_anchor_ids` ordinal and exclude
+  `excluded_message_ids` (active input wave and owning assistant message).
+  Current-turn text cannot match even when `include_active` is `true`.
+- **Direct reads and index catch-up.**
+  `conversation_read` reads `CanonicalStore` directly and never opens
+  `index.sqlite`. `conversation_search` caps first-page catch-up at 256
+  entries, 2 MiB, and 50 ms, and marks partial results `incomplete: true` with
+  a `conversation_read` hint.
+- **Strict-then-relaxed search and bound cursors.** The first page ranks strict
+  matches with a 30-day BM25 half-life. Incomplete indexes use `QueryPolicy::Strict`.
+  For complete indexes, `QueryPolicy::Relaxed` allows the same transaction to
+  retry with OR and unweighted BM25 only if strict matching finds nothing.
+  Range and search cursors bind `conversation_id`, `readable_end_ordinal`,
+  `segments_digest`, and `excluded_digest`. Search cursors also bind query,
+  filters, `scope`, `IndexRevision`, `relaxed`, `now_ms`, and `offset`.
+- **Output budgets and untrusted framing.** `conversation_read` caps JSON output
+  at 12,000 estimated tokens and spills tool bodies over 32,768 bytes to
+  artifacts. `conversation_search` caps JSON output at 3,000 estimated tokens.
+  Both tools omit reasoning blocks and runtime-only context and wrap output in
+  `UNTRUSTED_HISTORY_FRAMING`.
+- **Provenance-only compaction cues.** `ChunkPlan` tags only non-empty
+  canonical messages with `[#N]`. `render_with_provenance` drops unknown refs,
+  caps summaries at 12 cues, 4 keywords per cue, and 6 refs per cue, and emits
+  tool hints matching `SourceExposure`. Repeated compaction carries forward only
+  `refs:` IDs verified by `CanonicalStore::resolve_history_ordinals` at the
+  captured `LedgerFrontier`. `VerifiedPrefixCoverage` seals the summary digest
+  and `PrefixCoverage` unchanged.
+- **Automatic recall.** Prechecks run only
+  when both recall tools share `Direct` or `CodeMode` exposure, the clipped
+  scope has retired messages, and `extract_precheck_query` returns non-empty
+  terms. Prechecks neither call `catch_up_lineage` nor create `index.sqlite`.
+  Cancellation or the 50 ms deadline stops SQLite work via `InterruptHandle`.
+  Errors return `None`. The output contains at most 3 pointers, 120 characters
+  per excerpt, and 400 estimated tokens in total. The renderer escapes closing
+  `</conversation-recall-pointers>` tags. Only
+  `RequestOnlyModelContext::RuntimeFeedback` carries the pointers. They leave
+  `effective_system_prompt` and canonical history unchanged.
+
+## Cross-session message search
+
+- `session/list` stays metadata-only. `session/searchMessages` reads the local index
+  with strict BM25 ranking, stable time and identity tie-breaks, and opt-in tools.
+- Visibility and navigability constrain the SQL candidates before pagination.
+  Recheck the live catalog when resolving a result. A changed ordering revision
+  invalidates the cursor. Never append a fresh first page to stale results.
+- Source entry cutoffs decide whether an ancestor message opens on the active
+  branch. A tool hit retains the original identity and reveals its exact owning
+  assistant block. Neither search nor preview switches a branch or controls a turn.
+- A delayed read can update only its own current endpoint and navigation intent.
+  Dismissing a preview leaves live subscriptions, work in progress and drafts intact.

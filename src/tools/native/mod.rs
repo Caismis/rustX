@@ -40,6 +40,10 @@ pub(crate) use bash::{
     BACKGROUND_FIELDS, BashCaptureOwner, BashOutputLocator, PreparedBash, fixed_bash_input_schema,
     operation_at as bash_operation_at, project_bash, project_bash_definition, run_foreground_bash,
 };
+mod conversation_history;
+pub(crate) use conversation_history::CONVERSATION_HISTORY_TOOL_NAMES;
+mod conversation_read;
+mod conversation_search;
 mod edit;
 mod find;
 pub(crate) mod fleet;
@@ -179,6 +183,12 @@ pub(crate) fn definitions(
         ls::definition(policies.ls),
         grep::definition(policies.grep),
         bash::definition(policies.bash),
+        conversation_read::definition(ToolInvocationPolicy::new(
+            crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
+        )),
+        conversation_search::definition(ToolInvocationPolicy::new(
+            crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
+        )),
     ];
     definitions.extend(jobs::definitions());
     definitions.extend(schedule::definitions());
@@ -334,6 +344,12 @@ pub(crate) fn native_tool_registrations(
         ls::registration(policies.ls),
         grep::registration(policies.grep),
         bash::registration(policies.bash),
+        conversation_read::registration(ToolInvocationPolicy::new(
+            crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
+        )),
+        conversation_search::registration(ToolInvocationPolicy::new(
+            crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
+        )),
     ];
     registrations.extend(jobs::registrations(&background));
     registrations.extend(schedule::registrations());
@@ -560,7 +576,7 @@ mod tests {
             );
             assert!(schemas.insert(tool.name, model.input_schema).is_none());
         }
-        assert_eq!(schemas.len(), 30);
+        assert_eq!(schemas.len(), 32);
         let actual = serde_json::to_string_pretty(&schemas).unwrap() + "\n";
         assert_eq!(
             actual,

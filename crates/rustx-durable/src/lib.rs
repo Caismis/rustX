@@ -80,6 +80,7 @@ pub mod background_facts;
 pub mod compaction_coverage;
 pub mod context_resources;
 pub mod contribution;
+pub mod history;
 pub mod hooks;
 pub mod inbound;
 pub mod inbox;
@@ -108,6 +109,11 @@ pub mod workflow;
 pub use auxiliary::{
     AuxiliaryCallStartCommit, AuxiliaryRequestStartCommit, AuxiliaryRetryCommit,
     AuxiliarySettlementCommit, AuxiliaryWriteFailure,
+};
+pub use history::{
+    CanonicalHistoryPage, CanonicalHistoryRecord, CanonicalHistoryTailPage, CompactionRetirement,
+    ConversationHistoryScope, LineageSegment, PhysicalConversationLineage, PhysicalMessageRecord,
+    PhysicalMessageScanPage, RetiredPartition, RetiredTailStatus,
 };
 pub use inbox::{
     AcceptedInbound, AdoptedBatch, ConversationInboundCapability, ConversationInteractionAudit,

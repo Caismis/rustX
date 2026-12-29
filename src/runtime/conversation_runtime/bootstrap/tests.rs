@@ -1738,8 +1738,12 @@ async fn code_mode_directory_survives_restart_and_resets_at_compaction() {
             direct.get_or_insert_with(|| request.tools.clone())
         );
         let prompt = &request.effective_system_prompt;
-        assert!(prompt.contains("lazy/SKILL.md"));
-        assert!(prompt.contains("tool_search to find an available file reader"));
+        let reader_at_last_compaction = step >= 3;
+        assert_eq!(prompt.contains("lazy/SKILL.md"), reader_at_last_compaction);
+        assert_eq!(
+            prompt.contains("tool_search to find an available file reader"),
+            reader_at_last_compaction
+        );
         assert!(!prompt.contains("SECRET_SKILL_BODY"));
         if step <= 2 {
             assert_eq!(
@@ -1768,14 +1772,7 @@ async fn code_mode_directory_survives_restart_and_resets_at_compaction() {
             .iter()
             .map(|message| serde_json::to_string(message).unwrap())
             .collect::<String>();
-        assert_eq!(
-            visible.matches("Added script tool read").count(),
-            usize::from(matches!(step, 1 | 2 | 4))
-        );
-        assert_eq!(
-            visible.matches("Removed script tool read").count(),
-            usize::from(step >= 3)
-        );
+        assert_reader_updates(&visible, step);
         if step == 2 {
             runtime
                 .compact_context(None, None)
@@ -1784,6 +1781,21 @@ async fn code_mode_directory_survives_restart_and_resets_at_compaction() {
         }
         runtime.shutdown().await.unwrap();
     }
+}
+
+fn assert_reader_updates(visible: &str, step: usize) {
+    let additions = usize::from(matches!(step, 1 | 2 | 4));
+    let removals = usize::from(step >= 3);
+    assert_eq!(
+        visible.matches("Available skill (metadata only").count(),
+        additions
+    );
+    assert_eq!(visible.matches("No skills are available").count(), removals);
+    assert_eq!(visible.matches("Added script tool read").count(), additions);
+    assert_eq!(
+        visible.matches("Removed script tool read").count(),
+        removals
+    );
 }
 
 #[allow(clippy::too_many_lines)]

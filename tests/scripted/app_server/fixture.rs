@@ -228,7 +228,8 @@ impl Fixture {
                     "progress": {"done": [], "in_progress": [], "blocked": []},
                     "key_decisions": [],
                     "next_steps": [],
-                    "critical_context": []
+                    "critical_context": [],
+                    "retrieval_cues": []
                 });
                 let chunk = serde_json::json!({"id":"response","object":"chat.completion.chunk","created":1,"model":"a","choices":[{"index":0,"delta":{"content":summary.to_string()},"finish_reason":null}]});
                 let stream = format!("data: {chunk}\n\ndata: {{\"id\":\"response\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"a\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n");

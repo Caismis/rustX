@@ -7,6 +7,7 @@ import re
 import subprocess
 
 BASE = '6f193671deea43714baa1dfd18e7db1ef6e2543a'
+UPSTREAM = '7d35c999eb1da94c9ab6012c8823935a769867e4'
 EXPANDED = '0802e2324eb0f6ac6b5df706073d13fb392e617c'
 WATCHER = 'crates/execution-client/src/watch/config.rs'
 SHARED = (
@@ -31,7 +32,7 @@ def git(*args, cwd=None):
     return subprocess.check_output(['git', *args], cwd=cwd, text=True).strip()
 
 
-def baseline(root):
+def baseline(root, shared):
     # All arms start from the same production code and lockfiles.
     suites = [
         '.github', '.agents', 'docs/verification', 'test-support', 'tests', 'tui/test',
@@ -53,12 +54,12 @@ def baseline(root):
         'src/runtime/subagent/registry/tests/shared_workspace.rs',
         'src/runtime/workflow/scheduled/tests/durable.rs', 'src/tools/mcp/connection/catalog_tests.rs',
     ]
-    git('restore', '--source', BASE, '--staged', '--worktree', '--', *suites, cwd=root)
+    git('restore', '--source', shared, '--staged', '--worktree', '--', *suites, cwd=root)
     for suffix in ['context/coverage', 'model/images/budget', 'goal_lifecycle']:
         name = f'crates/rustx-types/src/{suffix}.rs'
         path = root / name
         production, _ = path.read_text().split('\n#[cfg(test)]\nmod tests {')
-        old = git('show', f'{BASE}:{name}')
+        old = git('show', f'{shared}:{name}')
         tests = old[old.index('#[cfg(test)]'):] if '#[cfg(test)]' in old else ''
         path.write_text(production.rstrip() + ('\n\n' + tests if tests else '') + '\n')
 
@@ -92,20 +93,25 @@ def main():
     ref = git('rev-parse', '--verify', f'{args.optimized}^{{commit}}')
     if git('merge-base', BASE, ref) != BASE:
         parser.error(f'revision must include the shared Gate 0 baseline {BASE}')
+    if git('merge-base', UPSTREAM, ref) != UPSTREAM:
+        parser.error(f'revision must include the shared search changes {UPSTREAM}')
+    shared = git('merge-tree', '--write-tree', BASE, UPSTREAM)
     key = f'{args.series}-{args.pair}-{args.arm.lower()}'
     root = args.worktree.resolve()
     git('worktree', 'add', '--detach', str(root), ref)
     if args.arm == 'A':
-        baseline(root)
+        baseline(root, shared)
     elif args.arm == 'B':
         git('restore', '--source', EXPANDED, '--staged', '--worktree', '--', '.github',
             'test-support', 'examples/check_test_lanes.rs', ':!test-support/verify_traces.py',
-            ':!test-support/trace_cases.py', ':!test-support/verify_loom.py', cwd=root)
-    changed = git('diff', '--name-only', BASE, '--', *SHARED, cwd=root)
+            ':!test-support/trace_cases.py', ':!test-support/verify_loom.py',
+            ':!test-support/fake-provider', ':!test-support/measure_config_watch.py',
+            ':!test-support/rust-shard-weights.json', cwd=root)
+    changed = git('diff', '--name-only', shared, '--', *SHARED, cwd=root)
     watcher = (root / WATCHER).read_text().strip()
     if args.arm != 'A':
         watcher = watcher.replace('mod tests {\n    mod histories;\n\n', 'mod tests {\n', 1)
-    if watcher != git('show', f'{BASE}:{WATCHER}'):
+    if watcher != git('show', f'{shared}:{WATCHER}'):
         parser.error('unmatched Gate 0 watcher regressions')
     if changed:
         parser.error(f'unmatched Gate 0 fixtures: {changed}')

@@ -92,15 +92,23 @@ async fn capability_projection_covers_native_python_and_skills() {
         .iter()
         .map(|tool| tool.name.as_str())
         .collect();
-    assert_eq!(names, ["read", "ls", "py_echo"]);
+    assert_eq!(
+        names,
+        [
+            "read",
+            "ls",
+            "conversation_read",
+            "conversation_search",
+            "py_echo"
+        ]
+    );
     let second_view = complete_capabilities(&attachment, &cut);
     assert_eq!(second_view, capabilities, "deterministic ordering");
 
     // Origin metadata is correct and typed: the managed Python package
     // surfaces with its canonical Managed Python package provenance.
-    assert_eq!(capabilities.tools[0].origin, ToolOrigin::Builtin);
     assert!(
-        capabilities.tools[..2]
+        capabilities.tools[..4]
             .iter()
             .all(|tool| tool.origin == ToolOrigin::Builtin)
     );

@@ -34,8 +34,10 @@ def check_web(cases):
             field = "reference" if arm == "fixed" and case == "web" else "affected"
             require(cell["revision"] == cases[case][field], key)
         else:
+            require(cell["revision"] == "f6cbade13360c4171ad4bde8fdf8f3e1f8c98f3c", key)
+            source = "a39376a044bb79e04c4301400dcabbe3261de1ce" if case == "feed" else cell["revision"]
             require(
-                digest(ROOT / "web-console" / cell["source"])
+                sha256(git("show", f"{source}:web-console/{cell['source']}")).hexdigest()
                 == inputs["cells"][case + "-clean"]["source_sha256"],
                 key,
             )
@@ -110,8 +112,10 @@ def check_tui(cases):
             and cells["fixed"]["revision"] == cases[case]["reference"],
             case,
         )
+        ref = "f6cbade13360c4171ad4bde8fdf8f3e1f8c98f3c"
+        require(cells["clean"]["revision"] == ref, case)
         for name, value in cells["clean"]["sha256"].items():
-            require(digest(ROOT / name) == value, name)
+            require(sha256(git("show", f"{ref}:{name}")).hexdigest() == value, name)
         for pair in [("affected", "port"), ("fixed", "clean")]:
             selected = [r for r in data["runs"] if r["case"] == case and r["cell"] in pair]
             require(
@@ -142,10 +146,16 @@ def check_checkpoint(case):
     cells = data["cells"]
     require(cells["fault"]["tests"] == cells["clean"]["tests"], "checkpoint test inputs")
     index = "crates/rustx-durable/src/sqlite/observation/index.rs"
-    require(cells["clean"]["index"] == digest(ROOT / index) != cells["fault"]["index"], index)
+    port = "4866c45d9e26d769e00d88c6209aa8dd865e6d86"
+    require(
+        cells["clean"]["index"]
+        == sha256(git("show", f"{port}:{index}")).hexdigest()
+        != cells["fault"]["index"],
+        index,
+    )
     for arm in ("affected", "reference", "fault", "clean"):
         cell = cells[arm]
-        revision = case.get(arm, "4866c45d9e26d769e00d88c6209aa8dd865e6d86")
+        revision = case.get(arm, port)
         require(cell["revision"] == revision and cell["setup"]["exit"] == 0, arm)
         require(cell["lock"] == sha256(git("show", revision + ":Cargo.lock")).hexdigest(), arm)
         faulty = arm in ("affected", "fault")

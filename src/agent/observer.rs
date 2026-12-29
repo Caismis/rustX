@@ -111,11 +111,6 @@ pub trait AgentExecutionObserver: Sync {
         }
     }
 
-    /// Observes one publication stream opening (Issue #108).
-    ///
-    /// The observation carries the frozen stream identity: the attempt,
-    /// turn, request, and provisional message the stream is pinned to. A
-    /// projection uses it to open its in-flight read model.
     fn observe_publication_discarded(&self, _start: &PublicationStreamStart) {}
 
     fn observe_first_output(&self, _request: &crate::runtime::identity::RequestId, _millis: u64) {}

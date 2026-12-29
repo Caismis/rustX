@@ -267,6 +267,8 @@ pub struct ConversationToolRuntime {
     runtime_client: Arc<RuntimeClientBinding>,
     _lifecycle: Option<Arc<crate::runtime::local_storage::ConversationAccess>>,
     pub(crate) fleet: Arc<std::sync::OnceLock<crate::tools::native::fleet::FleetBinding>>,
+    conversation_search:
+        Arc<std::sync::OnceLock<Arc<dyn crate::runtime::recall::ConversationSearchBackend>>>,
 }
 
 impl core::fmt::Debug for ConversationToolRuntime {
@@ -440,6 +442,7 @@ impl ConversationToolRuntime {
             workspace_changes: Arc::default(),
             _lifecycle: config.lifecycle,
             fleet: Arc::default(),
+            conversation_search: Arc::default(),
             hooks: None,
             workflows: crate::runtime::workflow::read_model::WorkflowReadModel::new(
                 conversation_id.clone(),
@@ -512,6 +515,36 @@ impl ConversationToolRuntime {
             self.todos.as_ref().filter(|_| profile.todo().is_some()),
             self.goal.as_ref().filter(|_| profile.goal().is_some()),
         )
+    }
+
+    /// Binds a session-scoped conversation search backend once.
+    ///
+    /// # Errors
+    ///
+    /// Returns the supplied backend if one was already bound to this runtime.
+    pub fn bind_conversation_search(
+        &self,
+        backend: Arc<dyn crate::runtime::recall::ConversationSearchBackend>,
+    ) -> Result<(), Arc<dyn crate::runtime::recall::ConversationSearchBackend>> {
+        self.conversation_search.set(backend)
+    }
+
+    /// Builder-style helper binding a conversation search backend onto a fresh runtime.
+    #[must_use]
+    pub fn with_conversation_search(
+        self,
+        backend: Arc<dyn crate::runtime::recall::ConversationSearchBackend>,
+    ) -> Self {
+        let _ = self.conversation_search.set(backend);
+        self
+    }
+
+    /// Returns the bound session-scoped conversation search backend, if any.
+    #[must_use]
+    pub fn conversation_search(
+        &self,
+    ) -> Option<&Arc<dyn crate::runtime::recall::ConversationSearchBackend>> {
+        self.conversation_search.get()
     }
 
     /// Process-local Workflow read authority shared with the native orchestrator.

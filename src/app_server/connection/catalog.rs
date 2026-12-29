@@ -336,6 +336,14 @@ impl AppServerConnection {
                     .map_err(fleet_error)?;
                 Ok(MethodResult::FleetCommand { outcome })
             }
+            Method::SessionSearchMessages(params) => {
+                self.host.manager().ensure_search_worker();
+                let index = self.sessions.search_index();
+                tokio::task::spawn_blocking(move || super::search::search(&index, params))
+                    .await
+                    .map_err(|_| domain(ErrorData::OperationFailed))?
+                    .map(MethodResult::SessionSearchMessages)
+            }
             Method::SessionList {
                 query,
                 offset,

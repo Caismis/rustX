@@ -60,9 +60,7 @@ pub(super) fn read_conversation_window(
         .read
         .reconstructible_from(&store.conversation_read_cut().map_err(failed)?)
     {
-        return Err(RuntimeClientError::InvalidState {
-            message: "conversation history was edited during the read; read it again".into(),
-        });
+        return Err(RuntimeClientError::ReadCutExpired);
     }
     Ok(crate::runtime_client::snapshot::ConversationWindow {
         cut: read.cut.read,

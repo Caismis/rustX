@@ -214,28 +214,20 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
             snapshot.resolved_profile().unwrap().resource_sources,
             std::collections::BTreeSet::new()
         );
+        let names: Vec<_> = expected.iter().map(|tool| tool.name.as_str()).collect();
         if admitted {
+            assert_eq!(names, ["conversation_read", "conversation_search", "ping"]);
             let definition = available.iter().find(|tool| tool.name == "ping").unwrap();
             assert_eq!(
-                expected[0],
+                expected[2],
                 rustx::tools::compile_model_definition(
                     definition,
                     rustx::runtime::permission::supports_elevation(definition),
                 )
                 .unwrap()
             );
-            assert_eq!(
-                expected
-                    .iter()
-                    .map(|tool| tool.name.as_str())
-                    .collect::<Vec<_>>(),
-                ["ping"]
-            );
         } else {
-            assert_eq!(
-                expected,
-                [] as [crate::tools::types::ModelToolDefinition; 0]
-            );
+            assert_eq!(names, ["conversation_read", "conversation_search"]);
         }
 
         let call_id = rustx::tools::mcp::mcp_tool_id(&python_server_id("healthy"), "ping");

@@ -1,4 +1,4 @@
-import type { ProducerTrigger, RuntimeClientInboundReceipt, UserMessageBlock } from '../../../protocol/app-server/v106';
+import type { ProducerTrigger, RuntimeClientInboundReceipt, UserMessageBlock } from '../../../protocol/app-server/v107';
 import type { Translate } from '../locale/translation';
 import { backgroundNotice } from './jobs';
 

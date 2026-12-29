@@ -124,6 +124,7 @@ impl UploadBatch {
 #[derive(Debug)]
 pub(crate) struct CleanupWork {
     root: ProductRoot,
+    pub(crate) search_index: Option<Arc<crate::local_runtime::search::ConversationSearchIndex>>,
     #[cfg(test)]
     pub(crate) cleanup_gate: Option<Arc<crate::runtime::conversation_runtime::Gate>>,
     pub(crate) record: DeletionRecord,
@@ -232,6 +233,16 @@ impl CleanupWork {
         }
         if session.exists() {
             File::open(session)?.sync_all()?;
+        }
+        if let Some(search_index) = &self.search_index {
+            search_index
+                .purge_session(&self.record.session_id)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+        } else {
+            crate::local_runtime::search::purge_session_if_present(
+                self.root.root(),
+                &self.record.session_id,
+            )?;
         }
         Ok(())
     }
@@ -415,6 +426,7 @@ impl SessionCatalog {
         #[cfg(test)]
         process_gate("logical_commit");
         Ok(Ok(CleanupWork {
+            search_index: None,
             #[cfg(test)]
             cleanup_gate: None,
             root: self.product.clone(),
@@ -445,6 +457,7 @@ impl SessionCatalog {
             });
         }
         Ok(CleanupWork {
+            search_index: None,
             #[cfg(test)]
             cleanup_gate: None,
             root: self.product.clone(),

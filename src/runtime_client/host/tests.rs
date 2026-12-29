@@ -766,7 +766,8 @@ fn summary_turn_stop(goal: &str) -> Vec<GatedStep> {
         "progress": {"done": [], "in_progress": [], "blocked": []},
         "key_decisions": [],
         "next_steps": [],
-        "critical_context": []
+        "critical_context": [],
+        "retrieval_cues": []
     });
     vec![
         GatedStep::Emit(ModelEvent::Started),

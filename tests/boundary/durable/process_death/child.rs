@@ -1214,7 +1214,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                     vec![
                         FakeStep::ParkUntilReleased(receiver),
                         started(),
-                        text(r#"{"goal":"compact summary","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[]}"#),
+                        text(r#"{"goal":"compact summary","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[],"retrieval_cues":[]}"#),
                         done(ModelFinishReason::Stop),
                     ],
                     vec![

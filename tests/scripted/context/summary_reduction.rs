@@ -38,7 +38,8 @@ fn summary(goal: &str, critical_context: &[String]) -> Vec<FakeStep> {
             "goal": goal,
             "constraints_and_preferences": [],
             "progress": {"done": [], "in_progress": [], "blocked": []},
-            "key_decisions": [], "next_steps": [], "critical_context": critical_context
+            "key_decisions": [], "next_steps": [], "critical_context": critical_context,
+            "retrieval_cues": []
         })
         .to_string(),
     )

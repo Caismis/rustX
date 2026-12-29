@@ -13,7 +13,9 @@ import { actionError } from '../bindings/action-error';
 import { Button } from '@/components/ui/button';
 import { Input } from '../presentation/primitives/Input';
 import { Modal } from '../presentation/primitives/Modal';
-import { WorkspaceBrowser } from '../presentation/workspace/WorkspaceBrowser';
+import { MessageSearch } from './message-search';
+import type { MessageSearchHit } from '../../../protocol/app-server/v107';
+import { WorkspaceBrowser, type SearchFocus } from '../presentation/workspace/WorkspaceBrowser';
 import type { DraftConversation, SessionNode, GroupNode } from '../presentation/workspace/types';
 import { sameEndpoint } from '../../shared/workspaces/endpoint';
 import { WorkspaceHostError, type ProductHostWorkspaces } from '../../shared/workspaces/host';
@@ -53,7 +55,9 @@ function selectRunningSessions(state: ClientView) {
   return state.sessions.filter(row => sidebarThreadStatus(state.views[row.id], row)?.status.type === 'active').map(row => row.id);
 }
 
-export function WorkspaceNavigation({ dismissSidebar, pins, associations, host, client, state, transition, endpoint, workspace, selected, draft, selectWorkspace, openSession, openViews, closeView, closeAllViews, createSession, forkSession, deleteSession, metadataChanged, workspaceSettings }: {
+export function WorkspaceNavigation({ searchFocus, openMessage, cancelPendingMessage, dismissSidebar, pins, associations, host, client, state, transition, endpoint, workspace, selected, draft, selectWorkspace, openSession, openViews, closeView, closeAllViews, createSession, forkSession, deleteSession, metadataChanged, workspaceSettings }: {
+  searchFocus?: React.Ref<SearchFocus>; openMessage?: (hit: MessageSearchHit) => void;
+  cancelPendingMessage?: () => void;
   dismissSidebar?:()=>void; pins: SessionPins; associations: WorkspaceAssociations; transition?: { sessionId: string; action: SessionTransition };
   workspaceSettings?: (id: string, label: string) => void;
   host: ProductHostWorkspaces; client: AppServerClient; state: ShellView; endpoint: string;
@@ -68,6 +72,10 @@ export function WorkspaceNavigation({ dismissSidebar, pins, associations, host, 
   const associationState = useSyncExternalStore(associations.subscribe, associations.getSnapshot);
   const catalog = associationState.catalog;
   const [query, setQuery] = useState(''), [offset, setOffset] = useState(0);
+  const [tools, setTools] = useState(false);
+  const [sessionStatus, setSessionStatus] = useState<'loading' | 'ready' | 'failed'>('ready');
+  const messages = useMemo(() => new MessageSearch(client), [client]);
+  const page = useSyncExternalStore(messages.subscribe, messages.snapshot);
   const [notice, setError] = useToastNotice();
   const error = notice?.text ?? '';
   const [busy, setBusy] = useState(false);
@@ -90,7 +98,13 @@ export function WorkspaceNavigation({ dismissSidebar, pins, associations, host, 
   const search = (text: string, page = 0) => {
     const request = {}; searchRequest.current = request; const authorityCurrent = capture(); const current = () => searchRequest.current === request && authorityCurrent();
     setQuery(text); setOffset(page); setError('');
-    void client.listSessions(page, text, current).catch(cause => { if (current()) setError(actionError(cause)); });
+    setSessionStatus('loading');
+    void client.listSessions(page, text, current).then(() => {
+      if (searchRequest.current === request) setSessionStatus('ready');
+    }).catch(cause => {
+      if (searchRequest.current === request) setSessionStatus(current() ? 'failed' : 'ready');
+      if (current()) setError(actionError(cause));
+    });
   };
   const edit = (kind: 'workspace' | 'session' | 'remove' | 'add', id: string, title: string, returnFocus?: HTMLElement | null) => {
     setError(''); setName(title);
@@ -133,8 +147,21 @@ export function WorkspaceNavigation({ dismissSidebar, pins, associations, host, 
     containsCurrent: row.id === workspace,
     sessionCount: rows.filter(item => item.group === row.id).length, sessions: rows.filter(item => item.group === row.id).map(item => toNode(item.session)) }));
   return <>
-    <WorkspaceBrowser draft={bound && !selected && catalog?.workspaces.some(row => row.id === draft?.workspaceId) ? draft : undefined} runningSessions={runningSessions} renderSession={(node, render) => <LiveSessionNode key={node.id} client={client} node={node} transition={transition?.sessionId === node.id ? transition.action : undefined}>{render}</LiveSessionNode>} groups={groupNodes} sessions={sessions.map(toNode)} selected={selected} closeView={closeView} closeAllViews={openViews.length ? closeAllViews : undefined}
-      unclassified={state.sessions.filter(session => { const entry = associationState.entries.get(session.id); return !entry || entry.cwd !== session.cwd || (!entry.confirmed && entry.status !== 'revoked'); }).map(session => session.id)} query={query} search={text => connected && search(text)} open={id => connected && openSession(id)} rename={(id, returnFocus) => edit('session', id, state.sessions.find(session => session.id === id)?.name ?? state.sessions.find(session => session.id === id)?.generated_title?.text ?? state.sessions.find(session => session.id === id)?.preview ?? '', returnFocus)} pin={id => pins.toggle(id)} copyId={id => { const generation = client.getSnapshot().generation; void writeClipboard(id).then(copied => { if (generation === client.getSnapshot().generation) setToast(previous => ({ sequence: (previous?.sequence ?? 0) + 1, copied })); }); }} fork={forkSession} remove={deleteSession}
+    <WorkspaceBrowser searchFocus={searchFocus} dismissSidebar={dismissSidebar} sessionStatus={sessionStatus}
+      messages={{ tools, status: page.status, indexing: page.indexing, hasMore: !!page.next_cursor,
+        hits: page.hits.map(hit => ({ ...hit,
+          workspace: groupNodes.find(group => group.cwd === hit.workspace)?.label ?? hit.workspace,
+          key: JSON.stringify([hit.session_id, hit.source_conversation_id, hit.message_id]),
+          open: () => connected && openMessage?.(hit) })),
+        toggle: value => { cancelPendingMessage?.(); setTools(value); messages.search(query, value); },
+        load: page.next_cursor || page.status === 'failed' || page.indexing ? () => messages.search(query, tools, !!page.next_cursor) : undefined }}
+      draft={bound && !selected && catalog?.workspaces.some(row => row.id === draft?.workspaceId) ? draft : undefined} runningSessions={runningSessions} renderSession={(node, render) => <LiveSessionNode key={node.id} client={client} node={node} transition={transition?.sessionId === node.id ? transition.action : undefined}>{render}</LiveSessionNode>} groups={groupNodes} sessions={sessions.map(toNode)} selected={selected} closeView={closeView} closeAllViews={openViews.length ? closeAllViews : undefined}
+      unclassified={state.sessions.filter(session => { const entry = associationState.entries.get(session.id); return !entry || entry.cwd !== session.cwd || (!entry.confirmed && entry.status !== 'revoked'); }).map(session => session.id)} query={query} search={text => {
+        if (!connected && text) return;
+        cancelPendingMessage?.();
+        messages.search(text, tools);
+        search(text);
+      }} open={id => connected && openSession(id)} rename={(id, returnFocus) => edit('session', id, state.sessions.find(session => session.id === id)?.name ?? state.sessions.find(session => session.id === id)?.generated_title?.text ?? state.sessions.find(session => session.id === id)?.preview ?? '', returnFocus)} pin={id => pins.toggle(id)} copyId={id => { const generation = client.getSnapshot().generation; void writeClipboard(id).then(copied => { if (generation === client.getSnapshot().generation) setToast(previous => ({ sequence: (previous?.sequence ?? 0) + 1, copied })); }); }} fork={forkSession} remove={deleteSession}
       workspaceSettings={workspaceSettings} selectWorkspace={selectWorkspace} create={id => connected && createSession(id)} renameWorkspace={(id, title) => edit('workspace', id, title)} removeWorkspace={(id, title) => edit('remove', id, title)}
       addWorkspace={manage ? () => manage({ page: 'add', select: createSession })
         : bound && catalog?.workspaceManagement && !host.createManagedWorkspace && host.registerClientWorkspace && host.workspaceBrowseInfo && host.listClientDirectory

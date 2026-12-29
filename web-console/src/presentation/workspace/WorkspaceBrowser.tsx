@@ -1,6 +1,7 @@
+import { MessageResults, type MessageResultsProps } from './MessageResults';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted WorkspaceBrowser composition; see PROVENANCE.md. */
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { IconSearchOutline16, IconCloseFill14, IconProjectAddOutline16, IconEllipsisOutline16 } from '../primitives/icons';
 import { Menu } from '../primitives/Menu';
@@ -9,6 +10,8 @@ import { ProjectRowItem, SessionNodeItem, SearchResultItem, DraftConversationRow
 import type { DraftConversation, GroupNode, SessionNode } from './types';
 import { workspaceBrowserCss } from './workspaceBrowserCss';
 import { Input as TextInput } from '@/presentation/primitives/Input';
+
+export interface SearchFocus { reveal: (from: HTMLElement | null) => void }
 
 const SESSION_BATCH_SIZE = 5;
 
@@ -42,8 +45,12 @@ function WorkspaceSessionRows({ sessions, selected, running: runningStore, rende
 }
 
 /** Native adapters supply facts/gestures. This component owns only visual state. */
-export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected, draft, query, search, open, rename, fork, remove, pin, copyId, closeView, closeAllViews,
+export function WorkspaceBrowser({ messages, sessionStatus, searchFocus, dismissSidebar, unclassified = [], groups, sessions, selected, draft, query, search, open, rename, fork, remove, pin, copyId, closeView, closeAllViews,
   selectWorkspace, create, renameWorkspace, removeWorkspace, workspaceSettings, manageWorkspace, addWorkspace, addingWorkspace, refresh, previous, next, notices, renderSession = (_node, render) => render(_node), runningSessions = NO_RUNNING }: {
+  messages?: MessageResultsProps;
+  sessionStatus?: MessageResultsProps['status'];
+  searchFocus?: React.Ref<SearchFocus>;
+  dismissSidebar?: () => void;
   draft?: DraftConversation;
   runningSessions?: RunningSessions;
   unclassified?: readonly string[];
@@ -69,16 +76,91 @@ export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected
   const draftRow = draft && <DraftConversationRow focus={draft.focus}/>;
   const searchInput = useRef<HTMLInputElement>(null);
   const tree = useRef<HTMLDivElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [selection, select] = useState<string>();
+  const searching = !!query.trim();
+  const matches = searching && sessionStatus && sessionStatus !== 'ready' ? [] : sessions;
+  const keys = searching ? [...matches.map(node => 'session:' + node.id), ...(messages?.hits.map(hit => hit.key) ?? [])] : [];
+  const active = selection && keys.includes(selection) ? selection : undefined;
+  const treeId = useId();
+  const activeId = active ? treeId + '-selected' : undefined;
+  useLayoutEffect(() => {
+    if (active && tree.current && document.activeElement === searchInput.current) {
+      tree.current.querySelector<HTMLElement>('[aria-current="true"]')?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+    }
+  }, [active, matches.length]);
+  const reveal = (from: HTMLElement | null) => {
+    const withinSidebar = trigger.current?.closest('#home-sidebar')?.contains(from);
+    if (!searchExpanded || !withinSidebar || !previousFocus.current?.isConnected) previousFocus.current = from;
+    setSearchExpanded(true);
+    searchInput.current?.focus();
+    searchInput.current?.select();
+  };
+  useImperativeHandle(searchFocus, () => ({ reveal }));
+  const change = (text: string) => {
+    select(undefined);
+    if (tree.current) tree.current.scrollTop = 0;
+    search(text);
+  };
+  const dismiss = () => {
+    const from = previousFocus.current;
+    previousFocus.current = null;
+    change('');
+    setSearchExpanded(false);
+    if (from && !trigger.current?.closest('#home-sidebar')?.contains(from)) dismissSidebar?.();
+    requestAnimationFrame(() => {
+      if (from?.isConnected) from.focus({ preventScroll: true });
+      if (!from || document.activeElement !== from) trigger.current?.focus();
+    });
+  };
+  const navigate = (event: React.KeyboardEvent) => {
+    if (!searchExpanded || event.defaultPrevented) return;
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) { event.stopPropagation(); return; }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      dismiss();
+      return;
+    }
+    if (!keys.length || !['ArrowUp', 'ArrowDown', 'Enter'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const input = event.target === searchInput.current;
+    const rows = Array.from(tree.current?.querySelectorAll<HTMLElement>('button[data-session-id], button[data-message-id]') ?? []);
+    const index = input ? active ? keys.indexOf(active) : -1 : rows.indexOf(event.target as HTMLElement);
+    if (input && event.key === 'Enter') {
+      event.preventDefault();
+      rows[Math.max(index, 0)]?.click();
+    } else if ((input || index >= 0) && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      const next = event.key === 'ArrowDown' ? (index + 1) % keys.length : index <= 0 ? keys.length - 1 : index - 1;
+      select(keys[next]);
+      if (!input) {
+        rows[next]?.focus({ preventScroll: true });
+        rows[next]?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+      }
+    }
+  };
   const row = (node: SessionNode) => renderSession(node, node => <SessionNodeItem key={node.id} node={node} currentId={selected} now={Date.now()} onOpen={open} onRename={rename} onFork={fork} onDelete={remove} onPin={pin} onCopyId={copyId} menuFocusOwner={tree} t={tx} />);
-  return <section className={workspaceBrowserCss.root} aria-label={tx('workspace:workspace-browser.workspaces-and-sessions')}>
+  return <section onKeyDown={navigate} className={workspaceBrowserCss.root} aria-label={tx('workspace:workspace-browser.workspaces-and-sessions')}>
     <div className={workspaceBrowserCss.sectionHeader}>
-      {<span className={clsx(workspaceBrowserCss.sectionLabel, workspaceBrowserCss.wide, searchExpanded && workspaceBrowserCss.sectionLabelHidden)}>{flat ? tx('workspace:workspace-browser.sessions') : tx('workspace:workspace-browser.workspaces')}</span>}
-      {<div className={clsx(workspaceBrowserCss.searchSlot, searchExpanded && workspaceBrowserCss.searchSlotExpanded)}><div className={clsx(workspaceBrowserCss.search, searchExpanded && workspaceBrowserCss.searchExpanded)} onClick={() => { setSearchExpanded(true); searchInput.current?.focus(); }}>
-        <button type="button" className={workspaceBrowserCss.searchButton} aria-label={tx('workspace:workspace-browser.search-sessions')} aria-expanded={searchExpanded} onClick={() => setSearchExpanded(true)}><IconSearchOutline16 size={searchExpanded ? 11 : 14} /></button>
-        <TextInput unstyled ref={searchInput} className={workspaceBrowserCss.searchInput} aria-label={tx('workspace:workspace-browser.search-session-metadata')} placeholder={tx('workspace:workspace-browser.search-sessions-2')} maxLength={256} value={query} tabIndex={searchExpanded ? 0 : -1} onChange={e => search(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') { search(''); setSearchExpanded(false); } }} />
-        {searchExpanded && <button type="button" className={workspaceBrowserCss.clearButton} aria-label={tx('workspace:workspace-browser.clear-search')} onClick={e => { e.stopPropagation(); search(''); setSearchExpanded(false); }}><IconCloseFill14 /></button>}
-      </div></div>}
-      <div className={clsx(workspaceBrowserCss.headerActions, searchExpanded && workspaceBrowserCss.headerActionsHidden)}>
+      {!searchExpanded && <span className={clsx(workspaceBrowserCss.sectionLabel, workspaceBrowserCss.wide)}>
+        {flat ? tx('workspace:workspace-browser.sessions') : tx('workspace:workspace-browser.workspaces')}
+      </span>}
+      <div className={searchExpanded ? workspaceBrowserCss.searchExpanded : workspaceBrowserCss.search}>
+        <button ref={trigger} type="button" className={workspaceBrowserCss.searchButton}
+          aria-label={tx('workspace:search.open')} aria-keyshortcuts="Control+k Meta+k"
+          aria-expanded={searchExpanded} onClick={() => reveal(trigger.current)}>
+          <IconSearchOutline16 size={14}/>
+        </button>
+        <TextInput unstyled ref={searchInput} aria-controls={treeId} aria-activedescendant={activeId}
+          className={workspaceBrowserCss.searchInput} aria-label={tx('workspace:search.label')}
+          placeholder={tx('workspace:search.label')} maxLength={256} value={query}
+          tabIndex={searchExpanded ? 0 : -1} onChange={e => change(e.target.value)}/>
+        {searchExpanded && <button type="button" className={workspaceBrowserCss.clearButton}
+          aria-label={tx('workspace:workspace-browser.clear-search')} onClick={dismiss}>
+          <IconCloseFill14/>
+        </button>}
+      </div>
+      <div className={searchExpanded ? 'hidden' : workspaceBrowserCss.headerActions}>
         {<Menu open={menu} onClose={() => setMenu(false)} autoFocus listClassName={workspaceBrowserCss.viewOptionsMenu} anchor={<button type="button" className={workspaceBrowserCss.iconButton} aria-label={tx('workspace:workspace-browser.view-options')} onClick={() => setMenu(!menu)}><IconEllipsisOutline16 /></button>}
           items={[...(manageWorkspace ? [{id:'manage', label:tx('workspace:managed.manage')}] : []), { id: 'group', label: flat ? tx('workspace:workspace-browser.grouped-view') : tx('workspace:workspace-browser.flat-view') }, { id: 'refresh', label: tx('workspace:workspace-browser.refresh-list') },
             ...(closeView && sessions.some(node => node.viewOpen) ? [{ id: 'close-view', label: tx('workspace:workspace-browser.close-view'), submenu: sessions.filter(node => node.viewOpen).map(node => ({ id: `close:${node.id}`, label: node.title })) }] : []),
@@ -88,9 +170,17 @@ export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected
       </div>
     </div>
 
-    <div className={workspaceBrowserCss.listArea}>{<div className={clsx(workspaceBrowserCss.treeBody, workspaceBrowserCss.wide)}><div ref={tree} className={workspaceBrowserCss.list} role="tree" aria-label={tx('workspace:workspace-browser.session-browser')} tabIndex={-1}>
+    <div className={workspaceBrowserCss.listArea}>{<div className={clsx(workspaceBrowserCss.treeBody, workspaceBrowserCss.wide)}><div ref={tree} id={treeId} className={workspaceBrowserCss.list} role={searching ? 'group' : 'tree'} aria-label={tx('workspace:workspace-browser.session-browser')} tabIndex={-1}>
       {notices}
-      {query ? sessions.map(node => renderSession(node, node => <SearchResultItem key={node.id} result={{ ...node, workspace: groups.find(group => group.sessions.some(session => session.id === node.id))?.label ?? '' }} currentId={selected} onOpen={open} t={tx} />)) : flat || groups.length === 0 ? <>{draftRow}{sessions.map(row)}</> : groups.map(group => <div className={workspaceBrowserCss.groupSection} key={group.key} data-workspace-group={group.key}>
+      {searching ? <>
+        <h3 className={workspaceBrowserCss.searchHeading}>{tx('workspace:workspace-browser.sessions')}</h3>
+        {sessionStatus === 'loading' || sessionStatus === 'failed' || !matches.length ?
+          <p className={workspaceBrowserCss.searchStatus} role="status">{tx(sessionStatus === 'loading' ? 'workspace:search.loading' : sessionStatus === 'failed' ? 'workspace:search.sessionsFailed' : 'workspace:workspace-browser.no-matching-sessions')}</p> :
+          matches.map(node => renderSession(node, node => <SearchResultItem key={node.id}
+            result={{ ...node, workspace: groups.find(group => group.sessions.some(session => session.id === node.id))?.label ?? '' }}
+            selectedId={active === 'session:' + node.id ? activeId : undefined} onOpen={id => { select('session:' + id); open(id); }} t={tx} />))}
+        {messages && <MessageResults activeId={activeId} messages={messages} selected={active} select={select}/>}
+      </> : flat || groups.length === 0 ? <>{draftRow}{sessions.map(row)}</> : groups.map(group => <div className={workspaceBrowserCss.groupSection} key={group.key} data-workspace-group={group.key}>
         <ProjectRowItem group={{ ...group, label: group.removing ? group.label + ' · ' + tx('workspace:workspace-navigation.removal-pending') : group.label,
           expanded: !collapsed.includes(group.key) }} menuFocusOwner={tree} t={tx}
           onToggle={() => setCollapsed(value => value.includes(group.key) ? value.filter(id => id !== group.key) : [...value, group.key])}
@@ -98,9 +188,9 @@ export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected
           actions={group.workspaceId ? { details: manageWorkspace ? () => manageWorkspace('details', group.workspaceId) : undefined, copy: manageWorkspace && group.templateEligible && !group.removing ? () => manageWorkspace('add', group.workspaceId) : undefined, settings: !group.removing && workspaceSettings ? () => workspaceSettings(group.workspaceId!, group.label) : undefined, rename: () => renameWorkspace(group.workspaceId!, group.label), delete: () => removeWorkspace(group.workspaceId!, group.label) } : undefined} />
         {!collapsed.includes(group.key) && <>{group.key === draftGroup && draftRow}<WorkspaceSessionRows sessions={group.sessions} selected={selected} running={runningSessions} renderRow={row} /></>}
       </div>)}
-      {!flat && !query && groups.length > 0 && sessions.some(session => !unclassified.includes(session.id) && !groups.some(group => group.sessions.some(member => member.id === session.id))) && <details><summary>{tx('workspace:workspace-browser.sessions-outside-registered-workspaces')}</summary>{sessions.filter(session => !unclassified.includes(session.id) && !groups.some(group => group.sessions.some(member => member.id === session.id))).map(row)}</details>}
-      {!flat && !query && groups.length > 0 && unclassified.length > 0 && <section aria-label={tx('workspace:association.unclassified')}><p>{tx('workspace:association.unclassified')}</p>{sessions.filter(session => unclassified.includes(session.id)).map(row)}</section>}
-      {!sessions.length && (!draft || !!query) && <p className={workspaceBrowserCss.empty}>{query ? tx('workspace:workspace-browser.no-matching-sessions') : tx('workspace:workspace-browser.no-sessions-yet')}</p>}
+      {!flat && !searching && groups.length > 0 && sessions.some(session => !unclassified.includes(session.id) && !groups.some(group => group.sessions.some(member => member.id === session.id))) && <details><summary>{tx('workspace:workspace-browser.sessions-outside-registered-workspaces')}</summary>{sessions.filter(session => !unclassified.includes(session.id) && !groups.some(group => group.sessions.some(member => member.id === session.id))).map(row)}</details>}
+      {!flat && !searching && groups.length > 0 && unclassified.length > 0 && <section aria-label={tx('workspace:association.unclassified')}><p>{tx('workspace:association.unclassified')}</p>{sessions.filter(session => unclassified.includes(session.id)).map(row)}</section>}
+      {!searching && !sessions.length && !draft && <p className={workspaceBrowserCss.empty}>{tx('workspace:workspace-browser.no-sessions-yet')}</p>}
     </div><div className={workspaceBrowserCss.fade} /></div>}</div>
     {(previous || next) && <div><button type="button" className={workspaceBrowserCss.sessionOverflowButton} disabled={!previous} onClick={previous}>{tx('workspace:workspace-browser.previous')}</button><button type="button" className={workspaceBrowserCss.sessionOverflowButton} disabled={!next} onClick={next}>{tx('workspace:workspace-browser.next')}</button></div>}
   </section>;

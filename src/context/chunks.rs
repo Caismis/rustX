@@ -7,7 +7,7 @@
 mod index;
 use index::SourceIndex;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Mutex;
 
@@ -17,6 +17,8 @@ use super::checkpoint::SummaryGenerationRef;
 use super::error::{ContextError, ContextErrorKind};
 use super::resources::ResourceLimits;
 use super::summarizer::{SummaryGeneration, SummaryRequest, write_summary_message};
+use super::summary_content::SummaryCueProvenance;
+use crate::capabilities::selection::SourceExposure;
 use crate::message::types::{
     AssistantContentBlock, ContextKind, InboundKind, MessageBlock, UserSource,
 };
@@ -25,6 +27,7 @@ use crate::model::auxiliary::{AuxiliarySourceRange, AuxiliarySourceRole};
 use crate::model::projected::{
     ModelMessageView, ProjectedMessage, ProjectedUserKind, SemanticTransformation,
 };
+use crate::runtime::identity::MessageId;
 
 /// Detached, ordered portions of captured projected sources.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +36,10 @@ pub struct SummaryFragment {
     pub ranges: std::sync::Arc<[AuxiliarySourceRange]>,
     /// Provenance for each range, in the same order.
     pub sources: Vec<SummarySource>,
+    /// Exact `[#N]` -> canonical `MessageId` mapping for canonical messages in this fragment.
+    pub chunk_refs: BTreeMap<u32, MessageId>,
+    /// Canonical `[#N]` tag when `ranges[0]` continues an earlier fragment of that message.
+    pub continued_ref: Option<u32>,
 }
 
 /// Typed provenance of a fragment's projected occurrence.
@@ -112,6 +119,7 @@ impl From<&ContextKind> for SummaryContextKind {
 pub struct SummaryCarryover {
     pub text: String,
     pub generation: Option<SummaryGenerationRef>,
+    pub validated_refs: BTreeSet<MessageId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +151,7 @@ struct Source {
     len: usize,
     role: AuxiliarySourceRole,
     identity: SummarySource,
+    cue_ref: Option<(u32, MessageId)>,
     group_end: bool,
 }
 
@@ -190,6 +199,8 @@ pub(crate) struct ChunkPlan {
     bound: usize,
     accepted: usize,
     capture_digest: Option<String>,
+    carried_over_ids: BTreeSet<MessageId>,
+    history_guidance: SourceExposure,
 }
 
 const MAX_EXACT_SPLIT_CANDIDATES: usize = 256;
@@ -222,6 +233,35 @@ fn fragment_cursor(
     } else {
         Some((index, end))
     }
+}
+
+fn render_source(
+    message: &crate::model::ModelInputMessage,
+    bodies: &mut tempfile::SpooledTempFile,
+    offset: u64,
+    next_cue_ref: &mut u64,
+) -> Result<(usize, Option<(u32, MessageId)>), ContextError> {
+    let canonical_id = message.as_canonical().map(|block| block.id().clone());
+    let candidate_ref = canonical_id
+        .as_ref()
+        .and_then(|_| u32::try_from(*next_cue_ref).ok());
+    let end = write_summary_message(message, candidate_ref, bodies, false)
+        .and_then(|()| bodies.stream_position())
+        .map_err(|_| failure(ContextErrorKind::Internal, "cannot store frozen source"))?;
+    let len = u32::try_from(end - offset).map_err(|_| {
+        failure(
+            ContextErrorKind::CannotFit,
+            "rendered source exceeds range coordinates",
+        )
+    })? as usize;
+    let cue_ref = match (len > 0, candidate_ref, canonical_id) {
+        (true, Some(number), Some(id)) => {
+            *next_cue_ref += 1;
+            Some((number, id))
+        }
+        _ => None,
+    };
+    Ok((len, cue_ref))
 }
 
 impl ChunkPlan {
@@ -277,6 +317,7 @@ impl ChunkPlan {
         let mut bodies = tempfile::spooled_tempfile(limits.page_bytes);
         let mut rendered_total = 0_u64;
         let mut progress_units = 0_usize;
+        let mut next_cue_ref = 1_u64;
         for (index, lease) in input.try_shared_iter().take(retired_count).enumerate() {
             let mut body = lease.map_err(|_| {
                 failure(ContextErrorKind::Internal, "cannot read frozen source body")
@@ -317,21 +358,15 @@ impl ChunkPlan {
                 ModelMessageView::RequestOnly(_) => unreachable!("request-only input was rejected"),
             };
             let offset = rendered_total;
-            rendered_total = write_summary_message(message, &mut bodies, false)
-                .and_then(|()| bodies.stream_position())
-                .map_err(|_| failure(ContextErrorKind::Internal, "cannot store frozen source"))?;
-            let len = u32::try_from(rendered_total - offset).map_err(|_| {
-                failure(
-                    ContextErrorKind::CannotFit,
-                    "rendered source exceeds range coordinates",
-                )
-            })? as usize;
+            let (len, cue_ref) = render_source(message, &mut bodies, offset, &mut next_cue_ref)?;
+            rendered_total += len as u64;
             progress_units = progress_units.saturating_add(len.max(1));
             sources.push(&Source {
                 offset,
                 len,
                 role,
                 identity: source_identity(message),
+                cue_ref,
                 group_end: pending_count == 0,
             })?;
         }
@@ -349,6 +384,8 @@ impl ChunkPlan {
             bound: progress_units,
             accepted: 0,
             capture_digest: None,
+            carried_over_ids: BTreeSet::new(),
+            history_guidance: SourceExposure::Disabled,
         })
     }
 
@@ -422,6 +459,24 @@ impl ChunkPlan {
             rendered_digest: format!("{:x}", digest.finish().1),
             capture_digest: capture_digest.clone(),
         })
+    }
+
+    pub(crate) fn configure_retrieval_cues(
+        &mut self,
+        carried_over_ids: BTreeSet<MessageId>,
+        history_guidance: SourceExposure,
+    ) {
+        self.carried_over_ids = carried_over_ids;
+        self.history_guidance = history_guidance;
+    }
+
+    pub(crate) fn add_carried_over_refs(&mut self, refs: &BTreeSet<MessageId>) {
+        self.carried_over_ids.extend(refs.iter().cloned());
+    }
+
+    #[must_use]
+    pub(crate) fn carried_over_ids(&self) -> &BTreeSet<MessageId> {
+        &self.carried_over_ids
     }
 
     #[must_use]
@@ -609,6 +664,8 @@ impl ChunkPlan {
     ) -> Result<SummaryRequest, ContextError> {
         let mut ranges = Vec::with_capacity(endpoint.index - self.index + 1);
         let mut sources = Vec::with_capacity(endpoint.index - self.index + 1);
+        let mut chunk_refs = BTreeMap::new();
+        let mut continued_ref = None;
         let mut text = String::new();
         for index in self.index..=endpoint.index {
             let source = self.sources.get(index)?;
@@ -624,6 +681,12 @@ impl ChunkPlan {
                     text.push_str("\n\n");
                 }
                 text.push_str(&slice);
+                if let Some((number, ref id)) = source.cue_ref {
+                    chunk_refs.insert(number, id.clone());
+                    if index == self.index && start != 0 {
+                        continued_ref = Some(number);
+                    }
+                }
             }
             ranges.push(AuxiliarySourceRange {
                 projection_index: u32::try_from(index).expect("source count is bounded"),
@@ -633,19 +696,31 @@ impl ChunkPlan {
             });
             sources.push(source.identity);
         }
+        let mut carried_over_ids = self.carried_over_ids.clone();
+        if let Some(previous) = previous {
+            carried_over_ids.extend(previous.validated_refs.iter().cloned());
+        }
         Ok(SummaryRequest {
             retired: Vec::new(),
             fragment: Some(SummaryFragment {
                 text,
                 ranges: ranges.into(),
                 sources,
+                chunk_refs: chunk_refs.clone(),
+                continued_ref,
             }),
             previous: previous.map(|value| SummaryCarryover {
                 text: value.text.clone(),
                 generation: value.generation.clone(),
+                validated_refs: value.validated_refs.clone(),
             }),
             focus: focus.map(str::to_owned),
             output_tokens,
+            cue_provenance: SummaryCueProvenance {
+                chunk_refs,
+                carried_over_ids,
+            },
+            history_guidance: self.history_guidance,
         })
     }
 
@@ -669,6 +744,8 @@ impl ChunkPlan {
         let mut offset = self.offset;
         let mut text = fragment.text.as_str();
         let mut separated = false;
+        let mut expected_chunk_refs = BTreeMap::new();
+        let mut expected_continued_ref = None;
         let mut remaining = ResourceLimits::default().page_bytes;
         for (position, range) in fragment.ranges.iter().enumerate() {
             if index >= self.sources.len() {
@@ -696,13 +773,22 @@ impl ChunkPlan {
                 }
                 text = text.strip_prefix(&slice).ok_or_else(invalid)?;
                 separated = true;
+                if let Some((number, ref id)) = source.cue_ref {
+                    expected_chunk_refs.insert(number, id.clone());
+                    if position == 0 && start != 0 {
+                        expected_continued_ref = Some(number);
+                    }
+                }
             }
             if end != source.len && position + 1 != fragment.ranges.len() {
                 return Err(invalid());
             }
             (index, offset) = next;
         }
-        if !text.is_empty() {
+        if !text.is_empty()
+            || fragment.chunk_refs != expected_chunk_refs
+            || fragment.continued_ref != expected_continued_ref
+        {
             return Err(invalid());
         }
         self.index = index;
@@ -922,6 +1008,7 @@ mod tests {
         let previous = SummaryGeneration {
             text: "prior summary".into(),
             generation: None,
+            validated_refs: BTreeSet::new(),
         };
         let request = plan
             .next(Some(&previous), Some("focus"), Some(50), 1000, true, cost)
@@ -1177,7 +1264,7 @@ mod tests {
         let messages = input(vec![user(&text)]);
         let mut plan = ChunkPlan::new_captured(&messages, &messages, 1, &capture_cut()).unwrap();
         assert!(plan.bodies.lock().unwrap().is_rolled());
-        let expected = format!("[User]: {text}");
+        let expected = format!("[#1 User]: {text}");
         let mut offset = 0;
         let page = ResourceLimits::default().page_bytes;
         while !plan.is_complete() {
@@ -1264,5 +1351,155 @@ mod tests {
             super::super::summarizer::take_summary_rendered_messages(),
             0
         );
+    }
+
+    #[test]
+    fn chunk_refs_tag_only_nonempty_canonical_messages_and_enforce_acceptance() {
+        fn user_with_id(id: &str, text: &str) -> crate::model::ModelInputMessage {
+            MessageBlock::User(UserMessageBlock {
+                id: MessageId::new(id),
+                content: vec![UserContentBlock::Text(TextBlock { text: text.into() })],
+                source: UserSource::Human,
+                kind: InboundKind::Message,
+                timestamp: None,
+            })
+            .into()
+        }
+
+        let derived_summary = crate::model::ModelInputMessage::Derived(
+            crate::model::projected::DerivedModelMessage {
+                message: ProjectedMessage::from(&user("earlier summary body")),
+                sources: [].into(),
+                checkpoint_sources: [].into(),
+                transformations: vec![SemanticTransformation::Summary],
+            },
+        );
+        let empty = crate::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+            AssistantMessageBlock {
+                aborted: false,
+                id: MessageId::new("empty"),
+                content: Vec::new(),
+            },
+        ));
+        let messages = SelectedModelInput::from(vec![
+            derived_summary,
+            empty,
+            user_with_id("canon-1", "first canonical body"),
+            user_with_id("canon-2", "second canonical body"),
+        ]);
+        let mut plan = ChunkPlan::new(&messages, 4).unwrap();
+        plan.configure_retrieval_cues(
+            BTreeSet::from([MessageId::new("prior-verified")]),
+            SourceExposure::CodeMode,
+        );
+
+        let one_msg =
+            |request: &SummaryRequest| Ok(request.fragment.as_ref().unwrap().ranges.len() as u64);
+        let first = plan.next(None, None, None, 1, true, one_msg).unwrap();
+        assert_eq!(
+            first.fragment.as_ref().unwrap().text,
+            "[Earlier summary]: earlier summary body"
+        );
+        assert!(first.fragment.as_ref().unwrap().chunk_refs.is_empty());
+        assert_eq!(first.history_guidance, SourceExposure::CodeMode);
+        assert_eq!(
+            first.cue_provenance.carried_over_ids,
+            BTreeSet::from([MessageId::new("prior-verified")])
+        );
+        plan.accept(&first).unwrap();
+
+        let empty_req = plan.next(None, None, None, 1, true, one_msg).unwrap();
+        assert!(empty_req.fragment.as_ref().unwrap().chunk_refs.is_empty());
+        plan.accept(&empty_req).unwrap();
+
+        let canon_one = plan.next(None, None, None, 1, true, one_msg).unwrap();
+        let frag_one = canon_one.fragment.as_ref().unwrap();
+        assert_eq!(frag_one.text, "[#1 User]: first canonical body");
+        assert_eq!(
+            frag_one.chunk_refs,
+            BTreeMap::from([(1, MessageId::new("canon-1"))])
+        );
+        let mut tampered = canon_one.clone();
+        tampered
+            .fragment
+            .as_mut()
+            .unwrap()
+            .chunk_refs
+            .insert(2, MessageId::new("forged"));
+        assert!(plan.accept(&tampered).is_err());
+        plan.accept(&canon_one).unwrap();
+        plan.add_carried_over_refs(&BTreeSet::from([MessageId::new("canon-1")]));
+
+        let canon_two = plan.next(None, None, None, 1, true, one_msg).unwrap();
+        let frag_two = canon_two.fragment.as_ref().unwrap();
+        assert_eq!(frag_two.text, "[#2 User]: second canonical body");
+        assert_eq!(
+            frag_two.chunk_refs,
+            BTreeMap::from([(2, MessageId::new("canon-2"))])
+        );
+        assert!(
+            !canon_two.cue_provenance.chunk_refs.contains_key(&1),
+            "chunk 2 must not resolve chunk 1's local #1 ref"
+        );
+        assert_eq!(
+            canon_two.cue_provenance.carried_over_ids,
+            BTreeSet::from([MessageId::new("prior-verified"), MessageId::new("canon-1")])
+        );
+        plan.accept(&canon_two).unwrap();
+        assert!(plan.is_complete());
+    }
+
+    #[test]
+    fn continued_fragment_tags_only_canonical_continuations() {
+        let derived = crate::model::ModelInputMessage::Derived(
+            crate::model::projected::DerivedModelMessage {
+                message: ProjectedMessage::from(&user(&"x".repeat(80))),
+                sources: [].into(),
+                checkpoint_sources: [].into(),
+                transformations: vec![SemanticTransformation::Summary],
+            },
+        );
+        let canonical =
+            crate::model::ModelInputMessage::Canonical(MessageBlock::User(UserMessageBlock {
+                id: MessageId::new("canon-long"),
+                content: vec![UserContentBlock::Text(TextBlock {
+                    text: "y".repeat(80),
+                })],
+                source: UserSource::Human,
+                kind: InboundKind::Message,
+                timestamp: None,
+            }));
+        let messages = SelectedModelInput::from(vec![derived, canonical]);
+        let mut plan = ChunkPlan::new(&messages, 2).unwrap();
+
+        let d1 = plan.next(None, None, None, 30, true, cost).unwrap();
+        assert!(d1.fragment.as_ref().unwrap().chunk_refs.is_empty());
+        plan.accept(&d1).unwrap();
+        let d2 = plan.next(None, None, None, 100, true, cost).unwrap();
+        assert!(
+            d2.render_transcript()
+                .starts_with("[Earlier summary continued]\n")
+        );
+        assert_eq!(d2.fragment.as_ref().unwrap().continued_ref, None);
+        plan.accept(&d2).unwrap();
+
+        let c1 = plan.next(None, None, None, 30, true, cost).unwrap();
+        assert_eq!(
+            c1.fragment.as_ref().unwrap().chunk_refs,
+            BTreeMap::from([(1, MessageId::new("canon-long"))])
+        );
+        plan.accept(&c1).unwrap();
+        let c2 = plan.next(None, None, None, 100, true, cost).unwrap();
+        assert!(c2.render_transcript().starts_with("[#1 User continued]\n"));
+        assert_eq!(c2.fragment.as_ref().unwrap().continued_ref, Some(1));
+        assert_eq!(
+            c2.fragment.as_ref().unwrap().chunk_refs,
+            BTreeMap::from([(1, MessageId::new("canon-long"))])
+        );
+        let mut bad_continued = c2.clone();
+        bad_continued.fragment.as_mut().unwrap().continued_ref = Some(9);
+        assert!(plan.accept(&bad_continued).is_err());
+        plan.accept(&c2).unwrap();
+        assert!(plan.is_complete());
     }
 }

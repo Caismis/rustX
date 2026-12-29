@@ -117,9 +117,15 @@ fn every_fragment_identifies_its_source_after_a_lossy_summary() {
             };
             let rendered = &text.text;
             let expected = if count == 0 {
-                format!("[{label}]:")
-            } else {
+                if label == "Earlier summary" {
+                    format!("[{label}]:")
+                } else {
+                    format!("[#1 {label}]:")
+                }
+            } else if label == "Earlier summary" {
                 format!("[{label} continued]")
+            } else {
+                format!("[#1 {label} continued]")
             };
             assert!(
                 rendered.contains(&expected),
@@ -130,6 +136,7 @@ fn every_fragment_identifies_its_source_after_a_lossy_summary() {
             previous = Some(SummaryGeneration {
                 text: "accepted summary omits provenance".into(),
                 generation: None,
+                validated_refs: std::collections::BTreeSet::new(),
             });
             count += 1;
         }

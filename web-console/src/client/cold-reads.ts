@@ -1,3 +1,4 @@
+import type { MessageSearchHit } from '../../../protocol/app-server/v107';
 import { transcriptWindowReady } from './history-policy';
 import { HISTORY_PAGE_SIZE, prependTranscript, replaceTranscript, type TranscriptCache } from './transcript';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';
@@ -28,6 +29,34 @@ export function isDurableColdRead(view?: SessionView): boolean {
  * view or an execution snapshot. DSH history is readable without activation. */
 export class ColdReads {
   constructor(private readonly port: ColdReadPort) {}
+  /** Search previews never claim an attachment or publish into a Session view. */
+  async searchDestination(hit: MessageSearchHit, current: () => boolean, preview?: () => void) {
+    const { session_id, node_id, conversation_id, anchor_message_id } = hit;
+    const summary = async () => (await this.port.request({ method: 'session/summary', params: { session_id } }, 'session_summary', undefined, current)).summary;
+    const initial = await summary();
+    if (!current() || initial.id !== session_id) return;
+    const { node } = await this.port.request({ method: 'session/node', params: { session_id, node_id } }, 'node', undefined, current);
+    if (!current() || node.id !== node_id || node.conversation_id !== conversation_id) return;
+    const stillActive = async () => {
+      const latest = await summary();
+      return current() && latest.id === session_id && latest.active_node === initial.active_node
+        && latest.ownership_generation === initial.ownership_generation;
+    };
+    if (initial.active_node === node_id) return await stillActive() ? { type: 'live' as const } : undefined;
+    preview?.();
+    const result = await this.port.request({ method: 'session/history', params: {
+      session_id, node_id, at: { type: 'message', id: anchor_message_id, cut: null }, limit: HISTORY_PAGE_SIZE,
+    } }, 'session_history', undefined, current);
+    const { page, cut, target_cursor } = result.window;
+    const entry = page.entries?.find(row => row.cursor === target_cursor);
+    if (!current() || result.conversation_id !== conversation_id || cut.conversation_id !== conversation_id
+      || entry?.item.type !== 'message' || entry.item.message.id !== anchor_message_id
+      || (hit.tool_occurrence == null ? entry.item.message.id !== hit.message_id || entry.item.message.role !== hit.role
+        : !entry.tool_calls?.some(call => call.block_index === hit.tool_occurrence))) return;
+    if (await stillActive())
+      return { type: 'preview' as const, page };
+  }
+
   /** One observation scope for all cold durable reads. The Conversation is
    * exact native Node evidence, never inferred from whichever response arrives first. */
   scope(id: string, admitted: () => boolean = () => true) {

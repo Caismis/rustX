@@ -230,7 +230,7 @@ fn managed_snapshot_survives_source_deletion_and_text_projection_keeps_correlati
             .all(|block| matches!(block, UserContentBlock::Text(_)))
     );
     let text = serde_json::to_string(&summary.messages).unwrap();
-    assert!(text.contains("[Tool result call (success)]"));
+    assert!(text.contains("[#1 Tool result call (success)]"));
     assert!(text.contains("[image]"));
     assert!(!text.contains(id.as_str()));
     let resolved = resolve_and_project(&mut messages, ImageRequestBudget::default(), |id| {

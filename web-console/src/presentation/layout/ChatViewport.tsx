@@ -63,7 +63,7 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
     this.explicitLatest = undefined;
     this.intent++; this.navigation = undefined; this.landed = undefined; retire?.();
   };
-  private navigation?: { intent: number; anchor: string; current: () => boolean };
+  private navigation?: { unavailable?: () => void; intent: number; anchor: string; current: () => boolean };
   private landed?: { anchor: string; current: () => boolean };
   private active?: string | null;
   private explicitLatest?: 'turn' | 'bottom';
@@ -121,7 +121,17 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
       if (row) {
         desired = el.scrollTop + turnStart(row).getBoundingClientRect().top - el.getBoundingClientRect().top;
         this.landed = navigation;
-      }
+        if (navigation.unavailable) {
+          row.dataset.searchHighlight = String(navigation.intent);
+          row.classList.add('bg-accent');
+          window.setTimeout(() => {
+            if (row.dataset.searchHighlight === String(navigation.intent)) {
+              delete row.dataset.searchHighlight;
+              row.classList.remove('bg-accent');
+            }
+          }, 2000);
+        }
+      } else navigation.unavailable?.();
     } else if (this.explicitLatest === 'turn' && !this.props.historical) {
       const row = this.rows().reverse().find(row => row.dataset.chatAnchorKey?.startsWith('turn:'));
       desired = row ? el.scrollTop + turnStart(row).getBoundingClientRect().top - el.getBoundingClientRect().top - TURN_TOP_INSET : floor;
@@ -243,9 +253,9 @@ export class ChatViewport extends Component<ViewportProps, { detached: boolean; 
     this.setState({ detached: true });
     const current = () => { if (this.mounted) this.onScroll(); return this.mounted && this.intent === intent; };
     return { current,
-      commit: (anchor: string, current: () => boolean = () => true) => {
+      commit: (anchor: string, current: () => boolean = () => true, unavailable?: () => void) => {
         if (!this.mounted || this.intent !== intent || !current()) return false;
-        this.navigation = { intent, anchor, current }; this.markLayoutDirty(); return true;
+        this.navigation = { intent, anchor, current, unavailable }; this.markLayoutDirty(); return true;
       } };
   };
   private saveMemory(key?: string) {

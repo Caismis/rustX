@@ -178,6 +178,7 @@ pub struct SessionController {
     pub(crate) copy_publication_gate:
         Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
     pub(crate) catalog: Arc<tokio::sync::Mutex<SessionCatalog>>,
+    search_index: Arc<super::search::ConversationSearchIndex>,
     summary_invalidations: Arc<super::session::SessionSummaryInvalidations>,
     pub(crate) configuration_bindings: Arc<
         std::sync::Mutex<
@@ -251,8 +252,13 @@ impl SessionController {
     }
     pub(crate) fn new(catalog: SessionCatalog) -> Self {
         let summary_invalidations = catalog.summary_invalidations();
+        let search_index = Arc::new(super::search::ConversationSearchIndex::new(
+            catalog.runtime_root(),
+            catalog.live_index_handle(),
+        ));
         Self {
             summary_invalidations,
+            search_index,
             #[cfg(test)]
             upload_commit_gate: Arc::default(),
             #[cfg(test)]
@@ -296,6 +302,12 @@ impl SessionController {
     }
     pub(crate) fn summary_invalidations(&self) -> Arc<super::session::SessionSummaryInvalidations> {
         self.summary_invalidations.clone()
+    }
+
+    /// Returns the lazy coordinator for this root's shared conversation search index.
+    #[must_use]
+    pub fn search_index(&self) -> Arc<super::search::ConversationSearchIndex> {
+        Arc::clone(&self.search_index)
     }
 
     /// Prepare valid private storage outside the metadata lock, then atomically
@@ -570,9 +582,11 @@ impl SessionController {
     }
     pub(crate) async fn clean_deletion(
         &self,
-        work: super::session::deletion::CleanupWork,
+        mut work: super::session::deletion::CleanupWork,
     ) -> super::session::deletion::SessionDeleteResult {
         let record = work.record.clone();
+        self.search_index.fence_deleting_session(&record.session_id);
+        work.search_index = Some(Arc::clone(&self.search_index));
         #[cfg(test)]
         let gate = self.cleanup_gate.lock().unwrap().clone();
         #[cfg(test)]

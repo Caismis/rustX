@@ -178,6 +178,7 @@ fn summary_json(goal: &str) -> String {
         "key_decisions": [],
         "next_steps": [],
         "critical_context": [],
+        "retrieval_cues": [],
     })
     .to_string()
 }

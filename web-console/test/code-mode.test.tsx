@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v106';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v107';
 import { ToolFileLinks } from '../src/app/workbench-previews';
 import { nativeTool } from './native-tool-cases';
 import { Tool } from '../src/app/agent/Tool';

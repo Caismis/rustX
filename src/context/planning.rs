@@ -371,7 +371,8 @@ pub(crate) fn minimum_summary() -> ModelInputMessage {
         "progress": {"done": ["x"], "in_progress": ["x"], "blocked": ["x"]},
         "key_decisions": ["x"],
         "next_steps": ["x"],
-        "critical_context": ["x"]
+        "critical_context": ["x"],
+        "retrieval_cues": []
     }))
     .expect("the minimum Summary satisfies the internal domain contract")
     .trim_end()
