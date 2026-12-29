@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { choose, connectRemote, createBoundSession, openExistingSession } from './shell-actions';
+import type { RuntimeClientEvent } from '../../../protocol/app-server/v107';
 import { wireProbe } from './wire-probe';
 
 for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']] as const) {
@@ -45,6 +46,7 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await expect(markers).toHaveCount(0);
       await expect(page.getByText('Abandoned empty response.', { exact: true })).toHaveCount(0);
 
+      const beforePartialOutput = wire.notifications.length;
       await send('Stop during reasoning'); await fixture.gate('stop-reasoning');
       const reasoning = page.getByRole('button', { name: zh ? /^思考/ : /^Reasoning/ });
       await reasoning.click();
@@ -60,6 +62,9 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await stop(3); await fixture.release('stop-text');
       expect(await headingElement!.evaluate(element => element.isConnected)).toBe(true);
       await expect(heading).toHaveCount(1); await expect(markers).toHaveCount(2);
+      const events: RuntimeClientEvent[] = wire.notifications.slice(beforePartialOutput)
+        .flatMap(note => note.method === 'session/event' ? note.params.event.events ?? [note.params.event] : []);
+      expect(events.filter(event => event.type === 'assistant_message_discarded')).toEqual([]);
       const markerStyle = await markers.last().evaluate(element => ({ width: element.getBoundingClientRect().width, height: element.getBoundingClientRect().height, gap: getComputedStyle(element).marginTop }));
       expect(markerStyle.width).toBeLessThan(100); expect(markerStyle.height).toBe(18); expect(markerStyle.gap).toBe('16px');
       await expect(page.getByText('fn unfinished() {', { exact: true })).toBeVisible();

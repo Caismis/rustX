@@ -384,19 +384,15 @@ impl AgentExecution<'_> {
         if let Some(event) = failed_request {
             self.record_persisted_event(event);
         }
-        let committed = aborted.map(|aborted| {
+        if let Some(aborted) = aborted {
             let prepared = self
                 .conversation
                 .prepare_owned_commit(aborted.message)
                 .expect("the durable aborted Assistant owns a new message identity");
             self.install_observed_canonical(prepared, &aborted.receipt);
-            aborted.event
-        });
-        if let Some(observer) = self.observer {
+            self.record_persisted_event(aborted.event);
+        } else if let Some(observer) = self.observer {
             observer.observe_publication_discarded(&start);
-        }
-        if let Some(event) = committed {
-            self.record_persisted_event(event);
         }
         Ok(())
     }
