@@ -2326,11 +2326,7 @@ async fn goal_programmatic_create_spends_the_same_human_grant_as_direct_calls() 
             let cancellation = context.cancellation.clone();
             ToolExecutionHandle::settled_by_operation(
                 Box::pin(async move {
-                    let program = ProgrammaticInvocationScope::new(
-                        &context,
-                        crate::tools::invocation::Review::ModeCleared,
-                    )
-                    .unwrap();
+                    let program = ProgrammaticInvocationScope::new(&context).unwrap();
                     let create = self
                         .0
                         .iter()

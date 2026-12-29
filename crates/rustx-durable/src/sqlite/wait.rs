@@ -57,13 +57,28 @@ pub(super) fn pending_wait(
     id: &ToolInvocationId,
 ) -> Result<bool, Error> {
     let key = encode(&(attempt, id), KIND)?;
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=rustx_conversation_row()
+    let pending: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=rustx_conversation_row()
          AND kind=?2 AND task_key=?1 AND status='waiting')",
-        [key.as_str(), KIND],
-        |row| row.get(0),
-    )
-    .map_err(|e| crate::records::sql_error("verify wait dependency", &e))
+            [key.as_str(), KIND],
+            |row| row.get(0),
+        )
+        .map_err(|e| crate::records::sql_error("verify wait dependency", &e))?;
+    if pending {
+        return Ok(true);
+    }
+    let Some(sequence) =
+        journal::terminal_sequence(conn, &journal::reference::native_approval_key(id))?
+    else {
+        return Ok(false);
+    };
+    let event = journal::find_event_at_sequence(conn, sequence)?.ok_or_else(mismatch)?;
+    let RuntimeEvent::InteractionRequested { interaction_id, .. } = event.event else {
+        return Err(mismatch());
+    };
+    Ok(event.attempt_id.as_ref() == Some(attempt)
+        && journal::terminal_sequence(conn, &format!("interaction:{interaction_id}"))?.is_none())
 }
 
 fn claims(conn: &Connection, id: &ConversationId) -> Result<ObservationClaims, Error> {

@@ -151,21 +151,20 @@ describe("human-input surface", () => {
     assert.ok(text.includes("conv_01900000-0000-7000-8000-000000000001::attempt-1-interaction-approval-1"));
   });
 
-  it('reviews the entire script and options under the captured child permission mode', () => {
+  it('shows the exact command and its Code Mode parent under the frozen mode', () => {
     const approval = childApprovalInteraction();
     const kind = approval.request.kind;
     if (kind.type !== 'approval') throw new Error('fixture');
     kind.approval_mode = 'plan';
     kind.cwd = '/bound/client';
-    kind.elevation_reason = 'Review generated report';
-    kind.tool_name = 'codemode';
-    kind.arguments = { code: 'const result = await tools.read({ path: "report" });', timeout_seconds: 12.345 };
+    kind.invocation_id = { caller: 'programmatic', attempt_id: 'attempt-1', parent: { assistant_message_id: 'reply-3', block_index: 1 }, child_sequence: 7 };
+    kind.arguments = { command: 'mkdir reports', timeout_seconds: 12.345 };
     const { overlay, recorded } = surface({ interactions: [approval],
       preferences: withExpandedInteractions(defaultPreferences(), [approval.interaction]) });
     const view = rendered(overlay, 160);
     assert.ok(view.includes('plan · foreground'));
     assert.ok(view.includes(`Target · ${approval.interaction.conversation_id}`));
-    for (const field of ['/bound/client', 'Review generated report', 'await tools.read', 'timeout_seconds', '12.345']) assert.ok(view.includes(field));
+    for (const field of ['/bound/client', 'Code Mode child 7', 'reply-3/1', 'mkdir reports', 'timeout_seconds', '12.345']) assert.ok(view.includes(field));
     assert.equal(recorded.decisions.length, 0);
   });
 

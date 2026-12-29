@@ -1246,13 +1246,11 @@ impl InteractionCoordinator {
         facts: ApprovalFacts,
         cancellation: ExecutionCancellation,
     ) -> Result<InteractionOutcome, InteractionFailure> {
-        let ticket = match self
+        let wait = NativeWait::current(&facts.invocation_id);
+        let ticket = self
             .publish_approval_async(execution, facts, &cancellation)
-            .await
-        {
-            Ok(ticket) => ticket,
-            Err(failure) => return Err(failure),
-        };
+            .await?;
+        let _registration = wait.as_ref().map(NativeWait::ready);
         self.wait_result(ticket, cancellation).await
     }
 

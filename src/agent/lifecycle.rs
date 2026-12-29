@@ -316,8 +316,6 @@ pub struct PreToolView<'a> {
     /// before normalization, or Workflow's exact prepared arguments.
     /// This is descriptive evidence, never a policy replacement channel.
     pub audit_arguments: &'a serde_json::Value,
-    /// Snapshot of the callable names and deferred grants for whole-script review.
-    pub script_capabilities: Option<&'a serde_json::Value>,
     pub(crate) bash_analysis: Option<&'a crate::runtime::permission::BashAnalysis>,
     /// Optional runtime-owned elevation reason extracted from invocation metadata.
     pub elevation_reason: Option<&'a str>,
@@ -552,6 +550,10 @@ impl PreToolPolicy for ConfiguredApprovalPolicy {
                     crate::runtime::permission::review::decision_after_review(
                         verdict,
                         view.elevation_reason,
+                        matches!(
+                            view.invocation_id,
+                            crate::tools::types::ToolInvocationId::Agent { .. }
+                        ),
                     )
                 }
             })
@@ -1010,7 +1012,6 @@ mod tests {
     ) -> PreToolView<'a> {
         PreToolView {
             bash_analysis: None,
-            script_capabilities: None,
             task: None,
             conversation_id,
             execution: crate::runtime::interaction::InteractionExecution::Attempt {

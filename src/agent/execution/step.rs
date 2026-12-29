@@ -845,7 +845,7 @@ impl<'a> AgentExecution<'a> {
                     );
                 }
                 self.next_turn_started = true;
-                return self.safe_boundary_drain(false).err();
+                return self.safe_boundary_drain().err();
             }
         };
         let Some(MessageBlock::Assistant(assistant)) = self.conversation.ledger().get(&owner)
@@ -933,7 +933,7 @@ impl<'a> AgentExecution<'a> {
         if malformed_batch && let Some(terminal) = self.count_malformed_tool_batch() {
             return Some(terminal);
         }
-        self.safe_boundary_drain(false).err()
+        self.safe_boundary_drain().err()
     }
 
     fn is_malformed_call(&self, call: &crate::tools::types::ToolCall) -> bool {
@@ -1078,14 +1078,12 @@ impl<'a> AgentExecution<'a> {
         true
     }
 
-    fn safe_boundary_drain(&mut self, terminal_boundary: bool) -> Result<bool, Terminal> {
+    fn safe_boundary_drain(&mut self) -> Result<bool, Terminal> {
         let owner = self.tool_runtime.mailbox().steering.clone();
         let mut gate = owner.lock().expect("steering admission");
         let result = self.drain_steering();
-        if (result.is_err() || (terminal_boundary && matches!(result, Ok(false))))
-            && gate.active.as_ref() == Some(&self.request.attempt_id)
-        {
-            gate.open = false;
+        if result.is_err() {
+            gate.target.close(&self.request.attempt_id);
         }
         result
     }

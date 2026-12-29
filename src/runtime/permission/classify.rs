@@ -37,7 +37,7 @@ pub fn classify_tool_kind(
                 .as_str()
                 .starts_with(crate::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX) =>
         {
-            return BuiltinToolKind::ExternalOrDelegated;
+            return BuiltinToolKind::Workflow;
         }
         ToolOrigin::Builtin => {}
     }
@@ -132,15 +132,9 @@ pub(super) fn ordinary_path(path: &Path) -> bool {
         })
 }
 
-/// Whether the model may supply a reason. Code Mode exposes the field even
-/// when orchestration itself is allowed. Bash and file mutations use their
-/// non-fast-path classification without arguments.
 #[must_use]
 pub fn supports_elevation(tool: &ToolDefinition) -> bool {
     use super::{BuiltinPermissionAction, ExecutionPermissionMode, builtin_action_for};
-    if crate::tools::code_mode::is_wrapper(tool) {
-        return true;
-    }
     let kind = classify_tool_kind(
         &tool.id,
         &tool.name,

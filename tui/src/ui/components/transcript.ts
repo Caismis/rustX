@@ -342,9 +342,8 @@ export function renderEntryBlocks(
   switch (entry.kind) {
     case "workflow_delivery": {
       const { invocation, head, sequence, after_nodes } = entry.item;
-      const retry = invocation.caller === "workflow" && invocation.retry ? ` · retry ${invocation.retry}` : "";
       const lines = [
-        `◇ ${sanitizeField(invocationLabel(invocation))}${retry} · delivery ${sequence} · after ${after_nodes} node${after_nodes === 1 ? "" : "s"}`,
+        `◇ ${sanitizeField(invocationLabel(invocation))} · delivery ${sequence} · after ${after_nodes} node${after_nodes === 1 ? "" : "s"}`,
         `  Delivered ${head.total} file${head.total === "1" ? "" : "s"} · /files to open or save`,
       ];
       for (const { index, file } of head.items) {

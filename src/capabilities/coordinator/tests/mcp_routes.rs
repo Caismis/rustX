@@ -23,7 +23,7 @@ use crate::tools::executor::{
 };
 use crate::tools::invocation::{
     FixedLeafArguments, NativeInvocationFact, NativeInvocationScope, NativeInvocationServices,
-    ProgrammaticInvocationScope, Review, invoke_fixed_leaf, resource_permission,
+    ProgrammaticInvocationScope, invoke_fixed_leaf, resource_permission,
 };
 use crate::tools::mcp::fixture::FixtureServer;
 use crate::tools::mcp::{RESOURCE_TOOL_NAMES, mcp_tool_id};
@@ -82,13 +82,12 @@ async fn script_call(
     entry: &ToolRegistration,
     arguments: Value,
     mode: ApprovalMode,
-    review: Review,
 ) -> ToolExecutionStatus {
     let parent = ToolCallOccurrenceRef::new(MessageId::new("outer"), ContentBlockIndex::new(0));
     let mut context = context(runtime);
     context.canonical_occurrence = Some(&parent);
     context.native = Some(Arc::new(services(runtime, mode)));
-    let program = ProgrammaticInvocationScope::new(&context, review).unwrap();
+    let program = ProgrammaticInvocationScope::new(&context).unwrap();
     let mut starts = 0;
     let result = program
         .invoke_leaf(
@@ -264,14 +263,7 @@ async fn check_tools(
             let (again, _) = directory.resolve(&path, &cancellation).await.unwrap();
             assert!(Arc::ptr_eq(&entry.executor, &again.executor));
             assert_eq!(
-                script_call(
-                    runtime,
-                    &entry,
-                    json!({}),
-                    ApprovalMode::FullAccess,
-                    Review::ModeCleared
-                )
-                .await,
+                script_call(runtime, &entry, json!({}), ApprovalMode::FullAccess).await,
                 ToolExecutionStatus::Success
             );
         }
@@ -321,14 +313,7 @@ async fn check_resources(
             .resolve(&[list.into()], &context(runtime).cancellation)
             .await
             .unwrap();
-        let status = script_call(
-            runtime,
-            &entry,
-            args,
-            ApprovalMode::FullAccess,
-            Review::ModeCleared,
-        )
-        .await;
+        let status = script_call(runtime, &entry, args, ApprovalMode::FullAccess).await;
         assert_resource_access(status, script);
     }
     assert_eq!(
@@ -564,7 +549,6 @@ async fn check_permissions(
     expected: ResourcePermissionSet,
     lazy: bool,
 ) {
-    use ResourcePermissionValue::{Ask, Deny};
     let definition = &entry.definition;
     assert_eq!(definition.source_local_name(), RAW_TOOL);
     assert_eq!(entry.resource_permissions, Some(expected));
@@ -580,11 +564,11 @@ async fn check_permissions(
         ApprovalMode::FullAccess,
     ] {
         let permission = expected.for_mode(mode);
+        let allowed = permission == ResourcePermissionValue::Allow
+            || (permission == ResourcePermissionValue::Default
+                && matches!(mode, ApprovalMode::Automatic | ApprovalMode::FullAccess));
         if let Some(prepared) = &prepared {
             assert_eq!(resource_permission(prepared, None, mode), permission);
-            let allowed = permission == ResourcePermissionValue::Allow
-                || (permission == ResourcePermissionValue::Default
-                    && matches!(mode, ApprovalMode::Automatic | ApprovalMode::FullAccess));
             let before = peer.calls().len();
             let status = direct_call(registry, runtime, &direct, mode).await;
             if allowed {
@@ -597,31 +581,19 @@ async fn check_permissions(
             }
             assert_eq!(peer.calls().len(), before + usize::from(allowed));
         }
-        for review in [Review::ModeCleared, Review::HumanApproved] {
-            let before = peer.calls().len();
-            let status = script_call(runtime, entry, json!({}), mode, review).await;
-            let needs_plan_approval =
-                mode == ApprovalMode::Plan && permission == ResourcePermissionValue::Default;
-            let blocked = permission == Deny
-                || (review == Review::ModeCleared && (permission == Ask || needs_plan_approval));
-            if blocked {
-                let ToolExecutionStatus::Denied { reason } = status else {
-                    panic!("{mode:?} {review:?} {permission:?} should block dispatch: {status:?}");
-                };
-                assert!(reason.contains(if needs_plan_approval {
-                    "elevation_reason"
-                } else if permission == Ask {
-                    "Human approval"
-                } else {
-                    "denied"
-                }));
-            } else {
-                assert_eq!(status, ToolExecutionStatus::Success);
-            }
-            let calls = peer.calls();
-            assert_eq!(calls.len(), before + usize::from(!blocked));
-            assert!(calls.iter().all(|name| name == RAW_TOOL));
+        let before = peer.calls().len();
+        let status = script_call(runtime, entry, json!({}), mode).await;
+        if allowed {
+            assert_eq!(status, ToolExecutionStatus::Success);
+        } else {
+            assert!(
+                matches!(status, ToolExecutionStatus::Denied { .. }),
+                "{mode:?} {permission:?}: {status:?}"
+            );
         }
+        let calls = peer.calls();
+        assert_eq!(calls.len(), before + usize::from(allowed));
+        assert!(calls.iter().all(|name| name == RAW_TOOL));
     }
 }
 

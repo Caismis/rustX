@@ -18,7 +18,7 @@ list the trusted defaults. The table records additional coverage and remaining g
 | P08 | Reviewer allow/deny/timeout/cancel | `src/runtime/permission/review.rs` + lifecycle Automatic paths | Broader malformed/truncation matrix thin |
 | P09 | Human multi-client races | Interaction coordinator / lifecycle Ask tests | Cross-client race suite incomplete |
 | P10 | Child create / send / resume / old activation | Subagent start `approval_mode` on `SubagentStartSpec`; conformance Ask proofs use Plan + `elevation_reason` (`tests/boundary/subagent/conformance.rs`) | Inactive-resume vs new-activation policy contrast case thin |
-| P11 | Workflow nodes + fixed-node elevation | Workflow permission gates in `src/runtime/workflow/` tests | Fixed-node elevation metadata channel needs explicit case |
+| P11 | Workflow visit and retry approval | Workflow permission gates in `src/runtime/workflow/` tests | [Installed workflow cases](../tests/process/app_server/code_mode_permissions.rs) |
 | P12 | Goal / Scheduler admission policy | Goal Complete/Blocked Allow; create/schedule mutation Elevate/Review in matrix + tool surface | Future-trigger admission policy case thin |
 | P13 | Mode edit vs new Attempt / old background | Attempt admission freezes mode; process_death Plan Ask fixtures (`tests/boundary/durable/process_death/`) | Explicit mode-edit-while-background linearization case thin |
 | P14 | Concurrent complete C/A/B → results A/B/C | `parallel_tool_results_commit_in_canonical_call_order` in `tests/scripted/agent/lifecycle.rs` | — |

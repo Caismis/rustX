@@ -86,9 +86,31 @@ pub struct ConversationInboundMailbox {
 }
 
 #[derive(Default)]
+pub(crate) enum SteeringTarget {
+    #[default]
+    Closed,
+    Active(AttemptId),
+    Completed,
+}
+
+impl SteeringTarget {
+    pub(crate) fn active(&self) -> Option<&AttemptId> {
+        match self {
+            Self::Active(id) => Some(id),
+            Self::Closed | Self::Completed => None,
+        }
+    }
+
+    pub(crate) fn close(&mut self, id: &AttemptId) {
+        if self.active() == Some(id) {
+            *self = Self::Closed;
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct SteeringState {
-    pub(crate) active: Option<AttemptId>,
-    pub(crate) open: bool,
+    pub(crate) target: SteeringTarget,
     pub(crate) waiting:
         std::collections::BTreeMap<MessageId, tokio::sync::oneshot::Sender<AttemptId>>,
 }

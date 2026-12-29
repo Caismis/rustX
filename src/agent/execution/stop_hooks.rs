@@ -151,7 +151,7 @@ impl AgentExecution<'_> {
                 None
             }
             Ok(StartAdjudication::Started((None, Some(event)))) => {
-                steering.open = false;
+                steering.target = crate::runtime::inbound::SteeringTarget::Completed;
                 self.precommitted_terminal = Some(event.event.clone());
                 self.terminal_emitted = true;
                 self.record_persisted_event(event);

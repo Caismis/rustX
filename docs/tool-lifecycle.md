@@ -4,7 +4,7 @@ WF-02 separates canonical framing from native invocation. `ToolInvocation.id`
 is a caller-neutral `ToolInvocationId`: Agent correlation contains its accepted
 `ToolCallId`. Workflow correlation contains its concrete `WorkflowNodeInstance`.
 A Code Mode child uses `Programmatic {attempt_id,parent,child_sequence}`.
-Only the outer call owns a model slot. See [program approval](permission-modes.md#code-mode-approval)
+Only the outer call owns a model slot. See [child approval](permission-modes.md#code-mode-approval)
 and [child effect commits](tool-source-selection.md#results-and-commit-order).
 
 One shared argument preparation helper performs normalization and native schema

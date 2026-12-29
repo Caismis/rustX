@@ -25,14 +25,13 @@ mod bridge;
 mod catalog_invalidation_tests;
 mod directory;
 mod input;
-mod plan;
 mod process;
 mod projection;
 mod replay;
 mod search;
 pub(crate) use search::{SEARCH_ID, search_registration};
 pub(crate) mod store;
-pub(crate) use plan::inspect;
+pub(crate) use input::parse as parse_script;
 
 use bridge::{Response, Run, Stop};
 pub(crate) use directory::Directory;
@@ -66,11 +65,11 @@ pub(crate) type FactSink<'a> = dyn Fn(&ToolInvocationId, &ToolId, NativeInvocati
 #[derive(Clone, Copy)]
 pub(crate) struct InvocationContext<'a> {
     pub store: store::Invocation<'a>,
+    pub options: rustx_code_mode_protocol::ScriptOptions,
     pub journal: &'a Arc<dyn crate::durable::ConversationStore>,
     pub turn: u32,
     pub directory: &'a Directory,
     pub capability: &'a crate::capabilities::AttemptCapabilityLease,
-    pub review: crate::tools::invocation::Review,
     pub emit: &'a FactSink<'a>,
     pub control_failure: &'a OnceLock<String>,
 }
@@ -123,18 +122,14 @@ impl ToolExecutor for Executor {
                 let Some(authority) = context.code_mode else {
                     return failed_result("Code Mode invocation authority is unavailable");
                 };
-                let Some(program) = ProgrammaticInvocationScope::new(&context, authority.review)
-                else {
+                let Some(program) = ProgrammaticInvocationScope::new(&context) else {
                     return failed_result("Code Mode invocation authority is unavailable");
                 };
                 let control_failure = |reason: &str| {
                     let _ = authority.control_failure.set(reason.to_owned());
                 };
                 let started = std::time::Instant::now();
-                let options = match rustx_code_mode_protocol::parse_options(&code) {
-                    Ok(options) => options,
-                    Err(reason) => return failed_result(reason),
-                };
+                let options = authority.options;
                 let mut output = projection::Projection::new(options.max_output_tokens);
                 let mut controller = match replay::Replay::start(
                     authority,

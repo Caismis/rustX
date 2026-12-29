@@ -126,25 +126,6 @@ pub(crate) fn resource_permission(
     crate::runtime::permission::annotated_permission(&prepared.origin, mode, resource)
 }
 
-impl Review {
-    fn authorize_child(
-        self,
-        permission: crate::runtime::permission::ResourcePermissionValue,
-    ) -> Authorization {
-        use crate::runtime::permission::ResourcePermissionValue;
-        let reason = match permission {
-            ResourcePermissionValue::Deny => "This resource is denied by the active policy.",
-            ResourcePermissionValue::Ask if self != Self::HumanApproved => {
-                "Human approval of the entire codemode input is required for this resource. Request approval with an outer elevation_reason. Earlier actions may already have taken effect."
-            }
-            _ => return Authorization::Granted(self),
-        };
-        Authorization::Stopped(terminal(ToolExecutionStatus::Denied {
-            reason: reason.into(),
-        }))
-    }
-}
-
 pub(crate) async fn authorize(
     lifecycle: &crate::agent::lifecycle::AttemptLifecycle,
     view: &crate::agent::lifecycle::PreToolView<'_>,

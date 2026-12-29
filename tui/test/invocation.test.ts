@@ -13,10 +13,10 @@ test("Workflow approval labels its concrete node without inventing a call id", (
       block: {
         run: { conversation_id: "conv", origin: {type:'tool' as const,attempt_id:"attempt"}, invocation: "4" },
         definition: { workflow_id: "check", blocks: ["fanout", "alpha"] },
-        invocations: [],
+        invocations: [0, 2],
       },
       node: "verify",
       visit: 0,
     },
-  }), "workflow check · fanout/alpha/verify · 4:0");
+  }), "workflow check · fanout/alpha/verify [0/2] · 4:0");
 });

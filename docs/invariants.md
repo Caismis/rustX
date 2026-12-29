@@ -4013,11 +4013,11 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   declarations while retaining admitted script tools and their preparation.
   Disabled capabilities are absent even from computed calls. Discovery cannot
   change a provider's declarations mid-request.
-- Before a script starts, [whole-input approval](permission-modes.md#code-mode-approval)
-  binds its principal, occurrence, and exact program. Cancellation before start
-  prevents every dispatch. Each child still checks explicit resource policy,
-  schema, binding, revision, and domain grants. An explicit Ask needs actual
-  outer human approval. A child cannot open a nested approval.
+- [Script admission](permission-modes.md#code-mode-approval) checks entry
+  permissions, syntax and options. Each child checks its actual arguments,
+  policy, binding, revision and domain grants. A child Ask suspends that
+  invocation until a live decision arrives. A prior approval cannot start an
+  interrupted child. Cancellation before start prevents dispatch.
 - Each child has a unique `ToolInvocationId::Programmatic`. Technical retries
   preserve it. Siblings never share a mutation receipt. Only real outer calls
   and results occupy model history. The Event Journal records observations.
@@ -8163,7 +8163,7 @@ when required by lineage/dependency closure; no stronger global audit is implied
   the latest pending occurrence. Missed triggers never create a catch-up queue.
   A persisted instant cannot fire again after timezone changes.
 - Root management requires the enabled extension and mutations require genuine
-  user authority. A schedule never carries a script approval into a future run.
+  user authority. A scheduled run checks permissions under its own claim.
   The Scheduler cannot synthesize Human input or model history.
 - Workflow Claim is a unique native execution capability. Required node receipts
   precede effects. Reopen/reconcile never replays a Claimed graph; missing native

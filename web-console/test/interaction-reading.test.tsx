@@ -74,7 +74,11 @@ for (const bounded of [false, true]) it.each(approvalTools)('approval renders th
   const current = server = new Server(), original = interaction('approval');
   if (!original.body || original.body.kind.type !== 'approval') throw new Error('Expected approval fixture.');
   const args = { code: 'await tools.ls({})', command: 'delete', description: 'Read files', target: '/workspace/待删除', recursive: true };
-  const kind = { ...original.body.kind, ...tool, arguments: args, cwd: '/work', elevation_reason: 'Review all selected files' };
+  const kind = { ...original.body.kind, ...tool, arguments: args, cwd: '/work', elevation_reason: 'Review all selected files',
+    invocation_id: { caller: 'workflow' as const, retry: 1, node: { node: 'check', visit: 2, block: {
+      definition: { workflow_id: 'delivery', blocks: ['loop'] }, invocations: [0, 3],
+      run: { conversation_id: original.interaction.conversation_id, invocation: '4', origin: { type: 'tool' as const, attempt_id: 'attempt' } },
+    } } } };
   const header: RuntimeClientInteractionHeader = bounded
     ? { ...original, body: null, body_complete: false, approval: { tool_id: tool.tool_id, tool_name: tool.tool_name, reason: kind.reason, mode: kind.mode, approval_mode: kind.approval_mode, deferred_fields: [['arguments']] } }
     : { ...original, body: { ...original.body, kind } };
@@ -98,6 +102,7 @@ for (const bounded of [false, true]) it.each(approvalTools)('approval renders th
   if (tool.tool_id === 'tool-codemode') expect(text).toBe(args.code);
   expect(JSON.parse(details.querySelector('pre:last-of-type')!.textContent!)).toEqual(args);
   expect(details.textContent).toContain('Review all selected files');
+  expect(details.textContent).toContain('delivery · loop/check [0/3] · Run 4 · visit 2 · retry 1');
   expect(details.textContent).toContain('/work');
   expect(details.textContent).toContain('Plan');
   expect(current.replies.length > 0).toBe(false);

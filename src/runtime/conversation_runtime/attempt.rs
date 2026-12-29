@@ -252,9 +252,7 @@ impl RuntimeInner {
         let settled = execution.run_to_settlement().await;
         {
             let mut steering = self.mailbox.steering.lock().expect("steering admission");
-            if steering.active.as_ref() == Some(&attempt_id) {
-                steering.open = false;
-            }
+            steering.target.close(&attempt_id);
         }
 
         if let Some(changes) = workspace_changes {

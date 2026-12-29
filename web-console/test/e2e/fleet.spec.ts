@@ -242,13 +242,7 @@ async function createLaunch(page: Page, fixture: Awaited<ReturnType<typeof start
   return fleet;
 }
 
-async function approveFleetScript(page: Page) {
-  const approval = page.getByRole('region', { name: 'Approval', exact: true });
-  await expect(approval.getByText('codemode', { exact: true })).toBeVisible();
-  await approval.getByRole('button', { name: 'Allow once', exact: true }).click();
-}
-
-test('model stops a user-created Fleet Run only after separate script and proposal approvals', async ({ page }) => {
+test('model stops a user-created Fleet Run only after approval of the stop proposal', async ({ page }) => {
   const fixture = await startDogfood('web_fleet_management');
   let passed = false;
   try {
@@ -275,7 +269,6 @@ test('model stops a user-created Fleet Run only after separate script and propos
     expect(revision()).toEqual(['3']);
     await openExistingSession(page, session);
     await send('Stop the Launch Fleet');
-    await approveFleetScript(page);
     const preview = page.getByRole('group', { name: 'Fleet change', exact: true });
     await expect(preview).toContainText('Action · Stop Fleet run');
     await expect(preview).toContainText('Fleet · Launch');
@@ -316,7 +309,6 @@ test('review and retry recruitment, delegate through a recruit and clean up afte
     await expect(fleet.getByRole('button', { name: /^Launch · Running · / })).toBeVisible();
     await openExistingSession(page, session);
     await send('Recruit a reviewer');
-    await approveFleetScript(page);
     const preview = page.getByRole('group', { name: 'Fleet spawn', exact: true });
     await expect(preview).toContainText('New member mode · Full Access');
     await expect(preview).not.toContainText('Expected revision');
@@ -334,7 +326,6 @@ test('review and retry recruitment, delegate through a recruit and clean up afte
     await expect(page.getByText('Recruitment cancelled.')).toBeVisible({ timeout: 20_000 });
     expect(counts()).toEqual([1, 0, 0, 0]);
     await send('Try recruitment again');
-    await approveFleetScript(page);
     await expect(preview).toContainText('Check the manifest');
     await page.getByRole('button', { name: 'Allow once', exact: true }).click();
     await expect(page.getByText('Acknowledged.')).toBeVisible({ timeout: 20_000 });
@@ -349,7 +340,6 @@ test('review and retry recruitment, delegate through a recruit and clean up afte
     await reviewer.locator('[data-card-open]').click();
     await expect(page.getByText('Acknowledged.')).toBeVisible({ timeout: 20_000 });
     await send('Recruit a writer');
-    await approveFleetScript(page);
     await expect(page.getByText('Ready.', {exact:true})).toBeVisible({ timeout: 20_000 });
     await expect.poll(counts).toEqual([3, 4, 2, 2]);
     await expect.poll(async () => (await fixture.control("requests")).requests.length, { timeout: 20_000 }).toBe(8);

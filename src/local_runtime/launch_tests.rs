@@ -1791,7 +1791,7 @@ async fn workflow_discovery_is_cold_and_admission_prepares_only_selected_sources
     assert!(resources.workflows().executable(&sibling).is_err());
     let snapshot = product.capability().current_snapshot();
     let directory = product.capability().build_code_directory(&snapshot);
-    let catalog = directory.review_capabilities();
+    let catalog = directory.resumable_capabilities();
     for name in ["workflow__example", "workflow__sibling"] {
         assert!(
             catalog["tools"]

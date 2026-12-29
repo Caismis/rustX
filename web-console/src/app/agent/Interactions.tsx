@@ -263,6 +263,9 @@ function Approval({ client, view, index, identity, header, approval, disabled, s
     allowDisabled={!ready || !mode} onAllow={() => respond('allow')} onDeny={() => respond('deny')} detail={<>
       <div>{tx('interactions:approval-takeover.target')} · {[header.interaction.conversation_id, request?.cwd, request?.tool_id, request?.origin && request.origin !== 'builtin' && json(request.origin)].filter(Boolean).join(' · ')}</div>
       {invocation?.caller === 'programmatic' && <code>{invocation.attempt_id} · {invocation.parent.assistant_message_id} · {invocation.parent.block_index} · #{invocation.child_sequence}</code>}
+      {invocation?.caller === 'workflow' && <code>{invocation.node.block.definition.workflow_id} · {[...invocation.node.block.definition.blocks, invocation.node.node].join('/')}{invocation.node.block.invocations.length > 0 && ` [${invocation.node.block.invocations.join('/')}]`} · {tx('interactions:approval-takeover.visit', {
+        run: invocation.node.block.run.invocation, visit: invocation.node.visit, retry: invocation.retry ?? 0,
+      })}</code>}
       {mode && <div>{tx('interactions:approval-takeover.mode')} · {tx(mode === 'plan' ? 'agent:permission-select.plan' : mode === 'automatic' ? 'agent:permission-select.automatic' : 'agent:permission-select.full-access')}</div>}
       {request?.elevation_reason && <div className="whitespace-pre-wrap">{tx('interactions:approval-takeover.elevation')} · {request?.elevation_reason}</div>}
       {typeof program === 'string' && <pre>{program}</pre>}

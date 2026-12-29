@@ -519,21 +519,6 @@ impl AgentExecution<'_> {
                     }
                 }
             }
-            if let PreflightOutcome::Ready(prepared) = &outcome
-                && crate::tools::code_mode::is_wrapper_id(&prepared.invocation.tool_id)
-                && let Err(error) = crate::tools::code_mode::inspect(
-                    prepared,
-                    self.capability.code_directory(),
-                    self.permission_reminder.mode,
-                    self.tool_runtime.workspace().root(),
-                )
-            {
-                outcome = PreflightOutcome::Rejected {
-                    tool_id: prepared.invocation.tool_id.clone(),
-                    origin: prepared.origin.clone(),
-                    error,
-                };
-            }
             outcomes.push(outcome);
         }
         Ok(outcomes)
@@ -905,7 +890,7 @@ impl AgentExecution<'_> {
                                     Ok(Authorization::Stopped(result)) => {
                                         slots[slot_index].result = Some(result);
                                     }
-                                    Ok(Authorization::Granted(review)) => {
+                                    Ok(Authorization::Granted(_)) => {
                                         if self.cancellation.is_cancelled() {
                                             let reason = self.cancellation.reason();
                                             slots[slot_index].result = Some(if slots[slot_index].executor_started {
@@ -945,7 +930,6 @@ impl AgentExecution<'_> {
                                         futures.push(Box::pin(self.run_single_call(
                                             slot_index,
                                             prepared.clone(),
-                                            review,
                                             occurrences[slot_index].clone(),
                                             CallResources {
                                                 todos: todos.as_ref().map(|batch| batch.writer(occurrences[slot_index].clone())),
@@ -1368,7 +1352,6 @@ impl AgentExecution<'_> {
         &self,
         call_index: usize,
         prepared: PreparedInvocation,
-        review: Review,
         occurrence: crate::message::types::ToolCallOccurrenceRef,
         resources: CallResources<'_>,
     ) -> (usize, CallOutcome) {
@@ -1377,7 +1360,6 @@ impl AgentExecution<'_> {
             ToolInvocationMode::Foreground => {
                 self.run_foreground(
                     &prepared,
-                    review,
                     &occurrence,
                     environment,
                     CallResources {
@@ -1479,16 +1461,14 @@ impl AgentExecution<'_> {
         &self,
         owner: &crate::message::types::ToolCallOccurrenceRef,
         invocation: &crate::tools::types::ToolInvocation,
-        review: Review,
         post: Option<&crate::durable::hooks::HookOccurrence>,
-    ) -> Result<Option<Review>, String> {
+    ) -> Result<bool, String> {
         use crate::durable::script::Admission;
-        let mut admission = Admission {
+        let admission = Admission {
             attempt: self.request.attempt_id.clone(),
             principal: self.request.agent_id.clone(),
             turn: self.turn,
             invocation: invocation.clone(),
-            approved: review == Review::HumanApproved,
             binding: self.script_binding()?,
             post: post.cloned().map(Box::new),
         };
@@ -1498,15 +1478,7 @@ impl AgentExecution<'_> {
             .map_err(|e| e.to_string())?
         {
             let original: Admission = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            admission.approved = original.approved;
-            if original != admission {
-                return Ok(None);
-            }
-            return Ok(Some(if original.approved {
-                Review::HumanApproved
-            } else {
-                Review::ModeCleared
-            }));
+            return Ok(original == admission);
         }
         crate::runtime::process_death::reach("before:script_admission");
         self.store
@@ -1518,14 +1490,13 @@ impl AgentExecution<'_> {
             )
             .map_err(|e| e.to_string())?;
         crate::runtime::process_death::reach("after:script_admission");
-        Ok(Some(review))
+        Ok(true)
     }
 
     #[allow(clippy::too_many_lines)]
     async fn run_foreground(
         &self,
         prepared: &PreparedInvocation,
-        review: Review,
         occurrence: &crate::message::types::ToolCallOccurrenceRef,
         environment: ToolEnvironment,
         resources: CallResources<'_>,
@@ -1663,16 +1634,16 @@ impl AgentExecution<'_> {
                 })
                 .map_err(crate::tools::invocation::InvocationControlFailure::Authority)
             };
-        let is_code_mode = crate::tools::code_mode::is_wrapper_id(&invocation.tool_id);
+        let is_code_mode = prepared.script_options.is_some();
         let direct_wait = prepared.origin == ToolOrigin::Builtin
             && matches!(
                 invocation.tool_name.as_str(),
                 "ask_user_question" | "agent__spawn" | "agent__send" | "job_output" | "job_kill"
             );
-        let review = if is_code_mode || direct_wait {
-            match self.admit_resumable(occurrence, invocation, review, post) {
-                Ok(Some(review)) => review,
-                Ok(None) => {
+        if is_code_mode || direct_wait {
+            match self.admit_resumable(occurrence, invocation, post) {
+                Ok(true) => {}
+                Ok(false) => {
                     return CallOutcome {
                         result: failed_result(
                             "The admitted tool or its execution environment changed. Recovery stopped before dispatch.",
@@ -1689,19 +1660,17 @@ impl AgentExecution<'_> {
                     };
                 }
             }
-        } else {
-            review
-        };
+        }
         if invocation.tool_id.as_str() == crate::tools::code_mode::SEARCH_ID {
             context.directory = Some(self.capability.code_directory());
         }
-        if is_code_mode {
+        if let Some(options) = prepared.script_options {
             context.code_mode = Some(crate::tools::code_mode::InvocationContext {
+                options,
                 journal: &self.store,
                 turn: self.turn,
                 directory: self.capability.code_directory(),
                 capability: &self.capability,
-                review,
                 emit: &emit_native,
                 control_failure: &code_control_failure,
                 store: store.expect("Code Mode batch admission"),
@@ -1885,7 +1854,6 @@ struct ParallelAuthFacts {
     mode: ToolInvocationMode,
     arguments: serde_json::Value,
     audit_arguments: serde_json::Value,
-    script_capabilities: Option<serde_json::Value>,
     bash_analysis: Option<Arc<crate::runtime::permission::BashAnalysis>>,
     elevation_reason: Option<String>,
     workspace_root: std::path::PathBuf,
@@ -1909,7 +1877,6 @@ impl ParallelAuthFacts {
             mode: self.mode,
             arguments: &self.arguments,
             audit_arguments: &self.audit_arguments,
-            script_capabilities: self.script_capabilities.as_ref(),
             bash_analysis: self.bash_analysis.as_deref(),
             elevation_reason: self.elevation_reason.as_deref(),
             workspace_root: Some(self.workspace_root.as_path()),
@@ -1942,10 +1909,6 @@ impl ParallelAuthFacts {
             arguments: prepared.invocation.arguments.clone(),
             audit_arguments: slot.call.arguments.clone(),
             bash_analysis: prepared.bash_analysis.clone(),
-            script_capabilities: crate::tools::code_mode::is_wrapper_id(
-                &prepared.invocation.tool_id,
-            )
-            .then(|| execution.capability.code_directory().review_capabilities()),
             elevation_reason: prepared.elevation_reason.clone(),
             workspace_root: execution.tool_runtime.workspace().root().to_path_buf(),
             mutation_target: prepared

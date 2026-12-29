@@ -714,6 +714,7 @@ pub struct PreparedInvocation {
     pub mutation_target: Option<crate::tools::native::support::BoundMutationTarget>,
     pub(crate) agent_target: Option<crate::runtime::subagent::BoundAgentTarget>,
     pub(crate) bash_analysis: Option<Arc<crate::runtime::permission::BashAnalysis>>,
+    pub(crate) script_options: Option<rustx_code_mode_protocol::ScriptOptions>,
 }
 
 /// The immutable validating tool registry of one attempt's capability set.
@@ -1373,8 +1374,24 @@ impl ToolRegistry {
             mutation_target: None,
             agent_target: None,
             bash_analysis: None,
+            script_options: None,
         };
-        if crate::tools::invocation::is_native_bash(&prepared) {
+        if crate::tools::code_mode::is_wrapper(&entry.definition) {
+            let options = prepared.invocation.arguments["code"]
+                .as_str()
+                .ok_or_else(|| "Expected JavaScript source".to_owned())
+                .and_then(crate::tools::code_mode::parse_script);
+            match options {
+                Ok(options) => prepared.script_options = Some(options),
+                Err(error) => {
+                    return PreflightOutcome::Rejected {
+                        tool_id: entry.definition.id.clone(),
+                        origin: entry.definition.origin.clone(),
+                        error,
+                    };
+                }
+            }
+        } else if crate::tools::invocation::is_native_bash(&prepared) {
             prepared.bash_analysis = prepared
                 .invocation
                 .arguments

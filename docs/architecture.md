@@ -2756,16 +2756,16 @@ names and a business `arguments` field keep their meaning. A third-party root
 collision requires a schema change by its author. Provider adapters own any
 strict JSON or nullability conversion.
 
-For `codemode`, [approval](permission-modes.md#code-mode-approval) covers the
-entire input before execution. The Agent Loop owns the outer call. Each child
-uses `ToolInvocationId::Programmatic {attempt_id,parent,child_sequence}`.
-The host checks access, explicit resource restrictions, bindings, and domain
-authority for that occurrence. A child cannot initiate a second mode review.
-Only the outer model call and result enter canonical history. Typed effect
-records preserve child identity and order.
+The Agent Loop owns the `codemode` call. Each child uses
+`ToolInvocationId::Programmatic {attempt_id,parent,child_sequence}`.
+[Approval](permission-modes.md#code-mode-approval) covers one prepared
+invocation. The host checks the child's access, explicit resource rules,
+bindings and domain authority before dispatch. Only the outer model call and
+result enter canonical history. Typed effect records preserve child identity
+and order.
 
 The conversation store owns a revision stream per outer occurrence. Admission
-records the principal, approved invocation and a digest of the model and tool
+records the principal, invocation and a digest of the model and tool
 selection. The next revision fixes the source, initial Store, VM fingerprint,
 seed, clock and deadline. The host compares each replayed request, output and
 idle or terminal checkpoint with the next recorded fact. It writes delivery

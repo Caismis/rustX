@@ -19,8 +19,8 @@ Allow in every mode.
 
 `fleet_manage` requires a human decision on each exact proposal in all three
 modes, including `full_access`. A resource denial still blocks the call.
-Active members use Code Mode. Outer approval leaves concrete proposals
-subject to their own review, including escalation and extra connections.
+Active members use Code Mode. Each proposal that needs escalation or
+extra connections gets its own review.
 Users create and activate Fleets.
 
 Other file mutations, unproven Bash commands, Goal creation and changes to
@@ -103,10 +103,6 @@ interaction. The ordinary MCP default excludes Managed Python, including
 packages that plugins expose through MCP. Hints never select a tool,
 grant access to a disabled route or authorize automatic replay.
 
-Code Mode keeps its whole-script checks. Plan applies the table to resolved
-literal calls. An Automatic child requiring human approval needs that approval
-on the outer script, even when the Auxiliary reviewer allowed the script.
-
 ## Elevation
 
 An elevatable tool accepts a root `elevation_reason` alongside its business
@@ -123,43 +119,36 @@ route or provide Goal or Scheduler authority.
 
 ## Code Mode approval
 
-Before executing any JavaScript or child call, rustX checks the full input,
-including first-line options. A nonblank outer `elevation_reason` requests one
-human decision in **every** mode, including Full Access. Without a reason, the
-mode determines the check.
+The Server checks script syntax, first-line options and tool selection before
+running JavaScript. The worker has no ambient host access. Its tool calls go
+through the same preparation and permission checks as direct calls. The Server
+resolves aliases, dynamic tool names and paths at the time of the call. A
+branch the script skips issues no request. Plan checks the actual arguments,
+including the resolved target of a write to `PLAN.md`.
 
-| Mode | Before the script starts |
-| --- | --- |
-| Plan | Classify literal references such as `tools.write`, `tools["write"]`, and literal namespace chains. Any identified operation requiring elevation blocks the entire script |
-| Automatic | Review the complete program once against the user task and current capabilities. Denial, invalid output, timeout, or an unavailable reviewer prevents execution |
-| Full Access | Allow subject to explicit restrictions |
+An explicit Ask on entry covers entry only. A child that needs approval waits
+for a decision on its exact arguments. Allow runs that child once and returns
+the result to the script. Rejection returns `authority_denied`. Cancellation
+stops the invocation. Earlier effects can already have committed.
 
-Plan applies argument-sensitive exceptions only to direct JSON literals. A
-variable path in a visible write cannot establish the `PLAN.md` exception.
-References in unreachable branches still count. Comments and strings do not.
-Plan does not follow aliases, evaluate expressions, or analyze `tools[name]`.
-A dynamic target alone causes neither refusal nor a second mode review.
+After a restart, rustX replays recorded results to reconstruct JavaScript state.
+An interrupted approval remains in the audit history. Recovery stops before
+starting a child whose approval lost its live waiter.
+A changed Client binding or an uncertain external effect prevents further
+dispatch. Submitting the script again creates a new occurrence and can repeat
+effects.
 
-Automatic review accepts up to 64 KiB of serialized Code Mode arguments.
-If the complete input exceeds that budget, the script does not start. Submit
-a new call with an outer `elevation_reason` to request human approval.
+## Workflow approval
 
-For example, this request submits the whole program for human approval.
+The Server checks entry permissions and validates the entire graph and its
+dependencies before a Run. Automatic skips model review of orchestration.
+Only visited Tool nodes request action permissions. Each visit and retry
+has its own identity. A denial stops the Run without starting the executor,
+retrying, using a default value or taking a failure branch.
 
-```json
-{"code":"return await tools.write({path:'notes.txt',content:'Reviewed'})","elevation_reason":"Save the review notes you requested"}
-```
-
-The decision binds one principal, occurrence, and complete input. Technical
-retries reuse that decision. Changing the input requires a new call. A child
-reason has no effect. Every child still checks the selected route, resource
-Deny, business arguments, Client binding, domain grants, and revisions. An
-explicit resource Ask requires actual outer human approval. If missing, the
-child fails without a nested prompt. Earlier effects may have committed. When a
-parked or interrupted invocation resumes, rustX reconstructs JavaScript state
-using recorded answers and the original approval for that occurrence only.
-A changed binding or an uncertain external effect prevents further dispatch.
-Submitting the script again creates a new occurrence and can repeat effects.
+A Code node runs an interpreter on the host. The decision covers the runner,
+source and input together. Business Review and Questionnaire nodes retain
+their own interactions.
 
 Later Turns, Agent Activations, independent Workflow Runs, and scheduled
 occurrences obtain their own permissions. A transferred Bash command continues
@@ -183,7 +172,7 @@ the following forms.
 - `mkdir` with local directory names and optional `-p` or `--parents`
 
 Routine commands can run project scripts, compiler plugins and Git helpers.
-They use the trusted workspace. Redirects on a routine command, directory
+They run in the session workspace. Redirects on a routine command, directory
 changes mixed with routine work, unrecognized options, dynamic syntax,
 publication, deployment and broad deletions require review. Examples include
 `git push`, `cargo publish` and `cargo test && ./upload`.
@@ -226,17 +215,20 @@ P01–P22 mapping and remaining gaps: `docs/permission-modes-p01-p22.md`.
 
 ## Auxiliary permission review
 
-Automatic-mode `Review` uses the shared #543 Auxiliary model selection (default
-lowest Profile). The reviewer returns a strict `{decision, explanation}` JSON
-object (`allow`|`deny`). Invalid, timed-out, or unavailable review fails closed.
-Native review facts include the canonical task's Human/Agent provenance or the
-admitted scheduled Claim, business arguments, mutation target, matrix decision
-and structured Bash analysis. The direct-call reviewer requires complete
-evidence. Code Mode uses the whole program review described above. Model-authored
+Automatic uses the shared Auxiliary model selection. The reviewer returns a
+strict JSON object with `decision` and `explanation`. An `allow` continues,
+`ask` requests a human decision and `deny` refuses execution.
+
+The reviewer receives the canonical task's Human or Agent provenance or the
+admitted scheduled Claim, invocation identity, business arguments, mutation
+target, matrix decision and structured Bash analysis. Model-authored
 explanations never establish user authority.
-For a direct call, a nonblank `elevation_reason` can escalate denial or review
-failure to human approval for the exact frozen invocation. After a script
-review fails, human approval requires a new outer call with that reason.
+
+A direct call can request human approval after denial or review failure with
+a nonblank `elevation_reason`. For a script child or Workflow node, missing,
+incomplete, timed-out or invalid review requires a human decision on the
+exact prepared operation. If that interaction is unavailable, the operation
+cannot start. Cancellation ends the request.
 
 ## Sparse reminders
 

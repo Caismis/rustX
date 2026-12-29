@@ -618,3 +618,62 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_committed_attempt_accepts_the_next_input_before_slot_release() {
+    use crate::runtime::conversation_runtime::Gate;
+    use std::sync::Arc;
+
+    bounded(async {
+        let f = Fixture::new().await;
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let target = attach(&connection, &f, 0).await;
+        let runtime = f.load(0).await.unwrap().unwrap().inspect_runtime().unwrap();
+        let closing = Arc::new(Gate::default());
+        let _release = closing.arm_scoped();
+        runtime.install_before_restore_gate(closing.clone());
+        let first = runtime
+            .start_or_steer_vetted(
+                input("first"),
+                None,
+                &uuid::Uuid::new_v4().to_string(),
+                None,
+            )
+            .unwrap()
+            .attempt
+            .await
+            .unwrap();
+        f.gates[0].wait_entered().await;
+        f.gates[0].release();
+        closing.wait_entered_async().await;
+        let id = uuid::Uuid::new_v4().to_string();
+        assert_eq!(
+            rejected(
+                &connection,
+                Method::TurnSteer {
+                    target,
+                    input_id: id.clone(),
+                    expected_turn_id: first.clone(),
+                    content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
+                        text: "next".into()
+                    })],
+                }
+            )
+            .await,
+            ErrorData::SteerUnavailable,
+        );
+        let mut next = runtime
+            .start_or_steer_vetted(input("next"), None, &id, None)
+            .unwrap();
+        assert!(next.started);
+        assert_eq!(
+            next.attempt.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        closing.release();
+        assert_ne!(first, next.attempt.await.unwrap());
+        f.close().await;
+    })
+    .await;
+}

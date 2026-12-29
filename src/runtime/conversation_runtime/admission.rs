@@ -1,5 +1,6 @@
 use super::*;
 use crate::durable::observation::NativeObservationBatch;
+use crate::runtime::inbound::SteeringTarget;
 
 /// The runtime admission worker's wake boundary.
 ///
@@ -931,8 +932,7 @@ impl RuntimeInner {
         state.foreground.admitted_attempts = state.foreground.admitted_attempts.saturating_add(1);
         {
             let mut steering = self.mailbox.steering.lock().expect("steering admission");
-            steering.active = Some(attempt_id.clone());
-            steering.open = true;
+            steering.target = SteeringTarget::Active(attempt_id.clone());
             if let Some(fresh) = &fresh {
                 for message in fresh.message_ids() {
                     if let Some(receipt) = steering.waiting.remove(message) {
@@ -1148,8 +1148,7 @@ impl ConversationRuntime {
             .expect("steering admission");
         let steer =
             expected.is_some()
-                && steering.open
-                && steering.active.as_ref() == expected
+                && steering.target.active() == expected
                 && !state.foreground.slot.steering_blocked()
                 && state.foreground.slot.as_attempt().is_some_and(|a| {
                     Some(&a.attempt_id) == expected && !a.cancellation.is_cancelled()
@@ -1470,14 +1469,6 @@ impl ConversationRuntime {
         vetted: Option<&crate::durable::hooks::HookSubmission>,
     ) -> Result<TurnInputAdmission, InboundAdmissionError> {
         let state = self.inner.lock_state();
-        if let Some(crate::durable::hooks::HookSubmission {
-            action: crate::durable::hooks::HookInputAction::StartOrSteer { target },
-            ..
-        }) = vetted
-            && state.foreground.slot.as_attempt().map(|a| &a.attempt_id) != target.as_ref()
-        {
-            return Err(InboundAdmissionError::StaleAttempt);
-        }
         let correlation = input_correlation(input_id)?;
         self.require_new_input(&correlation)?;
         let mut steering = self
@@ -1490,7 +1481,19 @@ impl ConversationRuntime {
         if steering.waiting.len() >= 128 {
             return Err(InboundAdmissionError::NotSteerable);
         }
-        let current = state.foreground.slot.as_attempt();
+        let current = state
+            .foreground
+            .slot
+            .as_attempt()
+            .filter(|_| !matches!(steering.target, SteeringTarget::Completed));
+        if let Some(crate::durable::hooks::HookSubmission {
+            action: crate::durable::hooks::HookInputAction::StartOrSteer { target },
+            ..
+        }) = vetted
+            && current.map(|a| &a.attempt_id) != target.as_ref()
+        {
+            return Err(InboundAdmissionError::StaleAttempt);
+        }
         if let Some(expected) = expected
             && current.is_none_or(|current| current.attempt_id != *expected)
         {
@@ -1499,8 +1502,7 @@ impl ConversationRuntime {
         if state.foreground.slot.steering_blocked()
             || current.is_some_and(|current| {
                 current.cancellation.is_cancelled()
-                    || !steering.open
-                    || steering.active.as_ref() != Some(&current.attempt_id)
+                    || steering.target.active() != Some(&current.attempt_id)
             })
         {
             return Err(InboundAdmissionError::NotSteerable);
@@ -1567,8 +1569,7 @@ impl ConversationRuntime {
         if state.foreground.slot.steering_blocked()
             || current.is_some_and(|current| {
                 current.cancellation.is_cancelled()
-                    || !steering.open
-                    || steering.active.as_ref() != Some(&current.attempt_id)
+                    || steering.target.active() != Some(&current.attempt_id)
             })
         {
             return Err(InboundAdmissionError::NotSteerable);

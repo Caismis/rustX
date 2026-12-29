@@ -35,6 +35,12 @@ provider and repeats the kill for targeted and untargeted waits. Each
 recovered observation must identify the interrupted child. These tests use
 the same Linux worker-exit check as the questionnaire test.
 
+A script child can wait for approval with its VM released. The park transaction
+checks the existing pending approval. Its audit record cannot restart the child.
+`restart_during_a_child_approval_does_not_repeat_a_completed_write` moves the
+earlier file aside, kills the server and checks for zero new writes and zero
+executions of the child that was waiting.
+
 ### Script execution and commit boundaries
 
 The Linux boundary suite `script_receipts_survive_process_death` uses the

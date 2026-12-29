@@ -233,9 +233,7 @@ async fn code_mode_arms_the_configured_foreground_hard_deadline() {
 async fn scripts_cannot_invoke_control_or_interactive_tools_even_with_a_registration() {
     let fixture = Fixture::new();
     let context = fixture.context();
-    let program =
-        ProgrammaticInvocationScope::new(&context, crate::tools::invocation::Review::HumanApproved)
-            .unwrap();
+    let program = ProgrammaticInvocationScope::new(&context).unwrap();
     for name in [
         "ask_user_question",
         "present",
@@ -269,9 +267,7 @@ async fn raw_business_contract_is_lazy_and_unknown_closes_admission() {
     let fixture = Fixture::new();
     let context = fixture.context();
     assert!(context.subagent_context().is_none());
-    let program =
-        ProgrammaticInvocationScope::new(&context, crate::tools::invocation::Review::ModeCleared)
-            .unwrap();
+    let program = ProgrammaticInvocationScope::new(&context).unwrap();
     let mut tool = definition();
     tool.name = crate::tools::executor::WORKFLOW_OUTPUT_TOOL_NAME.into();
     assert!(matches!(
@@ -437,9 +433,7 @@ async fn streamable_http_preserves_structured_content_presence() {
         tool.clone(),
         Arc::new(McpToolExecutor::new(runtime.clone(), "probe".into())),
     )];
-    let program =
-        ProgrammaticInvocationScope::new(&context, crate::tools::invocation::Review::ModeCleared)
-            .unwrap();
+    let program = ProgrammaticInvocationScope::new(&context).unwrap();
     for sse in [false, true] {
         for (result, _) in [
             (json!({"content": []}), None),
@@ -509,9 +503,7 @@ async fn programmatic_reply_crosses_the_transport_frame_boundary() {
         tool.clone(),
         Arc::new(McpToolExecutor::new(runtime.clone(), "probe".into())),
     )];
-    let program =
-        ProgrammaticInvocationScope::new(&context, crate::tools::invocation::Review::ModeCleared)
-            .unwrap();
+    let program = ProgrammaticInvocationScope::new(&context).unwrap();
     let text = "x".repeat(rustx_code_mode_protocol::MAX_RECORD_BYTES + 1);
     let expected = json!({"isError":false,"content":[{"type":"text","text":text}]});
     let arguments = json!({"value":{"result": expected}});
@@ -573,9 +565,7 @@ impl ToolExecutor for LateSettlement {
 async fn rejecting_started_prevents_dispatch_and_closes_program_admission() {
     let fixture = Fixture::new();
     let context = fixture.context();
-    let program =
-        ProgrammaticInvocationScope::new(&context, crate::tools::invocation::Review::ModeCleared)
-            .unwrap();
+    let program = ProgrammaticInvocationScope::new(&context).unwrap();
     let tool = definition();
     let probe = Arc::new(LateSettlement {
         started: Notify::new(),
@@ -612,9 +602,7 @@ async fn closing_admission_rejects_new_calls_and_drains_physical_cleanup() {
     use crate::tools::invocation::InvocationFact;
     let fixture = Fixture::new();
     let context = fixture.context();
-    let program =
-        ProgrammaticInvocationScope::new(&context, crate::tools::invocation::Review::ModeCleared)
-            .unwrap();
+    let program = ProgrammaticInvocationScope::new(&context).unwrap();
     let tool = definition();
     let probe = Arc::new(LateSettlement {
         started: Notify::new(),

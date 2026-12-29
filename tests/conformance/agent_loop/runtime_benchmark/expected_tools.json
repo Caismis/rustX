@@ -373,10 +373,6 @@
           "code": {
             "type": "string",
             "description": "Function body without fences."
-          },
-          "elevation_reason": {
-            "type": "string",
-            "description": "Request human approval for this call. Does not grant it."
           }
         },
         "required": [

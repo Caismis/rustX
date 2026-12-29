@@ -22,7 +22,6 @@ pub(crate) use rustx_types::tools::invocation::{
 
 pub(crate) struct ProgrammaticInvocationScope<'a> {
     context: &'a ToolExecutionContext<'a>,
-    review: super::Review,
     attempt: &'a AttemptId,
     parent: &'a ToolCallOccurrenceRef,
     deliveries: std::sync::Mutex<
@@ -33,10 +32,7 @@ pub(crate) struct ProgrammaticInvocationScope<'a> {
 }
 
 impl<'a> ProgrammaticInvocationScope<'a> {
-    pub(crate) fn new(
-        context: &'a ToolExecutionContext<'a>,
-        review: super::Review,
-    ) -> Option<Self> {
+    pub(crate) fn new(context: &'a ToolExecutionContext<'a>) -> Option<Self> {
         let services = context.native.as_ref()?;
         let InteractionExecution::Attempt { attempt_id, .. } = &services.execution else {
             return None;
@@ -45,7 +41,6 @@ impl<'a> ProgrammaticInvocationScope<'a> {
         let (stop, cancellation) = context.cancellation.child_execution();
         Some(Self {
             context,
-            review,
             attempt: attempt_id,
             parent,
             deliveries: std::sync::Mutex::default(),
@@ -114,7 +109,6 @@ impl<'a> ProgrammaticInvocationScope<'a> {
         selected: &[ToolRegistration],
         tool: &ToolDefinition,
         arguments: &Value,
-
         emit: impl FnMut(
             &ToolInvocationId,
             &ToolId,
@@ -157,7 +151,7 @@ impl<'a> ProgrammaticInvocationScope<'a> {
             registration,
             arguments,
             LeafExecutionOptions {
-                parent: Some((self.context, self.review)),
+                parent: Some(self.context),
                 programmatic_output: Some(&output),
                 on_control_failure: Some(&control_failed),
                 on_outcome_unknown: Some(&stop),

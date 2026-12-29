@@ -115,13 +115,6 @@ pub fn evaluate_permission(facts: &PermissionFacts) -> PermissionDecision {
         ResourcePermissionValue::Default => {}
     }
 
-    if facts.kind == BuiltinToolKind::ProgrammaticOrchestration && facts.elevation_reason.is_some()
-    {
-        return PermissionDecision::ask(
-            "Human approval requested for the complete Code Mode input",
-        );
-    }
-
     match builtin_action_for(facts.kind, facts.mode) {
         BuiltinPermissionAction::Allow => PermissionDecision::allow(),
         BuiltinPermissionAction::Elevate => match &facts.elevation_reason {
@@ -175,21 +168,32 @@ mod tests {
     }
 
     #[test]
-    fn code_mode_reviews_the_outer_input_once_and_honors_explicit_requests() {
+    fn orchestration_honors_explicit_entry_rules_without_a_model_review() {
         use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
-        use PermissionDecisionKind::{Allow, Ask, Deny, Review};
-        for (mode, expected) in [(Plan, Allow), (Automatic, Review), (FullAccess, Allow)] {
-            let mut input = facts(
-                mode,
+        use PermissionDecisionKind::{Allow, Ask, Deny};
+        use ResourcePermissionValue as Rule;
+        for mode in [Plan, Automatic, FullAccess] {
+            for kind in [
                 BuiltinToolKind::ProgrammaticOrchestration,
-                ResourcePermissionValue::Default,
-                None,
-            );
-            assert_eq!(evaluate_permission(&input).kind, expected);
-            input.elevation_reason = ElevationReason::new("approve this script");
-            assert_eq!(evaluate_permission(&input).kind, Ask);
-            input.resource = ResourcePermissionValue::Deny;
-            assert_eq!(evaluate_permission(&input).kind, Deny);
+                BuiltinToolKind::Workflow,
+            ] {
+                let default = if kind == BuiltinToolKind::Workflow && mode == Plan {
+                    Deny
+                } else {
+                    Allow
+                };
+                for (rule, expected) in [
+                    (Rule::Default, default),
+                    (Rule::Allow, Allow),
+                    (Rule::Ask, Ask),
+                    (Rule::Deny, Deny),
+                ] {
+                    assert_eq!(
+                        evaluate_permission(&facts(mode, kind, rule, None)).kind,
+                        expected
+                    );
+                }
+            }
         }
     }
 

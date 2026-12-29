@@ -937,7 +937,7 @@ impl crate::agent::PreToolPolicy for Ask {
 
 struct Answer {
     allow: bool,
-    requests: AtomicUsize,
+    subjects: std::sync::Mutex<Vec<ToolInvocationId>>,
 }
 impl crate::runtime::interaction::TestInteractionRendezvous for Answer {
     fn request_approval(
@@ -953,7 +953,7 @@ impl crate::runtime::interaction::TestInteractionRendezvous for Answer {
             ToolInvocationId::Workflow { .. }
         ));
         assert_eq!(facts.arguments, json!({"passed":false,"label":"fixed"}));
-        self.requests.fetch_add(1, Ordering::SeqCst);
+        self.subjects.lock().unwrap().push(facts.invocation_id);
         let decision = if self.allow {
             ApprovalDecision::Allow
         } else {
@@ -977,7 +977,7 @@ async fn ordinary_approval_denial_starts_zero_and_allow_executes_exact_prepared_
         let probe = Probe::new(ToolExecutionStatus::Success);
         let answer = Arc::new(Answer {
             allow,
-            requests: AtomicUsize::new(0),
+            subjects: std::sync::Mutex::default(),
         });
         let lifecycle = crate::agent::AttemptLifecycle::default()
             .with_pre_tool_policy(Arc::new(Ask))
@@ -999,7 +999,7 @@ async fn ordinary_approval_denial_starts_zero_and_allow_executes_exact_prepared_
                 cancellation,
             )
             .await;
-        assert_eq!(answer.requests.load(Ordering::SeqCst), 1);
+        assert_eq!(answer.subjects.lock().unwrap().len(), 1);
         assert_eq!(probe.starts.load(Ordering::SeqCst), usize::from(allow));
         if allow {
             assert_eq!(result.unwrap(), json!({"passed":false}));
@@ -1169,7 +1169,7 @@ fn failing_program(failure: &Value) -> Arc<WorkflowProgram> {
     let passed = schema(json!({"passed":{"type":"boolean"}}), &["passed"]);
     let fail_branch = failure["on_error"]["type"] == "fail_branch";
     let mut tool = json!({"type":"tool","selector":{"origin":"builtin","name":"check"},
-        "arguments":{"type":"object","fields":{"passed":{"type":"literal","value":true},"label":{"type":"literal","value":"fixed"}}},
+        "arguments":{"type":"object","fields":{"passed":{"type":"literal","value":false},"label":{"type":"literal","value":"fixed"}}},
         "result":{"type":"json","schema":passed}});
     tool.as_object_mut()
         .unwrap()
@@ -1198,6 +1198,21 @@ async fn run_flaky(
     failures: usize,
     failure: &Value,
 ) -> (Result<Value, WorkflowRunError>, Vec<ToolInvocationId>) {
+    run_authorized_flaky(failures, failure, true).await
+}
+
+async fn run_authorized_flaky(
+    failures: usize,
+    failure: &Value,
+    allow: bool,
+) -> (Result<Value, WorkflowRunError>, Vec<ToolInvocationId>) {
+    let answer = Arc::new(Answer {
+        allow,
+        subjects: std::sync::Mutex::default(),
+    });
+    let lifecycle = crate::agent::AttemptLifecycle::default()
+        .with_pre_tool_policy(Arc::new(Ask))
+        .with_test_interaction_rendezvous(answer.clone());
     let plane = workflow_test_plane(1);
     let flaky = Arc::new(Flaky {
         failures: AtomicUsize::new(failures),
@@ -1206,7 +1221,7 @@ async fn run_flaky(
     let context = context_with_registration(
         &plane,
         ToolRegistration::plain(definition(), flaky.clone()),
-        full_access_lifecycle(),
+        lifecycle,
     );
     let (_, cancellation) = workflow_cancellation();
     let value = workflow_runtime(&plane)
@@ -1219,7 +1234,29 @@ async fn run_flaky(
         )
         .await;
     let ids = flaky.ids.lock().unwrap().clone();
+    let subjects = answer.subjects.lock().unwrap();
+    if allow {
+        assert_eq!(*subjects, ids);
+    } else {
+        assert_eq!(subjects.len(), 1);
+        assert_eq!(ids, []);
+    }
     (value, ids)
+}
+
+#[tokio::test]
+async fn denial_never_retries_substitutes_or_takes_the_failure_branch() {
+    for handler in [
+        json!({"type":"fail_branch"}),
+        json!({"type":"default_value","value":{"passed":false}}),
+    ] {
+        let options = json!({"retry":{"max_retries":2,"interval_seconds":0.1}, "on_error":handler});
+        let (value, _) = run_authorized_flaky(0, &options, false).await;
+        assert!(matches!(
+            value.unwrap_err().execution_status(),
+            ToolExecutionStatus::Denied { .. }
+        ));
+    }
 }
 
 #[tokio::test]

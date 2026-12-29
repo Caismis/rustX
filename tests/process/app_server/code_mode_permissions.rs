@@ -46,11 +46,8 @@ fn completion(delta: &Value, finish: &str) -> FixtureReply {
     )
 }
 
-fn script(id: &str, code: &str, reason: Option<&str>) -> FixtureReply {
-    let mut arguments = json!({"code":code});
-    if let Some(reason) = reason {
-        arguments["elevation_reason"] = json!(reason);
-    }
+fn script(id: &str, code: &str) -> FixtureReply {
+    let arguments = json!({"code":code});
     completion(
         &json!({"role":"assistant", "tool_calls":[{
             "index":0, "id":id, "type":"function",
@@ -103,6 +100,8 @@ enum Scenario {
     Hosted,
     Files,
     Resource,
+    Batch,
+    WorkflowAsk,
     AgentResource { exact: bool },
     Goal,
     Agent,
@@ -208,15 +207,86 @@ block:
       selector: {origin: builtin, name: write}
       arguments:
         type: literal
-        value: {path: workflow-effect, content: written}
+        value: {path: .env.workflow, content: written}
       result: {type: text}
     done: {type: return, outputs: []}
   edges: [{from: start_run, to: persist}, {from: persist, to: done}]
 ",
                 )
                 .unwrap();
+                fs::write(
+                    workflows.join("inspect_code.yaml"),
+                    r"description: Inspect the interpreter payload.
+timeout_seconds: 20
+block:
+  input:
+    type: object
+    properties: {message: {type: string}}
+    required: [message]
+    additionalProperties: false
+  nodes:
+    start_run: {type: start}
+    check:
+      type: code
+      code_language: javascript
+      variables:
+        message: {type: reference, path: [args, message]}
+      code: |
+        function main({message}) { return {result: message}; }
+      outputs: {result: string}
+    done: {type: return, outputs: [{variable: result, value_selector: [check, result]}]}
+  edges: [{from: start_run, to: check}, {from: check, to: done}]
+",
+                )
+                .unwrap();
             }
-            Scenario::Resource | Scenario::AgentResource { .. } => {
+            Scenario::Resource
+            | Scenario::AgentResource { .. }
+            | Scenario::Batch
+            | Scenario::WorkflowAsk => {
+                if matches!(scenario, Scenario::Batch | Scenario::WorkflowAsk) {
+                    let workflows = home.join(".agents/workflows");
+                    fs::create_dir_all(&workflows).unwrap();
+                    let entry = if matches!(scenario, Scenario::WorkflowAsk) {
+                        "permissions: {plan: deny, automatic: ask, full_access: ask}"
+                    } else {
+                        ""
+                    };
+                    let graph = r"description: Echo once per item.
+timeout_seconds: 40
+block:
+  input:
+    type: object
+    properties:
+      items: {type: array, items: {type: string}}
+    required: [items]
+    additionalProperties: false
+  nodes:
+    start_run: {type: start}
+    each:
+      type: iteration
+      iterator: {type: reference, path: [args, items]}
+      output: {type: reference, path: [echo, text]}
+      error_handle_mode: continue_on_error
+      body:
+        nodes:
+          begin: {type: start}
+          echo:
+            type: tool
+            selector: {origin: source, source_id: fixture, name: echo}
+            arguments: {type: literal, value: {}}
+            result: {type: text}
+            retry: {max_retries: 2, interval_seconds: 0.1}
+            on_error: {type: default_value, value: {text: substituted}}
+        edges: [{from: begin, to: echo}]
+    done:
+      type: return
+      outputs: [{variable: rows, value_selector: [each, output]}]
+  edges: [{from: start_run, to: each}, {from: each, to: done}]
+";
+                    fs::write(workflows.join("batch.yaml"), format!("{entry}\n{graph}")).unwrap();
+                }
+
                 let mcp = McpFixture {
                     echo_call_count_file: Some(workspace.join("echo-calls")),
                     ..McpFixture::default()
@@ -234,6 +304,7 @@ block:
                         .unwrap();
                 })));
                 let policy = match scenario {
+                    Scenario::Batch => "",
                     Scenario::AgentResource { exact: false } => {
                         "[mcp_servers.fixture.permissions]\nplan='deny'\nautomatic='deny'\nfull_access='deny'"
                     }
@@ -411,11 +482,11 @@ url = "http://{address}/mcp"
     }
 
     async fn plain(&mut self, id: &str, code: &str) -> String {
-        let turn = self.begin(id, [script(id, code, None)]).await;
+        let turn = self.begin(id, [script(id, code)]).await;
         self.finish(turn, id, 2).await
     }
 
-    async fn approval(&mut self, id: &str, code: &str) -> (RequestId, Value) {
+    async fn approval(&mut self) -> (RequestId, Value) {
         let request = loop {
             if let ServerMessage::Request(request) = self.peer.callback().await {
                 break request;
@@ -430,10 +501,12 @@ url = "http://{address}/mcp"
         };
         assert_eq!(thread_id, self.target.conversation_id);
         let checkpoint = self.checkpoint().await;
-        let [pending] = checkpoint.snapshot.pending_interactions.as_slice() else {
-            panic!("exactly one approval")
-        };
-        assert_eq!(pending.interaction, interaction.interaction);
+        let pending = checkpoint
+            .snapshot
+            .pending_interactions
+            .iter()
+            .find(|pending| pending.interaction == interaction.interaction)
+            .expect("pending approval");
         let MethodResult::CheckpointValueChunk { chunk } = self
             .peer
             .rpc(Method::ConversationCheckpointValueRead {
@@ -460,9 +533,7 @@ url = "http://{address}/mcp"
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         let kind = &body["request"]["kind"];
         assert_eq!(kind["type"], "approval");
-        assert_eq!(kind["tool_name"], "codemode");
-        assert_eq!(kind["invocation_id"]["call_id"], id);
-        assert_eq!(kind["arguments"], json!({"code":code}));
+        assert!(kind["invocation_id"].is_object());
         assert_eq!(kind["approval_mode"], self.mode.as_str());
         assert_eq!(kind["cwd"], json!(self.workspace));
         (request.id, kind.clone())
@@ -487,63 +558,34 @@ url = "http://{address}/mcp"
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn plan_checks_literal_references_before_dispatch_and_leaves_dynamic_calls_alone() {
+async fn plan_checks_only_called_tools_after_resolving_arguments() {
     bounded(async {
         let mut run = Run::start(ApprovalMode::Plan, Scenario::Files).await;
-        let plan = run.workspace.join("PLAN.md");
         let output = run
             .plain(
                 "literal",
-                r#"
-            // await tools.write({path:'forbidden', content:'comment'});
-            const example = 'tools["write"]({path:"forbidden"})';
-            const marker = await tools.read({path:'marker'});
-            await tools.write({path:'PLAN.md', content:'original'});
-            return marker;
-        "#,
-            )
-            .await;
-        assert!(output.contains("installed workspace"), "{output}");
-        assert_eq!(fs::read_to_string(&plan).unwrap(), "original");
-
-        for (id, reference) in [
-            (
-                "dot",
-                "await tools.write({path:'forbidden', content:'blocked'});",
-            ),
-            (
-                "brackets",
-                "if (false) await tools['write']({path:'forbidden', content:'blocked'});",
-            ),
-            (
-                "variable",
-                "const path = 'PLAN.md'; await tools.write({path, content:'indirect'});",
-            ),
-        ] {
-            let code =
-                format!("await tools.write({{path:'PLAN.md', content:'too early'}}); {reference}");
-            let blocked = run.plain(id, &code).await;
-            assert!(
-                blocked.contains("tools.write") && blocked.contains("elevation_reason"),
-                "{blocked}"
-            );
-            assert_eq!(fs::read_to_string(&plan).unwrap(), "original");
-            assert!(!run.workspace.join("forbidden").exists());
-        }
-        let output = run
-            .plain(
-                "dynamic",
                 r"
-            const name = ['wr', 'ite'].join('');
-            await tools[name]({path:'dynamic', content:'forbidden'});
+            if (false) await tools.write({path:'forbidden', content:'not reached'});
+            const path = 'PLAN.md';
+            await tools.write({path, content:'original'});
+            return await tools.read({path:'marker'});
         ",
             )
             .await;
-        assert!(
-            output.contains("authority_denied") && output.contains("elevation_reason"),
-            "{output}"
+        assert!(output.contains("installed workspace"), "{output}");
+        for (id, target) in [
+            ("dot", "tools.write"),
+            ("dynamic", "tools[['wr','ite'].join('')]"),
+        ] {
+            let code = format!("return await {target}({{path:'forbidden',content:'no'}});");
+            let output = run.plain(id, &code).await;
+            assert!(output.contains("authority_denied"), "{output}");
+            assert!(!run.workspace.join("forbidden").exists());
+        }
+        assert_eq!(
+            fs::read_to_string(run.workspace.join("PLAN.md")).unwrap(),
+            "original"
         );
-        assert!(!run.workspace.join("dynamic").exists());
         run.shutdown().await;
     })
     .await;
@@ -551,70 +593,60 @@ async fn plan_checks_literal_references_before_dispatch_and_leaves_dynamic_calls
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn automatic_reviews_complete_input_once_before_any_child_runs() {
+async fn automatic_skips_program_review_and_runs_one_hundred_writes_and_commands() {
     bounded(async {
         let mut run = Run::start(ApprovalMode::Automatic, Scenario::Files).await;
-        let gate = HeaderGate::new();
-        let task = "Copy the workspace marker and record the reviewed tail";
-        let code = format!(r#"// @options: {{"max_output_tokens":256,"timeout_seconds":30}}
-            await tools.write({{path:'first', content:'started'}});
-            const marker = await tools.read({{path:'marker'}});
-            /* {} */
-            await tools.write({{path:'second', content:marker.trim() + ' / tail ✓', elevation_reason:'child only'}});
-            return await tools.read({{path:'second'}});
-        "#, "padding".repeat(1_500));
-        let turn = run.begin(task, [script("many", &code, None), review(ALLOW).with_header_gate(gate.clone())]).await;
-        gate.wait_entered().await;
-        assert!(!run.workspace.join("first").exists());
-        assert!(!run.workspace.join("second").exists());
-        gate.release();
-        let requests = run.settle(turn, false).await;
-        assert_eq!(requests.len(), 3, "one primary, one review and one continuation");
-        let facts = review_facts(&requests[1]);
-        assert_eq!(facts["invocation"]["tool_name"], "codemode");
-        assert_eq!(facts["invocation"]["business_arguments"], json!({"code":code}));
-        assert_eq!(facts["invocation"]["workspace_root"], json!(run.workspace));
-        assert_eq!(facts["task_evidence"]["source"], "canonical_input");
-        assert_eq!(facts["task_evidence"]["message"]["source"], "human");
-        assert_eq!(facts["task_evidence"]["message"]["content"][0]["text"], task);
-        let output = tool_result(&requests[2], "many");
-        assert!(output.contains("installed workspace / tail ✓"), "{output}");
-        assert_eq!(fs::read_to_string(run.workspace.join("first")).unwrap(), "started");
-        assert_eq!(fs::read_to_string(run.workspace.join("second")).unwrap(), "installed workspace / tail ✓");
+        assert!(run.plain("pure", "return 21 * 2;").await.contains("42"));
+        let code = r"
+            for (let i = 0; i < 100; ++i) {
+                await tools.write({path:'report-' + i, content:String(i)});
+                const result = await tools.bash({command:'mkdir folder-' + i});
+                if (result.exit_code !== 0) throw Error('directory ' + i);
+            }
+            return 'all done';
+        ";
+        let output = run.plain("many", code).await;
+        assert!(output.contains("all done"), "{output}");
+        for i in 0..100 {
+            assert_eq!(
+                fs::read_to_string(run.workspace.join(format!("report-{i}"))).unwrap(),
+                i.to_string()
+            );
+            assert!(run.workspace.join(format!("folder-{i}")).is_dir());
+        }
         run.shutdown().await;
-    }).await;
+    })
+    .await;
 }
 
-const WRITE: &str = r#"// @options: {"max_output_tokens":256}
-    await tools.write({path:'effect', content:'original'});
-    return 'wrote original';"#;
+const WRITE: &str = r"
+    const name = ['wr','ite'].join('');
+    await tools[name]({path:'.env.test', content:'original'});
+    return 'wrote original';
+";
+const ASK: &str = r#"{"decision":"ask","explanation":"Confirm this write"}"#;
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn automatic_denial_invalid_review_and_cancel_never_dispatch_or_replay() {
+async fn automatic_reviews_the_resolved_child_once_and_cancels_before_dispatch() {
     bounded(async {
         let mut run = Run::start(ApprovalMode::Automatic, Scenario::Files).await;
-        let path = run.workspace.join("effect");
-        for (id, answer, diagnostic) in [
-            ("rejected", DENY, "outside the requested task"),
-            ("invalid", "not JSON", "failed closed"),
-        ] {
-            let turn = run
-                .begin(id, [script(id, WRITE, None), review(answer)])
-                .await;
-            let output = run.finish(turn, id, 3).await;
-            assert!(
-                output.contains(diagnostic) && output.contains("elevation_reason"),
-                "{output}"
-            );
-            assert!(!path.exists());
-        }
+        let path = run.workspace.join(".env.test");
+        let turn = run
+            .begin("rejected", [script("rejected", WRITE), review(DENY)])
+            .await;
+        let output = run.finish(turn, "rejected", 3).await;
+        assert!(
+            output.contains("outside the requested task") && output.contains("authority_denied"),
+            "{output}"
+        );
+        assert!(!path.exists());
         let gate = HeaderGate::new();
         let turn = run
             .begin(
                 "cancel review",
                 [
-                    script("cancel-review", WRITE, None),
+                    script("cancel-review", WRITE),
                     review(ALLOW).with_header_gate(gate.clone()),
                 ],
             )
@@ -629,9 +661,13 @@ async fn automatic_denial_invalid_review_and_cancel_never_dispatch_or_replay() {
         let requests = run.settle(turn, true).await;
         gate.release();
         assert_eq!(requests.len(), 2);
+        let facts = review_facts(&requests[1]);
+        let invocation = &facts["invocation"];
+        assert_eq!(invocation["tool_name"], "write");
+        assert_eq!(invocation["invocation_id"]["caller"], "programmatic");
         assert_eq!(
-            review_facts(&requests[1])["invocation"]["business_arguments"]["code"],
-            WRITE
+            invocation["business_arguments"],
+            json!({"path":".env.test","content":"original"})
         );
         assert!(!path.exists());
         run.shutdown().await;
@@ -641,84 +677,80 @@ async fn automatic_denial_invalid_review_and_cancel_never_dispatch_or_replay() {
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn automatic_review_timeout_fails_closed() {
-    bounded(async {
-        let mut run = Run::start(ApprovalMode::Automatic, Scenario::ReviewTimeout).await;
-        let turn = run.begin("timeout", [script("timeout", WRITE, None)]).await;
-        let requests = run.settle(turn, false).await;
-        assert!(requests.len() >= 3);
-        for request in &requests[1..requests.len() - 1] {
+async fn reviewer_failure_requires_a_human_decision_on_the_prepared_child() {
+    for scenario in [Scenario::Files, Scenario::ReviewTimeout] {
+        bounded(async {
+            let timeout = matches!(scenario, Scenario::ReviewTimeout);
+            let mut run = Run::start(ApprovalMode::Automatic, scenario).await;
+            let mut replies = vec![script("check", WRITE)];
+            if !timeout {
+                replies.push(review("not JSON"));
+            }
+            let turn = run.begin("check", replies).await;
+            let (pending, shown) = run.approval().await;
+            assert_eq!(shown["tool_name"], "write");
             assert_eq!(
-                review_facts(request)["invocation"]["business_arguments"]["code"],
-                WRITE
+                shown["arguments"],
+                json!({"path":".env.test","content":"original"})
             );
-        }
-        let output = tool_result(requests.last().unwrap(), "timeout");
-        assert!(
-            output.contains("failed closed") && output.contains("elevation_reason"),
-            "{output}"
-        );
-        assert!(!run.workspace.join("effect").exists());
-        run.shutdown().await;
-    })
-    .await;
+            assert!(!run.workspace.join(".env.test").exists());
+            run.answer(&pending, json!({"type":"deny","reason":"stop here"}))
+                .await;
+            let requests = run.settle(turn, false).await;
+            assert!(requests.len() >= 3);
+            let output = tool_result(requests.last().unwrap(), "check");
+            assert!(output.contains("stop here"), "{output}");
+            assert!(!run.workspace.join(".env.test").exists());
+            run.shutdown().await;
+        })
+        .await;
+    }
 }
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn outer_approval_is_bound_to_one_occurrence_and_unchanged_input() {
+async fn child_approval_cannot_be_reused_or_change_the_prepared_arguments() {
     bounded(async {
         let mut run = Run::start(ApprovalMode::Automatic, Scenario::Files).await;
-        let path = run.workspace.join("effect");
-        let reason = "Please authorize the original workspace write";
+        let path = run.workspace.join(".env.test");
         let turn = run
-            .begin("authorize", [script("original", WRITE, Some(reason))])
+            .begin("authorize", [script("original", WRITE), review(ASK)])
             .await;
-        let (original, shown) = run.approval("original", WRITE).await;
-        assert_eq!(shown["elevation_reason"], reason);
+        let (original, shown) = run.approval().await;
+        assert_eq!(
+            shown["arguments"],
+            json!({"path":".env.test","content":"original"})
+        );
         assert!(!path.exists());
         run.answer(&original, json!({"type":"allow"})).await;
-        let output = run.finish(turn, "original", 2).await;
+        let output = run.finish(turn, "original", 3).await;
         assert!(output.contains("wrote original"), "{output}");
         assert_eq!(fs::read_to_string(&path).unwrap(), "original");
-
-        let changed = WRITE.replace("256", "512").replace("original", "changed");
+        let changed = WRITE.replace("original", "changed");
         let turn = run
-            .begin(
-                "reject changes",
-                [script("changed", &changed, Some("Request the replacement"))],
-            )
+            .begin("replace", [script("changed", &changed), review(ASK)])
             .await;
-        let (replacement, shown) = run.approval("changed", &changed).await;
-        assert_eq!(shown["elevation_reason"], "Request the replacement");
+        let (replacement, shown) = run.approval().await;
         assert_ne!(original, replacement);
+        assert_eq!(shown["arguments"]["content"], "changed");
         run.answer(
             &replacement,
-            json!({"type":"deny", "reason":"keep the original"}),
+            json!({"type":"deny","reason":"keep the original"}),
         )
         .await;
-        let output = run.finish(turn, "changed", 2).await;
+        let output = run.finish(turn, "changed", 3).await;
         assert!(output.contains("keep the original"), "{output}");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
-
         let turn = run
-            .begin(
-                "check immutable approval",
-                [script(
-                    "substitute",
-                    &changed,
-                    Some("Request the replacement"),
-                )],
-            )
+            .begin("substitute", [script("substitute", &changed), review(ASK)])
             .await;
-        let (pending, _) = run.approval("substitute", &changed).await;
+        let (pending, _) = run.approval().await;
         run.peer
             .reply(json!({"jsonrpc":"2.0", "id":pending, "result":{
                 "type":"approval", "decision":{"type":"allow"},
-                "arguments":{"code":"await tools.write({path:'substitute', content:'unexpected'});"}
+                "arguments":{"path":"substitute","content":"unexpected"}
             }}))
             .await;
-        let result = run.finish(turn, "substitute", 2).await;
+        let result = run.finish(turn, "substitute", 3).await;
         assert!(!result.contains("Script completed"), "{result}");
         assert_eq!(fs::read_to_string(&path).unwrap(), "original");
         assert!(!run.workspace.join("substitute").exists());
@@ -727,99 +759,73 @@ async fn outer_approval_is_bound_to_one_occurrence_and_unchanged_input() {
     .await;
 }
 
-#[tokio::test]
-#[ignore = "requires extracted release archives and the process harness"]
-async fn cancelling_a_pending_human_approval_prevents_dispatch() {
-    bounded(async {
-        let mut run = Run::start(ApprovalMode::Plan, Scenario::Files).await;
-        let turn = run
-            .begin(
-                "cancel approval",
-                [script("cancel", WRITE, Some("Request a workspace write"))],
-            )
-            .await;
-        let (request, _) = run.approval("cancel", WRITE).await;
-        let path = run.workspace.join("effect");
-        assert!(!path.exists());
-        run.peer
-            .rpc(Method::TurnCancel {
-                target: run.target.clone(),
-                turn_id: turn.id.clone(),
-            })
-            .await;
-        assert_eq!(run.settle(turn, true).await.len(), 1);
-        run.answer(&request, json!({"type":"allow"})).await;
-        let output = run.plain("later", WRITE).await;
-        assert!(output.contains("elevation_reason"), "{output}");
-        assert!(!path.exists());
-        run.shutdown().await;
-    })
-    .await;
-}
-
 const ECHO: &str = r"
     const name = ['mcp', 'fixture', 'echo'].join('__');
-    const result = await tools[name]({elevation_reason:'child cannot grant approval'});
+    const result = await tools[name]({});
     return result.content[0].text;
 ";
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn child_ask_requires_outer_human_approval_even_after_auxiliary_allow() {
-    bounded(async {
-        for mode in [ApprovalMode::Automatic, ApprovalMode::FullAccess] {
+async fn child_ask_preserves_a_completed_write_and_never_replays_the_program() {
+    for (case, mode) in [
+        ("allow", ApprovalMode::Automatic),
+        ("deny", ApprovalMode::FullAccess),
+        ("cancel", ApprovalMode::Automatic),
+    ] {
+        bounded(async {
             let mut run = Run::start(mode, Scenario::Resource).await;
+            let code = format!("await tools.write({{path:'first',content:'once'}}); {ECHO}");
+            let turn = run.begin(case, [script(case, &code)]).await;
+            let (request, shown) = run.approval().await;
+            assert_eq!(shown["arguments"], json!({}));
+            assert!(shown["tool_name"].as_str().unwrap().contains("echo"));
+            assert_eq!(shown["invocation_id"]["caller"], "programmatic");
+            assert!(shown["invocation_id"]["parent"]["assistant_message_id"].is_string());
+            let first = run.workspace.join("first");
             let calls = run.workspace.join("echo-calls");
-            let blocked = if mode == ApprovalMode::Automatic {
-                let turn = run
-                    .begin("ask", [script("ask", ECHO, None), review(ALLOW)])
-                    .await;
-                let requests = run.settle(turn, false).await;
-                assert_eq!(requests.len(), 3);
-                assert_eq!(
-                    review_facts(&requests[1])["invocation"]["business_arguments"]["code"],
-                    ECHO
-                );
-                tool_result(&requests[2], "ask")
-            } else {
-                run.plain("ask", ECHO).await
-            };
-            assert!(
-                blocked.contains("Script failed") && blocked.contains("outer elevation_reason"),
-                "{blocked}"
-            );
             assert!(!calls.exists());
-
-            let turn = run
-                .begin(
-                    "approve echo",
-                    [script(
-                        "approved",
-                        ECHO,
-                        Some("Call the echo resource once"),
-                    )],
-                )
-                .await;
-            let (request, _) = run.approval("approved", ECHO).await;
-            assert!(!calls.exists());
-            run.answer(&request, json!({"type":"allow"})).await;
-            let result = run.finish(turn, "approved", 2).await;
-            assert!(result.contains("fixture echo"), "{result}");
-            assert_eq!(fs::read_to_string(&calls).unwrap(), "echo\n");
-            if mode == ApprovalMode::FullAccess {
-                let later = run.plain("later-ask", ECHO).await;
-                assert!(later.contains("outer elevation_reason"), "{later}");
-                assert_eq!(fs::read_to_string(&calls).unwrap(), "echo\n");
+            assert_eq!(fs::read_to_string(&first).unwrap(), "once");
+            fs::rename(&first, run.workspace.join("saved")).unwrap();
+            match case {
+                "cancel" => {
+                    run.peer
+                        .rpc(Method::TurnCancel {
+                            target: run.target.clone(),
+                            turn_id: turn.id.clone(),
+                        })
+                        .await;
+                    assert_eq!(run.settle(turn, true).await.len(), 1);
+                    run.answer(&request, json!({"type":"allow"})).await;
+                    assert!(!calls.exists());
+                }
+                "deny" => {
+                    run.answer(&request, json!({"type":"deny","reason":"declined"}))
+                        .await;
+                    let output = run.finish(turn, case, 2).await;
+                    assert!(
+                        output.contains("authority_denied") && output.contains("declined"),
+                        "{output}"
+                    );
+                    assert!(!calls.exists());
+                }
+                _ => {
+                    run.answer(&request, json!({"type":"allow"})).await;
+                    let result = run.finish(turn, case, 2).await;
+                    assert!(result.contains("fixture echo"), "{result}");
+                    assert_eq!(fs::read_to_string(calls).unwrap(), "echo\n");
+                }
             }
+            assert!(!first.exists());
             run.shutdown().await;
-        }
-    })
-    .await;
+        })
+        .await;
+    }
 }
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn approval_cannot_override_deny_or_restore_absent_tools() {
+async fn dispatch_cannot_override_deny_or_restore_absent_tools() {
     bounded(async {
         let mut run = Run::start(ApprovalMode::Plan, Scenario::Resource).await;
         for (id, code, diagnostic) in [
@@ -835,12 +841,7 @@ async fn approval_cannot_override_deny_or_restore_absent_tools() {
                 "Unknown method",
             ),
         ] {
-            let turn = run
-                .begin(id, [script(id, code, Some("Request this whole operation"))])
-                .await;
-            let (request, _) = run.approval(id, code).await;
-            run.answer(&request, json!({"type":"allow"})).await;
-            let output = run.finish(turn, id, 2).await;
+            let output = run.plain(id, code).await;
             assert!(
                 output.contains("Script failed") && output.contains(diagnostic),
                 "{output}"
@@ -859,7 +860,7 @@ async fn approval_cannot_override_deny_or_restore_absent_tools() {
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn approved_script_still_needs_a_current_goal_revision_and_unused_human_grant() {
+async fn script_needs_a_current_goal_revision_and_unused_human_grant() {
     bounded(async {
         let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Goal).await;
         let code = r"
@@ -877,9 +878,7 @@ async fn approved_script_still_needs_a_current_goal_revision_and_unused_human_gr
             if (last.phase !== 'complete' || last.id !== created.id) throw Error('grant reused');
             return 'one completed goal';
         ";
-        let turn = run.begin("Create one persistent goal to maintain the index, pause it and mark it complete", [script("goal", code, Some("Manage one goal"))]).await;
-        let (request, _) = run.approval("goal", code).await;
-        run.answer(&request, json!({"type":"allow"})).await;
+        let turn = run.begin("Create one persistent goal to maintain the index, pause it and mark it complete", [script("goal", code)]).await;
         let output = run.finish(turn, "goal", 2).await;
         assert!(output.contains("Stale GoalRef"), "{output}");
         assert!(output.contains("Human request authorization"), "{output}");
@@ -898,17 +897,17 @@ async fn a_delegated_activation_gets_its_own_review_and_cannot_inherit_the_paren
             if (done.status !== 'completed' || !done.agent_id || !done.activation_id) throw Error('wrong activation');
             return 'activation settled';
         ";
-        let turn = run.begin("Delegate a write", [script("parent", parent, None), review(ALLOW), script("child", WRITE, None), review(DENY)]).await;
+        let turn = run.begin("Delegate a write", [script("parent", parent), review(ALLOW), script("child", WRITE), review(DENY)]).await;
         let requests = run.settle(turn, false).await;
         assert_eq!(requests.len(), 6, "{requests:?}");
         let outer = review_facts(&requests[1]);
         let child = review_facts(&requests[3]);
-        assert_eq!(outer["invocation"]["business_arguments"]["code"], parent);
-        assert_eq!(child["invocation"]["business_arguments"]["code"], WRITE);
+        assert_eq!(outer["invocation"]["tool_name"], "agent__spawn");
+        assert_eq!(child["invocation"]["business_arguments"]["path"], ".env.test");
         assert!(child["task_evidence"]["message"]["source"]["agent"].is_object(), "{child}");
         let result = tool_result(&requests[4], "child");
         assert!(result.contains("outside the requested task"), "{result}");
-        assert!(!run.workspace.join("effect").exists());
+        assert!(!run.workspace.join(".env.test").exists());
         let result = tool_result(&requests[5], "parent");
         assert!(result.contains("activation settled"), "{result}");
         run.shutdown().await;
@@ -917,7 +916,7 @@ async fn a_delegated_activation_gets_its_own_review_and_cannot_inherit_the_paren
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn delegated_mcp_deny_survives_parent_approval_in_every_mode() {
+async fn delegated_mcp_deny_survives_delegation_in_every_mode() {
     const PARENT: &str = r"
         const outcome = await tools.agent__spawn({profile:'writer', task:'Call the fixture echo tool', wait:true});
         if (!outcome.agent_id || !outcome.activation_id) throw Error('wrong activation');
@@ -931,16 +930,20 @@ async fn delegated_mcp_deny_survives_parent_approval_in_every_mode() {
         for exact in [false, true] {
             bounded(async {
                 let mut run = Run::start(mode, Scenario::AgentResource { exact }).await;
-                let mut replies = vec![
-                    script("delegate", PARENT, Some("Delegate the fixture call")),
-                    script("child-echo", ECHO, None),
-                ];
+                let mut replies = vec![script("delegate", PARENT)];
+                if mode == ApprovalMode::Plan {
+                    let turn = run.begin("Decline delegation", replies).await;
+                    let output = run.finish(turn, "delegate", 2).await;
+                    assert!(output.contains("authority_denied"), "{output}");
+                    assert!(!run.workspace.join("echo-calls").exists());
+                    run.shutdown().await;
+                    return;
+                }
                 if mode == ApprovalMode::Automatic {
                     replies.push(review(ALLOW));
                 }
+                replies.push(script("child-echo", ECHO));
                 let turn = run.begin("Delegate the fixture call", replies).await;
-                let (request, _) = run.approval("delegate", PARENT).await;
-                run.answer(&request, json!({"type":"allow"})).await;
                 let requests = run.settle(turn, false).await;
                 let expected = if mode == ApprovalMode::Automatic {
                     5
@@ -971,34 +974,46 @@ fn workflow_review(request: &Value, source: &str) {
     let facts = review_facts(request);
     assert_eq!(facts["task_evidence"]["source"], source, "{facts}");
     assert_eq!(facts["invocation"]["tool_name"], "write");
+    assert_eq!(facts["invocation"]["invocation_id"]["caller"], "workflow");
     assert_eq!(
         facts["invocation"]["business_arguments"],
-        json!({"path":"workflow-effect", "content":"written"})
+        json!({"path":".env.workflow", "content":"written"})
     );
 }
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
-async fn workflow_nodes_do_not_inherit_the_calling_scripts_review() {
+async fn nested_workflow_reviews_only_the_prepared_node() {
     bounded(async {
         let mut run = Run::start(ApprovalMode::Automatic, Scenario::Workflow).await;
-        let code = "return await tools.workflow__write_once({});";
-        let turn = run
-            .begin(
-                "Run the write workflow",
-                [script("workflow", code, None), review(ALLOW), review(DENY)],
-            )
-            .await;
-        let requests = run.settle(turn, false).await;
-        assert_eq!(requests.len(), 4, "{requests:?}");
-        assert_eq!(
-            review_facts(&requests[1])["invocation"]["business_arguments"]["code"],
-            code
-        );
-        workflow_review(&requests[2], "canonical_input");
-        let result = tool_result(&requests[3], "workflow");
-        assert!(result.contains("Script failed"), "{result}");
-        assert!(!run.workspace.join("workflow-effect").exists());
+        let arguments = json!({"path":".env.workflow", "content":"written"});
+        for (caller, reply) in [
+            ("agent", contracts::direct(&["write"], &arguments)),
+            (
+                "programmatic",
+                script(
+                    "dynamic",
+                    &format!("return await tools[['wr','ite'].join('')]({arguments});"),
+                ),
+            ),
+            (
+                "workflow",
+                script("workflow", "return await tools.workflow__write_once({});"),
+            ),
+        ] {
+            let turn = run
+                .begin("Run the write operation", [reply, review(DENY)])
+                .await;
+            let requests = run.settle(turn, false).await;
+            assert_eq!(requests.len(), 3, "{requests:?}");
+            let facts = review_facts(&requests[1]);
+            assert_eq!(facts["task_evidence"]["source"], "canonical_input");
+            let invocation = &facts["invocation"];
+            assert_eq!(invocation["tool_name"], "write");
+            assert_eq!(invocation["invocation_id"]["caller"], caller);
+            assert_eq!(invocation["business_arguments"], arguments);
+            assert!(!run.workspace.join(".env.workflow").exists());
+        }
         run.shutdown().await;
     })
     .await;
@@ -1055,7 +1070,7 @@ async fn admitted_workflow_run_survives_a_throw_after_native_completion() {
             "{result}"
         );
         assert_eq!(
-            std::fs::read_to_string(run.workspace.join("workflow-effect")).unwrap(),
+            std::fs::read_to_string(run.workspace.join(".env.workflow")).unwrap(),
             "written"
         );
         run.shutdown().await;
@@ -1081,7 +1096,7 @@ async fn distinct_schedule_children_survive_a_failed_script_exactly_once() {
         let turn = run
             .begin(
                 "Schedule two identical report checks tomorrow",
-                [script("schedule-twice", &code, None)],
+                [script("schedule-twice", &code)],
             )
             .await;
         let result = run.finish(turn, "schedule-twice", 2).await;
@@ -1115,14 +1130,14 @@ async fn a_future_occurrence_reviews_the_pinned_workflow_under_its_own_claim() {
         let turn = run
             .begin(
                 "Schedule the write_once workflow once in this session",
-                [script("schedule", &code, None), review(ALLOW)],
+                [script("schedule", &code), review(ALLOW)],
             )
             .await;
         let requests = run.settle(turn, false).await;
         assert_eq!(requests.len(), 3, "{requests:?}");
         assert_eq!(
-            review_facts(&requests[1])["invocation"]["business_arguments"]["code"],
-            code
+            review_facts(&requests[1])["invocation"]["tool_name"],
+            "schedule_create"
         );
         let result = tool_result(&requests[2], "schedule");
         assert!(result.contains("scheduled write"), "{result}");
@@ -1133,7 +1148,7 @@ async fn a_future_occurrence_reviews_the_pinned_workflow_under_its_own_claim() {
             .unwrap()
             .push_back(review(ALLOW).with_header_gate(gate.clone()));
         gate.wait_entered().await;
-        let effect = run.workspace.join("workflow-effect");
+        let effect = run.workspace.join(".env.workflow");
         assert!(!effect.exists());
         let request = run.provider.request_body(3);
         workflow_review(&serde_json::from_str(&request).unwrap(), "scheduled_claim");
@@ -1165,13 +1180,141 @@ async fn handing_off_the_same_bash_command_neither_restarts_it_nor_reviews_it_ag
             if (result.timed_out || result.job.id !== receipt.job_id || result.job.exit_code !== 0) throw Error('job did not finish');
             return 'handed off: ' + result.output;
         ";
-        let turn = run.begin("Run one background command", [script("handoff", code, None), review(ALLOW)]).await;
+        let turn = run.begin("Run one background command", [script("handoff", code), review(ALLOW), review(ALLOW)]).await;
         let requests = run.settle(turn, false).await;
-        assert_eq!(requests.len(), 3, "{requests:?}");
-        assert_eq!(review_facts(&requests[1])["invocation"]["business_arguments"]["code"], code);
-        let output = tool_result(&requests[2], "handoff");
+        assert_eq!(requests.len(),4,"{requests:?}");
+        for (index,command) in [(1,"printf failed; exit 7"),(2,"printf x >> starts; printf finished")] {
+            assert_eq!(review_facts(&requests[index])["invocation"]["business_arguments"]["command"],command);
+        }
+        let output=tool_result(&requests[3],"handoff");
         assert!(output.contains("handed off: finished"), "{output}");
         assert_eq!(fs::read_to_string(run.workspace.join("starts")).unwrap(), "x");
         run.shutdown().await;
     }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn workflow_iteration_dispatches_one_hundred_trusted_mcp_visits_without_review() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::Automatic, Scenario::Batch).await;
+        let empty = run.plain("empty", "return (await tools.workflow__batch({items:[]})).rows.length === 0 ? 'no visits' : 'unexpected';").await;
+        assert!(empty.contains("no visits"), "{empty}");
+        assert!(!run.workspace.join("echo-calls").exists());
+        let code = r"
+            const items=Array.from({length:100},(_,i)=>String(i));
+            const result=await tools.workflow__batch({items});
+            if (result.rows.length !== 100 || !result.rows.every(row=>row === 'fixture echo')) throw Error(JSON.stringify(result));
+            return '100 calls settled';
+        ";
+        let output = run.plain("iterate", code).await;
+        assert!(output.contains("100 calls settled"), "{output}");
+        assert_eq!(
+            fs::read_to_string(run.workspace.join("echo-calls")).unwrap(),
+            "echo\n".repeat(100)
+        );
+        run.shutdown().await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn explicit_workflow_entry_approval_cannot_authorize_a_node_or_swallow_denial() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::Automatic, Scenario::WorkflowAsk).await;
+        let turn = run
+            .begin(
+                "check entry",
+                [script(
+                    "visit",
+                    "return await tools.workflow__batch({items:['one']});",
+                )],
+            )
+            .await;
+        let (entry, call) = run.approval().await;
+        assert_eq!(call["invocation_id"]["caller"], "programmatic");
+        assert_eq!(call["arguments"], json!({"items":["one"]}));
+        run.answer(&entry, json!({"type":"allow"})).await;
+        let (node, call) = run.approval().await;
+        assert_ne!(entry, node);
+        assert_eq!(call["invocation_id"]["caller"], "workflow");
+        assert_eq!(call["arguments"], json!({}));
+        run.answer(&node, json!({"type":"deny","reason":"decline visit"}))
+            .await;
+        let output = run.finish(turn, "visit", 2).await;
+        assert!(output.contains("decline visit"), "{output}");
+        assert!(!output.contains("substituted"));
+        assert!(!run.workspace.join("echo-calls").exists());
+        run.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn workflow_code_reviews_the_frozen_source_and_input_or_asks_on_overflow() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::Automatic, Scenario::Workflow).await;
+        let code = "function main({message}) { return {result: message}; }\n";
+        for (size, id) in [(5, "small"), (10_000, "large")] {
+            let call = format!(
+                "return await tools.workflow__inspect_code({{message:'x'.repeat({size})}});"
+            );
+            let mut replies = vec![script(id, &call)];
+            if id == "small" {
+                replies.push(review(ASK));
+            }
+            let count = replies.len() + 1;
+            let turn = run.begin("Review the interpreter input", replies).await;
+            let (approval, shown) = run.approval().await;
+            assert_eq!(shown["invocation_id"]["caller"], "workflow");
+            let arguments = &shown["arguments"];
+            assert!(arguments["command"].as_str().unwrap().starts_with("node "));
+            assert_eq!(
+                arguments["stdin"],
+                json!({"code":code, "inputs":{"message":"x".repeat(size)}})
+            );
+            run.answer(
+                &approval,
+                json!({"type":"deny","reason":"decline interpreter"}),
+            )
+            .await;
+            let requests = run.settle(turn, false).await;
+            assert_eq!(requests.len(), count);
+            if id == "small" {
+                assert_eq!(
+                    review_facts(&requests[1])["invocation"]["business_arguments"],
+                    *arguments
+                );
+            }
+            let output = tool_result(requests.last().unwrap(), id);
+            assert!(output.contains("decline interpreter"), "{output}");
+        }
+        run.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn approval_does_not_reprepare_an_edit_after_its_target_changes() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::Automatic, Scenario::Files).await;
+        let path = run.workspace.join(".env.test");
+        fs::write(&path, "original").unwrap();
+        let code = r"
+            await tools.edit({path:'.env.test', edits:[{oldText:'original', newText:'updated'}]});
+            return 'edit applied';
+        ";
+        let turn = run.begin("edit", [script("edit", code), review(ASK)]).await;
+        let (pending, shown) = run.approval().await;
+        assert_eq!(shown["arguments"]["path"], ".env.test");
+        fs::write(&path, "new owner: original").unwrap();
+        run.answer(&pending, json!({"type":"allow"})).await;
+        let result = run.finish(turn, "edit", 3).await;
+        assert!(result.contains("Script failed"), "{result}");
+        assert_eq!(fs::read_to_string(path).unwrap(), "new owner: original");
+        run.shutdown().await;
+    })
+    .await;
 }

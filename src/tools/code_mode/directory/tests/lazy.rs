@@ -6,7 +6,7 @@ use std::time::Duration;
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
+async fn global_snapshot_does_not_wait_for_a_held_named_discovery() {
     let root = tempfile::tempdir().unwrap();
     let workspace = crate::tools::Workspace::new(root.path()).unwrap();
     let retirement = McpRuntimeRetirementRegistry::new();
@@ -76,17 +76,13 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
     assert!(prompt.render().contains("- mcp__docs — Pending"));
     let path = ["MCP".into(), "Docs".into(), identifier(&echo)];
     assert!(
-        matches!(directory.resolve_plan(&path), Ok(Some(PlanTarget::PendingMcp(Some(policy)))) if policy == permissions)
-    );
-    assert!(
         directory
-            .resolve_plan(std::slice::from_ref(&echo))
-            .unwrap()
-            .is_none()
+            .resolve(std::slice::from_ref(&echo), &cancel())
+            .await
+            .is_err()
     );
     for denied in [&pulse, &first.control.announce()] {
         let name = ["docs".into(), identifier(denied)];
-        assert!(directory.resolve_plan(&name).unwrap().is_none());
         assert!(directory.resolve(&name, &cancel()).await.is_err());
     }
     let overview = search(&directory, json!({"query":"echo"})).await;
@@ -110,16 +106,12 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
     assert_eq!(answer["tools"][0]["name"], id);
     assert_eq!(answer["tools"].as_array().unwrap().len(), 1);
     assert!(!answer.to_string().contains("Use the fixture vocabulary"));
-    let Some(PlanTarget::Known(registration)) = directory.resolve_plan(&path).unwrap() else {
-        panic!("bound catalog is inspectable")
-    };
-    assert_eq!(registration.resource_permissions, Some(permissions));
     let (call, display) = directory.resolve(&path, &cancel()).await.unwrap();
+    assert_eq!(call.resource_permissions, Some(permissions));
     assert_eq!(call.definition.source_local_name(), echo);
     assert_eq!(display.source, "docs");
     for denied in [pulse, first.control.announce()] {
         let denied = ["docs".to_owned(), identifier(&denied)];
-        assert!(directory.resolve_plan(&denied).unwrap().is_none());
         assert!(directory.resolve(&denied, &cancel()).await.is_err());
         assert!(!answer.to_string().contains(&denied[1]));
     }

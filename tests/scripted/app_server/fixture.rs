@@ -157,7 +157,7 @@ impl Fixture {
             } else {
                 usize::from(body.contains("request-B"))
             };
-            if tool == Some("fleet") && let Some(reply) = fleet_reply(&request, automatic_fleet) {
+            if tool == Some("fleet") && let Some(reply) = fleet_reply(&request) {
                 return reply.with_header_gate(server_gates[0].clone());
             }
             if tool == Some("session") && let Some(reply) = session_reply(&request) {
@@ -639,14 +639,10 @@ fn session_reply(request: &serde_json::Value) -> Option<FixtureReply> {
     None
 }
 
-fn fleet_reply(request: &serde_json::Value, automatic: bool) -> Option<FixtureReply> {
+fn fleet_reply(request: &serde_json::Value) -> Option<FixtureReply> {
     use crate::local_runtime::fleet::BoardTarget;
     let script = |id: &str, name: &str, arguments: &str| {
-        let mut call =
-            serde_json::json!({"code": format!("return await tools.{name}({arguments})")});
-        if automatic {
-            call["elevation_reason"] = "Review the proposed script".into();
-        }
+        let call = serde_json::json!({"code": format!("return await tools.{name}({arguments})")});
         tool_call_reply(id, "codemode", &call.to_string())
     };
     let messages = request["messages"].as_array()?;

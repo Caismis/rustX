@@ -279,7 +279,7 @@ def web_goal_schedule_cas() -> AdaptiveScenario:
 
 def web_scripted_tools() -> Scenario:
     """The host asks and delivers. Native state survives a script exception."""
-    code = r"""const path = 'release-report.md';
+    code = r"""const path = '.agents/reports/release-report.md';
 await tools.write({path, content: '# Detailed release report\n'});
 await tools.todo_write({todos: [{content: 'Deliver release report', status: 'completed'}]});
 text('Detailed report written');
@@ -293,13 +293,16 @@ throw new Error('post-write ' + 'failure');"""
                  "id": "format", "question": "Which release report?", "options": [{"label": "Brief"}, {"label": "Detailed"}]
              }]})), Finish("tool_calls"))),
         Step(expected("Detailed"), Stream(ToolCall("scripted-delivery", "codemode", json.dumps({
-                 "code": code, "elevation_reason": "Write the selected release report and record the Todo",
+                 "code": code,
              })), Finish("tool_calls"))),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", no_direct_tools=True,
+                    body_contains=("native_facts_json", ".agents/reports/release-report.md", "# Detailed release report")),
+             Stream(Text(json.dumps({"decision": "ask", "explanation": "Confirm the release report path"})), Finish())),
         Step(expected("Detailed report written", "post-write failure"),
              Stream(ToolCall("deliver-report", "present", json.dumps({"files": [
-                 {"path": "release-report.md", "description": "Release report"}
+                 {"path": ".agents/reports/release-report.md", "description": "Release report"}
              ]})), Finish("tool_calls"))),
-        Step(expected("release-report.md"),
+        Step(expected(".agents/reports/release-report.md"),
              Stream(Text("The report was written before the script failed and delivered afterwards."), Finish())))
 
 
@@ -708,7 +711,7 @@ def web_fleet_management() -> Scenario:
         return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=needles, tools_include=tools)
 
     # Creation writes revision 1, the creator's join makes it 2 and the user's Start makes it 3.
-    stop = json.dumps({"elevation_reason": "Run the requested Fleet operation", "operation_id": "stop-launch", "expected_revision": "3", "action": {"kind": "stop"}})
+    stop = json.dumps({"operation_id": "stop-launch", "expected_revision": "3", "action": {"kind": "stop"}})
     return Scenario(
         "web_fleet_management",
         Step(expected("Stop the Launch Fleet", tools=("codemode",)),
@@ -724,9 +727,9 @@ def web_fleet_spawn() -> Scenario:
     def expected(*needles: str, tools: tuple[str, ...] = ()) -> Expect:
         return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=needles, tools_include=tools)
 
-    nested = json.dumps({"elevation_reason": "Run the requested Fleet operation", "operation_id": "recruit", "expected_revision": "4", "name": "Writer",
+    nested = json.dumps({"operation_id": "recruit", "expected_revision": "4", "name": "Writer",
                          "brief": "Write release notes", "approval_mode": "plan"})
-    spawn = json.dumps({"elevation_reason": "Run the requested Fleet operation", "operation_id": "recruit", "expected_revision": "3", "name": "Reviewer",
+    spawn = json.dumps({"operation_id": "recruit", "expected_revision": "3", "name": "Reviewer",
                         "brief": "Check the manifest", "approval_mode": "full_access"})
     return Scenario(
         "web_fleet_spawn",

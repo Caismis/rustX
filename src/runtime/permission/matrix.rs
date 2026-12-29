@@ -16,7 +16,6 @@ pub enum BuiltinPermissionAction {
 pub enum BuiltinToolKind {
     /// `read`, `find`, `ls`, `grep`.
     NativeRead,
-    /// Whole-program review. Plan checks literal calls before dispatch.
     ProgrammaticOrchestration,
     /// `write` / `edit` targeting exactly workspace-root `PLAN.md`.
     PlanFileMutation,
@@ -53,7 +52,8 @@ pub enum BuiltinToolKind {
     /// `agent__list`, `agent__answer`.
     AgentObserve,
     McpMethod,
-    /// `agent__spawn`, `agent__send`, Workflow invocation, Managed Python /
+    Workflow,
+    /// `agent__spawn`, `agent__send`, Managed Python /
     /// Hosted calls, and MCP resource wrappers — resource policy with these
     /// mode defaults when the resource omits permissions.
     ExternalOrDelegated,
@@ -75,14 +75,23 @@ pub const fn builtin_action_for(
     use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
 
     match kind {
-        ProgrammaticOrchestration => match mode {
-            Automatic => Review,
-            Plan | FullAccess => Allow,
-        },
-        NativeRead | PlanFileMutation | BashReadonly | Interaction | Todo | GoalRead
-        | GoalStatusUpdate | FleetCollaboration | SessionCommunication | ScheduleRead
-        | JobObserve | AgentObserve => Allow,
-        WorkspaceMutation | BashRoutine | BuiltinToolKind::McpMethod => match mode {
+        ProgrammaticOrchestration
+        | NativeRead
+        | PlanFileMutation
+        | BashReadonly
+        | Interaction
+        | Todo
+        | GoalRead
+        | GoalStatusUpdate
+        | FleetCollaboration
+        | SessionCommunication
+        | ScheduleRead
+        | JobObserve
+        | AgentObserve => Allow,
+        WorkspaceMutation
+        | BashRoutine
+        | BuiltinToolKind::McpMethod
+        | BuiltinToolKind::Workflow => match mode {
             Plan => Elevate,
             Automatic | FullAccess => Allow,
         },

@@ -94,15 +94,20 @@ impl AgentExecution<'_> {
                 .map_err(CanonicalCommitError::Durable)
         })();
         if let Some(gate) = &mut gate
-            && gate.active.as_ref() == Some(&self.request.attempt_id)
-            && committed.as_ref().map_or(true, |commit| {
-                commit
-                    .boundary
-                    .as_ref()
-                    .is_some_and(|boundary| boundary.attempt_completed.is_some())
-            })
+            && gate.target.active() == Some(&self.request.attempt_id)
         {
-            gate.open = false;
+            match &committed {
+                Err(_) => gate.target = crate::runtime::inbound::SteeringTarget::Closed,
+                Ok(result)
+                    if result
+                        .boundary
+                        .as_ref()
+                        .is_some_and(|boundary| boundary.attempt_completed.is_some()) =>
+                {
+                    gate.target = crate::runtime::inbound::SteeringTarget::Completed;
+                }
+                Ok(_) => {}
+            }
         }
         let committed = committed?;
         self.record_persisted_event(committed.provider);

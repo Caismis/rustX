@@ -61,7 +61,7 @@ as untrusted data.
 ## Code Mode script API
 
 Pass `{"code":"return await tools.job_list({})"}` to `codemode`.
-Put any `elevation_reason` alongside `code`. The QuickJS worker runs an async function
+The QuickJS worker runs an async function
 body with top-level `await` and `return`. It has no Node runtime, imports,
 timers, direct filesystem or network access, or `models` helper.
 
