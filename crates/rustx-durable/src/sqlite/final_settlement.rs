@@ -296,6 +296,15 @@ impl SqliteConversationStore {
             ) {
                 concat!("UPDATE submissions SET status='adopted', record=json_object('id',record->>'$.id','intent',record->>'$.kind')
                          WHERE ", queued!(), " AND inbound_sequence=?1 AND correlation GLOB 'peer:*'")
+            } else if item.revision > 0 && item.correlation.is_some() {
+                concat!(
+                    "UPDATE submissions SET status='adopted', record=json_object(
+                         'id',record->>'$.id','intent',json_extract(record,'$.intent'),
+                         'original_text_digest',record->>'$.original_text_digest')
+                         WHERE ",
+                    queued!(),
+                    " AND inbound_sequence=?1"
+                )
             } else {
                 concat!("UPDATE submissions SET status='adopted', record=json_object('id',json_extract(record,'$.id'),'intent',json_extract(record,'$.intent'))
                          WHERE ", queued!(), " AND inbound_sequence=?1")

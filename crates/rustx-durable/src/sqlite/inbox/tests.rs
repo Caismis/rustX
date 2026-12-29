@@ -135,6 +135,111 @@ fn ordinary_admission_cannot_claim_fleet_source_key_or_identity() {
 }
 
 #[test]
+fn two_connections_race_the_same_correlation_and_reopen_the_winner() {
+    for other in ["original", "different"] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("input.db");
+        let id = ConversationId::new("conv_129ce50d-d90b-7244-8587-63d3f10932a9");
+        let key = "app-server:lost-reply";
+        let barrier = Arc::new(Barrier::new(2));
+        let input = |text| crate::InboundDraft {
+            correlation: Some(key.into()),
+            ..draft(text)
+        };
+        let writers = ["original", other].map(|text| {
+            let store = SqliteConversationStore::open(id.clone(), &db).unwrap();
+            let draft = input(text);
+            let barrier = barrier.clone();
+            thread::spawn(move || {
+                barrier.wait();
+                (text, store.accept_inbound(draft))
+            })
+        });
+        let results = writers.map(|join| join.join().unwrap());
+        let winners: Vec<_> = results
+            .iter()
+            .filter(|(_, result)| result.as_ref().is_ok_and(|row| !row.retried))
+            .collect();
+        assert_eq!(winners.len(), 1);
+        let (body, accepted) = winners[0];
+        let accepted = accepted.as_ref().unwrap();
+        for (text, result) in &results {
+            if text == body {
+                let row = result.as_ref().unwrap();
+                assert_eq!(row.message_id, accepted.message_id);
+                assert_eq!(row.sequence, accepted.sequence);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(ConversationStoreError::CorrelationConflict { .. })
+                ));
+            }
+        }
+        for pending in [true, false] {
+            let store = SqliteConversationStore::open(id.clone(), &db).unwrap();
+            let receipt = store.lookup_inbound(key).unwrap().unwrap();
+            assert_eq!(receipt.message_id, accepted.message_id);
+            assert_eq!(receipt.inbound_sequence, accepted.sequence);
+            assert_eq!(store.load_pending().unwrap().len(), usize::from(pending));
+            let retry = store.accept_inbound(input(body)).unwrap();
+            assert!(retry.retried);
+            assert_eq!(retry.message_id, receipt.message_id);
+            assert!(matches!(
+                store.accept_inbound(input("conflict")),
+                Err(ConversationStoreError::CorrelationConflict { .. })
+            ));
+            if pending {
+                store.adopt_pending_batch(accepted.sequence, None).unwrap();
+            }
+            assert_eq!(store.load_canonical().unwrap().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn pending_edits_preserve_the_accepted_payload_for_retries_through_adoption() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("inbox.db");
+    let id = ConversationId::generate();
+    let open = || SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let mut original = queued("one");
+    original.content.extend(draft("two").content);
+    original.correlation = Some("app-server:before-edit".into());
+    let accepted = open().accept_inbound(original.clone()).unwrap();
+    for (revision, body) in [(0, "first"), (1, "final")] {
+        assert!(matches!(
+            open()
+                .edit_pending(&expected(accepted.sequence, revision), body)
+                .unwrap(),
+            PendingMutationOutcome::Applied { .. }
+        ));
+    }
+    for pending in [true, false] {
+        let store = open();
+        let retried = store.accept_inbound(original.clone()).unwrap();
+        assert!(retried.retried);
+        assert_eq!(retried.sequence, accepted.sequence);
+        assert_eq!(retried.message_id, accepted.message_id);
+        assert_eq!(retried.message.content, draft("final").content);
+        for body in ["onetwo", "first", "final"] {
+            let conflict = crate::InboundDraft {
+                content: draft(body).content,
+                ..original.clone()
+            };
+            assert!(matches!(
+                store.accept_inbound(conflict),
+                Err(ConversationStoreError::CorrelationConflict { .. })
+            ));
+        }
+        assert_eq!(store.load_pending().unwrap().len(), usize::from(pending));
+        if pending {
+            store.adopt_pending_batch(accepted.sequence, None).unwrap();
+        }
+        assert_eq!(store.load_canonical().unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn correlated_attempt_admission_retry_returns_the_existing_acceptance() {
     let store = store();
     let mut correlated = draft("once");

@@ -500,17 +500,27 @@ fn accepted_inbound_survives_as_pending_only() {
     );
     process.sigkill();
 
-    let durable = lab.durable();
-    assert_eq!(
-        durable.store().load_pending().expect("pending").len(),
-        1,
-        "the accepted message is durably pending"
-    );
-    assert!(durable.canonical().is_empty(), "nothing became canonical");
-    let report = durable.recover();
-    assert_eq!(report.attempt_class(), &AttemptRecoveryClass::NotStarted);
-    assert_eq!(report.pending_inbound(), 1);
-    assert_eq!(report.resume(), ResumeDisposition::PendingInboundOnly);
+    let mut original = None;
+    for _ in 0..2 {
+        let durable = lab.durable();
+        let receipt = durable
+            .store()
+            .lookup_inbound(child::INBOUND_CORRELATION)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&receipt, original.get_or_insert_with(|| receipt.clone()));
+        let pending = durable.store().load_pending().expect("pending");
+        let [item] = pending.as_slice() else {
+            panic!("one pending input")
+        };
+        assert_eq!(item.message_id, receipt.message_id);
+        assert_eq!(item.sequence, receipt.inbound_sequence);
+        assert!(durable.canonical().is_empty(), "nothing became canonical");
+        let report = durable.recover();
+        assert_eq!(report.attempt_class(), &AttemptRecoveryClass::NotStarted);
+        assert_eq!(report.pending_inbound(), 1);
+        assert_eq!(report.resume(), ResumeDisposition::PendingInboundOnly);
+    }
 }
 
 #[test]
@@ -1171,6 +1181,69 @@ fn kill_before_tool_execution_start_authorizes_nothing() {
     assert_eq!(tool_results(&durable.canonical()).len(), 0);
     assert!(!has_c(&durable));
     assert!(!has_tool_start(&durable));
+}
+
+#[test]
+fn recovery_never_repeats_an_external_append_with_or_without_a_committed_result() {
+    for (gate, effect, outcome) in [
+        ("before:event:tool_execution_started", "", None),
+        ("after:event:tool_execution_started", "", Some(false)),
+        ("before:event:tool_execution_completed", "x", Some(false)),
+        ("after:event:tool_execution_completed", "x", Some(true)),
+    ] {
+        let lab = Lab::new();
+        let counter = lab.workspace().join("effects");
+        std::fs::write(&counter, "").unwrap();
+        let mut initial = lab.spawn(child::TOOL_EFFECT, Some(gate));
+        initial.wait_reached(gate);
+        initial.sigkill();
+        assert_eq!(std::fs::read_to_string(&counter).unwrap(), effect, "{gate}");
+        for restart in 1..=2 {
+            let mut reopened = lab.spawn(child::RESUME_IDLE, None);
+            let resume = reopened.wait_note_prefixed("recovery:");
+            reopened.sigkill();
+            let durable = lab.durable();
+            assert_eq!(
+                std::fs::read_to_string(&counter).unwrap(),
+                effect,
+                "{gate}, restart {restart}"
+            );
+            assert_eq!(
+                durable.count_events(|event| matches!(
+                    event,
+                    RuntimeEvent::ToolExecutionStarted { .. }
+                )),
+                usize::from(outcome.is_some()),
+                "{gate}"
+            );
+            assert_eq!(
+                durable.count_events(|event| matches!(
+                    event,
+                    RuntimeEvent::ToolExecutionCompleted { .. }
+                )),
+                usize::from(outcome == Some(true)),
+                "{gate}"
+            );
+            let results = tool_results(&durable.canonical());
+            match outcome {
+                None => assert_eq!(results, []),
+                Some(known) => {
+                    assert_eq!(results.len(), 1, "{gate}, restart {restart}");
+                    if known {
+                        assert_eq!(results[0].1, ToolExecutionStatus::Success);
+                    } else {
+                        assert!(matches!(
+                            results[0].1,
+                            ToolExecutionStatus::OutcomeUnknown { .. }
+                        ));
+                        if restart == 1 {
+                            assert_eq!(resume, "recovery:BlockedIndeterminate");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

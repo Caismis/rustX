@@ -734,11 +734,23 @@ impl InboxStore for SqliteConversationStore {
     }
 }
 
+fn input_digest(content: &[UserContentBlock]) -> Result<String, ConversationStoreError> {
+    let mut hasher = blake3::Hasher::new();
+    serde_json::to_writer(&mut hasher, content)
+        .map_err(|error| storage(format!("hash input: {error}")))?;
+    Ok(hasher.finalize().to_string())
+}
+
 fn rewrite_pending_body(
     transaction: &Transaction<'_>,
     item: &mut PendingInboundItem,
     text: &str,
 ) -> Result<(), ConversationStoreError> {
+    let original = item
+        .correlation
+        .as_ref()
+        .map(|_| input_digest(&item.message.content))
+        .transpose()?;
     item.message.content = vec![UserContentBlock::Text(
         rustx_types::message::content::TextBlock {
             text: text.to_owned(),
@@ -751,11 +763,19 @@ fn rewrite_pending_body(
         .ok_or(ConversationStoreError::SequenceExhausted)?;
     transaction
         .execute(
-            concat!("UPDATE submissions SET record=json_set(record, '$.content', json(?1), '$.revision', ?2) WHERE ", queued!(), " AND inbound_sequence=?3"),
+            concat!(
+                "UPDATE submissions SET record=json_set(
+                         json_insert(record, '$.original_text_digest', ?4),
+                         '$.content', json(?1), '$.revision', ?2)
+                     WHERE ",
+                queued!(),
+                " AND inbound_sequence=?3"
+            ),
             params![
                 encode(&item.message.content, "pending edit")?,
                 revision,
-                seq_to_i64(item.sequence.get())?
+                seq_to_i64(item.sequence.get())?,
+                original
             ],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, format!("pending edit: {error}")))?;
@@ -1039,6 +1059,9 @@ pub(super) fn insert_inbound_tx(
             params![encode(&draft.kind, "inbound intent")?, sequence], |row| Ok((row.get(0)?, row.get(1)?))
         ).map_err(|error| crate::sqlite::sqlite_error(&error, "compare inbound intent"))?;
         let same_content = match original_digest {
+            Some(digest) if message.source == UserSource::Human => {
+                input_digest(&draft.content)? == digest
+            }
             Some(digest) => matches!(draft.content.first(), Some(UserContentBlock::Text(text))
                 if blake3::hash(text.text.as_bytes()).to_string() == digest && draft.content[1..] == message.content[1..]),
             None => draft.content == message.content,
@@ -1461,27 +1484,12 @@ impl SqliteConversationStore {
             {
                 probe();
             }
-            let revision: Option<u64> = transaction
-                .query_row(
-                    concat!(
-                        "SELECT coalesce(json_extract(record,'$.revision'),0) FROM submissions WHERE ",
-                        queued!(),
-                        " AND inbound_sequence=?1"
-                    ),
-                    [expected.sequence.get()],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            let Some(revision) = revision else {
-                return Ok(Outcome::NotPending);
-            };
-            if revision != expected.revision {
-                return Ok(Outcome::Conflict);
-            }
             let Some(mut item) = load_pending_exact(transaction, expected.sequence)? else {
                 return Ok(Outcome::NotPending);
             };
+            if item.revision != expected.revision {
+                return Ok(Outcome::Conflict);
+            }
             if revoke_peer {
                 if !matches!(item.message.source, UserSource::Session {..}) {
                     return Ok(Outcome::InvalidItem);
@@ -1547,23 +1555,12 @@ impl SqliteConversationStore {
             let scope = &scope;
             let mut rows = match scope {
                 PendingSteerScope::Row { expected } => {
-                    let revision: Option<u64> = transaction
-                        .query_row(
-                            concat!("SELECT coalesce(json_extract(record,'$.revision'),0) FROM submissions WHERE ", queued!(), " AND inbound_sequence=?1"),
-                            [expected.sequence.get()],
-                            |row| row.get(0),
-                        )
-                        .optional()
-                        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-                    let Some(revision) = revision else {
-                        return Ok(Outcome::NotPending);
-                    };
-                    if revision != expected.revision {
-                        return Ok(Outcome::Conflict);
-                    }
                     let Some(item) = load_pending_exact(transaction, expected.sequence)? else {
                         return Ok(Outcome::NotPending);
                     };
+                    if item.revision != expected.revision {
+                        return Ok(Outcome::Conflict);
+                    }
                     if !queue_row_steerable(&item) {
                         return Ok(Outcome::InvalidItem);
                     }

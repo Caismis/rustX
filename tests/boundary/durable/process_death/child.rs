@@ -65,6 +65,7 @@ pub(crate) const TEXT_TURN_NO_CLIENT: &str = "text_turn_no_client";
 pub(crate) const TERMINAL_ONLY_TURN: &str = "terminal_only_turn";
 pub(crate) const STRUCTURAL_FAILURE: &str = "structural_failure";
 pub(crate) const TOOL_TURN: &str = "tool_turn";
+pub(crate) const TOOL_EFFECT: &str = "tool_effect";
 pub(crate) const HOOK_MIXED_BATCH: &str = "hook_mixed_batch";
 pub(crate) const QUESTION_START: &str = "question_start";
 pub(crate) const QUESTION_RESUME: &str = "question_resume";
@@ -100,6 +101,7 @@ pub(crate) const INTERNAL_RETRY_SUCCESS: &str = "internal_retry_success";
 pub(crate) const COLD_RESUME_READ: &str = "cold_resume_read";
 pub(crate) const COMPOSE_ONLY: &str = "compose_only";
 pub(crate) const INBOUND_ONLY: &str = "inbound_only";
+pub(crate) const INBOUND_CORRELATION: &str = "app-server:lost-reply";
 pub(crate) const SECOND_TURN: &str = "second_turn";
 pub(crate) const STREAMING_INBOUND: &str = "streaming_inbound";
 pub(crate) const SESSION_FORK: &str = "session_fork";
@@ -1106,8 +1108,20 @@ async fn scenario_body(root: &Path, scenario: &str) {
             child.log.wait_settled(1).await;
             note("settled");
         }
-        TOOL_TURN => {
-            let call = read_call("call-read-1", "note.txt");
+        TOOL_TURN | TOOL_EFFECT => {
+            let (call, prompt) = if scenario == TOOL_EFFECT {
+                (
+                    ScriptedCall {
+                        id: "call-effect",
+                        tool_id: "tool-bash",
+                        name: "bash",
+                        arguments: serde_json::json!({"command": "printf x >> effects"}),
+                    },
+                    "record one effect",
+                )
+            } else {
+                (read_call("call-read-1", "note.txt"), "read the note")
+            };
             let child = Child::require(
                 root,
                 vec![
@@ -1118,7 +1132,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 true,
             )
             .await;
-            child.submit("read the note");
+            child.submit(prompt);
             child.log.wait_settled(1).await;
             note("settled");
         }
@@ -1387,7 +1401,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                     kind: crate::message::types::InboundKind::Message,
                     content: user_text("never adopted"),
                     timestamp: chrono::Utc::now(),
-                    correlation: None,
+                    correlation: Some(INBOUND_CORRELATION.into()),
                 })
                 .expect("accept the inbound message");
             note(&format!("accepted:{}", accepted.message_id));

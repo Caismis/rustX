@@ -253,6 +253,11 @@ it('header, sidebar and transcript agree on waiting and stopping without a work 
   expect(row.querySelector('[data-state]')?.getAttribute('data-state')).toBe('warning');
 
   await act(async () => { await server!.update('A', { ...server!.snapshots.get('A')!, pending_interactions: [] }); });
+  expect(screen.getByRole('button', { name: 'Allow once' })).toBeTruthy();
+  await act(async () => server!.socket.deliver({ jsonrpc: '2.0', method: 'serverRequest/resolved', params: {
+    threadId: server!.target('A').conversation_id, requestId: 'callback:conversation-A:interaction-approval',
+  } }));
+  expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull();
   expect(screen.queryByLabelText('Session status')).toBeNull();
   expect(running()?.getAttribute('data-chat-running')).not.toBe('paused');
   expect(running()?.textContent).toMatch(/Deep diving/);
