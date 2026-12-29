@@ -265,7 +265,7 @@
     "id": "initialize-fixture",
     "method": "initialize",
     "params": {
-      "protocol_version": 106,
+      "protocol_version": 107,
       "client": {
         "name": "fixture-client",
         "version": "1"
@@ -283,7 +283,7 @@
     "result": {
       "type": "initialized",
       "authority_id": "fixture-app-server-authority",
-      "protocol_version": 106,
+      "protocol_version": 107,
       "capabilities": {
         "upload_policy": {
           "max_concurrent_transfers": 2,
@@ -1577,6 +1577,49 @@
         }
       ],
       "next_offset": null
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "search-messages",
+    "method": "session/searchMessages",
+    "params": {
+      "query": "中文",
+      "include_tools": true,
+      "limit": 1,
+      "cursor": null
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "search-messages",
+    "result": {
+      "type": "session_search_messages",
+      "hits": [
+        {
+          "session_id": "ses_00000000-0000-7000-8000-000000000001",
+          "source_conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+          "message_id": "tool-fixture",
+          "ordinal": "9007199254740993",
+          "node_id": "node_00000000-0000-7000-8000-000000000001",
+          "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+          "anchor_message_id": "assistant-fixture",
+          "tool_occurrence": 2,
+          "role": "tool",
+          "timestamp": 1700000000000,
+          "title": "Search",
+          "workspace": "/workspace",
+          "snippet": "😀中文",
+          "highlights": [
+            {
+              "start": 2,
+              "end": 4
+            }
+          ]
+        }
+      ],
+      "next_cursor": null,
+      "indexing": false
     }
   },
   {

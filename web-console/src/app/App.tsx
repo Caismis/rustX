@@ -1,3 +1,5 @@
+import { SearchDestination, useMessageSearchNavigation } from './agent/MessageSearchNavigation';
+import type { SearchFocus } from '../presentation/workspace/WorkspaceBrowser';
 import { AppDraft } from './agent/McpApp';
 import { Toast } from '../presentation/primitives/Toast';
 import { IconWarningOutline16 } from '../presentation/primitives/icons';
@@ -43,7 +45,7 @@ import { navigationPreferencesKey, readNavigationPreferences, restoreRoute, resu
 import { RecentInactiveViews, recentViewSnapshot } from './navigation/recent-views';
 import { SessionPins } from '../workspaces/session-pins';
 import type { AppServerClient } from '../client/app-server';
-import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v106';
+import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v107';
 import { CommandPanel, type CommandRequest } from './commands/CommandPanel';
 import { type ResponseAction } from './commands/native';
 import { available, commands } from './commands/registry';
@@ -96,11 +98,38 @@ import { readShellLayout, saveShellLayout } from './shell-preferences';
 const defaultWorkspaceHost = new HttpWorkspaceHost();
 type AppProps = { client: AppServerClient; workspaceHost?: ProductHostWorkspaces; connection?: ConnectionController };
 
-function GuardedRail({ items, settings, ...rest }: {
+function GuardedRail({ items, settings, searchFocus, expandSidebar, sidebarExpanded, ...rest }: {
+  searchFocus: React.RefObject<SearchFocus | null>; expandSidebar: () => void; sidebarExpanded: boolean;
   label: string; activeId: string; items: readonly PrimaryNavigationItem[];
   settings: PrimaryNavigationItem; feedback?: React.ReactNode;
 }) {
   const guard = useNavigationGuard();
+  const [request, setRequest] = useState<{ from: HTMLElement | null }>();
+  useLayoutEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey ||
+        event.metaKey !== mac || event.ctrlKey === mac || event.key.toLowerCase() !== 'k' ||
+        document.querySelector('dialog[open], [aria-modal="true"], [role="dialog"]:not([hidden])')) return;
+      event.preventDefault();
+      const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      guard.guard(() => {
+        if (rest.activeId !== 'home') items.find(item => item.id === 'home')?.select();
+        setRequest({ from });
+      });
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [guard, items, rest.activeId]);
+  useLayoutEffect(() => {
+    if (!request || rest.activeId !== 'home') return;
+    if (!sidebarExpanded) { expandSidebar(); return; }
+    const frame = requestAnimationFrame(() => {
+      searchFocus.current?.reveal(request.from);
+      setRequest(undefined);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [request, rest.activeId, sidebarExpanded, expandSidebar, searchFocus]);
   const wrap = (item: PrimaryNavigationItem) => ({ ...item, select: () => guard.guard(item.select) });
   return <PrimaryNavigationRail {...rest} items={items.map(wrap)} settings={wrap(settings)} />;
 }
@@ -190,6 +219,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   const settingsOpen = primaryRoute.kind === 'settings';
   const draftBinding = routeState.context.binding;
   const selected = center.kind === 'session' || center.kind === 'session-draft' ? center.sessionId : undefined;
+  const searchFocus = useRef<SearchFocus>(null);
   const command = routeState.context.command;
   const restored = routeState.context.restored;
   const commandCurrent = () => !!command && shell.getSnapshot().context.command === command && shell.getSnapshot().context.route === command.route && client.getSnapshot().generation === command.generation;
@@ -297,6 +327,8 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   const messageVersionFocus = publishedVersion?.kind === 'node' && publishedVersion.sessionId === activeSessionId
     ? publishedVersion : undefined;
   const destination = routeState.context.pending?.destination;
+  const searchNavigation = useMessageSearchNavigation(client, selected, routeState.context.intentRevision,
+    destination?.kind === "session" ? destination.sessionId : undefined);
   const sessionTransition = routeState.context.retry
     ? { sessionId: routeState.context.retry.view.id, action: routeState.context.retry.edited ? 'edit' as const : 'retry' as const }
     : destination?.kind === 'fork-session' ? { sessionId: destination.sessionId, action: 'fork' as const }
@@ -396,7 +428,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   const managerOpen = manager && manage && manager.current();
   const conversationVisible = home && !(managerOpen && manager.panel);
   return <WorkspaceActions value={manage}><ToolFileLinks.Provider value={(file, source) => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line, source); }}><TaskNavigationProvider value={{ openTask: (task, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openTask(taskKey(task), title); }, openTasks: () => shell.send({ type: 'SCHEDULES' }) }}><SubagentScope onMode={setConversationMode} client={client} sessionId={activeSessionId} openAside={(id, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openAgent(id, title); }}><PreviewContext value={{ openPreview: artifact => { previewOpener.current = document.activeElement as HTMLElement; previewOwner.openPreview(artifact); setPreviewFocus(value => value + 1); }, download: artifact => { void previewOwner.download(artifact); } }}><ChangesReviewContext value={request => { previewOpener.current=document.activeElement as HTMLElement; previewOwner.showWorkbench(); fileWorkbench.current?.openChanges(request); }}><NavigationGuardProvider><AppFrame home={home} initialSidebarPreference={initialSidebarPreference} onSidebarPreferenceChange={saveShellLayout} sidebarPublication={routeState.context.publication} dismissSidebarLabel={tx('sidebar:toggle.dismiss')} onSidebarDismiss={retirePendingSidebarNavigation}
-    primary={geometry => <GuardedRail label={tx('sidebar:navigation.label')} activeId={home ? 'home' : primaryRoute.kind}
+    primary={geometry => <GuardedRail {...geometry} searchFocus={searchFocus} label={tx('sidebar:navigation.label')} activeId={home ? 'home' : primaryRoute.kind}
       items={[
         { id: 'home', label: tx('sidebar:navigation.home'), icon: <SidebarIcon name="house"/>, controls: 'home-sidebar', expanded: geometry.sidebarExpanded, select: () => { if (home) geometry.expandSidebar(); else shell.send({ type: 'HOME' }); } },
         { id: 'workflows', label: tx('workflows:nav.label'), icon: <SidebarIcon name="workflow"/>, select: openWorkflows },
@@ -412,7 +444,9 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
       settings={{ id: 'settings', label: tx('settings:settings.settings'), icon: <SidebarIcon name="settings"/>, select: () => shell.send({ type: 'SETTINGS' }) }}
       feedback={<ConnectionFeedback client={client} connection={connection} wide={false} settings={openConnectionSettings}/>}/>}
     sidebar={geometry => <HomeSidebar width={geometry.width} toggleSidebar={geometry.toggleSidebar} startSession={() => { createInWorkspace(workspace); geometry.dismissSidebar(); }}
-      browser={<WorkspaceNavigation dismissSidebar={geometry.dismissSidebar} pins={pins} transition={sessionTransition} associations={associations} key={state.authorityRevision ?? 0} host={workspaceHost} client={client} state={state} endpoint={endpoint}
+      browser={<WorkspaceNavigation searchFocus={searchFocus} openMessage={hit => {
+        searchNavigation.navigate(hit, id => { setConversationMode('chat'); open(id, undefined, geometry); });
+      }} dismissSidebar={geometry.dismissSidebar} pins={pins} transition={sessionTransition} associations={associations} key={JSON.stringify([state.authorityRevision, state.endpoint ?? endpoint, state.generation])} host={workspaceHost} client={client} state={state} endpoint={endpoint}
         metadataChanged={removed => { if (removed && center.kind === 'new-conversation' && center.workspaceId === removed) shell.send({ type: 'DRAFT' }); }}
         workspaceSettings={(id, label) => { openSettings(workspaceSettingsTarget(id, label)); geometry.dismissSidebar(); }} workspace={workspace} selected={selected}
         draft={center.kind === 'new-conversation' && workspace ? { workspaceId: workspace, binding: String(draftBinding), focus: focusDraft } : undefined} selectWorkspace={id => { createInWorkspace(id, true); geometry.dismissSidebar(); }}
@@ -430,6 +464,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         if (result && result.status !== 'deleted' && result.status !== 'not_found') setError(sessionDeletionNotice(result));
       })}>{item.recoveringDeletion ? tx('common:app.recovering-deletion') : tx('common:app.retry-deletion-recovery')}</Button>
     </section>)}
+    {searchNavigation.preview}
     <DetachedFirstSubmissions client={client} binding={String(draftBinding)} active={!!selected}/>
     {(previews.problem || previews.downloadError) && <Toast key={previews.problem ?? previews.downloadError} text={previews.problem ? tx(`artifacts:workspace.limit-${previews.problem}`) : tx(previews.downloadError === 'capacity' ? 'artifacts:workspace.download-capacity' : 'artifacts:workspace.download-failed')} holdMs={6000} icon={<IconWarningOutline16/>} actions={[{ label: tx('common:app.dismiss-notice'), onClick: () => previewOwner.dismissProblem() }]} onDone={() => previewOwner.dismissProblem()}/> }
     {(error || routeState.context.error) && <Toast key={error ? `action:${error.sequence}` : routeState.context.error} text={error?.text ?? routeState.context.error!} holdMs={6000} icon={<IconWarningOutline16/>} actions={[{ label: tx('common:app.dismiss-notice'), onClick: () => { setError(''); shell.send({ type: 'DISMISS.ERROR' }); } }]} onDone={() => { setError(''); shell.send({ type: 'DISMISS.ERROR' }); }}/> }
@@ -503,7 +538,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         composerDraft.edit(draft.incarnation, draft.text ? `${draft.text}\n${text}` : text);
         return true;
       }}>
-      <ConversationLive previewCurrent={previewCurrent} onMode={setConversationMode} client={client} sessionId={activeSessionId} mode={conversationMode} retry={routeState.context.retry} forking={forkingResponse} historicalPending={routeState.matches('preparing')} disabled={commandOpen} onHistorical={transitionResponse}
+      <SearchDestination value={searchNavigation.live}><ConversationLive previewCurrent={previewCurrent} onMode={setConversationMode} client={client} sessionId={activeSessionId} mode={conversationMode} retry={routeState.context.retry} forking={forkingResponse} historicalPending={routeState.matches('preparing')} disabled={commandOpen} onHistorical={transitionResponse}
         versionDestination={destination?.kind === 'node' && destination.sessionId === activeSessionId
           ? destination.conversationId : undefined}
         messageVersionFocus={messageVersionFocus}
@@ -515,7 +550,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
           const view = commandable();
           if (view && lineageSwitchSafe(view)) shell.send({ type: 'OPEN', destination: { kind: 'node', sessionId: view.id,
             nodeId: version.node_id, conversationId: version.conversation_id, messageId: version.message_id ?? undefined } });
-        }}/>
+        }}/></SearchDestination>
       </AppDraft>
       <ConversationSeat visible={conversationVisible} intakeCommitted={center.kind !== 'session-draft'} draftOwner={composerDraft} client={client} host={workspaceHost} authority={workspaceAuthority} sessionId={activeSessionId}
         initialWorkspace={workspace ?? (center.kind === 'new-conversation' ? center.workspaceId : undefined)}

@@ -940,7 +940,7 @@ impl SessionRuntimeManager {
         })
     }
 
-    pub(super) fn ensure_search_worker(&self) {
+    pub(crate) fn ensure_search_worker(&self) {
         let _ = self.search_worker.get_or_init(|| {
             self.sessions
                 .search_index()

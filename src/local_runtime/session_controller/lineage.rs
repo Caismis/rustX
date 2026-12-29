@@ -407,6 +407,10 @@ impl SessionController {
                 return Err(self.discard_failed_copy(&prepared, tree, error).await);
             }
         };
+        drop(catalog);
+        // An empty child inherits messages before it has any commits of its own.
+        self.search_index
+            .notify_committed(session.id.clone(), session.active_conversation_id.clone());
         Ok(SessionTransitionResult {
             session,
             editor_content,

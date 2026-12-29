@@ -1587,6 +1587,17 @@ fn build_sessions_scope_sql(
     })?;
     let p = push_param(&mut params, Value::Text(json));
     let mut where_sql = format!("AND d.session_id IN (SELECT value FROM json_each({p}))");
+    if let Some(sources) = &scope.navigable_sources {
+        let json = serde_json::to_string(sources)
+            .map_err(|error| SearchError::InvalidQuery(error.to_string()))?;
+        let p = push_param(&mut params, Value::Text(json));
+        let _ = write!(
+            where_sql,
+            " AND (d.session_id, d.source_conversation_id) IN (
+            SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each({p})
+        )"
+        );
+    }
 
     append_common_filters(
         &mut where_sql,

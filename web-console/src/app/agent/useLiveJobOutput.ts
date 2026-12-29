@@ -1,4 +1,4 @@
-import type { RuntimeClientJob } from '../../../../protocol/app-server/v106';
+import type { RuntimeClientJob } from '../../../../protocol/app-server/v107';
 import { snapshotState } from '../../bindings/jobs';
 import { readFreshCut } from '../../client/trace-content';
 import { jobActive } from './job-state';

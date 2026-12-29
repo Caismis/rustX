@@ -43,11 +43,11 @@ use super::{
     SearchMessageRole, SearchQueryRequest, SearchScope,
 };
 
-fn settings(path: &Path) -> SessionPersistentState {
+pub(crate) fn settings(path: &Path) -> SessionPersistentState {
     SessionPersistentState::from_input(&SessionConfigInput::new(path.to_path_buf()))
 }
 
-fn user_msg(id: &str, text: &str) -> MessageBlock {
+pub(crate) fn user_msg(id: &str, text: &str) -> MessageBlock {
     MessageBlock::User(UserMessageBlock {
         id: MessageId::new(id),
         content: vec![UserContentBlock::Text(TextBlock {
@@ -69,7 +69,11 @@ fn assistant_msg(id: &str, text: &str) -> MessageBlock {
     })
 }
 
-async fn append_to(controller: &SessionController, session: &SessionSnapshot, msg: MessageBlock) {
+pub(crate) async fn append_to(
+    controller: &SessionController,
+    session: &SessionSnapshot,
+    msg: MessageBlock,
+) {
     let path = controller.catalog.lock().await.database_path(&session.id);
     SqliteConversationStore::open(session.active_conversation_id.clone(), &path)
         .expect("open store")
@@ -77,7 +81,7 @@ async fn append_to(controller: &SessionController, session: &SessionSnapshot, ms
         .expect("append canonical");
 }
 
-async fn branch_before_position(
+pub(crate) async fn branch_before_position(
     controller: &SessionController,
     session: &SessionSnapshot,
     position: u64,
@@ -119,6 +123,7 @@ fn sessions_query(authorized_sessions: Vec<SessionId>, query: &str) -> SearchQue
         policy: QueryPolicy::Strict,
         ranking: RankingMode::StrictBm25,
         scope: SearchScope::Sessions(CrossSessionSearchScope {
+            navigable_sources: None,
             authorized_sessions,
             include_tools: true,
             roles: None,
@@ -1874,4 +1879,88 @@ async fn catch_up_lineage_charges_journal_only_rows_against_max_entries() {
             .expect("coverage")
             .covered
     );
+}
+
+pub(crate) async fn append_tool_failure(controller: &SessionController, session: &SessionSnapshot) {
+    let assistant_id = MessageId::new("owner");
+    let tool_call_id = ToolCallId::new("call");
+    let tool_id = ToolId::new("tool-bash");
+    append_to(
+        controller,
+        session,
+        MessageBlock::Assistant(AssistantMessageBlock {
+            id: assistant_id.clone(),
+            aborted: false,
+            content: vec![
+                AssistantContentBlock::Text(TextBlock {
+                    text: "running".into(),
+                }),
+                AssistantContentBlock::ToolCall(ToolCall {
+                    id: tool_call_id.clone(),
+                    tool_id: tool_id.clone(),
+                    name: "bash".into(),
+                    arguments: serde_json::json!({"command":"true"}),
+                    arguments_error: None,
+                }),
+            ],
+        }),
+    )
+    .await;
+    append_to(
+        controller,
+        session,
+        MessageBlock::Tool(ToolMessageBlock {
+            id: MessageId::new("result"),
+            occurrence: ToolCallOccurrenceRef::new(assistant_id, ContentBlockIndex::new(1)),
+            tool_call_id,
+            tool_id,
+            result: Arc::new(super::tests::empty_tool_result(
+                ToolExecutionStatus::Failed {
+                    error: "toolmarker".into(),
+                },
+            )),
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn background_worker_refreshes_inheritance_when_empty_child_is_published() {
+    let root = TempDir::new().unwrap();
+    let controller = SessionController::open(root.path()).unwrap();
+    let parent = controller
+        .create_session(settings(root.path()))
+        .await
+        .unwrap()
+        .session;
+    append_to(&controller, &parent, user_msg("u1", "inherited")).await;
+    append_to(&controller, &parent, user_msg("u2", "suffix")).await;
+    let index = controller.search_index();
+    let worker = index.spawn_background_worker(BackfillBatchConfig::default());
+    let wait_until_idle = || async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while index.indexing() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("background indexing did not finish");
+    };
+    wait_until_idle().await;
+    let child = branch_before_position(&controller, &parent, 2).await;
+    wait_until_idle().await;
+    let visibility = |entry_id| {
+        index
+            .resolve_source_hit(&parent.id, &parent.active_conversation_id, entry_id)
+            .unwrap()
+            .unwrap()
+            .visibility
+    };
+    assert!(
+        matches!(visibility(1), LineageVisibility::ActiveInherited { active_node_id, .. } if active_node_id == child.active_node)
+    );
+    assert!(
+        matches!(visibility(2), LineageVisibility::InactiveBranch { source_node_id: Some(id), .. } if id == parent.active_node)
+    );
+    worker.join();
 }

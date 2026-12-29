@@ -1,3 +1,4 @@
+import type { MessageSearchHit } from '../../../../protocol/app-server/v107';
 import { McpToolsProvider } from './McpCall';
 import { DraftImage } from '../composer/ComposerAttachments';
 import {isPlainMessageKind} from '../../../../protocol/app-server/message-kind';
@@ -27,7 +28,7 @@ import { StepGroup, type StepActivity } from '../../presentation/agent/StepGroup
 import { TurnError } from '../../presentation/agent/TurnError';
 import { PausedStatus, RunningStatus } from '../../presentation/agent/RunningStatus';
 import { TurnProcess } from '../../presentation/agent/TurnProcess';
-import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v106';
+import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v107';
 import { conversation } from '../../bindings/projection';
 import { agentStatusPlacement, isContextInjection, isRoutineStatus, statusesAt, stepInjections } from '../../bindings/agent-status';
 import { TranscriptContinuation } from './TranscriptContinuation';
@@ -56,7 +57,7 @@ import { AssistantMarkdown } from '../../presentation/markdown/AssistantMarkdown
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
 import { FileLinks, FileMentionsContext, producedFileMentions, type MarkdownFileMentions } from '../../presentation/markdown/FileLinks';
 import { useFlowHidden } from '../../presentation/agent/flow-motion';
-import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v106';
+import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v107';
 import { UserMessageEditor, UserMessageVersions, type UserMessageVersionLabels } from './UserMessageVersions';
 import { useUserMessageEdit, type UserMessageHistory } from './user-message-edit';
 import type { ResponseRetry } from './response-retry';
@@ -102,7 +103,7 @@ function withProcessSpacing(rows: (FlowRow | null)[]) {
     return next;
   });
 }
-export function AgentTranscript({ snapshot, history, accepted = [], retrying = false, loadEarlier, loadLater, onHistorical, historicalDisabled, forking, lineageSwitchSafe = false, userMessageHistory, editedMessage, requestFeedback: suppliedFeedback, liveAttempt = true, compactions = [], contextActivity, workflows, pause }: { snapshot: Pick<RuntimeClientSnapshot, 'messages' | 'attempt' | 'transcript' | 'statuses' | 'conversation_id'> & Partial<Pick<RuntimeClientSnapshot,'message_descriptors'|'pending_interactions'|'inbound'|'capabilities'>>; history?: TranscriptCache; accepted?: readonly Submission[]; retrying?: boolean; loadEarlier?: () => void; loadLater?: () => void | Promise<void>; onHistorical?: (action: ResponseAction, response: CompletedResponseView) => void; historicalDisabled?: boolean; forking?: CompletedResponseView; lineageSwitchSafe?: boolean; userMessageHistory?: UserMessageHistory; editedMessage?: ResponseRetry['edited']; requestFeedback?: RequestFeedback; liveAttempt?: boolean; compactions?: readonly { head: RuntimeClientProjectionHeadView; content: ReactNode }[]; contextActivity?: ReactNode; workflows?: RuntimeClientSnapshot['workflows']; /** Waiting or stopping label from the session activity projection. */ pause?: string }) {
+export function AgentTranscript({ searchHit, snapshot, history, accepted = [], retrying = false, loadEarlier, loadLater, onHistorical, historicalDisabled, forking, lineageSwitchSafe = false, userMessageHistory, editedMessage, requestFeedback: suppliedFeedback, liveAttempt = true, compactions = [], contextActivity, workflows, pause }: { searchHit?: MessageSearchHit; snapshot: Pick<RuntimeClientSnapshot, 'messages' | 'attempt' | 'transcript' | 'statuses' | 'conversation_id'> & Partial<Pick<RuntimeClientSnapshot,'message_descriptors'|'pending_interactions'|'inbound'|'capabilities'>>; history?: TranscriptCache; accepted?: readonly Submission[]; retrying?: boolean; loadEarlier?: () => void; loadLater?: () => void | Promise<void>; onHistorical?: (action: ResponseAction, response: CompletedResponseView) => void; historicalDisabled?: boolean; forking?: CompletedResponseView; lineageSwitchSafe?: boolean; userMessageHistory?: UserMessageHistory; editedMessage?: ResponseRetry['edited']; requestFeedback?: RequestFeedback; liveAttempt?: boolean; compactions?: readonly { head: RuntimeClientProjectionHeadView; content: ReactNode }[]; contextActivity?: ReactNode; workflows?: RuntimeClientSnapshot['workflows']; /** Waiting or stopping label from the session activity projection. */ pause?: string }) {
   const tx = useTranslation();
   const receiver = useContext(AgentConversationContext);
   const openFile = useContext(FileLinks);
@@ -288,7 +289,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   const [stepsOpen, setStepsOpen] = useState<ReadonlySet<string>>(new Set());
   const [toolChoices, setToolChoices] = useState<ReadonlyMap<string, ToolDisclosureChoice>>(() => new Map());
   const toolDisclosure = useMemo(() => ({
-    scope: toolScope,
+    scope: toolScope, searchHit,
     choice: (key: string) => toolChoices.get(key),
     toggle: (key: string) => setToolChoices(previous => {
       const choice = previous.get(key);
@@ -296,7 +297,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     }),
     openOnFailure: (key: string) => setToolChoices(previous => previous.has(key)
       ? previous : new Map(previous).set(key, 'automatic')),
-  }), [toolScope, toolChoices]);
+  }), [toolScope, toolChoices, searchHit]);
   const toggleSteps = (keys: readonly string[]) => setStepsOpen(previous => {
     const next = new Set(previous), open = keys.some(key => previous.has(key));
     for (const key of keys) { if (open) next.delete(key); else next.add(key); }
@@ -430,6 +431,24 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       return !!binding && binding.content_ref.readable_end > 0
         && (binding.deferred || new TextEncoder().encode(text).length !== binding.content_ref.readable_end);
     }, heads);
+  const [lastRevealedSearchHit, setLastRevealedSearchHit] = useState<MessageSearchHit>();
+  if (searchHit && searchHit !== lastRevealedSearchHit) {
+    setLastRevealedSearchHit(searchHit);
+    const { anchor_message_id: id, tool_occurrence: block } = searchHit;
+    const entry = entries.find(row => row.item.type === 'message' && row.item.message.id === id);
+    const turn = entry && process.membership.get(entry.cursor);
+    if (turn) revealTurn(turn);
+    if (block != null) {
+      const key = JSON.stringify([toolScope, ['message', id], block]);
+      setToolChoices(previous => new Map(previous).set(key, 'open'));
+      for (const parts of steps.values()) for (const part of parts) {
+        if (part.kind !== 'group') continue;
+        const member = part.group.members.find(item => item.blocks?.includes(block)
+          && ('head' in item ? item.head.message.id === id : item.entry === entry));
+        if (member) openSteps([stepMemberKey(member)]);
+      }
+    }
+  }
   const injections = stepInjections(entries, placement, steps);
   const toolsOf = (entry: RuntimeClientTranscriptEntry) => (entry.tool_calls ?? []).map(tool => history?.window || tool.state.type === 'settled' ? tool : snapshot.attempt?.foreground?.find(live => sameToolOccurrence(live, tool) && (tool.metadata_ref == null || live.metadata_ref == null || live.metadata_ref.conversation_id === tool.metadata_ref.conversation_id)) ?? tool);
   const liveGroup = (tools: readonly ForegroundToolExecution[], reasoning?: string) => {

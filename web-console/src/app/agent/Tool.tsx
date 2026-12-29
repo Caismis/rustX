@@ -1,6 +1,6 @@
 import { useToolInspection } from './tool-inspection';
 import { useTranslation } from '../../locale/react';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v106';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v107';
 import { OriginalViewer } from './OriginalViewer';
 import { useToolInput } from './tool-source';
 import { ToolPresentation } from './ToolPresentation';
@@ -13,6 +13,7 @@ export type ToolDisclosureChoice = 'open' | 'closed' | 'automatic';
 /** One conversation presentation owns disclosure across process-group reparenting. */
 export const ToolDisclosureContext = createContext<{
   scope: string;
+  searchHit?: import('../../../../protocol/app-server/v107').MessageSearchHit;
   choice: (key: string) => ToolDisclosureChoice | undefined;
   toggle: (key: string) => void;
   openOnFailure: (key: string) => void;
@@ -22,9 +23,13 @@ export function Tool({ tool: original, messageId }: { tool: ForegroundToolExecut
   const message = messageId ?? original.message_id ?? (locator.type === 'by_message_id' ? locator.message_id : undefined);
   const key = JSON.stringify([disclosure?.scope, message === undefined ? ['locator', canonicalLocatorKey(locator)] : ['message', message], original.block_index]);
   const choice = disclosure?.choice(key);
-  if (original.tool_id === CODE_MODE_TOOL_ID) return <CodeModeTool tool={original}
-    disclosure={disclosure && { choice, toggle: () => disclosure.toggle(key), openOnFailure: () => disclosure.openOnFailure(key) }}/>;
-  return <OtherTool original={original} open={choice === 'open'} disclosure={disclosure} disclosureKey={key}/>;
+  const hit = disclosure?.searchHit;
+  const matched = hit && hit.anchor_message_id === message && hit.tool_occurrence === original.block_index;
+  const body = original.tool_id === CODE_MODE_TOOL_ID ? <CodeModeTool tool={original} revealSource={matched}
+    disclosure={disclosure && { choice, toggle: () => disclosure.toggle(key), openOnFailure: () => disclosure.openOnFailure(key) }}/>
+    : <OtherTool original={original} open={choice === 'open'} disclosure={disclosure} disclosureKey={key}/>;
+  return matched
+    ? <div data-chat-anchor-key={JSON.stringify(['tool', message, original.block_index])}>{body}</div> : body;
 }
 
 function OtherTool({ original, open, disclosure, disclosureKey: key }: {

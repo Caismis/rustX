@@ -197,7 +197,7 @@ fn make_record(
     }
 }
 
-fn empty_tool_result(status: ToolExecutionStatus) -> ToolExecutionResult {
+pub(super) fn empty_tool_result(status: ToolExecutionStatus) -> ToolExecutionResult {
     ToolExecutionResult {
         todo_effects: Vec::new(),
         workflow: None,
@@ -799,6 +799,7 @@ fn scope_before_limit_months_recency_and_frequencies() {
             policy: QueryPolicy::Strict,
             ranking: RankingMode::StrictBm25,
             scope: SearchScope::Sessions(CrossSessionSearchScope {
+                navigable_sources: None,
                 authorized_sessions: vec![session("s1")],
                 include_tools: true,
                 roles: None,
@@ -813,6 +814,24 @@ fn scope_before_limit_months_recency_and_frequencies() {
         .expect("cross");
     assert_eq!(cross.total_unique_messages, 5);
     assert!(cross.hits.iter().all(|h| h.session_id == session("s1")));
+
+    let mut visible = search_req(
+        "needle",
+        QueryPolicy::Strict,
+        SearchScope::Sessions(CrossSessionSearchScope {
+            authorized_sessions: vec![session("s1")],
+            navigable_sources: Some(vec![(session("s1"), conv("c1"))]),
+            include_tools: false,
+            roles: None,
+            since_ms: None,
+            until_ms: None,
+        }),
+    );
+    visible.limit = 1;
+    let page = store.search(&visible).unwrap();
+    assert_eq!(page.total_unique_messages, 4);
+    assert_eq!(page.hits[0].source_conversation_id, conv("c1"));
+    assert!(page.has_more);
 
     let mut relaxed_req = search_req(
         "rareterm missingword",
@@ -1360,19 +1379,17 @@ fn retroactive_exclusion_deletes_prior_and_same_batch_code_mode_tool_calls() {
         }
     ));
     let scope = SearchScope::Sessions(CrossSessionSearchScope {
+        navigable_sources: None,
         authorized_sessions: vec![session("s1")],
         include_tools: true,
         roles: None,
         since_ms: None,
         until_ms: None,
     });
+    let alpha = search_req("benign_codemode_alpha", QueryPolicy::Strict, scope.clone());
     assert_eq!(
         store
-            .search(&search_req(
-                "benign_codemode_alpha",
-                QueryPolicy::Strict,
-                scope.clone()
-            ))
+            .search(&alpha)
             .expect("before exclusion")
             .total_unique_messages,
         1
@@ -1405,11 +1422,7 @@ fn retroactive_exclusion_deletes_prior_and_same_batch_code_mode_tool_calls() {
     ));
     assert_eq!(
         store
-            .search(&search_req(
-                "benign_codemode_alpha",
-                QueryPolicy::Strict,
-                scope.clone()
-            ))
+            .search(&alpha)
             .expect("after cross-conv exclusion")
             .total_unique_messages,
         0

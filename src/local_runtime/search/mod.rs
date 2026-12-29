@@ -39,6 +39,6 @@ pub use types::{
 };
 
 #[cfg(test)]
-mod sync_tests;
+pub(crate) mod sync_tests;
 #[cfg(test)]
 mod tests;

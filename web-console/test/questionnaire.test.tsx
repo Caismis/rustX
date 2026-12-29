@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { localeController } from '../src/locale/controller';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { ForegroundToolExecution, QuestionSpecification, QuestionnaireSubmission } from '../../protocol/app-server/v106';
+import type { ForegroundToolExecution, QuestionSpecification, QuestionnaireSubmission } from '../../protocol/app-server/v107';
 import { Questionnaire } from '../src/app/agent/Questionnaire';
 import { askUserRecord, askUserRow } from '../src/bindings/ask-user';
 import { QuestionRow } from '../src/presentation/agent/QuestionRow';

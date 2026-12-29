@@ -196,6 +196,7 @@ pub struct ConversationSearchIndex {
     writer: Mutex<WriterSlot>,
     reader: Mutex<Option<CachedReader>>,
     fences: RwLock<DeleteFenceState>,
+    backfill_complete: std::sync::atomic::AtomicBool,
     dirty: Mutex<BTreeSet<(SessionId, ConversationId)>>,
     wake: Arc<WakeSignal>,
     #[cfg(test)]
@@ -302,6 +303,7 @@ impl ConversationSearchIndex {
             writer: Mutex::new(WriterSlot { store: None }),
             reader: Mutex::new(None),
             fences: RwLock::new(DeleteFenceState::default()),
+            backfill_complete: std::sync::atomic::AtomicBool::new(false),
             dirty: Mutex::new(BTreeSet::new()),
             wake: Arc::new(WakeSignal::default()),
             #[cfg(test)]
@@ -322,6 +324,8 @@ impl ConversationSearchIndex {
         }
         {
             let mut dirty = self.dirty.lock().unwrap_or_else(PoisonError::into_inner);
+            self.backfill_complete
+                .store(false, std::sync::atomic::Ordering::Release);
             dirty.insert((session_id, conversation_id));
         }
         self.wake.notify_one();
@@ -933,7 +937,23 @@ impl ConversationSearchIndex {
         }
         self.backfill_live_sessions(&mut ctx, &mut report)?;
         report.sessions_visited = ctx.visited_sessions.len();
+        let dirty = self.dirty.lock().unwrap_or_else(PoisonError::into_inner);
+        self.backfill_complete.store(
+            report.complete && dirty.is_empty(),
+            std::sync::atomic::Ordering::Release,
+        );
         Ok(report)
+    }
+
+    pub(crate) fn indexing(&self) -> bool {
+        !self
+            .backfill_complete
+            .load(std::sync::atomic::Ordering::Acquire)
+            || !self
+                .dirty
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
     }
 
     fn backfill_dirty_items(
@@ -1260,6 +1280,8 @@ impl ConversationSearchIndex {
         let catalog = self.live_catalog_snapshot();
         {
             let mut dirty = self.dirty.lock().unwrap_or_else(PoisonError::into_inner);
+            self.backfill_complete
+                .store(false, std::sync::atomic::Ordering::Release);
             for sid in catalog.ordered_live_session_ids() {
                 if !self.is_session_fenced(sid)
                     && let Some((_, active_conv, _)) = catalog.session_active_lineage_info(sid)
@@ -1351,7 +1373,7 @@ impl ConversationSearchIndex {
         Ok(slot.store.as_ref().expect("writer store initialized"))
     }
 
-    fn live_catalog_snapshot(&self) -> Arc<CatalogLiveIndex> {
+    pub(crate) fn live_catalog_snapshot(&self) -> Arc<CatalogLiveIndex> {
         Arc::clone(
             &self
                 .live_catalog
@@ -1360,7 +1382,7 @@ impl ConversationSearchIndex {
         )
     }
 
-    fn is_session_live(&self, session_id: &SessionId) -> bool {
+    pub(crate) fn is_session_live(&self, session_id: &SessionId) -> bool {
         if self.is_session_fenced(session_id) {
             return false;
         }

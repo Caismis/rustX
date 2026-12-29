@@ -21,7 +21,19 @@ use crate::runtime::CancellationSignal;
 pub const DEFAULT_PRECHECK_RARE_MAX_MESSAGES: usize = 5;
 
 /// Canonical role of an indexed conversation message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    schemars::JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchMessageRole {
     User,

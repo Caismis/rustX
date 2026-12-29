@@ -3,7 +3,7 @@ import { SubagentContext } from '../src/app/agent/subagent-context';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { PeerContact } from '../../protocol/app-server/v106';
+import type { PeerContact } from '../../protocol/app-server/v107';
 import { PeerActions, PeerDetails, PeerNavigation, PeerProvider } from '../src/app/agent/PeerSession';
 import { usePeerReply } from '../src/app/agent/peer-replies';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';

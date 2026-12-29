@@ -3365,7 +3365,7 @@ Runtime Client snapshot identity is never a configuration invalidation signal.
 Ordinary streaming Runtime Client deltas cause no Session-configuration RPC.
 ```
 
-See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v106).
+See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v107).
 
 Session/Node/Conversation/ToolExecution identities are typed UUIDv7, allocated with
 collision/no-overwrite checks. Semantic order uses explicit metadata. The fixed
@@ -8703,3 +8703,16 @@ grants cleanup authority. Only readiness grants receipt authority.
   `</conversation-recall-pointers>` tags, travels only in
   `RequestOnlyModelContext::RuntimeFeedback`, never alters
   `effective_system_prompt`, and never writes to canonical history.
+
+## Cross-session message search
+
+- `session/list` stays metadata-only. `session/searchMessages` reads the local index
+  with strict BM25 ranking, stable time and identity tie-breaks, and opt-in tools.
+- Visibility and navigability constrain the SQL candidates before pagination.
+  Recheck the live catalog when resolving a result. A changed ordering revision
+  invalidates the cursor. Never append a fresh first page to stale results.
+- Source entry cutoffs decide whether an ancestor message opens on the active
+  branch. A tool hit retains the original identity and reveals its exact owning
+  assistant block. Neither search nor preview switches a branch or controls a turn.
+- A delayed read can update only its own current endpoint and navigation intent.
+  Dismissing a preview leaves live subscriptions, work in progress and drafts intact.
