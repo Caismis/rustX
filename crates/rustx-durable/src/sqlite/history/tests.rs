@@ -275,6 +275,7 @@ fn pure_retirement_partition_and_scope_helpers() {
         retirement: CompactionRetirement::Compacted {
             checkpoint_id: CheckpointId::new("cp"),
             base_frontier: 4,
+            retired_entry_ends: BTreeMap::new(),
             checkpoint_original_ids: BTreeSet::from([MessageId::new("m1"), MessageId::new("m4")]),
             checkpoint_original_ordinals: BTreeSet::from([1, 4]),
             retired_partition: RetiredPartition::NonContiguous {
@@ -1136,6 +1137,7 @@ fn scan_physical_messages_through_clamps_frontier_and_reports_bytes_and_truncati
     assert!(!clamped.has_more);
     assert!(!clamped.truncated_by_bytes);
     assert_eq!(clamped.examined_through, 2);
+    assert_eq!(clamped.entries_examined, 2);
     assert!(clamped.physical_frontier >= 5);
     assert!(clamped.bytes_scanned > 0);
     assert_eq!(
@@ -1169,4 +1171,227 @@ fn scan_physical_messages_through_clamps_frontier_and_reports_bytes_and_truncati
     assert!(byte_capped.truncated_by_bytes);
     assert!(byte_capped.bytes_scanned > 1);
     assert!(byte_capped.has_more);
+}
+
+#[test]
+fn clip_readable_end_ordinal_restricts_uncompacted_and_prefix_scopes() {
+    let uncompacted = store();
+    uncompacted
+        .initialize(&[
+            user_message("u1", "one"),
+            user_message("u2", "two"),
+            user_message("u3", "three"),
+        ])
+        .unwrap();
+    let base = uncompacted.capture_history_scope().unwrap();
+    assert_eq!(base.readable_end_ordinal, 3);
+    let clipped = base.clip_readable_end_ordinal(2);
+    assert_eq!(clipped.readable_end_ordinal, 2);
+    assert!(clipped.is_ordinal_in_scope(1));
+    assert!(clipped.is_ordinal_in_scope(2));
+    assert!(!clipped.is_ordinal_in_scope(3));
+    assert!(clipped.is_ordinal_active(2));
+    assert!(!clipped.is_ordinal_active(3));
+    assert!(!clipped.is_ordinal_retired(2));
+    assert!(!clipped.is_ordinal_retired(3));
+    assert!(!clipped.has_retired_messages());
+    assert_eq!(
+        clipped.clip_readable_end_ordinal(10).readable_end_ordinal,
+        2
+    );
+
+    let zero_uncompacted = base.clip_readable_end_ordinal(0);
+    assert_eq!(zero_uncompacted.readable_end_ordinal, 0);
+    assert!(!zero_uncompacted.is_ordinal_in_scope(1));
+    assert!(!zero_uncompacted.is_ordinal_active(1));
+    assert!(!zero_uncompacted.is_ordinal_retired(1));
+    assert!(!zero_uncompacted.has_retired_messages());
+    assert_eq!(
+        uncompacted
+            .read_history_tail(&zero_uncompacted, 5)
+            .unwrap()
+            .status,
+        RetiredTailStatus::NoCompaction
+    );
+
+    // Continuous-prefix compacted scope (ordinals 1..=3 retired, 4 active)
+    let prefix = store();
+    prefix
+        .initialize(&[
+            user_message("p1", "one"),
+            user_message("p2", "two"),
+            user_message("p3", "three"),
+        ])
+        .unwrap();
+    commit_non_contiguous_checkpoint(&prefix, "cp-prefix", 0, 0..3, "summary");
+    prefix
+        .append_canonical(&user_message("p4", "four"))
+        .unwrap();
+    let prefix_scope = prefix.capture_history_scope().unwrap();
+    assert!(matches!(
+        prefix_scope.retirement,
+        CompactionRetirement::Compacted {
+            retired_partition: RetiredPartition::ContinuousPrefix {
+                retired_before_ordinal: 4
+            },
+            ..
+        }
+    ));
+
+    let prefix_clipped = prefix_scope.clip_readable_end_ordinal(2);
+    assert!(prefix_clipped.has_retired_messages());
+    assert!(prefix_clipped.is_ordinal_retired(2));
+    assert!(!prefix_clipped.is_ordinal_retired(3));
+    assert!(!prefix_clipped.is_ordinal_active(3));
+    let prefix_tail = prefix.read_history_tail(&prefix_clipped, 10).unwrap();
+    assert_eq!(prefix_tail.status, RetiredTailStatus::Available);
+    assert_eq!(
+        prefix_tail
+            .records
+            .iter()
+            .map(|r| r.message_ordinal)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+
+    let prefix_zero = prefix_scope.clip_readable_end_ordinal(0);
+    assert!(!prefix_zero.has_retired_messages());
+    let prefix_zero_tail = prefix.read_history_tail(&prefix_zero, 10).unwrap();
+    assert_eq!(prefix_zero_tail.status, RetiredTailStatus::EmptyRetiredSet);
+    assert_eq!(prefix_zero_tail.records.len(), 0);
+}
+
+#[test]
+fn clip_readable_end_ordinal_restricts_non_contiguous_scope_and_tail() {
+    let non_contig = store();
+    non_contig
+        .initialize(&[
+            user_message("n1", "one"),
+            user_message("n2", "two"),
+            user_message("n3", "three"),
+            user_message("n4", "four"),
+        ])
+        .unwrap();
+    commit_non_contiguous_checkpoint(&non_contig, "cp-nc", 1, 1..3, "summary");
+    let nc_scope = non_contig.capture_history_scope().unwrap();
+    assert!(matches!(
+        nc_scope.retirement,
+        CompactionRetirement::Compacted {
+            retired_partition: RetiredPartition::NonContiguous { .. },
+            ..
+        }
+    ));
+
+    // Clip to ordinal 1: only active original remains in scope.
+    let nc_only_active = nc_scope.clip_readable_end_ordinal(1);
+    assert!(nc_only_active.is_ordinal_active(1));
+    assert!(!nc_only_active.is_ordinal_retired(2));
+    assert!(!nc_only_active.has_retired_messages());
+    let nc_active_tail = non_contig.read_history_tail(&nc_only_active, 10).unwrap();
+    assert_eq!(nc_active_tail.status, RetiredTailStatus::EmptyRetiredSet);
+    assert_eq!(nc_active_tail.records.len(), 0);
+
+    // Clip to ordinal 2: ordinal 1 active, ordinal 2 retired, ordinal 3 out of scope.
+    let nc_mid = nc_scope.clip_readable_end_ordinal(2);
+    assert!(nc_mid.has_retired_messages());
+    assert!(nc_mid.is_ordinal_active(1));
+    assert!(nc_mid.is_ordinal_retired(2));
+    assert!(!nc_mid.is_ordinal_retired(3));
+    let nc_mid_tail = non_contig.read_history_tail(&nc_mid, 10).unwrap();
+    assert_eq!(nc_mid_tail.status, RetiredTailStatus::Available);
+    assert_eq!(
+        nc_mid_tail
+            .records
+            .iter()
+            .map(|r| r.message_ordinal)
+            .collect::<Vec<_>>(),
+        vec![2]
+    );
+
+    let nc_zero = nc_scope.clip_readable_end_ordinal(0);
+    assert!(!nc_zero.has_retired_messages());
+    let nc_zero_tail = non_contig.read_history_tail(&nc_zero, 10).unwrap();
+    assert_eq!(nc_zero_tail.status, RetiredTailStatus::EmptyRetiredSet);
+    assert_eq!(nc_zero_tail.records.len(), 0);
+}
+
+#[test]
+fn resolve_history_ordinals_enforces_lineage_and_readable_bounds() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("fork-ordinals.sqlite");
+    let root_id = ConversationId::generate();
+    let fork_id = ConversationId::generate();
+    let sibling_id = ConversationId::generate();
+
+    let root = SqliteConversationStore::open(root_id.clone(), &path).unwrap();
+    root.initialize(&[
+        user_message("a1", "ancestor 1"),
+        user_message("a2", "ancestor 2"),
+    ])
+    .unwrap();
+    let cut = root.read_lineage_cut(SurfaceRevision::new(2)).unwrap();
+    // Fork retains only entry 1 ("a1") from root; "a2" is beyond cutoff.
+    SqliteConversationStore::create_fork(&path, &fork_id, &cut, 1).unwrap();
+    SqliteConversationStore::create_fork(&path, &sibling_id, &cut, 2).unwrap();
+    root.append_canonical(&user_message("a3", "future ancestor"))
+        .unwrap();
+
+    let sibling = SqliteConversationStore::open(sibling_id, &path).unwrap();
+    sibling
+        .append_canonical(&user_message("s1", "sibling message"))
+        .unwrap();
+
+    let fork = SqliteConversationStore::open(fork_id, &path).unwrap();
+    fork.append_canonical(&user_message("f1", "fork 1"))
+        .unwrap();
+    let scope = fork.capture_history_scope().unwrap();
+    // Commit after scope capture; must be invisible.
+    fork.append_canonical(&user_message("f2", "fork future"))
+        .unwrap();
+
+    let resolved = fork
+        .resolve_history_ordinals(
+            &scope,
+            &[
+                MessageId::new("a1"),
+                MessageId::new("a1"),
+                MessageId::new("a2"),
+                MessageId::new("a3"),
+                MessageId::new("s1"),
+                MessageId::new("f1"),
+                MessageId::new("f2"),
+                MessageId::new("missing"),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        resolved,
+        BTreeMap::from([(MessageId::new("a1"), 1), (MessageId::new("f1"), 2)])
+    );
+
+    let clipped = scope.clip_readable_end_ordinal(1);
+    let clipped_resolved = fork
+        .resolve_history_ordinals(&clipped, &[MessageId::new("a1"), MessageId::new("f1")])
+        .unwrap();
+    assert_eq!(
+        clipped_resolved,
+        BTreeMap::from([(MessageId::new("a1"), 1)])
+    );
+
+    let zero_resolved = fork
+        .resolve_history_ordinals(&scope.clip_readable_end_ordinal(0), &[MessageId::new("a1")])
+        .unwrap();
+    assert!(zero_resolved.is_empty());
+
+    assert!(
+        fork.resolve_history_ordinals(&scope, &[])
+            .unwrap()
+            .is_empty()
+    );
+
+    let root_scope = root.capture_history_scope().unwrap();
+    assert!(
+        fork.resolve_history_ordinals(&root_scope, &[MessageId::new("a1")])
+            .is_err()
+    );
 }

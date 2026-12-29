@@ -8655,5 +8655,51 @@ grants cleanup authority. Only readiness grants receipt authority.
   `SearchError::Unavailable`. Search never rewrites source Session stores to
   repair index state. `session/list` never opens Session stores. Canonical
   commits never block on search indexing. Read-only `search`,
-  `count_term_message_frequencies` for M2 prechecks, and `resolve_source_hit`
-  calls never create `index.sqlite`, take the writer lock, or start backfill.
+  `count_term_message_frequencies` for M2 prechecks, `precheck_terms`, and
+  `resolve_source_hit` calls never create `index.sqlite`, take the writer lock,
+  or start backfill.
+
+## Conversation recall invariants (#763)
+
+- **Root-only, session-bound authority.** `AgentScope::OneShotChild` blocks
+  `conversation_read` and `conversation_search` with `RouteStatus::OutOfScope`.
+  `SessionSearchBackend` fixes `session_id` internally, and
+  `resolve_recall_authority` rejects missing or mismatched `conversation_id`
+  contexts.
+- **Current-turn exclusion.** Tool invocations clip `readable_end_ordinal` to
+  one below the earliest `current_turn_anchor_ids` ordinal and exclude
+  `excluded_message_ids` (active input wave and owning assistant message).
+  Current-turn text cannot match even when `include_active` is `true`.
+- **SQLite-free direct reads and bounded search catch-up.**
+  `conversation_read` reads `CanonicalStore` directly and never opens
+  `index.sqlite`. `conversation_search` caps first-page catch-up at 256
+  entries, 2 MiB, and 50 ms, and marks partial results `incomplete: true` with
+  a `conversation_read` hint.
+- **Strict-then-relaxed search and bound cursors.** The first search page uses
+  `QueryPolicy::Strict` with 30-day recency-weighted BM25 and falls back to
+  `QueryPolicy::Relaxed` with `RankingMode::StrictBm25` only on zero hits.
+  Range and search cursors bind `conversation_id`, `readable_end_ordinal`,
+  `segments_digest`, and `excluded_digest`. Search cursors also bind query,
+  filters, `scope`, `IndexRevision`, `relaxed`, `now_ms`, and `offset`.
+- **Output budgets and untrusted framing.** `conversation_read` caps JSON output
+  at 12,000 estimated tokens and spills tool bodies over 32,768 bytes to
+  artifacts. `conversation_search` caps JSON output at 3,000 estimated tokens.
+  Both tools omit reasoning blocks and runtime-only context and wrap output in
+  `UNTRUSTED_HISTORY_FRAMING`.
+- **Provenance-only compaction cues.** `ChunkPlan` tags only non-empty
+  canonical messages with `[#N]`. `render_with_provenance` drops unknown refs,
+  caps summaries at 12 cues, 4 keywords per cue, and 6 refs per cue, and emits
+  tool hints matching `SourceExposure`. Repeated compaction carries forward only
+  `refs:` IDs verified by `CanonicalStore::resolve_history_ordinals` at the
+  captured `LedgerFrontier`. `VerifiedPrefixCoverage` seals the summary digest
+  and `PrefixCoverage` unchanged.
+- **Fail-open, zero-mutation automatic recall.** Strategy B prechecks run only
+  when both recall tools share `Direct` or `CodeMode` exposure, the clipped
+  scope has retired messages, and `extract_precheck_query` returns non-empty
+  terms. Prechecks never call `catch_up_lineage`, never create `index.sqlite`,
+  abort in-flight SQLite work via `InterruptHandle` on cancellation or the
+  50 ms deadline, and return `None` on errors. Output caps at 3 pointers,
+  120 excerpt characters, and 400 estimated tokens, escapes closing
+  `</conversation-recall-pointers>` tags, travels only in
+  `RequestOnlyModelContext::RuntimeFeedback`, never alters
+  `effective_system_prompt`, and never writes to canonical history.

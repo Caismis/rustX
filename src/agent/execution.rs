@@ -338,6 +338,13 @@ impl StagedInbound {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CachedRecallDecision {
+    input_key: Vec<MessageId>,
+    checkpoint_id: Option<rustx_types::runtime::identity::CheckpointId>,
+    pointers_block: Option<String>,
+}
+
 /// One agent attempt execution.
 ///
 /// The loop borrows the model adapter, the immutable tool registry, the
@@ -362,6 +369,8 @@ pub struct AgentExecution<'a> {
     continuation_owner: Option<MessageId>,
     continuation_source: Option<crate::runtime::continuation::AcceptedOutputContinuationSource>,
     pending_fresh_inbound: Option<FreshInboundTurn>,
+    active_input_wave_ids: Vec<MessageId>,
+    cached_recall_decision: Option<CachedRecallDecision>,
     pub(crate) staged_inbound: Option<StagedInbound>,
     goal_human_grant: std::sync::Mutex<Option<crate::goal::GoalHumanGrant>>,
     goal_executor: Option<crate::goal::GoalRef>,
@@ -406,6 +415,8 @@ pub struct AgentExecution<'a> {
     pub(crate) recovered_permission_task_message: Option<MessageId>,
 }
 
+#[cfg(test)]
+mod recall_tests;
 #[cfg(test)]
 mod test_fixtures;
 

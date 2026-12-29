@@ -10,7 +10,7 @@ use crate::runtime::identity::{ToolCallId, ToolId};
 use crate::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
 use std::time::{Duration, Instant};
 
-const ANSWER: &str = r#"{"goal":"Fix the parser","constraints_and_preferences":["User requires offline tests"],"progress":{"done":["Fixed E0308"],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":["Run cargo test --offline"],"critical_context":["src/parser.rs"]}"#;
+const ANSWER: &str = r#"{"goal":"Fix the parser","constraints_and_preferences":["User requires offline tests"],"progress":{"done":["Fixed E0308"],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":["Run cargo test --offline"],"critical_context":["src/parser.rs"],"retrieval_cues":[]}"#;
 
 fn user(id: &str, text: &str) -> ModelInputMessage {
     MessageBlock::User(UserMessageBlock {
@@ -153,15 +153,17 @@ impl Capture {
         let mut body = 0;
         let mut args = 0;
         for source in &self.sources {
-            if source.starts_with("[Tool result ") {
-                let content = source.split_once("]: ").unwrap().1;
+            if let Some((_, rest)) = source.split_once("Tool result ")
+                && source.starts_with("[#")
+            {
+                let content = rest.split_once("]: ").unwrap().1;
                 let content = content.trim_end_matches("\n[exit code 0]");
                 body += content
                     .split_once("\n[summary preview:")
                     .map_or(content.len(), |(head, rest)| {
                         head.len() + rest.split_once("]\n").unwrap().1.len()
                     });
-            } else if source.starts_with("[Tool call ") {
+            } else if source.starts_with("[#") && source.contains(" Tool call ") {
                 args += source
                     .split_once('(')
                     .unwrap()

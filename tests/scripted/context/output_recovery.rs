@@ -39,7 +39,8 @@ impl ModelAdapter for ReasoningModel {
                     "goal": "Continue the task",
                     "constraints_and_preferences": [],
                     "progress": {"done": [], "in_progress": [], "blocked": []},
-                    "key_decisions": [], "next_steps": [], "critical_context": []
+                    "key_decisions": [], "next_steps": [], "critical_context": [],
+                    "retrieval_cues": []
                 })
                 .to_string(),
             });
@@ -289,7 +290,7 @@ async fn reasoning_output_growth(output_cap: Option<u32>) {
         .rendered_input(&rustx::model::input::canonical_input(&history).into())
         .unwrap();
     let mut original = String::new();
-    crate::context::summarizer::append_summary_message(&rendered[0], &mut original);
+    crate::context::summarizer::append_summary_message(&rendered[0], Some(1), &mut original);
     assert_eq!(
         cursor as usize,
         original.len(),
@@ -354,7 +355,8 @@ impl ModelAdapter for ReductionModel {
                     "goal": "Continue the task",
                     "constraints_and_preferences": [],
                     "progress": {"done": [], "in_progress": [], "blocked": []},
-                    "key_decisions": [], "next_steps": [], "critical_context": critical
+                    "key_decisions": [], "next_steps": [], "critical_context": critical,
+                    "retrieval_cues": []
                 })
                 .to_string(),
             });
@@ -725,7 +727,7 @@ async fn reduction_recovers_reasoning_length(path: ReductionPath, learn_before_r
         .rendered_input(&rustx::model::input::canonical_input(&history).into())
         .unwrap();
     let mut original = String::new();
-    crate::context::summarizer::append_summary_message(&rendered[0], &mut original);
+    crate::context::summarizer::append_summary_message(&rendered[0], Some(1), &mut original);
     assert_eq!(
         cursor as usize,
         original.len(),

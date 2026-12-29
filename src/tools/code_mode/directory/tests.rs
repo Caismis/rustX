@@ -234,7 +234,7 @@ async fn retired_names_cannot_reach_direct_or_script_dispatch() {
 
     let schemas: std::collections::BTreeMap<String, Value> =
         serde_json::from_str(include_str!("../../../../tests/fixtures/tool-schemas.json")).unwrap();
-    assert_eq!(schemas.len(), 30);
+    assert_eq!(schemas.len(), 32);
     let registry = ToolRegistry::from_registrations(schemas.into_keys().map(|name| {
         if name == super::super::NAME {
             super::super::registration()

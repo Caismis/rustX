@@ -18,12 +18,12 @@ use crate::local_runtime::session::CatalogLiveIndex;
 use crate::runtime::conversation_runtime::ConversationRuntime;
 
 use super::extract::{excluded_recall_tool_occurrence, extract_documents};
-use super::store::{SearchIndexStore, rebuild_atomically};
+use super::store::{InterruptCondition, SearchIndexStore, rebuild_atomically};
 use super::types::{
     BackfillBatchConfig, BackfillPassReport, BatchApplyOutcome, CatchUpBudget, CatchUpOutcome,
-    CatchUpStatus, ConversationSearchScope, IndexBatch, IndexRevision, LineageEdge,
-    ResolvedSourceHit, RewindOutcome, SearchError, SearchPage, SearchQueryRequest, SearchScope,
-    TermFrequencyReport,
+    CatchUpStatus, ConversationSearchScope, IndexBatch, IndexRevision, LineageCoverage,
+    LineageEdge, PrecheckTermLookup, PrecheckTermMatch, ResolvedSourceHit, RewindOutcome,
+    SearchError, SearchPage, SearchQueryRequest, SearchScope, TermFrequencyReport,
 };
 
 const MAX_CONCURRENT_RETRY_ATTEMPTS: usize = 4;
@@ -377,6 +377,31 @@ impl ConversationSearchIndex {
     ///
     /// Propagates query validation, revision mismatch, corruption, or storage failures.
     pub fn search(&self, req: SearchQueryRequest) -> Result<SearchPage, SearchError> {
+        self.search_inner(req, None)
+    }
+
+    /// Executes a strictly read-only search query with real SQLite cancellation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Cancelled`] if `cancel` fires before or during query execution,
+    /// plus the same validation, revision, corruption, and storage errors as [`Self::search`].
+    pub fn search_with_cancel(
+        &self,
+        req: SearchQueryRequest,
+        cancel: &CancellationToken,
+    ) -> Result<SearchPage, SearchError> {
+        self.search_inner(req, Some(cancel))
+    }
+
+    fn search_inner(
+        &self,
+        req: SearchQueryRequest,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<SearchPage, SearchError> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(SearchError::Cancelled);
+        }
         if req.expected_revision.is_none() {
             match &req.scope {
                 SearchScope::Conversation(conv) if !self.is_session_live(&conv.session_id) => {
@@ -402,6 +427,14 @@ impl ConversationSearchIndex {
             return Ok(empty_page(uninitialized_revision()));
         }
 
+        let run_search = |store: &SearchIndexStore, request: &SearchQueryRequest| {
+            if let Some(token) = cancel {
+                store.search_with_cancel(request, token)
+            } else {
+                store.search(request)
+            }
+        };
+
         self.with_readonly_store(|store| match req.scope {
             SearchScope::Conversation(ref conv) => {
                 if !self.is_session_live(&conv.session_id) {
@@ -417,63 +450,141 @@ impl ConversationSearchIndex {
                     }
                     return Ok(empty_page(uninitialized_revision()));
                 }
-                let page = store.search(&req)?;
+                let page = run_search(store, &req)?;
                 if !self.is_session_live(&conv.session_id) {
                     return Ok(empty_page(page.revision));
                 }
                 Ok(page)
             }
-            SearchScope::Sessions(_) => {
-                let mut current_req = req;
-                for attempt in 0..=MAX_SEARCH_FENCE_RETRIES {
-                    let live_sessions: Vec<SessionId> = match &current_req.scope {
-                        SearchScope::Sessions(s) => s
-                            .authorized_sessions
-                            .iter()
-                            .filter(|id| self.is_session_live(id))
-                            .cloned()
-                            .collect(),
-                        SearchScope::Conversation(_) => unreachable!("matched Sessions"),
-                    };
-                    if live_sessions.is_empty() {
-                        if let Some(expected) = &current_req.expected_revision {
-                            let actual = store.current_revision()?;
-                            if expected != &actual {
-                                return Err(SearchError::StaleRevision {
-                                    expected: expected.clone(),
-                                    actual,
-                                });
-                            }
-                            return Ok(empty_page(actual));
-                        }
-                        return Ok(empty_page(uninitialized_revision()));
-                    }
-                    if let SearchScope::Sessions(ref mut s) = current_req.scope {
-                        s.authorized_sessions = live_sessions;
-                    }
-                    let mut page = store.search(&current_req)?;
-                    let raced_session = match &current_req.scope {
-                        SearchScope::Sessions(s) => s
-                            .authorized_sessions
-                            .iter()
-                            .any(|id| !self.is_session_live(id)),
-                        SearchScope::Conversation(_) => unreachable!("matched Sessions"),
-                    };
-                    let before_len = page.hits.len();
-                    page.hits
-                        .retain(|hit| self.is_session_live(&hit.session_id));
-                    if !raced_session && page.hits.len() == before_len {
-                        return Ok(page);
-                    }
-                    if attempt == MAX_SEARCH_FENCE_RETRIES {
-                        page.total_unique_messages = page.hits.len() as u64;
-                        page.has_more = false;
-                        return Ok(page);
-                    }
-                }
-                Ok(empty_page(uninitialized_revision()))
-            }
+            SearchScope::Sessions(_) => self.search_sessions_scope(store, req, cancel, &run_search),
         })
+    }
+
+    fn search_sessions_scope(
+        &self,
+        store: &SearchIndexStore,
+        mut current_req: SearchQueryRequest,
+        cancel: Option<&CancellationToken>,
+        run_search: &impl Fn(&SearchIndexStore, &SearchQueryRequest) -> Result<SearchPage, SearchError>,
+    ) -> Result<SearchPage, SearchError> {
+        for attempt in 0..=MAX_SEARCH_FENCE_RETRIES {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(SearchError::Cancelled);
+            }
+            let live_sessions: Vec<SessionId> = match &current_req.scope {
+                SearchScope::Sessions(s) => s
+                    .authorized_sessions
+                    .iter()
+                    .filter(|id| self.is_session_live(id))
+                    .cloned()
+                    .collect(),
+                SearchScope::Conversation(_) => unreachable!("matched Sessions"),
+            };
+            if live_sessions.is_empty() {
+                if let Some(expected) = &current_req.expected_revision {
+                    let actual = store.current_revision()?;
+                    if expected != &actual {
+                        return Err(SearchError::StaleRevision {
+                            expected: expected.clone(),
+                            actual,
+                        });
+                    }
+                    return Ok(empty_page(actual));
+                }
+                return Ok(empty_page(uninitialized_revision()));
+            }
+            if let SearchScope::Sessions(ref mut s) = current_req.scope {
+                s.authorized_sessions = live_sessions;
+            }
+            let mut page = run_search(store, &current_req)?;
+            let raced_session = match &current_req.scope {
+                SearchScope::Sessions(s) => s
+                    .authorized_sessions
+                    .iter()
+                    .any(|id| !self.is_session_live(id)),
+                SearchScope::Conversation(_) => unreachable!("matched Sessions"),
+            };
+            let before_len = page.hits.len();
+            page.hits
+                .retain(|hit| self.is_session_live(&hit.session_id));
+            if !raced_session && page.hits.len() == before_len {
+                return Ok(page);
+            }
+            if attempt == MAX_SEARCH_FENCE_RETRIES {
+                page.total_unique_messages = page.hits.len() as u64;
+                page.has_more = false;
+                return Ok(page);
+            }
+        }
+        Ok(empty_page(uninitialized_revision()))
+    }
+
+    /// Reports strictly read-only whether every non-empty segment in `scope` is indexed
+    /// in the current epoch. Never creates `index.sqlite` or acquires the writer lock.
+    ///
+    /// # Errors
+    ///
+    /// Propagates read-only index errors if `index.sqlite` exists and cannot be read.
+    pub fn is_lineage_covered(
+        &self,
+        session_id: &SessionId,
+        scope: &ConversationHistoryScope,
+    ) -> Result<LineageCoverage, SearchError> {
+        if !self.is_session_live(session_id) {
+            return Ok(LineageCoverage {
+                covered: false,
+                any_indexed: false,
+            });
+        }
+        if !self.index_path.exists() {
+            return Ok(LineageCoverage {
+                covered: scope.segments.iter().all(|seg| seg.entry_through == 0),
+                any_indexed: false,
+            });
+        }
+        let coverage =
+            self.with_readonly_store(|store| store.is_lineage_covered(session_id, scope))?;
+        if !self.is_session_live(session_id) {
+            return Ok(LineageCoverage {
+                covered: false,
+                any_indexed: false,
+            });
+        }
+        Ok(coverage)
+    }
+
+    /// Runs strictly read-only rare-term DF and candidate lookups inside `scope`.
+    ///
+    /// Never creates `index.sqlite`, acquires the writer lock, or runs catch-up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Cancelled`], [`SearchError::QueryTooLarge`], corruption, or storage errors.
+    pub fn precheck_terms(
+        &self,
+        scope: &ConversationSearchScope,
+        terms: &[String],
+        rare_max_messages: usize,
+        cancel: &CancellationToken,
+        deadline: Option<Instant>,
+    ) -> Result<PrecheckTermLookup, SearchError> {
+        if cancel.is_cancelled() || deadline.is_some_and(|d| Instant::now() >= d) {
+            return Err(SearchError::Cancelled);
+        }
+        if !self.index_path.exists() || !self.is_session_live(&scope.session_id) {
+            return Ok(empty_precheck_lookup(
+                uninitialized_revision(),
+                false,
+                terms,
+            ));
+        }
+        let lookup = self.with_readonly_store(|store| {
+            store.precheck_terms(scope, terms, rare_max_messages, cancel, deadline)
+        })?;
+        if !self.is_session_live(&scope.session_id) {
+            return Ok(empty_precheck_lookup(lookup.revision, false, terms));
+        }
+        Ok(lookup)
     }
 
     /// Counts distinct matching messages per single term strictly read-only.
@@ -607,6 +718,35 @@ impl ConversationSearchIndex {
         scope: &ConversationHistoryScope,
         budget: CatchUpBudget,
     ) -> Result<CatchUpOutcome, SearchError> {
+        self.catch_up_lineage_inner(session_id, scope, budget, None)
+    }
+
+    /// Bounded synchronous catch-up across every segment of a lineage cut,
+    /// observing `cancel` between batches and inside SQLite via `InterruptHandle`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] if the search index or Session store cannot be read/written.
+    pub fn catch_up_lineage_with_cancel(
+        &self,
+        session_id: &SessionId,
+        scope: &ConversationHistoryScope,
+        budget: CatchUpBudget,
+        cancel: &CancellationToken,
+    ) -> Result<CatchUpOutcome, SearchError> {
+        self.catch_up_lineage_inner(session_id, scope, budget, Some(cancel))
+    }
+
+    fn catch_up_lineage_inner(
+        &self,
+        session_id: &SessionId,
+        scope: &ConversationHistoryScope,
+        budget: CatchUpBudget,
+        outer_cancel: Option<&CancellationToken>,
+    ) -> Result<CatchUpOutcome, SearchError> {
+        if outer_cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Ok(cancelled_catch_up_outcome(false, 0, 0, None));
+        }
         let Some(db_path) = self.live_session_db_path(session_id) else {
             return Ok(deleted_catch_up_outcome());
         };
@@ -617,11 +757,60 @@ impl ConversationSearchIndex {
         let Some(lineages) = self.read_lineages_for_live_session(session_id, &db_path)? else {
             return Ok(deleted_catch_up_outcome());
         };
-        if !self.sync_lineages_if_live(session_id, &lineages)? {
-            return Ok(deleted_catch_up_outcome());
+        let deadline = Instant::now().checked_add(budget.max_duration);
+        let lineage_interrupt = InterruptCondition::from_cancel_and_deadline(
+            outer_cancel,
+            Some(cancel_guard.token()),
+            deadline,
+        );
+        match self.sync_lineages_if_live_with_cancel(
+            session_id,
+            &lineages,
+            lineage_interrupt.as_ref(),
+        ) {
+            Ok(true) => {}
+            Ok(false) => return Ok(deleted_catch_up_outcome()),
+            Err(SearchError::Cancelled) => {
+                return Ok(CatchUpOutcome {
+                    status: self.classify_sql_cancel(
+                        session_id,
+                        outer_cancel,
+                        cancel_guard.token(),
+                        deadline,
+                    ),
+                    rewound: false,
+                    entries_scanned: 0,
+                    documents_inserted: 0,
+                    revision: None,
+                });
+            }
+            Err(error) => return Err(error),
         }
 
-        let deadline = Instant::now().checked_add(budget.max_duration);
+        self.catch_up_segments(
+            session_id,
+            scope,
+            budget,
+            &db_path,
+            &lineages,
+            deadline,
+            outer_cancel,
+            cancel_guard.token(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn catch_up_segments(
+        &self,
+        session_id: &SessionId,
+        scope: &ConversationHistoryScope,
+        budget: CatchUpBudget,
+        db_path: &Path,
+        lineages: &[PhysicalConversationLineage],
+        deadline: Option<Instant>,
+        outer_cancel: Option<&CancellationToken>,
+        session_cancel: &CancellationToken,
+    ) -> Result<CatchUpOutcome, SearchError> {
         let mut remaining_entries = budget.max_entries;
         let mut remaining_bytes = budget.max_bytes;
         let mut status = CatchUpStatus::Complete;
@@ -634,7 +823,15 @@ impl ConversationSearchIndex {
             if segment.entry_through == 0 {
                 continue;
             }
-            if cancel_guard.token().is_cancelled() || !self.is_session_live(session_id) {
+            if outer_cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Ok(cancelled_catch_up_outcome(
+                    rewound,
+                    entries_scanned,
+                    documents_inserted,
+                    revision,
+                ));
+            }
+            if session_cancel.is_cancelled() || !self.is_session_live(session_id) {
                 return Ok(CatchUpOutcome {
                     status: CatchUpStatus::SessionDeleted,
                     rewound,
@@ -647,8 +844,8 @@ impl ConversationSearchIndex {
                 .sync_conversation_batches(&ConversationSyncParams {
                     session_id,
                     conversation_id: &segment.conversation_id,
-                    db_path: &db_path,
-                    lineages: &lineages,
+                    db_path,
+                    lineages,
                     target_frontier: Some(segment.entry_through),
                     max_entries: Some(remaining_entries),
                     max_bytes: Some(remaining_bytes),
@@ -657,8 +854,8 @@ impl ConversationSearchIndex {
                     batch_max_bytes: remaining_bytes,
                     deadline,
                     yield_between_batches: false,
-                    outer_cancel: None,
-                    session_cancel: cancel_guard.token(),
+                    outer_cancel,
+                    session_cancel,
                 })
                 .map_err(SyncError::into_search_error)?;
             entries_scanned = entries_scanned.saturating_add(res.entries_scanned);
@@ -680,9 +877,10 @@ impl ConversationSearchIndex {
             }
             if res.stop != SyncStop::Complete {
                 status = sync_stop_to_catch_up_status(res.stop);
-                if res.stop == SyncStop::TimedOut
-                    || res.stop == SyncStop::BudgetExhausted
-                    || remaining_entries == 0
+                if matches!(
+                    res.stop,
+                    SyncStop::Cancelled | SyncStop::TimedOut | SyncStop::BudgetExhausted
+                ) || remaining_entries == 0
                     || (entries_scanned > 0 && remaining_bytes == 0)
                 {
                     break;
@@ -1257,6 +1455,15 @@ impl ConversationSearchIndex {
         session_id: &SessionId,
         lineages: &[PhysicalConversationLineage],
     ) -> Result<bool, SearchError> {
+        self.sync_lineages_if_live_with_cancel(session_id, lineages, None)
+    }
+
+    fn sync_lineages_if_live_with_cancel(
+        &self,
+        session_id: &SessionId,
+        lineages: &[PhysicalConversationLineage],
+        interrupt: Option<&InterruptCondition>,
+    ) -> Result<bool, SearchError> {
         if lineages.is_empty() {
             return Ok(self.is_session_live(session_id));
         }
@@ -1277,9 +1484,12 @@ impl ConversationSearchIndex {
             .lock()
             .map_err(|_| SearchError::Unavailable("search writer lock poisoned".to_owned()))?;
         let store = self.ensure_writer_open(&mut slot)?;
-        let _ = store.upsert_conversation_lineages_if_live(session_id, &edges, |sid| {
-            self.is_session_live(sid)
-        })?;
+        let _ = store.upsert_conversation_lineages_with_interrupt(
+            session_id,
+            &edges,
+            |sid| self.is_session_live(sid),
+            interrupt,
+        )?;
         Ok(self.is_session_live(session_id))
     }
 
@@ -1287,20 +1497,14 @@ impl ConversationSearchIndex {
         &self,
         session_id: &SessionId,
         conversation_id: &ConversationId,
+        interrupt: Option<&InterruptCondition>,
     ) -> Result<(String, u64, u64), SearchError> {
         let mut slot = self
             .writer
             .lock()
             .map_err(|_| SearchError::Unavailable("search writer lock poisoned".to_owned()))?;
         let store = self.ensure_writer_open(&mut slot)?;
-        let rev = store.current_revision()?;
-        let cursor = store.cursor_state(session_id, conversation_id)?;
-        Ok(match cursor {
-            Some(state) if state.index_epoch == rev.index_epoch => {
-                (rev.index_epoch, state.examined_through, state.generation)
-            }
-            _ => (rev.index_epoch, 0, 0),
-        })
+        store.current_revision_and_cursor_with_interrupt(session_id, conversation_id, interrupt)
     }
 
     fn commit_rewind(
@@ -1310,18 +1514,20 @@ impl ConversationSearchIndex {
         expected_epoch: &str,
         expected_generation: u64,
         new_through: u64,
+        interrupt: Option<&InterruptCondition>,
     ) -> Result<RewindOutcome, SearchError> {
         let mut slot = self
             .writer
             .lock()
             .map_err(|_| SearchError::Unavailable("search writer lock poisoned".to_owned()))?;
         let store = self.ensure_writer_open(&mut slot)?;
-        store.rewind_conversation(
+        store.rewind_conversation_with_interrupt(
             session_id,
             conversation_id,
             expected_epoch,
             expected_generation,
             new_through,
+            interrupt,
         )
     }
 
@@ -1331,6 +1537,7 @@ impl ConversationSearchIndex {
         current_through: u64,
         current_generation: u64,
         current_epoch: &str,
+        interrupt: Option<&InterruptCondition>,
     ) -> Result<BatchCommitResult, SearchError> {
         #[cfg(test)]
         let gate = self
@@ -1347,7 +1554,7 @@ impl ConversationSearchIndex {
             .lock()
             .map_err(|_| SearchError::Unavailable("search writer lock poisoned".to_owned()))?;
         let store = self.ensure_writer_open(&mut slot)?;
-        match store.apply_batch(batch, |sid| self.is_session_live(sid))? {
+        match store.apply_batch_with_interrupt(batch, |sid| self.is_session_live(sid), interrupt)? {
             BatchApplyOutcome::Applied {
                 examined_through,
                 inserted_documents,
@@ -1424,9 +1631,19 @@ impl ConversationSearchIndex {
             return Ok(result);
         }
 
-        let (index_epoch, through, generation) = self
-            .read_cursor_snapshot(params.session_id, params.conversation_id)
-            .map_err(SyncError::Index)?;
+        let interrupt = params_interrupt(params);
+        let (index_epoch, through, generation) = match self.read_cursor_snapshot(
+            params.session_id,
+            params.conversation_id,
+            interrupt.as_ref(),
+        ) {
+            Ok(snapshot) => snapshot,
+            Err(SearchError::Cancelled) => {
+                result.stop = self.classify_sql_cancel_stop(params);
+                return Ok(result);
+            }
+            Err(error) => return Err(SyncError::Index(error)),
+        };
         let mut cursor = SyncCursor {
             index_epoch,
             through,
@@ -1556,6 +1773,26 @@ impl ConversationSearchIndex {
             .map_err(|error| map_store_error(&error, "scan physical conversation messages"))
     }
 
+    fn refresh_cursor_snapshot(
+        &self,
+        params: &ConversationSyncParams<'_>,
+        cursor: &mut SyncCursor,
+        interrupt: Option<&InterruptCondition>,
+    ) -> Result<Option<SyncStop>, SyncError> {
+        let (epoch, through, generation) =
+            match self.read_cursor_snapshot(params.session_id, params.conversation_id, interrupt) {
+                Ok(snapshot) => snapshot,
+                Err(SearchError::Cancelled) => {
+                    return Ok(Some(self.classify_sql_cancel_stop(params)));
+                }
+                Err(error) => return Err(SyncError::Index(error)),
+            };
+        cursor.index_epoch = epoch;
+        cursor.through = through;
+        cursor.generation = generation;
+        Ok(None)
+    }
+
     fn handle_rewind_page(
         &self,
         params: &ConversationSyncParams<'_>,
@@ -1564,22 +1801,23 @@ impl ConversationSearchIndex {
         effective_target: u64,
         result: &mut ConversationSyncResult,
     ) -> Result<Option<SyncStop>, SyncError> {
-        match self
-            .commit_rewind(
-                params.session_id,
-                params.conversation_id,
-                &cursor.index_epoch,
-                cursor.generation,
-                physical_frontier,
-            )
-            .map_err(SyncError::Index)?
-        {
-            RewindOutcome::Rewound {
+        let interrupt = params_interrupt(params);
+        match self.commit_rewind(
+            params.session_id,
+            params.conversation_id,
+            &cursor.index_epoch,
+            cursor.generation,
+            physical_frontier,
+            interrupt.as_ref(),
+        ) {
+            Err(SearchError::Cancelled) => Ok(Some(self.classify_sql_cancel_stop(params))),
+            Err(error) => Err(SyncError::Index(error)),
+            Ok(RewindOutcome::Rewound {
                 examined_through,
                 generation,
                 revision,
                 ..
-            } => {
+            }) => {
                 cursor.through = examined_through;
                 cursor.generation = generation;
                 cursor.stale_retries = 0;
@@ -1587,52 +1825,40 @@ impl ConversationSearchIndex {
                 result.revision = Some(revision);
                 Ok((effective_target <= cursor.through).then_some(SyncStop::Complete))
             }
-            RewindOutcome::NotAhead { .. } => {
-                let (epoch, through, generation) = self
-                    .read_cursor_snapshot(params.session_id, params.conversation_id)
-                    .map_err(SyncError::Index)?;
-                cursor.index_epoch = epoch;
-                cursor.through = through;
-                cursor.generation = generation;
-                Ok(None)
+            Ok(RewindOutcome::NotAhead { .. }) => {
+                self.refresh_cursor_snapshot(params, cursor, interrupt.as_ref())
             }
-            RewindOutcome::StaleEpoch => {
+            Ok(RewindOutcome::StaleEpoch) => {
                 cursor.stale_retries += 1;
                 if cursor.stale_retries > MAX_CONCURRENT_RETRY_ATTEMPTS {
                     return Err(SyncError::Index(SearchError::Unavailable(
                         "exceeded retry budget during concurrent rewind/rebuild".to_owned(),
                     )));
                 }
-                if !self
-                    .sync_lineages_if_live(params.session_id, params.lineages)
-                    .map_err(SyncError::Index)?
-                {
-                    return Ok(Some(SyncStop::SessionDeleted));
+                match self.sync_lineages_if_live_with_cancel(
+                    params.session_id,
+                    params.lineages,
+                    interrupt.as_ref(),
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(Some(SyncStop::SessionDeleted)),
+                    Err(SearchError::Cancelled) => {
+                        return Ok(Some(self.classify_sql_cancel_stop(params)));
+                    }
+                    Err(error) => return Err(SyncError::Index(error)),
                 }
-                let (epoch, through, generation) = self
-                    .read_cursor_snapshot(params.session_id, params.conversation_id)
-                    .map_err(SyncError::Index)?;
-                cursor.index_epoch = epoch;
-                cursor.through = through;
-                cursor.generation = generation;
-                Ok(None)
+                self.refresh_cursor_snapshot(params, cursor, interrupt.as_ref())
             }
-            RewindOutcome::StaleGeneration { .. } => {
+            Ok(RewindOutcome::StaleGeneration { .. }) => {
                 cursor.stale_retries += 1;
                 if cursor.stale_retries > MAX_CONCURRENT_RETRY_ATTEMPTS {
                     return Err(SyncError::Index(SearchError::Unavailable(
                         "exceeded retry budget during concurrent rewind/rebuild".to_owned(),
                     )));
                 }
-                let (epoch, through, generation) = self
-                    .read_cursor_snapshot(params.session_id, params.conversation_id)
-                    .map_err(SyncError::Index)?;
-                cursor.index_epoch = epoch;
-                cursor.through = through;
-                cursor.generation = generation;
-                Ok(None)
+                self.refresh_cursor_snapshot(params, cursor, interrupt.as_ref())
             }
-            RewindOutcome::SessionDeleted => Ok(Some(SyncStop::SessionDeleted)),
+            Ok(RewindOutcome::SessionDeleted) => Ok(Some(SyncStop::SessionDeleted)),
         }
     }
 
@@ -1664,14 +1890,20 @@ impl ConversationSearchIndex {
             documents,
             excluded_tool_occurrences,
         };
-        let outcome = self
-            .commit_batch(
-                &batch,
-                cursor.through,
-                cursor.generation,
-                &cursor.index_epoch,
-            )
-            .map_err(SyncError::Index)?;
+        let interrupt = params_interrupt(params);
+        let outcome = match self.commit_batch(
+            &batch,
+            cursor.through,
+            cursor.generation,
+            &cursor.index_epoch,
+            interrupt.as_ref(),
+        ) {
+            Ok(outcome) => outcome,
+            Err(SearchError::Cancelled) => {
+                return Ok(Some(self.classify_sql_cancel_stop(params)));
+            }
+            Err(error) => return Err(SyncError::Index(error)),
+        };
         if outcome.session_deleted {
             return Ok(Some(SyncStop::SessionDeleted));
         }
@@ -1682,12 +1914,10 @@ impl ConversationSearchIndex {
 
         if outcome.applied {
             cursor.stale_retries = 0;
-            let scanned = if page.records.is_empty() {
-                let span = page.examined_through.saturating_sub(page.after_entry_id);
-                usize::try_from(span).unwrap_or(usize::MAX).min(batch_limit)
-            } else {
-                page.records.len()
-            };
+            let scanned = page
+                .entries_examined
+                .max(page.records.len())
+                .min(batch_limit);
             result.entries_scanned = result.entries_scanned.saturating_add(scanned);
             result.bytes_scanned = result.bytes_scanned.saturating_add(page.bytes_scanned);
             result.documents_inserted = result
@@ -1710,16 +1940,55 @@ impl ConversationSearchIndex {
                     "exceeded retry budget during concurrent index rebuild".to_owned(),
                 )));
             }
-            if !self
-                .sync_lineages_if_live(params.session_id, params.lineages)
-                .map_err(SyncError::Index)?
-            {
-                return Ok(Some(SyncStop::SessionDeleted));
+            match self.sync_lineages_if_live_with_cancel(
+                params.session_id,
+                params.lineages,
+                interrupt.as_ref(),
+            ) {
+                Ok(true) => {}
+                Ok(false) => return Ok(Some(SyncStop::SessionDeleted)),
+                Err(SearchError::Cancelled) => {
+                    return Ok(Some(self.classify_sql_cancel_stop(params)));
+                }
+                Err(error) => return Err(SyncError::Index(error)),
             }
             return Ok(None);
         }
 
         Ok((cursor.through >= effective_target).then_some(SyncStop::Complete))
+    }
+
+    fn classify_sql_cancel(
+        &self,
+        session_id: &SessionId,
+        outer_cancel: Option<&CancellationToken>,
+        session_cancel: &CancellationToken,
+        deadline: Option<Instant>,
+    ) -> CatchUpStatus {
+        if outer_cancel.is_some_and(CancellationToken::is_cancelled) {
+            CatchUpStatus::Cancelled
+        } else if session_cancel.is_cancelled() || !self.is_session_live(session_id) {
+            CatchUpStatus::SessionDeleted
+        } else if deadline.is_some_and(|d| Instant::now() >= d) {
+            CatchUpStatus::TimedOut
+        } else {
+            CatchUpStatus::Cancelled
+        }
+    }
+
+    fn classify_sql_cancel_stop(&self, params: &ConversationSyncParams<'_>) -> SyncStop {
+        match self.classify_sql_cancel(
+            params.session_id,
+            params.outer_cancel,
+            params.session_cancel,
+            params.deadline,
+        ) {
+            CatchUpStatus::SessionDeleted => SyncStop::SessionDeleted,
+            CatchUpStatus::TimedOut => SyncStop::TimedOut,
+            CatchUpStatus::Cancelled | CatchUpStatus::Complete | CatchUpStatus::BudgetExhausted => {
+                SyncStop::Cancelled
+            }
+        }
     }
 }
 
@@ -1837,9 +2106,56 @@ fn empty_page(revision: IndexRevision) -> SearchPage {
     }
 }
 
+fn params_interrupt(params: &ConversationSyncParams<'_>) -> Option<InterruptCondition> {
+    InterruptCondition::from_cancel_and_deadline(
+        params.outer_cancel,
+        Some(params.session_cancel),
+        params.deadline,
+    )
+}
+
 fn zero_term_report(revision: IndexRevision, terms: &[String]) -> TermFrequencyReport {
     let counts = terms.iter().map(|term| (term.clone(), 0)).collect();
     TermFrequencyReport { revision, counts }
+}
+
+fn empty_precheck_lookup(
+    revision: IndexRevision,
+    any_indexed: bool,
+    terms: &[String],
+) -> PrecheckTermLookup {
+    let terms = terms
+        .iter()
+        .map(|term| {
+            (
+                term.clone(),
+                PrecheckTermMatch::Matches {
+                    message_count: 0,
+                    candidates: Vec::new(),
+                },
+            )
+        })
+        .collect();
+    PrecheckTermLookup {
+        revision,
+        any_indexed,
+        terms,
+    }
+}
+
+fn cancelled_catch_up_outcome(
+    rewound: bool,
+    entries_scanned: usize,
+    documents_inserted: usize,
+    revision: Option<IndexRevision>,
+) -> CatchUpOutcome {
+    CatchUpOutcome {
+        status: CatchUpStatus::Cancelled,
+        rewound,
+        entries_scanned,
+        documents_inserted,
+        revision,
+    }
 }
 
 const fn sync_stop_to_catch_up_status(stop: SyncStop) -> CatchUpStatus {

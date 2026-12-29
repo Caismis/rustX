@@ -1235,6 +1235,13 @@ impl CanonicalStore for SqliteConversationStore {
     ) -> Result<crate::history::CanonicalHistoryTailPage, ConversationStoreError> {
         super::history::read_history_tail(self, scope, count)
     }
+    fn resolve_history_ordinals(
+        &self,
+        scope: &crate::history::ConversationHistoryScope,
+        message_ids: &[MessageId],
+    ) -> Result<std::collections::BTreeMap<MessageId, u64>, ConversationStoreError> {
+        super::history::resolve_history_ordinals(self, scope, message_ids)
+    }
     fn load_transcript_page(
         &self,
         before: Option<TranscriptCursor>,

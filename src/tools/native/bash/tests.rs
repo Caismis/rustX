@@ -464,6 +464,7 @@ async fn run_with_control(
     let tool = FixtureBashTool::with_test_control(control);
     let reporter = NoopProgress;
     let context = ToolExecutionContext {
+        conversation_recall: None,
         bound_agent: None,
         stdout_capture: None,
         workspace_changes: None,

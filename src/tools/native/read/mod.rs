@@ -510,6 +510,7 @@ mod tests {
                     arguments: serde_json::json!({ "path": path }),
                 },
                 ToolExecutionContext {
+                    conversation_recall: None,
                     stdout_capture: None,
                     workspace_changes: None,
                     model_invocation: None,
@@ -744,6 +745,7 @@ mod tests {
                 arguments,
             };
             let context = ToolExecutionContext {
+                conversation_recall: None,
                 stdout_capture: None,
                 workspace_changes: None,
                 model_invocation: None,

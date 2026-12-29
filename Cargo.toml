@@ -107,6 +107,7 @@ constant_time_eq = "0.4"
 jsonwebtoken = { version = "10.4", default-features = false, features = ["aws_lc_rs"] }
 imbl = { version = "7.0.0", features = ["serde"] }
 base64 = "0.22"
+blake3 = "1.8"
 rustx-types = { path = "crates/rustx-types" }
 rustx-conversation = { path = "crates/rustx-conversation" }
 rustx-publication = { path = "crates/rustx-publication" }

@@ -31,6 +31,8 @@ mod asynchronous_compaction;
 #[cfg(target_os = "linux")]
 #[path = "agent_loop/asynchronous_process_death.rs"]
 mod asynchronous_process_death;
+#[path = "agent_loop/conversation_recall.rs"]
+mod conversation_recall;
 #[path = "agent_loop/multi_source_summary.rs"]
 mod multi_source_summary;
 
@@ -116,6 +118,7 @@ struct Driver {
     execution_client: Option<tokio::process::Child>,
     #[allow(dead_code)]
     root: tempfile::TempDir,
+    sessions: SessionController,
     manager: SessionRuntimeManager,
     client: ManagedRuntimeClient,
     connection: Arc<AppServerConnection>,
@@ -466,6 +469,7 @@ impl Driver {
         Self {
             execution_client,
             root,
+            sessions,
             manager,
             client,
             connection,

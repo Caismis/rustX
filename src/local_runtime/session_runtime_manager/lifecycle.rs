@@ -789,12 +789,23 @@ impl SessionRuntimeManager {
             session_id.clone(),
             composition.runtime(),
         );
+        let search_backend: Arc<dyn crate::runtime::recall::ConversationSearchBackend> =
+            Arc::new(super::super::search::SessionSearchBackend::new(
+                self.sessions.search_index(),
+                session_id.clone(),
+            ));
+        composition
+            .runtime()
+            .tool_runtime()
+            .bind_conversation_search(search_backend)
+            .map_err(|_| error("conversation search backend already bound"))?;
         super::super::search::arm_search_indexing(
             std::sync::Arc::downgrade(&self.sessions.search_index()),
             session_id.clone(),
             access.node.conversation_id.clone(),
             composition.runtime(),
         );
+        self.ensure_search_worker();
         match self
             .sessions
             .repair_display_preview_report(&session_id)

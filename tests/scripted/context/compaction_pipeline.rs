@@ -552,7 +552,8 @@ fn user_message(id: &str, text: &str) -> MessageBlock {
 fn summary_request(text: &str) -> SummaryRequest {
     let source: rustx::model::ModelInputMessage = user_message("u1", text).into();
     let mut rendered = String::new();
-    crate::context::summarizer::append_summary_message(&source, &mut rendered);
+    crate::context::summarizer::append_summary_message(&source, Some(1), &mut rendered);
+    let chunk_refs = std::collections::BTreeMap::from([(1, MessageId::new("u1"))]);
     SummaryRequest {
         fragment: Some(rustx::context::chunks::SummaryFragment {
             sources: vec![rustx::context::chunks::SummarySource::User {
@@ -568,7 +569,13 @@ fn summary_request(text: &str) -> SummaryRequest {
             }]
             .into(),
             text: rendered,
+            chunk_refs: chunk_refs.clone(),
+            continued_ref: None,
         }),
+        cue_provenance: rustx::context::summary_content::SummaryCueProvenance {
+            chunk_refs,
+            carried_over_ids: std::collections::BTreeSet::new(),
+        },
         ..Default::default()
     }
 }
@@ -625,7 +632,7 @@ fn conversation() -> ConversationId {
 
 #[tokio::test]
 async fn model_backed_summarizer_issues_a_canonical_request() {
-    let json = r#"{"goal":"summary text","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[]}"#;
+    let json = r#"{"goal":"summary text","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[],"retrieval_cues":[]}"#;
     let model = fake_model(vec![vec![
         FakeStep::Emit(started()),
         FakeStep::Emit(text_delta(0, json)),
@@ -769,7 +776,7 @@ async fn model_backed_summarizer_rejects_refusal_without_delta_and_empty_output(
 
 #[tokio::test]
 async fn model_backed_summarizer_rejects_invalid_json_and_truncated_json() {
-    let valid = r#"{"goal":"goal","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[]}"#;
+    let valid = r#"{"goal":"goal","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[],"retrieval_cues":[]}"#;
     for (text, finish, expected) in [
         (
             "not JSON",
@@ -991,8 +998,8 @@ async fn oversized_source_round_trips_through_sqlite_compaction() {
         }
         assert_eq!(remaining, "");
     }
-    assert_eq!(rendered[0], format!("[User]: {text}"));
-    assert_eq!(rendered[1], "[Assistant]: visible");
+    assert_eq!(rendered[0], format!("[#1 User]: {text}"));
+    assert_eq!(rendered[1], "[#2 Assistant]: visible");
     let receipt = store.projection_head().unwrap().unwrap();
     drop(store);
     let reopened = SqliteConversationStore::open(conversation(), &path).unwrap();
@@ -1039,7 +1046,8 @@ async fn retirement_expands_past_short_old_user_to_make_historical_progress() {
         "progress": {"done": ["Earlier assistant work"], "in_progress": [], "blocked": []},
         "key_decisions": [],
         "next_steps": ["Address the new request"],
-        "critical_context": []
+        "critical_context": [],
+        "retrieval_cues": []
     });
     let validated = crate::context::summary_content::response_schema()
         .validate_output(&json.to_string())
@@ -1102,7 +1110,7 @@ async fn retirement_expands_past_short_old_user_to_make_historical_progress() {
             .collect::<Vec<_>>(),
         vec![0, 1]
     );
-    assert!(fragment.text.contains("[User]: first"));
+    assert!(fragment.text.contains("[#1 User]: first"));
     assert!(fragment.text.contains("earlier assistant work"));
     assert!(!fragment.text.contains("new request"));
     assert_eq!(store.load_canonical().unwrap(), history);

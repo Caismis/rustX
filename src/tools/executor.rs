@@ -132,6 +132,8 @@ pub struct ToolExecutionContext<'a> {
     pub(crate) bash_route: crate::capabilities::selection::SourceExposure,
     pub(crate) bound_mutation: Option<crate::tools::native::support::BoundMutationTarget>,
     pub(crate) bound_agent: Option<crate::runtime::subagent::BoundAgentTarget>,
+    pub(crate) conversation_recall:
+        Option<Arc<crate::runtime::recall::ConversationRecallExecutionContext>>,
 }
 
 impl<'a> ToolExecutionContext<'a> {
@@ -173,6 +175,7 @@ impl<'a> ToolExecutionContext<'a> {
             bash_route: self.bash_route,
             bound_mutation: self.bound_mutation.clone(),
             bound_agent: self.bound_agent.clone(),
+            conversation_recall: self.conversation_recall.clone(),
         }
     }
 
@@ -224,6 +227,7 @@ impl<'a> ToolExecutionContext<'a> {
             bash_route: crate::capabilities::selection::SourceExposure::Disabled,
             bound_mutation: None,
             bound_agent: None,
+            conversation_recall: None,
         }
     }
 
@@ -2081,6 +2085,7 @@ mod tests {
         .expect("managed tool output");
         let reporter = Capturing;
         let context = ToolExecutionContext {
+            conversation_recall: None,
             stdout_capture: None,
             model_invocation: None,
             attempt_id: None,

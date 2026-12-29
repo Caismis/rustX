@@ -1198,6 +1198,12 @@ pub trait CanonicalStore: Send + Sync + 'static {
         scope: &crate::history::ConversationHistoryScope,
         count: usize,
     ) -> Result<crate::history::CanonicalHistoryTailPage, ConversationStoreError>;
+    /// Resolves authorized canonical ordinals within `scope` without deserializing message payloads.
+    fn resolve_history_ordinals(
+        &self,
+        scope: &crate::history::ConversationHistoryScope,
+        message_ids: &[MessageId],
+    ) -> Result<std::collections::BTreeMap<MessageId, u64>, ConversationStoreError>;
 }
 
 /// Primary ownership of one exact canonical tool result.

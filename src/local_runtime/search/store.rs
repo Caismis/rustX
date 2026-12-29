@@ -2,18 +2,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, params, params_from_iter};
-use rustx_durable::history::{CompactionRetirement, LineageSegment, RetiredPartition};
+use rustx_durable::history::{
+    CompactionRetirement, ConversationHistoryScope, LineageSegment, RetiredPartition,
+};
 use rustx_types::message::types::ContentBlockIndex;
 use rustx_types::runtime::identity::{
     ConversationId, MessageId, SessionId, SessionNodeId, ToolCallId, ToolId,
 };
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::query::{compile_query, compile_single_term};
@@ -23,9 +27,10 @@ use super::text::{
 };
 use super::types::{
     BatchApplyOutcome, ConversationSearchScope, CrossSessionSearchScope, CursorState,
-    DocumentPartKind, IndexBatch, IndexRevision, LineageEdge, LineageVisibility, QueryPolicy,
-    RankingMode, RetirementFilter, RewindOutcome, SearchError, SearchHit, SearchMessageRole,
-    SearchPage, SearchQueryRequest, SearchScope, TermFrequencyReport, ToolOccurrenceAnchor,
+    DocumentPartKind, IndexBatch, IndexRevision, LineageCoverage, LineageEdge, LineageVisibility,
+    PrecheckCandidateRow, PrecheckTermLookup, PrecheckTermMatch, QueryPolicy, RankingMode,
+    RetirementFilter, RewindOutcome, SearchError, SearchHit, SearchMessageRole, SearchPage,
+    SearchQueryRequest, SearchScope, TermFrequencyReport, ToolOccurrenceAnchor,
 };
 
 /// SQLite `application_id` stamp identifying a rustX conversation search index (`"RXSI"`).
@@ -41,6 +46,7 @@ pub const FORMAT_ID: &str = "rustx-search-index/v1";
 pub const TOKENIZER_ID: &str = "unicode61-cjk-gap-v1";
 
 const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const INTERRUPT_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const MAX_LINEAGE_DEPTH: i64 = 256;
 const MILLIS_PER_DAY: f64 = 86_400_000.0;
 
@@ -162,9 +168,31 @@ impl SearchIndexStore {
         busy_timeout: Duration,
     ) -> Result<Self, SearchError> {
         ensure_private_parent(path)?;
+        if !path
+            .try_exists()
+            .map_err(|error| SearchError::TransientStorage(error.to_string()))?
+        {
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let staging = tempfile::NamedTempFile::new_in(parent)
+                .map_err(|error| SearchError::TransientStorage(error.to_string()))?
+                .into_temp_path();
+            // Close SQLite before publishing so the schema is checkpointed into the main file.
+            drop(Self::open_writer(&staging, busy_timeout)?);
+            match staging.persist_noclobber(path) {
+                Ok(()) => {}
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(SearchError::TransientStorage(error.to_string())),
+            }
+        }
         ensure_private_file(path)?;
+        Self::open_writer(path, busy_timeout)
+    }
 
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+    fn open_writer(path: &Path, busy_timeout: Duration) -> Result<Self, SearchError> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
         let mut connection = Connection::open_with_flags(path, flags)
             .map_err(|error| map_sqlite_error(&error, "open search index"))?;
         configure_busy_and_pragmas(&connection, busy_timeout, false)?;
@@ -283,6 +311,67 @@ impl SearchIndexStore {
         }
     }
 
+    pub(crate) fn current_revision_and_cursor_with_interrupt(
+        &self,
+        session_id: &SessionId,
+        conversation_id: &ConversationId,
+        interrupt: Option<&InterruptCondition>,
+    ) -> Result<(String, u64, u64), SearchError> {
+        if interrupt.is_some_and(InterruptCondition::is_triggered) {
+            return Err(SearchError::Cancelled);
+        }
+        let mut conn = self.lock_conn()?;
+        with_optional_interrupt(&mut conn, interrupt, |conn| {
+            let rev = read_revision(conn)?;
+            let row = conn
+                .query_row(
+                    "SELECT index_epoch, examined_through, generation
+                     FROM cursors
+                     WHERE session_id = ?1 AND conversation_id = ?2",
+                    params![session_id.as_str(), conversation_id.as_str()],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|error| map_sqlite_error(&error, "read cursor state"))?;
+            Ok(match row {
+                Some((index_epoch, examined_through, generation))
+                    if index_epoch == rev.index_epoch =>
+                {
+                    (
+                        rev.index_epoch,
+                        to_u64(examined_through, "cursor examined_through")?,
+                        to_u64(generation, "cursor generation")?,
+                    )
+                }
+                _ => (rev.index_epoch, 0, 0),
+            })
+        })
+    }
+
+    /// Reports whether every non-empty segment in `scope` is covered by the current index epoch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] if metadata or cursors cannot be read or are corrupt.
+    pub fn is_lineage_covered(
+        &self,
+        session_id: &SessionId,
+        scope: &ConversationHistoryScope,
+    ) -> Result<LineageCoverage, SearchError> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|error| map_sqlite_error(&error, "begin lineage coverage snapshot"))?;
+        let rev = read_revision(&tx)?;
+        lineage_coverage_tx(&tx, session_id, scope, &rev.index_epoch, false)
+    }
+
     /// Atomically applies a contiguous physical ingestion batch inside `BEGIN IMMEDIATE`.
     ///
     /// # Errors
@@ -297,67 +386,98 @@ impl SearchIndexStore {
     where
         F: FnOnce(&SessionId) -> bool,
     {
+        self.apply_batch_inner(batch, live_session_check, None)
+    }
+
+    pub(crate) fn apply_batch_with_interrupt<F>(
+        &self,
+        batch: &IndexBatch,
+        live_session_check: F,
+        interrupt: Option<&InterruptCondition>,
+    ) -> Result<BatchApplyOutcome, SearchError>
+    where
+        F: FnOnce(&SessionId) -> bool,
+    {
+        self.apply_batch_inner(batch, live_session_check, interrupt)
+    }
+
+    fn apply_batch_inner<F>(
+        &self,
+        batch: &IndexBatch,
+        live_session_check: F,
+        interrupt: Option<&InterruptCondition>,
+    ) -> Result<BatchApplyOutcome, SearchError>
+    where
+        F: FnOnce(&SessionId) -> bool,
+    {
         self.ensure_writable()?;
         validate_batch(batch)?;
+        if interrupt.is_some_and(InterruptCondition::is_triggered) {
+            return Err(SearchError::Cancelled);
+        }
 
         let mut conn = self.lock_conn()?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| map_sqlite_error(&error, "begin apply_batch"))?;
+        with_optional_interrupt(&mut conn, interrupt, |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|error| map_sqlite_error(&error, "begin apply_batch"))?;
 
-        let current_revision = read_revision(&tx)?;
-        if batch.index_epoch != current_revision.index_epoch {
-            return Ok(BatchApplyOutcome::StaleEpoch);
-        }
-        if is_session_deleted(&tx, &batch.session_id)? || !live_session_check(&batch.session_id) {
-            return Ok(BatchApplyOutcome::SessionDeleted);
-        }
+            let current_revision = read_revision(&tx)?;
+            if batch.index_epoch != current_revision.index_epoch {
+                return Ok(BatchApplyOutcome::StaleEpoch);
+            }
+            if is_session_deleted(&tx, &batch.session_id)? || !live_session_check(&batch.session_id)
+            {
+                return Ok(BatchApplyOutcome::SessionDeleted);
+            }
 
-        let (current_through, current_generation) =
-            read_cursor_or_default(&tx, &batch.session_id, &batch.conversation_id)?;
-        if batch.expected_generation != current_generation {
-            return Ok(BatchApplyOutcome::StaleGeneration { current_generation });
-        }
-        if batch.examined_through <= current_through {
-            return Ok(BatchApplyOutcome::AlreadyCovered { current_through });
-        }
-        if batch.after_entry_id > current_through {
-            return Ok(BatchApplyOutcome::GapRejected { current_through });
-        }
+            let (current_through, current_generation) =
+                read_cursor_or_default(&tx, &batch.session_id, &batch.conversation_id)?;
+            if batch.expected_generation != current_generation {
+                return Ok(BatchApplyOutcome::StaleGeneration { current_generation });
+            }
+            if batch.examined_through <= current_through {
+                return Ok(BatchApplyOutcome::AlreadyCovered { current_through });
+            }
+            if batch.after_entry_id > current_through {
+                return Ok(BatchApplyOutcome::GapRejected { current_through });
+            }
 
-        let inserted_documents = insert_batch_documents(&tx, current_through, &batch.documents)?;
+            let inserted_documents =
+                insert_batch_documents(&tx, current_through, &batch.documents)?;
 
-        delete_excluded_tool_occurrences_across_session(
-            &tx,
-            &batch.session_id,
-            &batch.excluded_tool_occurrences,
-        )?;
+            delete_excluded_tool_occurrences_across_session(
+                &tx,
+                &batch.session_id,
+                &batch.excluded_tool_occurrences,
+            )?;
 
-        tx.execute(
-            "INSERT INTO cursors (session_id, conversation_id, index_epoch, examined_through, generation)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(session_id, conversation_id) DO UPDATE SET
-                 index_epoch = excluded.index_epoch,
-                 examined_through = excluded.examined_through,
-                 generation = excluded.generation",
-            params![
-                batch.session_id.as_str(),
-                batch.conversation_id.as_str(),
-                current_revision.index_epoch,
-                to_i64(batch.examined_through, "batch examined_through")?,
-                to_i64(current_generation, "cursor generation")?,
-            ],
-        )
-        .map_err(|error| map_sqlite_error(&error, "upsert cursor"))?;
+            tx.execute(
+                "INSERT INTO cursors (session_id, conversation_id, index_epoch, examined_through, generation)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(session_id, conversation_id) DO UPDATE SET
+                     index_epoch = excluded.index_epoch,
+                     examined_through = excluded.examined_through,
+                     generation = excluded.generation",
+                params![
+                    batch.session_id.as_str(),
+                    batch.conversation_id.as_str(),
+                    current_revision.index_epoch,
+                    to_i64(batch.examined_through, "batch examined_through")?,
+                    to_i64(current_generation, "cursor generation")?,
+                ],
+            )
+            .map_err(|error| map_sqlite_error(&error, "upsert cursor"))?;
 
-        let new_revision = bump_revision(&tx, &current_revision)?;
-        tx.commit()
-            .map_err(|error| map_sqlite_error(&error, "commit apply_batch"))?;
+            let new_revision = bump_revision(&tx, &current_revision)?;
+            tx.commit()
+                .map_err(|error| map_sqlite_error(&error, "commit apply_batch"))?;
 
-        Ok(BatchApplyOutcome::Applied {
-            examined_through: batch.examined_through,
-            inserted_documents,
-            revision: new_revision,
+            Ok(BatchApplyOutcome::Applied {
+                examined_through: batch.examined_through,
+                inserted_documents,
+                revision: new_revision,
+            })
         })
     }
 
@@ -375,71 +495,114 @@ impl SearchIndexStore {
         expected_generation: u64,
         new_through: u64,
     ) -> Result<RewindOutcome, SearchError> {
+        self.rewind_conversation_inner(
+            session_id,
+            conversation_id,
+            expected_epoch,
+            expected_generation,
+            new_through,
+            None,
+        )
+    }
+
+    pub(crate) fn rewind_conversation_with_interrupt(
+        &self,
+        session_id: &SessionId,
+        conversation_id: &ConversationId,
+        expected_epoch: &str,
+        expected_generation: u64,
+        new_through: u64,
+        interrupt: Option<&InterruptCondition>,
+    ) -> Result<RewindOutcome, SearchError> {
+        self.rewind_conversation_inner(
+            session_id,
+            conversation_id,
+            expected_epoch,
+            expected_generation,
+            new_through,
+            interrupt,
+        )
+    }
+
+    fn rewind_conversation_inner(
+        &self,
+        session_id: &SessionId,
+        conversation_id: &ConversationId,
+        expected_epoch: &str,
+        expected_generation: u64,
+        new_through: u64,
+        interrupt: Option<&InterruptCondition>,
+    ) -> Result<RewindOutcome, SearchError> {
         self.ensure_writable()?;
+        if interrupt.is_some_and(InterruptCondition::is_triggered) {
+            return Err(SearchError::Cancelled);
+        }
 
         let mut conn = self.lock_conn()?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| map_sqlite_error(&error, "begin rewind_conversation"))?;
+        with_optional_interrupt(&mut conn, interrupt, |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|error| map_sqlite_error(&error, "begin rewind_conversation"))?;
 
-        let current_revision = read_revision(&tx)?;
-        if expected_epoch != current_revision.index_epoch {
-            return Ok(RewindOutcome::StaleEpoch);
-        }
-        if is_session_deleted(&tx, session_id)? {
-            return Ok(RewindOutcome::SessionDeleted);
-        }
+            let current_revision = read_revision(&tx)?;
+            if expected_epoch != current_revision.index_epoch {
+                return Ok(RewindOutcome::StaleEpoch);
+            }
+            if is_session_deleted(&tx, session_id)? {
+                return Ok(RewindOutcome::SessionDeleted);
+            }
 
-        let (current_through, current_generation) =
-            read_cursor_or_default(&tx, session_id, conversation_id)?;
-        if expected_generation != current_generation {
-            return Ok(RewindOutcome::StaleGeneration { current_generation });
-        }
-        if new_through >= current_through {
-            return Ok(RewindOutcome::NotAhead { current_through });
-        }
+            let (current_through, current_generation) =
+                read_cursor_or_default(&tx, session_id, conversation_id)?;
+            if expected_generation != current_generation {
+                return Ok(RewindOutcome::StaleGeneration { current_generation });
+            }
+            if new_through >= current_through {
+                return Ok(RewindOutcome::NotAhead { current_through });
+            }
 
-        let removed_documents = tx
-            .execute(
-                "DELETE FROM documents
-                 WHERE session_id = ?1 AND source_conversation_id = ?2 AND entry_id > ?3",
+            let removed_documents = tx
+                .execute(
+                    "DELETE FROM documents
+                     WHERE session_id = ?1 AND source_conversation_id = ?2 AND entry_id > ?3",
+                    params![
+                        session_id.as_str(),
+                        conversation_id.as_str(),
+                        to_i64(new_through, "rewind new_through")?,
+                    ],
+                )
+                .map_err(|error| map_sqlite_error(&error, "delete rewound documents"))?;
+
+            let new_generation = current_generation.checked_add(1).ok_or_else(|| {
+                SearchError::InvalidBatch("cursor generation overflow".to_owned())
+            })?;
+            tx.execute(
+                "INSERT INTO cursors (session_id, conversation_id, index_epoch, examined_through, generation)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(session_id, conversation_id) DO UPDATE SET
+                     index_epoch = excluded.index_epoch,
+                     examined_through = excluded.examined_through,
+                     generation = excluded.generation",
                 params![
                     session_id.as_str(),
                     conversation_id.as_str(),
+                    current_revision.index_epoch,
                     to_i64(new_through, "rewind new_through")?,
+                    to_i64(new_generation, "rewind generation")?,
                 ],
             )
-            .map_err(|error| map_sqlite_error(&error, "delete rewound documents"))?;
+            .map_err(|error| map_sqlite_error(&error, "update rewound cursor"))?;
 
-        let new_generation = current_generation
-            .checked_add(1)
-            .ok_or_else(|| SearchError::InvalidBatch("cursor generation overflow".to_owned()))?;
-        tx.execute(
-            "INSERT INTO cursors (session_id, conversation_id, index_epoch, examined_through, generation)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(session_id, conversation_id) DO UPDATE SET
-                 index_epoch = excluded.index_epoch,
-                 examined_through = excluded.examined_through,
-                 generation = excluded.generation",
-            params![
-                session_id.as_str(),
-                conversation_id.as_str(),
-                current_revision.index_epoch,
-                to_i64(new_through, "rewind new_through")?,
-                to_i64(new_generation, "rewind generation")?,
-            ],
-        )
-        .map_err(|error| map_sqlite_error(&error, "update rewound cursor"))?;
+            let new_revision = bump_revision(&tx, &current_revision)?;
+            tx.commit()
+                .map_err(|error| map_sqlite_error(&error, "commit rewind_conversation"))?;
 
-        let new_revision = bump_revision(&tx, &current_revision)?;
-        tx.commit()
-            .map_err(|error| map_sqlite_error(&error, "commit rewind_conversation"))?;
-
-        Ok(RewindOutcome::Rewound {
-            examined_through: new_through,
-            generation: new_generation,
-            removed_documents,
-            revision: new_revision,
+            Ok(RewindOutcome::Rewound {
+                examined_through: new_through,
+                generation: new_generation,
+                removed_documents,
+                revision: new_revision,
+            })
         })
     }
 
@@ -507,101 +670,132 @@ impl SearchIndexStore {
     where
         F: FnOnce(&SessionId) -> bool,
     {
+        self.upsert_conversation_lineages_inner(session_id, edges, live_session_check, None)
+    }
+
+    pub(crate) fn upsert_conversation_lineages_with_interrupt<F>(
+        &self,
+        session_id: &SessionId,
+        edges: &[LineageEdge],
+        live_session_check: F,
+        interrupt: Option<&InterruptCondition>,
+    ) -> Result<IndexRevision, SearchError>
+    where
+        F: FnOnce(&SessionId) -> bool,
+    {
+        self.upsert_conversation_lineages_inner(session_id, edges, live_session_check, interrupt)
+    }
+
+    fn upsert_conversation_lineages_inner<F>(
+        &self,
+        session_id: &SessionId,
+        edges: &[LineageEdge],
+        live_session_check: F,
+        interrupt: Option<&InterruptCondition>,
+    ) -> Result<IndexRevision, SearchError>
+    where
+        F: FnOnce(&SessionId) -> bool,
+    {
         self.ensure_writable()?;
+        if interrupt.is_some_and(InterruptCondition::is_triggered) {
+            return Err(SearchError::Cancelled);
+        }
 
         let mut conn = self.lock_conn()?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| map_sqlite_error(&error, "begin upsert_conversation_lineages"))?;
+        with_optional_interrupt(&mut conn, interrupt, |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|error| map_sqlite_error(&error, "begin upsert_conversation_lineages"))?;
 
-        let current_revision = read_revision(&tx)?;
-        if edges.is_empty()
-            || is_session_deleted(&tx, session_id)?
-            || !live_session_check(session_id)
-        {
-            return Ok(current_revision);
-        }
+            let current_revision = read_revision(&tx)?;
+            if edges.is_empty()
+                || is_session_deleted(&tx, session_id)?
+                || !live_session_check(session_id)
+            {
+                return Ok(current_revision);
+            }
 
-        let existing = {
-            let mut query = tx
+            let existing = {
+                let mut query = tx
+                    .prepare_cached(
+                        "SELECT conversation_id, parent_conversation_id, parent_through_entry, retired
+                         FROM conversation_lineage
+                         WHERE session_id = ?1",
+                    )
+                    .map_err(|error| map_sqlite_error(&error, "prepare lineage read"))?;
+                let rows = query
+                    .query_map(params![session_id.as_str()], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<i64>>(2)?,
+                            row.get::<_, i64>(3)?,
+                        ))
+                    })
+                    .map_err(|error| map_sqlite_error(&error, "query existing lineage"))?;
+                let mut map = BTreeMap::new();
+                for row in rows {
+                    let (conversation_key, parent, through, retired) =
+                        row.map_err(|error| map_sqlite_error(&error, "read existing lineage"))?;
+                    map.insert(conversation_key, (parent, through, retired));
+                }
+                map
+            };
+
+            let mut stmt = tx
                 .prepare_cached(
-                    "SELECT conversation_id, parent_conversation_id, parent_through_entry, retired
-                     FROM conversation_lineage
-                     WHERE session_id = ?1",
+                    "INSERT INTO conversation_lineage (
+                        session_id, conversation_id, parent_conversation_id, parent_through_entry, retired
+                    ) VALUES (?1, ?2, ?3, ?4, ?5)
+                    ON CONFLICT(session_id, conversation_id) DO UPDATE SET
+                        parent_conversation_id = excluded.parent_conversation_id,
+                        parent_through_entry = excluded.parent_through_entry,
+                        retired = excluded.retired",
                 )
-                .map_err(|error| map_sqlite_error(&error, "prepare lineage read"))?;
-            let rows = query
-                .query_map(params![session_id.as_str()], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<i64>>(2)?,
-                        row.get::<_, i64>(3)?,
-                    ))
-                })
-                .map_err(|error| map_sqlite_error(&error, "query existing lineage"))?;
-            let mut map = BTreeMap::new();
-            for row in rows {
-                let (conversation_key, parent, through, retired) =
-                    row.map_err(|error| map_sqlite_error(&error, "read existing lineage"))?;
-                map.insert(conversation_key, (parent, through, retired));
+                .map_err(|error| map_sqlite_error(&error, "prepare lineage upsert"))?;
+
+            let mut changed = false;
+            for edge in edges {
+                let parent_str = edge
+                    .parent_conversation_id
+                    .as_ref()
+                    .map(ConversationId::as_str);
+                let parent_through = edge
+                    .parent_through_entry
+                    .map(|value| to_i64(value, "lineage parent_through_entry"))
+                    .transpose()?;
+                let retired_int = i64::from(edge.retired);
+                let matches_existing = existing.get(edge.conversation_id.as_str()).is_some_and(
+                    |(old_parent, old_through, old_retired)| {
+                        old_parent.as_deref() == parent_str
+                            && *old_through == parent_through
+                            && *old_retired == retired_int
+                    },
+                );
+                if matches_existing {
+                    continue;
+                }
+                stmt.execute(params![
+                    session_id.as_str(),
+                    edge.conversation_id.as_str(),
+                    parent_str,
+                    parent_through,
+                    retired_int,
+                ])
+                .map_err(|error| map_sqlite_error(&error, "upsert lineage edge"))?;
+                changed = true;
             }
-            map
-        };
+            drop(stmt);
 
-        let mut stmt = tx
-            .prepare_cached(
-                "INSERT INTO conversation_lineage (
-                    session_id, conversation_id, parent_conversation_id, parent_through_entry, retired
-                ) VALUES (?1, ?2, ?3, ?4, ?5)
-                ON CONFLICT(session_id, conversation_id) DO UPDATE SET
-                    parent_conversation_id = excluded.parent_conversation_id,
-                    parent_through_entry = excluded.parent_through_entry,
-                    retired = excluded.retired",
-            )
-            .map_err(|error| map_sqlite_error(&error, "prepare lineage upsert"))?;
-
-        let mut changed = false;
-        for edge in edges {
-            let parent_str = edge
-                .parent_conversation_id
-                .as_ref()
-                .map(ConversationId::as_str);
-            let parent_through = edge
-                .parent_through_entry
-                .map(|value| to_i64(value, "lineage parent_through_entry"))
-                .transpose()?;
-            let retired_int = i64::from(edge.retired);
-            let matches_existing = existing.get(edge.conversation_id.as_str()).is_some_and(
-                |(old_parent, old_through, old_retired)| {
-                    old_parent.as_deref() == parent_str
-                        && *old_through == parent_through
-                        && *old_retired == retired_int
-                },
-            );
-            if matches_existing {
-                continue;
+            if !changed {
+                return Ok(current_revision);
             }
-            stmt.execute(params![
-                session_id.as_str(),
-                edge.conversation_id.as_str(),
-                parent_str,
-                parent_through,
-                retired_int,
-            ])
-            .map_err(|error| map_sqlite_error(&error, "upsert lineage edge"))?;
-            changed = true;
-        }
-        drop(stmt);
+            let new_revision = bump_revision(&tx, &current_revision)?;
+            tx.commit()
+                .map_err(|error| map_sqlite_error(&error, "commit upsert_conversation_lineages"))?;
 
-        if !changed {
-            return Ok(current_revision);
-        }
-        let new_revision = bump_revision(&tx, &current_revision)?;
-        tx.commit()
-            .map_err(|error| map_sqlite_error(&error, "commit upsert_conversation_lineages"))?;
-
-        Ok(new_revision)
+            Ok(new_revision)
+        })
     }
 
     /// Resolves how `(source_conversation_id, source_entry_id)` relates to the caller's active node
@@ -685,111 +879,208 @@ impl SearchIndexStore {
     /// Returns [`SearchError::QueryTooLarge`], [`SearchError::InvalidQuery`],
     /// [`SearchError::StaleRevision`], or storage errors.
     pub fn search(&self, req: &SearchQueryRequest) -> Result<SearchPage, SearchError> {
+        self.search_inner(req, None)
+    }
+
+    /// Executes a scoped, read-only search query with real SQLite `InterruptHandle` cancellation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Cancelled`] if `cancel` fires before or during query execution,
+    /// plus the same validation, revision, and storage errors as [`Self::search`].
+    pub fn search_with_cancel(
+        &self,
+        req: &SearchQueryRequest,
+        cancel: &CancellationToken,
+    ) -> Result<SearchPage, SearchError> {
+        let interrupt = InterruptCondition::from_cancel_and_deadline(Some(cancel), None, None);
+        self.search_inner(req, interrupt.as_ref())
+    }
+
+    fn search_inner(
+        &self,
+        req: &SearchQueryRequest,
+        interrupt: Option<&InterruptCondition>,
+    ) -> Result<SearchPage, SearchError> {
         let limit_i64 = query_bound_to_i64(req.limit, "limit")?;
         let offset_i64 = query_bound_to_i64(req.offset, "offset")?;
-        let half_life_ms = match req.ranking {
-            RankingMode::StrictBm25 => None,
-            RankingMode::RecencyWeightedBm25 { half_life_days, .. } => {
-                let ms = half_life_days * MILLIS_PER_DAY;
-                if !half_life_days.is_finite()
-                    || half_life_days <= 0.0
-                    || !ms.is_finite()
-                    || ms <= 0.0
-                {
-                    return Err(SearchError::InvalidQuery(
-                        "half_life_days must be finite and positive".to_owned(),
-                    ));
-                }
-                Some(ms)
-            }
-        };
-
-        let mut conn = self.lock_conn()?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|error| map_sqlite_error(&error, "begin search snapshot"))?;
-
-        let revision = read_revision(&tx)?;
-        if let Some(expected) = &req.expected_revision
-            && *expected != revision
-        {
-            return Err(SearchError::StaleRevision {
-                expected: expected.clone(),
-                actual: revision,
-            });
+        let half_life_ms = validate_half_life_ms(req.ranking)?;
+        if interrupt.is_some_and(InterruptCondition::is_triggered) {
+            return Err(SearchError::Cancelled);
         }
 
-        let Some(compiled) = compile_query(&req.query)? else {
-            return Ok(empty_page(revision));
-        };
+        let mut conn = self.lock_conn()?;
+        with_optional_interrupt(&mut conn, interrupt, |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(|error| map_sqlite_error(&error, "begin search snapshot"))?;
 
-        let Some(scope_sql) = build_scope_sql(&req.scope)? else {
-            return Ok(empty_page(revision));
-        };
-
-        let (strict_total, strict_months) = count_and_bucket(
-            &tx,
-            &compiled.strict_match,
-            &scope_sql,
-            req.include_month_buckets,
-        )?;
-
-        let (active_match, ranking, relaxed_applied, total_unique_messages, by_month) =
-            if strict_total == 0
-                && req.policy == QueryPolicy::Relaxed
-                && let Some(relaxed_match) = compiled.relaxed_match.as_deref()
+            let revision = read_revision(&tx)?;
+            if let Some(expected) = &req.expected_revision
+                && *expected != revision
             {
-                let (relaxed_total, relaxed_months) =
-                    count_and_bucket(&tx, relaxed_match, &scope_sql, req.include_month_buckets)?;
-                (
-                    relaxed_match,
-                    RankingMode::StrictBm25,
-                    relaxed_total > 0,
-                    relaxed_total,
-                    relaxed_months,
-                )
+                return Err(SearchError::StaleRevision {
+                    expected: expected.clone(),
+                    actual: revision,
+                });
+            }
+
+            let Some(compiled) = compile_query(&req.query)? else {
+                return Ok(empty_page(revision));
+            };
+            let Some(scope_sql) = build_scope_sql(&req.scope)? else {
+                return Ok(empty_page(revision));
+            };
+
+            let selection = resolve_active_query(&tx, req, &compiled, &scope_sql, interrupt)?;
+            let hits = if selection.total_unique_messages > 0
+                && req.limit > 0
+                && (req.offset as u64) < selection.total_unique_messages
+            {
+                if let Some(cond) = interrupt {
+                    cond.check()?;
+                }
+                let effective_half_life = match selection.ranking {
+                    RankingMode::StrictBm25 => None,
+                    RankingMode::RecencyWeightedBm25 { .. } => half_life_ms,
+                };
+                fetch_page_hits(
+                    &tx,
+                    selection.match_expr,
+                    &scope_sql,
+                    selection.ranking,
+                    effective_half_life,
+                    offset_i64,
+                    limit_i64,
+                )?
             } else {
-                (
-                    compiled.strict_match.as_str(),
-                    req.ranking,
-                    false,
-                    strict_total,
-                    strict_months,
-                )
+                Vec::new()
             };
 
-        let hits = if total_unique_messages > 0
-            && req.limit > 0
-            && (req.offset as u64) < total_unique_messages
-        {
-            let effective_half_life = match ranking {
-                RankingMode::StrictBm25 => None,
-                RankingMode::RecencyWeightedBm25 { .. } => half_life_ms,
-            };
-            fetch_page_hits(
-                &tx,
-                active_match,
-                &scope_sql,
-                ranking,
-                effective_half_life,
-                offset_i64,
-                limit_i64,
-            )?
-        } else {
-            Vec::new()
-        };
+            let has_more = (req.offset as u64).saturating_add(hits.len() as u64)
+                < selection.total_unique_messages;
 
-        let has_more =
-            (req.offset as u64).saturating_add(hits.len() as u64) < total_unique_messages;
-
-        Ok(SearchPage {
-            revision,
-            total_unique_messages,
-            by_month,
-            relaxed_applied,
-            hits,
-            has_more,
+            Ok(SearchPage {
+                revision,
+                total_unique_messages: selection.total_unique_messages,
+                by_month: selection.by_month,
+                relaxed_applied: selection.relaxed_applied,
+                hits,
+                has_more,
+            })
         })
+    }
+
+    /// Runs strictly read-only rare-term DF and candidate lookups inside `scope`.
+    ///
+    /// Returns [`PrecheckTermMatch::TooFrequent`] for any term matching more than
+    /// `rare_max_messages` distinct messages, and honors `cancel` and `deadline` via
+    /// SQLite `InterruptHandle`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Cancelled`], [`SearchError::QueryTooLarge`], or storage errors.
+    pub fn precheck_terms(
+        &self,
+        scope: &ConversationSearchScope,
+        terms: &[String],
+        rare_max_messages: usize,
+        cancel: &CancellationToken,
+        deadline: Option<Instant>,
+    ) -> Result<PrecheckTermLookup, SearchError> {
+        let interrupt = InterruptCondition::from_cancel_and_deadline(Some(cancel), None, deadline);
+        if interrupt
+            .as_ref()
+            .is_some_and(InterruptCondition::is_triggered)
+        {
+            return Err(SearchError::Cancelled);
+        }
+        let fetch_limit_i64 =
+            query_bound_to_i64(rare_max_messages.saturating_add(1), "rare_max_messages")?;
+
+        let mut conn = self.lock_conn()?;
+        with_optional_interrupt(&mut conn, interrupt.as_ref(), |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(|error| map_sqlite_error(&error, "begin precheck snapshot"))?;
+
+            let revision = read_revision(&tx)?;
+            let coverage = lineage_coverage_tx(
+                &tx,
+                &scope.session_id,
+                &scope.history,
+                &revision.index_epoch,
+                scope.retirement_filter == RetirementFilter::RetiredOnly,
+            )?;
+            if !coverage.covered || !coverage.any_indexed {
+                let empty_terms = terms
+                    .iter()
+                    .map(|term| {
+                        (
+                            term.clone(),
+                            PrecheckTermMatch::Matches {
+                                message_count: 0,
+                                candidates: Vec::new(),
+                            },
+                        )
+                    })
+                    .collect();
+                return Ok(PrecheckTermLookup {
+                    revision,
+                    any_indexed: false,
+                    terms: empty_terms,
+                });
+            }
+
+            let scope_enum = SearchScope::Conversation(Box::new(scope.clone()));
+            let scope_sql = build_scope_sql(&scope_enum)?;
+            let results = if let Some(ref scope_clause) = scope_sql {
+                run_precheck_queries(
+                    &tx,
+                    scope_clause,
+                    terms,
+                    rare_max_messages,
+                    fetch_limit_i64,
+                    interrupt.as_ref(),
+                )?
+            } else {
+                empty_precheck_terms(terms)
+            };
+
+            Ok(PrecheckTermLookup {
+                revision,
+                any_indexed: true,
+                terms: results,
+            })
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_slow_progress_handler_for_test(
+        &self,
+        delay: Duration,
+        entered: std::sync::mpsc::Sender<()>,
+    ) {
+        let fired = std::sync::atomic::AtomicBool::new(false);
+        let conn = self.lock_conn().expect("lock conn");
+        conn.progress_handler(
+            1,
+            Some(move || {
+                if !fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let _ = entered.send(());
+                }
+                thread::sleep(delay);
+                false
+            }),
+        )
+        .expect("install progress handler");
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_progress_handler_for_test(&self) {
+        let conn = self.lock_conn().expect("lock conn");
+        conn.progress_handler(0, Option::<fn() -> bool>::None)
+            .expect("clear progress handler");
     }
 
     /// Counts distinct eligible messages matching each single term within `scope`.
@@ -841,6 +1132,298 @@ impl SearchIndexStore {
         self.connection
             .lock()
             .map_err(|_| SearchError::Unavailable("search index lock poisoned".to_owned()))
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct InterruptCondition {
+    cancel: Option<CancellationToken>,
+    secondary_cancel: Option<CancellationToken>,
+    deadline: Option<Instant>,
+}
+
+impl InterruptCondition {
+    pub(crate) fn from_cancel_and_deadline(
+        cancel: Option<&CancellationToken>,
+        secondary_cancel: Option<&CancellationToken>,
+        deadline: Option<Instant>,
+    ) -> Option<Self> {
+        if cancel.is_none() && secondary_cancel.is_none() && deadline.is_none() {
+            return None;
+        }
+        Some(Self {
+            cancel: cancel.cloned(),
+            secondary_cancel: secondary_cancel.cloned(),
+            deadline,
+        })
+    }
+
+    fn is_triggered(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+            || self
+                .secondary_cancel
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+            || self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
+
+    fn check(&self) -> Result<(), SearchError> {
+        if self.is_triggered() {
+            Err(SearchError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct SqlInterruptGuard {
+    state: Arc<(Mutex<bool>, Condvar)>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for SqlInterruptGuard {
+    fn drop(&mut self) {
+        {
+            let mut done = self.state.0.lock().unwrap_or_else(PoisonError::into_inner);
+            *done = true;
+            self.state.1.notify_one();
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn with_optional_interrupt<T>(
+    conn: &mut Connection,
+    interrupt: Option<&InterruptCondition>,
+    f: impl FnOnce(&mut Connection) -> Result<T, SearchError>,
+) -> Result<T, SearchError> {
+    let Some(condition) = interrupt else {
+        return f(conn);
+    };
+    condition.check()?;
+    let handle = conn.get_interrupt_handle();
+    let state = Arc::new((Mutex::new(false), Condvar::new()));
+    let watcher_state = Arc::clone(&state);
+    let watcher_cond = condition.clone();
+    let thread = thread::Builder::new()
+        .name("rustx-sql-interrupt".to_owned())
+        .spawn(move || {
+            let mut done = watcher_state
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            while !*done {
+                if watcher_cond.is_triggered() {
+                    drop(done);
+                    handle.interrupt();
+                    done = watcher_state
+                        .0
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if *done {
+                        return;
+                    }
+                    done = watcher_state
+                        .1
+                        .wait_timeout(done, INTERRUPT_POLL_INTERVAL)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                    continue;
+                }
+                let wait = watcher_cond.deadline.map_or(INTERRUPT_POLL_INTERVAL, |d| {
+                    d.saturating_duration_since(Instant::now())
+                        .min(INTERRUPT_POLL_INTERVAL)
+                });
+                if wait.is_zero() {
+                    continue;
+                }
+                done = watcher_state
+                    .1
+                    .wait_timeout(done, wait)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        })
+        .map_err(|error| {
+            SearchError::Unavailable(format!("spawn sql interrupt watcher: {error}"))
+        })?;
+    let guard = SqlInterruptGuard {
+        state,
+        thread: Some(thread),
+    };
+    let result = f(conn);
+    drop(guard);
+    result
+}
+
+fn lineage_coverage_tx(
+    conn: &Connection,
+    session_id: &SessionId,
+    scope: &ConversationHistoryScope,
+    current_epoch: &str,
+    retired_only: bool,
+) -> Result<LineageCoverage, SearchError> {
+    if is_session_deleted(conn, session_id)? {
+        return Ok(LineageCoverage {
+            covered: false,
+            any_indexed: false,
+        });
+    }
+    let active_segments: Vec<&LineageSegment> = scope
+        .segments
+        .iter()
+        .filter(|seg| seg.entry_through > 0)
+        .collect();
+    if active_segments.is_empty() {
+        return Ok(LineageCoverage {
+            covered: true,
+            any_indexed: false,
+        });
+    }
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT index_epoch, examined_through
+             FROM cursors
+             WHERE session_id = ?1 AND conversation_id = ?2",
+        )
+        .map_err(|error| map_sqlite_error(&error, "prepare lineage coverage read"))?;
+    let mut covered = true;
+    let mut any_indexed = false;
+    for seg in active_segments {
+        let required_end = match &scope.retirement {
+            CompactionRetirement::Compacted {
+                retired_entry_ends, ..
+            } if retired_only => {
+                let Some(end) = retired_entry_ends.get(&seg.conversation_id) else {
+                    continue;
+                };
+                (*end).min(seg.entry_through)
+            }
+            _ => seg.entry_through,
+        };
+        let row = stmt
+            .query_row(
+                params![session_id.as_str(), seg.conversation_id.as_str()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()
+            .map_err(|error| map_sqlite_error(&error, "query lineage coverage cursor"))?;
+        match row {
+            Some((epoch, examined_through)) if epoch == current_epoch => {
+                let examined_through = to_u64(examined_through, "cursor examined_through")?;
+                if examined_through > 0 {
+                    any_indexed = true;
+                }
+                if examined_through < required_end {
+                    covered = false;
+                }
+            }
+            _ => {
+                covered = false;
+            }
+        }
+    }
+    Ok(LineageCoverage {
+        covered,
+        any_indexed,
+    })
+}
+
+struct ActiveQuerySelection<'a> {
+    match_expr: &'a str,
+    ranking: RankingMode,
+    relaxed_applied: bool,
+    total_unique_messages: u64,
+    by_month: BTreeMap<String, u64>,
+}
+
+fn validate_half_life_ms(ranking: RankingMode) -> Result<Option<f64>, SearchError> {
+    match ranking {
+        RankingMode::StrictBm25 => Ok(None),
+        RankingMode::RecencyWeightedBm25 { half_life_days, .. } => {
+            let ms = half_life_days * MILLIS_PER_DAY;
+            if !half_life_days.is_finite() || half_life_days <= 0.0 || !ms.is_finite() || ms <= 0.0
+            {
+                return Err(SearchError::InvalidQuery(
+                    "half_life_days must be finite and positive".to_owned(),
+                ));
+            }
+            Ok(Some(ms))
+        }
+    }
+}
+
+fn resolve_active_query<'a>(
+    tx: &Connection,
+    req: &SearchQueryRequest,
+    compiled: &'a super::query::CompiledQuery,
+    scope_sql: &ScopeSql,
+    interrupt: Option<&InterruptCondition>,
+) -> Result<ActiveQuerySelection<'a>, SearchError> {
+    match req.policy {
+        QueryPolicy::RelaxedOnly => {
+            let (match_expr, is_relaxed_expr) =
+                if let Some(relaxed_match) = compiled.relaxed_match.as_deref() {
+                    (relaxed_match, true)
+                } else {
+                    (compiled.strict_match.as_str(), false)
+                };
+            let (total, by_month) = count_and_bucket(
+                tx,
+                match_expr,
+                scope_sql,
+                req.include_month_buckets,
+                interrupt,
+            )?;
+            Ok(ActiveQuerySelection {
+                match_expr,
+                ranking: RankingMode::StrictBm25,
+                relaxed_applied: is_relaxed_expr && total > 0,
+                total_unique_messages: total,
+                by_month,
+            })
+        }
+        QueryPolicy::Strict | QueryPolicy::Relaxed => {
+            let (strict_total, strict_months) = count_and_bucket(
+                tx,
+                &compiled.strict_match,
+                scope_sql,
+                req.include_month_buckets,
+                interrupt,
+            )?;
+            if strict_total == 0
+                && req.offset == 0
+                && req.policy == QueryPolicy::Relaxed
+                && let Some(relaxed_match) = compiled.relaxed_match.as_deref()
+            {
+                let (relaxed_total, relaxed_months) = count_and_bucket(
+                    tx,
+                    relaxed_match,
+                    scope_sql,
+                    req.include_month_buckets,
+                    interrupt,
+                )?;
+                Ok(ActiveQuerySelection {
+                    match_expr: relaxed_match,
+                    ranking: RankingMode::StrictBm25,
+                    relaxed_applied: relaxed_total > 0,
+                    total_unique_messages: relaxed_total,
+                    by_month: relaxed_months,
+                })
+            } else {
+                Ok(ActiveQuerySelection {
+                    match_expr: compiled.strict_match.as_str(),
+                    ranking: req.ranking,
+                    relaxed_applied: false,
+                    total_unique_messages: strict_total,
+                    by_month: strict_months,
+                })
+            }
+        }
     }
 }
 
@@ -1175,9 +1758,16 @@ fn count_and_bucket(
     match_expr: &str,
     scope: &ScopeSql,
     include_month_buckets: bool,
+    interrupt: Option<&InterruptCondition>,
 ) -> Result<(u64, BTreeMap<String, u64>), SearchError> {
+    if let Some(cond) = interrupt {
+        cond.check()?;
+    }
     let total = count_distinct_messages(conn, match_expr, scope)?;
     let by_month = if include_month_buckets && total > 0 {
+        if let Some(cond) = interrupt {
+            cond.check()?;
+        }
         bucket_by_month(conn, match_expr, scope)?
     } else {
         BTreeMap::new()
@@ -1269,6 +1859,238 @@ fn bucket_by_month(
         buckets.insert(month, to_u64(count, "month bucket count")?);
     }
     Ok(buckets)
+}
+
+fn empty_precheck_terms(terms: &[String]) -> BTreeMap<String, PrecheckTermMatch> {
+    let mut results = BTreeMap::new();
+    for term in terms {
+        results
+            .entry(term.clone())
+            .or_insert_with(|| PrecheckTermMatch::Matches {
+                message_count: 0,
+                candidates: Vec::new(),
+            });
+    }
+    results
+}
+
+fn run_precheck_queries(
+    tx: &Connection,
+    scope_clause: &ScopeSql,
+    terms: &[String],
+    rare_max_messages: usize,
+    fetch_limit_i64: i64,
+    interrupt: Option<&InterruptCondition>,
+) -> Result<BTreeMap<String, PrecheckTermMatch>, SearchError> {
+    let cte_header = if scope_clause.cte_prefix.is_empty() {
+        String::new()
+    } else {
+        format!("WITH {} ", scope_clause.cte_prefix)
+    };
+    let match_p = scope_clause.params.len() + 1;
+    let limit_p = scope_clause.params.len() + 2;
+    let df_join_sql = scope_clause.join_sql.strip_prefix("JOIN ").map_or_else(
+        || scope_clause.join_sql.clone(),
+        |rest| format!("CROSS JOIN {rest}"),
+    );
+    let df_sql = format!(
+        "{cte_header}SELECT DISTINCT d.session_id, d.source_conversation_id, d.entry_id
+         FROM documents_fts
+         CROSS JOIN documents d ON d.rowid = documents_fts.rowid
+         {df_join_sql}
+         WHERE documents_fts MATCH ?{match_p}
+           AND NOT EXISTS (SELECT 1 FROM deleted_sessions ds WHERE ds.session_id = d.session_id)
+           {where_sql}
+         LIMIT ?{limit_p}",
+        where_sql = scope_clause.where_sql,
+    );
+    let mut df_stmt = tx
+        .prepare(&df_sql)
+        .map_err(|error| map_sqlite_error(&error, "prepare precheck df probe"))?;
+    let mut df_params = scope_clause.params.clone();
+    let phrase_idx = df_params.len();
+    df_params.push(Value::Null);
+    df_params.push(Value::Integer(fetch_limit_i64));
+
+    let mut results = BTreeMap::new();
+    for term in terms {
+        if let Some(cond) = interrupt {
+            cond.check()?;
+        }
+        if results.contains_key(term) {
+            continue;
+        }
+        let Some(phrase) = compile_single_term(term)? else {
+            results.insert(
+                term.clone(),
+                PrecheckTermMatch::Matches {
+                    message_count: 0,
+                    candidates: Vec::new(),
+                },
+            );
+            continue;
+        };
+        df_params[phrase_idx] = Value::Text(phrase.clone());
+        let keys = probe_precheck_keys(&mut df_stmt, &df_params)?;
+        let entry = if keys.len() > rare_max_messages {
+            PrecheckTermMatch::TooFrequent
+        } else if keys.is_empty() {
+            PrecheckTermMatch::Matches {
+                message_count: 0,
+                candidates: Vec::new(),
+            }
+        } else {
+            let candidates = fetch_precheck_candidates_for_keys(tx, &phrase, &keys)?;
+            PrecheckTermMatch::Matches {
+                message_count: candidates.len(),
+                candidates,
+            }
+        };
+        results.insert(term.clone(), entry);
+    }
+    Ok(results)
+}
+
+fn probe_precheck_keys(
+    stmt: &mut rusqlite::Statement<'_>,
+    params: &[Value],
+) -> Result<Vec<(String, String, i64)>, SearchError> {
+    let rows = stmt
+        .query_map(params_from_iter(params.iter()), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(|error| map_sqlite_error(&error, "execute precheck df probe"))?;
+    let mut keys = Vec::new();
+    for row in rows {
+        keys.push(row.map_err(|error| map_sqlite_error(&error, "read precheck df key"))?);
+    }
+    Ok(keys)
+}
+
+fn build_precheck_candidates_query(
+    keys: &[(String, String, i64)],
+    match_expr: &str,
+    start_marker: &str,
+    end_marker: &str,
+) -> (String, Vec<Value>) {
+    let mut params = Vec::with_capacity(keys.len() * 3 + 3);
+    let mut values_sql = String::new();
+    for (idx, (session_id, conv_id, entry_id)) in keys.iter().enumerate() {
+        if idx > 0 {
+            values_sql.push_str(", ");
+        }
+        let s_p = push_param(&mut params, Value::Text(session_id.clone()));
+        let c_p = push_param(&mut params, Value::Text(conv_id.clone()));
+        let e_p = push_param(&mut params, Value::Integer(*entry_id));
+        let _ = write!(values_sql, "({s_p}, {c_p}, {e_p})");
+    }
+    let match_p = push_param(&mut params, Value::Text(match_expr.to_owned()));
+    let start_p = push_param(&mut params, Value::Text(start_marker.to_owned()));
+    let end_p = push_param(&mut params, Value::Text(end_marker.to_owned()));
+    let sql = format!(
+        "WITH target_msgs(session_id, source_conversation_id, entry_id) AS (VALUES {values_sql}),
+        scoped_matches AS (
+            SELECT
+                d.rowid AS doc_rowid,
+                d.session_id,
+                d.source_conversation_id,
+                d.entry_id,
+                d.message_ordinal,
+                d.message_id,
+                d.committed_at_ms,
+                d.role,
+                d.part_index,
+                d.tool_name,
+                bm25(documents_fts) AS rank_score,
+                highlight(documents_fts, 0, {start_p}, {end_p}) AS marked_text
+            FROM documents_fts
+            CROSS JOIN documents d ON d.rowid = documents_fts.rowid
+            WHERE documents_fts MATCH {match_p}
+              AND (d.session_id, d.source_conversation_id, d.entry_id) IN (
+                  SELECT session_id, source_conversation_id, entry_id FROM target_msgs
+              )
+        ),
+        deduped AS (
+            SELECT *,
+                ROW_NUMBER() OVER (
+                    PARTITION BY session_id, source_conversation_id, entry_id
+                    ORDER BY rank_score ASC, part_index ASC, doc_rowid ASC
+                ) AS rn
+            FROM scoped_matches
+        )
+        SELECT
+            committed_at_ms, message_id, source_conversation_id,
+            message_ordinal, role, tool_name, marked_text
+        FROM deduped
+        WHERE rn = 1
+        ORDER BY rank_score ASC, committed_at_ms DESC, message_ordinal DESC, session_id ASC, source_conversation_id ASC, entry_id ASC"
+    );
+    (sql, params)
+}
+
+fn fetch_precheck_candidates_for_keys(
+    conn: &Connection,
+    match_expr: &str,
+    keys: &[(String, String, i64)],
+) -> Result<Vec<PrecheckCandidateRow>, SearchError> {
+    let nonce = Uuid::new_v4().simple();
+    let start_marker = format!("{HIGHLIGHT_START_SENTINEL}{nonce}{HIGHLIGHT_END_SENTINEL}");
+    let end_marker = format!("{HIGHLIGHT_END_SENTINEL}{nonce}{HIGHLIGHT_START_SENTINEL}");
+    let (sql, params) =
+        build_precheck_candidates_query(keys, match_expr, &start_marker, &end_marker);
+
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|error| map_sqlite_error(&error, "prepare precheck query"))?;
+    let rows = stmt
+        .query_map(params_from_iter(params), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })
+        .map_err(|error| map_sqlite_error(&error, "execute precheck query"))?;
+
+    let mut candidates = Vec::new();
+    for row in rows {
+        let (
+            committed_at_ms,
+            message_id,
+            source_conversation_id,
+            ordinal,
+            role_raw,
+            tool_name,
+            marked_text,
+        ) = row.map_err(|error| map_sqlite_error(&error, "read precheck candidate row"))?;
+        let role = SearchMessageRole::parse(&role_raw)
+            .ok_or_else(|| SearchError::IndexCorrupt(format!("invalid role `{role_raw}`")))?;
+        let excerpt_text = build_plain_excerpt(
+            &marked_text,
+            &start_marker,
+            &end_marker,
+            DEFAULT_EXCERPT_MAX_CHARS,
+        )
+        .text;
+        candidates.push(PrecheckCandidateRow {
+            committed_at_ms,
+            message_id: MessageId::new(message_id),
+            source_conversation_id: ConversationId::new(source_conversation_id),
+            message_ordinal: to_u64(ordinal, "precheck message_ordinal")?,
+            role,
+            tool_name,
+            excerpt_text,
+        });
+    }
+    Ok(candidates)
 }
 
 fn fetch_page_hits(
@@ -2086,6 +2908,7 @@ fn ensure_private_file(path: &Path) -> Result<(), SearchError> {
 
 fn map_sqlite_error(error: &rusqlite::Error, context: &str) -> SearchError {
     match error.sqlite_error_code() {
+        Some(ErrorCode::OperationInterrupted) => SearchError::Cancelled,
         Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
             SearchError::IndexCorrupt(format!("{context}: {error}"))
         }

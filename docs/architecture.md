@@ -7950,3 +7950,35 @@ the file identity changes.
 canonical records, projections, request snapshots, and ArtifactStore bytes. It
 excludes `<runtime_root>/search/index.sqlite` and its `-wal` and `-shm`
 sidecars.
+
+## Conversation recall after compaction (#763)
+
+M2 builds on the M1 search index and bounded history reads across four layers.
+
+- `crates/rustx-durable` owns lineage scope clipping
+  (`ConversationHistoryScope::clip_readable_end_ordinal`), ordinal resolution
+  (`CanonicalStore::resolve_history_ordinals`), and `VerifiedPrefixCoverage`
+  proof sealing.
+- `src/runtime/recall.rs` defines `ConversationSearchBackend`,
+  `ConversationRecallExecutionContext`, `TurnHistoryExclusion`, and
+  `PrecheckTermsRequest`. It keeps `rusqlite` and `ConversationSearchIndex`
+  types out of `tools`, `context`, and `agent`.
+- `src/local_runtime/search/backend.rs` provides `SessionSearchBackend`, which
+  fixes `session_id` internally and bridges `CancellationSignal` to
+  `CancellationToken` so SQLite `InterruptHandle` aborts cancelled searches and
+  prechecks.
+- `src/tools/native/` implements `conversation_read` and `conversation_search`.
+  `src/context/summary_content.rs`, `src/context/chunks.rs`, and
+  `src/context/compaction.rs` own provenance-validated compaction
+  `retrieval_cues`. `src/context/recall.rs` owns Strategy B prechecks.
+
+`SessionRuntimeManager` binds one `SessionSearchBackend` per loaded Session
+runtime through `ToolRuntime::bind_conversation_search`. `AgentExecution`
+attaches per-invocation `ConversationRecallExecutionContext` when executing
+tools, computes `history_guidance_for_tools` for prompt and cue guidance, and
+runs `refresh_recall_pointers` off the async executor via `spawn_blocking`.
+Recall pointers ride exclusively in
+`RequestOnlyModelContext::RuntimeFeedback`, leaving `effective_system_prompt`
+and canonical history untouched. See
+[scoped conversation recall tools](conversation-reading.md#scoped-conversation-recall-tools-763)
+for tool modes, limits, cue validation, and Strategy B thresholds.

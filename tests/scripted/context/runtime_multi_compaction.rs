@@ -183,7 +183,8 @@ fn summary_turn(value: &str) -> Vec<FakeStep> {
             "progress": {"done": [], "in_progress": [], "blocked": []},
             "key_decisions": [],
             "next_steps": [],
-            "critical_context": []
+            "critical_context": [],
+            "retrieval_cues": []
         })
         .to_string(),
     )
