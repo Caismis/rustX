@@ -250,7 +250,7 @@ if __name__ == "__main__":
     )
     focused = {
         "scan", "bootstrap", "schema", "preflight", "failure", "promotion",
-        "named-target", "recovery", "reminders", "image",
+        "named-target", "recovery", "reminders", "image", "redirects",
     }
     for case in [*sorted(HISTORY_ONLY | focused), "resume", "archived"]:
         subprocess.run([sys.executable, "-B", HERE / case / "replay.py"], cwd=ROOT, check=True)

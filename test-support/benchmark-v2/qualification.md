@@ -2,7 +2,7 @@
 
 Track 1 cannot reach the registered minimum. Of the 24 [registered candidates](public.tsv), 18 qualified and six are excluded. No candidate remains untested. The [registration](README.md#public-selection) requires 20 scorable families and prohibits replacing cases based on outcomes. Revisit an exclusion only with evidence of the registered violation.
 
-Track 2 has 13 qualified candidates and four exclusions. The minimum is 15 scorable families. Each candidate with a port ran twice in each of four cells. External witnesses give neither suite detection credit.
+Track 2 also cannot reach its minimum. Of the 20 registered branch fixes, 14 qualified and six are excluded. The minimum is 15 scorable families. Each candidate with a port ran twice in each of four cells. External witnesses give neither suite detection credit.
 
 | Track | Case | Observed failure | Evidence |
 | --- | --- | --- | --- |
@@ -29,6 +29,7 @@ Track 2 has 13 qualified candidates and four exclusions. The minimum is 15 scora
 | 2 | #545 `failure` | Cancellation masks a failed SQLite tool-result commit. | [Batch results](failure/runs.jsonl) |
 | 2 | #545 `preflight` | A rejected call forces an independent tool to wait for a parked sibling. | [Completion order](preflight/runs.jsonl) |
 | 2 | #625 `scan` | A new read submitted during reply publication runs on the backup despite a completed primary read. | [Worker observations](scan/runs.jsonl) |
+| 2 | #545 `redirects` | A Bash command that reads `/dev/tcp` or `/dev/udp` through an argument or an input redirect is classified read-only. | [Socket paths](redirects/runs.jsonl) |
 | 2 | #609 `lock` | Cancellation loses a parked attempt after a panic. | [Runtime replay](ownership/README.md) |
 | 2 | #609 `reconcile` | A stale ownerless probe retires a live scheduled claim. | [Runtime replay](ownership/README.md) |
 | 2 | #609 `compaction` | Admission remains busy after the waiter observes the join. | [Runtime replay](ownership/README.md) |
@@ -56,6 +57,10 @@ Track 2 has 13 qualified candidates and four exclusions. The minimum is 15 scora
 
 **Historical only.** For [#545 truncation](truncation/runs.jsonl), both runs on `24e3057aa` built a prompt with `界` at byte 8,188, then panicked at the 8,192-byte cut when the character began at byte 8,191. Both runs on `8d3bcb7a5` completed both prompts. [The later redesign](https://github.com/Caismis/rustX/commit/90f820660) rejects oversize arguments before constructing the prompt. Restoring the old truncation would also change the contract for incomplete arguments. This candidate has no comparable fault port. It remains outside both scores.
 
+**No comparable port.** For [#545 separators](separators/runs.jsonl), both runs on `4ef58c883` classified `pwd` followed by `rm -rf /` after a newline, a carriage return and newline, or `&` as read-only. Both runs on `819e220d4` classified all three as not read-only. The affected checker split the command on whitespace, so the destructive tail became arguments of `pwd`. [The parser-based walker](https://github.com/Caismis/rustX/blob/4866c45d9/src/runtime/permission/bash/parse.rs#L75-L110) on `4866c45d9` separates commands while parsing and still rejects [the same commands](https://github.com/Caismis/rustX/blob/4866c45d9/src/runtime/permission/bash/mod.rs#L260-L263). A fault there would be a new walker bug, so this result stays historical.
+
+The [#545 binding witness](binding/witness.rs) authorizes a Plan mode Write to `PLAN.md`, then replaces it with a symlink to an existing outside file before the executor starts. Both runs on `fa517ba2a` wrote the outside file. Both runs on `7a64c1764` refused the write and left it untouched, and an unswapped control wrote `PLAN.md` on every run. [Later work](https://github.com/Caismis/rustX/commit/e5adb95e7) moved preparation to the Execution Client. [The port](https://github.com/Caismis/rustX/blob/4866c45d9/crates/confined-fs/src/mutation.rs#L265-L330) opens the file under a held parent directory without following symlinks, so it never writes through a link. Restoring the old resolution would change the contract, so [this result](binding/runs.jsonl) stays historical. The [pilot](binding/pilot.jsonl) used a conversation ID that the shared fixture rejects, and all four commands failed before the swap.
+
 ## Reproduction
 
 Use a full checkout on Linux with Rust 1.98.1 and 1.100.0, GNU time, timeout, Node 24 and Corepack with pnpm 11.13.1. The Web replay uses offline frozen installs. Populate the pnpm store for `web-console`, `tui` and `protocol/app-server` at the revisions in [inputs](web/results/inputs.json) and install the native Host build prerequisites. Run from the repository root.
@@ -80,6 +85,9 @@ python3 -B "$v/transfer/replay.py" "$out/transfer"
 python3 -B "$v/failure/replay.py" "$out/failure"
 python3 -B "$v/promotion/replay.py" "$out/promotion"
 python3 -B "$v/image/replay.py" "$out/image"
+python3 -B "$v/redirects/replay.py" "$out/redirects"
+python3 -B "$v/separators/replay.py" "$out/separators"
+python3 -B "$v/binding/replay.py" "$out/binding"
 CARGO_BUILD_JOBS=3 python3 -B "$v/checkpoint/run.py" "$out/checkpoint"
 mkdir "$out/watch"
 python3 -B "$v/watch/run.py" "$out/watch"
@@ -116,6 +124,8 @@ The [recovery replay](recovery/replay.py) interrupts a native parent after child
 The [reminder witness](reminders/witness.rs) checks the first model request and the committed history. A consumed reminder must appear in neither place. The [pilot](reminders/pilot.jsonl) shared a Cargo target with the named Agent build. Both port commands selected zero tests, so the entire pilot is excluded. The final run used a dedicated target. The shared Rust runner now locks its target across all cells. Use separate `CARGO_TARGET_DIR` directories for concurrent builds.
 
 The [image witness](image/witness.rs) seeds eight requests that each freeze the same 50 PNGs, completes one live turn and reattaches a client to the running Host. The [fixture](image/fixture.patch) exposes the Host test driver to the witness on every revision and leaves production code unchanged. Each run first reattaches with 8-pixel images as a control. With 435-pixel images both affected runs and both fault runs failed with `checkpoint auxiliary audit deadline exhausted`, while the reference and clean runs reattached in about 10 seconds. The [fault port](image/fault.patch) applies the exact reverse of the #742 commit for 14 durable store and projection files on `4866c45d9`. The result depends on a deadline, so a slower host could change it. The [store-only pilot](image/pilot.rs) reopened SQLite and built a fresh checkpoint without the live audit deadline. All [12 pilot commands](image/pilot.jsonl) passed, so the pilot does not exercise reconnect and gives no qualification credit.
+
+The [redirect witness](redirects/witness.rs) classifies three commands that open Bash socket paths, as an argument or as an input redirect, against a read-only control and an output redirect control. Both affected runs and both fault runs classified all three socket commands as read-only. The reference and clean runs classified them as not read-only. The [fault port](redirects/fault.patch) removes the socket path checks in [the redirect rule](https://github.com/Caismis/rustX/blob/4866c45d9/src/runtime/permission/bash/io.rs#L75-L77) and [the argument rule](https://github.com/Caismis/rustX/blob/4866c45d9/src/runtime/permission/bash/policy.rs#L24) on `4866c45d9`. The fix also rejected every input redirect, but [the port accepts `cat < README.md`](https://github.com/Caismis/rustX/blob/4866c45d9/src/runtime/permission/bash/mod.rs#L339-L345), so the witness omits file input redirects.
 
 The [named Agent witness](named-target/witness.rs) switches a single explicit Deny between two profiles. In both directions the selected profile keeps Deny. Only its sibling changes from Deny to Default after the fix. The history and port fixtures account for the change from `agent` to `profile` in the invocation. The witness checks the resulting decision.
 

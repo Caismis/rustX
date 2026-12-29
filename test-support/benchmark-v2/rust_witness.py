@@ -15,8 +15,12 @@ from pathlib import Path
 from ownership.run import lean
 
 HERE = Path(__file__).resolve().parent
-HISTORY_ONLY = {"truncation", "output", "schedule-read", "transfer"}
+HISTORY_ONLY = {"truncation", "output", "schedule-read", "transfer", "separators", "binding"}
 PORT = "4866c45d9e26d769e00d88c6209aa8dd865e6d86"
+
+
+def located(source, rev):
+    return source[rev == PORT] if isinstance(source, tuple) else source
 
 
 def digest(content):
@@ -85,6 +89,21 @@ def observe(case, side, log, status, test):
         assert "SIBLING rejected=false dispatched_before_release=1 final=complete" in log
         expected = 0 if faulty else 1
         assert f"SIBLING rejected=true dispatched_before_release={expected} final=complete" in log
+    elif case == "separators":
+        assert 'SEPARATOR command="pwd" readonly=true' in log
+        assert 'SEPARATOR command="true && rm -rf /" readonly=false' in log
+        for command in (r"pwd\nrm -rf /", r"pwd\r\nrm -rf /", "pwd & rm -rf /"):
+            assert f'SEPARATOR command="{command}" readonly={str(faulty).lower()}' in log
+    elif case == "redirects":
+        assert 'REDIRECT command="cat README.md" readonly=true' in log
+        assert 'REDIRECT command="echo hi > file" readonly=false' in log
+        for command in ("cat /dev/tcp/127.0.0.1/80", "head /dev/udp/127.0.0.1/53", "cat < /dev/tcp/127.0.0.1/80"):
+            assert f'REDIRECT command="{command}" readonly={str(faulty).lower()}' in log
+    elif case == "binding":
+        assert 'BINDING swapped=false status=success outside=untouched plan="binding plan\\n"' in log
+        expected = "success outside=written" if faulty else "failed outside=untouched"
+        assert f"BINDING swapped=true status={expected} plan=symlink" in log
+        assert ("authorized PLAN.md write reached another file" in log) == faulty
     elif case == "scan":
         assert "SCAN idle=primary" in log
         assert ("SCAN publication=backup" if faulty else "SCAN publication=primary") in log
@@ -140,7 +159,7 @@ def run(case, source, test):
         assert entry.get("patch") == (
             digest((HERE / case / "fault.patch").read_bytes()) if side == "fault" else None
         )
-        for path in ("Cargo.lock", source):
+        for path in ("Cargo.lock", located(source, rev)):
             assert digest(subprocess.check_output(["git", "show", f"{rev}:{path}"])) == entry[path]
         fixture = history_fixture(case, rev)
         assert entry.get("fixture") == (digest(fixture.read_bytes()) if fixture else None)
@@ -192,7 +211,7 @@ def run_cells(out, arms, witness, source, test, case, target):
         with subprocess.Popen(["git", "archive", rev], stdout=subprocess.PIPE) as archive:
             subprocess.run(["tar", "-xm", "-C", src], stdin=archive.stdout, check=True)
             assert archive.wait() == 0
-        meta = {path: digest((src / path).read_bytes()) for path in ("Cargo.lock", source)}
+        meta = {path: digest((src / path).read_bytes()) for path in ("Cargo.lock", located(source, rev))}
         if fixture := history_fixture(case, rev):
             subprocess.run(["git", "apply", fixture], cwd=src, check=True)
             meta["fixture"] = digest(fixture.read_bytes())
@@ -201,7 +220,7 @@ def run_cells(out, arms, witness, source, test, case, target):
             subprocess.run(["git", "apply", patch], cwd=src, check=True)
             meta["patch"] = digest(patch.read_bytes())
         lean(src)
-        path = src / source
+        path = src / located(source, rev)
         if case == "promotion":
             from promotion.replay import prepare
 
