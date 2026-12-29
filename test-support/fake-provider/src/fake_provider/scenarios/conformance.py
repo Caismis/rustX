@@ -837,6 +837,286 @@ def chunked_compaction() -> AdaptiveScenario:
     return AdaptiveScenario("chunked_compaction", select, ("first-prompt-summary",))
 
 
+def _recall_summary_json(message_ref: str) -> str:
+    """Summary omitting the literal error code from prose while emitting a cue."""
+    return json.dumps({
+        "goal": "Investigate and fix the checkpoint failure in wal_sync.rs.",
+        "constraints_and_preferences": [],
+        "progress": {"done": ["Located the failing helper in wal_sync.rs."], "in_progress": [], "blocked": []},
+        "key_decisions": [],
+        "next_steps": ["Recover the exact diagnostic code before optimizing the helper."],
+        "critical_context": ["The failing helper is recover_existing in wal_sync.rs."],
+        "retrieval_cues": [{
+            "topic": "WAL checkpoint failure",
+            "keywords": [
+                RECALL_ERROR_CODE,
+                "wal_sync.rs",
+                "recover_existing",
+            ],
+            "message_refs": [message_ref],
+        }],
+    }, separators=(",", ":"))
+
+
+RECALL_ERROR_CODE = "ERR_WAL_CHECKPOINT_9042"
+RECALL_IMPLICIT_PROMPT = "optimize recover_existing"
+RECALL_FALLBACK_PROMPT = "Please check what we discussed before."
+RECALL_CODE_MODE_PROMPT = "optimize recover_existing current_turn_secret_763"
+RECALL_OTHER_SESSION_MARKER = "OTHER_SESSION_SECRET_9999"
+
+
+def _extract_chunk_ref(body_text: str, marker: str) -> str:
+    import re
+    decoded = body_text.replace("\\n", "\n")
+    match = re.search(rf"\[#(\d+) [^\]]+\]:[^\n]*{re.escape(marker)}", decoded)
+    if not match:
+        raise ValueError(f"missing canonical [#N] tag for {marker!r}")
+    return f"#{match.group(1)}"
+
+
+def _extract_pointer_id(text: str) -> str:
+    import re
+    block = re.search(r"<conversation-recall-pointers>.*?</conversation-recall-pointers>", text, re.S)
+    if not block:
+        raise ValueError("missing <conversation-recall-pointers> block")
+    match = re.search(r"- \[(msg_[0-9a-f-]+) \| ord \d+", block.group(0))
+    if not match:
+        raise ValueError("missing message id inside <conversation-recall-pointers>")
+    return match.group(1)
+
+
+def _extract_cue_ref_id(text: str) -> str:
+    import re
+    match = re.search(r"## Retrieval Cues.*?\| refs: (msg_[0-9a-f-]+)", text, re.S)
+    if not match:
+        raise ValueError("missing validated message ref inside ## Retrieval Cues")
+    return match.group(1)
+
+
+def _assert_system_excludes(request_json: dict | None, needle: str) -> None:
+    if request_json is None:
+        raise ValueError("missing request JSON")
+    for message in request_json.get("messages", []):
+        if message.get("role") == "system" and needle in json.dumps(message.get("content", "")):
+            raise ValueError(f"system prompt unexpectedly contained {needle!r}")
+
+
+def _tool_output_by_call_id(request_json: dict | None, call_id: str) -> str:
+    if request_json is None:
+        raise ValueError("missing request JSON")
+    for message in request_json.get("messages", []):
+        if message.get("role") == "tool" and message.get("tool_call_id") == call_id:
+            return str(message.get("content", ""))
+    raise ValueError(f"missing tool output for {call_id!r}")
+
+
+def _parse_codemode_json(output: str) -> dict:
+    marker = "Output:\n"
+    if marker not in output:
+        raise ValueError(f"codemode did not complete with Output section: {output!r}")
+    return json.loads(output.split(marker, 1)[1].strip())
+
+
+def _conversation_recall_summary_step(current) -> Step:
+    chunk_ref = _extract_chunk_ref(current.body_text, RECALL_ERROR_CODE)
+    return Step(
+        Expect(
+            protocol=OPENAI_CHAT_COMPLETIONS,
+            model=SUMMARY_MODEL,
+            no_direct_tools=True,
+            body_contains=(SUMMARY_INSTRUCTION, RECALL_ERROR_CODE, "wal_sync.rs"),
+            body_excludes=("retained-tail",),
+        ),
+        Stream(Text(_recall_summary_json(chunk_ref)), Finish("stop")),
+    )
+
+
+def _make_conversation_recall_scenario(name: str, with_pointers: bool) -> AdaptiveScenario:
+    def select(requests):
+        current = requests[-1]
+        if len(requests) == 1:
+            return _conversation_recall_summary_step(current), False
+        if len(requests) == 2:
+            _assert_system_excludes(current.json, "<conversation-recall-pointers>")
+            decoded = current.body_text.replace("\\n", "\n")
+            cue_ref = _extract_cue_ref_id(decoded)
+            if with_pointers:
+                pointer_id = _extract_pointer_id(decoded)
+                if pointer_id != cue_ref:
+                    raise ValueError(f"pointer {pointer_id!r} != cue ref {cue_ref!r}")
+                target_id = pointer_id
+                prompt = RECALL_IMPLICIT_PROMPT
+                contains = (
+                    "<conversation-recall-pointers>",
+                    "tools.conversation_read",
+                    "tools.conversation_search",
+                    "## Retrieval Cues",
+                    "recover_existing",
+                    prompt,
+                )
+                excludes = ('"name":"conversation_read"', '"name":"conversation_search"')
+            else:
+                target_id = cue_ref
+                prompt = RECALL_FALLBACK_PROMPT
+                contains = ("## Retrieval Cues", "refs: ", prompt)
+                excludes = (
+                    "<conversation-recall-pointers>",
+                    '"name":"conversation_read"',
+                    '"name":"conversation_search"',
+                )
+            js_code = (
+                f'const found = await tools.conversation_search({{query: "{RECALL_ERROR_CODE}"}});'
+                f'const readHit = await tools.conversation_read({{mode: "items", message_ids: ["{target_id}"]}});'
+                'return {'
+                'foundTotal: found.total,'
+                'foundId: found.hits[0].message_id,'
+                'foundSource: found.hits[0].source_conversation_id,'
+                'readContent: readHit.messages[0].content,'
+                'readSource: readHit.messages[0].source_conversation_id,'
+                '};'
+            )
+            return Step(
+                Expect(
+                    protocol=OPENAI_CHAT_COMPLETIONS,
+                    model=CHAT_MODEL,
+                    tools_include=("tool_search", "codemode"),
+                    body_contains=contains,
+                    body_excludes=excludes,
+                ),
+                Stream(
+                    ToolCall("call-recall-codemode", "codemode", json.dumps({"code": js_code})),
+                    Finish("tool_calls"),
+                ),
+            ), False
+        if len(requests) == 3:
+            output = _tool_output_by_call_id(current.json, "call-recall-codemode")
+            parsed = _parse_codemode_json(output)
+            if (
+                parsed.get("foundTotal") != 1
+                or RECALL_ERROR_CODE not in parsed.get("readContent", "")
+                or not str(parsed.get("foundSource", "")).startswith("conv_")
+                or parsed.get("readSource") != parsed.get("foundSource")
+            ):
+                raise ValueError(f"unexpected codemode recall output: {parsed!r}")
+            text = (
+                f"Recovered {RECALL_ERROR_CODE} from wal_sync.rs."
+                if with_pointers
+                else f"Recovered {RECALL_ERROR_CODE} from wal_sync.rs via retrieval cues."
+            )
+            return Step(
+                Expect(
+                    protocol=OPENAI_CHAT_COMPLETIONS,
+                    model=CHAT_MODEL,
+                    body_contains=("call-recall-codemode", RECALL_ERROR_CODE),
+                ),
+                Stream(Text(text), Finish("stop")),
+            ), True
+        raise ValueError(f"unexpected request count {len(requests)} in {name}")
+
+    return AdaptiveScenario(name, select)
+
+
+def conversation_recall_with_pointers() -> AdaptiveScenario:
+    return _make_conversation_recall_scenario("conversation_recall_with_pointers", True)
+
+
+def conversation_recall_cue_fallback() -> AdaptiveScenario:
+    return _make_conversation_recall_scenario("conversation_recall_cue_fallback", False)
+
+
+def conversation_recall_code_mode() -> AdaptiveScenario:
+    js_code = (
+        f'const found = await tools.conversation_search({{query: "{RECALL_ERROR_CODE}"}});'
+        f'const cross = await tools.conversation_search({{query: "{RECALL_OTHER_SESSION_MARKER}"}});'
+        'const selfSearch = await tools.conversation_search({query: "current_turn_secret_763", include_active: true});'
+        'const readHit = await tools.conversation_read({mode: "items", message_ids: [found.hits[0].message_id]});'
+        'const rangePage = await tools.conversation_read({mode: "range", from_ordinal: 1, limit: 20});'
+        'return {'
+        'foundTotal: found.total,'
+        'foundId: found.hits[0].message_id,'
+        'foundSource: found.hits[0].source_conversation_id,'
+        'crossTotal: cross.total,'
+        'selfTotal: selfSearch.total,'
+        'readContent: readHit.messages[0].content,'
+        'readSource: readHit.messages[0].source_conversation_id,'
+        'rangeHasCurrent: JSON.stringify(rangePage).includes("current_turn_secret_763"),'
+        'rangeHasOther: JSON.stringify(rangePage).includes("' + RECALL_OTHER_SESSION_MARKER + '"),'
+        '};'
+    )
+
+    def select(requests):
+        current = requests[-1]
+        if len(requests) == 1:
+            return _conversation_recall_summary_step(current), False
+        if len(requests) == 2:
+            _assert_system_excludes(current.json, "<conversation-recall-pointers>")
+            decoded = current.body_text.replace("\\n", "\n")
+            _extract_pointer_id(decoded)
+            _extract_cue_ref_id(decoded)
+            return Step(
+                Expect(
+                    protocol=OPENAI_CHAT_COMPLETIONS,
+                    model=CHAT_MODEL,
+                    tools_include=("tool_search", "codemode"),
+                    body_contains=(
+                        "<conversation-recall-pointers>",
+                        "tools.conversation_read",
+                        "tools.conversation_search",
+                        "codemode",
+                        RECALL_CODE_MODE_PROMPT,
+                    ),
+                    body_excludes=(
+                        '"name":"conversation_read"',
+                        '"name":"conversation_search"',
+                    ),
+                ),
+                Stream(
+                    ToolCall("call-tool-search", "tool_search", json.dumps({"query": "conversation"})),
+                    Finish("tool_calls"),
+                ),
+            ), False
+        if len(requests) == 3:
+            search_result = _tool_output_by_call_id(current.json, "call-tool-search")
+            if "conversation_read" not in search_result or "conversation_search" not in search_result:
+                raise ValueError(f"tool_search missing recall tools: {search_result!r}")
+            return Step(
+                Expect(
+                    protocol=OPENAI_CHAT_COMPLETIONS,
+                    model=CHAT_MODEL,
+                    tools_include=("tool_search", "codemode"),
+                ),
+                Stream(
+                    ToolCall("call-codemode", "codemode", json.dumps({"code": js_code})),
+                    Finish("tool_calls"),
+                ),
+            ), False
+        if len(requests) == 4:
+            output = _tool_output_by_call_id(current.json, "call-codemode")
+            parsed = _parse_codemode_json(output)
+            if (
+                parsed.get("foundTotal") != 1
+                or parsed.get("crossTotal") != 0
+                or parsed.get("selfTotal") != 0
+                or parsed.get("rangeHasCurrent") is not False
+                or parsed.get("rangeHasOther") is not False
+                or RECALL_ERROR_CODE not in parsed.get("readContent", "")
+                or not str(parsed.get("foundSource", "")).startswith("conv_")
+                or parsed.get("readSource") != parsed.get("foundSource")
+            ):
+                raise ValueError(f"unexpected codemode recall output: {parsed!r}")
+            return Step(
+                Expect(
+                    protocol=OPENAI_CHAT_COMPLETIONS,
+                    model=CHAT_MODEL,
+                    body_contains=("call-codemode", RECALL_ERROR_CODE),
+                ),
+                Stream(Text(f"Code Mode recovered {RECALL_ERROR_CODE} from wal_sync.rs."), Finish("stop")),
+            ), True
+        raise ValueError(f"unexpected request count {len(requests)} in conversation_recall_code_mode")
+
+    return AdaptiveScenario("conversation_recall_code_mode", select)
+
+
 def frozen_attempt_model() -> Scenario:
     """The immutable attempt model snapshot, observed from outside rustX.
 
@@ -1028,5 +1308,8 @@ SCENARIOS = {
     "compaction_transient_summary": compaction_transient_summary,
     "compaction_twice_session_summary": compaction_twice_session_summary,
     "compaction_twice_explicit_summary": compaction_twice_explicit_summary,
+    "conversation_recall_with_pointers": conversation_recall_with_pointers,
+    "conversation_recall_cue_fallback": conversation_recall_cue_fallback,
+    "conversation_recall_code_mode": conversation_recall_code_mode,
     "frozen_attempt_model": frozen_attempt_model,
 }
