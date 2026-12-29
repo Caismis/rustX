@@ -1,0 +1,257 @@
+{
+ "manifest": "627a6077be644078ebe5b028be4ed9f961345b57dfb9443d7930c7f1eccc7f1f",
+ "runner": "e7a39849751b808f6792fc870a4955b839627789fccadd53f0e83472abb21e4a",
+ "witness": "32294ed552054613384b46dcbf36318b87c624142f098bc65a91c96f135e29f3",
+ "fault": "83f2422fae666eec989eba54c2b94cfa84758c83aab2f4c6b63e545294f76b9c",
+ "fixture": "b8f4559fa3013554ec4d36ebce2227648eb8f1e0d5d3a7aff1a1c529f41b53a3",
+ "cells": {
+  "affected": {
+   "revision": "549f72d7f10eb87fdc489297486e5c7d45092b7d",
+   "lock": "89938655ecb8aadef1fdb8563f8dea4be37291f9158368f49766f531544e5dd1",
+   "tests": "324c23bb2c74aaf9c30af5c648a1f003481de809e6f8c1fba88884e9ea75e215",
+   "index": "521a101df3ad5b0491629dc1cd6d97236d7c616d84e9ec5699711a26382a34f1",
+   "runs": [
+    {
+     "id": "affected-1",
+     "command": [
+      "rustx_durable-cb005236e97e75cc",
+      "checkpoint_reopens_with_a_renderable_body",
+      "--nocapture"
+     ],
+     "exit": 101,
+     "seconds": 0.919,
+     "peakKiB": 45108,
+     "logSha256": "c12a37c6e02060ec22a77ee92bf3022762f5c0fa669de2746467ab184458bb53",
+     "diagnostics": [
+      "renderable on reopen at 13000",
+      "unreachable body on reopen at 15500",
+      "test sqlite::tests::observation_response_tests::checkpoint_reopens_with_a_renderable_body ... FAILED",
+      "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 580 filtered out; finished in 0.86s"
+     ]
+    },
+    {
+     "id": "affected-2",
+     "command": [
+      "rustx_durable-cb005236e97e75cc",
+      "checkpoint_reopens_with_a_renderable_body",
+      "--nocapture"
+     ],
+     "exit": 101,
+     "seconds": 0.518,
+     "peakKiB": 45420,
+     "logSha256": "38c63e5cfb88973667a44df7bd6d5f7fa46b8ae3997a943c553ce53d780d1c77",
+     "diagnostics": [
+      "renderable on reopen at 13000",
+      "unreachable body on reopen at 15500",
+      "test sqlite::tests::observation_response_tests::checkpoint_reopens_with_a_renderable_body ... FAILED",
+      "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 580 filtered out; finished in 0.48s"
+     ]
+    }
+   ],
+   "setup": {
+    "id": "affected-setup",
+    "command": [
+     "cargo",
+     "test",
+     "--locked",
+     "-p",
+     "rustx-durable",
+     "--lib",
+     "--no-run",
+     "--message-format=json"
+    ],
+    "exit": 0,
+    "seconds": 553.916,
+    "peakKiB": 2405224,
+    "logSha256": "52597a686e91f150ac9e8b4e2cff5d1ce87f0730b7e5d00e56e04438fe9cc506"
+   },
+   "binary": "51d3091e3866441fd2212b834b0d8c2ea0cba98f6c1317989690e6cfc90d9eea"
+  },
+  "reference": {
+   "revision": "f4f9f4b803ba3f1a0cad2ee5a6ec2b4aad7697f8",
+   "lock": "89938655ecb8aadef1fdb8563f8dea4be37291f9158368f49766f531544e5dd1",
+   "tests": "336f962c2dc32bee8b02537bf10491c9003f48c441a5fda22dc46ba0917ec5c2",
+   "index": "18dd5d8f4a67bd860684f2f859a95b916aada529bfc3ba604d2cef81d9dcef97",
+   "runs": [
+    {
+     "id": "reference-1",
+     "command": [
+      "rustx_durable-cb005236e97e75cc",
+      "checkpoint_reopens_with_a_renderable_body",
+      "--nocapture"
+     ],
+     "exit": 0,
+     "seconds": 0.217,
+     "peakKiB": 44056,
+     "logSha256": "f7e4eb09a2b07acd408ca0645544d23ef70a828df6058f97bd5852b255988296",
+     "diagnostics": [
+      "renderable on reopen at 13000",
+      "renderable on reopen at 15500",
+      "test sqlite::tests::observation_response_tests::checkpoint_reopens_with_a_renderable_body ... ok",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 582 filtered out; finished in 0.18s"
+     ]
+    },
+    {
+     "id": "reference-2",
+     "command": [
+      "rustx_durable-cb005236e97e75cc",
+      "checkpoint_reopens_with_a_renderable_body",
+      "--nocapture"
+     ],
+     "exit": 0,
+     "seconds": 0.222,
+     "peakKiB": 43592,
+     "logSha256": "331b6b70b7836563e59d061ae4a7bf3229fcdd72576ce81f1cbb03d767e9b723",
+     "diagnostics": [
+      "renderable on reopen at 13000",
+      "renderable on reopen at 15500",
+      "test sqlite::tests::observation_response_tests::checkpoint_reopens_with_a_renderable_body ... ok",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 582 filtered out; finished in 0.19s"
+     ]
+    }
+   ],
+   "setup": {
+    "id": "reference-setup",
+    "command": [
+     "cargo",
+     "test",
+     "--locked",
+     "-p",
+     "rustx-durable",
+     "--lib",
+     "--no-run",
+     "--message-format=json"
+    ],
+    "exit": 0,
+    "seconds": 139.998,
+    "peakKiB": 2376348,
+    "logSha256": "c0bd5dd92aef1e9b8282cb049501f73e9baed024c13a0fdaf6f3c0894a59c0cb"
+   },
+   "binary": "c58b10588203c55e82bc37f8a22e3a93c220804879b187194414c9480eefecb0"
+  },
+  "clean": {
+   "revision": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+   "lock": "09ffa45110bb58806218a487ca1df0a1bdc61189ff44d434a61e22bee5f06c1f",
+   "tests": "e9a846a14e3dcbb0f621f9f6a8d81cc17307984f058b41fb363fe071bfda4681",
+   "index": "12b314c286ee0aeb2612ebc1635d5121cbacde9d849f63c200f56152c65fe834",
+   "runs": [
+    {
+     "id": "clean-1",
+     "command": [
+      "rustx_durable-295c83920928f42d",
+      "checkpoint_reopens_with_a_renderable_body",
+      "--nocapture"
+     ],
+     "exit": 0,
+     "seconds": 0.225,
+     "peakKiB": 49192,
+     "logSha256": "5717db590e2c52a530d92ef8b8a7c10a0718e378f9c1d0c88d18cdb22a778ab8",
+     "diagnostics": [
+      "renderable on reopen at 13000",
+      "renderable on reopen at 15500",
+      "test sqlite::tests::observation_response_tests::checkpoint_reopens_with_a_renderable_body ... ok",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 663 filtered out; finished in 0.20s"
+     ]
+    },
+    {
+     "id": "clean-2",
+     "command": [
+      "rustx_durable-295c83920928f42d",
+      "checkpoint_reopens_with_a_renderable_body",
+      "--nocapture"
+     ],
+     "exit": 0,
+     "seconds": 0.218,
+     "peakKiB": 49444,
+     "logSha256": "4d9fc97992ce0c925127bb64e0d39487418797095fcba1b65777da64dc6a7de0",
+     "diagnostics": [
+      "renderable on reopen at 13000",
+      "renderable on reopen at 15500",
+      "test sqlite::tests::observation_response_tests::checkpoint_reopens_with_a_renderable_body ... ok",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 663 filtered out; finished in 0.17s"
+     ]
+    }
+   ],
+   "setup": {
+    "id": "clean-setup",
+    "command": [
+     "cargo",
+     "test",
+     "--locked",
+     "-p",
+     "rustx-durable",
+     "--lib",
+     "--no-run",
+     "--message-format=json"
+    ],
+    "exit": 0,
+    "seconds": 387.906,
+    "peakKiB": 2662664,
+    "logSha256": "5ae6a7c1e220e2a3cba62c616d3600bb60e26f73ce13122cc1905ee1c19039ce"
+   },
+   "binary": "7a715ca8bc52c5f6bcc9460c9ba7cb530fe390bc5a77084f33f8608b3d9418e2"
+  },
+  "fault": {
+   "revision": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+   "lock": "09ffa45110bb58806218a487ca1df0a1bdc61189ff44d434a61e22bee5f06c1f",
+   "tests": "e9a846a14e3dcbb0f621f9f6a8d81cc17307984f058b41fb363fe071bfda4681",
+   "index": "2cff00b18e864b63a0fb06e51574d746f750af97d036bc10ffbf0a6b31e1fd5d",
+   "runs": [
+    {
+     "id": "fault-1",
+     "command": [
+      "rustx_durable-295c83920928f42d",
+      "checkpoint_reopens_with_a_renderable_body",
+      "--nocapture"
+     ],
+     "exit": 101,
+     "seconds": 1.023,
+     "peakKiB": 51408,
+     "logSha256": "a14d6ecd0f1fd56ccd855edf0f5e2e8b21cd9d8a8153a95ec01745e4c0dcb768",
+     "diagnostics": [
+      "renderable on reopen at 13000",
+      "unreachable body on reopen at 15500",
+      "test sqlite::tests::observation_response_tests::checkpoint_reopens_with_a_renderable_body ... FAILED",
+      "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 663 filtered out; finished in 0.89s"
+     ]
+    },
+    {
+     "id": "fault-2",
+     "command": [
+      "rustx_durable-295c83920928f42d",
+      "checkpoint_reopens_with_a_renderable_body",
+      "--nocapture"
+     ],
+     "exit": 101,
+     "seconds": 0.819,
+     "peakKiB": 51252,
+     "logSha256": "8c8761456e46115820bef82fcd97aa0c03bb50d6bdba4928e732a86f007c35f3",
+     "diagnostics": [
+      "renderable on reopen at 13000",
+      "unreachable body on reopen at 15500",
+      "test sqlite::tests::observation_response_tests::checkpoint_reopens_with_a_renderable_body ... FAILED",
+      "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 663 filtered out; finished in 0.76s"
+     ]
+    }
+   ],
+   "setup": {
+    "id": "fault-setup",
+    "command": [
+     "cargo",
+     "test",
+     "--locked",
+     "-p",
+     "rustx-durable",
+     "--lib",
+     "--no-run",
+     "--message-format=json"
+    ],
+    "exit": 0,
+    "seconds": 166.48,
+    "peakKiB": 2712408,
+    "logSha256": "14de63a0e0fff067e526a76b90bb7f846cf4b14ac09984d7526189bdbc1f663e"
+   },
+   "binary": "0e8e418e1bbb4644179c90e6f910a195a771b292552d805fb0678565ab20d2a3"
+  }
+ }
+}

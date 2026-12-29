@@ -1,0 +1,16 @@
+--- a/crates/rustx-durable/src/sqlite/observation/index.rs
++++ b/crates/rustx-durable/src/sqlite/observation/index.rs
+@@ -298,11 +297,0 @@
+-    if captured.inline && captured.bytes.is_none() {
+-        return captured_message_header(
+-            connection,
+-            conversation,
+-            message,
+-            position,
+-            transcript_cursor,
+-            adopting,
+-            true,
+-        );
+-    }
+@@ -577 +565,0 @@
+-        install_message_blocks_frontier(header);

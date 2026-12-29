@@ -127,6 +127,41 @@ def check_tui(cases):
                 )
 
 
+def check_checkpoint(case):
+    folder = HERE / "checkpoint"
+    data = json.loads((folder / "results.json").read_text())
+    for key, path in {
+        "manifest": HERE / "public.tsv",
+        "runner": folder / "run.py",
+        "witness": folder / "witness.rs",
+        "fault": folder / "fault.patch",
+    }.items():
+        require(data[key] == digest(path), key)
+    cells = data["cells"]
+    require(cells["fault"]["tests"] == cells["clean"]["tests"], "checkpoint test inputs")
+    index = "crates/rustx-durable/src/sqlite/observation/index.rs"
+    require(cells["clean"]["index"] == digest(ROOT / index) != cells["fault"]["index"], index)
+    for arm in ("affected", "reference", "fault", "clean"):
+        cell = cells[arm]
+        revision = case.get(arm, "4866c45d9e26d769e00d88c6209aa8dd865e6d86")
+        require(cell["revision"] == revision and cell["setup"]["exit"] == 0, arm)
+        require(cell["lock"] == sha256(git("show", revision + ":Cargo.lock")).hexdigest(), arm)
+        faulty = arm in ("affected", "fault")
+        status = "FAILED" if faulty else "ok"
+        body = "unreachable body" if faulty else "renderable"
+        for i, row in zip((1, 2), cell["runs"], strict=True):
+            require(row["id"] == f"{arm}-{i}" and row["exit"] == (101 if faulty else 0), arm)
+            require(
+                row["diagnostics"][:3]
+                == [
+                    "renderable on reopen at 13000",
+                    f"{body} on reopen at 15500",
+                    f"test sqlite::tests::observation_response_tests::checkpoint_reopens_with_a_renderable_body ... {status}",
+                ],
+                arm,
+            )
+
+
 def check_watch(case):
     watch = HERE / "watch"
     data = json.loads((watch / "evidence.json").read_text())
@@ -158,6 +193,7 @@ if __name__ == "__main__":
     check_web(cases)
     check_tui(cases)
     check_watch(cases["watch"])
+    check_checkpoint(cases["checkpoint"])
     check_web_histories(
         cases,
         "main",
@@ -172,5 +208,5 @@ if __name__ == "__main__":
         {"deletion": '"authored": null', "gesture": "opened:move", "scope": "late user listing accepted"},
     )
     print(
-        "Verified 80 witness results. 8 qualified, 2 did not reproduce on affected history. No owner-suite score inferred."
+        "Verified 88 witness results. 9 qualified, 2 did not reproduce on affected history. No owner-suite score inferred."
     )

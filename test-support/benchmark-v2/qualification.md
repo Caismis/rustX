@@ -1,9 +1,10 @@
 # Public qualification for Benchmark v2
 
-Eight of ten [registered candidates](public.tsv) replayed so far reproduced the same failure on the affected revision and the production port. Four qualify for Track 1 and four for Track 2. Each of the four cells ran twice per case. The two remaining cases failed only on the synthetic port. These external witnesses give neither suite detection credit. The other 34 nominations stay in the registration.
+Nine of eleven [registered candidates](public.tsv) replayed so far reproduced the same failure on the affected revision and the production port. Five qualify for Track 1 and four for Track 2. Each of the four cells ran twice per case. The two remaining cases failed only on the synthetic port. These external witnesses give neither suite detection credit. The other 33 nominations stay in the registration.
 
 | Track | Case | Observed failure | Evidence |
 | --- | --- | --- | --- |
+| 1 | #646 `checkpoint` | Reopening SQLite loses access to the 15,500-byte message. The 13,000-byte control remains reachable. | [SQLite runs](checkpoint/results.json) |
 | 1 | #658 `web` | Initialization retry never reaches the wire with two detaches outstanding. The one-detach control succeeds. | [Web commands](web/results/runs.jsonl) and [inputs](web/results/inputs.json) |
 | 1 | #757 `feed` | Moving one more byte into the read containing a limit-sized change loses `file-界` and leaves settlement unknown. | [Web commands](web/results/runs.jsonl) and [exclusions](web/qualification.json) |
 | 1 | #757 `watch` | A child file created after the directory replacement produces no change notification. | [Linux native runs](watch/evidence.json) |
@@ -24,6 +25,7 @@ v=test-support/benchmark-v2
 python3 -B "$v/verify.py"
 python3 -B "$v/qualification.py"
 out=$(mktemp -d)
+CARGO_BUILD_JOBS=3 python3 -B "$v/checkpoint/run.py" "$out/checkpoint"
 mkdir "$out/watch"
 python3 -B "$v/watch/run.py" "$out/watch"
 python3 -B "$v/web/qualify.py" "$PWD" "$out/web"
@@ -43,6 +45,8 @@ bash "$v/web-branch/check-scope.sh" "$out/scope"
 ## Port and exclusion boundaries
 
 The first Web and TUI ports use `f6cbade13`. The production watcher port uses `5b913c467`. `qualification.py` compares those repaired inputs with the checkout. The feed already failed on `f6cbade13`. Its clean control applies [the registered reference](feed-reference.patch), now also in `a39376a04`. The limit counts JavaScript string units including the newline. Keep the external witness out of scoring. Withhold the replacement boundary regression and its old expectation during discovery.
+
+The [checkpoint witness](checkpoint/witness.rs) reuses the repaired message builder and commit fixture on both historical revisions. It closes and reopens the database before reading the persisted header. It accepts an inline display, an unloaded blocks frontier or a payload binding. The [port](checkpoint/fault.patch) removes both out-of-line recapture and frontier installation on `4866c45d9`. Removing only recapture in the earlier pilot left a working frontier. The witness checks the header contract. It does not render a client or check every prepared transcript path.
 
 The Linux witness uses the real `notify` backend. It moves the replacement into place immediately before registering the parent, observes the directory change, then writes a child file. The affected build reports only the first change. The production port replaces the pre-test section of the watcher with its historical version and checks that section by digest. The scheduling hook and witness exist only in disposable checkouts. The first setup attempted an archive from a subdirectory, failed before compilation and produced no observation.
 
