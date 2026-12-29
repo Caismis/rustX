@@ -3,6 +3,7 @@
 [Tracking issue](https://github.com/Caismis/rustX/issues/774) and
 [measurement plan](https://github.com/Caismis/rustX/issues/779).
 The [baseline](baseline.md) records failures, sample counts and costs.
+The [status comparison](status.md) measures work during load and retirement.
 The [ownership map](ownership.md) lists the data that must survive a lost view.
 
 ## Reproduce the workload
@@ -36,6 +37,11 @@ The driver configures 50 resident slots, 512 external attachments, 32
 connections and a one-second idle grace period. Each connection still has
 its normal 32-attachment limit. Two authenticated connections split the 50
 controllers. Leave these limits unchanged for comparisons.
+
+The driver records the interval from each resume request to the first idle
+notification for that Thread and runtime incarnation on the same connection.
+It reports initial loads and reloads separately in `resume_to_idle_us`,
+including the number of requests with no matching notification.
 
 The held-read run keeps the initial pending-interaction page through 32
 completed turns. It checks the primary and child generations, sends the

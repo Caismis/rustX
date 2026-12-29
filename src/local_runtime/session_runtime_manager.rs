@@ -668,7 +668,6 @@ struct RuntimeRegistry(Mutex<RegistryState>);
 #[derive(Clone)]
 pub struct SessionRuntimeManager {
     pub(crate) environment: Arc<super::environment::Environment>,
-    status: Arc<status::StatusPublisher>,
     interaction_lifecycle:
         Arc<std::sync::OnceLock<Arc<dyn crate::runtime_client::host::InteractionLifecycleSink>>>,
     pub(super) sessions: SessionController,
@@ -872,7 +871,6 @@ impl SessionRuntimeManager {
         );
         Ok(Self {
             environment,
-            status: Arc::default(),
             sessions,
             search_worker: Arc::default(),
             registry: Arc::new(RuntimeRegistry(Mutex::new(RegistryState {

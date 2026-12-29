@@ -72,6 +72,14 @@ impl AsyncGate {
         self.entered.send_replace(true);
         self.release.subscribe().wait_for(|v| *v).await.unwrap();
     }
+    pub(super) async fn park_when_pending<F: Future>(&self, wait: F) -> F::Output {
+        tokio::pin!(wait);
+        if let std::task::Poll::Ready(value) = futures_util::poll!(&mut wait) {
+            return value;
+        }
+        self.park().await;
+        wait.await
+    }
     pub(super) fn park_first_blocking(&self) {
         if *self.release.borrow() || *self.entered.borrow() {
             return;
@@ -124,7 +132,11 @@ pub(super) struct Probe {
     pub(super) archive_before_claim: Arc<crate::runtime::conversation_runtime::Gate>,
     pub(super) status_before_recovery: AsyncGate,
     pub(super) peer_answer_ready: AsyncGate,
+    pub(super) status_before_publish: Arc<crate::runtime::conversation_runtime::Gate>,
     pub(super) status_before_wait: AsyncGate,
+    pub(super) status_captures: AtomicUsize,
+    pub(super) status_wakes: AtomicUsize,
+    pub(super) status_exits: watch::Sender<usize>,
     pub(super) status_recovery_holding_runtime: Arc<crate::runtime::conversation_runtime::Gate>,
     pub(super) draining_status: watch::Sender<bool>,
     pub(super) activation: Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>,
@@ -182,7 +194,11 @@ impl Default for Probe {
             archive_before_claim: Arc::default(),
             status_before_recovery: AsyncGate::default(),
             peer_answer_ready: AsyncGate::default(),
+            status_before_publish: Arc::default(),
             status_before_wait: AsyncGate::default(),
+            status_captures: AtomicUsize::new(0),
+            status_wakes: AtomicUsize::new(0),
+            status_exits: watch::channel(0).0,
             status_recovery_holding_runtime: Arc::default(),
             draining_status: watch::channel(false).0,
             activation: Mutex::new(None),

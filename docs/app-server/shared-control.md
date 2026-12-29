@@ -337,15 +337,25 @@ initializing/stopping slots. Its sorted offset pages reflect current residency;
 membership can change between pages, so consumers reread from offset zero after
 an invalidation instead of treating offsets as a frozen cursor.
 
-Each meaningful status/incarnation change publishes one process-local exact u64
-revision, encoded as decimal text, with exact `threadId` and nullable
-`runtimeIncarnation`. Snapshot revisions are current publication cuts, including
-cold reads. Per-Thread captures serialize before native observation; registry
-identity validation fences replacement before publication. Resident observers
-hold only weak runtime/registry references and scalar watches across waits.
-Loaded publication never invents active while its native observer is pending.
-No token stream or identical snapshot generates a status notification, and retired
-identities leave no permanent tombstone cache.
+The registry publishes loading, unloading, failed retirement and removal
+for the affected Thread while it owns the transition. Loading has no
+incarnation yet. Unloading keeps the retiring incarnation, including when a
+failed settlement leaves that writer fenced. A failed load with no remaining
+writer publishes `notLoaded`.
+
+Each resident watches its own native activity and a private wake signal.
+Subscription precedes activation. The observer takes its first sample after
+the registry installs the resident. It samples outside the registry lock,
+then checks the instance under the lock before publishing. Retirement wakes
+the old observer even if the Thread stays quiet. A replacement gets its own
+observer. If a read finds the source busy, subscribers receive a resync
+notice. The observer waits for the source and reads it again.
+
+A change of status or incarnation advances a process-local u64 revision.
+The wire carries decimal text, the exact `threadId` and a nullable
+`runtimeIncarnation`. A repeated sample keeps the revision unchanged. Removing
+the Thread clears its cached status. The [churn tests and measurements](../../benchmarks/runtime/session-cost/status.md)
+cover up to 50 quiet residents.
 
 Initialized instance connections receive these lightweight facts without any
 transcript attachment; transcript and callback routing remain exact-Thread scoped.

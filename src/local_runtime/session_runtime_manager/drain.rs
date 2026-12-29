@@ -235,7 +235,7 @@ impl SessionRuntimeManager {
             let id = resident.identity.conversation.clone();
             let flight = Flight::new();
             state.entries.insert(
-                id.clone(),
+                &id,
                 Entry::Unloading {
                     _runtime: resident.clone(),
                     flight: flight.clone(),

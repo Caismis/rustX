@@ -49,7 +49,7 @@ impl CreationReservation {
             registry
                 .entries
                 .insert(
-                    result.session.active_conversation_id.clone(),
+                    &result.session.active_conversation_id,
                     super::Entry::Loading(flight.clone())
                 )
                 .is_none(),
@@ -160,7 +160,7 @@ impl SessionRuntimeManager {
             resident.map(|resident| {
                 let flight = super::Flight::new();
                 registry.entries.insert(
-                    id.clone(),
+                    &id,
                     super::Entry::Unloading {
                         _runtime: resident.clone(),
                         flight: flight.clone(),

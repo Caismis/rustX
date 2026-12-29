@@ -123,7 +123,9 @@ class Client:
                         self.cost.deliveries[method] += 1
                         self.cost.notifications['frames'] += 1
                         self.cost.notifications['bytes'] += len(raw.encode())
-                        if method == 'session/event':
+                        if method == 'thread/status/changed':
+                            self.cost.status(self.path.stem, value['params'], time.monotonic_ns())
+                        elif method == 'session/event':
                             params = value['params']
                             conversation = params['target']['conversation_id']
                             for event in events(params['event']):
@@ -325,7 +327,10 @@ shutdown_deadline_seconds = 30
             write(out / 'phases.json', phases)
 
         async def attach(session, observer=True, owner=client):
+            started = time.monotonic_ns()
             target = (await owner.call('thread/resume', {'threadId': threads[session]}))['target']
+            if cost.phase in ('initial_attach', 'reload'):
+                cost.resumed(owner.path.stem, target, started)
             if observer:
                 await subscribe(target, owner)
             return target

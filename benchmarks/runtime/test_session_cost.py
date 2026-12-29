@@ -24,6 +24,37 @@ class SessionCostTest(unittest.TestCase):
             self.assertEqual(failure['method'], 'conversation/checkpointPage')
             self.assertEqual(failure['failure'], 'read_cut_expired')
 
+    def test_first_idle_matches_the_resuming_connection_and_incarnation_even_before_reply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'cost.json'
+            cost = SessionCost(path)
+            cost.phase = 'reload'
+            target = {'conversation_id': 'private', 'runtime_incarnation': '8'}
+            idle = {'threadId': 'private', 'runtimeIncarnation': '8', 'status': {'type': 'idle'}}
+            cost.status('viewer', idle, 3000)
+            cost.status('owner', dict(idle, runtimeIncarnation='7'), 4000)
+            cost.status('owner', dict(idle, status={'type': 'active'}), 5000)
+            cost.status('owner', idle, 6000)
+            cost.resumed('owner', target, 1000)
+            cost.status('owner', idle, 9000)
+            cost.resumed('owner', dict(target, runtime_incarnation='9'), 10000)
+            cost.save()
+            self.assertNotIn('private', path.read_text())
+            self.assertEqual(json.loads(path.read_text())['resume_to_idle_us']['reload'],
+                             {'n': 1, 'p50': 5, 'p95': 5, 'samples': [5], 'missing': 1})
+
+    def test_later_turn_cannot_supply_a_missing_resume_notification(self):
+        cost = SessionCost(None)
+        cost.phase = 'initial_attach'
+        target = {'conversation_id': 'A', 'runtime_incarnation': '1'}
+        idle = {'threadId': 'A', 'runtimeIncarnation': '1', 'status': {'type': 'idle'}}
+        cost.resumed('controller', target, 1000)
+        cost.phase = 'seed'
+        cost.status('controller', dict(idle, status={'type': 'active'}), 3000)
+        cost.status('controller', idle, 9000)
+        self.assertEqual(cost.status_latency()['initial_attach'],
+                         {'n': 0, 'samples': [], 'missing': 1})
+
     def test_small_samples_use_observed_nearest_ranks(self):
         self.assertEqual(summary([]), {'n': 0})
         self.assertEqual(summary([8, 2, 6, 4]), {'n': 4, 'p50': 4, 'p95': 8})

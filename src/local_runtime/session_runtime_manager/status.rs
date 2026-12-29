@@ -1,9 +1,9 @@
 use super::{Entry, RuntimeIncarnationId, RuntimeRegistry, SessionRuntimeManager};
 use crate::runtime::conversation_runtime::EffectiveConfiguration;
 use crate::runtime::identity::ConversationId;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
-use tokio::sync::{broadcast, watch};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::broadcast;
 
 type Observation = Option<(ThreadRuntimeStatus, Option<EffectiveConfiguration>)>;
 type Observe = dyn Fn(&super::SessionId, &ConversationId, bool) -> Observation + Send + Sync;
@@ -25,13 +25,9 @@ impl FleetObserver {
 impl SessionRuntimeManager {
     pub(crate) fn fleet_observer(&self) -> FleetObserver {
         let registry = Arc::downgrade(&self.registry);
-        let status = Arc::downgrade(&self.status);
         FleetObserver(Some(Arc::new(move |session, id, detail| {
             let registry = registry.upgrade()?;
-            let observation = status
-                .upgrade()?
-                .capture(&registry, id, StatusRead::Immediate)
-                .ok()?;
+            let observation = registry.capture_status(id, StatusRead::Immediate).ok()?;
             if !detail || observation.status == ThreadRuntimeStatus::NotLoaded {
                 return Some((observation.status, None));
             }
@@ -84,26 +80,24 @@ pub(crate) enum StatusRead {
     Immediate,
     AfterCommit,
 }
-#[derive(Debug, Default)]
-struct Projection {
-    unavailable: BTreeSet<ConversationId>,
-    revision: u64,
-    current: BTreeMap<ConversationId, ThreadStatusObservation>,
+#[derive(Debug, PartialEq, Eq)]
+enum PublishedStatus {
+    Unavailable,
+    Current(ThreadRuntimeStatus, Option<RuntimeIncarnationId>),
 }
+
 #[derive(Debug)]
-pub(super) struct StatusPublisher {
-    projection: Mutex<Projection>,
-    pub(super) wake: tokio::sync::Notify,
+struct StatusPublisher {
+    revision: u64,
+    current: HashMap<ConversationId, PublishedStatus>,
     events: broadcast::Sender<ThreadStatusEvent>,
-    started: std::sync::OnceLock<()>,
 }
 impl Default for StatusPublisher {
     fn default() -> Self {
         Self {
-            projection: Mutex::default(),
-            wake: tokio::sync::Notify::new(),
+            revision: 0,
+            current: HashMap::new(),
             events: broadcast::channel(256).0,
-            started: std::sync::OnceLock::new(),
         }
     }
 }
@@ -121,223 +115,146 @@ const TRANSITIONING: ThreadRuntimeStatus = ThreadRuntimeStatus::Active {
     user_input: false,
 };
 
-impl StatusPublisher {
-    fn refresh_residency(&self, registry: &RuntimeRegistry) {
-        let registry = registry.0.lock().expect("registry mutex");
-        let mut projection = self.projection.lock().expect("status projection");
-        let removed: Vec<_> = projection
-            .current
-            .keys()
-            .chain(projection.unavailable.iter())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .filter(|id| {
-                matches!(
-                    registry.entries.get(*id),
-                    None | Some(Entry::StorageOnly(_))
-                )
-            })
-            .cloned()
-            .collect();
-        for id in removed {
-            self.publish(&mut projection, id, ThreadRuntimeStatus::NotLoaded, None);
-        }
-        for (id, entry) in registry.entries.iter() {
-            let (incarnation, status) = match entry {
-                Entry::Loading(_) => (None, TRANSITIONING),
-                Entry::StorageOnly(_) | Entry::Loaded(_) => continue,
-                Entry::Unloading {
-                    _runtime: runtime,
-                    flight,
-                } => (
-                    Some(runtime.identity.incarnation),
-                    if matches!(
-                        *flight.result.borrow(),
-                        Some(super::Outcome::RetirementUnproven(_))
-                    ) {
-                        ThreadRuntimeStatus::SystemError
-                    } else {
-                        TRANSITIONING
-                    },
-                ),
-            };
-            self.publish(&mut projection, id.clone(), status, incarnation);
-        }
-    }
-    fn capture(
+impl RuntimeRegistry {
+    fn capture_status(
         &self,
-        registry: &RuntimeRegistry,
         id: &ConversationId,
         read: StatusRead,
     ) -> Result<ThreadStatusObservation, super::RuntimeManagerError> {
         #[cfg(feature = "issue-387-profile")]
         crate::session_cost::CAPTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         for _ in 0..2 {
-            let candidate = {
-                let registry = registry.0.lock().expect("registry mutex");
-                match registry.entries.get(id) {
-                    Some(Entry::Loaded(runtime)) => Some(runtime.clone()),
-                    _ => None,
+            let resident = {
+                let mut registry = self.0.lock().expect("registry mutex");
+                match registry.entries.observe(id) {
+                    StatusSource::Published(status) => return Ok(status),
+                    StatusSource::Resident(resident) => resident.clone(),
                 }
             };
-            let capture_guard = candidate.as_ref().and_then(|resident| match read {
-                StatusRead::Immediate => resident.status_read.try_lock().ok(),
-                StatusRead::AfterCommit => Some(resident.status_read.blocking_lock()),
-            });
-            let activity = capture_guard.as_ref().and_then(|_| {
-                let resident = candidate.as_ref()?;
-                match read {
-                    StatusRead::Immediate => resident.try_observation_runtime()?.activity(),
-                    StatusRead::AfterCommit => {
-                        let runtime = resident.shutdown_runtime()?;
-                        runtime.activity().or_else(|| {
-                            runtime.wait_activity_ready();
-                            runtime.activity()
-                        })
-                    }
-                }
-            });
-            let registry = registry.0.lock().expect("registry mutex");
-            let (status, incarnation) = match (registry.entries.get(id), candidate.as_ref()) {
-                (Some(Entry::Loaded(current)), Some(observed))
-                    if Arc::ptr_eq(current, observed) =>
-                {
-                    let Some(activity) = activity else {
-                        let mut projection = self.projection.lock().expect("status projection");
-                        if projection.unavailable.insert(id.clone()) {
-                            let _ = self.events.send(ThreadStatusEvent::ResyncRequired);
-                        }
-                        drop(projection);
-                        drop(registry);
-                        drop(capture_guard);
-                        observed.status_wake.notify_one();
-                        return Err(observation_unavailable(
-                            "Native activity observation unavailable",
-                        ));
-                    };
-                    let status = if activity.system_error {
-                        ThreadRuntimeStatus::SystemError
-                    } else if activity.active {
-                        ThreadRuntimeStatus::Active {
-                            approval: activity.waiting_on_approval,
-                            user_input: activity.waiting_on_user_input,
-                        }
-                    } else {
-                        ThreadRuntimeStatus::Idle
-                    };
-                    (status, Some(current.identity.incarnation))
-                }
-                (Some(Entry::Loaded(_)), _) | (_, Some(_)) => continue,
-                (Some(Entry::Loading(_)), None) => (TRANSITIONING, None),
-                (
-                    Some(Entry::Unloading {
-                        _runtime: runtime,
-                        flight,
-                    }),
-                    None,
-                ) => (
-                    if matches!(
-                        *flight.result.borrow(),
-                        Some(super::Outcome::RetirementUnproven(_))
-                    ) {
-                        ThreadRuntimeStatus::SystemError
-                    } else {
-                        TRANSITIONING
-                    },
-                    Some(runtime.identity.incarnation),
-                ),
-                (None | Some(Entry::StorageOnly(_)), None) => {
-                    (ThreadRuntimeStatus::NotLoaded, None)
-                }
-            };
-            let mut projection = self.projection.lock().expect("status projection");
-            self.publish(&mut projection, id.clone(), status, incarnation);
-            return Ok(ThreadStatusObservation {
-                thread_id: id.clone(),
-                status,
-                incarnation,
-                revision: projection.revision,
-            });
+            let captured = self
+                .capture_resident(&resident, read)
+                .inspect_err(|_| resident.status_wake.notify_one())?;
+            if let Some(status) = captured {
+                return Ok(status);
+            }
         }
         Err(observation_unavailable(
             "Thread changed during status capture; reread current state",
         ))
     }
-    fn publish(
+
+    fn capture_resident(
         &self,
-        projection: &mut Projection,
-        thread_id: ConversationId,
+        resident: &Arc<super::ResidentRuntime>,
+        read: StatusRead,
+    ) -> Result<Option<ThreadStatusObservation>, super::RuntimeManagerError> {
+        let guard = match read {
+            StatusRead::Immediate => resident.status_read.try_lock().ok(),
+            StatusRead::AfterCommit => Some(resident.status_read.blocking_lock()),
+        };
+        let activity = guard.as_ref().and_then(|_| match read {
+            StatusRead::Immediate => resident.try_observation_runtime()?.activity(),
+            StatusRead::AfterCommit => {
+                let runtime = resident.shutdown_runtime()?;
+                runtime.activity().or_else(|| {
+                    runtime.wait_activity_ready();
+                    runtime.activity()
+                })
+            }
+        });
+        let id = resident.identity.conversation_id();
+        #[cfg(test)]
+        {
+            let probe = self
+                .0
+                .lock()
+                .expect("registry mutex")
+                .probes
+                .get(id)
+                .cloned();
+            if let Some(probe) = probe {
+                probe.status_before_publish.enter();
+            }
+        }
+        let mut registry = self.0.lock().expect("registry mutex");
+        if !registry.entries.is_current(resident) {
+            return Ok(None);
+        }
+        let publisher = &mut registry.entries.status;
+        let Some(activity) = activity else {
+            if publisher
+                .current
+                .insert(id.clone(), PublishedStatus::Unavailable)
+                != Some(PublishedStatus::Unavailable)
+            {
+                let _ = publisher.events.send(ThreadStatusEvent::ResyncRequired);
+            }
+            return Err(observation_unavailable(
+                "Native activity observation unavailable",
+            ));
+        };
+        let status = if activity.system_error {
+            ThreadRuntimeStatus::SystemError
+        } else if activity.active {
+            ThreadRuntimeStatus::Active {
+                approval: activity.waiting_on_approval,
+                user_input: activity.waiting_on_user_input,
+            }
+        } else {
+            ThreadRuntimeStatus::Idle
+        };
+        Ok(Some(publisher.record(
+            id,
+            status,
+            Some(resident.identity.incarnation),
+        )))
+    }
+}
+
+impl StatusPublisher {
+    fn record(
+        &mut self,
+        id: &ConversationId,
         status: ThreadRuntimeStatus,
         incarnation: Option<RuntimeIncarnationId>,
-    ) {
-        let recovering = projection.unavailable.remove(&thread_id);
-        if !recovering
-            && (projection
-                .current
-                .get(&thread_id)
-                .is_some_and(|old| old.status == status && old.incarnation == incarnation)
-                || status == ThreadRuntimeStatus::NotLoaded
-                    && !projection.current.contains_key(&thread_id))
-        {
-            return;
+    ) -> ThreadStatusObservation {
+        let value = PublishedStatus::Current(status, incarnation);
+        let changed = if status == ThreadRuntimeStatus::NotLoaded {
+            self.current.remove(id).is_some()
+        } else if self.current.get(id) == Some(&value) {
+            false
+        } else {
+            self.current.insert(id.clone(), value);
+            true
+        };
+        if changed {
+            self.revision = self
+                .revision
+                .checked_add(1)
+                .expect("status publication sequence exhausted");
         }
-        projection.revision = projection
-            .revision
-            .checked_add(1)
-            .expect("status publication sequence exhausted");
         let event = ThreadStatusObservation {
-            thread_id: thread_id.clone(),
+            thread_id: id.clone(),
             status,
             incarnation,
-            revision: projection.revision,
+            revision: self.revision,
         };
-        if status == ThreadRuntimeStatus::NotLoaded {
-            projection.current.remove(&thread_id);
-        } else {
-            projection.current.insert(thread_id, event.clone());
+        if changed {
+            let _ = self.events.send(ThreadStatusEvent::Changed(event.clone()));
         }
-        let _ = self.events.send(ThreadStatusEvent::Changed(event));
+        event
     }
 }
 impl SessionRuntimeManager {
     pub(crate) fn status_notifications(&self) -> broadcast::Receiver<ThreadStatusEvent> {
-        self.status.events.subscribe()
-    }
-    pub(crate) fn start_status_observer(&self) {
-        if self.status.started.set(()).is_err() {
-            return;
-        }
-        let registry = Arc::downgrade(&self.registry);
-        let mut entries = self
-            .registry
+        self.registry
             .0
             .lock()
             .expect("registry mutex")
             .entries
-            .changed
-            .subscribe();
-        let status = self.status.clone();
-        tokio::spawn(async move {
-            loop {
-                let changed = status.wake.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                let Some(registry) = registry.upgrade() else {
-                    return;
-                };
-                let publisher = status.clone();
-                if tokio::task::spawn_blocking(move || publisher.refresh_residency(&registry))
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-                tokio::select! { ()=&mut changed=>{}, result=entries.changed()=>if result.is_err(){return;} }
-                #[cfg(feature = "issue-387-profile")]
-                crate::session_cost::DIRECTORY_WAKEUPS
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-        });
+            .status
+            .events
+            .subscribe()
     }
     pub(super) fn prepare_status_observer(
         &self,
@@ -350,52 +267,41 @@ impl SessionRuntimeManager {
         let wake = resident.status_wake.clone();
         let resident = Arc::downgrade(resident);
         let registry = Arc::downgrade(&self.registry);
-        let status = self.status.clone();
-        let mut entries = self
-            .registry
-            .0
-            .lock()
-            .expect("registry mutex")
-            .entries
-            .changed
-            .subscribe();
         Some(async move {
             loop {
-                let Some(current_resident) = resident.upgrade() else {
-                    return;
+                let (Some(registry), Some(runtime)) = (registry.upgrade(), resident.upgrade())
+                else {
+                    break;
                 };
-                let Some(current_registry) = registry.upgrade() else {
-                    return;
-                };
-                let current = matches!(current_registry.0.lock().expect("registry mutex").entries.get(current_resident.identity.conversation_id()),Some(Entry::Loaded(value)) if Arc::ptr_eq(value,&current_resident));
-                drop(current_registry);
-                drop(current_resident);
-                if !current {
-                    return;
+                if !registry
+                    .0
+                    .lock()
+                    .expect("registry mutex")
+                    .entries
+                    .is_current(&runtime)
+                {
+                    break;
                 }
-                let Some(registry) = registry.upgrade() else {
-                    return;
-                };
-                let Some(runtime) = resident.upgrade() else {
-                    return;
-                };
-                let id = runtime.identity.conversation_id().clone();
-                drop(runtime);
-                let publisher = status.clone();
+                #[cfg(test)]
+                probe
+                    .status_captures
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                #[cfg(feature = "issue-387-profile")]
+                crate::session_cost::CAPTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 #[cfg(feature = "issue-387-profile")]
                 crate::session_cost::BLOCKING_JOBS
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 match tokio::task::spawn_blocking(move || {
-                    publisher.capture(&registry, &id, StatusRead::Immediate)
+                    registry.capture_resident(&runtime, StatusRead::Immediate)
                 })
                 .await
                 {
-                    Err(_) => return,
+                    Err(_) | Ok(Ok(None)) => break,
                     Ok(Err(_)) => {
                         #[cfg(test)]
                         probe.status_before_recovery.park().await;
                         let Some(recovering) = resident.upgrade() else {
-                            return;
+                            break;
                         };
                         #[cfg(test)]
                         let recovery_gate = probe.status_recovery_holding_runtime.clone();
@@ -410,28 +316,42 @@ impl SessionRuntimeManager {
                         .await
                         .is_err()
                         {
-                            return;
+                            break;
                         }
                         continue;
                     }
-                    Ok(Ok(_)) => {}
+                    Ok(Ok(Some(_))) => {}
+                }
+                let wait = async {
+                    tokio::select! {
+                        () = wake.notified() => true,
+                        open = changes.changed() => open,
+                    }
+                };
+                #[cfg(test)]
+                let wait = probe.status_before_wait.park_when_pending(wait);
+                if !wait.await {
+                    break;
                 }
                 #[cfg(test)]
-                probe.status_before_wait.park().await;
-                tokio::select! { ()=wake.notified()=>{}, open=changes.changed()=>if !open{return;}, result=entries.changed()=>if result.is_err(){return;} }
+                probe
+                    .status_wakes
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 #[cfg(feature = "issue-387-profile")]
                 crate::session_cost::WAKEUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
+            #[cfg(test)]
+            probe.status_exits.send_modify(|exits| *exits += 1);
         })
     }
+
     pub(crate) async fn thread_status(
         &self,
         id: ConversationId,
         read: StatusRead,
     ) -> Result<ThreadStatusObservation, super::RuntimeManagerError> {
         let registry = self.registry.clone();
-        let status = self.status.clone();
-        tokio::task::spawn_blocking(move || status.capture(&registry, &id, read))
+        tokio::task::spawn_blocking(move || registry.capture_status(&id, read))
             .await
             .map_err(super::error)?
     }
@@ -446,10 +366,9 @@ impl SessionRuntimeManager {
             return Err(super::error("Thread status read limit must be at most 64"));
         }
         let registry = self.registry.clone();
-        let status = self.status.clone();
         tokio::task::spawn_blocking(move || {
             ids.into_iter()
-                .map(|id| status.capture(&registry, &id, StatusRead::Immediate))
+                .map(|id| registry.capture_status(&id, StatusRead::Immediate))
                 .collect()
         })
         .await
@@ -502,46 +421,76 @@ impl SessionRuntimeManager {
     }
 }
 
-/// The registry's only entry publication seam. Every native lifecycle mutation
-/// wakes projection readers after installing its new in-memory entry.
-#[derive(Debug)]
+enum StatusSource<'a> {
+    Resident(&'a Arc<super::ResidentRuntime>),
+    Published(ThreadStatusObservation),
+}
+
+#[derive(Debug, Default)]
 pub(super) struct ResidencyEntries {
-    entries: std::collections::HashMap<ConversationId, Entry>,
-    generation: u64,
-    changed: watch::Sender<()>,
+    entries: HashMap<ConversationId, Entry>,
+    status: StatusPublisher,
 }
-impl Default for ResidencyEntries {
-    fn default() -> Self {
-        Self {
-            entries: std::collections::HashMap::new(),
-            generation: 0,
-            changed: watch::channel(()).0,
-        }
-    }
-}
+
 impl std::ops::Deref for ResidencyEntries {
-    type Target = std::collections::HashMap<ConversationId, Entry>;
+    type Target = HashMap<ConversationId, Entry>;
     fn deref(&self) -> &Self::Target {
         &self.entries
     }
 }
+
 impl ResidencyEntries {
-    pub(super) fn insert(&mut self, id: ConversationId, entry: Entry) -> Option<Entry> {
-        let old = self.entries.insert(id, entry);
-        self.published();
+    pub(super) fn insert(&mut self, id: &ConversationId, entry: Entry) -> Option<Entry> {
+        let old = self.entries.insert(id.clone(), entry);
+        self.changed(id, old.as_ref());
         old
     }
+
     pub(super) fn remove(&mut self, id: &ConversationId) -> Option<Entry> {
         let old = self.entries.remove(id);
-        self.published();
+        self.changed(id, old.as_ref());
         old
     }
-    fn published(&mut self) {
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .expect("residency generation exhausted");
-        self.changed.send_replace(());
+
+    fn changed(&mut self, id: &ConversationId, old: Option<&Entry>) {
+        if let Some(Entry::Loaded(previous)) = old {
+            previous.status_wake.notify_one();
+        }
+        self.observe(id);
+    }
+
+    fn is_current(&self, resident: &Arc<super::ResidentRuntime>) -> bool {
+        matches!(self.get(resident.identity.conversation_id()), Some(Entry::Loaded(current)) if Arc::ptr_eq(current, resident))
+    }
+
+    pub(super) fn retirement_failed(&mut self, id: &ConversationId) {
+        self.observe(id);
+    }
+
+    fn observe(&mut self, id: &ConversationId) -> StatusSource<'_> {
+        let (status, incarnation) = match self.entries.get(id) {
+            Some(Entry::Loaded(resident)) => return StatusSource::Resident(resident),
+            Some(Entry::Loading(_)) => (TRANSITIONING, None),
+            Some(Entry::Unloading {
+                _runtime: runtime,
+                flight,
+            }) => {
+                let failed = matches!(
+                    *flight.result.borrow(),
+                    Some(super::Outcome::RetirementUnproven(_))
+                );
+                (
+                    if failed {
+                        ThreadRuntimeStatus::SystemError
+                    } else {
+                        TRANSITIONING
+                    },
+                    Some(runtime.identity.incarnation),
+                )
+            }
+            None | Some(Entry::StorageOnly(_)) => (ThreadRuntimeStatus::NotLoaded, None),
+        };
+        StatusSource::Published(self.status.record(id, status, incarnation))
     }
 }
 
@@ -550,13 +499,12 @@ mod tests {
     use super::*;
     #[test]
     fn thread_status_publication_deduplicates_and_bounds_slow_consumer_delivery() {
-        let publisher = StatusPublisher::default();
+        let mut publisher = StatusPublisher::default();
         let mut slow = publisher.events.subscribe();
         let id = ConversationId::generate();
-        let mut projection = publisher.projection.lock().unwrap();
-        publisher.publish(&mut projection, id.clone(), ThreadRuntimeStatus::Idle, None);
+        publisher.record(&id, ThreadRuntimeStatus::Idle, None);
         for _ in 0..1_000 {
-            publisher.publish(&mut projection, id.clone(), ThreadRuntimeStatus::Idle, None);
+            publisher.record(&id, ThreadRuntimeStatus::Idle, None);
         }
         assert!(matches!(
             slow.try_recv().unwrap(),
@@ -570,9 +518,8 @@ mod tests {
             Err(broadcast::error::TryRecvError::Empty)
         ));
         for i in 0..300 {
-            publisher.publish(
-                &mut projection,
-                id.clone(),
+            publisher.record(
+                &id,
                 if i % 2 == 0 {
                     ThreadRuntimeStatus::Active {
                         approval: false,
@@ -588,10 +535,10 @@ mod tests {
             slow.try_recv(),
             Err(broadcast::error::TryRecvError::Lagged(_))
         ));
-        assert_eq!(projection.current.len(), 1);
-        publisher.publish(&mut projection, id, ThreadRuntimeStatus::NotLoaded, None);
+        assert_eq!(publisher.current.len(), 1);
+        publisher.record(&id, ThreadRuntimeStatus::NotLoaded, None);
         assert!(
-            projection.current.is_empty(),
+            publisher.current.is_empty(),
             "retirement keeps no tombstone per historical Thread"
         );
     }

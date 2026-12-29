@@ -59,6 +59,26 @@ class SessionCost:
         self.deliveries = collections.Counter()
         self.peak_pending = 0
         self.failures = set()
+        self.first_idle = {}
+        self.resumes = collections.defaultdict(list)
+
+    def status(self, connection, event, received):
+        phase = 'initial_attach' if self.phase == 'initial_subscription' else self.phase
+        if phase in ('initial_attach', 'reload') and event['status']['type'] == 'idle':
+            key = (connection, event['threadId'], event['runtimeIncarnation'])
+            self.first_idle.setdefault((phase, key), received)
+
+    def resumed(self, connection, target, started):
+        key = (connection, target['conversation_id'], target['runtime_incarnation'])
+        self.resumes[self.phase].append((key, started))
+
+    def status_latency(self):
+        result = {}
+        for phase, starts in self.resumes.items():
+            samples = [(self.first_idle[phase, key] - start) // 1000 for key, start in starts
+                       if (phase, key) in self.first_idle and self.first_idle[phase, key] >= start]
+            result[phase] = {**distribution(samples), 'missing': len(starts) - len(samples)}
+        return result
 
     def call(self, method, generation, start, sent, received, error):
         row = {'method': method, 'phase': self.phase, 'connection': generation,
@@ -96,7 +116,8 @@ class SessionCost:
         path.unlink()
 
     def save(self):
-        self.path.write_text(json.dumps({'calls': self.calls, 'phases': self.phases}) + '\n')
+        self.path.write_text(json.dumps({'calls': self.calls, 'phases': self.phases,
+                                         'resume_to_idle_us': self.status_latency()}) + '\n')
 
 
 def report(directory):
@@ -136,7 +157,7 @@ def report(directory):
         'failures': [row for row in data['calls'] if 'failure' in row],
         'sent': sum(row['sent'] for row in data['calls']),
         'received': sum(row['received'] for row in data['calls']),
-        'phases': data['phases'],
+        'phases': data['phases'], 'resume_to_idle_us': data['resume_to_idle_us'],
     }
 
 
