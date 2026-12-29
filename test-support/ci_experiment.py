@@ -6,16 +6,24 @@ import random
 import re
 import subprocess
 
-BASE = '32626e8efa20f8d1719b22b56aa52b41cdf11f7c'
+BASE = '6f193671deea43714baa1dfd18e7db1ef6e2543a'
 EXPANDED = '0802e2324eb0f6ac6b5df706073d13fb392e617c'
-MCP_FIX = '928fbc1d077c751867afa9fd9980a6709c181f3c'
+SHARED = (
+    'web-console/test/e2e/chat.spec.ts', 'web-console/test/e2e/integrations.spec.ts',
+    'web-console/test/e2e/workspace-picker.spec.ts', 'web-console/test/fleet.test.tsx',
+    'crates/execution-client/src/watch/config.rs', 'crates/execution-client/src/managed_python',
+    'crates/execution-client/src/workspace_python/tests.rs',
+    'crates/rustx-code-mode-worker/tests/ipc.rs',
+    'src/runtime/subagent/registry/tests/inherited_names.rs',
+    'src/runtime/subagent/registry/tests/settlement.rs',
+)
 WORKFLOW = Path('.github/workflows/ci.yml')
 TEST = Path('.github/scripts/test_verification.py')
 
 
 def order(count):
     rng = random.Random(757)
-    return [rng.sample('ABC', 3) for _ in range(count)]
+    return [rng.sample('AC', 2) for _ in range(count)]
 
 
 def git(*args, cwd=None):
@@ -23,9 +31,10 @@ def git(*args, cwd=None):
 
 
 def baseline(root):
-    # Keep B's production decisions, Cargo manifests and lockfiles in all three arms.
+    # All arms start from the same production code and lockfiles.
     suites = [
         '.github', '.agents', 'docs/verification', 'test-support', 'tests', 'tui/test',
+        'examples/check_test_lanes.rs',
         'web-console/test/e2e/client-properties.spec.ts', 'web-console/test/file-observation-feed.test.ts',
         'web-console/test/projection-delta.test.ts', 'web-console/test/settings.test.tsx',
         'crates/confined-fs/src', 'crates/execution-protocol/src/transport.rs',
@@ -46,10 +55,6 @@ def baseline(root):
         old = git('show', f'{BASE}:{name}')
         tests = old[old.index('#[cfg(test)]'):] if '#[cfg(test)]' in old else ''
         path.write_text(production.rstrip() + ('\n\n' + tests if tests else '') + '\n')
-    # Use B's quality timeout because the shared optional vstd dependency enters all-features.
-    path = root / WORKFLOW
-    left, right = path.read_text().split('\n  quality:\n')
-    path.write_text(left + '\n  quality:\n' + right.replace('timeout-minutes: 15', 'timeout-minutes: 25', 1))
 
 
 def adapt(root, key):
@@ -58,7 +63,9 @@ def adapt(root, key):
     text = 'name: FULL comparison ' + key + '\n\non:\n' + text[text.index('  workflow_dispatch:'):]
     text = text.replace('name: Merge verification', 'name: Experimental verdict')
     text = text.replace('          shared-key:', f'          prefix-key: {key}\n          shared-key:')
-    text = re.sub(r'(?m)^          save-if: \$\{\{ .*$', '          save-if: true', text)
+    text = text.replace('          key: linux-x64-native-step-occt-',
+                        f'          key: {key}-linux-x64-native-step-occt-')
+    text = re.sub(r'(?m)^          save-if: (?:false|\$\{\{ .*\}\})$', '          save-if: true', text)
     path.write_text(text)
     test = root / TEST
     test.write_text(test.read_text().replace('types: [opened, synchronize, reopened, edited]',
@@ -71,30 +78,25 @@ def main():
     parser.add_argument('arm', choices='ABC')
     parser.add_argument('pair', type=int)
     parser.add_argument('worktree', type=Path)
-    parser.add_argument('--optimized')
-    parser.add_argument('--series', default='757v1')
+    parser.add_argument('--optimized', required=True)
+    parser.add_argument('--series', default='757v2')
     args = parser.parse_args()
     if not re.fullmatch('[a-z0-9]+', args.series) or args.pair < 1:
         parser.error('expected an alphanumeric series and positive pair index')
-    ref = args.optimized if args.arm == 'C' else EXPANDED
-    if not ref:
-        parser.error('C requires --optimized REVISION')
-    if args.arm == 'C':
-        changed = git('diff', '--name-only', EXPANDED, ref, '--', '.', ':!.github/workflows/ci.yml',
-                      ':!.github/scripts/verification.py', ':!.github/scripts/test_verification.py',
-                      ':!test-support', ':!docs/verification', ':!tests/README.md')
-        if changed:
-            parser.error(f'optimized revision changes files outside verification: {changed}')
+    ref = git('rev-parse', '--verify', f'{args.optimized}^{{commit}}')
+    if git('merge-base', BASE, ref) != BASE:
+        parser.error(f'revision must include the shared Gate 0 baseline {BASE}')
     key = f'{args.series}-{args.pair}-{args.arm.lower()}'
     root = args.worktree.resolve()
     git('worktree', 'add', '--detach', str(root), ref)
     if args.arm == 'A':
         baseline(root)
-    mcp = 'web-console/test/e2e/integrations.spec.ts'
-    git('restore', '--source', MCP_FIX, '--staged', '--worktree', '--', mcp, cwd=root)
-    for source, path in ((EXPANDED, 'web-console/test/fleet.test.tsx'), (MCP_FIX, mcp)):
-        if git('diff', '--name-only', source, '--', path, cwd=root):
-            parser.error(f'unmatched test fixture: {path}')
+    elif args.arm == 'B':
+        git('restore', '--source', EXPANDED, '--staged', '--worktree', '--', '.github',
+            'test-support', 'examples/check_test_lanes.rs', cwd=root)
+    changed = git('diff', '--name-only', BASE, '--', *SHARED, cwd=root)
+    if changed:
+        parser.error(f'unmatched Gate 0 fixtures: {changed}')
     adapt(root, key)
     git('add', '-A', cwd=root)
     git('diff', '--cached', '--check', cwd=root)

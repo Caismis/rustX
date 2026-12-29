@@ -1,0 +1,33 @@
+# Baseline reliability for #757
+
+The [Gate 0 review](https://github.com/Caismis/rustX/issues/757#issuecomment-8172154394) requires consecutive cold and warm FULL passes before any new comparison or Benchmark v2 evaluation. The shared [baseline](https://github.com/Caismis/rustX/commit/6f193671deea43714baa1dfd18e7db1ef6e2543a) starts at `928fbc1d0` and excludes the expanded checks and build reuse on #760. The PR incorporates its fixes. The [comparison generator](../../../test-support/ci_experiment.py) checks baseline ancestry and rejects changes to the regression fixtures in either arm.
+
+## Failure mechanisms
+
+The hosted failures identify the affected tests. The controlled reproductions below establish local failure mechanisms. The original logs lack the scheduling detail needed to identify every hosted interleaving.
+
+| Reported failure | What established the race | Shared change |
+|---|---|---|
+| [Chat history](https://github.com/Caismis/rustX/actions/runs/52318864779) | A checkpoint still described the previous settled attempt. Reading the transcript during the next turn failed with `invalid_state`. | `a7380dc89` waits for a different settled attempt ID and the expected answer. |
+| [MCP settings](https://github.com/Caismis/rustX/actions/runs/52327475749) | Navigating after the disk write but before the save reply opened a discard dialog. Delaying that reply reproduced the failure. | Keep #761's `aria-busy=false` check. Both delayed runs passed with it. |
+| [Workspace removal](https://github.com/Caismis/rustX/actions/runs/52416601695) | A confirmation dialog hid the row while the workspace was still registered. A delayed removal failed three times before the change and passed three times afterwards. | `a7380dc89` requires a successful removal response and a closed dialog before checking the list. |
+| [Directory replacement](https://github.com/Caismis/rustX/actions/runs/52371302124) | Moving a replacement into place before the parent registration left only a nonrecursive parent watch. Creating a previously absent target in the same interval restored coverage but failed to notify its subscriber. | `7f88f36f9` rechecks after installing the parent watch. `17d5a2e6e` reports existence changes on each transition. The native test requires a change inside the replacement directory. |
+| [Python package save](https://github.com/Caismis/rustX/actions/runs/52345516658) | Keeping a duplicate descriptor open after guard release made the next writer fail with `WouldBlock`. | `d6ebb75c4` explicitly unlocks when the guard drops. A competing writer must still fail during ownership. |
+| [Inherited agent names](https://github.com/Caismis/rustX/actions/runs/52318684026) | Holding publication after driver exit made a wait fail with `Settlement` even though the selected activation succeeded. | `da583e259` lets a waiter follow the captured activation through publication. Interrupt and message admission still reject a closed receiver. |
+| [Fleet composer](https://github.com/Caismis/rustX/actions/runs/52355482881) | Delaying the fleet list reply exposed a cleared but disabled composer. The next recipient click had no effect. | `2451e4fda` carries the composer readiness check from `62c978603` into the baseline. |
+
+Two additional failures appeared while running the original member suites from restored artifacts. With an 8 KiB pipe, replying before the worker reached `Idle` blocked both writers. `29516a2a2` drains queued requests and replies in reverse order at the protocol's idle boundaries. Twenty runs each passed with 8 KiB and 64 KiB pipes. A separate mount forced a test executable copy and exposed `ETXTBSY`. `6f193671d` hard-links each relocated guard runner into its own sibling directory, eliminating the writable copy. The guard test and three watcher cases passed 100 consecutive local repetitions each.
+
+## Reproduce the regression checks
+
+Run these commands from the shared baseline with its pinned Rust toolchain. The watcher tests use the execution client binary target. The Python guard test uses the library target.
+
+```sh
+python3 test-support/prepare_native_tests.py -- cargo test --locked --all-features -p rustx-execution-client --lib --bins --no-run
+cargo test --locked --all-features -p rustx-execution-client --lib --bins
+cargo test --locked --all-features -p rustx-code-mode-worker --test ipc
+cargo test --locked --all-features -p rustx --lib runtime::subagent::
+python3 test-support/verify_lifecycles.py SubagentLifecycle
+```
+
+The subagent model checks settlement and recovery. The Rust hook test covers the interval between driver exit and publication. For the Web checks, use the repository's Web Console setup, run `pnpm exec vitest run test/fleet.test.tsx` and run the `chat`, `integrations` and `workspace-picker` specs with the native stack.

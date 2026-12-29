@@ -2,7 +2,7 @@
 
 **Merge hold.** The [review](https://github.com/Caismis/rustX/pull/760#issuecomment-8171874188) requires a new benchmark and reliability work. These are exploratory v1 measurements. No successful A/C comparison exists. Neither developer wait nor compute has a defensible baseline estimate. The observed failures do not estimate a population flake rate.
 
-[Attempt links and paired differences](summary.json) · [Job graph, steps and Cargo evidence](attempts.json.gz) · [Executed inventories](checks.json.gz)
+[Baseline repairs and reproductions](baseline.md) · [Attempt links and paired differences](summary.json) · [Job graph, steps and Cargo evidence](attempts.json.gz) · [Executed inventories](checks.json.gz)
 
 ## Outcomes
 
@@ -24,7 +24,7 @@ The only successful matched pair was [B1 cold](https://github.com/Caismis/rustX/
 
 B1's contracts producer spent 2,081 seconds on Cargo test and 585 seconds building three helpers. A separate boundary producer spent 1,639 and 454 seconds on the same command categories. Trace preparation invoked six more Cargo commands. C1 used one root receipt, and Cargo marked both the library test and contracts target fresh in the final invocation. The member producer reused both supervisors. Trace replay needed no Cargo build. The trace job took 52 seconds, including nine seconds each for download and restoration. Its first shard started in the same second. Across all jobs the paired upload, download, packaging, restoration and cache step totals were 34/191/56/139/121 seconds in B and 28/132/49/139/142 in C. Concurrent step times do not add to developer wait. B also had 1,622 summed seconds of queue time versus C's 225. The slowest B queue was a browser shard. Hardware and queue differences limit causal attribution.
 
-In both successful C runs the chain went from planning through members, the slowest contracts shard, coverage and verdict. Member completion held up the six shards and traces for 710 and 855 seconds after root completion. Trace finished 675 and 390 seconds before the final prerequisite. Loom and Verus each finished over 1,500 seconds early. In both warm C runs a failed member test prevented both shard groups and traces from starting. The coverage jobs and verdict rejected the incomplete evidence. Separate artifact production from test execution before another comparison.
+In both successful C runs the chain went from planning through members, the slowest contracts shard, coverage and verdict. Member completion held up the six shards and traces for 710 and 855 seconds after root completion. Trace finished 675 and 390 seconds before the final prerequisite. Loom and Verus each finished over 1,500 seconds early. In both warm C runs a failed member test prevented both shard groups and traces from starting. The coverage jobs and verdict rejected the incomplete evidence. The revised workflow separates artifact production, member tests and doctests. All six shards and trace replay depend only on the two builds and the verification plan.
 
 Both warm C runs hit the dedicated Loom and Verus keys. Loom reported 617 compilation lines cold and 19 warm. Verus reported 156 cold and one warm. Each warm run still ran three Loom tests and verified the proof targets. These job-level observations survive the failed overall verdicts.
 
@@ -32,7 +32,7 @@ Both warm C runs hit the dedicated Loom and Verus keys. Loom reported 617 compil
 
 The experiment measures elapsed time to a FULL verdict and the runner time charged by each job. Only the complete PR workflow can satisfy `Merge verification`. All comparison branches accept `workflow_dispatch` only and call the same verdict logic under the name `Experimental verdict`.
 
-## Arms
+## Archived v1 arms
 
 All three arms share the production revision, manifests and lockfiles of [0802e2324](https://github.com/Caismis/rustX/commit/0802e2324eb0f6ac6b5df706073d13fb392e617c). A restores the checks from [32626e8ef](https://github.com/Caismis/rustX/commit/32626e8efa20f8d1719b22b56aa52b41cdf11f7c), including test modules embedded in production files. It retains the expanded revision's quality timeout because all three arms compile the optional proof dependency under all features. B uses the full expanded checks before reuse. C uses [bb1a5443f](https://github.com/Caismis/rustX/commit/bb1a5443f5310aa65e7fd502b2b1124199cdccf5). C changes build scheduling, binary reuse, shard weights and caches together. B to C estimates their combined effect. A to C measures the net effect of expanding verification and optimizing it.
 
@@ -42,15 +42,17 @@ The first B warm run also exposed a cache mismatch before C was dispatched. The 
 
 ## Generate a corrected comparison checkout
 
-The example shows how to generate the corrected comparison. Resolve the [review prerequisites](https://github.com/Caismis/rustX/issues/757#issuecomment-8171864975) before spending more runner time. Use a full checkout with the source revisions above, `gh` authenticated for Actions and a fresh alphanumeric series name. Do this from the repository root. The generator stages a disposable worktree and runs its planner tests. The only changes to the workflow tests adapt the trigger and verdict name. The script refuses C revisions with changes outside the verification paths.
+For the original three-arm setup use the generator at `1227182ba`. The current generator requires the [shared baseline](https://github.com/Caismis/rustX/commit/6f193671deea43714baa1dfd18e7db1ef6e2543a) as an ancestor. Use the same optimized revision for all arms. It starts each worktree there, restores the original suite for A or the previous execution workflow for B, and rejects any changes to the shared regression fixtures. The [Gate 0 addendum](https://github.com/Caismis/rustX/issues/757#issuecomment-8172154394) calls for randomized A/C pairs. B is available separately for an additional isolation check. Each new block isolates the Rust and OCCT caches.
+
+Generate a disposable checkout with a full Git history. Wait for the [review prerequisites](https://github.com/Caismis/rustX/issues/757#issuecomment-8171864975) before dispatching a comparison.
 
 ```sh
 series=local757example
 pair=1
-arm=B
+arm=C
 work=$(mktemp -d)/checkout
 python3 -B test-support/ci_experiment.py "$arm" "$pair" "$work" \
-  --series "$series" --optimized bb1a5443f5310aa65e7fd502b2b1124199cdccf5
+  --series "$series" --optimized "$(git rev-parse HEAD)"
 ref="experiment/$series-$pair-$(printf '%s' "$arm" | tr ABC abc)"
 git -C "$work" diff --cached --check
 git -C "$work" commit -m "ci(experiment): isolate FULL $arm for block $pair"
