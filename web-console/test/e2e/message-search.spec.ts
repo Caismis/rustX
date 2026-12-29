@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { AppServerClient } from '../../src/client/app-server';
+import { RpcFailure } from '../../src/client/errors';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { connectRemote, openExistingSession } from './shell-actions';
 import { routeWorkspaceHost } from './workspace-host';
@@ -20,6 +21,16 @@ async function seed(fixture: Awaited<ReturnType<typeof startDogfood>>) {
     const previous = attempt()?.attempt_id;
     await client.send(id, text);
     await expect.poll(() => attempt()?.attempt_id !== previous && attempt()?.phase.type === 'settled', { timeout: 30_000 }).toBe(true);
+    const target = client.target(id);
+    await expect.poll(async () => {
+      try {
+        const { thread } = await client.request({ method: 'thread/read', params: { threadId: target.conversation_id } }, 'thread');
+        return thread.status.type;
+      } catch (error) {
+        if (error instanceof RpcFailure && error.error.data?.kind === 'observation_unavailable') return undefined;
+        throw error;
+      }
+    }).toBe('idle');
   }
   try {
     await client.connect(fixture.endpoint, fixture.token);
