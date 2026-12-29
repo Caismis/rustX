@@ -5,6 +5,7 @@ import subprocess
 import sys
 from hashlib import sha256
 
+from rust_witness import HISTORY_ONLY
 from verify import HERE, ROOT, git, require, rows
 
 
@@ -200,6 +201,33 @@ def check_watch(case):
             require(("missing notification for .agents/skills/child" if faulty else "1 passed") in text, arm)
 
 
+def report(cases, qualified):
+    excluded = HISTORY_ONLY | {"reset", "scope", "goal", "directory"}
+    require(not qualified & excluded, "excluded candidate credited")
+    require((qualified | excluded) <= cases.keys(), "unregistered result")
+    reported = []
+    for line in (HERE / "qualification.md").read_text().splitlines():
+        if line.startswith(("| 1 |", "| 2 |")):
+            _, track, label, *_ = line.split("|")
+            reported.append((track.strip(), label.split("`")[1]))
+    expected = [(cases[name]["track"], name) for name in qualified]
+    require(sorted(reported) == sorted(expected), "qualification table")
+    for track, minimum in [("1", 20), ("2", 15)]:
+        registered = {name for name, row in cases.items() if row["track"] == track}
+        remaining = registered - qualified - excluded
+        count = len(registered & qualified)
+        print(
+            f"Track {track} has {count} qualified candidates and {len(remaining)} untested. "
+            f"With current exclusions at most {count + len(remaining)} can qualify. "
+            f"The minimum is {minimum} scorable families."
+        )
+    paired = qualified | {"reset", "scope", "goal"}
+    print(
+        f"Verified {len(paired) * 8} history and port observations and "
+        f"{len(HISTORY_ONLY) * 4} history-only observations. No owner-suite score inferred."
+    )
+
+
 if __name__ == "__main__":
     cases = {row["case"]: row for row in rows("public.tsv")}
     check_web(cases)
@@ -219,10 +247,14 @@ if __name__ == "__main__":
         "branch",
         {"deletion": '"authored": null', "gesture": "opened:move", "scope": "late user listing accepted"},
     )
-    for case in ("truncation", "scan", "archived"):
+    focused = {"scan", "bootstrap", "schema", "preflight", "failure", "promotion"}
+    for case in [*sorted(HISTORY_ONLY | focused), "archived"]:
         subprocess.run([sys.executable, "-B", HERE / case / "replay.py"], cwd=ROOT, check=True)
     for owner in ("provider", "launcher", "ownership"):
         subprocess.run([sys.executable, "-B", HERE / owner / "check.py"], cwd=ROOT, check=True)
-    print(
-        "Verified 200 history and port observations and 4 history-only observations. 22 qualified, 2 failed only on ports, 1 violated a different contract, 1 lacks a port. No owner-suite score inferred."
-    )
+    qualified = focused | {
+        "web", "feed", "draft", "uncertain", "watch", "checkpoint", "projection", "deletion", "gesture",
+        "mcp", "subagent", "execution", "trajectory", "plugins", "empty-calls", "overflow", "heartbeat",
+        "launcher", "lock", "reconcile", "compaction",
+    }
+    report(cases, qualified)

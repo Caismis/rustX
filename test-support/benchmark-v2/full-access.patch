@@ -1,0 +1,17 @@
+--- a/tests/scripted/agent/tool_scheduling.rs
++++ b/tests/scripted/agent/tool_scheduling.rs
+@@ -106,8 +106,12 @@
+         lease,
+         cancellation,
+-        support::default_execution_policy(),
++        rustx::agent::execution::AgentExecutionRuntimePolicy {
++            approval_mode: rustx::runtime::ApprovalMode::FullAccess,
++            ..support::default_execution_policy()
++        },
+         runtime(model),
+         tool_runtime,
+-        rustx::agent::AttemptLifecycle::inert(),
++        rustx::agent::AttemptLifecycle::inert()
++            .with_approval_mode(rustx::runtime::ApprovalMode::FullAccess),
+     )
+     .expect("conversation identity matches the tool runtime")

@@ -1,0 +1,9 @@
+--- a/src/agent/execution/tools.rs
++++ b/src/agent/execution/tools.rs
+@@ -88,5 +88,5 @@
+     debug_assert!(slots[index].prepared.is_some());
+     let mut end = index + 1;
+-    while end < slots.len() {
++    while end < slots.len() && slots[end].prepared.is_some() {
+         end += 1;
+     }

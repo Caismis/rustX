@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -13,6 +14,7 @@ from pathlib import Path
 from ownership.run import lean
 
 HERE = Path(__file__).resolve().parent
+HISTORY_ONLY = {"truncation", "output", "schedule-read"}
 PORT = "4866c45d9e26d769e00d88c6209aa8dd865e6d86"
 
 
@@ -21,7 +23,7 @@ def digest(content):
 
 
 def observe(case, side, log, status, test):
-    faulty = side in ("affected", "fault")
+    faulty = side in ("affected", "fault") and case not in ("output", "schedule-read")
     assert "running 1 test" in log
     assert status == (101 if faulty else 0)
     assert f"test {test} ... {'FAILED' if faulty else 'ok'}" in log
@@ -31,9 +33,66 @@ def observe(case, side, log, status, test):
             assert "byte index 8192" in log and "界" in log and "PROMPT complete at 8191" not in log
         else:
             assert "PROMPT complete at 8191" in log
+    elif case == "output":
+        for cancelled in ("false", "true"):
+            assert f"OUTPUT late_cancel={cancelled} committed=true returned=true" in log
+    elif case == "schedule-read":
+        temporary = "true" if side == "affected" else "false"
+        assert f"SCHEDULE read_only=true summary=true item=true temporary={temporary}" in log
+    elif case == "bootstrap":
+        bound = "true" if faulty else "false"
+        assert f"BOOTSTRAP job conflict tools={bound} capability={bound}" in log
+    elif case == "schema":
+        assert "QUESTION accepted=true" in log
+        expected = "path=false echoed=true" if faulty else "path=true echoed=false"
+        assert f"QUESTION rejected=true {expected}" in log
+    elif case == "failure":
+        assert "BATCH cancel=true reject=false committed=true failure=None" in log
+        assert "BATCH cancel=false reject=true committed=false failure=Some(CanonicalCommit)" in log
+        expected = "None" if faulty else "Some(CanonicalCommit)"
+        assert f"BATCH cancel=true reject=true committed=false failure={expected}" in log
+    elif case == "promotion":
+        match = re.search(r"PROMOTION accepted=1 active=1 pending=(true|false) elapsed_ms=(\d+)", log)
+        assert match and (match[1] == "false") == faulty
+        assert (int(match[2]) >= 2000) == faulty
+        assert log.count("panicked at") == int(faulty)
+        assert ("preview stalled promotion" in log) == faulty
+    elif case == "preflight":
+        assert "SIBLING rejected=false dispatched_before_release=1 final=complete" in log
+        expected = 0 if faulty else 1
+        assert f"SIBLING rejected=true dispatched_before_release={expected} final=complete" in log
     elif case == "scan":
         assert "SCAN idle=primary" in log
         assert ("SCAN publication=backup" if faulty else "SCAN publication=primary") in log
+    else:
+        raise ValueError(f"No witness diagnostic for {case}")
+
+
+def revisions(case):
+    rng = random.Random(757)
+    with (HERE / "public.tsv").open() as manifest:
+        for row in csv.DictReader(manifest, delimiter="\t"):
+            order = rng.sample(["clean", "fault"], 2)
+            if row["case"] == case:
+                arms = {side: row[side] for side in ("affected", "reference")}
+                if case not in HISTORY_ONLY:
+                    arms.update(dict.fromkeys(order, PORT))
+                return arms
+    raise ValueError(f"Unregistered case {case}")
+
+
+def history_fixture(case, revision):
+    if case in ("failure", "preflight") and revision != PORT:
+        return HERE / "full-access.patch"
+    return None
+
+
+def command_for(case, step, test):
+    if case == "promotion" and not step:
+        return [sys.executable, "-B", str(HERE / case / "stage.py")]
+    package = "rustx-durable" if case == "schedule-read" else "rustx"
+    args = ["--", "--exact", test, "--nocapture"] if step else ["--no-run"]
+    return ["cargo", "test", "--locked", "-p", package, "--lib", *args]
 
 
 def run(case, source, test):
@@ -41,10 +100,7 @@ def run(case, source, test):
         raise SystemExit("Enable assertions for replay")
     folder = HERE / case
     witness = (folder / "witness.rs").read_bytes()
-    row = next(c for c in csv.DictReader((HERE / "public.tsv").open(), delimiter="\t") if c["case"] == case)
-    arms = {side: row[side] for side in ["affected", "reference"]}
-    if case == "scan":
-        arms.update(dict.fromkeys(random.Random(757).sample(["clean", "fault"], 2), PORT))
+    arms = revisions(case)
     if len(sys.argv) > 1:
         folder = Path(sys.argv[1]).resolve()
         replay(folder, arms, witness, source, test, case)
@@ -58,12 +114,21 @@ def run(case, source, test):
         )
         for path in ("Cargo.lock", source):
             assert digest(subprocess.check_output(["git", "show", f"{rev}:{path}"])) == entry[path]
+        fixture = history_fixture(case, rev)
+        assert entry.get("fixture") == (digest(fixture.read_bytes()) if fixture else None)
+        if case == "promotion":
+            assert entry["client"] == digest((HERE / case / "client.patch").read_bytes())
+        if case == "promotion" and not step:
+            interpreter, flag, script = entry["command"]
+            assert Path(interpreter).name.startswith("python3") and flag == "-B"
+            assert Path(script).parts[-2:] == (case, "stage.py")
+        else:
+            assert entry["command"] == command_for(case, step, test)
         if not step:
             assert entry["exit"] == 0
             continue
         log = entry["log"]
         assert digest(log.encode()) == entry["output"]
-        assert entry["command"][-4:] == ["--", "--exact", test, "--nocapture"]
         observe(case, side, log, entry["exit"], test)
     print(case, "verified", len(arms) * 2, "observations. No owner score inferred.")
 
@@ -72,12 +137,16 @@ def replay(out, arms, witness, source, test, case):
     out.mkdir()
     env = dict(
         os.environ,
-        CARGO_TARGET_DIR=str(out / "target"),
+        CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(out / "target")),
         CARGO_PROFILE_TEST_DEBUG="0",
         CARGO_INCREMENTAL="0",
         CARGO_BUILD_JOBS="4",
-        RUSTUP_TOOLCHAIN="1.100.0",
     )
+    env.pop("RUSTUP_TOOLCHAIN", None)
+    if case == "output":
+        env["RUSTUP_TOOLCHAIN"] = "1.98.1"
+    elif case == "truncation":
+        env["RUSTUP_TOOLCHAIN"] = "1.100.0"
     for side, rev in arms.items():
         src = out / side
         src.mkdir()
@@ -85,23 +154,29 @@ def replay(out, arms, witness, source, test, case):
             subprocess.run(["tar", "-xm", "-C", src], stdin=archive.stdout, check=True)
             assert archive.wait() == 0
         meta = {path: digest((src / path).read_bytes()) for path in ("Cargo.lock", source)}
+        if fixture := history_fixture(case, rev):
+            subprocess.run(["git", "apply", fixture], cwd=src, check=True)
+            meta["fixture"] = digest(fixture.read_bytes())
         if side == "fault":
             patch = HERE / case / "fault.patch"
             subprocess.run(["git", "apply", patch], cwd=src, check=True)
             meta["patch"] = digest(patch.read_bytes())
         lean(src)
-        with (src / source).open("ab") as f:
-            f.write(b"\n" + witness)
+        path = src / source
+        if case == "promotion":
+            from promotion.replay import prepare
+
+            prepare(src, source, witness, rev == PORT)
+            meta["client"] = digest((HERE / case / "client.patch").read_bytes())
+        elif case == "output":
+            code = path.read_bytes()
+            assert code.endswith(b"}\n")
+            path.write_bytes(code[:-2] + witness + b"}\n")
+        else:
+            with path.open("ab") as f:
+                f.write(b"\n" + witness)
         for step in range(3):
-            command = [
-                "cargo",
-                "test",
-                "--locked",
-                "-p",
-                "rustx",
-                "--lib",
-                *(["--", "--exact", test, "--nocapture"] if step else ["--no-run"]),
-            ]
+            command = command_for(case, step, test)
             start = time.monotonic()
             result = subprocess.run(
                 ["/usr/bin/time", "-q", "-o", out / "rss", "-f", "%M", "timeout", "1200", *command],

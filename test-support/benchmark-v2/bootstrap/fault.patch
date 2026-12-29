@@ -1,0 +1,14 @@
+--- a/src/runtime/conversation_runtime/bootstrap.rs
++++ b/src/runtime/conversation_runtime/bootstrap.rs
+@@ -999,7 +999,10 @@
+                         })
+                         .unwrap_or_default()
+                 })
+-                .map_err(|error| ConversationRuntimeError::Storage(error.to_string()))?;
++                .map_err(|error| {
++                    claims.committed = true;
++                    ConversationRuntimeError::Storage(error.to_string())
++                })?;
+             let root = Arc::downgrade(&inner);
+             inner
+                 .tool_runtime

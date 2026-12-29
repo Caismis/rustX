@@ -1,0 +1,13 @@
+--- a/src/agent/execution/step.rs
++++ b/src/agent/execution/step.rs
+@@ -950,9 +950,7 @@
+         let settled = match self.execute_tools(slots, occurrences, hooks).await {
+             Ok(settled) => settled,
+             Err(error) => {
+-                if self.cancellation.is_cancelled()
+-                    && matches!(error, super::terminal::CanonicalCommitError::Interaction(_))
+-                {
++                if self.cancellation.is_cancelled() {
+                     return Some(Terminal::Cancelled {
+                         reason: self.cancellation.reason(),
+                     });

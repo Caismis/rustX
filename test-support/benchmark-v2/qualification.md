@@ -1,6 +1,8 @@
 # Public qualification for Benchmark v2
 
-Of 26 [registered candidates](public.tsv) examined, 22 reproduced the registered failure on both the affected revision and the production port. Fourteen qualify for Track 1 and eight for Track 2. Each of the 25 candidates with ports ran twice in each of four cells. The four exclusions below remain visible. These external witnesses give neither suite detection credit. The other 18 nominations stay in the registration.
+Track 1 cannot reach the registered minimum with the current exclusions. Of the 24 [registered candidates](public.tsv), 16 qualified and five are excluded. Even if `resume`, `recovery` and `image` all qualify, the total would be 19. The [registration](README.md#public-selection) requires 20 scorable families and prohibits replacing cases based on outcomes. Revisit an exclusion only with evidence of the registered violation.
+
+Track 2 has 11 qualified candidates and two exclusions. The minimum is 15 scorable families. Each candidate with a port ran twice in each of four cells. External witnesses give neither suite detection credit.
 
 | Track | Case | Observed failure | Evidence |
 | --- | --- | --- | --- |
@@ -17,6 +19,11 @@ Of 26 [registered candidates](public.tsv) examined, 22 reproduced the registered
 | 1 | #658 `web` | Initialization retry never reaches the wire with two detaches outstanding. The one-detach control succeeds. | [Web commands](web/results/runs.jsonl) and [inputs](web/results/inputs.json) |
 | 1 | #757 `feed` | Moving one more byte into the read containing a limit-sized change loses `file-界` and leaves settlement unknown. | [Web commands](web/results/runs.jsonl) and [exclusions](web/qualification.json) |
 | 1 | #757 `watch` | A child file created after the directory replacement produces no change notification. | [Linux native runs](watch/evidence.json) |
+| 1 | #692 `bootstrap` | A job owner conflict leaves both the tool runtime and capability coordinator bound. | [Ownership flags](bootstrap/runs.jsonl) |
+| 1 | #472 `schema` | The questionnaire diagnostic echoes a submitted value and omits the path to the malformed field. | [Diagnostic checks](schema/runs.jsonl) |
+| 2 | #580 `promotion` | A pending Bash preview delays publication of an accepted background job. | [Client replay](promotion/README.md) |
+| 2 | #545 `failure` | Cancellation masks a failed SQLite tool-result commit. | [Batch results](failure/runs.jsonl) |
+| 2 | #545 `preflight` | A rejected call forces an independent tool to wait for a parked sibling. | [Completion order](preflight/runs.jsonl) |
 | 2 | #625 `scan` | A new read submitted during reply publication runs on the backup despite a completed primary read. | [Worker observations](scan/runs.jsonl) |
 | 2 | #609 `lock` | Cancellation loses a parked attempt after a panic. | [Runtime replay](ownership/README.md) |
 | 2 | #609 `reconcile` | A stale ownerless probe retires a live scheduled claim. | [Runtime replay](ownership/README.md) |
@@ -31,11 +38,17 @@ Of 26 [registered candidates](public.tsv) examined, 22 reproduced the registered
 
 **Different violation.** [#366 Goal](archived/README.md) left the newer revision active on every run. The affected and ported versions failed to pause the *same* revision. This does not establish the registered failure of pausing a newer revision.
 
+**Live Workflow output.** The [#415 witness](output/witness.rs) stops polling the parent after delegation, returns a valid child result and checks the journal for `WorkflowAgentOutputCommitted` with the same child ID. It resumes the parent directly or first requests child cancellation after the commit. The caller received the exact result in both orders [twice on each history](output/runs.jsonl). Neither path returned `OutcomeUnknown`. The earlier pilot checked ordinary delivery only. Resume and post-crash recovery remain separate candidates.
+
+**Read-only access.** The [#621 witness](schedule-read/witness.rs) persists an enabled schedule, closes the writer and opens a read-only connection. Both histories [returned the original summary and item twice](schedule-read/runs.jsonl). Only the parent installed temporary SQLite objects. That difference does not establish a read failure.
+
+**Contract introduced by the change.** On the parent of #676, [guidance came from the current snapshot](https://github.com/Caismis/rustX/blob/9b451f772/src/capabilities/snapshot.rs#L328). The [existing rule](https://github.com/Caismis/rustX/blob/9b451f772/docs/invariants.md#L7744) persisted first-bound Named Agent catalogs across activations. [#674](https://github.com/Caismis/rustX/issues/674) proposed keeping the leading prompt stable, and [#676 added that requirement](https://github.com/Caismis/rustX/blob/7df4038ac/docs/invariants.md#L5290-L5295). Exclude `directory` at contract review. It has no replay observations.
+
 **Historical only.** For [#545 truncation](truncation/runs.jsonl), both runs on `24e3057aa` built a prompt with `界` at byte 8,188, then panicked at the 8,192-byte cut when the character began at byte 8,191. Both runs on `8d3bcb7a5` completed both prompts. [The later redesign](https://github.com/Caismis/rustX/commit/90f820660) rejects oversize arguments before constructing the prompt. Restoring the old truncation would also change the contract for incomplete arguments. This candidate has no comparable fault port. It remains outside both scores.
 
 ## Reproduction
 
-Use a full checkout on Linux with Rust 1.100.0, GNU time, timeout, Node 24 and Corepack with pnpm 11.13.1. The Web replay uses offline frozen installs. Populate the pnpm store for `web-console`, `tui` and `protocol/app-server` at the revisions in [inputs](web/results/inputs.json) and install the native Host build prerequisites. Run from the repository root.
+Use a full checkout on Linux with Rust 1.98.1 and 1.100.0, GNU time, timeout, Node 24 and Corepack with pnpm 11.13.1. The Web replay uses offline frozen installs. Populate the pnpm store for `web-console`, `tui` and `protocol/app-server` at the revisions in [inputs](web/results/inputs.json) and install the native Host build prerequisites. Run from the repository root.
 
 ```sh
 v=test-support/benchmark-v2
@@ -44,6 +57,13 @@ python3 -B "$v/qualification.py"
 out=$(mktemp -d)
 python3 -B "$v/truncation/replay.py" "$out/truncation"
 python3 -B "$v/scan/replay.py" "$out/scan"
+python3 -B "$v/output/replay.py" "$out/output"
+python3 -B "$v/schedule-read/replay.py" "$out/schedule-read"
+python3 -B "$v/bootstrap/replay.py" "$out/bootstrap"
+python3 -B "$v/schema/replay.py" "$out/schema"
+python3 -B "$v/preflight/replay.py" "$out/preflight"
+python3 -B "$v/failure/replay.py" "$out/failure"
+python3 -B "$v/promotion/replay.py" "$out/promotion"
 CARGO_BUILD_JOBS=3 python3 -B "$v/checkpoint/run.py" "$out/checkpoint"
 mkdir "$out/watch"
 python3 -B "$v/watch/run.py" "$out/watch"
@@ -68,6 +88,14 @@ Both TUI cases retained detection on both arms. Neither arm detected either with
 ## Port and exclusion boundaries
 
 The first Web and TUI ports use `f6cbade13`. The production watcher port uses `5b913c467`. `qualification.py` checks the Web and TUI sources against their pinned revisions and checks the watcher against the checkout. The feed already failed on `f6cbade13`. Its clean control applies [the registered reference](feed-reference.patch), now also in `a39376a04`. The limit counts JavaScript string units including the newline. Keep the external witness out of scoring. Withhold the replacement boundary regression and its old expectation during discovery.
+
+The [bootstrap witness](bootstrap/witness.rs) binds a job owner before constructing the conversation. Both histories report the same conflict. Only the affected revision retains the two earlier claims. The [port](bootstrap/fault.patch) skips rollback on that error. Withhold `late_job_owner_conflict_releases_both_runtime_claims` during discovery.
+
+The [questionnaire witness](schema/witness.rs) first normalizes a valid question, then replaces one boolean with a marker string. It checks for the field path and the marker independently. The renamed tool also requires a question ID. The [port](schema/fault.patch) restores the raw deserialization error. Discovery must withhold the equivalent diagnostic checks in the native tool, scripted tests and provider tests.
+
+The [preflight witness](preflight/witness.rs) parks the first tool for up to three seconds while waiting for the last tool to complete. Before release, it reads the last executor's invocation count and checks that dispatch and completion agree. After release, it requires exactly one invocation. A control omits the invalid middle call. Scheduler delays could affect the bounded wait, so the witness requires the control to finish early in every repetition. In the [first attempt](preflight/pilot.jsonl) the historical fixtures used Plan mode, so even the control timed out. The [fixture patch](full-access.patch) grants Full Access to both historical test drivers. It leaves production code unchanged. One restart stopped before setup because its directory already existed. A second stopped after the historical pair and the fault build because the launcher restarted the random sequence for each case. The next replay completed all eight tests but its audit could no longer find the fixture after the file moved. The final replay checks the shared patch digest and observes dispatch directly. It uses the manifest order and runs the clean port first. The [fault port](preflight/fault.patch) ends a concurrent group at a rejected slot.
+
+The [batch witness](failure/witness.rs) injects a SQLite trigger after a foreground tool starts. Cancellation alone commits the tool result. A rejected insert alone reports `CanonicalCommit` and leaves no committed result. With both conditions present, the affected revision loses the error. The [port](failure/fault.patch) restores the unconditional cancellation branch. Both historical drivers use the same Full Access patch as the preflight witness. The first attempt expected SQLite's error text, which the store translates. It failed both historical controls and stopped before port observations. The final witness checks the error type and committed messages.
 
 The [scan witness](scan/witness.rs) holds the first read until a waker is registered. The waker submits a second read synchronously when the first reply becomes available. The test compares OS thread identities. This fixes the observation point without a timing assumption. The [fault port](scan/fault.patch) on `4866c45d9` publishes before releasing the worker. Withhold the fix-derived `dead_primary_scan_worker_falls_back_to_backup_and_is_not_reclaimed` on both discovery arms. No full root score is available.
 
