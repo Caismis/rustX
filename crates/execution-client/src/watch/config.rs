@@ -1073,16 +1073,6 @@ fn collect_subscriber_changes(
 
         for key in reevaluate_keys {
             let next = actual_watch_path(&subscriber.scope, &key.matched);
-            let existed_before = subscriber
-                .watched
-                .get(&key)
-                .is_some_and(|existing| existing.last_exists);
-            let exists_now = next.as_ref().is_some_and(|next| next.last_exists);
-            if existed_before != exists_now
-                && let Ok(relative) = key.requested.path.strip_prefix(&subscriber.workspace)
-            {
-                should_wake |= subscriber.pending.record_path(relative.to_path_buf());
-            }
             transitions.push(WatchTransition {
                 context: context.clone(),
                 key,
@@ -1102,21 +1092,21 @@ fn apply_watch_transitions(
     let mut replaced_paths = BTreeSet::new();
 
     while let Some(WatchTransition { context, key, next }) = transitions.pop() {
-        let Some((scope, previous)) = state.subscribers.get(&context).and_then(|sub| {
-            sub.watched
-                .get(&key)
-                .map(|s| (sub.scope.clone(), s.clone()))
-        }) else {
+        let Some(sub) = state.subscribers.get_mut(&context) else {
             continue;
         };
+        let Some(previous) = sub.watched.get(&key).cloned() else {
+            continue;
+        };
+        if previous.last_exists != next.as_ref().is_some_and(|current| current.last_exists)
+            && let Ok(relative) = key.requested.path.strip_prefix(&sub.workspace)
+        {
+            should_wake |= sub.pending.record_path(relative.to_path_buf());
+        }
+        let scope = sub.scope.clone();
         match next {
             Some(next_state) if next_state.actual == previous.actual => {
-                if let Some(sub) = state.subscribers.get_mut(&context)
-                    && let Some(entry) = sub.watched.get_mut(&key)
-                {
-                    entry.last_exists = next_state.last_exists;
-                    entry.fallback = next_state.fallback;
-                }
+                sub.watched.insert(key, next_state);
             }
             Some(next_state) => {
                 let was_installed = state.installed.contains_key(&next_state.actual.path);
@@ -1743,6 +1733,47 @@ mod tests {
         assert_eq!(watcher.take_ready_contexts(), vec![ctx.clone()]);
         assert_eq!(
             watcher.drain(&ctx),
+            ConfigWatchReply::Drained(ConfigWatchBatch {
+                changed_paths: vec![PathBuf::from(".agents/skills")],
+                resync_required: false,
+                coverage_lost: false,
+            })
+        );
+    }
+
+    #[test]
+    fn target_created_while_arming_its_parent_wakes_the_subscriber() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let root = PackageDirectory::open(&workspace).unwrap();
+        let rig = RecordingRig::create();
+        let ctx = context("s1", 1);
+        assert_eq!(
+            rig.watcher.sync(
+                ctx.clone(),
+                &root,
+                &workspace,
+                &[spec(".agents/skills", true)]
+            ),
+            ConfigWatchReply::Synced { complete: true }
+        );
+        let parent = workspace.join(".agents");
+        fs::create_dir(&parent).unwrap();
+        *rig.before_watch.lock().unwrap() = Some(Box::new(|path| {
+            if path.ends_with(".agents") {
+                fs::create_dir(path.join("skills")).unwrap();
+            }
+        }));
+        rig.watcher.handle_event_for_test(Ok(
+            Event::new(EventKind::Create(CreateKind::Folder)).add_path(parent.clone())
+        ));
+        assert_eq!(
+            *rig.active_watches.lock().unwrap(),
+            HashMap::from([(parent.join("skills"), RecursiveMode::Recursive)])
+        );
+        assert_eq!(rig.watcher.take_ready_contexts(), vec![ctx.clone()]);
+        assert_eq!(
+            rig.watcher.drain(&ctx),
             ConfigWatchReply::Drained(ConfigWatchBatch {
                 changed_paths: vec![PathBuf::from(".agents/skills")],
                 resync_required: false,
