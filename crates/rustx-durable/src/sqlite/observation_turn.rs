@@ -540,7 +540,7 @@ fn validate_cut(
     cut: &crate::reading::ConversationReadCut,
 ) -> Result<(), ConversationStoreError> {
     let actual = super::reading::cut(connection, conversation)?;
-    if !cut.reconstructible_from(&actual) {
+    if !cut.reconstructible_immutable_from(&actual) {
         return Err(ConversationStoreError::ObservationCutExpired);
     }
     check_holes(connection, cut)
@@ -613,6 +613,7 @@ fn selected_with_fork(
 pub fn page(
     connection: &Connection,
     conversation: &ConversationId,
+    upper: Option<&crate::reading::ConversationReadCut>,
     offset: Option<u64>,
     limit: usize,
 ) -> Result<ObservedTurnPage, ConversationStoreError> {
@@ -622,7 +623,7 @@ pub fn page(
     if limit == 0 || limit > 64 {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    let cut = super::reading::cut(connection, conversation)?;
+    let cut = super::reading::committed_prefix(connection, conversation, upper)?;
     check_holes(connection, &cut)?;
     let fork = super::forks::history(connection)?;
     let fork_turns = fork

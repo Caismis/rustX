@@ -1,3 +1,4 @@
+use super::super::trace_observation;
 use super::read::model_name_page_item;
 use super::read::transcript_native_field;
 use super::{
@@ -18,12 +19,21 @@ impl ClientInner {
         if cut.conversation_id != self.conversation_id {
             return Err(RuntimeClientError::ReadCutExpired);
         }
+        let history = trace_observation::history_domain(domain);
         let live = {
             let state = self.lock_published_state();
-            state.projection.validate_checkpoint_cut(cut)?;
-            matches!(domain, "attempt.in_flight.blocks" | "attempt.foreground")
-                .then(|| state.projection.live_page_source(cut))
-                .flatten()
+            if history {
+                trace_observation::validate_published(
+                    cut,
+                    &state.projection.checkpoint_read_cut(),
+                )?;
+                None
+            } else {
+                state.projection.validate_checkpoint_cut(cut)?;
+                matches!(domain, "attempt.in_flight.blocks" | "attempt.foreground")
+                    .then(|| state.projection.live_page_source(cut))
+                    .flatten()
+            }
         };
         #[cfg(test)]
         {
@@ -32,11 +42,27 @@ impl ClientInner {
                 hook();
             }
         }
-        if super::super::delivery::selection(domain).is_some() {
-            return super::super::delivery::page(self.store.as_ref(), cut, domain, offset, limit);
-        }
-        if super::super::occupancy::selection(domain).is_some() {
-            return super::super::occupancy::page(self.store.as_ref(), cut, domain, offset, limit);
+        if history {
+            if trace_observation::workflow_selection(domain).is_some() && self.runtime.is_some() {
+                let published = self.lock_published_state().projection.checkpoint_seed();
+                if let Some(live) = published.live_workflows_at(cut) {
+                    return trace_observation::workflow_page(
+                        self.store.as_ref(),
+                        cut,
+                        domain,
+                        offset,
+                        limit,
+                        Some(live),
+                    );
+                }
+            }
+            return trace_observation::history_page(
+                self.store.as_ref(),
+                cut,
+                domain,
+                offset,
+                limit,
+            );
         }
         if domain == crate::runtime_client::auxiliary::DOMAIN {
             return crate::runtime_client::auxiliary::page(self.store.as_ref(), cut, offset, limit);
@@ -49,28 +75,6 @@ impl ClientInner {
         }
         if domain == "attempt.foreground" && cut.canonical_foreground.is_some() {
             return self.canonical_foreground_page(cut, offset, limit);
-        }
-        if super::super::journal_observation::selection(domain).is_some() {
-            return super::super::journal_observation::page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            );
-        }
-        if let Some(cursor) = super::super::response::identity_selection(domain) {
-            return super::super::response::identity_page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                cursor,
-                offset,
-                limit,
-            );
-        }
-        if domain == "trace.records" {
-            return super::super::trace::checkpoint_page(self.store.as_ref(), cut, offset, limit);
         }
         if domain == "pending_interactions" {
             return self.pending_page(cut, offset, limit);
@@ -96,89 +100,15 @@ impl ClientInner {
                 limit,
             );
         }
-        if let Some(page) = self.trace_checkpoint_page(cut, domain, offset, limit) {
-            return page;
-        }
         if let Some(field) = transcript_native_field(domain) {
             return self.transcript_field_page(cut, domain, field.0, field.1, offset, limit);
         }
-        if let Some(page) = self.durable_checkpoint_page(cut, domain, offset, limit) {
-            return page;
+        if matches!(domain, "inbound.pending" | "inbound.followups")
+            && let Some(native) = cut.source_cut.as_ref()
+        {
+            return self.pending_checkpoint_page(cut, native, domain, offset, limit);
         }
         self.published_checkpoint_page(cut, domain, offset, limit)
-    }
-
-    pub(super) fn trace_checkpoint_page(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        domain: &str,
-        offset: u64,
-        limit: usize,
-    ) -> Option<Result<super::super::checkpoint::CheckpointPage, RuntimeClientError>> {
-        if super::super::trace_observation::compaction_selection(domain).is_some() {
-            return Some(super::super::trace_observation::compaction_page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            ));
-        }
-        if super::super::trace_observation::workflow_selection(domain).is_some() {
-            let current = self
-                .runtime
-                .as_ref()
-                .map(|_| self.lock_published_state().projection.checkpoint_seed());
-            let live = current
-                .as_ref()
-                .and_then(|current| current.live_workflows_at(cut));
-            return Some(super::super::trace_observation::workflow_page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-                live,
-            ));
-        }
-        if super::super::trace_observation::context_selection(domain).is_some() {
-            return Some(super::super::trace_observation::context_page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            ));
-        }
-        if super::super::trace_observation::messages_selection(domain).is_some() {
-            return Some(super::super::trace_observation::messages_page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            ));
-        }
-        let (sequence, selected) = super::super::trace_observation::selection(domain)?;
-        Some(if selected.is_empty() {
-            super::super::trace_observation::page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                sequence,
-                offset,
-            )
-        } else {
-            super::super::trace_observation::field_page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                sequence,
-                &selected,
-                offset,
-                limit,
-            )
-        })
     }
 
     pub(super) fn published_checkpoint_page(
@@ -194,35 +124,6 @@ impl ClientInner {
             self.materialize_content_bindings(&mut item.content)?;
         }
         Ok(page)
-    }
-
-    pub(super) fn durable_checkpoint_page(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        domain: &str,
-        offset: u64,
-        limit: usize,
-    ) -> Option<Result<super::super::checkpoint::CheckpointPage, RuntimeClientError>> {
-        let source_cut = cut.source_cut.as_ref()?;
-        if matches!(domain, "inbound.pending" | "inbound.followups") {
-            return Some(self.pending_checkpoint_page(cut, source_cut, domain, offset, limit));
-        }
-        if domain == "messages"
-            || domain == "transcript.entries"
-            || super::super::history_observation::code_mode_selection(domain).is_some()
-            || domain.rsplit_once('.').is_some_and(|(prefix, family)| {
-                prefix.starts_with("messages.") && matches!(family, "blocks" | "tools")
-            })
-        {
-            return Some(super::super::history_observation::page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            ));
-        }
-        None
     }
 
     pub(super) fn interaction_checkpoint_page(

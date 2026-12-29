@@ -242,6 +242,28 @@ pub struct TraceRequestPredecessorHeader {
     /// None only if the actual original snapshot is absent, never for a layout hole.
     pub summary: Option<RequestReadSummary>,
 }
+impl TraceRequestPredecessorHeader {
+    #[must_use]
+    pub fn presentation(
+        &self,
+        inherited: bool,
+    ) -> crate::observation::trace::TraceRequestPredecessor {
+        use crate::observation::trace::TraceRequestPredecessor;
+        let request_id = self.request_id.clone();
+        let request_id_source = if inherited { None } else { self.source.clone() };
+        if self.summary.is_some() {
+            TraceRequestPredecessor::Available {
+                request_id,
+                request_id_source,
+            }
+        } else {
+            TraceRequestPredecessor::Unavailable {
+                request_id,
+                request_id_source,
+            }
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TraceCanonicalSummary {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

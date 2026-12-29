@@ -711,6 +711,7 @@
         "../../client/selectors",
         "../../client/transcript",
         "../../locale/react",
+        "../useReadSnapshot",
         "./turn-rail-items",
         "react"
       ],
@@ -720,7 +721,7 @@
         "Harness scroll ownership",
         "Total-sized virtualizer measurement cache"
       ],
-      "local_sha256": "474c39d41d67fe9191aa2b5367482f39576ad75d7e90bf29befabcd772a09c7f"
+      "local_sha256": "b6e87873cd03860aee771769d4c7fa557ffbea570c3b53fded6d0a96f954d52b"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageIconActions.tsx",

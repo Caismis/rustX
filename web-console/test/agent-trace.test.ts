@@ -1,7 +1,7 @@
 import {traceRefreshed} from './fixture';
 import{traceReceipt}from'./fixture';
 import { afterEach, expect, it } from 'vitest';
-import { Server } from './fixture';
+import { Server, snapshot, checkpoint } from './fixture';
 import { AgentTraceReader } from '../src/client/agent-trace';
 import { traceRecord, requestDetail } from './trace-fixture';
 const scope=(agent_id='child')=>({agent_id,child_conversation_id:`conversation-${agent_id}`,activation_id:`activation-${agent_id}`,state:'active' as const});
@@ -20,7 +20,9 @@ it('child identities own independent trace rows and details even when record ids
   });
   server.handlers.set('agent/traceDetail', request => {
     if (request.method !== 'agent/traceDetail') throw Error('Wrong method');
-    return traceReceipt(requestDetail(1, { messages: [{ message_id: request.params.agent_id, role: 'assistant', blocks: [], truncated: false }] }));
+    const response = traceReceipt(requestDetail(1, { messages: [{ message_id: request.params.agent_id, role: 'assistant', blocks: [], truncated: false }] }));
+    response.page.read_cut = childCut(request.params.agent_id);
+    return response;
   });
   const a = new AgentTraceReader(server.client, 'A', proof, scope('child-a')), b = new AgentTraceReader(server.client, 'A', proof, scope('child-b'));
   await Promise.all([a.refresh(), b.refresh()]);
@@ -61,7 +63,7 @@ it('refresh coalesces child activity and retired domains reject late replies', a
 it('attachment replacement cannot adopt a late child detail', async () => {
   const proof = await setup();
   server.handlers.set('agent/trace', (request) => ({refreshed:traceRefreshed(request), type: 'trace', page: { read_cut:childCut(),records: [traceRecord(1)], next_cursor: null } }));
-  server.handlers.set('agent/traceDetail', () => (traceReceipt(requestDetail(1))));
+  server.handlers.set('agent/traceDetail', () => { const reply = traceReceipt(requestDetail(1)); reply.page.read_cut = childCut(); return reply; });
   const reader = new AgentTraceReader(server.client, 'A', proof, scope('child')); await reader.refresh();
   server.held.add('agent/traceDetail'); const work = reader.detail('trace:1');
   const request = await server.waitFor('agent/traceDetail', 1), old = server.socket;
@@ -144,4 +146,35 @@ it.each(['inactive', 'unavailable'] as const)('cold %s Child Trace retains the c
   expect(reader.snapshot().page).toBe(cache.page);
   expect(reader.snapshot().error).toContain('Original Trace page cut is unavailable');
   reader.retire();
+});
+
+it('rejects inline detail from a different activation and finishes the read', async () => {
+  const proof = await setup();
+  server.handlers.set('agent/trace', request => ({ refreshed: traceRefreshed(request), type: 'trace', page: { read_cut: childCut(), records: [traceRecord(1)], next_cursor: null } }));
+  const response = traceReceipt(requestDetail(1));
+  response.page.read_cut = { ...childCut(), activation_id: 'activation-other' };
+  server.handlers.set('agent/traceDetail', () => response);
+  const reader = new AgentTraceReader(server.client, 'A', proof, scope());
+  await reader.refresh();
+  await reader.detail('trace:1');
+  const entry = reader.snapshot().details['trace:1'];
+  expect(entry.detail).toBeUndefined();
+  expect(entry.loading).toBe(false);
+  expect(entry.errorKind).toBe('stale_scope');
+  reader.retire();
+});
+
+it('rejects inline root detail from a sibling even when the envelope matches', async () => {
+  server = new Server();
+  const cut = checkpoint(snapshot()).read_cut;
+  server.snapshots.set('A', { ...snapshot(), trace: { read_cut: cut, records: [traceRecord(1)], next_cursor: null } });
+  await server.attached('A');
+  const response = traceReceipt(requestDetail(1));
+  response.page.read_cut = { ...cut, conversation_id: 'conversation-B' };
+  server.handlers.set('session/traceHistoryDetail', () => ({ type: 'session_trace_history_detail', conversation_id: 'conversation-A', page: response.page }));
+  await server.client.loadTraceDetail('A', 'trace:1');
+  const entry = server.client.getSnapshot().views.A.trace!.details['trace:1'];
+  expect(entry.detail).toBeUndefined();
+  expect(entry.loading).toBe(false);
+  expect(entry.error).toContain('source changed');
 });

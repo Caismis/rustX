@@ -224,7 +224,7 @@ Compaction changes the canonical Surface, not these durable origins/order.
 
 ## Typed native reads
 
-`session/turns {target, offset?, limit}` returns `ObservedTurnPage`: the
+`session/turns {session_id, node_id?, offset?, limit}` returns `ObservedTurnPage`: the
 cut it was captured at, total, offset and at most 64 ordered native turns.
 Omitted offset selects the final page; an explicit offset directly indexes
 history. Each mark carries its origin, ordinal, bounded prompt and response
@@ -233,8 +233,9 @@ exact inline Attempt ID or its original bounded field selector; it never changes
 the canonical Turn ID. Total is an exact decimal-string quantity, while offsets
 and navigation ordinals must satisfy the protocol's safe-integer constraints.
 
-`session/transcript {target, at, limit}` reads one contiguous transcript
-vocabulary and returns `transcript_window { cut, page, newer_cursor, target, target_cursor }`:
+`session/history {session_id, node_id?, at, limit}` returns a conversation ID
+and a contiguous window with its cut, page and optional anchors. The `at`
+selector determines where to read.
 
 - `latest`: the newest finite page;
 - `older {before, cut}`: the finite page strictly before an already-read cursor; a missing cut captures current authority;
@@ -248,34 +249,32 @@ A later outline refresh cannot substitute a newer cut. The server validates the
 source Conversation and cut before resolving the ordinal; a response-only
 identity cannot be used to fabricate a Turn anchor.
 
-All root pages are 1–64 entries; `next_cursor` is present while older history
+Root history pages contain up to 32 entries. `next_cursor` is present while older history
 exists. A distant Turn takes exactly one native window read, independently of its
 distance from the live tail. Native identity and the captured cut select its
 position; the browser never walks the intervening conversation. Agent/internal transcript APIs retain their separate registry and
 read-model ownership.
 
-A read cut C is `(ConversationId, journal, transcript, mutation_revision)`, the
-inclusive upper bounds one read was captured at. `mutation_revision` is the
-native monotonic epoch for mutations to the captured transcript. Pending input
-retains its message identity through adoption; chat order follows the adopted
-input batch and the surrounding execution facts. Projection activation preserves immutable Ledger/Journal
-meaning. Latest reads capture a fresh C. Anchor and continuation reads name C and reject
-foreign, future or mutated cuts; append-only growth remains reconstructible.
+A conversation cut records the conversation, committed entry, journal,
+transcript, ledger and surface frontiers, plus the inbox state observed at
+capture. The store orders adopted input with the surrounding execution
+facts. Later edits, removals and adoptions advance the inbox mutation
+revision. Pending reads require that revision to match. Turn outlines,
+message windows and committed continuations can still read the old prefix.
+They reject foreign owners, future bounds and invalid positions.
 
-Selection happens in one SQLite transaction, bounded to C's `transcript`; Tool
-results are included only if their own canonical transcript position belongs to
-C. Runtime Client folds only the selected native Attempts through C's `journal`
-for response, process, terminal, timing and usage decorations. A final
-compatibility check rejects a semantic mutation that landed during the read,
-while accepting concurrent appends. Reads execute no model/Tool work and create
-no request snapshots or durable writes.
+The store selects entries through the transcript frontier in one SQLite
+transaction. Tool results enter the window at their own committed positions.
+Runtime Client decorates those entries with attempt facts through the
+captured journal position. A concurrent queue edit cannot change those
+facts. Reads execute no model or tool work and create no durable writes.
 
 ## Browser reading and scrolling
 
 Hover and focus use the same single-flight outline pipeline as committed reads,
 but only return disposable preview data. They cannot publish an outline window,
 paging selection, transcript position, follow mode or navigation error. The rail
-retains one preview Turn; pointer leave, explicit navigation, native mutation,
+retains one preview Turn. Pointer leave, explicit navigation,
 attachment replacement and generation replacement revoke its authority. An
 explicit navigation can acquire a matching in-flight read; only that new owner
 may commit its native page. Growth owes one refresh of the committed paging
@@ -339,9 +338,8 @@ historical window.
 
 A new navigation intent retires the previous read's commit authority immediately.
 An older page never joins or broadens a newer jump. Failed reads preserve the last
-valid presentation and expose recovery; pending-body invalidation retires the cut
-and returns to current native authority with an explanation. No retries or timeout
-heuristics determine ordering.
+valid presentation. Retrying a selection resolves its identity again. The
+pending inbox checks the current body independently of transcript navigation.
 
 Committed outline paging is explicitly `latest` or `page(offset)`, independently
 of the native response's offset. Only an authoritative demand's successful
@@ -370,8 +368,8 @@ replacement, cancellation and explicit read failure do not clear that obligation
 A suppressed automatic response also retains its obligation. After explicit work
 settles, one automatic read uses the final committed mode; this is demanded refresh,
 not a failure retry. Authoritative failures preserve page/paging and publish an
-error; obsolete successes and failures publish neither. Native invalidation,
-resync and attachment/connection replacement retire the entire read owner,
+error. Obsolete replies leave the view unchanged. Resync, attachment replacement
+and connection replacement retire the entire read owner,
 including active/pending promises and its queued refresh obligation.
 
 The viewport gesture starts at the click, before outline resolution; only its
@@ -432,14 +430,11 @@ request; ChatViewport preserves the reading anchor through the resulting reflow.
 
 ## Exact fork source message windows
 
-App Server v48 adds the Message window selector over canonical MessageId. The
-store resolves its existing indexed transcript position inside the same read
-transaction, then returns at most 64 entries forward from that exact position.
-It never scans intervening transcript pages or substitutes a nearby Turn. A
-provided cut obeys the same foreign, future and semantic-mutation fences as other
-windows; an absent cut captures current native facts. A message outside the cut
-or no longer readable fails explicitly. The result carries target_cursor while
-target remains absent: a message identity does not invent Turn ownership.
+The Message selector resolves a canonical MessageId in the native index
+and reads up to 32 entries from that position in one transaction. An
+explicit cut bounds visibility. Omitting the cut selects the current prefix.
+An inaccessible message or one outside that prefix fails. The response
+sets `target_cursor` and leaves the Turn identity empty.
 
 The WebUI renders inherited and new fork messages as one continuous stream,
 matching Harness. It adds no fork-source notice or dedicated source-history

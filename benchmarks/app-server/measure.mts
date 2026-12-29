@@ -98,7 +98,7 @@ chat_reasoning_replay="omit"
     assert.equal(requests,turns*(mode.host?2:1));
     let nativeTurns=0;
     for(const session of sessions) {
-      const {page}=await hosts[0].client.call('session/turns',{target:session.target,offset:0,limit:64},'conversation_turns');
+      const {page}=await hosts[0].client.call('session/turns',{session_id:session.target.session_id,node_id:session.nodeId??null,offset:0,limit:64},'conversation_turns');
       nativeTurns+=Number(page.total);
     }
     assert.equal(nativeTurns,turns,'Tool continuations must not create additional public Turns.');

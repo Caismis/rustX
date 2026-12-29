@@ -725,8 +725,8 @@ async fn exact_node_read_retains_origin_and_never_selects_or_composes() {
         assert_eq!(f.manager.probe(&branch.active_conversation_id).compositions.load(std::sync::atomic::Ordering::SeqCst), 0);
         let MethodResult::Tree { nodes, .. } = call(&connection, 8202, Method::SessionTree { session_id: source.id.clone(), offset: 0, limit: 32 }).await else { panic!("tree") };
         assert_eq!(nodes.len(), 2);
-        let MethodResult::TranscriptWindow { window } = call(&connection, 8205, Method::Transcript {
-            target: target.clone(), at: crate::durable::reading::ConversationWindowAt::Message { id: MessageId::new("ownership-seed"), cut: None }, limit: 1,
+        let MethodResult::SessionHistory { window, .. } = call(&connection, 8205, Method::SessionHistory {
+            session_id: target.session_id.clone(), node_id: Some(source.active_node.clone()), at: crate::durable::reading::ConversationWindowAt::Message { id: MessageId::new("ownership-seed"), cut: None }, limit: 1,
         }).await else { panic!("exact Message through matching peers") };
         assert_eq!(window.target_cursor.unwrap().get(), 1);
         assert!(window.target.is_none());

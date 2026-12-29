@@ -60,7 +60,7 @@ it("/files keeps same-path Workflow snapshots separate and reads each original l
   const h = await harness(snapshot());
   try {
     const pending = h.session.deliveryPage();
-    const [request] = await h.transport.log.awaitMethod("conversation/checkpointPage");
+    const [request] = await h.transport.log.awaitMethod("session/tracePage");
     h.transport.respond(request!.id, { type: "checkpoint_page", page: {
       cursor: "0", read_cut: h.session.checkpoint!.read_cut, domain: "transcript.entries", total: "2",
       items: deliveries.map(({ entry }, i) => ({ offset: String(i), identity: entry.cursor, value: entry, content: [], deferred: false })),

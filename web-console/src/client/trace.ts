@@ -111,12 +111,6 @@ export interface TraceDetailEntry {
   readonly errorKind?: TraceReadErrorKind;
 }
 
-export interface TraceFieldRecovery {
-  readonly cut: CheckpointReadCut;
-  readonly page?: CheckpointPage;
-  readonly reader: TraceFieldReader;
-}
-
 /**
  * The browser's replaceable Trace read domain.
  *
@@ -132,8 +126,6 @@ export interface TraceFieldReader {
  content(cut:CheckpointReadCut,reference:ContentRef,offset:number,current:()=>boolean):Promise<ContentChunk>;
  page(cut:CheckpointReadCut,domain:string,offset:number,current:()=>boolean,limit?:number):Promise<CheckpointPage>;
  workflowNode?(cut:CheckpointReadCut,instance:WorkflowNodeInstance,current:()=>boolean):Promise<WorkflowTraceNode|null>;
- recover?(expiredCut:CheckpointReadCut,current:()=>boolean):Promise<TraceFieldRecovery|undefined>;
- recoverRecord?(recordId:string,expiredCut:CheckpointReadCut,current:()=>boolean):Promise<TraceFieldRecovery|undefined>;
 }
 const readerScopes = new WeakMap<TraceFieldReader, string>();
 const readerIdentities = new WeakMap<TraceFieldReader, number>();
@@ -241,7 +233,7 @@ export function retainedTraceDetailPage(page:CheckpointPage,id:string):Checkpoin
  return page;
 }
 /** The selected page keeps its own owner and cut, independently of a later Trace head. */
-export function bindTraceDetailReader(reader:TraceFieldReader,page:CheckpointPage,current:()=>boolean,recover?:TraceFieldReader['recover']):TraceFieldReader {
+export function bindTraceDetailReader(reader:TraceFieldReader,page:CheckpointPage,current:()=>boolean):TraceFieldReader {
  const valid=(cut:CheckpointReadCut,owned:()=>boolean)=>{
   if(!current()||!owned()||checkpointReadCutKey(cut)!==checkpointReadCutKey(page.read_cut))throw new TraceScopeReplacedError('Original Trace detail view was replaced.');
  };
@@ -251,7 +243,6 @@ export function bindTraceDetailReader(reader:TraceFieldReader,page:CheckpointPag
   page:async(cut,domain,offset,owned,limit)=>{valid(cut,owned);const result=await reader.page(cut,domain,offset,()=>current()&&owned(),limit);valid(cut,owned);return result;},
   content:async(cut,ref,offset,owned)=>{valid(cut,owned);const chunk=await reader.content(cut,ref,offset,()=>current()&&owned());valid(cut,owned);return chunk;},
   ...(reader.workflowNode?{workflowNode:async(cut,instance,owned)=>{valid(cut,owned);const node=await reader.workflowNode!(cut,instance,()=>current()&&owned());valid(cut,owned);return node;}}:{}),
-  ...(recover?{recover}:{}),
  };
 }
 

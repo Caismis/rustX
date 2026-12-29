@@ -153,6 +153,10 @@ export class AppServerSession {
   readonly #reads = new SessionReaders({
     client: () => this.#client,
     call: (method, params, expected) => this.#call(method, params, expected),
+    history: () => {
+      if (this.#released || this.#serverClosed) throw new Error('Session attachment is unavailable.');
+      return { session_id: this.#target.session_id, node_id: this.nodeId ?? null };
+    },
     target: () => this.#target,
     epoch: () => this.#epoch,
     released: () => this.#released,
@@ -557,7 +561,7 @@ export class AppServerSession {
     limit = TRANSCRIPT_PROJECTION_PAGE_LIMIT,
   ): Promise<boolean> {
     const beforeCursor = this.#state.transcriptNextCursor;
-    if (beforeCursor === undefined || beforeCursor === null) {
+    if (this.#released || this.#serverClosed || beforeCursor == null) {
       return false;
     }
     const epoch = this.#epoch;

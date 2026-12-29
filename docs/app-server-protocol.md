@@ -1036,7 +1036,8 @@ See [Fleets](fleets.md) for `fleet/list`, `fleet/board`, `fleet/task`, `fleet/ca
 | `session/submissionIntent` | Capture first native submission receipt for the Session/node before MCP-dependent attachment or loading; no inbound content or model request |
 | `thread/resume`, `session/detach` | Load/reuse a runtime and acquire/release its external control attachment |
 | `session/switchNode` | Switch to a selected branch; manager owns retirement and composition |
-| `session/checkpoint`, `session/subscribe`, `session/transcript`, `session/turns`, `session/boundaries` | Authoritative projection, bounded replay, cut-bound transcript windows/native Attempt outline and lineage-specific user-message pages |
+| `session/checkpoint`, `session/subscribe`, `session/boundaries` | Authoritative projection, bounded replay and lineage-specific user-message pages |
+| `session/turns`, `session/history` | The selected node supplies Turn outlines and transcript windows at the same published boundary |
 | `conversation/changes`, `conversation/changeDiff` | Read-only, attachment-bound completed-Attempt workspace summaries and immutable per-file comparison hunks |
 | `turn/start`, `turn/steer`, `turn/interrupt` | Native inbound and attempt-cancellation owners; acceptance is not terminal execution |
 | `item/interaction/request`, client result/error, `serverRequest/resolved` | Originating native coordinator; one broadcast response claim, including routed child interactions |
@@ -1729,9 +1730,9 @@ no queue mutation commands. Live observation and snapshot repair consume the
 same committed pending state. Web success waits for an authoritative reread;
 stale edits preserve drafts for conscious reconciliation. A lost response remains
 uncertain, is never replayed, and reconnect replaces transient state from the
-native snapshot. Pending mutation invalidates loaded Web transcript windows so
-removed entries cannot survive a historical-page merge. Recovery reconstructs
-only committed rows and revisions; no browser queue is persisted.
+native snapshot. An edit replaces the pending row without interrupting a
+committed history read. Recovery restores committed rows and revisions.
+The browser never persists the queue.
 
 The pending revision column was one of the earlier pre-1.0 schema changes; the
 current store requires [Session format 4](durable-sessions.md).
@@ -2467,7 +2468,7 @@ and publication fences as root reads. Browser paths grant no access.
 
 `agent/transcript { target, agent_id, at, limit }` returns a child-owned
 `transcript_window { window }`, with the same cut-bound `latest`, `older`, `newer`
-and `turn` positions as `session/transcript`. The `at.turn` identity and read cut
+and `turn` positions as `session/history`. The `at.turn` identity and read cut
 must belong to that exact child's store. `agent/turns { target, agent_id, offset?,
 limit }` returns `conversation_turns { page }`, counting every native Attempt
 across activations while retaining at most 64 directory rows. Both survive
@@ -2660,10 +2661,9 @@ this field; there is no reader for the previous result shape.
 
 ## Conversation reading windows
 
-The v50 revision replaced the v29 root transcript request/result. App Server v108 is
-mandatory; all consumers negotiate v108 and only its generated schema/TypeScript pair is retained.
-Root `session/transcript` uses `ConversationWindowAt` (`latest`, `older`, `newer`, `turn`) and
-returns `transcript_window` with one contiguous finite page. `session/turns`
+App Server v108 uses `session/history` for all root transcript windows.
+Each request selects a session and an optional node. Each `session_history`
+response names the conversation and returns one contiguous window. `session/turns`
 supplies the ordered, paged native Attempt outline, stamped with the
 `ConversationReadCut` it was captured at. See
 [conversation-reading.md](conversation-reading.md) for normative identity, lineage,
@@ -2678,10 +2678,10 @@ a Session fork. Turn navigation locates the destination's own transcript,
 while an explicit source action opens the recorded Session/node and locates
 `source_message` in that source lineage.
 
-The v52 `ConversationReadCut` fields are `conversation_id`, inclusive `journal`
-and `transcript` bounds, and `mutation_revision`. Latest reads capture a new cut;
-Turn and continuation reads name the captured cut and reject semantic mutation. Surface revision and pending
-population/aggregate revision are removed from this contract. `AttachmentTarget`
+A latest read captures a `ConversationReadCut`. The conversation and committed
+frontiers bound Turn and continuation reads. Later inbox changes preserve
+committed positions. Pending inbox reads and live checkpoint construction
+still require the current `mutation_revision`. An `AttachmentTarget`
 retains independent runtime/attachment authority. The current Attempt may be
 displayed before its cursor exists; its first native location makes it reachable
 without settlement.
@@ -2849,9 +2849,14 @@ use `session/tracePage` and `session/traceValueRead` with the captured cut. Page
 1..=32 records; detail identities to 256 bytes. Both retain allocation access and
 reuse the native durable TraceProjection without loading configuration or tools.
 For `session/historyPage`, `session/historyContentRead` and `session/historyValueRead`,
-pass `{ conversation_id, through }` from the returned `source_cut.read`. The
-position identifies an immutable entry prefix. A shared input adoption is one
-boundary. Pending input remains editable and is available at the live head.
+pass `{ conversation_id, through }` from the returned `source_cut.read`. Each
+request selects the session node and resolves this position in its visible
+prefix. A shared input adoption is one boundary. Pending input remains
+editable at the live head. An empty value path selects the entire record.
+The history and trace methods return the same original bytes for a given
+record, field and range. A range can cross later commits and display eviction.
+For `session/traceContentRead`, pass the full cut that scoped the reference.
+A live publication prefix still requires its owning attachment.
 The root `trace.records` domain is also available at that exact cut. Its page
 offset is an exclusive Journal-sequence boundary (`0` starts at latest), and
 deferred headers use `traceValueRead` with their advertised sequence as
@@ -2934,14 +2939,12 @@ supervisor exit. Failures retain capacity and remain observable. This publicatio
 does not replace process containment or transfer authority to a browser holding
 a terminal ID.
 
-### v52 message-positioned transcript windows
+### Message-positioned transcript windows
 
-The session/transcript Message selector is { type: "message", id: MessageId,
-cut: ConversationReadCut | null }. It is a read-only operation on the attached
-Conversation. Native resolves the canonical message index and returns a forward
-window of at most 64 entries, with the exact target_cursor and no fabricated
-Turn target. Unknown, foreign, future-cut and retired message locations fail.
-No older protocol files, alternate subprotocol or historical-page scan remain.
+Use `session/history` with `{ type: "message", id, cut }` to open an exact
+message on the selected node. The native message index supplies the position.
+The window starts at `target_cursor` and contains up to 32 entries. Only a
+Turn selection sets `target`. Unknown, foreign and out-of-prefix messages fail.
 
 ### Exact Tool occurrence navigation
 

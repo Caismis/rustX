@@ -454,17 +454,10 @@ export type Request1 =
       };
     }
   | {
-      method: 'session/transcript';
-      params: {
-        target: AttachmentTarget;
-        at: ConversationWindowAt;
-        limit: number;
-      };
-    }
-  | {
       method: 'session/turns';
       params: {
-        target: AttachmentTarget;
+        session_id: SessionId;
+        node_id?: SessionNodeId | null;
         /**
          * Absent selects the newest native outline page.
          */
@@ -1951,58 +1944,6 @@ export type ToolCallId = string;
  */
 export type ToolId = string;
 /**
- * Bounded windows positioned by native Turn identity or by a captured read cut.
- * Append-only live growth preserves a cut; mutation invalidates it.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ConversationWindowAt".
- */
-export type ConversationWindowAt =
-  | {
-      type: 'latest';
-    }
-  | {
-      before: TranscriptCursor;
-      cut?: ConversationReadCut | null;
-      type: 'older';
-    }
-  | {
-      after: TranscriptCursor;
-      cut: ConversationReadCut;
-      type: 'newer';
-    }
-  | {
-      id: ConversationTurnId;
-      cut: ConversationReadCut;
-      type: 'turn';
-    }
-  | {
-      ordinal: number;
-      cut: ConversationReadCut;
-      type: 'turn_ordinal';
-    }
-  | {
-      locator: CanonicalContentLocator;
-      cut?: ConversationReadCut | null;
-      type: 'canonical';
-    }
-  | {
-      id: MessageId;
-      cut?: ConversationReadCut | null;
-      type: 'message';
-    };
-/**
- * A durable transcript cursor.
- *
- * This cursor belongs to the transcript ordering spine. It is deliberately
- * distinct from the Runtime Client observation cursor, the Event Journal
- * sequence, and the inbound mailbox sequence.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TranscriptCursor".
- */
-export type TranscriptCursor = string;
-/**
  * The identity of one Model Profile declared by a model.
  *
  * The runtime assigns no meaning to the name: `fast`, `precise`, `creative`,
@@ -2171,6 +2112,57 @@ export type SubagentId = string;
  * via the `definition` "RuntimeClientCursor".
  */
 export type RuntimeClientCursor = string;
+/**
+ * Bounded windows positioned by native Turn identity or by a captured read cut.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ConversationWindowAt".
+ */
+export type ConversationWindowAt =
+  | {
+      type: 'latest';
+    }
+  | {
+      before: TranscriptCursor;
+      cut?: ConversationReadCut | null;
+      type: 'older';
+    }
+  | {
+      after: TranscriptCursor;
+      cut: ConversationReadCut;
+      type: 'newer';
+    }
+  | {
+      id: ConversationTurnId;
+      cut: ConversationReadCut;
+      type: 'turn';
+    }
+  | {
+      ordinal: number;
+      cut: ConversationReadCut;
+      type: 'turn_ordinal';
+    }
+  | {
+      locator: CanonicalContentLocator;
+      cut?: ConversationReadCut | null;
+      type: 'canonical';
+    }
+  | {
+      id: MessageId;
+      cut?: ConversationReadCut | null;
+      type: 'message';
+    };
+/**
+ * A durable transcript cursor.
+ *
+ * This cursor belongs to the transcript ordering spine. It is deliberately
+ * distinct from the Runtime Client observation cursor, the Event Journal
+ * sequence, and the inbound mailbox sequence.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TranscriptCursor".
+ */
+export type TranscriptCursor = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "FleetAction".
@@ -11545,52 +11537,6 @@ export interface TraceToolLocator {
   tool_id?: ToolId | null;
 }
 /**
- * Native bounds resolved within a read transaction.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ConversationReadCut".
- */
-export interface ConversationReadCut {
-  conversation_id: ConversationId;
-  through: string;
-  journal: string;
-  transcript: string;
-  /**
-   * Advances on every edit/removal/adoption of a mutable pending transcript body.
-   */
-  mutation_revision: string;
-  /**
-   * Immutable canonical Ledger frontier at this same native transaction cut.
-   */
-  ledger_through: string;
-  /**
-   * Native model-context structure revision, separate from canonical history.
-   */
-  surface_revision: string;
-  /**
-   * Actual retained transcript count, distinct from its positional frontier.
-   */
-  transcript_total: string;
-  /**
-   * Native acceptance frontier, including pending Context without transcript positions.
-   */
-  pending_through: string;
-  /**
-   * Exact pending count at this cut, separate from transcript collection size.
-   */
-  pending_total: string;
-}
-/**
- * Origin survives lineage copying; ordinal never participates in identity.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ConversationTurnId".
- */
-export interface ConversationTurnId {
-  conversation_id: ConversationId;
-  attempt_id: AttemptId;
-}
-/**
  * The authoritative mutable model configuration of one conversation
  * session.
  *
@@ -11759,6 +11705,52 @@ export interface UploadReceipt {
   batch_id: string;
   token: string;
   name: string;
+}
+/**
+ * Native bounds resolved within a read transaction.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ConversationReadCut".
+ */
+export interface ConversationReadCut {
+  conversation_id: ConversationId;
+  through: string;
+  journal: string;
+  transcript: string;
+  /**
+   * Advances on every edit/removal/adoption of a mutable pending transcript body.
+   */
+  mutation_revision: string;
+  /**
+   * Immutable canonical Ledger frontier at this same native transaction cut.
+   */
+  ledger_through: string;
+  /**
+   * Native model-context structure revision, separate from canonical history.
+   */
+  surface_revision: string;
+  /**
+   * Actual retained transcript count, distinct from its positional frontier.
+   */
+  transcript_total: string;
+  /**
+   * Native acceptance frontier, including pending Context without transcript positions.
+   */
+  pending_through: string;
+  /**
+   * Exact pending count at this cut, separate from transcript collection size.
+   */
+  pending_total: string;
+}
+/**
+ * Origin survives lineage copying; ordinal never participates in identity.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ConversationTurnId".
+ */
+export interface ConversationTurnId {
+  conversation_id: ConversationId;
+  attempt_id: AttemptId;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

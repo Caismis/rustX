@@ -285,7 +285,7 @@ async fn t08_t12_t14_t19_cold_giant_turn_page_navigates_by_native_ordinal() {
         Arc::new(SqliteConversationStore::open_existing(conversation.clone(), &path).unwrap());
     let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
     let checkpoint = host.checkpoint().unwrap();
-    let page = host.inner.conversation_turns(Some(0), 1).unwrap();
+    let page = store.observation_turns(None, Some(0), 1).unwrap();
     assert_eq!(
         page.cut,
         checkpoint.read_cut.source_cut.as_ref().unwrap().read
@@ -314,7 +314,8 @@ async fn t08_t12_t14_t19_cold_giant_turn_page_navigates_by_native_ordinal() {
         ordinal: turn.ordinal,
         cut: page.cut.clone(),
     };
-    let window = host.inner.conversation_window(&at, 2).unwrap();
+    let window =
+        crate::runtime_client::history_observation::window(store.as_ref(), &at, 2).unwrap();
     assert_eq!(window.cut, page.cut);
     assert_eq!(window.target.as_ref(), Some(&turn.id));
     assert_eq!(window.target_cursor, turn.cursor.map(Into::into));
@@ -323,31 +324,34 @@ async fn t08_t12_t14_t19_cold_giant_turn_page_navigates_by_native_ordinal() {
     assert!(window.page.entries[0].completed_response.is_none());
     assert!(window.page.entries[1].completed_response.is_some());
     assert_eq!(host.checkpoint().unwrap(), checkpoint);
-    assert_eq!(host.inner.conversation_turns(Some(0), 1).unwrap(), page);
-    assert_eq!(host.inner.conversation_window(&at, 2).unwrap(), window);
+    assert_eq!(store.observation_turns(None, Some(0), 1).unwrap(), page);
+    assert_eq!(
+        crate::runtime_client::history_observation::window(store.as_ref(), &at, 2).unwrap(),
+        window
+    );
     assert!(
-        host.inner
-            .conversation_window(
-                &crate::durable::reading::ConversationWindowAt::TurnOrdinal {
-                    ordinal: 0,
-                    cut: page.cut.clone(),
-                },
-                2
-            )
-            .is_err()
+        crate::runtime_client::history_observation::window(
+            store.as_ref(),
+            &crate::durable::reading::ConversationWindowAt::TurnOrdinal {
+                ordinal: 0,
+                cut: page.cut.clone(),
+            },
+            2
+        )
+        .is_err()
     );
     let mut foreign = page.cut.clone();
     foreign.conversation_id = ConversationId::generate();
     assert!(
-        host.inner
-            .conversation_window(
-                &crate::durable::reading::ConversationWindowAt::TurnOrdinal {
-                    ordinal: turn.ordinal,
-                    cut: foreign,
-                },
-                2
-            )
-            .is_err()
+        crate::runtime_client::history_observation::window(
+            store.as_ref(),
+            &crate::durable::reading::ConversationWindowAt::TurnOrdinal {
+                ordinal: turn.ordinal,
+                cut: foreign,
+            },
+            2
+        )
+        .is_err()
     );
     assert_eq!(host.checkpoint().unwrap(), checkpoint);
     assert!(checkpoint.snapshot.attempt.is_none());

@@ -24,34 +24,38 @@ impl ReadDomainCut {
         store: &dyn crate::durable::ConversationStore,
         supersession: &super::ReadSupersession,
     ) -> LiveReadDomains {
-        let cut = self.source_cut.as_ref().ok_or_else(|| {
-            LiveReadError::Store(ConversationStoreError::InvalidReference(
-                "native read-domain source cut unavailable".into(),
-            ))
-        })?;
-        let head = store
-            .observation_checkpoint_head(
-                cut,
-                self.through,
-                super::checkpoint::CHECKPOINT_NATIVE_HEAD_ITEMS,
-                &|| supersession.retires(self),
-            )
+        self.read_checkpoint(store, &|| supersession.retires(self))
             .map_err(|error| {
                 if matches!(error, ConversationStoreError::ObservationCutExpired)
                     && !supersession.retires(self)
+                    && let Some(cut) = &self.source_cut
                     && let Ok(current) = store.observation_read_cut()
                     && current.read.mutation_revision > cut.read.mutation_revision
+                    && cut.read.reconstructible_immutable_from(&current.read)
+                    && cut.inherited_through == current.inherited_through
                 {
-                    let mut advanced = cut.read.clone();
-                    advanced.mutation_revision = current.read.mutation_revision;
-                    if advanced.reconstructible_from(&current.read)
-                        && cut.inherited_through == current.inherited_through
-                    {
-                        return LiveReadError::AwaitPending(advanced.mutation_revision);
-                    }
+                    return LiveReadError::AwaitPending(current.read.mutation_revision);
                 }
                 LiveReadError::Store(error)
-            })?;
+            })
+    }
+
+    pub(super) fn read_checkpoint(
+        &self,
+        store: &dyn crate::durable::ConversationStore,
+        retired: &dyn Fn() -> bool,
+    ) -> ReadDomains {
+        let cut = self.source_cut.as_ref().ok_or_else(|| {
+            ConversationStoreError::InvalidReference(
+                "native read-domain source cut unavailable".into(),
+            )
+        })?;
+        let head = store.observation_checkpoint_head(
+            cut,
+            self.through,
+            super::checkpoint::CHECKPOINT_NATIVE_HEAD_ITEMS,
+            retired,
+        )?;
         Ok(ReadDomainValues {
             projection_head: head.projection_head,
             transcript: head.transcript,
@@ -66,7 +70,7 @@ impl ReadDomainCut {
 
     #[cfg(test)]
     pub(crate) fn read(&self, store: &dyn crate::durable::ConversationStore) -> ReadDomains {
-        let mut domains = self.read_checkpoint(store)?;
+        let mut domains = self.read_checkpoint(store, &|| false)?;
         let trace_cut = self
             .source_cut
             .as_ref()
@@ -76,42 +80,6 @@ impl ReadDomainCut {
         trace.read_cut = None;
         domains.trace = Some(trace);
         Ok(domains)
-    }
-
-    pub(super) fn read_checkpoint(
-        &self,
-        store: &dyn crate::durable::ConversationStore,
-    ) -> ReadDomains {
-        let mut page = if let Some(cut) = &self.source_cut {
-            crate::observation::transcript::transcript_header_view(store.transcript_header_page(
-                cut,
-                None,
-                super::checkpoint::CHECKPOINT_NATIVE_HEAD_ITEMS,
-            )?)
-        } else {
-            return Err(crate::durable::ConversationStoreError::InvalidReference(
-                "native read-domain source cut unavailable".into(),
-            ));
-        };
-        super::response::decorate_through(store, &mut page, self.through)?;
-        let occupancy = crate::observation::occupancy::read(store, self.through)?;
-        let trace_total = store.observation_trace_total(self.through)?;
-        Ok(ReadDomainValues {
-            projection_head: projection_head_view(store, self.through)?,
-            transcript_rows: crate::observation::transcript::PreparedTranscriptHead::from_entries(
-                &page
-                    .source_cut
-                    .as_ref()
-                    .expect("native source cut")
-                    .read
-                    .conversation_id,
-                &page.entries,
-            ),
-            transcript: page,
-            occupancy,
-            trace: None,
-            trace_total,
-        })
     }
 }
 #[cfg(test)]
@@ -144,16 +112,6 @@ impl SnapshotCandidate {
         Ok(self)
     }
 }
-pub(super) fn projection_head_view(
-    store: &dyn crate::durable::ConversationStore,
-    through: u64,
-) -> Result<
-    Option<crate::observation::head::RuntimeClientProjectionHeadView>,
-    crate::durable::ConversationStoreError,
-> {
-    store.observation_projection_head(through)
-}
-
 impl RuntimeClientProjection {
     #[cfg(test)]
     pub(crate) fn snapshot_candidate(&self) -> Result<SnapshotCandidate, RuntimeClientError> {
@@ -357,7 +315,7 @@ impl RuntimeClientProjection {
     ) {
         self.read_domains_dirty = true;
         if let Some(cut) = self.read_domain_cut() {
-            self.install_read_domains(&cut, cut.read_checkpoint(store), false);
+            self.install_read_domains(&cut, cut.read_checkpoint(store, &|| false), false);
         }
     }
 

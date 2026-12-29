@@ -501,6 +501,7 @@ fn auxiliary_witness() -> crate::durable::observation::ObservationEventWitness {
     let call_id =
         crate::runtime::identity::AuxiliaryCallId::new("aux_36524fd8-f674-7fc2-8125-06d01fee0e18");
     crate::durable::observation::ObservationEventWitness {
+        entry_position: None,
         occupancy: None,
         trace_total: Some(0),
         source_unavailable: false,

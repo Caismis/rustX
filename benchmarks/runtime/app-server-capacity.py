@@ -181,6 +181,85 @@ class Client:
         await self.task
 
 
+async def hold_history(client, session):
+    branch = {'session_id': session, 'node_id': None}
+    trace = await client.call('session/traceHistory', {**branch, 'limit': 32})
+    request = next(item for item in trace['page']['records'] if item['kind'] == 'request')
+    detail = await client.call('session/traceHistoryDetail', {**branch, 'record_id': request['id']})
+    cut = detail['page']['read_cut']
+    entry = {key: cut['source_cut']['read'][key] for key in ('conversation_id', 'through')}
+    blocks = {**branch, 'cut': entry, 'domain': 'messages.ledger:1.blocks', 'offset': 0, 'limit': 1}
+    page = (await client.call('session/historyPage', blocks))['page']
+    ref = page['items'][0]['content'][0]['content_ref']
+    field = {'domain': detail['page']['domain'], 'item_offset': 0, 'path': []}
+    first = await client.call('session/traceValueRead', {**branch, **field, 'cut': cut, 'offset': 0, 'max_bytes': 31})
+    prefix = first['chunk']
+    assert prefix['offset'] == 0 and prefix['next_offset'] == 31
+    original = await client.call('session/historyContentRead', {**branch, 'cut': entry, 'content_ref': ref,
+                                                              'offset': 0, 'max_bytes': 7})
+    assert original['chunk']['next_offset'] == 7
+
+    async def request_bytes(method, source, offset, selection=field):
+        data = bytearray()
+        while True:
+            part = (await client.call(method, {**branch, **selection, 'cut': source,
+                                                'offset': offset, 'max_bytes': 4096}))['chunk']
+            assert part['offset'] == offset
+            block = base64.b64decode(part['bytes_base64'], validate=True)
+            assert 0 < len(block) <= 4096
+            data.extend(block)
+            offset += len(block)
+            if part.get('next_offset') is None:
+                assert offset == part['readable_end']
+                return data
+            assert part['next_offset'] == offset < part['readable_end']
+
+    async def verify_request_fields():
+        latest = await client.call('session/traceHistory', {**branch, 'limit': 32})
+        last = next(item for item in reversed(latest['page']['records']) if item['kind'] == 'request')
+        page = (await client.call('session/traceHistoryDetail', {**branch, 'record_id': last['id']}))['page']
+        source = page['read_cut']
+        position = {key: source['source_cut']['read'][key] for key in entry}
+        selection = {**field, 'domain': page['domain']}
+        whole = json.loads(await request_bytes('session/traceValueRead', source, 0, selection))['request']
+        checked = 0
+        for name in ('generation', 'predecessor', 'usage'):
+            if not isinstance(whole[name], dict):
+                continue
+            domain = f"{page['domain']}.request.{name}"
+            items = (await client.call('session/tracePage', {**branch, 'cut': source, 'domain': domain,
+                                                           'limit': 32, 'offset': 0}))['page']['items']
+            assert items, name
+            for row in items:
+                key = row['identity'].split('.')[-1]
+                expected = whole[name][key]
+                assert row['value'] == expected, (name, key)
+                value = {**field, 'domain': domain, 'item_offset': int(row['offset'])}
+                assert json.loads(await request_bytes('session/historyValueRead', position, 0, value)) == expected
+                checked += 1
+        return checked
+
+    async def resume():
+        reread = (await client.call('session/historyPage', blocks))['page']
+        assert reread['items'] == page['items']
+        suffix = await client.call('session/traceContentRead', {**branch, 'cut': cut, 'content_ref': ref,
+                                                               'offset': 7, 'max_bytes': 4096})
+        assert suffix['chunk']['offset'] == 7 and suffix['chunk']['complete']
+        payload = b''.join(base64.b64decode(result['chunk']['data_base64'], validate=True)
+                           for result in (original, suffix))
+        assert payload == b'capacity turn session=0000 turn=0000'
+        actual = base64.b64decode(prefix['bytes_base64'], validate=True)
+        assert len(actual) == prefix['next_offset']
+        actual += await request_bytes('session/historyValueRead', entry, len(actual))
+        baseline = await request_bytes('session/traceValueRead', cut, 0)
+        assert len(baseline) == prefix['readable_end']
+        assert actual == baseline, (len(actual), len(baseline), prefix['next_offset'])
+        return {'stable_page': True, 'message_bytes': len(payload), 'request_bytes': len(actual), 'fields_checked': await verify_request_fields(),
+                'entry_through': entry['through'], 'journal_through': cut['through']}
+
+    return resume
+
+
 async def main(a):
     import websockets
     out = a.output.resolve()
@@ -414,6 +493,9 @@ shutdown_deadline_seconds = 30
             cost.phase = 'seed'
             for start in range(0, a.sessions, 8):
                 await asyncio.gather(*(turn(i) for i in range(start, min(start + 8, a.sessions))))
+            if seed == 0 and a.hold_read:
+                cost.phase = 'history_prefix'
+                resume_history = await hold_history(client, sessions[0])
             if seed + 1 in [1, a.history, *a.history_checkpoints]:
                 await sample(f'seeded_history_{seed + 1}')
         if a.hold_read:
@@ -425,6 +507,8 @@ shutdown_deadline_seconds = 30
             fresh = await client.call('conversation/checkpointPage', {**params, 'cut': latest})
             assert not fresh['page']['items']
             assert held is None or held['page']['items'] == initial['page']['items']
+            cost.phase = 'history_suffix'
+            write(out / 'held-history.json', await resume_history())
             write(out / 'held-read.json', {'method': 'conversation/checkpointPage', 'domain': 'pending_interactions',
                 'source': 'live', 'starting_revision': held_cut['revision'], 'ending_revision': latest['revision'],
                 'same_generation': True, 'expired': held is None})

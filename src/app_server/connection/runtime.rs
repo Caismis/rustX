@@ -268,24 +268,6 @@ pub(super) async fn dispatch_runtime(
         Method::TraceLocateTool { locator, .. } => {
             native_result(authority.trace_locate_tool(locator).await)
         }
-        Method::Transcript {
-            target: _,
-            at,
-            limit,
-        } => Ok(MethodResult::TranscriptWindow {
-            window: authority
-                .conversation_window(&at, limit)
-                .map_err(client_error)?,
-        }),
-        Method::ConversationTurns {
-            target: _,
-            offset,
-            limit,
-        } => Ok(MethodResult::ConversationTurns {
-            page: authority
-                .conversation_turns(offset, limit)
-                .map_err(client_error)?,
-        }),
         Method::Goal {
             control: crate::goal::GoalControl::Show,
             ..

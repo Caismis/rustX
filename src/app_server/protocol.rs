@@ -610,16 +610,10 @@ pub enum Method {
         target: AttachmentTarget,
         locator: crate::runtime_client::trace::TraceToolLocator,
     },
-    #[serde(rename = "session/transcript")]
-    Transcript {
-        target: AttachmentTarget,
-        at: crate::durable::reading::ConversationWindowAt,
-        #[schemars(range(min = 1, max = 32))]
-        limit: usize,
-    },
     #[serde(rename = "session/turns")]
     ConversationTurns {
-        target: AttachmentTarget,
+        session_id: SessionId,
+        node_id: Option<SessionNodeId>,
         /// Absent selects the newest native outline page.
         offset: Option<usize>,
         #[schemars(range(min = 1, max = 64))]
@@ -1662,7 +1656,6 @@ impl Method {
             | Self::TraceLocateTool { .. }
             | Self::TraceLocateWorkflow { .. }
             | Self::AgentTraceLocateWorkflow { .. }
-            | Self::Transcript { .. }
             | Self::ConversationTurns { .. }
             | Self::ModelGet { .. }
             | Self::ModelCatalog { .. }

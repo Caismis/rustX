@@ -11,15 +11,15 @@ it.each(['live','history','child','descriptor','agent'] as const)('%s Chat reads
  const deferred=mode==='descriptor'||mode==='agent';
  server=new Server();await server.attached('A');
  const base=snapshot(),native=readingWindow({}).page.source_cut ?? { read:readingWindow({}).cut,ledger_through:'70',transcript_total:'70',surface_revision:'0',inherited_through:'0' };
- const cut={...checkpoint(base).read_cut,source_cut:native};
+ const cut={...checkpoint(base).read_cut,source_cut:native,activation_id:mode==='child'?'worker-activation':null};
  const blocks:UserContentBlock[]=[...Array.from({length:32},(_,n)=>({type:'uploaded_file' as const,batch_id:`batch-${n}`,name:`file-${n}.txt`})),{type:'text',text:'The actual instruction after all attachments'}];
  const message:MessageBlock={role:'user',source:'human',kind:'message',id:'upload-message',content:blocks.slice(0,32)};
  const frontier={domain:'messages.ledger:17.blocks',revision:'1',total:'33',loaded:'32',next_offset:'32'};
  const descriptor:RuntimeClientMessageDescriptor={...(mode==='agent'?{source_label:'agent',agent_id:'reviewer',inbound:{trigger:'continuation' as const,followup:true}}:{}),identity:message.id,locator:{type:'by_ledger_position',position:17},role:'user',kind:'message',block_count:'33',tool_call_count:'0',tool_calls:[],content:[],collections:[frontier]};
  const page={source_cut:native,entries:deferred?[]:[{cursor:'17',item:{type:'message' as const,message}}],collections:[frontier],deferred_entries:deferred?[{offset:'17',identity:message.id,value:descriptor,deferred:true,content:[]}]:[]};
- const method=mode==='history'?'session/historyPage':'conversation/checkpointPage';
+ const method=mode==='history'?'session/historyPage':mode==='child'?'conversation/checkpointPage':'session/tracePage';
  server.handlers.set(method,request=>{
-  if(request.method!=='session/historyPage'&&request.method!=='conversation/checkpointPage')throw Error('page');
+  if(request.method!=='session/historyPage'&&request.method!=='conversation/checkpointPage'&&request.method!=='session/tracePage')throw Error('page');
   const offset=request.params.offset;
   expect(request.params.domain).toBe(deferred?'messages.ledger:17.blocks':'messages.message:upload-message.blocks');
   if(mode==='child')expect(request.params).toMatchObject({agent_id:'worker'});
@@ -48,9 +48,9 @@ it.each(['live','history'] as const)('%s assistant blocks after the header conti
  const blocks=Array.from({length:98},(_,n)=>({type:'text' as const,text:`Original paragraph ${n}`}));
  const message:MessageBlock={id:'long-assistant',role:'assistant',content:blocks.slice(0,32)};
  const descriptor:RuntimeClientMessageDescriptor={identity:message.id,locator:{type:'by_ledger_position',position:17},role:'assistant',kind:'message',block_count:'98',tool_call_count:'0',tool_calls:[],content:[],collections:[{domain:'messages.ledger:17.blocks',revision:'1',total:'98',loaded:'32',next_offset:'32'}]};
- const method=mode==='history'?'session/historyPage':'conversation/checkpointPage';
+ const method=mode==='history'?'session/historyPage':'session/tracePage';
  server.handlers.set(method,request=>{
-  if(request.method!=='conversation/checkpointPage'&&request.method!=='session/historyPage')throw Error('page');const offset=request.params.offset,items=blocks.slice(offset,offset+32).map((value,index)=>({offset:String(offset+index),identity:value.type,value,content:[],deferred:false}));
+  if(request.method!=='session/tracePage'&&request.method!=='session/historyPage')throw Error('page');const offset=request.params.offset,items=blocks.slice(offset,offset+32).map((value,index)=>({offset:String(offset+index),identity:value.type,value,content:[],deferred:false}));
   const page:CheckpointPage={read_cut:cut,cursor:cut.revision,domain:request.params.domain,total:'98',items,next_offset:offset+items.length<98?String(offset+items.length):null,collections:[]};
   return {type:'checkpoint_page',page};
  });
@@ -68,26 +68,29 @@ it.each(['live','history'] as const)('%s assistant blocks after the header conti
  expect(server.requests.filter(row=>row.request.method===method).map(row=>row.request.params)).toMatchObject([{offset:32},{offset:64},{offset:96}]);
 });
 
-it.each([false,true])('an expired live cut retries on the next checkpoint and retains its body alongside frozen history: %s',async frozen=>{
- const {act,waitFor}=await import('@testing-library/react');
+it.each([false,true])('a failed message stays selected across publications and reopens on explicit retry alongside frozen history: %s',async frozen=>{
+ const {act,waitFor,fireEvent}=await import('@testing-library/react');
  server=new Server();await server.attached('A');const base=snapshot();let cut=checkpoint(base).read_cut;
  const message:MessageBlock={id:'admitted',role:'user',source:'human',content:Array.from({length:32},(_,n)=>({type:'uploaded_file' as const,batch_id:'batch',name:`file-${n}.txt`}))};
  const descriptor:RuntimeClientMessageDescriptor={identity:message.id,locator:{type:'by_ledger_position',position:17},role:'user',kind:'message',block_count:'33',tool_call_count:'0',tool_calls:[],content:[],collections:[{domain:'messages.ledger:17.blocks',revision:'1',total:'33',loaded:'32',next_offset:'32'}]};
  const current={...base,messages:[message],message_descriptors:[descriptor],transcript:{entries:[{cursor:'17',item:{type:'message' as const,message}}]}};
- server.held.add('conversation/checkpointPage');
+ server.held.add('session/tracePage');
  const source={client:server.client,target:server.target('A'),cut:()=>cut,owned:()=>true};
  const history={source_cut:{read:readingWindow({}).cut,ledger_through:'0',transcript_total:'0',surface_revision:'0',inherited_through:'0'},entries:[{cursor:'1',item:{type:'message' as const,message:{id:'older-frozen-message',role:'assistant' as const,content:[{type:'text' as const,text:'Preserved historical body'}]}}}]};
  const view=()=> <JournalSourceProvider source={source} historical={frozen} messages={[message]} transcript={current.transcript} history={frozen?history:undefined}><AgentTranscript snapshot={current} history={frozen?{epoch:1,page:history,window:{cut:history.source_cut.read,page:history,newer_cursor:'1'}}:undefined}/></JournalSourceProvider>;
- const ui=render(view()),expired=await server.waitFor('conversation/checkpointPage',1);
+ const ui=render(view()),expired=await server.waitFor('session/tracePage',1);
  await act(async()=>server.socket.deliver({jsonrpc:'2.0',id:expired.id,error:{code:-32000,message:'read_cut_expired'}}));
- await ui.findByRole('alert');expect(server.requests.filter(row=>row.request.method==='conversation/checkpointPage')).toHaveLength(1);
+ await ui.findByRole('alert');expect(server.requests.filter(row=>row.request.method==='session/tracePage')).toHaveLength(1);
  cut={...cut,revision:'1'};ui.rerender(view());
- const retry=await server.waitFor('conversation/checkpointPage',2);
+ expect(server.requests.filter(row=>row.request.method==='session/tracePage')).toHaveLength(1);
+ const retryButton=ui.getByRole('alert').querySelector('button')!;
+ fireEvent.click(retryButton);
+ const retry=await server.waitFor('session/tracePage',2);
  expect(retry.params).toMatchObject({cut,offset:32});
  await act(async()=>server.socket.success(retry,{type:'checkpoint_page',page:{read_cut:cut,cursor:cut.revision,domain:'messages.message:admitted.blocks',total:'33',next_offset:null,collections:[],items:[{offset:'32',identity:'text',value:{type:'text',text:'Recovered instruction'},content:[],deferred:false}]}}));
  const body=await ui.findByText('Recovered instruction');await waitFor(()=>expect(ui.queryByRole('alert')).toBeNull());
  cut={...cut,revision:'2'};ui.rerender(view());expect(ui.getByText('Recovered instruction')).toBe(body);
- expect(server.requests.filter(row=>row.request.method==='conversation/checkpointPage')).toHaveLength(2);
+ expect(server.requests.filter(row=>row.request.method==='session/tracePage')).toHaveLength(2);
 });
 
 it.each(['hidden','reopened'] as const)('child continuation resumes after Chat reopens and fences the old response completed while %s',async completion=>{

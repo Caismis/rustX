@@ -266,6 +266,7 @@ impl RuntimeClientProjection {
         {
             cut.transcript_total = cut.transcript_total.saturating_add(1);
             cut.read.transcript = position;
+            cut.read.through = cut.read.through.max(position);
         }
     }
 

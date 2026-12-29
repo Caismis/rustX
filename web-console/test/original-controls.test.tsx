@@ -11,8 +11,11 @@ afterEach(cleanup);
 function fixture(code: boolean) {
   const cut = checkpoint(snapshot()).read_cut;
   const delta = 'x'.repeat(131072) + 'final bytes';
-  const {content_ref} = contentAdvance({attempt_id:'a',message_id:'msg',block_index:0,kind:'text',delta});
-  const binding = {path:['state','arguments'],content_ref,deferred:true};
+  const content_ref: import('../../protocol/app-server/v108').ContentRef = {
+    conversation_id: cut.conversation_id, representation: 'utf8_text' as const, content_revision: 1, readable_end: delta.length,
+    source: {type:'canonical_message_block' as const, component:'payload' as const, locator:{type:'by_message_id' as const,message_id:'msg'}, block_index:0},
+  };
+  const binding: import('../../protocol/app-server/v108').ContentBinding = {path:['state','arguments'],content_ref,deferred:true};
   const readContent = vi.fn(async (_target, _agent, _ref, offset: number) => {
     const end = Math.min(offset + 65536, delta.length);
     return { content_ref, offset, end_offset:end, readable_end:delta.length, complete:end === delta.length,
@@ -25,7 +28,9 @@ function fixture(code: boolean) {
     state:{type:'assembled',arguments:code ? '{"code":"return 1"}' : ''},
     committed_result:{status:{type:'success'},duration_ms:'1',content:[]},
   };
-  const request = vi.fn(async ({params:{domain,offset}}) => {
+  const request = vi.fn(async ({method,params:{domain,offset,content_ref:reference}}) => {
+    if (method === 'session/traceContentRead') return {chunk:await readContent(null,null,reference,offset)};
+    expect(method).toBe('session/tracePage');
     const page = {domain, read_cut:cut, cursor:cut.revision};
     if (domain.endsWith('.tools')) return {page:{...page,total:'1',items:[{offset:'0',value:tool,content:[binding]}],
       collections:[{domain:'messages.ledger:2.blocks',total:'33',loaded:'0',revision:'1'}]}};

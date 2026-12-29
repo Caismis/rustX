@@ -18,18 +18,18 @@ function settled() {
   return entry;
 }
 const state = (entries: RuntimeClientTranscriptEntry[]): RuntimeClientSnapshot => ({ ...snapshot(), transcript: { entries, next_cursor: null } });
-const result = (entry = settled(), conversation = 'conversation-A') => ({ type: 'transcript_window' as const, window: { ...readingWindow({ entries: [entry] }), cut: { ...readingWindow({}).cut, conversation_id: conversation }, target_cursor: '1' } });
+const result = (entry = settled(), conversation = 'conversation-A') => ({ type: 'session_history' as const, conversation_id: conversation, window: { ...readingWindow({ entries: [entry] }), cut: { ...readingWindow({}).cut, conversation_id: conversation }, target_cursor: '1' } });
 let server: Server, reader: AgentReading | undefined;
 afterEach(() => { reader?.dispose(); reader = undefined; server?.client.disconnect(); });
 async function setup() {
   server = new Server(); server.snapshots.set('A', state([pending(), row(2)]));
-  await server.attached('A'); server.held.add('session/transcript');
+  await server.attached('A'); server.held.add('session/history');
 }
 it('silently rereads an old Tool/response by identity, preserving loaded rows and the live cursor', async () => {
   await setup();
   const epoch = server.client.getSnapshot().views.A.history!.epoch;
   await server.update('A', state([row(2), row(3)]));
-  const request = await server.waitFor('session/transcript', 1);
+  const request = await server.waitForWindow(1);
   expect(request.params).toMatchObject({ at: { type: 'message', id: 'reply-1', cut: null }, limit: 1 });
   const during = server.client.getSnapshot().views.A;
   expect(during.history!.page.entries!.map(entry => entry.cursor)).toEqual(['1', '2', '3']);
@@ -44,20 +44,20 @@ it('silently rereads an old Tool/response by identity, preserving loaded rows an
 });
 it('coalesces observations racing a pending reread into one fresh follow-up', async () => {
   await setup(); await server.update('A', state([row(2), row(3)]));
-  const first = await server.waitFor('session/transcript', 1);
+  const first = await server.waitForWindow(1);
   await server.update('A', state([row(3), row(4)]));
   await server.update('A', state([row(4), row(5)]));
-  expect(server.requests.filter(row => row.request.method === 'session/transcript')).toHaveLength(1);
+  expect(server.windowRequests()).toHaveLength(1);
   server.socket.success(first, result(pending()));
-  const second = await server.waitFor('session/transcript', 2);
+  const second = await server.waitForWindow(2);
   server.socket.success(second, result());
   await expect.poll(() => server.client.getSnapshot().views.A.history!.page.entries![0].response_pending).toBe(false);
-  expect(server.requests.filter(row => row.request.method === 'session/transcript')).toHaveLength(2);
+  expect(server.windowRequests()).toHaveLength(2);
   expect(server.client.getSnapshot().views.A.history!.page.entries).toHaveLength(5);
 });
 it('a late repair cannot overwrite a newer navigation', async () => {
   await setup(); await server.update('A', state([row(2), row(3)]));
-  const request = await server.waitFor('session/transcript', 1);
+  const request = await server.waitForWindow(1);
   server.client.invalidateReading('A'); const history = server.client.getSnapshot().views.A.history;
   server.socket.success(request, result()); await Promise.resolve(); await Promise.resolve();
   expect(server.client.getSnapshot().views.A.history).toBe(history);
@@ -74,7 +74,7 @@ it('child history uses the same silent identity reread and stops after disposal'
   const first = await server.waitFor('agent/transcript', 1);
   expect(first.params).toMatchObject({ agent_id: 'worker', at: { type: 'message', id: 'reply-1' }, limit: 1 });
   expect(reader.getSnapshot().history!.page.entries).toHaveLength(3);
-  server.socket.success(first, result(settled(), 'child'));
+  server.socket.success(first, { type: 'transcript_window', window: result(settled(), 'child').window });
   await expect.poll(() => reader!.getSnapshot().history!.page.entries![0].response_pending).toBe(false);
   expect(reader.getSnapshot().history!.error).toBeUndefined();
   const history = reader.getSnapshot().history; reader.dispose();

@@ -74,15 +74,15 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
     const content_ref: ContentRef = { conversation_id: current.conversation_id,
       source: { type: 'canonical_message_block', component: 'payload', locator: tool.occurrence.locator, block_index: tool.block_index },
       representation: 'utf8_text', content_revision: 1, readable_end: raw.length };
-    server.handlers.set('conversation/checkpointPage', request => {
-      if (request.method !== 'conversation/checkpointPage' || request.params.domain !== 'messages.message:flow-work.tools') throw Error('Expected lookup');
+    server.handlers.set('session/tracePage', request => {
+      if (request.method !== 'session/tracePage' || request.params.domain !== 'messages.message:flow-work.tools') throw Error('Expected lookup');
       return { type: 'checkpoint_page', page: { read_cut: request.params.cut, cursor: request.params.cut.revision, domain: request.params.domain,
         total: '3', next_offset: null, collections: [], items: [{ offset: '1', identity: lookup.id, value: tool,
           content: [{ path: ['state', 'arguments'], content_ref, deferred: true }], deferred: false }] } };
     });
-    if (preview === 'delayed') server.held.add('conversation/contentRead');
-    server.handlers.set('conversation/contentRead', request => {
-      if (request.method !== 'conversation/contentRead') throw Error('Expected lookup arguments');
+    if (preview === 'delayed') server.held.add('session/traceContentRead');
+    server.handlers.set('session/traceContentRead', request => {
+      if (request.method !== 'session/traceContentRead') throw Error('Expected lookup arguments');
       const { offset, max_bytes } = request.params, end = Math.min(offset + max_bytes, raw.length);
       return { type: 'content_chunk', chunk: { content_ref, offset, end_offset: end, readable_end: raw.length,
         data_base64: btoa(raw.slice(offset, end)), next_offset: end < raw.length ? end : null, complete: end === raw.length } };
@@ -104,8 +104,8 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
   };
   window.chatFlowFixture = {
     releaseArguments() {
-      server.held.delete('conversation/contentRead');
-      const held = server.requests.find(row => row.request.method === 'conversation/contentRead');
+      server.held.delete('session/traceContentRead');
+      const held = server.requests.find(row => row.request.method === 'session/traceContentRead');
       if (!held) throw Error('No pending argument read');
       server.reply(held.request);
     },

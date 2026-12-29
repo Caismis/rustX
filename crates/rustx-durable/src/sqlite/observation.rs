@@ -40,6 +40,18 @@ pub fn cut(
     })
 }
 
+fn validate_history(
+    connection: &Connection,
+    conversation: &ConversationId,
+    expected: &ObservationReadCut,
+) -> Result<(), ConversationStoreError> {
+    let actual = validate_actual(connection, conversation, expected)?;
+    if !super::reading::matches_entry(connection, &actual.read, &expected.read)? {
+        return Err(ConversationStoreError::ObservationCutExpired);
+    }
+    Ok(())
+}
+
 fn validate_actual(
     connection: &Connection,
     conversation: &ConversationId,
@@ -49,10 +61,7 @@ fn validate_actual(
     if expected.read.ledger_through != expected.ledger_through
         || expected.read.surface_revision != expected.surface_revision
         || expected.read.transcript_total != expected.transcript_total
-        || !expected.read.reconstructible_from(&actual.read)
-        || expected.ledger_through > actual.ledger_through
-        || expected.transcript_total > actual.transcript_total
-        || expected.surface_revision > actual.surface_revision
+        || !expected.read.reconstructible_immutable_from(&actual.read)
         || expected.inherited_through != actual.inherited_through
     {
         return Err(ConversationStoreError::ObservationCutExpired);

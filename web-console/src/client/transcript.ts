@@ -1,5 +1,6 @@
+import { transcriptWindowReady } from './history-policy';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { ContentBinding, ConversationReadCut, ConversationWindow, ObservedTurn, ObservedTurnPage, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../../protocol/app-server/v108';
+import type { ContentBinding, ConversationReadCut, ConversationWindow, ConversationWindowAt, ObservedTurn, ObservedTurnPage, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../../protocol/app-server/v108';
 import { messageDescriptor } from '../../../protocol/app-server/message-descriptor';
 import { contentRefKey } from '../../../protocol/app-server/content-identity';
 
@@ -15,9 +16,12 @@ export function turnPageCount(page: ObservedTurnPage): number {
   return Number(total);
 }
 export const HISTORY_PAGE_MAX_BYTES = 8 * 1024 * 1024;
+const HISTORY_MAX_ENTRIES = 512;
+const entryCount = (page: RuntimeClientTranscriptPage) => (page.entries?.length ?? 0) + (page.deferred_entries?.length ?? 0);
+const historyEncoder = new TextEncoder();
 function exceedsHistoryBudget(page: RuntimeClientTranscriptPage) {
-  return (page.entries?.length ?? 0) + (page.deferred_entries?.length ?? 0) > 512
-    || JSON.stringify(page).length > HISTORY_PAGE_MAX_BYTES;
+  return entryCount(page) > HISTORY_MAX_ENTRIES
+    || historyEncoder.encode(JSON.stringify(page)).byteLength > HISTORY_PAGE_MAX_BYTES;
 }
 export interface TranscriptCache {
   page: RuntimeClientTranscriptPage;
@@ -165,11 +169,16 @@ function fillTranscriptGaps(gaps: TranscriptGap[], from: bigint, before: bigint)
   });
 }
 export const transcriptCoverageComplete = (cache: TranscriptCache): boolean => !cache.gaps?.length;
+export function transcriptHydrated(cache: TranscriptCache) {
+  return transcriptCoverageComplete(cache)
+    && (entryCount(cache.page) + HISTORY_PAGE_SIZE > HISTORY_MAX_ENTRIES || transcriptWindowReady(cache.page.entries ?? []));
+}
 export const transcriptCoverageTarget = (cache: TranscriptCache): string | null => gapCursor(cache.gaps) ?? olderCursor(cache);
 
 export function prependTranscript(cache: TranscriptCache, page: RuntimeClientTranscriptPage): TranscriptCache {
+  validateTranscriptPage(page);
   const merged = { ...mergePages(page, cache.page), next_cursor: page.next_cursor };
-  if (exceedsHistoryBudget(merged)) return replaceTranscript(page, cache);
+  if (exceedsHistoryBudget(merged)) return cache;
   return { ...cache, loading: false, error: undefined, page: merged };
 }
 
@@ -181,6 +190,12 @@ export function acceptOlderTranscriptPage(latest: TranscriptCache, fetchedPages:
   let older = olderCursor(latest);
   let gaps = latest.gaps ?? [];
   for (const { before, page, window } of fetchedPages) {
+    const combined = mergePages(page, merged);
+    if (window && exceedsHistoryBudget(combined)) {
+      if (latest.initialLoading) break;
+      return installTranscriptWindow(window, latest);
+    }
+    merged = combined;
     const upper = BigInt(before);
     const next = page.next_cursor ?? null;
     if (gaps.length) {
@@ -189,16 +204,49 @@ export function acceptOlderTranscriptPage(latest: TranscriptCache, fetchedPages:
       gaps = fillTranscriptGaps(gaps, positions.length || next === null ? lower : BigInt(next), upper);
     }
     if (older !== null && upper >= BigInt(older) && (next === null || BigInt(next) < BigInt(older))) older = next;
-    merged = mergePages(page, merged);
-    if (window && exceedsHistoryBudget(merged)) return installTranscriptWindow(window, latest);
   }
   return { ...latest, gaps, older, loading: false, initialLoading: false, error: undefined,
     page: { ...merged, next_cursor: older ?? gapCursor(gaps) } };
 }
 
+export async function readTranscriptPages(
+  history: TranscriptCache,
+  at: ConversationWindowAt,
+  current: () => boolean,
+  fetchWindow: (at: ConversationWindowAt) => Promise<ConversationWindow>,
+  latest: () => TranscriptCache,
+) {
+  const added: RuntimeClientTranscriptEntry[] = [];
+  const fetched: OlderTranscriptPage[] = [];
+  let next = history;
+  for (let remaining = HISTORY_MAX_ENTRIES / HISTORY_PAGE_SIZE; remaining && current(); remaining--) {
+    const window = await fetchWindow(at);
+    if (!current()) return;
+    if ('cut' in at && at.cut && !sameReadCut(window.cut, at.cut)) throw new Error('Invalid native history cut.');
+    const previous = next;
+    if (at.type === 'older' && window.page.next_cursor != null && BigInt(window.page.next_cursor) >= BigInt(at.before)) throw new Error('Invalid native history page.');
+    if (at.type === 'older' && !history.window) {
+      validateTranscriptPage(window.page);
+      const page = { before: at.before, page: window.page, window };
+      next = acceptOlderTranscriptPage(next, [page]);
+      if (next.epoch !== history.epoch && fetched.length) break;
+      fetched.push(page);
+    } else {
+      next = extendTranscriptWindow(window, next, at.type === 'older');
+      if (next.epoch !== history.epoch && added.length) return previous;
+    }
+    added.push(...window.page.entries ?? []);
+    if (at.type !== 'older' || next.epoch !== history.epoch) break;
+    if (history.initialLoading ? transcriptHydrated(next) : transcriptWindowReady(added)) break;
+    const before = history.initialLoading ? transcriptCoverageTarget(next) : next.page.next_cursor;
+    if (before == null || before === at.before) break;
+    at = { type: 'older', before, cut: window.cut };
+  }
+  if (current()) return fetched.length ? acceptOlderTranscriptPage(latest(), fetched) : next;
+}
+
 export function validateTranscriptPage(page: RuntimeClientTranscriptPage) {
-  const entries = page.entries ?? [];
-  if (entries.length > HISTORY_PAGE_SIZE || JSON.stringify(entries).length * 2 > HISTORY_PAGE_MAX_BYTES) throw new Error('Native history page exceeds the browser reading bound.');
+  if (entryCount(page) > HISTORY_PAGE_SIZE || exceedsHistoryBudget(page)) throw new Error('Native history page exceeds the browser reading bound.');
 }
 
 export function installTranscriptWindow(window: ConversationWindow, previous?: TranscriptCache): TranscriptCache {

@@ -1933,7 +1933,7 @@ fn prefix_cut(
         through,
         journal,
         transcript,
-        mutation_revision: actual.read.mutation_revision,
+        mutation_revision: 0,
         ledger_through,
         surface_revision,
         transcript_total,

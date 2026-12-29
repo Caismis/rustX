@@ -9,13 +9,13 @@ afterEach(() => { cleanup(); server.client.disconnect(); });
 it.each(['history', 'trace'] as const)('%s pagination failure has one local error and no App notice', async kind => {
   const value = snapshot();
   value.transcript.next_cursor = kind === 'history' ? '5' : null; value.trace.next_cursor = kind === 'trace' ? '5' : null;
-  server.handlers.set(kind === 'history' ? 'session/transcript' : 'session/trace', () => { throw new RpcFailure({ code: -32000, message: `${kind} read failed` }); });
+  server.handlers.set(kind === 'history' ? 'session/history' : 'session/trace', () => { throw new RpcFailure({ code: -32000, message: `${kind} read failed` }); });
   server.snapshots.set('A', value);
   await server.attached('A');
   localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
   await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost}/>); });
   if (kind === 'trace') await act(async () => fireEvent.click(screen.getByRole('tab', { name: 'Trajectory' })));
-  server.handlers.set(kind === 'history' ? 'session/transcript' : 'session/trace', () => { throw new RpcFailure({ code: -32000, message: `${kind} read failed` }); });
+  server.handlers.set(kind === 'history' ? 'session/history' : 'session/trace', () => { throw new RpcFailure({ code: -32000, message: `${kind} read failed` }); });
   expect(screen.getAllByRole('alert')).toHaveLength(1);
   expect(screen.getByRole('alert').textContent).toContain(`${kind} read failed`);
   expect(screen.getByRole('alert').closest('#conversation-view')).toBeTruthy();

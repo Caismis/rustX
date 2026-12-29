@@ -217,6 +217,10 @@ async fn assert_live_overlay(prior_instances: usize, node_name: &str) {
     settle(&fixture.host).await;
     let old = fixture.host.checkpoint().unwrap().read_cut;
     assert_eq!(old.through, admission);
+    assert_eq!(
+        old.source_cut.as_ref().unwrap().read.through,
+        inner.store.conversation_read_cut().unwrap().through
+    );
     assert_eq!(read(&inner, &old, start), WorkflowNodeTraceState::Running);
     let wait = append(
         &inner,

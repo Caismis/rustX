@@ -195,7 +195,7 @@ pub(super) fn assert_reminder_activation_refresh(
 fn assert_started_permission_reminder(
     after: &rustx::model::snapshot::RequestSnapshot,
     request: &ModelRequest,
-) {
+) -> u64 {
     let owner = rustx::runtime::identity::ContextContributorIdentity::Native(
         rustx::runtime::identity::NativeContextContributor::PermissionReminder,
     );
@@ -231,14 +231,15 @@ fn assert_started_permission_reminder(
         user.kind,
         InboundKind::Context(ContextKind::NativeEnvironment)
     );
+    let [UserContentBlock::Text(reminder)] = user.content.as_slice() else {
+        panic!("expected one permission reminder");
+    };
     assert_eq!(
-        user.content,
-        vec![UserContentBlock::Text(TextBlock {
-            text: format!(
-                "<system-reminder>\n{}\n</system-reminder>",
-                rustx::runtime::permission::permission_reminder_text(after.permission_mode)
-            ),
-        })]
+        reminder.text,
+        format!(
+            "<system-reminder>\n{}\n</system-reminder>",
+            rustx::runtime::permission::permission_reminder_text(after.permission_mode)
+        )
     );
     assert_eq!(
         after
@@ -247,6 +248,7 @@ fn assert_started_permission_reminder(
             .count(),
         0
     );
+    u64::try_from(reminder.text.len()).unwrap()
 }
 
 fn done(reason: ModelFinishReason) -> ModelEvent {
@@ -1041,7 +1043,8 @@ async fn proactive_compaction_before_the_next_turn() {
         "first request carries the initial history"
     );
     assert_eq!(requests[1].messages.len(), 4);
-    assert_started_permission_reminder(&result.snapshot_history()[1], &requests[1]);
+    let reminder_bytes =
+        assert_started_permission_reminder(&result.snapshot_history()[1], &requests[1]);
     let limits = engine(230, 0, 5, estimator.clone());
     let hard_limit = limits.admissible_input_limit(1).unwrap();
     let proactive_limit = limits.proactive_input_limit(1).unwrap();
@@ -1061,7 +1064,16 @@ async fn proactive_compaction_before_the_next_turn() {
         &requests[1].effective_system_prompt,
         &requests[1].tools,
     );
-    assert_eq!(prospective_minimum, 216);
+    let summary_and_tool_pair = estimator.estimate_input(
+        &minimum_retaining_pair[..3],
+        &requests[1].effective_system_prompt,
+        &requests[1].tools,
+    );
+    assert_eq!(summary_and_tool_pair, 156);
+    assert_eq!(
+        prospective_minimum,
+        summary_and_tool_pair + reminder_bytes.div_ceil(4)
+    );
     assert!(prospective_minimum <= hard_limit);
     assert_eq!(
         requests[1]

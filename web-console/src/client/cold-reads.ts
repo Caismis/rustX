@@ -1,6 +1,5 @@
-import type { MessageSearchHit } from '../../../protocol/app-server/v108';
-import { transcriptWindowReady } from './history-policy';
-import { HISTORY_PAGE_SIZE, prependTranscript, replaceTranscript, type TranscriptCache } from './transcript';
+import type { MessageSearchHit, ConversationWindowAt } from '../../../protocol/app-server/v108';
+import { HISTORY_PAGE_SIZE, readTranscriptPages, transcriptHydrated, prependTranscript, replaceTranscript, type TranscriptCache } from './transcript';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';
 import type { SessionReads } from './session-reads';
 
@@ -100,12 +99,14 @@ export class ColdReads {
         cache = { ...cache, loading: true, initialLoading: true, error: undefined };
         publish(cache);
       }
-      for (let remaining = 15; remaining && allowed() && cache.page.next_cursor != null && !transcriptWindowReady(cache.page.entries ?? []); remaining--) {
+      for (let remaining = 15; remaining && allowed() && cache.page.next_cursor != null && !transcriptHydrated(cache); remaining--) {
         const before: string = cache.page.next_cursor;
         const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id: node, at: { type: 'older', before }, limit: HISTORY_PAGE_SIZE } }, 'session_history', undefined, admission);
         if (!allowed()) return;
         if (result.conversation_id !== conversation || result.window.cut.conversation_id !== conversation || result.window.page.next_cursor != null && BigInt(result.window.page.next_cursor) >= BigInt(before)) throw new Error('Invalid history page.');
-        cache = { ...prependTranscript(cache, result.window.page), loading: true, initialLoading: true };
+        const extended = prependTranscript(cache, result.window.page);
+        if (extended === cache) break;
+        cache = { ...extended, loading: true, initialLoading: true };
         publish(cache);
       }
       if (allowed()) publish({ ...cache, loading: false, initialLoading: false });
@@ -131,16 +132,18 @@ export class ColdReads {
         cache = { ...replaceTranscript(result.window.page), loading: true, initialLoading: true };
         publish(cache);
       } else {
-        if (cache.loading || cache.error || cache.page.next_cursor == null || transcriptWindowReady(cache.page.entries ?? [])) return;
+        if (cache.loading || cache.error || cache.page.next_cursor == null || transcriptHydrated(cache)) return;
         cache = { ...cache, loading: true, initialLoading: true, error: undefined };
         publish(cache);
       }
-      for (let remaining = 15; remaining && current() && cache.page.next_cursor != null && !transcriptWindowReady(cache.page.entries ?? []); remaining--) {
+      for (let remaining = 15; remaining && current() && cache.page.next_cursor != null && !transcriptHydrated(cache); remaining--) {
         const before: string = cache.page.next_cursor;
         const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id: node, at: { type: 'older', before }, limit: HISTORY_PAGE_SIZE } }, 'session_history', undefined, current);
         if (!current()) return;
         if (result.conversation_id !== conversation || result.window.cut.conversation_id !== conversation || result.window.page.next_cursor != null && BigInt(result.window.page.next_cursor) >= BigInt(before)) throw new Error('Invalid history page.');
-        cache = { ...prependTranscript(cache, result.window.page), loading: true, initialLoading: true };
+        const extended = prependTranscript(cache, result.window.page);
+        if (extended === cache) break;
+        cache = { ...extended, loading: true, initialLoading: true };
         publish(cache);
       }
       if (current()) publish({ ...cache, loading: false, initialLoading: false });
@@ -161,9 +164,16 @@ export class ColdReads {
         .then(result => { if (current()) this.port.setSession(id, { settings: result.settings }); }),
     ]);
   }
-  async loadEarlierPreview(id: string): Promise<void> {
-    const view = this.port.state().views[id], preview = view?.preview, before = preview?.history.page.next_cursor;
-    if (!preview || preview.history.loading || before == null || !isDurableColdRead(view)) return;
+  loadEarlierPreview(id: string) { return this.pagePreview(id, 'older'); }
+  loadLaterPreview(id: string) { return this.pagePreview(id, 'newer'); }
+  private async pagePreview(id: string, direction: 'older' | 'newer'): Promise<void> {
+    const view = this.port.state().views[id], preview = view?.preview;
+    if (!preview || preview.history.loading || !isDurableColdRead(view)) return;
+    const { window, page } = preview.history;
+    const at: ConversationWindowAt | undefined = direction === 'older'
+      ? page.next_cursor != null ? { type: 'older', before: page.next_cursor, cut: window?.cut } : undefined
+      : window?.newer_cursor != null ? { type: 'newer', after: window.newer_cursor, cut: window.cut } : undefined;
+    if (!at) return;
     const scope = this.scope(id); if (!scope || preview.conversationId !== scope.conversation) return;
     const epoch = preview.history.epoch, node = scope.node;
     const current = () => scope.current() && this.port.state().views[id]?.preview?.conversationId === scope.conversation
@@ -172,10 +182,12 @@ export class ColdReads {
     try {
       const admission = await this.port.admit(id, current);
       if (!admission) return;
-      const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id: node, at: { type: 'older', before }, limit: HISTORY_PAGE_SIZE } }, 'session_history', undefined, admission);
-      if (!current()) return;
-      if (result.conversation_id !== preview.conversationId || result.window.cut.conversation_id !== preview.conversationId || result.window.page.next_cursor != null && BigInt(result.window.page.next_cursor) >= BigInt(before)) throw new Error('Invalid history page.');
-      this.port.setSession(id, { preview: { ...preview, history: prependTranscript(preview.history, result.window.page) } });
+      const history = await readTranscriptPages(preview.history, at, current, async at => {
+        const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id: node, at, limit: HISTORY_PAGE_SIZE } }, 'session_history', undefined, admission);
+        if (result.conversation_id !== preview.conversationId || result.window.cut.conversation_id !== preview.conversationId) throw new Error('Invalid history page.');
+        return result.window;
+      }, () => preview.history);
+      if (history && current()) this.port.setSession(id, { preview: { ...preview, history } });
     } catch (error) {
       if (current()) this.port.setSession(id, { preview: { ...preview, history: { ...preview.history, error: String(error) } } });
     } finally {

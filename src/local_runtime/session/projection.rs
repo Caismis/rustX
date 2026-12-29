@@ -278,6 +278,15 @@ impl SessionCatalog {
         session_id: &SessionId,
         node_id: Option<&SessionNodeId>,
     ) -> Result<(SessionNode, SessionPersistentState), SessionError> {
+        let (node, state) = self.selected_lineage(session_id, node_id)?;
+        Ok((node.clone(), state.clone()))
+    }
+
+    pub(crate) fn selected_lineage(
+        &self,
+        session_id: &SessionId,
+        node_id: Option<&SessionNodeId>,
+    ) -> Result<(&SessionNode, &SessionPersistentState), SessionError> {
         if self.document.deletions.contains_key(session_id) {
             return Err(SessionError::DeletingSession {
                 session_id: session_id.clone(),
@@ -299,7 +308,7 @@ impl SessionCatalog {
                 session_id: session_id.clone(),
                 node_id: node_id.clone(),
             })?;
-        Ok((node.clone(), session.state.clone()))
+        Ok((node, &session.state))
     }
 
     pub(crate) fn conversation_lineage(

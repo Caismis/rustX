@@ -4,27 +4,17 @@ import { checkpointReadCutKey } from '../../../../protocol/app-server/content-id
 import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, TraceContentBlock, TraceRecord, TraceRequestDetail, TraceRequestMessage, TraceRequestSummary } from '../../../../protocol/app-server/v108';
 import { PagedOriginal } from '../../client/content-text';
 import { OriginalViewer } from '../agent/OriginalViewer';
-import { readRequestField, readTracePage, readTraceValue, runWithCutRecovery } from '../../client/trace-content';
+import { readRequestField, readTracePage, readTraceValue } from '../../client/trace-content';
 import { originalTraceId, traceReaderScope, type TraceFieldReader } from '../../client/trace';
-import { classifyTraceError, isReplacedScopeError, type TraceReadErrorKind } from '../../client/trace-errors';
+import { classifyTraceError, type TraceReadErrorKind } from '../../client/trace-errors';
 import { useTranslation } from '../../locale/react';
 import { parseJson } from '../../../../protocol/app-server/json';
 import { TraceErrorNotice } from './TraceErrorNotice';
 import { trajectoryCss as css } from './trajectoryCss';
 
-function inputSource(initialCut: CheckpointReadCut, root: string, initialReader: TraceFieldReader, recordId: string) {
-  let activeCut = initialCut;
-  let activeReader = initialReader;
+function inputSource(cut: CheckpointReadCut, root: string, reader: TraceFieldReader) {
   const pages = new Map<string, Promise<CheckpointPage>>();
   const values = new Map<string, Promise<unknown>>();
-  function adopt(cut: CheckpointReadCut, reader: TraceFieldReader) {
-    if (checkpointReadCutKey(cut) !== checkpointReadCutKey(activeCut) || reader !== activeReader) {
-      activeCut = cut;
-      activeReader = reader;
-      pages.clear();
-      values.clear();
-    }
-  }
   function once<T>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>) {
     const existing = cache.get(key);
     if (existing) return existing;
@@ -35,39 +25,27 @@ function inputSource(initialCut: CheckpointReadCut, root: string, initialReader:
   }
   let mounted = false;
   const current = () => mounted;
-  const withRecovery = <T,>(read: (cut: CheckpointReadCut, reader: TraceFieldReader) => Promise<T>) =>
-    runWithCutRecovery(
-      { cut: activeCut, reader: activeReader },
-      current,
-      ({ cut, reader }) => read(cut, reader),
-      recordId,
-    ).then(({ result, state }) => {
-      adopt(state.cut, state.reader);
-      return result;
-    });
-
   return {
-    get cut() { return activeCut; },
+    cut,
     root,
     attach: (element: HTMLDivElement | null) => { mounted = element !== null; },
     page: (field: string, offset: number) =>
-      once(pages, `${field}:${offset}`, () => withRecovery((cut, reader) => readTracePage(reader, cut, `${root}.${field}`, offset, current))),
+      once(pages, `${field}:${offset}`, () => readTracePage(reader, cut, `${root}.${field}`, offset, current)),
     field: (field: string) =>
-      once(values, field, () => withRecovery((cut, reader) => readRequestField(reader, cut, `${root}.${field}`, current))),
+      once(values, field, () => readRequestField(reader, cut, `${root}.${field}`, current)),
     item: (field: string, ordinal: number, path: string[] = []) =>
-      once(values, JSON.stringify([field, ordinal, path]), () =>
-        withRecovery(async (cut, reader) => {
-          const value = await readTraceValue(reader, cut, { domain: `${root}.${field}`, item_offset: ordinal, path }, current);
-          return value.representation === 'utf8_text' ? value.text : parseJson(value.text);
-        })),
+      once(values, JSON.stringify([field, ordinal, path]), async () => {
+        const value = await readTraceValue(reader, cut, { domain: `${root}.${field}`, item_offset: ordinal, path }, current);
+        return value.representation === 'utf8_text' ? value.text : parseJson(value.text);
+      }),
   };
 }
 type Source = ReturnType<typeof inputSource>;
 const sources = new WeakMap<TraceFieldReader, Source>();
-function selectedSource(cut: CheckpointReadCut, root: string, reader: TraceFieldReader, recordId: string) {
+function selectedSource(cut: CheckpointReadCut, root: string, reader: TraceFieldReader) {
   const previous = sources.get(reader);
   if (previous?.root === root && checkpointReadCutKey(previous.cut) === checkpointReadCutKey(cut)) return previous;
-  const source = inputSource(cut, root, reader, recordId);
+  const source = inputSource(cut, root, reader);
   sources.set(reader, source);
   return source;
 }
@@ -106,7 +84,6 @@ function Read<T>({ load, children, partial = false, onForceRetry }: { load: () =
       void latest.current.load().then(
         value => { state = { value }; },
         error => {
-          if (isReplacedScopeError(error)) return;
           state = { error, errorKind: error instanceof PagedOriginal ? undefined : classifyTraceError(error) };
         },
       ).finally(() => {
@@ -290,7 +267,7 @@ export function RequestInput(props: InputProps) {
 
 function BoundInput({ record, cut, reader, inline, retry }: InputProps) {
   const tx = useTranslation(), request = record.request!;
-  const [source] = useState(() => cut && reader ? selectedSource(cut, `trace.records.${originalTraceId(record.id).slice(6)}.detail.request`, reader, record.id) : undefined);
+  const [source] = useState(() => cut && reader ? selectedSource(cut, `trace.records.${originalTraceId(record.id).slice(6)}.detail.request`, reader) : undefined);
   return <div ref={source?.attach} className="grid gap-2" data-request-input={record.id}>
     <Disclosure label={tx('trajectory:tab.system-prompt')}>{source ? <Read onForceRetry={retry} load={() => source.field('effective_system_prompt')}>{value => <Value value={(value as TraceRequestDetail['effective_system_prompt']).text} />}</Read> : <Value value={inline!.effective_system_prompt.text} />}</Disclosure>
     <Disclosure label={tx('trajectory:tab.tools')}>{source ? <Pages onForceRetry={retry} load={async offset => {

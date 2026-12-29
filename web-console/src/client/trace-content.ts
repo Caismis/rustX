@@ -22,50 +22,6 @@ export async function readFreshCut<T>(current: () => boolean, read: (retry: bool
   }
 }
 
-export interface CutReadState {
-  readonly cut: CheckpointReadCut;
-  readonly reader: TraceFieldReader;
-  readonly page?: CheckpointPage;
-}
-
-/**
- * Runs a trace read against one coherent cut. If the server reports
- * `read_cut_expired` at any page, value, chunk offset, or content read,
- * discards all partial state from the expired cut, recovers a fresh cut
- * through the reader, and restarts cleanly from offset 0 (bounded by
- * {@link MAX_CUT_RECOVERY_ATTEMPTS}).
- */
-export async function runWithCutRecovery<T>(
-  initial: CutReadState,
-  current: () => boolean,
-  read: (state: CutReadState) => Promise<T>,
-  recordId?: string,
-): Promise<{ result: T; state: CutReadState }> {
-  let state = initial;
-  for (let attempt = 0; ; attempt++) {
-    if (!current()) throw new TraceScopeReplacedError('Trace content view was replaced.');
-    try {
-      const result = await read(state);
-      return { result, state };
-    } catch (error) {
-      if (!isReadCutExpiredError(error) || attempt >= MAX_CUT_RECOVERY_ATTEMPTS || !current()) {
-        throw error;
-      }
-      const recovered = state.reader.recover
-        ? await state.reader.recover(state.cut, current)
-        : recordId && state.reader.recoverRecord
-          ? await state.reader.recoverRecord(recordId, state.cut, current)
-          : undefined;
-      if (!recovered || !current()) throw error;
-      state = {
-        cut: recovered.cut,
-        reader: recovered.reader,
-        page: recovered.page ?? state.page,
-      };
-    }
-  }
-}
-
 export async function readTraceValue(reader: Pick<TraceFieldReader, 'value'>, cut: CheckpointReadCut, field: TraceValueField | TraceValueSelector, current: () => boolean) {
   const range = (at: number, owns: () => boolean, end?: number) => {
     const read = (offset: number) => reader.value(cut, field, offset, owns);

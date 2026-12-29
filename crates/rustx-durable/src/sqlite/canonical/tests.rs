@@ -850,12 +850,12 @@ fn lineage_prefix_cut_keeps_shared_adoption_whole() {
             through,
         };
         assert!(matches!(
-            store.observation_entry_cut(&cut),
+            store.observation_entry_cut(&cut, None),
             Err(ConversationStoreError::ObservationCutExpired)
         ));
     }
     let queued = store
-        .observation_entry_cut(&queued.read.entry_cut())
+        .observation_entry_cut(&queued.read.entry_cut(), None)
         .unwrap();
     assert_eq!(queued.ledger_through, 0);
     assert_eq!(queued.read.pending_total, 0);
@@ -867,7 +867,7 @@ fn lineage_prefix_cut_keeps_shared_adoption_whole() {
     assert!(after.read.journal >= adoption);
     assert_eq!(
         store
-            .observation_entry_cut(&after.read.entry_cut())
+            .observation_entry_cut(&after.read.entry_cut(), None)
             .unwrap()
             .ledger_through,
         2

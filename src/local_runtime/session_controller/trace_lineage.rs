@@ -1,9 +1,8 @@
 use super::{SessionController, SessionError, SessionId, SessionNodeId, SessionReadAccess};
 use crate::durable::observation::ObservationReadCut;
 use crate::durable::store::LineageRequest;
-use crate::durable::{ProjectionStore, RequestStore, SqliteConversationStore};
+use crate::durable::{ProjectionStore, RequestStore};
 use crate::observation::cut::CheckpointReadCut;
-use crate::observation::metadata::MetadataFragment;
 use crate::observation::trace::{TraceCursor, TracePage};
 use crate::runtime::identity::ConversationId;
 use crate::runtime_client::RuntimeClientError;
@@ -117,31 +116,6 @@ impl Ancestor {
         })
         .await
     }
-}
-
-fn history_cut(native: &ObservationReadCut) -> CheckpointReadCut {
-    CheckpointReadCut {
-        canonical_foreground: None,
-        collection_cuts: MetadataFragment::default(),
-        conversation_id: native.read.conversation_id.clone(),
-        activation_id: None,
-        revision: 0,
-        through: native.read.journal,
-        source_cut: Some(native.clone()),
-        domain_revisions: MetadataFragment::default(),
-    }
-}
-
-fn presented_prefix(native: &ObservationReadCut) -> ObservationReadCut {
-    let mut cut = native.clone();
-    cut.read.mutation_revision = 0;
-    cut
-}
-
-fn presented_prefix_cut(native: &ObservationReadCut) -> CheckpointReadCut {
-    let mut cut = history_cut(native);
-    cut.source_cut = Some(presented_prefix(native));
-    cut
 }
 
 fn invalid_cursor() -> SessionError {
@@ -318,7 +292,14 @@ impl SessionController {
         limit: usize,
         query: Option<String>,
     ) -> Result<(ConversationId, TracePage), SessionError> {
-        let node = self.catalog.lock().await.lineage(id, node)?.0.id;
+        let node = self
+            .catalog
+            .lock()
+            .await
+            .selected_lineage(id, node)?
+            .0
+            .id
+            .clone();
         let selected = self.selected_link(id, &node).await?;
         let read =
             move |projection: &TraceProjection<'_>, before: Option<&TraceCursor>| match &query {
@@ -422,7 +403,7 @@ impl SessionController {
                 let projection =
                     TraceProjection::at_cut(&store, &native).map_err(SessionError::Store)?;
                 let page = read(&projection, before.as_ref()).map_err(SessionError::Store)?;
-                Ok((page, presented_prefix_cut(&native)))
+                Ok((page, CheckpointReadCut::history(native)))
             })
             .await?;
             if page.records.is_empty() {
@@ -451,29 +432,6 @@ impl SessionController {
         Ok((selected.conversation, empty))
     }
 
-    pub(crate) fn read_at_lineage_prefix<T>(
-        store: &SqliteConversationStore,
-        cut: &CheckpointReadCut,
-        read: impl Fn(&CheckpointReadCut) -> Result<T, RuntimeClientError>,
-    ) -> Result<T, RuntimeClientError> {
-        match read(cut) {
-            Err(RuntimeClientError::ReadCutExpired) => {
-                let source = cut
-                    .source_cut
-                    .as_ref()
-                    .ok_or(RuntimeClientError::ReadCutExpired)?;
-                let current = store
-                    .observation_fork_cut(source.ledger_through, source.read.journal)
-                    .map_err(RuntimeClientError::observation_store_error)?;
-                if presented_prefix(source) != presented_prefix(&current) {
-                    return Err(RuntimeClientError::ReadCutExpired);
-                }
-                read(&history_cut(&current))
-            }
-            result => result,
-        }
-    }
-
     pub(crate) async fn read_lineage_trace_detail(
         &self,
         id: &SessionId,
@@ -493,7 +451,14 @@ impl SessionController {
         if local == 0 {
             return Err(invalid_cursor());
         }
-        let node_id = self.catalog.lock().await.lineage(id, node)?.0.id;
+        let node_id = self
+            .catalog
+            .lock()
+            .await
+            .selected_lineage(id, node)?
+            .0
+            .id
+            .clone();
         let selected = self.selected_link(id, &node_id).await?;
         let (edge, link) = self
             .find_ancestor(selected.earlier, |link| link.ordinal == ordinal)
@@ -510,23 +475,16 @@ impl SessionController {
             let native = store
                 .observation_fork_cut(segment.bound, segment.journal_through)
                 .map_err(SessionError::Store)?;
-            Ok(Self::read_at_lineage_prefix(
+            Ok(crate::runtime_client::trace_observation::history_detail(
                 &store,
-                &history_cut(&native),
-                |cut| {
-                    crate::runtime_client::trace_observation::history_detail(
-                        &store,
-                        cut,
-                        &format!("trace:{local}"),
-                    )
-                },
+                &CheckpointReadCut::history(native),
+                &format!("trace:{local}"),
             ))
         })
         .await?;
         let page = match page {
             Ok(mut page) => {
                 page.read_cut.conversation_id = self_conversation.clone();
-                page.read_cut.source_cut = page.read_cut.source_cut.as_ref().map(presented_prefix);
                 Ok(page)
             }
             Err(error) => Err(error),
@@ -542,7 +500,7 @@ impl SessionController {
     ) -> Result<Option<(SessionId, SessionNodeId, ObservationReadCut)>, SessionError> {
         let node_id = {
             let catalog = self.catalog.lock().await;
-            catalog.lineage(id, node)?.0.id
+            catalog.selected_lineage(id, node)?.0.id.clone()
         };
         let selected = self.selected_link(id, &node_id).await?;
         let Some((edge, link)) = self
@@ -562,13 +520,7 @@ impl SessionController {
             let upper = store
                 .observation_fork_cut(segment.bound, segment.journal_through)
                 .map_err(SessionError::Store)?;
-            Ok(
-                (presented_prefix(&requested) == presented_prefix(&upper)).then_some((
-                    edge.session,
-                    edge.node,
-                    upper,
-                )),
-            )
+            Ok((requested == upper).then_some((edge.session, edge.node, upper)))
         })
         .await
     }

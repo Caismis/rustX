@@ -4,7 +4,7 @@ import { SourceContent } from '../src/app/agent/SourceContent';
 import { streamOriginal } from '../../protocol/app-server/stream-original';
 import { readTraceValue } from '../src/client/trace-content';
 import { PagedOriginal } from '../src/client/content-text';
-import { Server, checkpoint, snapshot } from './fixture';
+import { Server, checkpoint, readCut, snapshot } from './fixture';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { Message } from '../src/app/agent/Message';
 import type { ContentBinding, ContentChunk, ContentRef } from '../../protocol/app-server/v108';
@@ -248,13 +248,18 @@ it('historical and live rows with the same local index retain separate canonical
   const refs=text.map((value,index):ContentRef=>({...reference(`message-${index}`,new TextEncoder().encode(value).length),source:{type:'canonical_message_block',component:'payload',locator:{type:'by_ledger_position',position:index+1},block_index:0}}));
   const bindings=refs.map(ref=>({...binding(ref),path:['transcript','entries','0','item','message','content','0','text']}));
   const pages=messages.map((message,index)=>({entries:[{cursor:String(index+1),item:{type:'message' as const,message}}],content:[bindings[index]]}));
-  server.handlers.set('conversation/contentRead',request=>{
-   if(request.method!=='conversation/contentRead')throw Error('method');const ref=request.params.content_ref,index=refs.findIndex(candidate=>JSON.stringify(candidate)===JSON.stringify(ref));expect(index).toBeGreaterThanOrEqual(0);
-   return {type:'content_chunk',chunk:chunk(ref,new TextEncoder().encode(text[index]))};
-  });
-  const ui=render(<JournalSourceProvider source={{client:server.client,target:server.target('A'),cut:()=>undefined,owned:()=>true}} content={bindings} messages={[messages[1]]} transcript={pages[1]} history={pages[0]}><section data-history><Message message={messages[0]}/></section><section data-live><Message message={messages[1]}/></section></JournalSourceProvider>);
+  const cut=checkpoint(snapshot()).read_cut;
+  const entry={read:{...readCut(),through:'1',journal:'1'},ledger_through:'1',transcript_total:'1',surface_revision:'0',inherited_through:'0'};
+  for (const [index,method] of (['session/historyContentRead','session/traceContentRead'] as const).entries()) {
+    server.handlers.set(method, request=>{
+      if(request.method!==method)throw Error('method');
+      expect(request.params.content_ref).toEqual(refs[index]);
+      return {type:'content_chunk',chunk:chunk(refs[index],new TextEncoder().encode(text[index]))};
+    });
+  }
+  const ui=render(<JournalSourceProvider source={{client:server.client,target:server.target('A'),cut:()=>cut,owned:()=>true}} content={bindings} messages={[messages[1]]} transcript={pages[1]} historical history={{...pages[0],source_cut:entry}}><section data-history><Message message={messages[0]}/></section><section data-live><Message message={messages[1]}/></section></JournalSourceProvider>);
   await waitFor(()=>expect(ui.container.querySelector('[data-history]')?.textContent).toBe(text[0]));expect(ui.container.querySelector('[data-live]')?.textContent).toBe(text[1]);
-  expect(server.requests.filter(row=>row.request.method==='conversation/contentRead')).toHaveLength(2);
+  expect(server.requests.map(row=>row.request.method).filter(name=>name.endsWith('ContentRead'))).toEqual(['session/historyContentRead','session/traceContentRead']);
  }finally{cleanup();server.client.disconnect();}
 });
 

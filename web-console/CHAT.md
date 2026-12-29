@@ -211,11 +211,11 @@ read products and retains only replaceable read caches:
   Contiguous notifications advance the native read model through the deterministic
   client fold. Initialization, recovery and explicit reconciliation replace from
   authority; transient state never survives an authoritative replacement.
-- `conversation/contentRead` loads exact deferred bytes; bounded collection
-  pages preserve their captured read cut. Cache eviction leaves Applied Cursor
-  unchanged.
-- `session/transcript { at, limit }` returns one bounded durable window at its
-  exact `ConversationReadCut`; `at` selects latest, older, newer or an exact Turn.
+- Root originals use `session/historyContentRead` for an entry prefix and
+  `session/traceContentRead` for a full cut. Live output and child content
+  use `conversation/contentRead` under the current attachment.
+- `session/history { session_id, node_id, at, limit }` returns one durable
+  window. The selector chooses a position within the visible prefix.
   Its transcript positions and continuation never update the live Applied Cursor.
 
 ## Composition

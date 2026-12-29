@@ -31,6 +31,22 @@ pub struct CheckpointReadCut {
     pub collection_cuts:
         MetadataFragment<ReadCutMap<rustx_types::runtime::identity::ObservationCollectionCut>>,
 }
+
+impl CheckpointReadCut {
+    #[must_use]
+    pub fn history(source: crate::observation::ObservationReadCut) -> Self {
+        Self {
+            canonical_foreground: None,
+            conversation_id: source.read.conversation_id.clone(),
+            activation_id: None,
+            revision: 0,
+            through: source.read.journal,
+            source_cut: Some(source),
+            domain_revisions: MetadataFragment::default(),
+            collection_cuts: MetadataFragment::default(),
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContentBinding {

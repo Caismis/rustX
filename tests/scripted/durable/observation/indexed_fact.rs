@@ -1528,7 +1528,9 @@ fn inherited_turn_descriptors_validate_finite_evidence_without_enumerating_owner
         provenance::take_turn_header_validations();
         provenance::take_turn_header_read_work();
         provenance::take_turn_validation_counts();
-        let (page, work) = measured_vm(&store, || store.observation_turns(Some(0), 1).unwrap());
+        let (page, work) = measured_vm(&store, || {
+            store.observation_turns(None, Some(0), 1).unwrap()
+        });
         assert_eq!(page.total, 1);
         assert_eq!(page.turns.len(), 1);
         assert_eq!(page.turns[0].ordinal, 1);
@@ -1625,7 +1627,10 @@ fn inherited_turn_row_witness_rejects_changed_owner_preview_cursor_and_encoded_b
             .unwrap();
         provenance::take_turn_header_read_work();
         assert!(store.conversation_turns(0, 1).is_err(), "{damage}");
-        assert!(store.observation_turns(Some(0), 1).is_err(), "{damage}");
+        assert!(
+            store.observation_turns(None, Some(0), 1).is_err(),
+            "{damage}"
+        );
         let (rows, materialized) = provenance::take_turn_header_read_work();
         assert_eq!(rows, 2);
         assert!(materialized <= 2 * (16_384 + 64 + 32));
@@ -1712,7 +1717,7 @@ fn inherited_turn_evidence_sql_bounds_precede_rust_metadata_allocation() {
             .unwrap();
         provenance::take_turn_header_read_work();
         let result = if column.starts_with("observation_turn_display") {
-            store.observation_turns(Some(0), 1).map(|_| ())
+            store.observation_turns(None, Some(0), 1).map(|_| ())
         } else {
             store.conversation_turns(0, 1).map(|_| ())
         };
@@ -1748,7 +1753,7 @@ fn inherited_turn_header_row_witness_failure_preserves_original_bootstrap() {
         let result = if column == "observation_json_witness" {
             store.conversation_turns(0, 1).map(|_| ())
         } else {
-            store.observation_turns(Some(0), 1).map(|_| ())
+            store.observation_turns(None, Some(0), 1).map(|_| ())
         };
         assert!(matches!(
             crate::runtime_client::types::RuntimeClientError::observation_store_error(

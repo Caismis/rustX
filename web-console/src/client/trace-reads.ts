@@ -1,5 +1,4 @@
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
-import { checkpointReadCutKey } from '../../../protocol/app-server/content-identity';
 import {
   standaloneTraceCut,
   inlineTraceDetail,
@@ -21,22 +20,17 @@ import {
   traceInterestBatches,
   type TraceCache,
   type TraceFieldReader,
-  type TraceFieldRecovery,
 } from './trace';
-import { MAX_CUT_RECOVERY_ATTEMPTS } from './trace-content';
-import { TraceScopeReplacedError } from './errors';
+import { committedFields } from './trace-fields';
 import {
   classifyTraceError,
-  isReadCutExpiredError,
-  isReplacedScopeError,
   rawTraceErrorDetail,
 } from './trace-errors';
-import type { AttachmentTarget, CheckpointReadCut, MethodResult, ProjectionPage, RuntimeClientToolOccurrence, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v108';
+import type { AttachmentTarget, MethodResult, ProjectionPage, RuntimeClientToolOccurrence, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v108';
 import { traceWindowReady } from './history-policy';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';
 import { isDurableColdRead, type ColdReads } from './cold-reads';
-import type { SessionReads } from './session-reads';
 
 /** What Trace reads read from and write to their client. */
 export interface TraceReadPort {
@@ -46,15 +40,10 @@ export interface TraceReadPort {
   observe: SessionLifecycles['observe'];
   admit(id: string, current: () => boolean): Promise<false | OperationAdmission>;
   coldScope: ColdReads['scope'];
-  readContent: SessionReads['readContent'];
 }
 
 export interface LoadTraceDetailOptions {
   readonly force?: boolean;
-}
-
-interface InternalLoadDetailOptions extends LoadTraceDetailOptions {
-  readonly preserveRecoveryCount?: boolean;
 }
 
 /** Trace reads of attached and opening Sessions: the live Trace domain
@@ -70,25 +59,6 @@ export class TraceReads {
   private previewLoads = new Map<string, { current: () => boolean; work: Promise<void> }>();
   private readonly durableFieldGenerations = new WeakMap<TraceFieldReader, number>();
   private readonly rootFieldScopes = new WeakMap<TraceFieldReader, { generation: number; target: AttachmentTarget; node: string | null }>();
-  private readonly cutRecoveries = new Map<string, { cutKey: string; promise: Promise<TraceFieldRecovery | undefined> }>();
-  private readonly consecutiveRecoveries = new Map<string, number>();
-
-  private recoveryKey(id: string, preview: boolean, record: string) {
-    return `${id}:${preview ? 'preview' : 'live'}:${record}`;
-  }
-
-  private resetRecoveryCount(id: string, record?: string) {
-    if (record) {
-      this.consecutiveRecoveries.delete(this.recoveryKey(id, false, record));
-      this.consecutiveRecoveries.delete(this.recoveryKey(id, true, record));
-      return;
-    }
-    const prefix = `${id}:`;
-    for (const key of [...this.consecutiveRecoveries.keys()]) {
-      if (key.startsWith(prefix)) this.consecutiveRecoveries.delete(key);
-    }
-  }
-
   private evictRecordContentCache(conversation: string, record: string) {
     const token = JSON.stringify(record);
     const convToken = JSON.stringify(conversation);
@@ -143,12 +113,12 @@ export class TraceReads {
       if (!live || live.conversationId !== conversation || live.cache.epoch !== cache.epoch) return;
       const nextCache: TraceCache = {
         ...prependTrace(live.cache, result.page),
-        fields: this.durableFields(id, node, conversation, current, { preview: true }),
+        fields: this.durableFields(id, node, conversation, current),
         contentCache: this.contentCache,
       };
       this.port.setSession(id, { tracePreview: { conversationId: result.conversation_id, cache: nextCache } });
     } catch (error) {
-      if (current() && !isReplacedScopeError(error)) {
+      if (current()) {
         this.port.setSession(id, {
           tracePreview: {
             conversationId: conversation,
@@ -191,7 +161,7 @@ export class TraceReads {
               ...initial,
               cache: {
                 ...initial.cache,
-                fields: this.durableFields(id, node, conversation, current, { preview: true }),
+                fields: this.durableFields(id, node, conversation, current),
                 contentCache: this.contentCache,
               },
             },
@@ -211,7 +181,7 @@ export class TraceReads {
       try {
         admission = await this.port.admit(id, current);
         if (!admission || !allowed()) return;
-        const fields = this.durableFields(id, node, conversation, current, { preview: true });
+        const fields = this.durableFields(id, node, conversation, current);
         const latestPreview = this.port.state().views[id]?.tracePreview;
         let cache: TraceCache | undefined = latestPreview?.conversationId === conversation ? latestPreview.cache : undefined;
         if (!cache) {
@@ -255,7 +225,7 @@ export class TraceReads {
           this.resumeOfflineDetails(id);
         }
       } catch (error) {
-        if (!current() || isReplacedScopeError(error)) return;
+        if (!current()) return;
         const latest = this.port.state().views[id]?.tracePreview;
         const base = latest?.conversationId === conversation ? latest.cache : { ...replaceTrace({ records: [], next_cursor: null }), contentCache: this.contentCache };
         this.port.setSession(id, {
@@ -281,74 +251,9 @@ export class TraceReads {
     node: string | null | undefined,
     conversation: string,
     current: () => boolean,
-    options?: { preview?: boolean; recordId?: string },
   ): TraceFieldReader {
-    const preview = options?.preview ?? false;
-    const recordId = options?.recordId;
-    const valid = (cut: CheckpointReadCut, owns: () => boolean) => {
-      if (!current() || !owns() || cut.conversation_id !== conversation || cut.activation_id != null) {
-        throw new TraceScopeReplacedError('Trace field source was replaced.');
-      }
-    };
-    const markSuccess = () => {
-      if (recordId) this.resetRecoveryCount(id, recordId);
-    };
-    const reader: TraceFieldReader = {
-      scope: JSON.stringify([this.port.state().authorityId, this.port.state().generation, id, node ?? null, conversation]),
-      value: async (cut, field, offset, owns) => {
-        valid(cut, owns);
-        const result = await this.port.request(
-          { method: 'session/traceValueRead', params: { session_id: id, node_id: node ?? null, cut, domain: field.domain, item_offset: field.item_offset, path: field.path, offset, max_bytes: 65536 } },
-          'checkpoint_value_chunk',
-          undefined,
-          () => current() && owns(),
-        );
-        valid(cut, owns);
-        markSuccess();
-        return result.chunk;
-      },
-      content: async (cut, reference, offset, owns) => {
-        valid(cut, owns);
-        if (reference.conversation_id !== conversation && reference.conversation_id !== cut.source_cut?.read?.conversation_id) {
-          throw new Error('Trace content source changed.');
-        }
-        const result = await this.port.request(
-          { method: 'session/traceContentRead', params: { session_id: id, node_id: node ?? null, cut, content_ref: reference, offset, max_bytes: 65536 } },
-          'content_chunk',
-          undefined,
-          () => current() && owns(),
-        );
-        valid(cut, owns);
-        markSuccess();
-        return result.chunk;
-      },
-      page: async (cut, domain, offset, owns, limit = 32) => {
-        valid(cut, owns);
-        const result = await this.port.request(
-          { method: 'session/tracePage', params: { session_id: id, node_id: node ?? null, cut, domain, offset, limit } },
-          'checkpoint_page',
-          undefined,
-          () => current() && owns(),
-        );
-        valid(cut, owns);
-        markSuccess();
-        return result.page;
-      },
-      workflowNode: async (cut, instance, owns) => {
-        valid(cut, owns);
-        const result = await this.port.request(
-          { method: 'session/workflowTraceNode', params: { session_id: id, node_id: node ?? null, cut, instance } },
-          'workflow_trace_node',
-          undefined,
-          () => current() && owns(),
-        );
-        valid(cut, owns);
-        markSuccess();
-        return result.node ?? null;
-      },
-      recoverRecord: (targetRecord, expiredCut, owns) =>
-        this.recoverRecordCut(id, targetRecord, expiredCut, () => current() && owns(), preview),
-    };
+    const reader = committedFields(this.port.request, { session_id: id, node_id: node ?? null }, conversation, current,
+      JSON.stringify([this.port.state().authorityId, this.port.state().generation, id, node ?? null, conversation]));
     this.durableFieldGenerations.set(reader, this.port.state().generation);
     return reader;
   }
@@ -363,7 +268,7 @@ export class TraceReads {
     }
     const generation = this.port.state().generation;
     const current = () => generation === this.port.state().generation && sameTarget(this.port.observe(target.session_id)?.target, target);
-    const reader = this.durableFields(target.session_id, node, target.conversation_id, current, { preview: false });
+    const reader = this.durableFields(target.session_id, node, target.conversation_id, current);
     this.rootFieldScopes.set(reader, { generation, target, node });
     return reader;
   }
@@ -372,7 +277,6 @@ export class TraceReads {
   supersede(id: string, trace: TraceCache): TraceCache {
     this.traceAuthorities.set(id, (this.traceAuthorities.get(id) ?? 0) + 1);
     this.lineageLoads.delete(id);
-    this.resetRecoveryCount(id);
     return {
       ...trace,
       contentCache: this.contentCache,
@@ -395,7 +299,7 @@ export class TraceReads {
     const authority = this.traceAuthorities.get(id);
     void this.refreshDomain(id).catch(cause => {
       const trace = this.port.state().views[id]?.trace;
-      if (observation.current() && this.traceAuthorities.get(id) === authority && trace && !isReplacedScopeError(cause)) {
+      if (observation.current() && this.traceAuthorities.get(id) === authority && trace) {
         this.port.setSession(id, { trace: { ...trace, error: rawTraceErrorDetail(cause), errorKind: classifyTraceError(cause), loading: false } });
       }
     });
@@ -479,7 +383,7 @@ export class TraceReads {
       && this.port.state().views[id]?.trace?.epoch === trace.epoch;
     this.port.setSession(id, { trace: { ...trace, loading: true, error: undefined, errorKind: undefined } });
     return this.refreshDomain(id).catch(error => {
-      if (current() && !isReplacedScopeError(error)) {
+      if (current()) {
         this.port.setSession(id, { trace: { ...this.port.state().views[id]!.trace!, error: rawTraceErrorDetail(error), errorKind: classifyTraceError(error) } });
       }
     }).finally(() => {
@@ -535,7 +439,7 @@ export class TraceReads {
         await this.refreshDomain(id);
       }
     } catch (error) {
-      if (current() && !isReplacedScopeError(error)) {
+      if (current()) {
         this.port.setSession(id, { trace: { ...this.port.state().views[id].trace!, loading: false, error: rawTraceErrorDetail(error), errorKind: classifyTraceError(error) } });
       }
       throw error;
@@ -566,14 +470,13 @@ export class TraceReads {
     const authority = this.traceAuthorities.get(id);
     try { await this.refreshDomain(id); }
     catch (cause) {
-      if (observation.current() && this.traceAuthorities.get(id) === authority && !isReplacedScopeError(cause)) {
+      if (observation.current() && this.traceAuthorities.get(id) === authority) {
         this.port.setSession(id, { trace: { ...this.port.state().views[id].trace!, error: rawTraceErrorDetail(cause), errorKind: classifyTraceError(cause), loading: false } });
       }
     }
   }
 
   selectTrace(id: string, record?: string) {
-    if (record) this.resetRecoveryCount(id, record);
     const view = this.port.state().views[id], preview = view?.tracePreview;
     if (isDurableColdRead(view) && preview) { this.port.setSession(id, { tracePreview: { ...preview, cache: selectTrace(preview.cache, record) } }); return; }
     const trace = view?.trace;
@@ -599,7 +502,7 @@ export class TraceReads {
     return this.loadDurableDetail(id, record, false, options);
   }
 
-  private async loadDurableDetail(id: string, record: string, preview: boolean, options?: InternalLoadDetailOptions): Promise<void> {
+  private async loadDurableDetail(id: string, record: string, preview: boolean, options?: LoadTraceDetailOptions): Promise<void> {
     const force = options?.force === true;
     const state = this.port.state();
     const view = state.views[id];
@@ -633,8 +536,7 @@ export class TraceReads {
       return;
     }
 
-    if (force && !options?.preserveRecoveryCount) {
-      this.resetRecoveryCount(id, record);
+    if (force) {
       this.evictRecordContentCache(conversation, record);
     }
 
@@ -665,90 +567,59 @@ export class TraceReads {
     const needsAdmission = preview || isComposedTraceId(record);
 
     try {
-      for (let attempt = 0; ; attempt++) {
-        const dispatchCurrent = needsAdmission ? await this.port.admit(id, current) : current;
-        if (!dispatchCurrent || !current()) return;
-        let result: Extract<MethodResult, { type: 'session_trace_history_detail' }>;
-        try {
-          result = await this.port.request(
-            { method: 'session/traceHistoryDetail', params: { session_id: id, node_id: node, record_id: record } },
-            'session_trace_history_detail',
-            undefined,
-            dispatchCurrent,
-          );
-        } catch (error) {
-          if (!current() || isReplacedScopeError(error)) return;
-          if (isReadCutExpiredError(error) && attempt < MAX_CUT_RECOVERY_ATTEMPTS) {
-            if (!preview && isComposedTraceId(record)) {
-              const reloaded = await this.reloadLineageTrace(id);
-              if (!reloaded || !current()) throw error;
-            }
-            continue;
-          }
-          throw error;
-        }
-        if (!current()) return;
-        if (result.conversation_id !== conversation) throw new Error('Trace conversation changed.');
-        const detail = inlineTraceDetail(result.page, record);
-        const page = retainedTraceDetailPage(result.page, record);
-        if (page && (page.read_cut.conversation_id !== conversation || page.read_cut.activation_id != null)) {
-          throw new Error(preview ? 'Historical Trace detail source changed.' : 'Trace detail source changed.');
-        }
-        if (!current()) return;
-        const fields = this.durableFields(
-          id,
-          node,
-          conversation,
-          () => preview ? !!scope?.current() : (!!observation?.current() && this.traceAuthorities.get(id) === authority),
-          { preview, recordId: record },
-        );
-        const pageOwned = () => {
-          if (!ownerAlive()) return false;
-          const liveCache = preview ? this.port.state().views[id]?.tracePreview?.cache : this.port.state().views[id]?.trace;
-          return liveCache?.details[record]?.page === page;
-        };
-        const reader = page
-          ? bindTraceDetailReader(fields, page, pageOwned, (expiredCut, owns) =>
-            this.recoverDetail(id, record, expiredCut, () => owns() && ownerAlive(), preview))
-          : undefined;
-        const readContent = async (ref: Parameters<TraceFieldReader['content']>[1], offset: number, ownsView: () => boolean) => {
-          const valid = () => {
-            if (!ownsView() || !ownerAlive()) return false;
-            const liveCache = preview ? this.port.state().views[id]?.tracePreview?.cache : this.port.state().views[id]?.trace;
-            return detail ? liveCache?.details[record]?.detail === detail : liveCache?.details[record]?.page === page;
-          };
-          if (!valid()) throw new TraceScopeReplacedError('Trace content view was replaced.');
-          if (ref.conversation_id !== conversation && ref.conversation_id !== result.page.read_cut.source_cut?.read?.conversation_id) {
-            throw new Error('Trace content source changed.');
-          }
-          return (await this.port.request(
-            { method: 'session/traceContentRead', params: { session_id: id, node_id: node, cut: result.page.read_cut, content_ref: ref, offset, max_bytes: 65536 } },
-            'content_chunk',
-            undefined,
-            valid,
-          )).chunk;
-        };
-        const liveCache = preview ? this.port.state().views[id]?.tracePreview?.cache : this.port.state().views[id]?.trace;
-        if (!liveCache) return;
-        const completed = completeTraceDetail(
-          liveCache,
-          record,
-          epoch,
-          detail,
-          undefined,
-          result.page.items.flatMap(item => item.content),
-          readContent,
-          page,
-          reader,
-        );
-        const withCut: TraceCache = result.page.read_cut
-          ? { ...completed, readCuts: { ...completed.readCuts, [record]: result.page.read_cut } }
-          : completed;
-        publishCache(withCut);
-        return;
+      const dispatchCurrent = needsAdmission ? await this.port.admit(id, current) : current;
+      if (!dispatchCurrent || !current()) return;
+      const result = await this.port.request(
+        { method: 'session/traceHistoryDetail', params: { session_id: id, node_id: node, record_id: record } },
+        'session_trace_history_detail',
+        undefined,
+        dispatchCurrent,
+      );
+      if (!current()) return;
+      const cut = result.page.read_cut;
+      if (result.conversation_id !== conversation || cut.conversation_id !== conversation || cut.activation_id != null) {
+        throw new Error(preview ? 'Historical Trace detail source changed.' : 'Trace detail source changed.');
       }
+      const detail = inlineTraceDetail(result.page, record);
+      const page = retainedTraceDetailPage(result.page, record);
+      const fields = this.durableFields(
+        id,
+        node,
+        conversation,
+        () => preview ? !!scope?.current() : (!!observation?.current() && this.traceAuthorities.get(id) === authority),
+      );
+      const pageOwned = () => {
+        if (!ownerAlive()) return false;
+        const liveCache = preview ? this.port.state().views[id]?.tracePreview?.cache : this.port.state().views[id]?.trace;
+        return liveCache?.details[record]?.page === page;
+      };
+      const reader = page
+        ? bindTraceDetailReader(fields, page, pageOwned)
+        : undefined;
+      const readContent = async (ref: Parameters<TraceFieldReader['content']>[1], offset: number, ownsView: () => boolean) => {
+        const valid = () => {
+          if (!ownsView() || !ownerAlive()) return false;
+          const liveCache = preview ? this.port.state().views[id]?.tracePreview?.cache : this.port.state().views[id]?.trace;
+          return detail ? liveCache?.details[record]?.detail === detail : liveCache?.details[record]?.page === page;
+        };
+        return fields.content(result.page.read_cut, ref, offset, valid);
+      };
+      const liveCache = preview ? this.port.state().views[id]?.tracePreview?.cache : this.port.state().views[id]?.trace;
+      if (!liveCache) return;
+      const completed = completeTraceDetail(
+        liveCache,
+        record,
+        epoch,
+        detail,
+        undefined,
+        result.page.items.flatMap(item => item.content),
+        readContent,
+        page,
+        reader,
+      );
+      if (current()) publishCache({ ...completed, readCuts: { ...completed.readCuts, [record]: cut } });
     } catch (error) {
-      if (!current() || isReplacedScopeError(error)) return;
+      if (!current()) return;
       const liveCache = preview ? this.port.state().views[id]?.tracePreview?.cache : this.port.state().views[id]?.trace;
       if (liveCache) {
         publishCache(completeTraceDetail(
@@ -774,86 +645,6 @@ export class TraceReads {
     }
   }
 
-  private recoverDetail(
-    id: string,
-    record: string,
-    expiredCut: CheckpointReadCut,
-    current: () => boolean,
-    preview: boolean,
-  ): Promise<TraceFieldRecovery | undefined> {
-    if (!current()) return Promise.resolve(undefined);
-    const key = this.recoveryKey(id, preview, record);
-    const cutKey = checkpointReadCutKey(expiredCut);
-    const inflight = this.cutRecoveries.get(key);
-    if (inflight && inflight.cutKey === cutKey) return inflight.promise;
-
-    const readCache = () => preview ? this.port.state().views[id]?.tracePreview?.cache : this.port.state().views[id]?.trace;
-    const existing = readCache()?.details[record];
-    if (existing?.page && existing.reader && checkpointReadCutKey(existing.page.read_cut) !== cutKey) {
-      return Promise.resolve({ cut: existing.page.read_cut, page: existing.page, reader: existing.reader });
-    }
-
-    const attempts = this.consecutiveRecoveries.get(key) ?? 0;
-    if (attempts >= MAX_CUT_RECOVERY_ATTEMPTS) return Promise.resolve(undefined);
-    this.consecutiveRecoveries.set(key, attempts + 1);
-
-    const entry = { cutKey, promise: Promise.resolve<TraceFieldRecovery | undefined>(undefined) };
-    entry.promise = (async (): Promise<TraceFieldRecovery | undefined> => {
-      try {
-        if (!preview && isComposedTraceId(record)) {
-          const reloaded = await this.reloadLineageTrace(id);
-          if (!reloaded || !current()) return undefined;
-        }
-        const beforeReload = readCache();
-        const currentEntry = beforeReload?.details[record];
-        if (currentEntry?.page && currentEntry.reader && checkpointReadCutKey(currentEntry.page.read_cut) !== cutKey) {
-          return { cut: currentEntry.page.read_cut, page: currentEntry.page, reader: currentEntry.reader };
-        }
-        await this.loadDurableDetail(id, record, preview, { force: true, preserveRecoveryCount: true });
-        if (!current()) return undefined;
-        const afterReload = readCache();
-        const fresh = afterReload?.details[record];
-        if (fresh?.page && fresh.reader) {
-          return { cut: fresh.page.read_cut, page: fresh.page, reader: fresh.reader };
-        }
-        const freshCut = afterReload?.readCuts?.[record];
-        if (freshCut && afterReload?.fields) {
-          return { cut: freshCut, reader: afterReload.fields };
-        }
-        return undefined;
-      } finally {
-        if (this.cutRecoveries.get(key) === entry) this.cutRecoveries.delete(key);
-      }
-    })();
-    this.cutRecoveries.set(key, entry);
-    return entry.promise;
-  }
-
-  private async recoverRecordCut(
-    id: string,
-    record: string,
-    expiredCut: CheckpointReadCut,
-    current: () => boolean,
-    preview: boolean,
-  ): Promise<TraceFieldRecovery | undefined> {
-    if (!current()) return undefined;
-    const readCache = () => preview ? this.port.state().views[id]?.tracePreview?.cache : this.port.state().views[id]?.trace;
-    const cutKey = checkpointReadCutKey(expiredCut);
-    const existingCut = readCache()?.readCuts?.[record];
-    const existingFields = readCache()?.fields;
-    if (existingCut && existingFields && checkpointReadCutKey(existingCut) !== cutKey) {
-      return { cut: existingCut, reader: existingFields };
-    }
-    const recovered = await this.recoverDetail(id, record, expiredCut, current, preview);
-    if (!recovered || !current()) return undefined;
-    const latest = readCache();
-    return {
-      cut: recovered.cut,
-      page: recovered.page,
-      reader: latest?.fields ?? recovered.reader,
-    };
-  }
-
   /** Source-owned prefix records of this node's committed lineage, fetched
    * through the composed durable read and merged ahead of the live suffix. */
   private readonly lineageLoads = new Map<string, { epoch: number; current: () => boolean; work: Promise<boolean> }>();
@@ -874,11 +665,11 @@ export class TraceReads {
     finally { if (this.lineageLoads.get(id) === entry) this.lineageLoads.delete(id); }
   }
 
-  private async fetchLineagePage(id: string, trace: TraceCache, target: AttachmentTarget, current: () => boolean, refresh = false): Promise<boolean> {
+  private async fetchLineagePage(id: string, trace: TraceCache, target: AttachmentTarget, current: () => boolean): Promise<boolean> {
     const node = this.port.state().views[id]?.nodeId ?? null;
     if (!current()) return false;
-    if (!refresh) this.port.setSession(id, { trace: { ...trace, loading: true, lineageError: undefined, lineageErrorKind: undefined } });
-    let before: string | null = (refresh ? undefined : trace.lineageCursor) ?? trace.page.records[0]?.position ?? null;
+    this.port.setSession(id, { trace: { ...trace, loading: true, lineageError: undefined, lineageErrorKind: undefined } });
+    let before: string | null = trace.lineageCursor ?? trace.page.records[0]?.position ?? null;
     const visited = new Set<string>();
     try {
       while (current()) {
@@ -901,42 +692,28 @@ export class TraceReads {
         const inheritedCuts = Object.fromEntries(
           Object.entries(pageTraceCuts(result.page)).filter(([recordId]) => isComposedTraceId(recordId)),
         );
-        if ((refresh ? inherited : added).length === 0 && nextCursor != null) {
+        if (added.length === 0 && nextCursor != null) {
           before = nextCursor;
           continue;
         }
-        if (refresh) {
-          const renewed = new Map(inherited.map(record => [record.id, record]));
-          this.port.setSession(id, {
-            trace: {
-              ...live,
-              lineageError: undefined,
-              lineageErrorKind: undefined,
-              readCuts: { ...live.readCuts, ...inheritedCuts },
-              lineageRecords: [...(live.lineageRecords ?? []).map(record => renewed.get(record.id) ?? record), ...added],
-              lineageCursor: live.lineageCursor === undefined ? nextCursor : live.lineageCursor,
-            },
-          });
-        } else {
-          this.port.setSession(id, {
-            trace: {
-              ...live,
-              loading: false,
-              readCuts: { ...live.readCuts, ...inheritedCuts },
-              lineageRecords: [...added, ...(live.lineageRecords ?? [])],
-              lineageCursor: nextCursor,
-            },
-          });
-        }
+        this.port.setSession(id, {
+          trace: {
+            ...live,
+            loading: false,
+            readCuts: { ...live.readCuts, ...inheritedCuts },
+            lineageRecords: [...added, ...(live.lineageRecords ?? [])],
+            lineageCursor: nextCursor,
+          },
+        });
         return true;
       }
     } catch (error) {
-      if (current() && !isReplacedScopeError(error)) {
+      if (current()) {
         const live = this.port.state().views[id]!.trace!;
         this.port.setSession(id, {
           trace: {
             ...live,
-            loading: refresh ? live.loading : false,
+            loading: false,
             lineageError: rawTraceErrorDetail(error),
             lineageErrorKind: classifyTraceError(error),
           },
@@ -944,24 +721,6 @@ export class TraceReads {
       }
     }
     return false;
-  }
-
-  /** Expired prefix cuts are rebuilt once from the source-owned pages before
-   * the detail read is repeated. */
-  private async reloadLineageTrace(id: string): Promise<boolean> {
-    const observation = this.port.observe(id);
-    const trace = this.port.state().views[id]?.trace;
-    if (!observation || !trace) return false;
-    const epoch = trace.epoch, authority = this.traceAuthorities.get(id);
-    const current = () => observation.current()
-      && this.traceAuthorities.get(id) === authority
-      && this.port.state().views[id]?.trace?.epoch === epoch;
-    const pending = this.lineageLoads.get(id);
-    if (pending?.current()) await pending.work;
-    if (!current()) return false;
-    const live = this.port.state().views[id]?.trace;
-    if (!live) return false;
-    return await this.fetchLineagePage(id, live, observation.target, current, true) && current();
   }
 
   async projections(id: string, after = '0') {
@@ -989,11 +748,6 @@ export class TraceReads {
     this.previewLoads.delete(id);
     this.traceHeadRecoveries.delete(id);
     this.lineageLoads.delete(id);
-    this.resetRecoveryCount(id);
-    const prefix = `${id}:`;
-    for (const key of [...this.cutRecoveries.keys()]) {
-      if (key.startsWith(prefix)) this.cutRecoveries.delete(key);
-    }
   }
 
   disconnect() {
@@ -1002,8 +756,6 @@ export class TraceReads {
     this.previewLoads.clear();
     this.traceHeadRecoveries.clear();
     this.lineageLoads.clear();
-    this.cutRecoveries.clear();
-    this.consecutiveRecoveries.clear();
   }
 
   retireAuthority() {

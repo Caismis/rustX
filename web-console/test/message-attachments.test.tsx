@@ -8,7 +8,7 @@ import { MessageFile } from '../src/presentation/agent/Message';
 import { ArtifactContext } from '../src/app/components/Artifact';
 import { PreviewContext } from '../src/app/components/ArtifactPreview';
 import { ArtifactResources } from '../src/client/artifacts';
-import { Server, snapshot } from './fixture';
+import { Server, checkpoint, snapshot } from './fixture';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const uploaded = { type: 'uploaded_file' as const, batch_id: 'native-batch', name: 'compose.yml' };
@@ -44,13 +44,13 @@ it('hoisting files preserves the original deferred text block index, including a
   try {
     const text = 'Native text after two attachments', bytes = new TextEncoder().encode(text);
     const ref: ContentRef = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', component: 'payload', locator: { type: 'by_message_id', message_id: 'user-attachment' }, block_index: 2 }, representation: 'utf8_text', content_revision: 1, readable_end: bytes.length };
-    server.handlers.set('conversation/contentRead', request => {
-      if (request.method !== 'conversation/contentRead') throw Error('Expected content read');
+    server.handlers.set('session/traceContentRead', request => {
+      if (request.method !== 'session/traceContentRead') throw Error('Expected content read');
       expect(request.params.content_ref).toEqual(ref);
       return { type: 'content_chunk', chunk: { content_ref: ref, offset: 0, end_offset: bytes.length, readable_end: bytes.length, data_base64: btoa(text), next_offset: null, complete: true } };
     });
     const message = user([uploaded, { ...uploaded, name: 'second.txt' }, { type: 'text', text: '' }]);
-    const ui = render(<JournalSourceProvider source={{ client: server.client, target: server.target('A'), cut: () => undefined, owned: () => true }} content={[{ path: ['messages', '0', 'content', '2', 'text'], content_ref: ref, deferred: true }]}><Message message={message}/></JournalSourceProvider>);
+    const ui = render(<JournalSourceProvider source={{ client: server.client, target: server.target('A'), cut: () => checkpoint(snapshot()).read_cut, owned: () => true }} content={[{ path: ['messages', '0', 'content', '2', 'text'], content_ref: ref, deferred: true }]}><Message message={message}/></JournalSourceProvider>);
     await ui.findByText(text);
     expect(ui.container.querySelector('[data-message-body]')?.textContent).toBe(text);
     expect(ui.container.querySelectorAll('[data-message-file]')).toHaveLength(2);

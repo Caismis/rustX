@@ -215,12 +215,13 @@ pub trait ObservationStore: Send + Sync + 'static {
         offset: u64,
         max_bytes: u32,
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError>;
-    /// Validates immutable content against the server's observed native cut.
-    fn validate_content_source_cut(
+    fn content_read_at(
         &self,
         reference: &rustx_types::observation::content::ContentRef,
         cut: &crate::observation::ObservationReadCut,
-    ) -> Result<(), ConversationStoreError>;
+        offset: u64,
+        max_bytes: u32,
+    ) -> Result<rustx_types::observation::content::ContentChunk, ConversationStoreError>;
     /// Original immutable owner field, selected by native provenance ordinal.
     fn observation_inherited_attempt_read(
         &self,
@@ -590,6 +591,10 @@ pub trait ObservationStore: Send + Sync + 'static {
         cut: &crate::observation::ObservationReadCut,
         run_id: &rustx_types::runtime::workflow::WorkflowRunId,
     ) -> Result<Option<u64>, ConversationStoreError>;
+    fn validate_history_source(
+        &self,
+        source: &crate::observation::ObservationReadCut,
+    ) -> Result<(), ConversationStoreError>;
     /// Captures only native finite metadata; never reads Surface/body JSON.
     fn observation_read_cut(
         &self,
@@ -615,6 +620,7 @@ pub trait ObservationStore: Send + Sync + 'static {
     /// Finite original turn display headers; omitted offset selects newest page.
     fn observation_turns(
         &self,
+        upper: Option<&crate::reading::ConversationReadCut>,
         offset: Option<u64>,
         limit: usize,
     ) -> Result<crate::observation::turn::ObservedTurnPage, ConversationStoreError>;

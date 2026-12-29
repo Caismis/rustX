@@ -1041,6 +1041,7 @@ impl RuntimeClientError {
     pub(crate) fn content_read_error(error: crate::durable::ConversationStoreError) -> Self {
         let result = match error {
             crate::durable::ConversationStoreError::InvalidContentRange => Self::InvalidRange,
+            crate::durable::ConversationStoreError::ObservationCutExpired => Self::ReadCutExpired,
             _ => Self::ContentSourceUnavailable,
         };
         drop(error);

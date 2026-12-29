@@ -656,6 +656,19 @@ fn pending_edits_and_removals_advance_the_mutation_epoch_without_moving_turns() 
         })
         .unwrap();
     let first = store.conversation_turns(0, 64).unwrap();
+    let anchors = [
+        ConversationWindowAt::Turn {
+            id: first.turns[0].id.clone(),
+            cut: first.cut.clone(),
+        },
+        ConversationWindowAt::Older {
+            before: first.turns[0].cursor.unwrap(),
+            cut: Some(first.cut.clone()),
+        },
+    ];
+    let pages = anchors
+        .each_ref()
+        .map(|at| store.conversation_window(at, 64).unwrap().page);
     let expected = PendingInboundRef {
         sequence: accepted.sequence,
 
@@ -672,28 +685,11 @@ fn pending_edits_and_removals_advance_the_mutation_epoch_without_moving_turns() 
         (first.cut.journal, first.cut.transcript)
     );
     assert_eq!(edited.cut.mutation_revision, 1);
-    assert!(
-        store
-            .conversation_window(
-                &ConversationWindowAt::Turn {
-                    id: first.turns[0].id.clone(),
-                    cut: first.cut.clone(),
-                },
-                64
-            )
-            .is_err()
-    );
-    assert!(
-        store
-            .conversation_window(
-                &ConversationWindowAt::Older {
-                    before: first.turns[0].cursor.unwrap(),
-                    cut: Some(first.cut.clone()),
-                },
-                64
-            )
-            .is_err()
-    );
+    for (at, page) in anchors.iter().zip(pages) {
+        let window = store.conversation_window(at, 64).unwrap();
+        assert_eq!(window.cut, first.cut);
+        assert_eq!(window.page, page);
+    }
     assert_eq!(
         store.edit_pending(&expected, "stale").unwrap(),
         PendingMutationOutcome::Conflict
@@ -817,7 +813,7 @@ fn distant_source_message_is_one_bounded_window_at_its_native_cursor() {
 }
 
 #[test]
-fn message_windows_reject_foreign_future_and_mutated_cuts() {
+fn message_windows_reject_foreign_and_future_cuts_and_survive_inbox_edits() {
     use crate::{InboundDraft, PendingInboundRef, PendingMutationOutcome};
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     store
@@ -891,20 +887,21 @@ fn message_windows_reject_foreign_future_and_mutated_cuts() {
                 .unwrap(),
     PendingMutationOutcome::Applied { read_cut, .. } if read_cut.pending_total <= read_cut.pending_through
     ));
-    assert!(
-        store
-            .conversation_window(
-                &ConversationWindowAt::Message {
-                    id: id.clone(),
-                    cut: Some(before)
-                },
-                64
-            )
-            .is_err()
-    );
+    let historical = store
+        .conversation_window(
+            &ConversationWindowAt::Message {
+                id: id.clone(),
+                cut: Some(before.clone()),
+            },
+            64,
+        )
+        .unwrap();
+    assert_eq!(historical.cut, before);
     let fresh = store
         .conversation_window(&ConversationWindowAt::Message { id, cut: None }, 64)
         .unwrap();
+    assert_eq!(historical.page, fresh.page);
+    assert_eq!(historical.target_cursor, fresh.target_cursor);
     assert_eq!(fresh.cut, store.conversation_read_cut().unwrap());
 }
 

@@ -20,7 +20,7 @@ pub(crate) fn context_selection(domain: &str) -> Option<u64> {
         .parse()
         .ok()
 }
-pub(crate) fn context_page(
+fn context_page(
     store: &dyn ConversationStore,
     cut: &CheckpointReadCut,
     domain: &str,
@@ -69,7 +69,7 @@ pub(crate) fn context_page(
         next_offset: page.next_offset,
     })
 }
-pub(crate) fn selection(domain: &str) -> Option<(u64, Vec<String>)> {
+fn selection(domain: &str) -> Option<(u64, Vec<String>)> {
     let tail = domain.strip_prefix("trace.records.")?;
     let (sequence, tail) = tail.split_once('.')?;
     let sequence = sequence.parse().ok()?;
@@ -83,17 +83,15 @@ pub(crate) fn selection(domain: &str) -> Option<(u64, Vec<String>)> {
         .collect();
     Some((sequence, path))
 }
-fn preceding_source(
-    store: &dyn ConversationStore,
-    sequence: u64,
+fn preceding_source<'a>(
+    store: &'a dyn ConversationStore,
+    local: Option<&crate::durable::observation::TraceRequestPredecessorHeader>,
     through: u64,
-) -> Result<Option<(&dyn ConversationStore, u64, u64)>, RuntimeClientError> {
-    let local = store
-        .observation_request_predecessor_at(sequence, through)
-        .map_err(RuntimeClientError::observation_store_error)?;
-    Ok(match local {
+) -> Option<(&'a dyn ConversationStore, u64, u64)> {
+    match local {
         Some(previous) => previous
             .summary
+            .as_ref()
             .map(|_| (store, previous.start_sequence, through)),
         None => store.lineage_request().and_then(|source| {
             source.header.summary.as_ref()?;
@@ -103,7 +101,7 @@ fn preceding_source(
                 source.through,
             ))
         }),
-    })
+    }
 }
 
 fn request_field_source<'a>(
@@ -117,7 +115,10 @@ fn request_field_source<'a>(
         Some("previous_tools") => "tools",
         _ => return Ok((store, sequence, cut.through, path.to_vec())),
     };
-    let (source, previous, through) = preceding_source(store, sequence, cut.through)?
+    let local = store
+        .observation_request_predecessor_at(sequence, cut.through)
+        .map_err(RuntimeClientError::observation_store_error)?;
+    let (source, previous, through) = preceding_source(store, local.as_ref(), cut.through)
         .ok_or(RuntimeClientError::ReadCutExpired)?;
     let mut path = path.to_vec();
     path[0] = alias.into();
@@ -147,16 +148,16 @@ fn request_view<'a>(
     let predecessor = store
         .observation_request_predecessor_at(sequence, cut.through)
         .map_err(RuntimeClientError::observation_store_error)?;
-    let previous = preceding_source(store, sequence, cut.through)?;
-    let predecessor = predecessor.or_else(|| {
-        store.lineage_request().map(|source| {
-            let mut header = source.header.clone();
-            header.source = None;
-            header
+    let previous = preceding_source(store, predecessor.as_ref(), cut.through);
+    if let Some(previous_header) = predecessor
+        .map(|header| header.presentation(false))
+        .or_else(|| {
+            store
+                .lineage_request()
+                .map(|source| source.header.presentation(true))
         })
-    });
-    if let Some(previous_header) = predecessor {
-        value["predecessor"] = serde_json::json!({"availability":if previous_header.summary.is_some(){"available"}else{"unavailable"},"request_id":previous_header.request_id,"request_id_source":previous_header.source});
+    {
+        value["predecessor"] = serde_json::json!(previous_header);
         value["previous_system_prompt"] = if let Some((source, previous, through)) = previous {
             let field = source
                 .request_field_header_at(previous, through, &["effective_system_prompt".into()])
@@ -197,7 +198,7 @@ fn request_view<'a>(
         collections: header.collections,
     })
 }
-pub(crate) fn page(
+fn page(
     store: &dyn ConversationStore,
     cut: &CheckpointReadCut,
     domain: &str,
@@ -249,7 +250,7 @@ pub(crate) fn page(
         next_offset: None,
     })
 }
-pub(crate) fn field_page(
+fn field_page(
     store: &dyn ConversationStore,
     cut: &CheckpointReadCut,
     domain: &str,
@@ -316,7 +317,7 @@ pub(crate) fn field_page(
         next_offset: source.next_offset,
     })
 }
-pub(crate) fn field_read(
+fn field_read(
     store: &dyn ConversationStore,
     cut: &CheckpointReadCut,
     domain: &str,
@@ -461,7 +462,7 @@ fn parts<'a>(
     ));
     Ok(parts)
 }
-pub(crate) fn read(
+fn read(
     store: &dyn ConversationStore,
     cut: &CheckpointReadCut,
     domain: &str,
@@ -555,89 +556,58 @@ pub(crate) fn read(
 pub(crate) fn history_cut(
     store: &dyn ConversationStore,
 ) -> Result<CheckpointReadCut, RuntimeClientError> {
-    history_store_cut(store).map_err(RuntimeClientError::observation_store_error)
-}
-pub(crate) fn history_store_cut(
-    store: &dyn ConversationStore,
-) -> Result<CheckpointReadCut, crate::durable::ConversationStoreError> {
-    let source = store.observation_read_cut()?;
-    Ok(CheckpointReadCut {
-        canonical_foreground: None,
-        collection_cuts: crate::observation::metadata::MetadataFragment::default(),
-        conversation_id: store.conversation_id().clone(),
-        activation_id: None,
-        revision: 0,
-        through: source.read.journal,
-        source_cut: Some(source),
-        domain_revisions: crate::observation::metadata::MetadataFragment::default(),
-    })
-}
-const IMMUTABLE_HISTORY_RETRY_ATTEMPTS: usize = 4;
-
-fn resolve_immutable_history_cut(
-    store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
-) -> Result<(CheckpointReadCut, u64), RuntimeClientError> {
-    let source = cut
-        .source_cut
-        .as_ref()
-        .ok_or(RuntimeClientError::ReadCutExpired)?;
-    if cut.conversation_id != *store.conversation_id()
-        || source.read.conversation_id != cut.conversation_id
-        || source.read.journal != cut.through
-        || source.read.ledger_through != source.ledger_through
-        || source.read.surface_revision != source.surface_revision
-        || source.read.transcript_total != source.transcript_total
-    {
-        return Err(RuntimeClientError::ReadCutExpired);
-    }
-    let current = store
+    store
         .observation_read_cut()
-        .map_err(RuntimeClientError::observation_store_error)?;
-    if !source.read.reconstructible_immutable_from(&current.read)
-        || source.inherited_through != current.inherited_through
-    {
-        return Err(RuntimeClientError::ReadCutExpired);
-    }
-    let mut effective = cut.clone();
-    if let Some(effective_source) = effective.source_cut.as_mut() {
-        effective_source.read.mutation_revision = current.read.mutation_revision;
-        effective_source.read.pending_through = 0;
-        effective_source.read.pending_total = 0;
-    }
-    Ok((effective, current.read.mutation_revision))
+        .map(CheckpointReadCut::history)
+        .map_err(RuntimeClientError::observation_store_error)
 }
 
-pub(crate) fn with_immutable_history_cut<T>(
-    store: &dyn ConversationStore,
+pub(super) fn history_domain(domain: &str) -> bool {
+    matches!(domain, "trace.records" | "messages" | "transcript.entries")
+        || selection(domain).is_some()
+        || compaction_selection(domain).is_some()
+        || messages_selection(domain).is_some()
+        || workflow_selection(domain).is_some()
+        || canonical_selection(domain)
+        || context_selection(domain).is_some()
+        || super::journal_observation::selection(domain).is_some()
+        || super::delivery::selection(domain).is_some()
+        || super::occupancy::selection(domain).is_some()
+        || super::attempt_identity::selection(domain).is_some()
+        || super::response::identity_selection(domain).is_some()
+}
+
+pub(crate) fn validate_published(
     cut: &CheckpointReadCut,
-    read: impl Fn(&CheckpointReadCut) -> Result<T, RuntimeClientError>,
-) -> Result<T, RuntimeClientError> {
-    let (mut effective, mut seen_mutation) = resolve_immutable_history_cut(store, cut)?;
-    for attempt in 0..IMMUTABLE_HISTORY_RETRY_ATTEMPTS {
-        match read(&effective) {
-            Err(RuntimeClientError::ReadCutExpired)
-                if attempt + 1 < IMMUTABLE_HISTORY_RETRY_ATTEMPTS =>
-            {
-                let (next_effective, next_mutation) = resolve_immutable_history_cut(store, cut)?;
-                if next_mutation <= seen_mutation {
-                    return Err(RuntimeClientError::ReadCutExpired);
-                }
-                effective = next_effective;
-                seen_mutation = next_mutation;
-            }
-            result => return result,
-        }
+    published: &CheckpointReadCut,
+) -> Result<(), RuntimeClientError> {
+    if cut.activation_id == published.activation_id
+        && cut.conversation_id == published.conversation_id
+        && let (Some(source), Some(upper)) = (&cut.source_cut, &published.source_cut)
+        && source.read.committed_within(&upper.read)
+        && source.inherited_through == upper.inherited_through
+    {
+        return Ok(());
     }
     Err(RuntimeClientError::ReadCutExpired)
 }
 
-pub(crate) fn validate_history_cut(
+fn validate_history_cut(
     store: &dyn ConversationStore,
     cut: &CheckpointReadCut,
 ) -> Result<(), RuntimeClientError> {
-    resolve_immutable_history_cut(store, cut).map(|_| ())
+    let source = cut
+        .source_cut
+        .as_ref()
+        .ok_or(RuntimeClientError::ReadCutExpired)?;
+    if source.read.conversation_id != cut.conversation_id || source.read.journal != cut.through {
+        return Err(RuntimeClientError::ReadCutExpired);
+    }
+    store
+        .validate_history_source(source)
+        .map_err(RuntimeClientError::observation_store_error)
 }
+
 pub(crate) fn detail_domain(record_id: &str) -> Result<String, RuntimeClientError> {
     let sequence = record_id
         .strip_prefix("trace:")
@@ -662,51 +632,48 @@ pub(crate) fn history_page(
     offset: u64,
     limit: usize,
 ) -> Result<CheckpointPage, RuntimeClientError> {
-    let mut page = with_immutable_history_cut(store, cut, |effective| {
-        if domain == "trace.records" {
-            return super::trace::checkpoint_page(store, effective, offset, limit);
-        }
-        if canonical_selection(domain) {
-            return super::history_observation::page(store, effective, domain, offset, limit);
-        }
-        if compaction_selection(domain).is_some() {
-            return compaction_page(store, effective, domain, offset, limit);
-        }
-        if messages_selection(domain).is_some() {
-            return messages_page(store, effective, domain, offset, limit);
-        }
-        if workflow_selection(domain).is_some() {
-            return workflow_page(store, effective, domain, offset, limit, None);
-        }
-        if context_selection(domain).is_some() {
-            return context_page(store, effective, domain, offset, limit);
-        }
-        if crate::runtime_client::delivery::selection(domain).is_some() {
-            return crate::runtime_client::delivery::page(store, effective, domain, offset, limit);
-        }
-        if super::occupancy::selection(domain).is_some() {
-            return super::occupancy::page(store, effective, domain, offset, limit);
-        }
-        if super::journal_observation::selection(domain).is_some() {
-            return super::journal_observation::page(store, effective, domain, offset, limit);
-        }
-        let (sequence, path) =
-            selection(domain).ok_or_else(|| RuntimeClientError::InvalidRequest {
-                message: "invalid native Trace domain".into(),
-            })?;
-        if limit == 0 || limit > 32 || domain.len() > 256 || path.len() > 32 {
-            return Err(RuntimeClientError::InvalidRequest {
-                message: "invalid Trace page bounds".into(),
-            });
-        }
-        if path.is_empty() {
-            page(store, effective, domain, sequence, offset)
-        } else {
-            field_page(store, effective, domain, sequence, &path, offset, limit)
-        }
+    validate_history_cut(store, cut)?;
+    if domain == "trace.records" {
+        return super::trace::checkpoint_page(store, cut, offset, limit);
+    }
+    if matches!(domain, "messages" | "transcript.entries")
+        || canonical_selection(domain)
+        || super::response::identity_selection(domain).is_some()
+        || super::delivery::selection(domain).is_some()
+    {
+        return super::history_observation::page(store, cut, domain, offset, limit);
+    }
+    if compaction_selection(domain).is_some() {
+        return compaction_page(store, cut, domain, offset, limit);
+    }
+    if messages_selection(domain).is_some() {
+        return messages_page(store, cut, domain, offset, limit);
+    }
+    if workflow_selection(domain).is_some() {
+        return workflow_page(store, cut, domain, offset, limit, None);
+    }
+    if context_selection(domain).is_some() {
+        return context_page(store, cut, domain, offset, limit);
+    }
+    if super::occupancy::selection(domain).is_some() {
+        return super::occupancy::page(store, cut, domain, offset, limit);
+    }
+    if super::journal_observation::selection(domain).is_some() {
+        return super::journal_observation::page(store, cut, domain, offset, limit);
+    }
+    let (sequence, path) = selection(domain).ok_or_else(|| RuntimeClientError::InvalidRequest {
+        message: "invalid native Trace domain".into(),
     })?;
-    page.read_cut = cut.clone();
-    Ok(page)
+    if limit == 0 || limit > 32 || domain.len() > 256 || path.len() > 32 {
+        return Err(RuntimeClientError::InvalidRequest {
+            message: "invalid Trace page bounds".into(),
+        });
+    }
+    if path.is_empty() {
+        page(store, cut, domain, sequence, offset)
+    } else {
+        field_page(store, cut, domain, sequence, &path, offset, limit)
+    }
 }
 pub(crate) fn history_value_read(
     store: &dyn ConversationStore,
@@ -716,104 +683,87 @@ pub(crate) fn history_value_read(
     path: &[String],
     range: (u64, u32),
 ) -> Result<CheckpointValueChunk, RuntimeClientError> {
-    let mut chunk = with_immutable_history_cut(store, cut, |effective| {
-        let (offset, max_bytes) = range;
-        if domain.len() > 256
-            || path.len() > 32
-            || path.iter().any(|part| part.len() > 256)
-            || max_bytes == 0
-            || max_bytes > 65536
-            || offset > 9_007_199_254_740_991
-            || item_offset > 9_007_199_254_740_991
-        {
-            return Err(RuntimeClientError::InvalidRequest {
-                message: "invalid Trace read bounds".into(),
-            });
-        }
-        if domain == "trace.records" {
-            return super::trace::header_read(store, effective, item_offset, path, range);
-        }
-        if super::history_observation::code_mode_selection(domain).is_some() {
-            return super::history_observation::value_read(
-                store,
-                effective,
-                domain,
-                item_offset,
-                path,
-                range,
-            );
-        }
-        if crate::runtime_client::delivery::selection(domain).is_some() {
-            return crate::runtime_client::delivery::value_read(
-                store,
-                effective,
-                domain,
-                item_offset,
-                path,
-                offset,
-                max_bytes,
-            );
-        }
-        if super::attempt_identity::selection(domain).is_some() {
-            return super::attempt_identity::value_read(
-                store,
-                effective,
-                domain,
-                item_offset,
-                path,
-                offset,
-                max_bytes,
-            );
-        }
-        if super::occupancy::selection(domain).is_some() {
-            return super::occupancy::value_read(
-                store,
-                effective,
-                domain,
-                item_offset,
-                path,
-                offset,
-                max_bytes,
-            );
-        }
-        if super::journal_observation::selection(domain).is_some() {
-            return super::journal_observation::value_read(
-                store,
-                effective,
-                domain,
-                item_offset,
-                path,
-                offset,
-                max_bytes,
-            );
-        }
-        let (sequence, selected) =
-            selection(domain).ok_or_else(|| RuntimeClientError::InvalidRequest {
-                message: "invalid native Trace domain".into(),
-            })?;
-        if selected.is_empty() {
-            read(
-                store,
-                effective,
-                domain,
-                sequence,
-                (item_offset, path),
-                (offset, max_bytes),
-            )
-        } else {
-            field_read(
-                store,
-                effective,
-                domain,
-                sequence,
-                &selected,
-                (item_offset, path),
-                (offset, max_bytes),
-            )
-        }
-    })?;
-    chunk.cut = cut.clone();
-    Ok(chunk)
+    validate_history_cut(store, cut)?;
+    let (offset, max_bytes) = range;
+    if domain.len() > 256
+        || path.len() > 32
+        || path.iter().any(|part| part.len() > 256)
+        || max_bytes == 0
+        || max_bytes > 65536
+        || offset > 9_007_199_254_740_991
+        || item_offset > 9_007_199_254_740_991
+    {
+        return Err(RuntimeClientError::InvalidRequest {
+            message: "invalid Trace read bounds".into(),
+        });
+    }
+    if domain == "trace.records" {
+        return super::trace::header_read(store, cut, item_offset, path, range);
+    }
+    if super::history_observation::code_mode_selection(domain).is_some()
+        || super::response::identity_selection(domain).is_some()
+        || super::delivery::selection(domain).is_some()
+        || super::attempt_identity::selection(domain).is_some()
+    {
+        return super::history_observation::value_read(
+            store,
+            cut,
+            domain,
+            item_offset,
+            path,
+            range,
+        );
+    }
+    if super::occupancy::selection(domain).is_some() {
+        return super::occupancy::value_read(
+            store,
+            cut,
+            domain,
+            item_offset,
+            path,
+            offset,
+            max_bytes,
+        );
+    }
+    if super::journal_observation::selection(domain).is_some() {
+        return super::journal_observation::value_read(
+            store,
+            cut,
+            domain,
+            item_offset,
+            path,
+            offset,
+            max_bytes,
+        );
+    }
+    record_value(store, cut, domain, item_offset, path, range)
+}
+
+pub(super) fn record_value(
+    store: &dyn ConversationStore,
+    cut: &CheckpointReadCut,
+    domain: &str,
+    item_offset: u64,
+    path: &[String],
+    range: (u64, u32),
+) -> Result<CheckpointValueChunk, RuntimeClientError> {
+    let (sequence, selected) =
+        selection(domain).ok_or_else(|| RuntimeClientError::InvalidRequest {
+            message: "invalid native Trace domain".into(),
+        })?;
+    if selected.is_empty() {
+        read(store, cut, domain, sequence, (item_offset, path), range)
+    } else {
+        field_read(
+            store,
+            cut,
+            domain,
+            sequence,
+            &selected,
+            (item_offset, path),
+            range,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -826,7 +776,6 @@ mod tests {
     use crate::message::TextBlock;
     use crate::message::types::{InboundKind, UserContentBlock, UserSource};
     use crate::runtime::identity::{ConversationId, MessageId};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn seeded_store_with_request() -> (SqliteConversationStore, CheckpointReadCut, String) {
         let conversation_id = ConversationId::new("conv_01900000-0000-7000-8000-000000006680");
@@ -936,60 +885,6 @@ mod tests {
         assert_eq!(
             history_detail(&store, &foreign, &record_id).unwrap_err(),
             RuntimeClientError::ReadCutExpired
-        );
-    }
-
-    #[test]
-    fn with_immutable_history_cut_retries_only_when_mutation_revision_advances() {
-        let (store, cut, _) = seeded_store_with_request();
-
-        let attempts = AtomicUsize::new(0);
-        let result = with_immutable_history_cut(&store, &cut, |effective| {
-            let source = effective.source_cut.as_ref().unwrap();
-            assert_eq!(source.read.pending_through, 0);
-            assert_eq!(source.read.pending_total, 0);
-            let n = attempts.fetch_add(1, Ordering::SeqCst);
-            if n == 0 {
-                let pending = store
-                    .accept_inbound(InboundDraft {
-                        message_id: Some(MessageId::new("concurrent-mutation")),
-                        source: UserSource::Human,
-                        kind: InboundKind::Message,
-                        content: vec![UserContentBlock::Text(TextBlock {
-                            text: "concurrent".into(),
-                        })],
-                        timestamp: chrono::DateTime::from_timestamp(1_700_000_002, 0).unwrap(),
-                        correlation: None,
-                    })
-                    .unwrap();
-                store
-                    .remove_pending(&PendingInboundRef {
-                        sequence: pending.sequence,
-                        revision: 0,
-                    })
-                    .unwrap();
-                return Err(RuntimeClientError::ReadCutExpired);
-            }
-            Ok(source.read.mutation_revision)
-        })
-        .unwrap();
-        assert_eq!(attempts.load(Ordering::SeqCst), 2);
-        assert_eq!(
-            result,
-            store.observation_read_cut().unwrap().read.mutation_revision
-        );
-
-        let stagnant_attempts = AtomicUsize::new(0);
-        let err = with_immutable_history_cut(&store, &cut, |_| {
-            stagnant_attempts.fetch_add(1, Ordering::SeqCst);
-            Err::<(), _>(RuntimeClientError::ReadCutExpired)
-        })
-        .unwrap_err();
-        assert_eq!(err, RuntimeClientError::ReadCutExpired);
-        assert_eq!(
-            stagnant_attempts.load(Ordering::SeqCst),
-            1,
-            "without a mutation_revision advance, ReadCutExpired must not retry"
         );
     }
 }

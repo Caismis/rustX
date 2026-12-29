@@ -119,7 +119,10 @@ fn read_cut(
     ))
 }
 
-const ENTRY_CUT_SQL: &str = "SELECT ?1=0 OR EXISTS(SELECT 1 FROM conversation_entries WHERE position=?1),
+const ENTRY_CUT_SQL: &str = "WITH conversation_entries AS NOT MATERIALIZED (
+    SELECT id AS position, wire_sequence, message_ordinal, transcript_kind, transcript_rank
+    FROM entries WHERE conversation_id=rustx_conversation_row())
+    SELECT ?1=0 OR EXISTS(SELECT 1 FROM conversation_entries WHERE position=?1),
     CASE WHEN ?1>coalesce(record->>'$.seed.entry_start',0) AND ?1<=record->>'$.seed.entry_end'
       THEN record->>'$.seed.wire'
       ELSE coalesce((SELECT wire_sequence FROM conversation_entries WHERE position<=?1 AND wire_sequence IS NOT NULL
@@ -150,13 +153,15 @@ pub(super) fn at_entry(
         return Err(expired);
     }
     let mut read = actual.clone();
+    read.mutation_revision = 0;
     read.pending_through = 0;
     read.pending_total = 0;
     if requested.through == actual.through {
         return Ok(read);
     }
     let through = seq_to_i64(requested.through)?;
-    let sql = if super::forks::is_fork(connection)? {
+    let fork = super::forks::is_fork(connection)?;
+    let sql = if fork {
         FORK_ENTRY_CUT_SQL
     } else {
         ENTRY_CUT_SQL
@@ -172,15 +177,25 @@ pub(super) fn at_entry(
             ))
         })
         .map_err(|error| super::sqlite_error(&error, "read entry cut"))?;
-    if !exists || super::canonical::whole_ledger_prefix(connection, ledger)? != ledger {
+    if !exists {
         return Err(expired);
     }
-    let placed: bool = connection.query_row_cached(
-        "SELECT NOT EXISTS(SELECT 1 FROM conversation_entries WHERE message_ordinal=?1 AND header_journal>?2)",
-        params![ledger, journal],
-        |row| row.get(0),
-    ).map_err(|error| super::sqlite_error(&error, "read entry placement"))?;
-    if !placed {
+    let (placed, shared): (bool, bool) = connection
+        .query_row_cached(
+            "SELECT l.header_journal<=?2, r.header_journal IS l.header_journal
+             FROM entries l LEFT JOIN entries r
+             ON r.conversation_id=l.conversation_id AND r.message_ordinal=l.message_ordinal+1
+             WHERE l.conversation_id=rustx_conversation_row() AND l.message_ordinal=?1",
+            params![ledger, journal],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| super::sqlite_error(&error, "read entry placement"))?
+        .unwrap_or((true, false));
+    if !placed
+        || ((fork || shared)
+            && super::canonical::whole_ledger_prefix(connection, ledger)? != ledger)
+    {
         return Err(expired);
     }
     read.through = requested.through;
@@ -197,7 +212,6 @@ pub fn window_cut(
     conversation: &ConversationId,
     at: &ConversationWindowAt,
 ) -> Result<ConversationReadCut, ConversationStoreError> {
-    let actual = cut(connection, conversation)?;
     let expected = match at {
         ConversationWindowAt::Latest => None,
         ConversationWindowAt::Older { cut, .. }
@@ -208,7 +222,32 @@ pub fn window_cut(
         | ConversationWindowAt::TurnOrdinal { cut, .. } => Some(cut),
     };
 
-    if expected.is_some_and(|expected| !expected.reconstructible_from(&actual)) {
+    committed_prefix(connection, conversation, expected)
+}
+
+pub(super) fn matches_entry(
+    connection: &Connection,
+    actual: &ConversationReadCut,
+    requested: &ConversationReadCut,
+) -> Result<bool, ConversationStoreError> {
+    let entry = at_entry(connection, actual, &requested.entry_cut())?;
+    Ok(requested.journal == entry.journal
+        && requested.ledger_through == entry.ledger_through
+        && requested.surface_revision == entry.surface_revision
+        && requested.transcript == entry.transcript
+        && requested.transcript_total == entry.transcript_total)
+}
+
+pub(super) fn committed_prefix(
+    connection: &Connection,
+    conversation: &ConversationId,
+    expected: Option<&ConversationReadCut>,
+) -> Result<ConversationReadCut, ConversationStoreError> {
+    let actual = cut(connection, conversation)?;
+    if let Some(expected) = expected
+        && (!expected.reconstructible_immutable_from(&actual)
+            || !matches_entry(connection, &actual, expected)?)
+    {
         return Err(ConversationStoreError::InvalidReference(
             "stale conversation read cut; reload the turn outline".into(),
         ));

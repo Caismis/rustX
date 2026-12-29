@@ -8,6 +8,152 @@ use crate::durable::JournalStore;
 use crate::durable::ObservationStore;
 use crate::durable::ProjectionStore;
 
+async fn read_entries_during_inbox_edit(
+    fixture: &Fixture,
+    connection: &AppServerConnection,
+    detail: &crate::runtime_client::checkpoint::CheckpointPage,
+    messages: &crate::runtime_client::checkpoint::CheckpointPage,
+    reference: &crate::observation::content::ContentRef,
+    request: &[u8],
+    text: &str,
+) {
+    use crate::durable::{InboundDraft, PendingInboundRef, PendingMutationOutcome};
+    use crate::message::types::{InboundKind, UserSource};
+    use base64::Engine as _;
+
+    let session_id = &fixture.sessions[0].id;
+    let runtime = fixture.manager.configuration_runtime(session_id).unwrap();
+    let store = runtime.store();
+    let queued = store
+        .accept_inbound(InboundDraft {
+            message_id: None,
+            source: UserSource::Human,
+            kind: InboundKind::QueuedMessage,
+            content: input("queued"),
+            timestamp: chrono::Utc::now(),
+            correlation: None,
+        })
+        .unwrap();
+    let cut = detail
+        .read_cut
+        .source_cut
+        .as_ref()
+        .unwrap()
+        .read
+        .entry_cut();
+    let reads = [
+        Method::SessionHistoryPage {
+            session_id: session_id.clone(),
+            node_id: None,
+            cut: cut.clone(),
+            domain: "messages".into(),
+            offset: 0,
+            limit: 32,
+        },
+        Method::SessionHistoryValueRead {
+            session_id: session_id.clone(),
+            node_id: None,
+            cut: cut.clone(),
+            domain: detail.domain.clone(),
+            item_offset: 0,
+            path: vec![],
+            offset: 8192,
+            max_bytes: 8192,
+        },
+        Method::SessionHistoryContentRead {
+            session_id: session_id.clone(),
+            node_id: None,
+            cut: cut.clone(),
+            content_ref: reference.clone(),
+            offset: 8192,
+            max_bytes: 8192,
+        },
+    ];
+    let controller = fixture.manager.session_controller();
+    let mut parked = Vec::new();
+    let mut release = Vec::new();
+    for (index, call) in reads.into_iter().enumerate() {
+        let gate = std::sync::Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        controller.install_trace_observation_read_gate(gate.clone());
+        release.push(gate.arm_scoped());
+        let mut worker = Box::pin(connection.handle_request(Request {
+            jsonrpc: JsonRpcVersion::V2,
+            id: RequestId::Integer(46_710 + i64::try_from(index).unwrap()),
+            call,
+        }));
+        tokio::select! {
+            () = gate.wait_entered_async() => parked.push(worker),
+            response = &mut worker => panic!("entry read skipped store gate: {response:?}"),
+        }
+    }
+    let before = store.observation_read_cut().unwrap();
+    let PendingMutationOutcome::Applied { read_cut, .. } = store
+        .edit_pending(
+            &PendingInboundRef {
+                sequence: queued.sequence,
+                revision: 0,
+            },
+            "edited",
+        )
+        .unwrap()
+    else {
+        panic!("queued edit")
+    };
+    assert!(read_cut.mutation_revision > before.read.mutation_revision);
+    assert!(matches!(
+        store.pending_header_page(
+            &before.read,
+            crate::durable::observation::PendingPosition::AfterSequence(0),
+            8
+        ),
+        Err(crate::durable::ConversationStoreError::ObservationCutExpired)
+    ));
+    drop(release);
+    let mut results = Vec::new();
+    let mut errors = Vec::new();
+    for worker in parked {
+        match worker.await {
+            Response::Success(response) => results.push(response.result),
+            Response::Failure(failure) => errors.push((failure.id, failure.error.data)),
+        }
+    }
+    assert!(
+        errors.is_empty(),
+        "entry RPC failures after inbox edit: {errors:?}"
+    );
+    assert!(matches!(
+        store
+            .remove_pending(&PendingInboundRef {
+                sequence: queued.sequence,
+                revision: 1,
+            })
+            .unwrap(),
+        PendingMutationOutcome::Applied { .. }
+    ));
+    let [
+        MethodResult::CheckpointPage { page },
+        MethodResult::CheckpointValueChunk { chunk: value },
+        MethodResult::ContentChunk { chunk: content },
+    ] = results.as_slice()
+    else {
+        panic!("entry responses")
+    };
+    assert_eq!(
+        page.read_cut.source_cut.as_ref().unwrap().read.entry_cut(),
+        cut
+    );
+    assert_eq!(page, messages);
+    let base64 = base64::engine::general_purpose::STANDARD;
+    assert_eq!(
+        base64.decode(&value.bytes_base64).unwrap(),
+        &request[8192..16384]
+    );
+    assert_eq!(
+        base64.decode(&content.data_base64).unwrap(),
+        &text.as_bytes()[8192..16384]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_foreign_cut() {
     bounded(async {
@@ -229,7 +375,13 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
             panic!("cold canonical descriptors")
         };
         assert_eq!(
-            messages.read_cut.source_cut.unwrap().read.entry_cut(),
+            messages
+                .read_cut
+                .source_cut
+                .as_ref()
+                .unwrap()
+                .read
+                .entry_cut(),
             source_cut
         );
         assert!(messages.items.len() <= 32);
@@ -258,6 +410,16 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
                 .flat_map(|item| &item.content)
                 .any(|binding| binding.content_ref.as_ref() == &reference)
         );
+        read_entries_during_inbox_edit(
+            &fixture,
+            &connection,
+            &page,
+            &messages,
+            &reference,
+            &bytes,
+            &text,
+        )
+        .await;
         let mut foreign_source = source_cut;
         foreign_source.conversation_id = fixture.sessions[1].active_conversation_id.clone();
         assert!(matches!(
@@ -1143,6 +1305,18 @@ async fn durable_history_is_readable_before_and_during_runtime_preparation() {
         assert_eq!(window.cut.conversation_id, id);
         assert!(window.page.entries.is_empty());
         let captured = window.clone();
+        let outline = || Method::ConversationTurns {
+            session_id: f.sessions[0].id.clone(),
+            node_id: Some(f.sessions[0].active_node.clone()),
+            offset: None,
+            limit: 64,
+        };
+        let MethodResult::ConversationTurns { page } = call(&connection, 503, outline()).await
+        else {
+            panic!("cold outline");
+        };
+        assert_eq!(page.cut, window.cut);
+        assert_eq!(page.total, 0);
         assert_eq!(
             probe.compositions.load(std::sync::atomic::Ordering::SeqCst),
             0
@@ -1153,6 +1327,10 @@ async fn durable_history_is_readable_before_and_during_runtime_preparation() {
         let session = f.sessions[0].clone();
         let attaching = tokio::spawn(async move { attach_session(&worker, &session).await });
         probe.before_compose.entered().await;
+        assert_eq!(
+            rejected(&connection, outline()).await,
+            ErrorData::StaleRuntime
+        );
         assert_eq!(
             rejected(&connection, read()).await,
             ErrorData::StaleRuntime,
@@ -1318,6 +1496,7 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
         use crate::durable::SqliteConversationStore;
         use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
         use crate::runtime::identity::MessageId;
+        use base64::Engine as _;
         let f = Fixture::with_session_count(None, 1).await;
         let source = &f.sessions[0];
         let controller = f.manager.session_controller();
@@ -1327,15 +1506,48 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
             &access.database_path,
         )
         .unwrap();
+        let original = "界 immutable execution content";
         store
             .append_canonical(&MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("canonical-source"),
-                content: input("immutable execution content"),
+                content: input(original),
                 source: UserSource::Human,
                 kind: InboundKind::Message,
                 timestamp: None,
             }))
             .unwrap();
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let cut = store.observation_read_cut().unwrap().read.entry_cut();
+        let MethodResult::CheckpointPage { page: blocks } = call(
+            &connection,
+            27,
+            Method::SessionHistoryPage {
+                session_id: source.id.clone(),
+                node_id: Some(source.active_node.clone()),
+                cut: cut.clone(),
+                domain: "messages.ledger:1.blocks".into(),
+                offset: 0,
+                limit: 1,
+            },
+        )
+        .await
+        else {
+            panic!("original message")
+        };
+        let range = |offset, max_bytes| Method::SessionHistoryContentRead {
+            session_id: source.id.clone(),
+            node_id: Some(source.active_node.clone()),
+            cut: cut.clone(),
+            content_ref: blocks.items[0].content[0].content_ref.as_ref().clone(),
+            offset,
+            max_bytes,
+        };
+        let MethodResult::ContentChunk { chunk: prefix } = call(&connection, 28, range(0, 1)).await
+        else {
+            panic!("first byte")
+        };
+        assert_eq!(prefix.next_offset, Some(1));
         let first = format!("{} first projected summary", "界".repeat(300));
         for (id, body) in [("P1", first.as_str()), ("P2", "second projected summary")] {
             store
@@ -1352,8 +1564,22 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
         }
         drop(store);
         drop(access);
-        let connection = AppServerConnection::new(f.host.clone());
-        initialize(&connection).await;
+        let MethodResult::ContentChunk { chunk: suffix } =
+            call(&connection, 29, range(1, 64)).await
+        else {
+            panic!("remaining bytes after two compactions")
+        };
+        assert_eq!(suffix.offset, 1);
+        assert_eq!(suffix.next_offset, None);
+        let decode = |data| {
+            base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap()
+        };
+        assert_eq!(
+            [decode(prefix.data_base64), decode(suffix.data_base64)].concat(),
+            original.as_bytes()
+        );
         let target = attach(&connection, &f, 0).await;
         let MethodResult::Projections { page } = call(
             &connection,
@@ -1823,6 +2049,28 @@ async fn durable_trace_reads_survive_cache_replacement_and_mutation_advance() {
             .expect("turn 1 canonical user message ContentRef")
             .clone();
 
+        let MethodResult::ContentChunk { chunk: first } = call(
+            &connection,
+            62_021,
+            Method::SessionHistoryContentRead {
+                session_id: session_id.clone(),
+                node_id: None,
+                cut: cold_cut.source_cut.as_ref().unwrap().read.entry_cut(),
+                content_ref: user_content_ref.clone(),
+                offset: 0,
+                max_bytes: 8191,
+            },
+        )
+        .await
+        else {
+            panic!("first original range")
+        };
+        assert_eq!(first.next_offset, Some(8191));
+        let prefix = base64::engine::general_purpose::STANDARD
+            .decode(first.data_base64)
+            .unwrap();
+        assert_eq!(prefix, original_text.as_bytes()[..8191]);
+
         call(
             &connection,
             6203,
@@ -1877,6 +2125,45 @@ async fn durable_trace_reads_survive_cache_replacement_and_mutation_advance() {
                         .mutation_revision
                         > live_cut.source_cut.as_ref().unwrap().read.mutation_revision
                 );
+                let mut mixed = later.read_cut.unwrap();
+                let mut narrow = mixed.clone();
+                let bound = narrow.source_cut.as_mut().unwrap();
+                let earlier = cold_cut.source_cut.as_ref().unwrap();
+                bound.ledger_through = earlier.ledger_through;
+                bound.read.ledger_through = earlier.ledger_through;
+                bound.surface_revision = earlier.surface_revision;
+                bound.read.surface_revision = earlier.surface_revision;
+                bound.read.transcript = earlier.read.transcript;
+                bound.transcript_total = earlier.transcript_total;
+                bound.read.transcript_total = earlier.transcript_total;
+                mixed.source_cut.as_mut().unwrap().read.through = earlier.read.through;
+                for mixed in [mixed, narrow] {
+                    for method in [
+                        Method::SessionTraceContentRead {
+                            session_id: session_id.clone(),
+                            node_id: None,
+                            cut: mixed.clone(),
+                            content_ref: user_content_ref.clone(),
+                            offset: 0,
+                            max_bytes: 8,
+                        },
+                        Method::SessionTraceValueRead {
+                            session_id: session_id.clone(),
+                            node_id: None,
+                            cut: mixed,
+                            domain: cold_detail.domain.clone(),
+                            item_offset: 0,
+                            path: Vec::new(),
+                            offset: 0,
+                            max_bytes: 8,
+                        },
+                    ] {
+                        assert_eq!(
+                            rejected(&connection, method).await,
+                            ErrorData::ReadCutExpired
+                        );
+                    }
+                }
                 break;
             }
             poll += 1;
@@ -1957,8 +2244,8 @@ async fn durable_trace_reads_survive_cache_replacement_and_mutation_advance() {
             assert_eq!(prompt_chunk.cut, held_cut);
             assert!(prompt_chunk.readable_end > 0);
 
-            let mut decoded = Vec::new();
-            let mut offset = 0;
+            let mut decoded = prefix.clone();
+            let mut offset = first.next_offset.unwrap();
             loop {
                 let MethodResult::ContentChunk { chunk } = call(
                     &connection,
@@ -1976,6 +2263,7 @@ async fn durable_trace_reads_survive_cache_replacement_and_mutation_advance() {
                 else {
                     panic!("{label}: SessionTraceContentRead");
                 };
+                assert_eq!(chunk.offset, offset);
                 decoded.extend(
                     base64::engine::general_purpose::STANDARD
                         .decode(chunk.data_base64)
@@ -2297,6 +2585,13 @@ async fn durable_trace_security_and_integrity_bounds() {
                 offset: 0,
                 limit: 32,
             };
+
+        let mut mixed = valid_cut.clone();
+        mixed.source_cut.as_mut().unwrap().read.through = 0;
+        assert_eq!(
+            rejected(&connection, page_with(mixed)).await,
+            ErrorData::ReadCutExpired
+        );
 
         let mut foreign = valid_cut.clone();
         foreign.conversation_id = f.sessions[1].active_conversation_id.clone();

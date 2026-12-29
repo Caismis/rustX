@@ -174,17 +174,9 @@ impl<'a> TraceProjection<'a> {
     pub(crate) fn history_cut(
         &self,
     ) -> Result<crate::observation::cut::CheckpointReadCut, ConversationStoreError> {
-        let native = self.cut()?.clone();
-        Ok(crate::observation::cut::CheckpointReadCut {
-            conversation_id: native.read.conversation_id.clone(),
-            activation_id: None,
-            revision: 0,
-            through: native.read.journal,
-            source_cut: Some(native),
-            canonical_foreground: None,
-            domain_revisions: crate::observation::metadata::MetadataFragment::default(),
-            collection_cuts: crate::observation::metadata::MetadataFragment::default(),
-        })
+        Ok(crate::observation::cut::CheckpointReadCut::history(
+            self.cut()?.clone(),
+        ))
     }
 
     fn cut(

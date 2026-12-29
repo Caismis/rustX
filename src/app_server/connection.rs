@@ -995,6 +995,7 @@ impl AppServerConnection {
             &call,
             Method::SessionEditorRead { .. }
                 | Method::SessionHistory { .. }
+                | Method::ConversationTurns { .. }
                 | Method::SessionMessageBoundary { .. }
                 | Method::SessionMessageVersions { .. }
                 | Method::SessionStatistics { .. }

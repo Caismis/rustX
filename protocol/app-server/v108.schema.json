@@ -42811,49 +42811,23 @@
           "properties": {
             "method": {
               "type": "string",
-              "const": "session/transcript"
-            },
-            "params": {
-              "type": "object",
-              "properties": {
-                "target": {
-                  "$ref": "#/$defs/AttachmentTarget"
-                },
-                "at": {
-                  "$ref": "#/$defs/ConversationWindowAt"
-                },
-                "limit": {
-                  "type": "integer",
-                  "format": "uint",
-                  "minimum": 1,
-                  "maximum": 32
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "target",
-                "at",
-                "limit"
-              ]
-            }
-          },
-          "required": [
-            "method",
-            "params"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "method": {
-              "type": "string",
               "const": "session/turns"
             },
             "params": {
               "type": "object",
               "properties": {
-                "target": {
-                  "$ref": "#/$defs/AttachmentTarget"
+                "session_id": {
+                  "$ref": "#/$defs/SessionId"
+                },
+                "node_id": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionNodeId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "offset": {
                   "description": "Absent selects the newest native outline page.",
@@ -42874,7 +42848,7 @@
               },
               "additionalProperties": false,
               "required": [
-                "target",
+                "session_id",
                 "limit"
               ]
             }
@@ -48560,191 +48534,6 @@
         "occurrence"
       ]
     },
-    "ConversationWindowAt": {
-      "description": "Bounded windows positioned by native Turn identity or by a captured read cut.\nAppend-only live growth preserves a cut; mutation invalidates it.",
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "latest"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "before": {
-              "$ref": "#/$defs/TranscriptCursor"
-            },
-            "cut": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ConversationReadCut"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "type": {
-              "type": "string",
-              "const": "older"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "before"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "after": {
-              "$ref": "#/$defs/TranscriptCursor"
-            },
-            "cut": {
-              "$ref": "#/$defs/ConversationReadCut"
-            },
-            "type": {
-              "type": "string",
-              "const": "newer"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "after",
-            "cut"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/ConversationTurnId"
-            },
-            "cut": {
-              "$ref": "#/$defs/ConversationReadCut"
-            },
-            "type": {
-              "type": "string",
-              "const": "turn"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "id",
-            "cut"
-          ]
-        },
-        {
-          "description": "Original source-advertised outline order under this exact native cut.",
-          "type": "object",
-          "properties": {
-            "ordinal": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 1,
-              "maximum": 9007199254740991
-            },
-            "cut": {
-              "$ref": "#/$defs/ConversationReadCut"
-            },
-            "type": {
-              "type": "string",
-              "const": "turn_ordinal"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "ordinal",
-            "cut"
-          ]
-        },
-        {
-          "description": "Finite immutable canonical locator; absent cut captures native facts.",
-          "type": "object",
-          "properties": {
-            "locator": {
-              "$ref": "#/$defs/CanonicalContentLocator"
-            },
-            "cut": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ConversationReadCut"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "type": {
-              "type": "string",
-              "const": "canonical"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "locator"
-          ]
-        },
-        {
-          "description": "Exact canonical message position; absent cut captures current native facts.",
-          "type": "object",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/MessageId"
-            },
-            "cut": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ConversationReadCut"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "type": {
-              "type": "string",
-              "const": "message"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "id"
-          ]
-        }
-      ]
-    },
-    "ConversationTurnId": {
-      "description": "Origin survives lineage copying; ordinal never participates in identity.",
-      "type": "object",
-      "properties": {
-        "conversation_id": {
-          "$ref": "#/$defs/ConversationId"
-        },
-        "attempt_id": {
-          "$ref": "#/$defs/AttemptId"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "conversation_id",
-        "attempt_id"
-      ]
-    },
     "CatalogModelSelection": {
       "description": "A native catalog choice at the exact resource generation the client read.\nChoosing defaults replaces the Session configuration; it never patches old overrides.",
       "type": "object",
@@ -49082,6 +48871,191 @@
             "rounds"
           ]
         }
+      ]
+    },
+    "ConversationWindowAt": {
+      "description": "Bounded windows positioned by native Turn identity or by a captured read cut.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "latest"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "before": {
+              "$ref": "#/$defs/TranscriptCursor"
+            },
+            "cut": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ConversationReadCut"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "older"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "before"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/TranscriptCursor"
+            },
+            "cut": {
+              "$ref": "#/$defs/ConversationReadCut"
+            },
+            "type": {
+              "type": "string",
+              "const": "newer"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "after",
+            "cut"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ConversationTurnId"
+            },
+            "cut": {
+              "$ref": "#/$defs/ConversationReadCut"
+            },
+            "type": {
+              "type": "string",
+              "const": "turn"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id",
+            "cut"
+          ]
+        },
+        {
+          "description": "Original source-advertised outline order under this exact native cut.",
+          "type": "object",
+          "properties": {
+            "ordinal": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "cut": {
+              "$ref": "#/$defs/ConversationReadCut"
+            },
+            "type": {
+              "type": "string",
+              "const": "turn_ordinal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "ordinal",
+            "cut"
+          ]
+        },
+        {
+          "description": "Finite immutable canonical locator; absent cut captures native facts.",
+          "type": "object",
+          "properties": {
+            "locator": {
+              "$ref": "#/$defs/CanonicalContentLocator"
+            },
+            "cut": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ConversationReadCut"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "canonical"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "locator"
+          ]
+        },
+        {
+          "description": "Exact canonical message position; absent cut captures current native facts.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/MessageId"
+            },
+            "cut": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ConversationReadCut"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "message"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id"
+          ]
+        }
+      ]
+    },
+    "ConversationTurnId": {
+      "description": "Origin survives lineage copying; ordinal never participates in identity.",
+      "type": "object",
+      "properties": {
+        "conversation_id": {
+          "$ref": "#/$defs/ConversationId"
+        },
+        "attempt_id": {
+          "$ref": "#/$defs/AttemptId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "conversation_id",
+        "attempt_id"
       ]
     },
     "InitializeParams": {

@@ -70,7 +70,6 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'auxiliary/cancel': { effect: 'side_effecting', lane: 'control' },
   'auxiliary/discard': { effect: 'side_effecting' },
   'session/switchNode': { effect: 'side_effecting' },
-  'session/transcript': { effect: 'read' },
   'session/history': { effect: 'read' },
   'session/historyContentRead': { effect: 'read' },
   'session/historyPage': { effect: 'read' },

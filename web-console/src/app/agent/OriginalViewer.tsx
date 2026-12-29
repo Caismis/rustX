@@ -4,7 +4,7 @@ import { useTranslation } from '../../locale/react';
 import { Button } from '@/components/ui/button';
 import { streamOriginal } from '../../../../protocol/app-server/stream-original';
 import { PagedOriginal, TEXT_PAGE, textPage } from '../../client/content-text';
-import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
+import { classifyTraceError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
 import { TraceErrorNotice } from '../trajectory/TraceErrorNotice';
 
 type SavePicker = () => Promise<{ createWritable(): Promise<Parameters<typeof streamOriginal>[1]> }>;
@@ -22,7 +22,7 @@ export function OriginalViewer({ source, owned, onRetry }: { source: PagedOrigin
     void textPage(source, offset, current).then(text => {
       if (current()) publish({ current, text });
     }, error => {
-      if (current() && !isReplacedScopeError(error)) {
+      if (current()) {
         publish({ current, error: rawTraceErrorDetail(error), errorKind: classifyTraceError(error) });
       }
     });
@@ -40,7 +40,7 @@ export function OriginalViewer({ source, owned, onRetry }: { source: PagedOrigin
       const file = await picker!.call(window);
       if (current()) await streamOriginal(source.read, await file.createWritable(), current);
     } catch (error) {
-      if (current() && !(error instanceof DOMException && error.name === 'AbortError') && !isReplacedScopeError(error)) {
+      if (current() && !(error instanceof DOMException && error.name === 'AbortError')) {
         setFailure({ page: result, message: rawTraceErrorDetail(error) ?? '', kind: classifyTraceError(error) });
       }
     } finally { if (current()) setSavingPage(undefined); }

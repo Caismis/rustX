@@ -3327,11 +3327,12 @@ async fn pending_snapshot_and_reattach_repair_a_committed_unpublished_mutation()
     await_pending_fixture_publication(&fixture.host).await;
     let inner = fixture.host.weak_inner().upgrade().unwrap();
     inner.park_projection_worker();
-    let (before, cursor) = fixture
-        .host
-        .checkpoint()
-        .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
-        .unwrap();
+    let checkpoint = fixture.host.checkpoint().unwrap();
+    let before = checkpoint.snapshot;
+    let revision = |cut: crate::observation::cut::CheckpointReadCut| {
+        cut.source_cut.unwrap().read.mutation_revision
+    };
+    let mutation = revision(checkpoint.read_cut);
     assert_eq!(before.inbound.pending.len(), 1);
     let held_attempt = before
         .attempt
@@ -3351,23 +3352,20 @@ async fn pending_snapshot_and_reattach_repair_a_committed_unpublished_mutation()
         revision: 0,
     };
     let edited = store.edit_pending(&expected, "committed edit").unwrap();
-    let (published_cursor, published_inbound) = {
+    {
         let published = inner.lock_published_state();
-        (
-            published.projection.cursor(),
-            published.projection.snapshot_ref().inbound.clone(),
-        )
-    };
-    assert_eq!(published_cursor, cursor);
-    assert_eq!(published_inbound, before.inbound);
+        assert_eq!(
+            revision(published.projection.checkpoint_read_cut()),
+            mutation
+        );
+        assert_eq!(published.projection.snapshot_ref().inbound, before.inbound);
+    }
     publish_pending_mutation(&inner, edited);
     inner.unpark_projection_worker();
     await_pending_fixture_publication(&fixture.host).await;
-    let (repaired, _) = fixture
-        .host
-        .checkpoint()
-        .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
-        .unwrap();
+    let checkpoint = fixture.host.checkpoint().unwrap();
+    assert!(revision(checkpoint.read_cut) > mutation);
+    let repaired = checkpoint.snapshot;
     assert_eq!(repaired.inbound.pending[0].revision, 1);
     assert_eq!(
         repaired.inbound.pending[0].message.content,
@@ -3390,11 +3388,11 @@ async fn pending_snapshot_and_reattach_repair_a_committed_unpublished_mutation()
     let RuntimeClientResult::Initialized { .. } = initialized else {
         panic!("initialized")
     };
-    let (snapshot, _) = fixture
+    let snapshot = fixture
         .host
         .checkpoint()
-        .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
-        .expect("explicit reconnect checkpoint");
+        .expect("explicit reconnect checkpoint")
+        .snapshot;
     assert_eq!(
         snapshot.inbound.pending,
         [] as [crate::runtime_client::snapshot::InboundItemView; 0]

@@ -116,6 +116,45 @@ impl RequestRead {
         })
     }
 
+    pub(in crate::sqlite) fn resolved_field(
+        &self,
+        connection: &Connection,
+        through: u64,
+        path: &[String],
+        lineage: Option<&crate::store::LineageRequest>,
+    ) -> Result<Option<Self>, ConversationStoreError> {
+        let source = match path.first().map(String::as_str) {
+            Some("usage" | "failure" | "generation") => {
+                let Some(event) = super::terminal_at(connection, self.sequence, through)? else {
+                    return Ok(None);
+                };
+                let outcome = crate::observation::trace::frozen_request_outcome(&event.event)
+                    .ok_or_else(|| storage("native request outcome unavailable"))?;
+                SeekableObservationSource::new(&outcome).map_err(storage)?
+            }
+            Some("predecessor") => {
+                let Some(previous) = crate::sqlite::observation_trace::predecessor(
+                    connection,
+                    self.sequence,
+                    through,
+                )?
+                .map(|header| header.presentation(false))
+                .or_else(|| lineage.map(|previous| previous.header.presentation(true))) else {
+                    return Ok(None);
+                };
+                SeekableObservationSource::from_json(&serde_json::json!({"predecessor":previous}))
+                    .map_err(storage)?
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Self {
+            request: self.request.clone(),
+            sequence: self.sequence,
+            source,
+            message_headers: Vec::new(),
+        }))
+    }
+
     pub(in crate::sqlite) fn header(
         &self,
     ) -> Result<RequestObservationHeader, ConversationStoreError> {

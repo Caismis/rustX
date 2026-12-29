@@ -166,29 +166,18 @@ impl ClientInner {
                 Some(state.projection.checkpoint_read_cut())
             }
         };
-        if let Some(read_cut) = read_cut {
-            super::super::trace_observation::with_immutable_history_cut(
-                self.store.as_ref(),
-                &read_cut,
-                |effective| {
-                    let source_cut = effective
-                        .source_cut
-                        .as_ref()
-                        .ok_or(RuntimeClientError::ReadCutExpired)?;
-                    self.store
-                        .validate_content_source_cut(reference, source_cut)
-                        .map_err(|error| match error {
-                            crate::durable::ConversationStoreError::ObservationCutExpired => {
-                                RuntimeClientError::ReadCutExpired
-                            }
-                            _ => RuntimeClientError::ContentSourceUnavailable,
-                        })
-                },
-            )?;
+        match read_cut {
+            Some(cut) => self.store.content_read_at(
+                reference,
+                cut.source_cut
+                    .as_ref()
+                    .ok_or(RuntimeClientError::ReadCutExpired)?,
+                offset,
+                max_bytes,
+            ),
+            None => self.store.content_read(reference, offset, max_bytes),
         }
-        self.store
-            .content_read(reference, offset, max_bytes)
-            .map_err(RuntimeClientError::content_read_error)
+        .map_err(RuntimeClientError::content_read_error)
     }
 
     fn resolve_workflow_snapshot_cut(
@@ -996,126 +985,19 @@ impl ClientInner {
                 message: "invalid native domain value read bounds".into(),
             });
         }
-        if super::super::journal_observation::selection(domain).is_some() {
-            self.state
-                .lock()
-                .expect("native source cut")
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return super::super::journal_observation::value_read(
+        if super::super::trace_observation::history_domain(domain) {
+            let upper = self.lock_published_state().projection.checkpoint_read_cut();
+            super::super::trace_observation::validate_published(cut, &upper)?;
+            return super::super::trace_observation::history_value_read(
                 self.store.as_ref(),
                 cut,
                 domain,
                 item_offset,
                 path,
-                offset,
-                max_bytes,
-            );
-        }
-        if let Some(cursor) = super::super::response::identity_selection(domain) {
-            self.state
-                .lock()
-                .expect("native projection lock")
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            if !path.is_empty() {
-                return Err(RuntimeClientError::InvalidRequest {
-                    message: "identity source read requires empty field path".into(),
-                });
-            }
-            return super::super::response::identity_read(
-                self.store.as_ref(),
-                cut,
-                domain,
-                cursor,
-                item_offset,
                 (offset, max_bytes),
             );
         }
         self.selected_value_read(cut, domain, item_offset, path, (offset, max_bytes))
-    }
-
-    pub(super) fn immutable_source_value_read(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        domain: &str,
-        item_offset: u64,
-        path: &[String],
-        (offset, max_bytes): (u64, u32),
-    ) -> Result<Option<super::super::checkpoint::CheckpointValueChunk>, RuntimeClientError> {
-        if super::super::history_observation::code_mode_selection(domain).is_some() {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return super::super::history_observation::value_read(
-                self.store.as_ref(),
-                cut,
-                domain,
-                item_offset,
-                path,
-                (offset, max_bytes),
-            )
-            .map(Some);
-        }
-        if domain == "trace.records" {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return super::super::trace::header_read(
-                self.store.as_ref(),
-                cut,
-                item_offset,
-                path,
-                (offset, max_bytes),
-            )
-            .map(Some);
-        }
-        if crate::runtime_client::delivery::selection(domain).is_some() {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return crate::runtime_client::delivery::value_read(
-                self.store.as_ref(),
-                cut,
-                domain,
-                item_offset,
-                path,
-                offset,
-                max_bytes,
-            )
-            .map(Some);
-        }
-        if super::super::attempt_identity::selection(domain).is_some() {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return super::super::attempt_identity::value_read(
-                self.store.as_ref(),
-                cut,
-                domain,
-                item_offset,
-                path,
-                offset,
-                max_bytes,
-            )
-            .map(Some);
-        }
-        if super::super::occupancy::selection(domain).is_some() {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return super::super::occupancy::value_read(
-                self.store.as_ref(),
-                cut,
-                domain,
-                item_offset,
-                path,
-                offset,
-                max_bytes,
-            )
-            .map(Some);
-        }
-        Ok(None)
     }
 
     pub(super) fn selected_value_read(
@@ -1127,11 +1009,6 @@ impl ClientInner {
         range: (u64, u32),
     ) -> Result<super::super::checkpoint::CheckpointValueChunk, RuntimeClientError> {
         let (offset, max_bytes) = range;
-        if let Some(chunk) =
-            self.immutable_source_value_read(cut, domain, item_offset, path, range)?
-        {
-            return Ok(chunk);
-        }
         if domain
             .split('.')
             .next()
@@ -1161,31 +1038,6 @@ impl ClientInner {
                 path,
                 (offset, max_bytes),
             );
-        }
-        if let Some((sequence, selected)) = super::super::trace_observation::selection(domain) {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return if selected.is_empty() {
-                super::super::trace_observation::read(
-                    self.store.as_ref(),
-                    cut,
-                    domain,
-                    sequence,
-                    (item_offset, path),
-                    (offset, max_bytes),
-                )
-            } else {
-                super::super::trace_observation::field_read(
-                    self.store.as_ref(),
-                    cut,
-                    domain,
-                    sequence,
-                    &selected,
-                    (item_offset, path),
-                    (offset, max_bytes),
-                )
-            };
         }
         if let Some(field) = transcript_native_field(domain) {
             return self.transcript_field_read(

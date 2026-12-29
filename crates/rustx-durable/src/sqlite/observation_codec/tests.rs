@@ -6,6 +6,7 @@ use rustx_types::runtime::identity::{AttemptId, EventId, TurnId};
 
 fn witness() -> ObservationEventWitness {
     ObservationEventWitness {
+        entry_position: None,
         owner: None,
         auxiliary_call_id: None,
         occupancy: None,

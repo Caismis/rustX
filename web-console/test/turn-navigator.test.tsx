@@ -17,11 +17,11 @@ async function scrollRail(ui: ReturnType<typeof render>, top: number) {
 }
 
 function navigationIntent() {
-  server.handlers.set('session/transcript', request => {
-    if (request.method !== 'session/transcript' || request.params.at.type !== 'turn_ordinal') throw Error('expected direct Turn window');
+  server.handlers.set('session/history', request => {
+    if (request.method !== 'session/history' || request.params.at.type !== 'turn_ordinal') throw Error('expected direct Turn window');
     const at = request.params.at;
     const turn = server.client.getSnapshot().views.A.turnOutline!.page!.turns.find(turn => turn.ordinal === at.ordinal)!;
-    return {type:'transcript_window',window:{cut:at.cut,target:turn.id,target_cursor:turn.cursor,page:{entries:[{cursor:turn.cursor!,item:{type:'message',message:{role:'assistant',id:'read',content:[{type:'text',text:'window'}]}},turn_process:{ final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,...turn.id,control_cursor:turn.cursor!,message_count:1,tool_call_count:0,outcome:'completed'}}]}}};
+    return {type: 'session_history', conversation_id: 'conversation-A',window:{cut:at.cut,target:turn.id,target_cursor:turn.cursor,page:{entries:[{cursor:turn.cursor!,item:{type:'message',message:{role:'assistant',id:'read',content:[{type:'text',text:'window'}]}},turn_process:{ final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,...turn.id,control_cursor:turn.cursor!,message_count:1,tool_call_count:0,outcome:'completed'}}]}}};
   });
   return vi.fn((selection: TurnSelection) => { if (typeof selection === 'number') void server.client.navigateTurn('A', selection); });
 }
@@ -93,7 +93,7 @@ it('an unloaded mark reads its native page before navigating; the newest page re
   expect(read.params).toMatchObject({ offset: 896 });
   expect(ui.getByRole('button', { name: 'Load and jump to turn 960' }).getAttribute('aria-busy')).toBe('true');
   expect(navigate).toHaveBeenCalledExactlyOnceWith(960);
-  expect(server.requests.filter(row=>row.request.method==='session/transcript')).toHaveLength(0);
+  expect(server.windowRequests()).toHaveLength(0);
   await act(async () => server.reply(read));
   expect(server.client.getSnapshot().views.A.history?.window?.target).toEqual(native(960).id);
   expect(server.client.getSnapshot().views.A.turnOutline?.paging).toEqual({ type: 'page', offset: 896 });
@@ -189,11 +189,11 @@ it('a loaded rail mark outside the transcript window reads its native window whi
  await act(async()=>{server.durableUpdate('A',{...s,transcript:{entries:[row('600'),row('601')]}});});
  expect(mark.hasAttribute('aria-disabled')).toBe(false);expect(server.client.getSnapshot().views.A.snapshot?.attempt?.phase.type).toBe('running');
  expect(turnsRequests()).toHaveLength(1);
- server.held.add('session/transcript');
- fireEvent.click(mark);const request=await server.waitFor('session/transcript',1);
+ server.held.add('session/history');
+ fireEvent.click(mark);const request=await server.waitForWindow(1);
  expect(request.params).toMatchObject({limit:32});expect(request.params).toHaveProperty('at',{type:'turn_ordinal',ordinal:old.ordinal,cut});
  expect(mark.getAttribute('aria-busy')).toBe('true');
- await act(async()=>{server.socket.success(request,{type:'transcript_window',window: { cut, target:old.id, target_cursor:'1', page:{entries:[{...row('1'),turn_process:{ final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,...old.id,control_cursor:'1',message_count:1,tool_call_count:0,outcome:'completed'}}]}}});expect(await work).toEqual(old);});
+ await act(async()=>{server.socket.success(request,{type: 'session_history', conversation_id: 'conversation-A',window: { cut, target:old.id, target_cursor:'1', page:{entries:[{...row('1'),turn_process:{ final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,...old.id,control_cursor:'1',message_count:1,tool_call_count:0,outcome:'completed'}}]}}});expect(await work).toEqual(old);});
  expect(mark.hasAttribute('aria-busy')).toBe(false);
  expect(server.client.getSnapshot().views.A.history?.page.entries?.map(row=>row.cursor)).toEqual(['1']);
  await act(async()=>{server.durableUpdate('A',{...s,transcript:{entries:[row('600'),row('601'),row('602')]}});});
@@ -328,7 +328,7 @@ it('a million-Turn rail mounts bounded marks and navigates earliest, middle and 
  expect(navigate).toHaveBeenLastCalledWith(1_000_000);
  expect(server.client.getSnapshot().views.A.history?.window?.target).toEqual(native(1_000_000).id);
  expect(turnsRequests()).toHaveLength(4);
- expect(server.requests.filter(row=>row.request.method==='session/transcript')).toHaveLength(3);
+ expect(server.windowRequests()).toHaveLength(3);
 });
 it('overlapping unloaded clicks retain only the newest page demand and navigation',async()=>{
  const {ui}=await thousandTurns();server.held.add('session/turns');
@@ -336,9 +336,9 @@ it('overlapping unloaded clicks retain only the newest page demand and navigatio
  await scrollRail(ui,0);fireEvent.click(ui.getByRole('button',{name:'Load and jump to turn 1'}));
  expect(turnsRequests()).toHaveLength(2);
  await act(async()=>server.reply(old));const next=await server.waitFor('session/turns',3);expect(next.params).toMatchObject({offset:0});
- expect(server.requests.filter(row=>row.request.method==='session/transcript')).toHaveLength(0);
+ expect(server.windowRequests()).toHaveLength(0);
  await act(async()=>server.reply(next));
- const windows=server.requests.filter(row=>row.request.method==='session/transcript');expect(windows).toHaveLength(1);
+ const windows=server.windowRequests();expect(windows).toHaveLength(1);
  expect(windows[0].request.params).toMatchObject({at:{type:'turn_ordinal',ordinal:1}});
  expect(server.client.getSnapshot().views.A.history?.window?.target).toEqual(native(1).id);
 });

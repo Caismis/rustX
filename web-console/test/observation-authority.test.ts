@@ -103,10 +103,10 @@ it.each(['release', 'switch', 'delete'] as const)('held Turn outline and History
   const turn = { id: { conversation_id: 'conversation-A', attempt_id: 'old-attempt' }, ordinal: 1, cursor: '1', prompt: '', response: '' };
   s.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: { cut, offset: 0, total: "1", turns: [turn] } }));
   await s.client.readTurns('A');
-  s.held.add('session/turns'); s.held.add('session/transcript');
+  s.held.add('session/turns'); s.held.add('session/history');
   const outline = s.client.readTurns('A'), outlineRead = await s.waitFor('session/turns', 2);
-  const older = s.client.loadEarlier('A'), pageRead = await s.waitFor('session/transcript', 1);
-  const navigation = s.client.navigateTurn('A', {turn,cut}), navRead = await s.waitFor('session/transcript', 2);
+  const older = s.client.loadEarlier('A'), pageRead = await s.waitForWindow(1);
+  const navigation = s.client.navigateTurn('A', {turn,cut}), navRead = await s.waitForWindow(2);
   let finish: () => Promise<unknown>;
   if (kind === 'delete') {
     s.held.add('session/delete'); const deleting = s.client.deleteSession('A', 'reviewed'); void deleting.catch(() => {});
@@ -116,11 +116,11 @@ it.each(['release', 'switch', 'delete'] as const)('held Turn outline and History
   const before = view(s);
   expect(before.history?.loading).not.toBe(true); expect(before.turnOutline?.loading).not.toBe(true); expect(before.turnNavigation?.pending).toBeUndefined();
   s.reply(outlineRead);
-  for (const request of [pageRead, navRead]) s.socket.success(request, { type: 'transcript_window', window: { cut, page: { entries: [entry(1)] }, target: turn.id, target_cursor: '1' } });
+  for (const request of [pageRead, navRead]) s.socket.success(request, { type: 'session_history', conversation_id: 'conversation-A', window: { cut, page: { entries: [entry(1)] }, target: turn.id, target_cursor: '1' } });
   await outline; await older; expect(await navigation).toBe(false);
   expect(view(s).history).toBe(before.history); expect(view(s).turnOutline).toBe(before.turnOutline); expect(view(s).turnNavigation).toBe(before.turnNavigation);
   s.client.returnToLatest('A'); expect(view(s).history).toBe(before.history);
-  expect(count(s, 'session/transcript')).toBe(2); expect(count(s, 'session/turns')).toBe(2);
+  expect(s.windowRequests().length).toBe(2); expect(count(s, 'session/turns')).toBe(2);
   await finish(); expect(view(s).attachmentObservation).toBeUndefined();
 });
 it('old Snapshot completion cannot remove a fresh Attachment refresh worker', async () => {
@@ -197,31 +197,22 @@ it('final async validation cannot dispatch a revoked Snapshot or retain its rese
   expect(count(s, 'session/checkpoint')).toBe(2); expect(s.claims()).toHaveLength(1);
 });
 
-it.each([true, false])('pending inbound invalidation rechecks after synchronous publication (Release=%s)', async releaseDuringInvalidation => {
+it.each([true, false])('inbox events preserve committed reads until release (Release=%s)', async releaseAfterEdit => {
   const s = await setup(), cut = { conversation_id: 'conversation-A', through: '10', journal: '10', transcript: '10', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
   s.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: { cut, offset: 0, total: "0", turns: [] } }));
-  await s.client.readTurns('A'); s.held.add('session/transcript'); s.held.add('session/detach');
-  const page = s.client.loadEarlier('A'), read = await s.waitFor('session/transcript', 1);
-  const before = view(s); let released: ReturnType<typeof view> | undefined, release: Promise<void> | undefined;
-  const stop = s.client.subscribe(() => {
-    if (releaseDuringInvalidation && !released && view(s).history?.loading === false) {
-      released = view(s); release = s.client.release('A'); void release.catch(() => {}); released = view(s);
-    }
-  });
-  const reconcile = vi.spyOn(s.client as unknown as { reconcile(id: string): void }, 'reconcile');
-  const submissions = vi.spyOn(s.client as unknown as { settleSubmissions(id: string): void }, 'settleSubmissions');
+  await s.client.readTurns('A'); s.held.add('session/history'); s.held.add('session/detach');
+  const page = s.client.loadEarlier('A'), read = await s.waitForWindow(1);
+  const before = view(s);
   s.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: s.target('A'), cursor: '1', event: { type: 'pending_inbound_changed', pending: [] } } }); stop();
-  if (releaseDuringInvalidation) {
-    expect(released).toBeDefined(); expect(view(s)).toBe(released);
-    expect(view(s).snapshot).toBe(before.snapshot); expect(view(s).cursor).toBe(before.cursor);
-    expect(view(s).history?.page).toBe(before.history?.page); expect(view(s).turnOutline?.page).toBe(before.turnOutline?.page);
-    expect(reconcile).not.toHaveBeenCalled(); expect(submissions).not.toHaveBeenCalled(); expect(view(s).target).toBe(before.target);
-  } else {
-    expect(view(s).cursor).toBe('1'); expect(view(s).snapshot?.inbound.pending).toEqual([]);
-    expect(view(s).turnOutline?.error).toContain('History changed'); expect(view(s).history?.loading).toBe(false);
-    expect(reconcile).toHaveBeenCalledTimes(1); expect(submissions).toHaveBeenCalledTimes(1);
-  }
-  s.socket.success(read, { type: 'transcript_window', window: { cut, page: { entries: [entry(1)] } } }); await page;
+  expect(view(s).cursor).toBe('1'); expect(view(s).snapshot?.inbound.pending).toEqual([]);
+  expect(view(s).turnOutline).toBe(before.turnOutline);
+  expect(view(s).history?.loading).toBe(true);
+  const release = releaseAfterEdit ? s.client.release('A') : undefined;
+  const held = view(s).history;
+  s.socket.success(read, { type: 'session_history', conversation_id: 'conversation-A', window: { cut, page: { entries: [entry(1)] } } }); await page;
+  if (release) expect(view(s).history).toBe(held);
+  else expect(view(s).history?.page.entries?.[0].cursor).toBe('1');
+  expect(s.windowRequests()).toHaveLength(1); expect(count(s, 'session/turns')).toBe(1);
   expect(count(s, 'session/checkpoint')).toBe(0); expect(count(s, 'turn/start')).toBe(0);
   if (release) { s.reply(await s.waitFor('session/detach', 1)); await release; expect(s.claims()).toHaveLength(0); }
   else expect(s.claims()).toHaveLength(1);
@@ -247,20 +238,20 @@ it.each(['outline', 'navigation'] as const)('reentrant %s freshness cannot publi
   const turn = { id: { conversation_id: 'conversation-A', attempt_id: 'old-attempt' }, ordinal: 1, cursor: '1', prompt: '', response: '' };
   s.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: { cut, offset: 0, total: "1", turns: [turn] } }));
   await s.client.readTurns('A'); s.held.add('session/detach');
-  const method = kind === 'outline' ? 'session/turns' : 'session/transcript'; s.held.add(method);
+  const method = kind === 'outline' ? 'session/turns' : 'session/history'; s.held.add(method);
   let revoke = false, release: Promise<void> | undefined, released: ReturnType<typeof view> | undefined;
   const current = () => {
     if (revoke && !release) { release = s.client.release('A'); released = view(s); }
     return true;
   };
   const work = kind === 'outline' ? s.client.readTurns('A', undefined, current) : s.client.navigateTurn('A', {turn,cut}, current);
-  const request = await s.waitFor(method, kind === 'outline' ? 2 : 1); revoke = true;
+  const request = await (kind === 'outline' ? s.waitFor(method, 2) : s.waitForWindow(1)); revoke = true;
   if (kind === 'outline') s.reply(request);
-  else s.socket.success(request, { type: 'transcript_window', window: { cut, page: { entries: [entry(1)] }, target: turn.id, target_cursor: '1' } });
+  else s.socket.success(request, { type: 'session_history', conversation_id: 'conversation-A', window: { cut, page: { entries: [entry(1)] }, target: turn.id, target_cursor: '1' } });
   expect(await work).toBe(kind === 'outline' ? undefined : false);
   expect(released).toBeDefined(); expect(view(s).history).toBe(released!.history);
   expect(view(s).turnOutline).toBe(released!.turnOutline); expect(view(s).turnNavigation).toBe(released!.turnNavigation);
   expect(view(s).attachmentObservation).toBeUndefined(); expect(s.claims()).toHaveLength(1);
   s.reply(await s.waitFor('session/detach', 1)); await release;
-  expect(s.claims()).toHaveLength(0); expect(count(s, method)).toBe(kind === 'outline' ? 2 : 1); expect(count(s, 'session/detach')).toBe(1);
+  expect(s.claims()).toHaveLength(0); expect(kind === 'outline' ? count(s, method) : s.windowRequests().length).toBe(kind === 'outline' ? 2 : 1); expect(count(s, 'session/detach')).toBe(1);
 });

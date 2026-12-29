@@ -4,10 +4,10 @@ import { peerResult } from '../../../../protocol/app-server/peer';
 import { useState } from 'react';
 import { codeModeChild, CODE_MODE_PAGE_SIZE } from '../../../../protocol/app-server/code-mode';
 import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
-import { readTraceValue, runWithCutRecovery } from '../../client/trace-content';
+import { readTraceValue } from '../../client/trace-content';
 import { parseJson } from '../../../../protocol/app-server/json';
 import { traceReaderIdentity, type TraceFieldReader } from '../../client/trace';
-import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
+import { classifyTraceError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
 import type { CardTool } from '../../bindings/tools';
 import { Button } from '../../components/ui/button';
 import { blockCss } from '../../presentation/agent/blockCss';
@@ -77,19 +77,13 @@ export function useCodeModeRun({ identity, revision, read, cut, domain, reader, 
     };
     try {
       if (cut && domain && reader) {
-        const { result } = await runWithCutRecovery(
-          { cut, reader },
-          owns,
-          ({ cut: activeCut, reader: activeReader }) => readWith(
-            (offset, pageLimit, current) => activeReader.page(activeCut, domain, offset, current, pageLimit),
-            activeReader,
-          ),
+        return await readWith(
+          (offset, pageLimit, current) => reader.page(cut, domain, offset, current, pageLimit),
+          reader,
         );
-        return result;
       }
       return await readWith(read.page, read);
     } catch (error) {
-      if (isReplacedScopeError(error)) return previous;
       return {
         total: previous?.total ?? inline?.total ?? 0,
         rows: previous?.rows ?? inline?.children.slice(0, limit) ?? [],

@@ -144,7 +144,7 @@ test('actual /expand more refreshes a settled child at the same total and loads 
   const cuts = new Map([...rows.keys()].map(revision => [revision, checkpoint(codeModeSnapshot(running), revision)]));
   const requestStart = h.transport.log.requests.length;
   h.transport.scriptedReply = request => {
-    if (request.method !== 'conversation/checkpointPage') return;
+    if (request.method !== 'session/tracePage') return;
     const { cut, offset, limit } = request.params;
     const children = rows.get(cut.revision);
     assert.ok(children);
@@ -175,7 +175,7 @@ test('actual /expand more refreshes a settled child at the same total and loads 
   const reads = h.transport.log.requests.slice(requestStart);
   assert.ok(reads.length > 0);
   for (const read of reads) {
-    assert.equal(read.method, 'conversation/checkpointPage');
+    assert.equal(read.method, 'session/tracePage');
     assert.deepEqual(read.params.cut, cuts.get(read.params.cut.revision)?.read_cut);
   }
 });
@@ -187,7 +187,7 @@ test('Code Mode paging drops late replies across an observation advance and a hi
   const transcript = captureCodeModeTranscript(t);
   const h = await appHarness(t, initial);
   const answer = async (request: Awaited<ReturnType<typeof nextRequest>>, cut: CheckpointReadCut, children: CodeModeChild[], offset: number) => {
-    assert.equal(request.method, 'conversation/checkpointPage');
+    assert.equal(request.method, 'session/tracePage');
     assert.deepEqual(request.params.cut, cut);
     assert.equal(request.params.offset, offset);
     h.transport.respond(request.id, codeModeReply(cut, children, offset, request.params.limit));
@@ -196,17 +196,17 @@ test('Code Mode paging drops late replies across an observation advance and a hi
 
   await codeModeCommand(h, 'all');
   await codeModeCommand(h, `more ${codeModeCollection}`);
-  const first = await nextRequest(h, 'conversation/checkpointPage');
+  const first = await nextRequest(h, 'session/tracePage');
   await answer(first, checkpoint(initial).read_cut, running, 0);
-  const oldContinuation = await nextRequest(h, 'conversation/checkpointPage');
+  const oldContinuation = await nextRequest(h, 'session/tracePage');
   const advanced = checkpoint(initial, '1');
   h.transport.emit(h.target, '1', { type: 'checkpoint_advanced', checkpoint: advanced, transition: 'Code Mode child observation' });
   await answer(oldContinuation, checkpoint(initial).read_cut, running, 21);
   assert.doesNotMatch(transcript(), /21\. lookup-21/);
 
-  const refresh = await nextRequest(h, 'conversation/checkpointPage');
+  const refresh = await nextRequest(h, 'session/tracePage');
   await answer(refresh, advanced.read_cut, settled, 0);
-  const preResyncContinuation = await nextRequest(h, 'conversation/checkpointPage');
+  const preResyncContinuation = await nextRequest(h, 'session/tracePage');
   const repairing = h.session.resync();
   const repair = await nextRequest(h, 'session/checkpoint');
   const resynced = checkpoint(initial, '2');
@@ -215,9 +215,9 @@ test('Code Mode paging drops late replies across an observation advance and a hi
   h.transport.respond(subscribe.id, { type: 'subscribed', registration_id: 'code-mode-resync', after_cursor: '2', target: h.target });
   await repairing;
 
-  const fresh = await nextRequest(h, 'conversation/checkpointPage', 4);
+  const fresh = await nextRequest(h, 'session/tracePage', 4);
   await answer(fresh, resynced.read_cut, settled, 0);
-  const freshContinuation = await nextRequest(h, 'conversation/checkpointPage', 4);
+  const freshContinuation = await nextRequest(h, 'session/tracePage', 4);
   await answer(freshContinuation, resynced.read_cut, settled, 21);
   assert.match(transcript(), /21\. lookup-21 · ok/);
   await answer(preResyncContinuation, advanced.read_cut, running, 21);

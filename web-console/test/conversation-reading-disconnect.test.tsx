@@ -120,7 +120,7 @@ it.each([false, true])('hands history to the bounded live checkpoint without rem
   const latest = { ...entries[19], item: { type: 'message' as const, message: { ...entries[19].item.message, content: [{ type: 'text' as const, text: 'Latest native message' }] } } };
   server.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: checkpoint({ ...value, transcript: { entries: [...entries.slice(-8, -1), latest], next_cursor: '13' } }) }));
   if (reconnected) server.handlers.set('session/history', () => ({ type: 'session_history', conversation_id: value.conversation_id, window: readingWindow({ entries: entries.slice(-12), next_cursor: '9' }) }));
-  for (const method of ['thread/resume', 'session/checkpoint', 'session/transcript'] as const) server.held.add(method);
+  for (const method of ['thread/resume', 'session/checkpoint'] as const) server.held.add(method);
   try {
     const ui = render(<div data-conversation-scroll><ConversationLive client={server.client} sessionId="A" mode="chat" disabled={false} onHistorical={() => {}}/></div>);
     if (reconnected) await act(async () => { server.socket.close(); server.loaded.delete('A'); await server.connect(); });
@@ -128,6 +128,7 @@ it.each([false, true])('hands history to the bounded live checkpoint without rem
     await act(async () => { attaching = server.client.attach('A'); void attaching.catch(() => {}); });
     await waitFor(() => expect(server.client.getSnapshot().views.A.preview).toBeTruthy());
     const first = await ui.findByText('Saved message 0');
+    const loadedWindows = server.windowRequests().length;
     const last = ui.getByText('Saved message 19');
     const viewport = ui.container.querySelector('.chat-reading-surface');
     await act(async () => server.reply(await server.waitFor('thread/resume', reconnected ? 2 : 1)));
@@ -139,7 +140,7 @@ it.each([false, true])('hands history to the bounded live checkpoint without rem
     expect(ui.getByText('Latest native message')).toBe(last);
     expect(ui.container.querySelector('.chat-reading-surface')).toBe(viewport);
     expect(server.client.getSnapshot().views.A.history?.page.entries).toHaveLength(20);
-    expect(server.requests.filter(row => row.request.method === 'session/transcript')).toHaveLength(0);
+    expect(server.windowRequests()).toHaveLength(loadedWindows);
     expect(ui.queryByRole('button', { name: 'Load earlier' })).toBeNull();
   } finally { server.client.dispose(); }
 });
@@ -156,8 +157,8 @@ it.each(['user', 'assistant'] as const)('keeps released deferred %s text through
     const current = request.params.target.conversation_id === value.conversation_id ? value : snapshot('B');
     return { type: 'checkpoint', checkpoint: { ...checkpoint(current), content: current === value ? [{ path: ['messages', '0', 'content', '0', 'text'], content_ref: ref, deferred: true }] : [] } };
   });
-  server.handlers.set('conversation/contentRead', request => {
-    if (request.method !== 'conversation/contentRead') throw Error('content');
+  server.handlers.set('session/traceContentRead', request => {
+    if (request.method !== 'session/traceContentRead') throw Error('content');
     const offset = request.params.offset, part = bytes.slice(offset, offset + request.params.max_bytes), end = offset + part.length;
     return { type: 'content_chunk', chunk: { content_ref: request.params.content_ref, offset, end_offset: end, readable_end: bytes.length, data_base64: btoa(part), next_offset: end < bytes.length ? end : null, complete: end === bytes.length } };
   });
@@ -165,10 +166,11 @@ it.each(['user', 'assistant'] as const)('keeps released deferred %s text through
   try {
     const ui = await act(async () => render(<div data-conversation-scroll><ConversationLive client={server.client} sessionId="A" mode="chat" disabled={false} onHistorical={() => {}}/></div>));
     const displayed = () => ui.container.textContent ?? '';
-    const reads = () => server.requests.filter(row => row.request.method === 'conversation/contentRead');
+    const reads = () => server.requests.filter(row => row.request.method === 'session/traceContentRead');
     await waitFor(() => expect(displayed().includes(text)).toBe(true));
     const node = [...ui.container.querySelectorAll('span,p')].find(node => node.textContent === text);
     expect(reads()).toHaveLength(1);
+    const initialAttachment = server.client.getSnapshot().views.A.target!.attachment_id;
     const before = server.requests.filter(row => row.request.method === 'session/checkpoint').length;
     server.held.add('session/checkpoint');
     await act(async () => server.socket.close());
@@ -191,13 +193,16 @@ it.each(['user', 'assistant'] as const)('keeps released deferred %s text through
     await waitFor(() => expect(reads()).toHaveLength(2));
     expect(displayed().includes(text)).toBe(true); expect(node?.isConnected).toBe(true);
     const first = reads()[0].request, second = reads()[1].request;
-    if (first.method !== 'conversation/contentRead' || second.method !== 'conversation/contentRead') throw Error('read');
-    expect(second.params.target.attachment_id).not.toBe(first.params.target.attachment_id);
-    server.authorityId = 'replacement-server'; bytes = 'y'.repeat(text.length); server.held.add('conversation/contentRead');
+    if (first.method !== 'session/traceContentRead' || second.method !== 'session/traceContentRead') throw Error('read');
+    expect(server.client.getSnapshot().views.A.target!.attachment_id).not.toBe(initialAttachment);
+    expect(second.params.content_ref).toEqual(first.params.content_ref);
+    expect(second.params.session_id).toBe('A');
+    expect(second.params.cut.conversation_id).toBe(value.conversation_id);
+    server.authorityId = 'replacement-server'; bytes = 'y'.repeat(text.length); server.held.add('session/traceContentRead');
     await act(async () => { server.socket.close(); await server.connect(); await server.client.attach('A'); });
-    const fresh = await server.waitFor('conversation/contentRead', 3);
+    const fresh = await server.waitFor('session/traceContentRead', 3);
     expect(displayed().includes(text)).toBe(false); expect(displayed().includes(bytes)).toBe(false);
-    server.held.delete('conversation/contentRead'); await act(async () => server.reply(fresh));
+    server.held.delete('session/traceContentRead'); await act(async () => server.reply(fresh));
     await waitFor(() => expect(displayed().includes(bytes)).toBe(true));
     server.nodeSnapshots.set('node-other', snapshot('B'));
     await act(async () => { await server.client.switchNode('A', 'node-other'); await server.client.attach('A', 'node-other'); });

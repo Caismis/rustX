@@ -458,7 +458,7 @@ it('keeps a delegated task attributed and copyable without a human bubble', () =
 
 it('replays a deferred parent task with its original attribution and complete copy across pages', async () => {
   const server = new Server(); servers.push(server); await server.attached('A');
-  const base = snapshot(), cut = checkpoint(base).read_cut;
+  const base = snapshot(agent.child_conversation_id), cut = { ...checkpoint(base).read_cut, activation_id: agent.activation_id };
   const descriptor = {
     identity: 'delegated', locator: { type: 'by_ledger_position' as const, position: 17 }, role: 'user' as const, kind: 'queued_message' as const,
     agent_id: agent.parent_agent_id, source_label: 'agent', inbound: { trigger: 'continuation' as const, followup: true },

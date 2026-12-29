@@ -1,7 +1,6 @@
 import type { AttachmentTarget, ObservedTurn, ObservedTurnPage, ConversationWindowAt, RuntimeClientSnapshot } from '../../../protocol/app-server/v108';
 import type { AppServerClient } from './app-server';
-import { acceptOlderTranscriptPage, extendTranscriptWindow, HISTORY_PAGE_SIZE, TURN_PAGE_SIZE, installTranscriptWindow, refreshTranscript, replaceTranscript, transcriptCoverageComplete, transcriptCoverageTarget, transcriptRepairs, repairTranscript, sameReadCut, turnKey, turnPageCount, validateTranscriptPage, type OlderTranscriptPage, type TranscriptCache, type TurnSelection } from './transcript';
-import { transcriptWindowReady } from './history-policy';
+import { readTranscriptPages, transcriptHydrated, HISTORY_PAGE_SIZE, TURN_PAGE_SIZE, installTranscriptWindow, refreshTranscript, replaceTranscript, transcriptCoverageTarget, transcriptRepairs, repairTranscript, sameReadCut, turnKey, turnPageCount, type TranscriptCache, type TurnSelection } from './transcript';
 
 export interface AgentReadingState {
   history?: TranscriptCache;
@@ -40,7 +39,7 @@ export class AgentReading {
     this.state = {...this.state,pending:undefined,outlineLoading:false,history:this.state.history && {...this.state.history,loading:false}};
     this.listeners.forEach(listener=>listener());
   }
-  invalidate = () => { this.intent++; this.publish({ pending: undefined, history: this.state.history && { ...this.state.history, loading: false } }); };
+  invalidate = () => { this.intent++; this.publish({ pending: undefined, history: this.state.history && { ...this.state.history, loading: false, initialLoading: false } }); };
   observe(snapshot: RuntimeClientSnapshot) {
     if (!this.current() || snapshot.conversation_id !== this.conversationId) return;
     this.live = snapshot;
@@ -129,12 +128,11 @@ export class AgentReading {
   private hydrationPending = false;
   loadInitial = (): Promise<void> => {
     const history = this.state.history;
-    if (!history || history.window || history.error || !history.page.next_cursor) return Promise.resolve();
-    // Coverage, not count: meeting the message/turn bound says nothing about
-    // holes a head slide left between the held rows and the live head.
-    if (transcriptWindowReady(history.page.entries ?? []) && transcriptCoverageComplete(history)) return Promise.resolve();
+    if (!history || history.window || history.error || this.state.pending || transcriptHydrated(history)) return Promise.resolve();
+    const before = transcriptCoverageTarget(history);
+    if (before == null) return Promise.resolve();
     if (history.loading) { this.hydrationPending = true; return Promise.resolve(); }
-    return this.readWindow({ type: 'older', before: history.page.next_cursor, cut: null }, true);
+    return this.readWindow({ type: 'older', before, cut: null }, true);
   };
   loadLater = () => {
     const window = this.state.history?.window;
@@ -169,43 +167,18 @@ export class AgentReading {
   private async readWindow(at: ConversationWindowAt, initial = false): Promise<void> {
     const history = this.state.history;
     if (!history || !this.current()) return;
-    this.invalidate();
+    if (!initial) this.invalidate();
     const intent = this.intent;
     const current = () => this.current() && this.intent === intent && this.state.history?.epoch === history.epoch;
-    this.publish({ history: { ...history, loading: true, initialLoading: initial, error: undefined } });
+    const pending: TranscriptCache = { ...history, loading: true, initialLoading: initial, error: undefined };
+    this.publish({ history: pending });
     try {
-      let pageAt = at, next = history;
-      const added: NonNullable<typeof history.page.entries> = [];
-      const fetchedPages: OlderTranscriptPage[] = [];
-      do {
-        const result = await this.client.request({ method: 'agent/transcript', params: { target: this.target, agent_id: this.agentId, at: pageAt, limit: HISTORY_PAGE_SIZE } }, 'transcript_window', undefined, current);
-        if (!current()) return;
-        const window = result.window;
-        if (window.cut.conversation_id !== this.conversationId || 'cut' in pageAt && pageAt.cut && !sameReadCut(window.cut, pageAt.cut)) throw new Error('Invalid native child history cut.');
-        if (pageAt.type === 'older' && window.page.next_cursor != null && BigInt(window.page.next_cursor) >= BigInt(pageAt.before)) throw new Error('Invalid native child history page.');
-        const previous = next;
-        if (pageAt.type === 'older' && !history.window) {
-          validateTranscriptPage(window.page);
-          const fetched = { before: pageAt.before, page: window.page, window };
-          fetchedPages.push(fetched);
-          next = acceptOlderTranscriptPage(next, [fetched]);
-        } else {
-          next = extendTranscriptWindow(window, next, at.type === 'older');
-        }
-        if (next.epoch !== history.epoch && added.length) {
-          if (fetchedPages.length) fetchedPages.pop();
-          next = previous;
-          break;
-        }
-        added.push(...window.page.entries ?? []);
-        if (pageAt.type !== 'older' || next.epoch !== history.epoch || fetchedPages.length >= 16) break;
-        if (transcriptWindowReady(initial ? next.page.entries ?? [] : added) && (!initial || transcriptCoverageComplete(next))) break;
-        const target = initial ? transcriptCoverageTarget(next) : next.page.next_cursor;
-        if (target == null || target === pageAt.before) break;
-        pageAt = { type: 'older', before: target, cut: window.cut };
-      } while (current());
-      if (!current()) return;
-      if (fetchedPages.length) next = acceptOlderTranscriptPage(this.state.history!, fetchedPages);
+      const next = await readTranscriptPages(pending, at, current, async at => {
+        const { window } = await this.client.request({ method: 'agent/transcript', params: { target: this.target, agent_id: this.agentId, at, limit: HISTORY_PAGE_SIZE } }, 'transcript_window', undefined, current);
+        if (window.cut.conversation_id !== this.conversationId) throw new Error('Invalid native child history cut.');
+        return window;
+      }, () => this.state.history!);
+      if (!next || !current()) return;
       this.publish({ history: { ...next, loading: false, initialLoading: false } });
       void this.refreshEntries();
       if (this.hydrationPending) { this.hydrationPending = false; return this.loadInitial(); }

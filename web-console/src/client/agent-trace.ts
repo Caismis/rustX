@@ -1,5 +1,5 @@
+import { committedFields } from './trace-fields';
 import type { CheckpointReadCut, RuntimeClientAgent, TraceToolLocator } from '../../../protocol/app-server/v108';
-import { checkpointReadCutKey } from '../../../protocol/app-server/content-identity';
 import type { AppServerClient } from './app-server';
 import type { Observation } from './session-lifecycle/port';
 import {
@@ -19,12 +19,10 @@ import {
   selectTrace,
   traceInterestBatches,
   type TraceFieldReader,
-  type TraceFieldRecovery,
   type TraceCache,
 } from './trace';
-import { MAX_CUT_RECOVERY_ATTEMPTS } from './trace-content';
 import { TraceScopeReplacedError } from './errors';
-import { classifyTraceError, isReadCutExpiredError, isReplacedScopeError, rawTraceErrorDetail } from './trace-errors';
+import { classifyTraceError, rawTraceErrorDetail } from './trace-errors';
 import { traceWindowReady } from './history-policy';
 
 export interface AgentDetailOptions {
@@ -42,8 +40,6 @@ export class AgentTraceReader {
   private dirty = false;
   private paging?: object;
   private navigation = {};
-  private readonly cutRecoveries = new Map<string, { cutKey: string; promise: Promise<TraceFieldRecovery | undefined> }>();
-  private readonly consecutiveRecoveries = new Map<string, number>();
 
   constructor(
     private client: AppServerClient,
@@ -61,11 +57,6 @@ export class AgentTraceReader {
     }
   }
 
-  private resetRecoveryCount(record?: string) {
-    if (record) this.consecutiveRecoveries.delete(record);
-    else this.consecutiveRecoveries.clear();
-  }
-
   private evictRecordContentCache(record: string) {
     const token = JSON.stringify(record);
     const convToken = JSON.stringify(this.scope.child_conversation_id);
@@ -74,59 +65,10 @@ export class AgentTraceReader {
 
   private fieldReader?: TraceFieldReader;
   private get fields(): TraceFieldReader {
-    if (this.fieldReader) return this.fieldReader;
-    const valid = (cut: CheckpointReadCut, owns: () => boolean) => {
-      this.validateCut(cut);
-      if (!owns()) throw new TraceScopeReplacedError('Child Trace view was replaced.');
-    };
-    return this.fieldReader = {
-      scope: JSON.stringify([this.client.getSnapshot().authorityId, this.client.getSnapshot().generation, this.proof.target, this.agentId, this.scope.activation_id]),
-      value: async (cut, field, offset, owns) => {
-        valid(cut, owns);
-        const result = await this.client.request(
-          { method: 'conversation/checkpointValueRead', params: { target: this.proof.target, agent_id: this.agentId, cut, domain: field.domain, item_offset: field.item_offset, path: field.path, offset, max_bytes: 65536 } },
-          'checkpoint_value_chunk',
-          undefined,
-          () => this.current() && owns(),
-        );
-        valid(cut, owns);
-        this.resetRecoveryCount();
-        return result.chunk;
-      },
-      page: async (cut, domain, offset, owns, limit = 32) => {
-        valid(cut, owns);
-        const result = await this.client.request(
-          { method: 'conversation/checkpointPage', params: { target: this.proof.target, agent_id: this.agentId, cut, domain, offset, limit } },
-          'checkpoint_page',
-          undefined,
-          () => this.current() && owns(),
-        );
-        valid(cut, owns);
-        this.resetRecoveryCount();
-        return result.page;
-      },
-      content: async (cut, reference, offset, owns) => {
-        valid(cut, owns);
-        if (reference.conversation_id !== cut.conversation_id) throw new Error('Child Trace content source changed.');
-        const chunk = await this.client.reads.readContent(this.proof.target, this.agentId, reference, offset, () => this.current() && owns());
-        valid(cut, owns);
-        this.resetRecoveryCount();
-        return chunk;
-      },
-      workflowNode: async (cut, instance, owns) => {
-        valid(cut, owns);
-        const result = await this.client.request(
-          { method: 'conversation/workflowTraceNode', params: { target: this.proof.target, agent_id: this.agentId, cut, instance } },
-          'workflow_trace_node',
-          undefined,
-          () => this.current() && owns(),
-        );
-        valid(cut, owns);
-        this.resetRecoveryCount();
-        return result.node ?? null;
-      },
-      recoverRecord: (recordId, expiredCut, owns) => this.recoverRecordCut(recordId, expiredCut, () => this.current() && owns()),
-    };
+    return this.fieldReader ??= committedFields(this.client.request.bind(this.client), {
+      target: this.proof.target, agent_id: this.agentId, activation_id: this.scope.activation_id,
+    }, this.scope.child_conversation_id, this.current,
+    JSON.stringify([this.client.getSnapshot().authorityId, this.client.getSnapshot().generation, this.proof.target, this.agentId, this.scope.activation_id]));
   }
 
   private pageCut(page: TraceCache['page']) {
@@ -144,13 +86,10 @@ export class AgentTraceReader {
 
   retire() {
     this.live = false;
-    this.cutRecoveries.clear();
-    this.consecutiveRecoveries.clear();
     this.listeners.clear();
   }
 
   select = (id?: string) => {
-    if (id) this.resetRecoveryCount(id);
     this.publish(selectTrace(this.cache, id));
   };
 
@@ -186,7 +125,7 @@ export class AgentTraceReader {
             }
           }
         } catch (cause) {
-          if (this.current() && this.navigation === navigation && !isReplacedScopeError(cause)) {
+          if (this.current() && this.navigation === navigation) {
             this.publish({ ...this.cache, error: rawTraceErrorDetail(cause), errorKind: classifyTraceError(cause), loading: !!this.paging });
           }
         }
@@ -198,7 +137,6 @@ export class AgentTraceReader {
     if (!this.current()) return false;
     const navigation = this.navigation = {};
     this.paging = undefined;
-    this.resetRecoveryCount();
     this.publish({ ...this.cache, epoch: this.cache.epoch + 1, details: {}, loading: false });
     const current = () => this.current() && this.navigation === navigation;
     const result = await this.client.request(
@@ -219,7 +157,6 @@ export class AgentTraceReader {
   latest = async () => {
     if (!this.current()) return;
     this.navigation = {}; this.paging = undefined;
-    this.resetRecoveryCount();
     this.publish(replaceTrace({ records: [], next_cursor: null }, this.cache));
     await this.refresh();
   };
@@ -278,7 +215,7 @@ export class AgentTraceReader {
         await this.refresh();
       }
     } catch (cause) {
-      if (current() && !isReplacedScopeError(cause)) {
+      if (current()) {
         this.publish({ ...this.cache, loading: false, error: rawTraceErrorDetail(cause), errorKind: classifyTraceError(cause) });
       }
     } finally {
@@ -287,10 +224,7 @@ export class AgentTraceReader {
   };
 
   detail = async (id: string, options?: AgentDetailOptions) => {
-    return this.loadDetail(id, options?.force === true, false);
-  };
-
-  private async loadDetail(id: string, force: boolean, preserveRecoveryCount: boolean) {
+    const force = options?.force === true;
     const existing = this.cache.details[id];
     if (!force && (existing?.loading || (existing && !existing.stale && !existing.error && (existing.detail || existing.page)))) {
       return;
@@ -300,8 +234,7 @@ export class AgentTraceReader {
       if (this.live) this.publish(markTraceDetailOffline(this.cache, id));
       return;
     }
-    if (force && !preserveRecoveryCount) {
-      this.resetRecoveryCount(id);
+    if (force) {
       this.evictRecordContentCache(id);
     }
     const pending = beginTraceDetail(this.cache, id), epoch = pending.epoch;
@@ -310,54 +243,36 @@ export class AgentTraceReader {
     const current = () => ownerAlive() && this.cache.details[id]?.read === readToken;
     this.publish(pending);
     try {
-      for (let attempt = 0; ; attempt++) {
-        let result;
-        try {
-          result = await this.client.request(
-            { method: 'agent/traceDetail', params: { target: this.proof.target, agent_id: this.agentId, record_id: id } },
-            'domain_page',
-            undefined,
-            current,
-          );
-        } catch (cause) {
-          if (!current() || isReplacedScopeError(cause)) return;
-          if (isReadCutExpiredError(cause) && attempt < MAX_CUT_RECOVERY_ATTEMPTS) {
-            await this.refresh();
-            if (!current()) return;
-            continue;
-          }
-          throw cause;
-        }
-        if (!current()) return;
-        const detail = inlineTraceDetail(result.page, id), page = retainedTraceDetailPage(result.page, id);
-        if (page) this.validateCut(page.read_cut);
-        const reader = page
-          ? bindTraceDetailReader(
-            this.fields,
-            page,
-            () => ownerAlive() && this.cache.details[id]?.page === page,
-            (expiredCut, owns) => this.recoverDetail(id, expiredCut, () => owns() && ownerAlive()),
-          )
-          : undefined;
-        const completed = completeTraceDetail(
-          this.cache,
-          id,
-          epoch,
-          detail,
-          undefined,
-          result.page.items.flatMap(item => item.content),
-          (ref, offset, ownsView) => this.client.reads.readContent(this.proof.target, this.agentId, ref, offset, () => ownsView() && ownerAlive()),
+      const result = await this.client.request(
+        { method: 'agent/traceDetail', params: { target: this.proof.target, agent_id: this.agentId, record_id: id } },
+        'domain_page',
+        undefined,
+        current,
+      );
+      if (!current()) return;
+      this.validateCut(result.page.read_cut);
+      const detail = inlineTraceDetail(result.page, id), page = retainedTraceDetailPage(result.page, id);
+      const reader = page
+        ? bindTraceDetailReader(
+          this.fields,
           page,
-          reader,
-        );
-        const withCut: TraceCache = result.page.read_cut
-          ? { ...completed, readCuts: { ...completed.readCuts, [id]: result.page.read_cut } }
-          : completed;
-        if (current()) this.publish(withCut);
-        return;
-      }
+          () => ownerAlive() && this.cache.details[id]?.page === page,
+        )
+        : undefined;
+      const completed = completeTraceDetail(
+        this.cache,
+        id,
+        epoch,
+        detail,
+        undefined,
+        result.page.items.flatMap(item => item.content),
+        (ref, offset, ownsView) => this.fields.content(result.page.read_cut, ref, offset, () => ownsView() && ownerAlive()),
+        page,
+        reader,
+      );
+      if (current()) this.publish({ ...completed, readCuts: { ...completed.readCuts, [id]: result.page.read_cut } });
     } catch (cause) {
-      if (current() && !isReplacedScopeError(cause)) {
+      if (current()) {
         this.publish(completeTraceDetail(
           this.cache,
           id,
@@ -373,51 +288,4 @@ export class AgentTraceReader {
       }
     }
   };
-
-  private recoverDetail(id: string, expiredCut: CheckpointReadCut, current: () => boolean): Promise<TraceFieldRecovery | undefined> {
-    if (!current()) return Promise.resolve(undefined);
-    const cutKey = checkpointReadCutKey(expiredCut);
-    const inflight = this.cutRecoveries.get(id);
-    if (inflight && inflight.cutKey === cutKey) return inflight.promise;
-
-    const existing = this.cache.details[id];
-    if (existing?.page && existing.reader && checkpointReadCutKey(existing.page.read_cut) !== cutKey) {
-      return Promise.resolve({ cut: existing.page.read_cut, page: existing.page, reader: existing.reader });
-    }
-
-    const attempts = this.consecutiveRecoveries.get(id) ?? 0;
-    if (attempts >= MAX_CUT_RECOVERY_ATTEMPTS) return Promise.resolve(undefined);
-    this.consecutiveRecoveries.set(id, attempts + 1);
-
-    const entry = { cutKey, promise: Promise.resolve<TraceFieldRecovery | undefined>(undefined) };
-    entry.promise = (async (): Promise<TraceFieldRecovery | undefined> => {
-      try {
-        await this.loadDetail(id, true, true);
-        if (!current()) return undefined;
-        const fresh = this.cache.details[id];
-        if (fresh?.page && fresh.reader) {
-          return { cut: fresh.page.read_cut, page: fresh.page, reader: fresh.reader };
-        }
-        const freshCut = this.cache.readCuts?.[id];
-        if (freshCut) return { cut: freshCut, reader: this.fields };
-        return undefined;
-      } finally {
-        if (this.cutRecoveries.get(id) === entry) this.cutRecoveries.delete(id);
-      }
-    })();
-    this.cutRecoveries.set(id, entry);
-    return entry.promise;
-  }
-
-  private async recoverRecordCut(id: string, expiredCut: CheckpointReadCut, current: () => boolean): Promise<TraceFieldRecovery | undefined> {
-    if (!current()) return undefined;
-    const cutKey = checkpointReadCutKey(expiredCut);
-    const existingCut = this.cache.readCuts?.[id];
-    if (existingCut && checkpointReadCutKey(existingCut) !== cutKey) {
-      return { cut: existingCut, reader: this.fields };
-    }
-    const recovered = await this.recoverDetail(id, expiredCut, current);
-    if (!recovered || !current()) return undefined;
-    return { cut: recovered.cut, page: recovered.page, reader: this.fields };
-  }
 }

@@ -287,8 +287,17 @@ pub fn read(
     reference: &ContentRef,
     offset: u64,
     max_bytes: u32,
+    cut: Option<&crate::observation::ObservationReadCut>,
 ) -> Result<ContentChunk, ConversationStoreError> {
-    let (bytes, end) = read_bytes(connection, conversation, reference, offset, max_bytes)?;
+    let source = cut.map_or(ReadSource::Current, ReadSource::Published);
+    let (bytes, end) = read_bytes_from(
+        connection,
+        conversation,
+        reference,
+        offset,
+        max_bytes,
+        source,
+    )?;
     #[cfg(any(test, feature = "test-hooks"))]
     SOURCE_WORK.with(|work| {
         let (lookups, encodes) = work.get();
@@ -314,7 +323,14 @@ pub fn read_bytes(
     offset: u64,
     max_bytes: u32,
 ) -> Result<(Vec<u8>, u64), ConversationStoreError> {
-    read_bytes_at_position(connection, conversation, reference, offset, max_bytes, None)
+    read_bytes_from(
+        connection,
+        conversation,
+        reference,
+        offset,
+        max_bytes,
+        ReadSource::Current,
+    )
 }
 
 /// Like `canonical_descriptor_at_position`, this is only for a continuous read
@@ -327,23 +343,30 @@ pub fn canonical_read_bytes_at_position(
     max_bytes: u32,
     position: u64,
 ) -> Result<(Vec<u8>, u64), ConversationStoreError> {
-    read_bytes_at_position(
+    read_bytes_from(
         connection,
         conversation,
         reference,
         offset,
         max_bytes,
-        Some(position),
+        ReadSource::Canonical(position),
     )
 }
 
-fn read_bytes_at_position(
+#[derive(Clone, Copy)]
+enum ReadSource<'a> {
+    Current,
+    Canonical(u64),
+    Published(&'a crate::observation::ObservationReadCut),
+}
+
+fn read_bytes_from(
     connection: &Connection,
     conversation: &ConversationId,
     reference: &ContentRef,
     offset: u64,
     max_bytes: u32,
-    known_position: Option<u64>,
+    source: ReadSource<'_>,
 ) -> Result<(Vec<u8>, u64), ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     LAST_READ_WORK.with(|work| work.set((0, 0)));
@@ -353,11 +376,17 @@ fn read_bytes_at_position(
     if max_bytes == 0 || max_bytes > CONTENT_READ_MAX_BYTES {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    let position = if let Some(position) = known_position {
-        validate_resolved_canonical(&reference.source, position)?;
-        Some(position)
-    } else {
-        validate_source(connection, &reference.source)?
+    let position = match source {
+        ReadSource::Canonical(position) => {
+            validate_resolved_canonical(&reference.source, position)?;
+            Some(position)
+        }
+        ReadSource::Current => validate_source(connection, &reference.source)?,
+        ReadSource::Published(cut) => {
+            let position = validate_source(connection, &reference.source)?;
+            validate_prefix(connection, &reference.source, position, cut)?;
+            position
+        }
     };
     let value = representation_value(
         connection,
@@ -820,35 +849,35 @@ pub fn store_raw_arguments(
     )
 }
 
-pub fn validate_source_cut(
+fn validate_prefix(
     connection: &Connection,
-    conversation: &ConversationId,
-    reference: &ContentRef,
+    source: &Source,
+    position: Option<u64>,
     cut: &crate::observation::ObservationReadCut,
 ) -> Result<(), ConversationStoreError> {
-    if reference.conversation_id != *conversation
-        || cut.read.conversation_id != *conversation
-        || cut.ledger_through != cut.read.ledger_through
-    {
-        return Err(invalid());
-    }
-    super::observation::validate(connection, conversation, cut)?;
-    validate_source(connection, &reference.source)?;
-    let allowed = match &reference.source {
-        Source::CanonicalMessageBlock { locator, .. } => {
-            let position = canonical_position(connection, locator)?;
-            position<=cut.ledger_through && connection.query_row("SELECT (header_journal<=?2 OR conversation_id<>rustx_conversation_row()) AND (transcript_kind IS NULL OR position<=?3) FROM ledger_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",params![position,cut.read.journal,cut.read.transcript],|row|row.get::<_,bool>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.unwrap_or(false)
+    let allowed = match source {
+        Source::CanonicalMessageBlock { .. } => {
+            let position = position.ok_or_else(invalid)?;
+            position <= cut.ledger_through
+                && connection
+                    .query_row(
+                        "SELECT (header_journal<=?2 OR conversation_id<>rustx_conversation_row())
+                   AND (transcript_kind IS NULL OR position<=?3)
+                 FROM ledger_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",
+                        params![position, cut.read.journal, cut.read.transcript],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .optional()
+                    .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
+                    .unwrap_or(false)
         }
-        Source::LivePublicationPrefix { .. } => true,
+        Source::LivePublicationPrefix { .. } => false,
         Source::ConfigurationInstructions { journal_sequence }
         | Source::ConfigurationCatalog { journal_sequence } => {
             *journal_sequence <= cut.read.journal
         }
     };
-    if !allowed {
-        return Err(invalid());
-    }
-    Ok(())
+    allowed.then_some(()).ok_or_else(invalid)
 }
 
 #[cfg(test)]

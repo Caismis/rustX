@@ -42,6 +42,11 @@ export function readEvidence(value:unknown):string {
   return JSON.stringify(value,(_key,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.entries(item).filter(([,value])=>value!==undefined).sort(([left],[right])=>left.localeCompare(right))):item);
 }
 
+function committedDomain(domain: string) {
+  return domain === 'messages' || domain === 'transcript.entries'
+    || /^(trace\.records|journal|messages|context\.occupancy)(\.|$)/.test(domain);
+}
+
 function deliveryFileKey(file: SessionFileReference): string {
   return readEvidence({ ...file, description: file.description ?? null });
 }
@@ -52,6 +57,7 @@ export interface SessionReadPort {
   /** Exact attachment calls; effects still meet the owner's control gate. */
   call<M extends Exclude<MethodName, 'delivery/cancel'>, T extends ResultType>(method: M, params: MethodParams<M>, expected: T): Promise<ResultOf<T>>;
   target(): AttachmentTarget;
+  history(): { session_id: string; node_id: string | null };
   /** The owner's Session epoch; every read is fenced by the one it began in. */
   epoch(): number;
   released(): boolean;
@@ -113,7 +119,9 @@ export class SessionReaders {
     if(typeof recordId!=='string'||!recordId||recordId.length>256)throw new Error('Invalid native Trace selection.');
     if(!owned())throw new Error('Trace inspection viewport was replaced.');
     const selected=this.#traceInspection={epoch:this.#port.epoch(),id:recordId,owned};
-    const {page}=await this.#port.call('session/traceDetail',{target:this.#port.target(),record_id:recordId},'domain_page');
+    const { page, conversation_id } = await this.#port.call('session/traceHistoryDetail',
+      { ...this.#port.history(), record_id: recordId }, 'session_trace_history_detail');
+    if (conversation_id !== this.#port.target().conversation_id) throw Error('Trace conversation changed.');
     if(this.#port.released()||this.#port.serverClosed()||selected.epoch!==this.#port.epoch()||this.#traceInspection!==selected||!owned())throw new Error('Trace inspection viewport was replaced.');
     validateObservationCut(page.read_cut,this.#port.target().conversation_id,null,page.cursor);
     const head=traceInspectionHead(page,recordId);
@@ -221,20 +229,20 @@ export class SessionReaders {
     const epoch=this.#port.epoch(),current=()=>!this.#port.released()&&!this.#port.serverClosed()&&epoch===this.#port.epoch()&&this.#currentTraceInspection()===selected.inspection&&selected.inspection.collection===selected.page;
     const reference=selected.binding.content_ref;
     if(reference.conversation_id!==selected.cut.conversation_id||!current())throw new Error('Original observation content was replaced.');
-    const cache=new ContentCache((ref,at)=>this.readContent(ref,at));
+    const cache=new ContentCache((ref,at)=>this.readContent(ref,at,undefined,selected.cut));
     try{return {...await cache.read(reference,offset,current),representation:reference.representation,end:reference.readable_end,cut:selected.cut};}finally{cache.clear();}
   }
   async readTraceField(selected:SessionReaders['deferredTraceFields'][number],offset:number) {
     const epoch=this.#port.epoch(),target=this.#port.target(),identity=traceFieldKey(selected.source),cut=selected.cut;
-    const current=()=>!this.#port.released()&&!this.#port.serverClosed()&&epoch===this.#port.epoch()&&(!selected.inspection||this.#traceInspection===selected.inspection)&&this.deferredTraceFields.some(field=>traceFieldKey(field.source)===identity&&readEvidence(field.cut)===readEvidence(cut)&&field.inspection===selected.inspection);
+    const current=()=>!this.#port.released()&&!this.#port.serverClosed()&&epoch===this.#port.epoch()&&(!selected.inspection||this.#traceInspection===selected.inspection)&&this.deferredTraceFields.some(field=>field.record===selected.record&&traceFieldKey(field.source)===identity&&field.inspection===selected.inspection);
     if(cut.conversation_id!==target.conversation_id||cut.activation_id!=null||!current())throw new Error('Trace field source was replaced.');
     const source=selected.source;
     if(source.type==='value') {
-      const range=await readTraceFieldWindow(source,cut,offset,async at=>(await this.#port.call('conversation/checkpointValueRead',{target,agent_id:null,cut,domain:source.domain,item_offset:source.item_offset,path:source.path,offset:at,max_bytes:65536},'checkpoint_value_chunk')).chunk,current);
+      const range=await readTraceFieldWindow(source,cut,offset,async at=>(await this.#port.call('session/traceValueRead',{...this.#port.history(),cut,domain:source.domain,item_offset:source.item_offset,path:source.path,offset:at,max_bytes:65536},'checkpoint_value_chunk')).chunk,current);
       return {...range,end:source.encoded_bytes,cut};
     }
     if(source.binding.content_ref.conversation_id!==cut.conversation_id)throw new Error('Trace content source was replaced.');
-    const cache=new ContentCache((reference,at)=>this.readContent(reference,at));
+    const cache=new ContentCache((reference,at)=>this.readContent(reference,at,undefined,cut));
     try {const range=await cache.read(source.binding.content_ref,offset,current);return {...range,end:source.binding.content_ref.readable_end,representation:source.binding.content_ref.representation,cut};}
     finally{cache.clear();}
   }
@@ -245,7 +253,10 @@ export class SessionReaders {
     if(!cut||!Number.isSafeInteger(encodedBytes)||encodedBytes<0||!Number.isSafeInteger(offset)||offset<0||offset>encodedBytes)throw new Error('Invalid native owner identity range.');
     const owned=()=>!this.#port.released()&&epoch===this.#port.epoch()&&(agentId!=null||this.deferredAttemptIdentities.some(field=>attemptIdentitySourceKey(field.source)===identity));
     if(!owned())throw new Error('Native owner identity view was replaced.');
-    const {chunk}=await this.#port.call('conversation/checkpointValueRead',{target,agent_id:agentId??null,cut,domain,item_offset:0,path,offset,max_bytes:65536},'checkpoint_value_chunk');
+    const selection = { cut, domain, item_offset: 0, path, offset, max_bytes: 65_536 };
+    const { chunk } = agentId
+      ? await this.#port.call('conversation/checkpointValueRead', { target, agent_id: agentId, ...selection }, 'checkpoint_value_chunk')
+      : await this.#port.call('session/traceValueRead', { ...this.#port.history(), ...selection }, 'checkpoint_value_chunk');
     if(!owned()||readEvidence(chunk.cut)!==readEvidence(cut)||chunk.domain!==domain||chunk.item_offset!==0||chunk.representation!=='canonical_json_v1'||JSON.stringify(chunk.path)!==JSON.stringify(path)||chunk.offset!==offset||chunk.readable_end!==encodedBytes)throw new Error('Native owner identity evidence changed.');
     if(chunk.bytes_base64.length>87_384||chunk.bytes_base64.length%4!==0||chunk.bytes_base64.length/4*3-(chunk.bytes_base64.endsWith('==')?2:chunk.bytes_base64.endsWith('=')?1:0)>65_536)throw new Error('Encoded native identity exceeds the decoded byte bound.');
     const bytes=Buffer.from(chunk.bytes_base64,'base64'),end=offset+bytes.length;
@@ -253,12 +264,12 @@ export class SessionReaders {
     return {bytes,next:chunk.next_offset??undefined,end:encodedBytes,cut};
   }
   async readJournalField(reference:import('../../../protocol/app-server/v108.ts').JournalFieldRef,offset:number) {
-    const checkpoint=this.#port.checkpoint(),epoch=this.#port.epoch(),target=this.#port.target();
+    const checkpoint=this.#port.checkpoint(),epoch=this.#port.epoch();
     if(!checkpoint || !Number.isSafeInteger(offset)||offset<0 ||offset>reference.encoded_bytes)throw new Error('Invalid deferred native field range.');
     const identity=JSON.stringify(reference);
     if(!this.deferredJournalFields.some(field=>JSON.stringify(field.reference)===identity))throw new Error('Native field view was replaced.');
     const domain=`journal.${reference.sequence}`;
-    const {chunk}=await this.#port.call('conversation/checkpointValueRead',{target,agent_id:null,cut:checkpoint.read_cut,domain,item_offset:0,path:reference.path,offset,max_bytes:65536},'checkpoint_value_chunk');
+    const {chunk}=await this.#port.call('session/traceValueRead',{...this.#port.history(),cut:checkpoint.read_cut,domain,item_offset:0,path:reference.path,offset,max_bytes:65536},'checkpoint_value_chunk');
     if(this.#port.released() ||epoch!==this.#port.epoch() ||!this.deferredJournalFields.some(field=>JSON.stringify(field.reference)===identity) ||readEvidence(chunk.cut)!==readEvidence(checkpoint.read_cut) ||chunk.domain!==domain ||chunk.item_offset!==0 ||chunk.representation!=='canonical_json_v1' ||JSON.stringify(chunk.path)!==JSON.stringify(reference.path) ||chunk.offset!==offset ||chunk.readable_end!==reference.encoded_bytes)throw new Error('Deferred native field evidence changed.');
     if(chunk.bytes_base64.length>87_384 || chunk.bytes_base64.length%4!==0 || chunk.bytes_base64.length/4*3-(chunk.bytes_base64.endsWith('==')?2:chunk.bytes_base64.endsWith('=')?1:0)>65_536)throw new Error('Encoded native range exceeds the decoded byte bound.');
     const bytes=Buffer.from(chunk.bytes_base64,'base64');
@@ -285,12 +296,22 @@ export class SessionReaders {
     beforeCursor?: RuntimeClientTranscriptCursor,
     limit = TRANSCRIPT_PROJECTION_PAGE_LIMIT,
   ): Promise<RuntimeClientTranscriptPage> {
-    const page = await this.#port.call(
-      "session/transcript",
-      { target: this.#port.target(), at: beforeCursor ? { type: 'older', before: beforeCursor } : { type: 'latest' }, limit },
-      "transcript_window",
+    const epoch = this.#port.epoch();
+    const current = () => !this.#port.released() && !this.#port.serverClosed() && this.#port.epoch() === epoch;
+    if (!current()) throw Error('History source unavailable.');
+    const { conversation_id, window } = await this.#port.call(
+      'session/history',
+      { ...this.#port.history(), at: beforeCursor ? { type: 'older', before: beforeCursor } : { type: 'latest' }, limit },
+      'session_history',
     );
-    return page.window.page;
+    if (!current() || conversation_id !== this.#port.target().conversation_id || window.cut.conversation_id !== conversation_id) throw Error('History source changed.');
+    const { entries = [], deferred_entries = [], next_cursor } = window.page;
+    const cursors = [...entries.map(row => row.cursor), ...deferred_entries.map(row => row.offset)];
+    const end = beforeCursor == null ? BigInt(window.cut.transcript) + 1n : BigInt(beforeCursor);
+    if (cursors.length > limit || new Set(cursors).size !== cursors.length
+      || cursors.some(cursor => BigInt(cursor) >= end || BigInt(cursor) > BigInt(window.cut.transcript))
+      || (next_cursor != null && BigInt(next_cursor) >= end)) throw Error('Invalid history page range.');
+    return window.page;
   }
 
   get deliveryAccess(): boolean {
@@ -302,7 +323,7 @@ export class SessionReaders {
     const cut=capturedCut??this.#port.checkpoint()?.read_cut,epoch=this.#port.epoch();
     if(!cut)throw new Error('Load a native checkpoint first.');
     const offset=before==null?0:Number(BigInt(before));if(!Number.isSafeInteger(offset)||offset<0)throw new Error('Native delivery history coordinate is unavailable.');
-    const {page}=await this.#port.call('conversation/checkpointPage',{target:this.#port.target(),agent_id:null,cut,domain:'transcript.entries',offset,limit:32},'checkpoint_page');
+    const {page}=await this.#port.call('session/tracePage',{...this.#port.history(),cut,domain:'transcript.entries',offset,limit:32},'checkpoint_page');
     if(this.#port.released()||epoch!==this.#port.epoch()||readEvidence(page.read_cut)!==readEvidence(cut)||page.domain!=='transcript.entries'||page.items.length>32)throw new Error('Native delivery history cut changed.');
     const descriptors=page.items.flatMap(item=>{const value=messageDescriptor(item.value);return value?[value]:[];});
     if(before==null&&readEvidence(this.#port.checkpoint()!.read_cut)===readEvidence(cut))descriptors.push(...this.#port.state().messageDescriptors??[]);
@@ -321,7 +342,7 @@ export class SessionReaders {
   }
   async deliveryCollection(collection:NonNullable<DeliveryPage['collections']>[number]):Promise<DeliveryPage>{
     const {head,cut}=collection,epoch=this.#port.epoch();if(head.next_offset==null)throw new Error('Delivery collection is complete.');
-    const {page}=await this.#port.call('conversation/checkpointPage',{target:this.#port.target(),agent_id:null,cut,domain:head.domain,offset:head.next_offset,limit:8},'checkpoint_page');
+    const {page}=await this.#port.call('session/tracePage',{...this.#port.history(),cut,domain:head.domain,offset:head.next_offset,limit:8},'checkpoint_page');
     if(this.#port.released()||epoch!==this.#port.epoch())throw new Error('Native delivery view changed.');const next=nativeDeliveryPage(head,page,cut,head.next_offset);
     const result: DeliveryPage = { cut, records: [], collections: [] };
     appendDeliveryHead(result, next, cut.conversation_id);
@@ -331,7 +352,7 @@ export class SessionReaders {
     if(record.file)return record.file;const selected=record.metadata,epoch=this.#port.epoch();
     if(!selected||record.conversationId!==this.#port.target().conversation_id||selected.cut.conversation_id!==record.conversationId)throw new Error('Native delivery metadata source is unavailable.');
     const owned=()=>current()&&!this.#port.released()&&epoch===this.#port.epoch();
-    return readOriginalDeliveryMetadata(selected.item,selected.cut,async offset=>(await this.#port.call('conversation/checkpointValueRead',{target:this.#port.target(),agent_id:null,cut:selected.cut,domain:selected.item.metadata_domain,item_offset:0,path:[],offset,max_bytes:65536},'checkpoint_value_chunk')).chunk,owned);
+    return readOriginalDeliveryMetadata(selected.item,selected.cut,async offset=>(await this.#port.call('session/traceValueRead',{...this.#port.history(),cut:selected.cut,domain:selected.item.metadata_domain,item_offset:0,path:[],offset,max_bytes:65536},'checkpoint_value_chunk')).chunk,owned);
   }
 
   /**
@@ -419,8 +440,8 @@ export class SessionReaders {
     const cut = capturedCut ?? this.#port.checkpoint()?.read_cut, epoch = this.#port.epoch(), target = this.#port.target();
     if (!occupancy?.model_deferred || !domain || !cut || !Number.isSafeInteger(offset) || offset < 0)
       throw new Error('Original context model source unavailable.');
-    const {chunk} = await this.#port.call('conversation/checkpointValueRead', {
-      target, agent_id:null, cut, domain, item_offset:0, path:[], offset, max_bytes:65_536,
+    const {chunk} = await this.#port.call('session/traceValueRead', {
+      ...this.#port.history(), cut, domain, item_offset:0, path:[], offset, max_bytes:65_536,
     }, 'checkpoint_value_chunk');
     if (this.#port.released() || epoch !== this.#port.epoch() || !sameTarget(target,this.#port.target())
       || this.#port.state().context.occupancy?.model_source !== domain || readEvidence(chunk.cut) !== readEvidence(cut)
@@ -438,9 +459,14 @@ export class SessionReaders {
       throw new Error('Original context model range did not advance exactly.');
     return {bytes,next:chunk.next_offset ?? undefined,end:chunk.readable_end,cut};
   }
-  async readContent(content_ref: import('../../../protocol/app-server/v108.ts').ContentRef, offset: number, agentId?: string) {
-    const epoch = this.#port.epoch();
-    const { chunk } = await this.#port.call('conversation/contentRead', { target: this.#port.target(), agent_id: agentId ?? null, content_ref, offset, max_bytes: 65_536 }, 'content_chunk');
+  async readContent(content_ref: import('../../../protocol/app-server/v108.ts').ContentRef, offset: number,
+    agentId?: string, cut = this.#port.checkpoint()?.read_cut) {
+    const epoch = this.#port.epoch(), range = { content_ref, offset, max_bytes: 65_536 };
+    const live = agentId != null || content_ref.source.type === 'live_publication_prefix';
+    if (!live && !cut) throw Error('Original content source is unavailable.');
+    const { chunk } = live
+      ? await this.#port.call('conversation/contentRead', { target: this.#port.target(), agent_id: agentId ?? null, ...range }, 'content_chunk')
+      : await this.#port.call('session/traceContentRead', { ...this.#port.history(), cut: cut!, ...range }, 'content_chunk');
     if (this.#port.released() || epoch !== this.#port.epoch()) throw new Error('Content view was replaced.');
     return chunk;
   }
@@ -515,7 +541,10 @@ export class SessionReaders {
     const selectedCut=from && 'read_cut' in from ? from.read_cut : from;
     const cut=selectedCut??source?.cut??this.#port.checkpoint()?.read_cut,epoch=this.#port.epoch(),target=this.#port.target();
     if(!cut||!owned()||!Number.isSafeInteger(offset)||offset<0||previous&&previous.domain!==domain)throw new Error('Invalid observation page ownership.');
-    const {page}=await this.#port.call('conversation/checkpointPage',{target,agent_id:null,cut,domain,offset,limit},'checkpoint_page');
+    const range = { cut, domain, offset, limit };
+    const { page } = committedDomain(domain)
+      ? await this.#port.call('session/tracePage', { ...this.#port.history(), ...range }, 'checkpoint_page')
+      : await this.#port.call('conversation/checkpointPage', { target, agent_id: null, ...range }, 'checkpoint_page');
     if(this.#port.released()||this.#port.serverClosed()||epoch!==this.#port.epoch()||!owned()||inspection&&this.#currentTraceInspection()!==inspection||page.domain!==domain||page.cursor!==cut.revision||readEvidence(page.read_cut)!==readEvidence(cut)||page.items.length>limit)throw new Error('Observation page was replaced.');
     const selected=this.#currentTraceInspection(),content=selected?.head?.content;
     if(inspection&&selected&&source&&/^messages\..+\.(?:blocks|tools)$/.test(domain)){
@@ -546,7 +575,14 @@ export class SessionReaders {
     if(!Number.isSafeInteger(itemOffset)||itemOffset<0||!page.items.some(item=>item.offset===String(itemOffset)))throw new Error('Invalid selected observation range.');
     const epoch=this.#port.epoch(),target=this.#port.target(),current=()=>!this.#port.released()&&!this.#port.serverClosed()&&epoch===this.#port.epoch()&&owned();
     validateObservationCut(page.read_cut,target.conversation_id,null,page.cursor);
-    const range=await readTraceSelectedWindow({domain:page.domain,item_offset:itemOffset,path},page.read_cut,offset,async at=>(await this.#port.call('conversation/checkpointValueRead',{target,agent_id:null,cut:page.read_cut,domain:page.domain,item_offset:itemOffset,path,offset:at,max_bytes:65536},'checkpoint_value_chunk')).chunk,current,expectedEnd);
+    const field = { domain: page.domain, item_offset: itemOffset, path };
+    const range = await readTraceSelectedWindow(field, page.read_cut, offset, async at => {
+      const params = { cut: page.read_cut, ...field, offset: at, max_bytes: 65_536 };
+      const { chunk } = committedDomain(page.domain)
+        ? await this.#port.call('session/traceValueRead', { ...this.#port.history(), ...params }, 'checkpoint_value_chunk')
+        : await this.#port.call('conversation/checkpointValueRead', { target, agent_id: null, ...params }, 'checkpoint_value_chunk');
+      return chunk;
+    }, current, expectedEnd);
     return {...range,end:range.readable_end};
   }
   async checkpointPage(domain: string, offset=0, previous?: import('../../../protocol/app-server/v108.ts').CheckpointPage) {

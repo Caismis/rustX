@@ -765,26 +765,14 @@ impl SessionCatalog {
         id: &SessionId,
         selected: Option<&SessionNodeId>,
     ) -> Result<super::session_controller::SessionReadAccess, SessionError> {
-        if self.document.deletions.contains_key(id) {
-            return Err(SessionError::DeletingSession {
-                session_id: id.clone(),
-            });
-        }
-        let session =
-            self.document
-                .sessions
-                .get(id)
-                .ok_or_else(|| SessionError::UnknownSession {
-                    session_id: id.clone(),
-                })?;
-        let node_id = selected.unwrap_or(&session.active_node);
-        let node = session
-            .nodes
-            .get(node_id)
-            .ok_or_else(|| SessionError::UnknownNode {
-                session_id: id.clone(),
-                node_id: node_id.clone(),
-            })?;
+        Ok(self.acquire_node_read(id, selected)?.1)
+    }
+    pub(crate) fn acquire_node_read(
+        &self,
+        id: &SessionId,
+        selected: Option<&SessionNodeId>,
+    ) -> Result<(&SessionNode, super::session_controller::SessionReadAccess), SessionError> {
+        let (node, _) = self.selected_lineage(id, selected)?;
         let path = self.database_path(id);
         let allocation_path = self.allocation_path(id, &node.conversation_id);
         let allocation =
@@ -795,35 +783,21 @@ impl SessionCatalog {
             .map_err(|error| SessionError::Catalog {
                 detail: error.to_string(),
             })?;
-        Ok(super::session_controller::SessionReadAccess {
-            conversation_id: node.conversation_id.clone(),
-            database_path: path,
-            allocation: Arc::new(allocation),
-        })
+        Ok((
+            node,
+            super::session_controller::SessionReadAccess {
+                conversation_id: node.conversation_id.clone(),
+                database_path: path,
+                allocation: Arc::new(allocation),
+            },
+        ))
     }
     pub(crate) fn read_origin(
         &self,
         id: &SessionId,
         node_id: &SessionNodeId,
     ) -> Result<super::session_controller::SessionReadOrigin, SessionError> {
-        if self.document.deletions.contains_key(id) {
-            return Err(SessionError::DeletingSession {
-                session_id: id.clone(),
-            });
-        }
-        let node = self
-            .document
-            .sessions
-            .get(id)
-            .ok_or_else(|| SessionError::UnknownSession {
-                session_id: id.clone(),
-            })?
-            .nodes
-            .get(node_id)
-            .ok_or_else(|| SessionError::UnknownNode {
-                session_id: id.clone(),
-                node_id: node_id.clone(),
-            })?;
+        let (node, _) = self.selected_lineage(id, Some(node_id))?;
         let SessionNodeOrigin::Fork {
             source_session,
             source_node,

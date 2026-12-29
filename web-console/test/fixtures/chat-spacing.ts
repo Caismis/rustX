@@ -40,8 +40,8 @@ export function chatSpacingFixture(server: Server, current: RuntimeClientSnapsho
     // available before the richer tool projection.
     call.item.message.content = call.item.message.content.slice(0, 1);
     const tool = call.tool_calls![0];
-    server.handlers.set('conversation/checkpointPage', request => {
-      if (request.method !== 'conversation/checkpointPage' || request.params.domain !== 'messages.message:workflow-work.tools') throw Error('Expected original tool projection');
+    server.handlers.set('session/tracePage', request => {
+      if (request.method !== 'session/tracePage' || request.params.domain !== 'messages.message:workflow-work.tools') throw Error('Expected original tool projection');
       return { type: 'checkpoint_page', page: { read_cut: request.params.cut, cursor: request.params.cut.revision, domain: request.params.domain,
         total: '1', next_offset: null, collections: [], items: [{ offset: '0', identity: tool.call_id!, value: tool, content: [], deferred: false }] } };
     });
@@ -142,8 +142,8 @@ export function chatSpacingFixture(server: Server, current: RuntimeClientSnapsho
       occurrence: { assistant_message_id: tools.identity!, block_index: 0 }, tool_call_id: 'spacing-deferred-bash',
       tool_id: 'tool-bash', result: { status: { type: 'success' }, duration_ms: '1', content: [] } } } });
   }
-  server.handlers.set('conversation/contentRead', request => {
-    if (request.method !== 'conversation/contentRead') throw Error('Expected content read');
+  server.handlers.set('session/traceContentRead', request => {
+    if (request.method !== 'session/traceContentRead') throw Error('Expected content read');
     const offset = request.params.offset, end = Math.min(offset + request.params.max_bytes, body.length);
     return { type: 'content_chunk', chunk: { content_ref, offset, end_offset: end, readable_end: body.length,
       data_base64: btoa(String.fromCharCode(...body.slice(offset, end))), next_offset: end < body.length ? end : null, complete: end === body.length } };

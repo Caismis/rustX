@@ -7,7 +7,7 @@ import type { AppServerClient } from '../../client/app-server';
 
 export { readContentText } from '../../client/content-text';
 import { PagedOriginal, readContentText, TEXT_PAGE } from '../../client/content-text';
-import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
+import { classifyTraceError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
 import { TraceErrorNotice } from '../trajectory/TraceErrorNotice';
 import { OriginalViewer } from './OriginalViewer';
 
@@ -62,7 +62,7 @@ export function SourceContent({ client, target, agentId, bindings, owned, read, 
       }
       if (current()) publish({ identity, body: { identity, references, text } });
     })().catch(error => {
-      if (current() && !isReplacedScopeError(error)) {
+      if (current()) {
         publish({ identity, body: previous?.body, error: rawTraceErrorDetail(error), errorKind: classifyTraceError(error) });
       }
     });

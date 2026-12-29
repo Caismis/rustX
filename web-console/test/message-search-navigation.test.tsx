@@ -26,13 +26,13 @@ it.each([true, false])('lands on an inherited message (loaded %s)', async loaded
   server = new Server();
   server.snapshots.set('A', { ...snapshot(), transcript: { entries: loaded ? [entry] : [] } });
   await server.attached('A');
-  server.handlers.set('session/transcript', () => ({ type: 'transcript_window', window: { ...readingWindow({ entries: [entry] }), target_cursor: '4' } }));
+  server.handlers.set('session/history', () => ({ type: 'session_history', conversation_id: 'conversation-A', window: { ...readingWindow({ entries: [entry] }), target_cursor: '4' } }));
   const open = vi.fn();
   const ui = render(<Reader target={hit} open={open}/>);
   fireEvent.click(ui.getByText('Select'));
   await waitFor(() => expect(open).toHaveBeenCalledWith('A'));
   await waitFor(() => expect(ui.container.querySelector('[data-search-highlight]')?.textContent).toContain('Earlier'));
-  expect(server.requests.filter(row => row.request.method === 'session/transcript')).toHaveLength(loaded ? 0 : 1);
+  expect(server.windowRequests()).toHaveLength(loaded ? 0 : 1);
 });
 
 it('keeps the running attachment while reading and dismissing an inactive branch', async () => {
@@ -83,12 +83,12 @@ it('a newer loaded result supersedes a slow transcript landing', async () => {
   const newer = { ...entry, cursor: '5', item: { ...entry.item, message: { ...entry.item.message, id: 'newer' } } };
   server.snapshots.set('A', { ...snapshot(), transcript: { entries: [newer] } });
   await server.attached('A');
-  server.handlers.set('session/transcript', () => ({ type: 'transcript_window', window: { ...readingWindow({ entries: [entry] }), target_cursor: '4' } }));
-  server.held.add('session/transcript');
+  server.handlers.set('session/history', () => ({ type: 'session_history', conversation_id: 'conversation-A', window: { ...readingWindow({ entries: [entry] }), target_cursor: '4' } }));
+  server.held.add('session/history');
   const open = vi.fn();
   const ui = render(<Reader target={hit} open={open}/>);
   fireEvent.click(ui.getByText('Select'));
-  const pending = await server.waitFor('session/transcript', 1);
+  const pending = await server.waitFor('session/history', 1);
   ui.rerender(<Reader target={{ ...hit, message_id: 'newer', anchor_message_id: 'newer' }} open={open}/>);
   fireEvent.click(ui.getByText('Select'));
   const landed = () => ui.container.querySelector('[data-search-highlight]')?.getAttribute('data-chat-anchor-key');

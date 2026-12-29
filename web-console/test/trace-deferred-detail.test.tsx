@@ -284,12 +284,20 @@ it.each(['terminal refresh','owner terminal refresh','explicit reselect'] as con
  reader.retire();
 });
 
-it.each(['header', 'page', 'value', 'chunk', 'content'] as const)('recovers coherently when read_cut_expired occurs at %s without mixing chunks across cuts', async stage => {
+async function retryFailedDetail(calls: () => number, kind: 'read_cut_expired' | 'stale_attachment') {
+  const alert = await screen.findByRole('alert');
+  expect(alert.getAttribute('data-trace-error-kind')).toBe(kind === 'read_cut_expired' ? kind : 'stale_scope');
+  expect(calls()).toBe(1);
+  fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+}
+
+for (const kind of ['read_cut_expired', 'stale_attachment'] as const) {
+it.each(['header', 'page', 'value', 'chunk', 'content'] as const)(`surfaces ${kind} on %s once and keeps chunks separate on explicit retry`, async stage => {
   const { useSyncExternalStore } = await import('react');
   const { RpcFailure } = await import('../src/client/errors');
   const { traceTool } = await import('./trace-fixture');
   const server = new Server(); servers.push(server);
-  const expiredError = () => new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
+  const sourceError = () => new RpcFailure({ code: -32000, message: kind, data: { kind } });
   const baseCut = checkpoint(snapshot()).read_cut;
   const cut1: CheckpointReadCut = { ...baseCut, revision: '10', through: '10' };
   const cut2: CheckpointReadCut = { ...baseCut, revision: '11', through: '11' };
@@ -323,7 +331,7 @@ it.each(['header', 'page', 'value', 'chunk', 'content'] as const)('recovers cohe
     });
     server.handlers.set('session/traceContentRead', request => {
       if (request.method !== 'session/traceContentRead') throw Error('content');
-      if (request.params.cut.revision === '10' && request.params.offset > 0) throw expiredError();
+      if (request.params.cut.revision === '10' && request.params.offset > 0) throw sourceError();
       const bytes = request.params.cut.revision === '10' ? oldBytes : newBytes;
       const start = request.params.offset, end = Math.min(start + request.params.max_bytes, bytes.length);
       return { type: 'content_chunk', chunk: { content_ref: request.params.content_ref, offset: start, data_base64: btoa(String.fromCharCode(...bytes.slice(start, end))), end_offset: end, readable_end: bytes.length, next_offset: end < bytes.length ? end : null, complete: end === bytes.length } };
@@ -335,6 +343,7 @@ it.each(['header', 'page', 'value', 'chunk', 'content'] as const)('recovers cohe
     }
     render(<View />);
     fireEvent.click(screen.getByRole('tab', { name: 'Payload' }));
+    await retryFailedDetail(() => detailCalls, kind);
     await waitFor(() => expect(document.body.textContent).toContain('NEW_CUT_PREFIX_'));
     expect(document.body.textContent).toContain('🙂_NEW_SUFFIX');
     expect(document.body.textContent).not.toContain('OLD_CUT_PREFIX_');
@@ -355,21 +364,21 @@ it.each(['header', 'page', 'value', 'chunk', 'content'] as const)('recovers cohe
   let detailCalls = 0;
   server.handlers.set('session/traceHistoryDetail', () => {
     detailCalls += 1;
-    if (stage === 'header' && detailCalls === 1) throw expiredError();
+    if (stage === 'header' && detailCalls === 1) throw sourceError();
     const cut = stage === 'header' ? cut2 : detailCalls === 1 ? cut1 : cut2;
     return { type: 'session_trace_history_detail', conversation_id: baseCut.conversation_id, page: descriptor(cut) };
   });
   server.handlers.set('session/tracePage', request => {
     if (request.method !== 'session/tracePage') throw Error('page');
-    if (stage === 'page' && request.params.cut.revision === '10') throw expiredError();
+    if (stage === 'page' && request.params.cut.revision === '10') throw sourceError();
     const src = request.params.cut.revision === '10' ? source1 : source2;
     return { type: 'checkpoint_page', page: src.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
   });
   server.handlers.set('session/traceValueRead', request => {
     if (request.method !== 'session/traceValueRead') throw Error('value');
-    if (stage === 'value' && request.params.cut.revision === '10') throw expiredError();
+    if (stage === 'value' && request.params.cut.revision === '10') throw sourceError();
     if (stage === 'chunk' && request.params.domain.endsWith('.options')) {
-      if (request.params.cut.revision === '10' && request.params.offset > 0) throw expiredError();
+      if (request.params.cut.revision === '10' && request.params.offset > 0) throw sourceError();
       return valueReply(request, request.params.cut.revision === '10' ? chunkOld : chunkNew);
     }
     const src = request.params.cut.revision === '10' ? source1 : source2;
@@ -382,6 +391,7 @@ it.each(['header', 'page', 'value', 'chunk', 'content'] as const)('recovers cohe
   }
   render(<View />);
   fireEvent.click(screen.getByRole('tab', { name: 'Options' }));
+  await retryFailedDetail(() => detailCalls, kind);
   await screen.findByText('"RECOVERED_MODEL"');
   if (stage === 'chunk') {
     expect(document.body.textContent).toContain('NEW_PREFIX_');
@@ -392,12 +402,12 @@ it.each(['header', 'page', 'value', 'chunk', 'content'] as const)('recovers cohe
   expect(detailCalls).toBe(2);
 });
 
-it.each(['header', 'page', 'value'] as const)('child agent recovers coherently from read_cut_expired at %s', async stage => {
+it.each(['header', 'page', 'value'] as const)(`reopens the selected child record only on explicit retry after ${kind} on %s`, async stage => {
   const { useSyncExternalStore } = await import('react');
   const { RpcFailure } = await import('../src/client/errors');
   const server = new Server(); servers.push(server);
   await server.attached('A');
-  const expiredError = () => new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
+  const sourceError = () => new RpcFailure({ code: -32000, message: kind, data: { kind } });
   const baseCut = { ...checkpoint(snapshot('child')).read_cut, activation_id: 'activation-child' };
   const cut1: CheckpointReadCut = { ...baseCut, revision: '20', through: '20' };
   const cut2: CheckpointReadCut = { ...baseCut, revision: '21', through: '21' };
@@ -410,18 +420,18 @@ it.each(['header', 'page', 'value'] as const)('child agent recovers coherently f
   server.handlers.set('agent/trace', request => ({ refreshed: traceRefreshed(request), type: 'trace', page: { read_cut: detailCalls ? cut2 : cut1, records: [row], next_cursor: null } }));
   server.handlers.set('agent/traceDetail', () => {
     detailCalls += 1;
-    if (stage === 'header' && detailCalls === 1) throw expiredError();
+    if (stage === 'header' && detailCalls === 1) throw sourceError();
     return { type: 'domain_page', page: descriptor(stage === 'header' || detailCalls > 1 ? cut2 : cut1) };
   });
   server.handlers.set('conversation/checkpointPage', request => {
     if (request.method !== 'conversation/checkpointPage') throw Error('page');
-    if (stage === 'page' && request.params.cut.revision === '20') throw expiredError();
+    if (stage === 'page' && request.params.cut.revision === '20') throw sourceError();
     const src = request.params.cut.revision === '20' ? src1 : src2;
     return { type: 'checkpoint_page', page: src.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
   });
   server.handlers.set('conversation/checkpointValueRead', request => {
     if (request.method !== 'conversation/checkpointValueRead') throw Error('value');
-    if (stage === 'value' && request.params.cut.revision === '20') throw expiredError();
+    if (stage === 'value' && request.params.cut.revision === '20') throw sourceError();
     const src = request.params.cut.revision === '20' ? src1 : src2;
     return { type: 'checkpoint_value_chunk', chunk: src.original.value(request.params.cut, request.params, request.params.offset, () => true) };
   });
@@ -433,15 +443,17 @@ it.each(['header', 'page', 'value'] as const)('child agent recovers coherently f
   }
   render(<View />);
   fireEvent.click(screen.getByRole('tab', { name: 'Options' }));
+  await retryFailedDetail(() => detailCalls, kind);
   await screen.findByText('"CHILD_RECOVERED"');
   expect(detailCalls).toBe(2);
   child.retire();
 });
 
-it('bounds persistent read_cut_expired retries cleanly, shows localized error, and succeeds after explicit Retry', async () => {
+}
+
+it('shows the localized source error until the user reopens the same record', async () => {
   const { useSyncExternalStore } = await import('react');
   const { RpcFailure } = await import('../src/client/errors');
-  const { MAX_CUT_RECOVERY_ATTEMPTS } = await import('../src/client/trace-content');
   const server = new Server(); servers.push(server);
   const row = record();
   const baseCut = checkpoint(snapshot()).read_cut;
@@ -476,14 +488,14 @@ it('bounds persistent read_cut_expired retries cleanly, shows localized error, a
   expect(alert.getAttribute('data-trace-error-kind')).toBe('read_cut_expired');
   expect(alert.querySelector('span')?.textContent).toBe('This event view expired while the session updated. Retry to load the latest snapshot.');
   expect(alert.querySelector('span')?.textContent).not.toContain('-32000');
-  const detailCountAfterExhaust = server.requests.filter(r => r.request.method === 'session/traceHistoryDetail').length;
-  expect(detailCountAfterExhaust).toBe(1 + MAX_CUT_RECOVERY_ATTEMPTS);
+  const initialReads = server.requests.filter(r => r.request.method === 'session/traceHistoryDetail').length;
+  expect(initialReads).toBe(1);
 
   persistExpire = false;
   fireEvent.click(screen.getByRole('button', { name: /retry/i }));
   await screen.findByText('"AFTER_RETRY_MODEL"');
   expect(screen.queryByRole('alert')).toBeNull();
-  expect(server.requests.filter(r => r.request.method === 'session/traceHistoryDetail').length).toBe(detailCountAfterExhaust + 1);
+  expect(server.requests.filter(r => r.request.method === 'session/traceHistoryDetail').length).toBe(initialReads + 1);
 });
 
 it('drops held late replies across record, tab, and session switches with zero cross-leakage', async () => {
@@ -896,6 +908,12 @@ it('reloads Context continuation when the owning cut or cache epoch changes with
   await waitFor(() => expect(screen.getByTestId('ctx-list').textContent).toBe('INLINE_PREFIX|CONT_CUT_12'));
   expect(screen.getByTestId('ctx-list').textContent).not.toContain('CONT_CUT_9');
   expect(pageCalls).toEqual(['5:1', '9:1', '12:1']);
+
+  const replacement = { ...reader, scope: 'other-conversation', page: vi.fn().mockRejectedValue(new Error('Access revoked')) };
+  ui.rerender(<Harness cache={{ ...cache3, fields: replacement }} />);
+  expect(screen.getByTestId('ctx-list').textContent).toBe('INLINE_PREFIX');
+  await waitFor(() => expect(replacement.page).toHaveBeenCalledOnce());
+  expect(screen.getByTestId('ctx-list').textContent).toBe('INLINE_PREFIX');
 });
 
 it('retries a transient Context capacity error at the same cut without spontaneous retry loops', async () => {

@@ -633,14 +633,10 @@
   {
     "jsonrpc": "2.0",
     "id": "exact-u64",
-    "method": "session/transcript",
+    "method": "session/history",
     "params": {
-      "target": {
-        "session_id": "ses_00000000-0000-7000-8000-000000000001",
-        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
-        "runtime_incarnation": "9007199254740993",
-        "attachment_id": "attachment-fixture"
-      },
+      "session_id": "ses_00000000-0000-7000-8000-000000000001",
+      "node_id": null,
       "at": {
         "type": "older",
         "before": "9007199254740993",
@@ -652,14 +648,10 @@
   {
     "jsonrpc": "2.0",
     "id": "exact-u64",
-    "method": "session/transcript",
+    "method": "session/history",
     "params": {
-      "target": {
-        "session_id": "ses_00000000-0000-7000-8000-000000000001",
-        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
-        "runtime_incarnation": "9007199254740993",
-        "attachment_id": "attachment-fixture"
-      },
+      "session_id": "ses_00000000-0000-7000-8000-000000000001",
+      "node_id": null,
       "at": {
         "type": "message",
         "id": "source-message-fixture",
@@ -716,12 +708,8 @@
     "id": "exact-u64",
     "method": "session/turns",
     "params": {
-      "target": {
-        "session_id": "ses_00000000-0000-7000-8000-000000000001",
-        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
-        "runtime_incarnation": "9007199254740993",
-        "attachment_id": "attachment-fixture"
-      },
+      "session_id": "ses_00000000-0000-7000-8000-000000000001",
+      "node_id": null,
       "offset": 64,
       "limit": 32
     }
@@ -1254,7 +1242,8 @@
     "jsonrpc": "2.0",
     "id": "exact-u64",
     "result": {
-      "type": "transcript_window",
+      "type": "session_history",
+      "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
       "window": {
         "cut": {
           "conversation_id": "conv_00000000-0000-7000-8000-000000000001",

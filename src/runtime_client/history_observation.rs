@@ -3,6 +3,26 @@ use crate::durable::ConversationStore;
 use crate::observation::cut::{CheckpointPageItem, CheckpointReadCut};
 use crate::runtime_client::checkpoint::{CheckpointPage, CheckpointValueChunk};
 
+pub(crate) fn window(
+    store: &dyn ConversationStore,
+    at: &crate::durable::reading::ConversationWindowAt,
+    limit: usize,
+) -> Result<super::snapshot::ConversationWindow, crate::durable::ConversationStoreError> {
+    let read = store.read_window_headers(
+        at,
+        limit.min(crate::observation::bounded::CHECKPOINT_PAGE_ITEMS),
+    )?;
+    let mut page = crate::observation::transcript::transcript_header_view(read.page);
+    super::response::decorate_window(store, &mut page, read.cut.read.journal)?;
+    Ok(super::snapshot::ConversationWindow {
+        cut: read.cut.read,
+        page,
+        newer_cursor: read.newer_cursor.map(Into::into),
+        target: read.target,
+        target_cursor: read.target_cursor.map(Into::into),
+    })
+}
+
 fn locator(
     value: &str,
 ) -> Result<crate::observation::content::CanonicalContentLocator, RuntimeClientError> {
@@ -388,14 +408,13 @@ pub(crate) fn value_read(
         }
         return super::response::identity_read(store, cut, domain, cursor, item_offset, range);
     }
-    if let Some((sequence, selected)) = super::trace_observation::selection(domain) {
-        return super::trace_observation::field_read(
+    if domain.starts_with("trace.records.") {
+        return super::trace_observation::record_value(
             store,
             cut,
             domain,
-            sequence,
-            &selected,
-            (item_offset, path),
+            item_offset,
+            path,
             range,
         );
     }

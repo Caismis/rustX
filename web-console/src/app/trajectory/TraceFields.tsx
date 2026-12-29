@@ -3,11 +3,11 @@ import { useReadSnapshot } from '../useReadSnapshot';
 import type { CheckpointReadCut, TraceFieldSource } from '../../../../protocol/app-server/v108';
 import { traceFieldKey } from '../../../../protocol/app-server/trace-identity';
 import { PagedOriginal } from '../../client/content-text';
-import { readTraceValue, runWithCutRecovery } from '../../client/trace-content';
+import { readTraceValue } from '../../client/trace-content';
 import { OriginalViewer } from '../agent/OriginalViewer';
 import { type TraceValueSelector, type TraceValueField } from '../../../../protocol/app-server/trace-field';
 import type { TraceFieldReader } from '../../client/trace';
-import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
+import { classifyTraceError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
 import { SourceContent } from '../agent/SourceContent';
 import { useTranslation } from '../../locale/react';
 import { TraceErrorNotice } from './TraceErrorNotice';
@@ -21,11 +21,7 @@ function TraceField({ field, cut, reader, owned, onRetry }: { field: TraceFieldS
   const key = JSON.stringify(cut), stableCut = useMemo(() => cut, [key]);
   const read = useCallback(
     (reference: Parameters<TraceFieldReader['content']>[1], offset: number, current: () => boolean) =>
-      runWithCutRecovery(
-        { cut: stableCut!, reader: reader! },
-        current,
-        ({ cut: activeCut, reader: activeReader }) => activeReader.content(activeCut, reference, offset, current),
-      ).then(({ result }) => result),
+      reader!.content(stableCut!, reference, offset, current),
     [reader, stableCut],
   );
   return field.type === 'content'
@@ -40,14 +36,10 @@ export function TraceValue({ field, cut, reader, owned, onRetry }: { field: Trac
   const loaded = useReadSnapshot<{ text?: string; source?: PagedOriginal; error?: string; errorKind?: TraceReadErrorKind }>((signal, publish) => {
     if (!reader || !cut) return;
     const current = () => !signal.aborted && latest.current === identity && latestOwned.current();
-    void runWithCutRecovery(
-      { cut, reader },
-      current,
-      ({ cut: activeCut, reader: activeReader }) => readTraceValue(activeReader, activeCut, field, current),
-    ).then(({ result: { text } }) => {
+    void readTraceValue(reader, cut, field, current).then(({ text }) => {
       if (current()) publish({ text });
     }, error => {
-      if (!current() || isReplacedScopeError(error)) return;
+      if (!current()) return;
       publish(error instanceof PagedOriginal
         ? { source: error }
         : { error: rawTraceErrorDetail(error), errorKind: classifyTraceError(error) });

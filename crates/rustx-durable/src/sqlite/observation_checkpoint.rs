@@ -14,6 +14,9 @@ pub fn read(
     limit: usize,
 ) -> Result<CheckpointHead, ConversationStoreError> {
     let validated = super::observation::ValidatedCut::new(transaction, conversation, cut)?;
+    if cut.read.mutation_revision != validated.actual().read.mutation_revision {
+        return Err(ConversationStoreError::ObservationCutExpired);
+    }
     let (headers, mut row_proofs) =
         super::observation::transcript_validated(&validated, limit, response_owner)?;
     let mut transcript = crate::observation::transcript::transcript_header_view(headers);

@@ -20,7 +20,9 @@ it.each(['initial','gesture','child'] as const)('%s history retains deferred pos
  server.snapshots.set('A', live); await server.attached('A');
  const historical = readingWindow(page(70));
  let pages=0;
- server.handlers.set(mode === 'child' ? 'agent/transcript' : 'session/transcript', () => ({ type: 'transcript_window', window: ++pages===1 ? {...historical,page:{...historical.page,next_cursor:'69'}} : readingWindow(page(38)) }));
+ const nextWindow = () => ++pages === 1 ? {...historical,page:{...historical.page,next_cursor:'69'}} : readingWindow(page(38));
+ if (mode === 'child') server.handlers.set('agent/transcript', () => ({type:'transcript_window',window:nextWindow()}));
+ else server.handlers.set('session/history', () => ({type:'session_history',conversation_id:live.conversation_id,window:nextWindow()}));
  if (mode === 'child') {
   reader = new AgentReading(server.client, server.target('A'), 'worker', live.conversation_id, () => true);
   reader.observe(live); await reader.loadInitial();

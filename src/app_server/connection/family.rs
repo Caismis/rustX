@@ -51,8 +51,6 @@ impl Family<'_> {
             | Method::TraceLocateTool { target, .. }
             | Method::TraceLocateWorkflow { target, .. }
             | Method::AgentTraceLocateWorkflow { target, .. }
-            | Method::Transcript { target, .. }
-            | Method::ConversationTurns { target, .. }
             | Method::Goal { target, .. }
             | Method::SupervisedJobs { target, .. }
             | Method::JobOutput { target, .. }
@@ -162,6 +160,7 @@ impl Family<'_> {
             | Method::SessionDelete { .. }
             | Method::SessionRecoverDeletion { .. } => Family::Catalog,
             Method::SessionHistory { .. }
+            | Method::ConversationTurns { .. }
             | Method::SessionMessageBoundary { .. }
             | Method::SessionMessageVersions { .. }
             | Method::SessionNodeOriginHistory { .. }

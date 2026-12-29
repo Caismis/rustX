@@ -1,5 +1,5 @@
-use crate::durable::observation::EnvelopeNativeObservation;
 use super::*;
+use crate::durable::observation::EnvelopeNativeObservation;
 use crate::runtime_client::host::{ClientInner, commit_display};
 
 use crate::runtime_client::checkpoint::{CheckpointPage, RuntimeClientCheckpoint};
@@ -21,7 +21,8 @@ async fn completed_trace_fixture() -> (HostFixture, RuntimeClientCheckpoint, Che
         settled.as_mut().enable();
         fixture
             .runtime
-            .submit_inbound(submit_content(&original)).await
+            .submit_inbound(submit_content(&original))
+            .await
             .unwrap();
         tokio::time::timeout(STREAM_LIVENESS_GUARD, settled)
             .await
@@ -71,7 +72,9 @@ fn original_content_reference(
         })
         .expect("advertised original canonical content reader")
         .content_ref
-        .clone()).as_ref().clone()
+        .clone())
+    .as_ref()
+    .clone()
 }
 
 fn assert_original_content(
@@ -178,7 +181,7 @@ async fn deferred_trace_detail_and_content_keep_original_cut_across_native_commi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn admitted_detail_does_not_bypass_a_later_pending_mutation_epoch() {
+async fn admitted_detail_preserves_the_original_after_pending_mutation() {
     let (fixture, checkpoint, original_page, original) = completed_trace_fixture().await;
     let reference = original_content_reference(&checkpoint, &original);
     let inner = Arc::clone(&fixture.host.inner);
@@ -193,7 +196,8 @@ async fn admitted_detail_does_not_bypass_a_later_pending_mutation_epoch() {
         settled.as_mut().enable();
         fixture
             .runtime
-            .submit_inbound(submit_content("later native pending mutation")).await
+            .submit_inbound(submit_content("later native pending mutation"))
+            .await
             .unwrap();
         tokio::time::timeout(STREAM_LIVENESS_GUARD, settled)
             .await
@@ -218,10 +222,7 @@ async fn admitted_detail_does_not_bypass_a_later_pending_mutation_epoch() {
                 .mutation_revision
     );
     release.send(()).unwrap();
-    assert_eq!(
-        pending.await.unwrap().unwrap_err(),
-        RuntimeClientError::ReadCutExpired
-    );
+    assert_eq!(pending.await.unwrap().unwrap(), original_page);
     let fresh = inner
         .checkpoint_page(&current.read_cut, &original_page.domain, 0, 32)
         .unwrap();
@@ -326,10 +327,18 @@ mod scale {
                 Err(RuntimeClientError::ReadCutExpired)
             ));
         }
-        assert!(matches!(
-            inner.checkpoint_page(&original_page.read_cut, &original_page.domain, 0, 32),
-            Err(RuntimeClientError::ReadCutExpired)
-        ));
+        assert_eq!(
+            inner
+                .checkpoint_page(&original_page.read_cut, &original_page.domain, 0, 32)
+                .unwrap(),
+            original_page
+        );
+        assert_eq!(
+            inner
+                .checkpoint_page(&original_page.read_cut, "inbound.pending", 0, 32)
+                .unwrap_err(),
+            RuntimeClientError::ReadCutExpired
+        );
         release.send(()).unwrap();
         assert_eq!(pending.await.unwrap().unwrap(), original_page);
         assert_original_content(&inner, &reference, &original);
@@ -374,7 +383,10 @@ async fn trace_only_page_fault_defers_to_explicit_reads_and_same_cut_retry_succe
     };
     let checkpoint = inner.checkpoint().unwrap();
     assert_eq!(checkpoint.read_cut.source_cut, before.source_cut);
-    assert_eq!(checkpoint.snapshot.trace.records, [] as [crate::observation::trace::TraceRecord; 0]);
+    assert_eq!(
+        checkpoint.snapshot.trace.records,
+        [] as [crate::observation::trace::TraceRecord; 0]
+    );
     let frontier = checkpoint
         .collections
         .iter()
@@ -404,13 +416,17 @@ async fn trace_only_page_fault_defers_to_explicit_reads_and_same_cut_retry_succe
     );
     fault.repair();
     let repaired = inner.checkpoint().unwrap();
-    let RuntimeClientResult::TracePage { page, .. } = inner.trace_page(None, 32, Vec::new()).unwrap()
+    let RuntimeClientResult::TracePage { page, .. } =
+        inner.trace_page(None, 32, Vec::new()).unwrap()
     else {
         panic!("same-cut explicit retry");
     };
     assert_eq!(repaired.read_cut.source_cut, before.source_cut);
     assert_eq!(page.read_cut.as_ref(), Some(&repaired.read_cut));
-    assert_ne!(page.records, [] as [crate::observation::trace::types::TraceRecord; 0]);
+    assert_ne!(
+        page.records,
+        [] as [crate::observation::trace::types::TraceRecord; 0]
+    );
     fixture.runtime.shutdown().await.unwrap();
     inner.drain_projection().await.unwrap();
 }

@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
 import type { InspectableDisplayItem, TrajectoryFacet } from './layout';
-import { readTraceSource, readWorkflowNodeBody, runWithCutRecovery } from '../../client/trace-content';
+import { readTraceSource, readWorkflowNodeBody } from '../../client/trace-content';
 import { traceReaderIdentity, type TraceFieldReader } from '../../client/trace';
-import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
+import { classifyTraceError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
 
 export function useWorkflowNodeContent(item: InspectableDisplayItem, facet: TrajectoryFacet) {
   const [retryCount, setRetryCount] = useState(0);
@@ -28,25 +28,22 @@ export function useWorkflowNodeContent(item: InspectableDisplayItem, facet: Traj
   }>((signal, publish, previous) => {
     if (!source || !node) return;
     const current = () => !signal.aborted && latest.current.identity === identity && latest.current.reader === source.reader;
-    void runWithCutRecovery(
-      { cut: source.cut, reader: source.reader },
-      current,
-      async ({ cut, reader }) => {
-        const entries = await Promise.all(
-          fields
-            .filter(([, field]) => field != null)
-            .map(async ([key, field]) => {
-              const read = key === 'definition' ? readTraceSource : readWorkflowNodeBody;
-              return [key, await read(reader, cut, field!, current)] as const;
-            }),
-        );
-        return Object.fromEntries(entries);
-      },
-      source.root.id,
-    ).then(({ result: values }) => {
+    const { cut, reader } = source;
+    const load = async () => {
+      const entries = await Promise.all(
+        fields
+          .filter(([, field]) => field != null)
+          .map(async ([key, field]) => {
+            const read = key === 'definition' ? readTraceSource : readWorkflowNodeBody;
+            return [key, await read(reader, cut, field!, current)] as const;
+          }),
+      );
+      return Object.fromEntries(entries);
+    };
+    void load().then(values => {
       if (current()) publish({ identity, owner, reader: source.reader, values });
     }).catch(error => {
-      if (current() && !isReplacedScopeError(error)) {
+      if (current()) {
         publish({
           identity,
           owner,

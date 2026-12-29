@@ -33,7 +33,7 @@ for (const width of [1440, 390]) test(`opening Chat preserves history through it
   await page.goto(`${fixture}&opening-history`);
   await page.evaluate(() => {
     const f = (window as any).startupFixture;
-    f.allow('session/summary'); f.resumeCatalog(); f.hold('session/checkpoint'); f.hold('session/transcript');
+    f.allow('session/summary'); f.resumeCatalog(); f.hold('session/checkpoint');
   });
   await page.locator('button[data-session-id=A]').click();
   const first = page.getByText(/^Saved message 0:/);
@@ -67,7 +67,7 @@ for (const width of [1440, 390]) test(`opening Chat preserves history through it
   expect(await rowTop()).toBe(previewTop);
   await expect(port.locator('[data-chat-anchor-key]')).toHaveCount(20);
   await expect(port).not.toHaveAttribute('data-history-removed', 'true');
-  expect(await page.evaluate(() => (window as any).startupFixture.requests().filter((request: any) => request.method === 'session/transcript'))).toEqual([]);
+  expect(await page.evaluate(() => (window as any).startupFixture.requests().filter((request: any) => request.method === 'session/history' && request.params.at.type !== 'latest'))).toEqual([]);
   expect(await port.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBe(0);
   await expect(page.locator('[data-chat-latest]')).toHaveCount(0);
   await page.screenshot({ path: `/tmp/rustx-chat-opening-${width}.png` });

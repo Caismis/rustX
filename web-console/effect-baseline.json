@@ -270,10 +270,6 @@
       {
         "owner": "NativeTurnDeliveries",
         "hash": "ce12132e2512"
-      },
-      {
-        "owner": "NativeTurnDeliveries",
-        "hash": "2a0908b2897c"
       }
     ],
     "src/app/agent/TurnNavigator.tsx": [
@@ -284,10 +280,6 @@
       {
         "owner": "TurnNavigator",
         "hash": "421cb257ae65"
-      },
-      {
-        "owner": "TurnNavigation",
-        "hash": "9f3140bd5bce"
       },
       {
         "owner": "TurnRail",

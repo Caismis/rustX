@@ -90,20 +90,17 @@ impl SessionController {
     pub async fn read_session(&self, id: &SessionId) -> Result<SessionSnapshot, SessionError> {
         self.catalog.lock().await.snapshot(id)
     }
-    pub(crate) async fn read_history(
+    pub(crate) async fn read_history<T: Send + 'static>(
         &self,
         id: &SessionId,
-        node: Option<&SessionNodeId>,
-        at: crate::durable::reading::ConversationWindowAt,
-        limit: usize,
-    ) -> Result<
-        (
-            crate::runtime::identity::ConversationId,
-            crate::runtime_client::snapshot::ConversationWindow,
-        ),
-        SessionError,
-    > {
-        let access = self.acquire_read(id, node).await?;
+        node: &SessionNodeId,
+        read: impl FnOnce(
+            &crate::durable::SqliteConversationStore,
+        ) -> Result<T, crate::durable::ConversationStoreError>
+        + Send
+        + 'static,
+    ) -> Result<(crate::runtime::identity::ConversationId, T), SessionError> {
+        let access = self.acquire_read(id, Some(node)).await?;
         tokio::task::spawn_blocking(move || {
             let store = crate::durable::SqliteConversationStore::open_existing(
                 access.conversation_id.clone(),
@@ -111,34 +108,9 @@ impl SessionController {
             )
             .map_err(SessionError::Store)?
             .with_lifecycle(access.allocation);
-            let read = store
-                .read_window_headers(&at, limit.min(32))
-                .map_err(SessionError::Store)?;
-            let mut page = crate::observation::transcript::transcript_header_view(read.page);
-            crate::runtime_client::response::decorate_window(
-                &store,
-                &mut page,
-                read.cut.read.journal,
-            )
-            .map_err(SessionError::Store)?;
-            if !read
-                .cut
-                .read
-                .reconstructible_from(&store.conversation_read_cut().map_err(SessionError::Store)?)
-            {
-                return Err(SessionError::Catalog {
-                    detail: "History changed during read".into(),
-                });
-            }
             Ok((
                 access.conversation_id,
-                crate::runtime_client::snapshot::ConversationWindow {
-                    cut: read.cut.read,
-                    page,
-                    newer_cursor: read.newer_cursor.map(Into::into),
-                    target: read.target,
-                    target_cursor: read.target_cursor.map(Into::into),
-                },
+                read(&store).map_err(SessionError::Store)?,
             ))
         })
         .await
@@ -212,6 +184,16 @@ impl SessionController {
             detail: error.to_string(),
         })?
     }
+    pub(crate) async fn history_target(
+        &self,
+        id: &SessionId,
+        node: Option<&SessionNodeId>,
+    ) -> Result<(SessionNodeId, crate::runtime::identity::ConversationId), SessionError> {
+        let catalog = self.catalog.lock().await;
+        let (node, _) = catalog.selected_lineage(id, node)?;
+        Ok((node.id.clone(), node.conversation_id.clone()))
+    }
+
     pub(crate) async fn read_trace_observation<T: Send + 'static>(
         &self,
         id: &SessionId,
@@ -228,12 +210,17 @@ impl SessionController {
         ),
         SessionError,
     > {
-        let selected = self.catalog.lock().await.lineage(id, node)?.0;
-        let access = self.acquire_read(id, Some(&selected.id)).await?;
-        let lineage_request = if selected.parent.is_some() {
-            self.lineage_request(id, &selected.id).await
-        } else {
-            None
+        let (access, inherited) = {
+            let catalog = self.catalog.lock().await;
+            let (selected, access) = catalog.acquire_node_read(id, node)?;
+            (
+                access,
+                selected.parent.as_ref().map(|_| selected.id.clone()),
+            )
+        };
+        let lineage_request = match inherited {
+            Some(node) => self.lineage_request(id, &node).await,
+            None => None,
         };
         #[cfg(test)]
         let gate = self.trace_observation_read_gate.lock().unwrap().clone();

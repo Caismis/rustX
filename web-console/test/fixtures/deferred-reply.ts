@@ -24,8 +24,8 @@ export function deferredReplyFixture(server: Server, snapshot: RuntimeClientSnap
     return cut;
   };
   server.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: currentCheckpoint() }));
-  server.handlers.set('conversation/contentRead', request => {
-    if (request.method !== 'conversation/contentRead') throw Error('Expected original content read');
+  server.handlers.set('session/traceContentRead', request => {
+    if (request.method !== 'session/traceContentRead') throw Error('Expected original content read');
     const ref = request.params.content_ref, bytes = values[messageSource(ref.source)!.block_index];
     if (JSON.stringify(ref) !== JSON.stringify(refs[messageSource(ref.source)!.block_index])) throw Error('Unexpected content reference');
     const offset = request.params.offset, end = Math.min(offset + request.params.max_bytes, bytes.length);
@@ -47,7 +47,7 @@ export function deferredReplyFixture(server: Server, snapshot: RuntimeClientSnap
         event: { type: 'checkpoint_advanced', transition: 'fixture-settlement', checkpoint: currentCheckpoint() } } });
     },
     refresh: () => server.client.refresh('A'),
-    reads: () => server.requests.filter(row => row.request.method === 'conversation/contentRead').length,
+    reads: () => server.requests.filter(row => row.request.method === 'session/traceContentRead').length,
   };
 }
 

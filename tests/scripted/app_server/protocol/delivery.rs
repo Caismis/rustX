@@ -547,13 +547,13 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
         let Some(Response::Failure(denied)) = browser.handle_json(&forged.to_string()).await else { panic!("ordinary file bypass succeeded") };
         assert_eq!(denied.error.code, -32601);
         assert!(product_host.open(FILE_BROWSER_TOKEN).await.is_err(), "normal transport credential cannot authenticate private file seam");
-        let MethodResult::TranscriptWindow { window } = call(&browser, 4120, Method::Transcript {
-            target: target.clone(), at: crate::durable::reading::ConversationWindowAt::Latest, limit: 1,
+        let MethodResult::SessionHistory { window, .. } = call(&browser, 4120, Method::SessionHistory {
+            session_id: target.session_id.clone(), node_id: None, at: crate::durable::reading::ConversationWindowAt::Latest, limit: 1,
         }).await else { panic!() };
-        let MethodResult::TranscriptWindow { window: older } = call(&browser, 4121, Method::Transcript {
-            target: target.clone(), at: crate::durable::reading::ConversationWindowAt::Older { cut: None,
+        let MethodResult::SessionHistory { window: older, .. } = call(&browser, 4121, Method::SessionHistory {
+            session_id: target.session_id.clone(), node_id: None, at: crate::durable::reading::ConversationWindowAt::Older { cut: None,
                 before: window.page.entries[0].cursor.into(),
-            }, limit: 64,
+            }, limit: 32,
         }).await else { panic!() };
         let older_reference = older.page.content.iter().find(|binding| matches!(&binding.content_ref.source,
             crate::observation::content::ContentSource::CanonicalMessageBlock {
@@ -1131,11 +1131,12 @@ async fn delivery_response_boundary(
     connection: &AppServerConnection,
     target: &AttachmentTarget,
 ) -> crate::observation::turn::CompletedResponseView {
-    let MethodResult::TranscriptWindow { window } = call(
+    let MethodResult::SessionHistory { window, .. } = call(
         connection,
         45_001,
-        Method::Transcript {
-            target: target.clone(),
+        Method::SessionHistory {
+            session_id: target.session_id.clone(),
+            node_id: None,
             at: crate::durable::reading::ConversationWindowAt::Latest,
             limit: 32,
         },

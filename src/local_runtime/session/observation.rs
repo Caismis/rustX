@@ -158,27 +158,12 @@ impl SessionCatalog {
             .collect()
     }
 
-    fn observation_node(
-        &self,
-        session_id: &SessionId,
-        node_id: &SessionNodeId,
-    ) -> Result<&super::SessionNode, SessionError> {
-        self.snapshot(session_id)?;
-        self.document
-            .sessions
-            .get(session_id)
-            .and_then(|session| session.nodes.get(node_id))
-            .ok_or_else(|| SessionError::UnknownNode {
-                session_id: session_id.clone(),
-                node_id: node_id.clone(),
-            })
-    }
     pub(crate) fn observe_node(
         &self,
         session_id: &SessionId,
         node_id: &SessionNodeId,
     ) -> Result<SessionNodeObservation, SessionError> {
-        let node = self.observation_node(session_id, node_id)?;
+        let (node, _) = self.selected_lineage(session_id, Some(node_id))?;
         let origin = match &node.origin {
             SessionNodeOrigin::New => SessionNodeOriginObservation::New,
             SessionNodeOrigin::ProjectionFork {
@@ -265,7 +250,7 @@ impl SessionCatalog {
         {
             return Err(invalid());
         }
-        let node = self.observation_node(&reference.session_id, &reference.node_id)?;
+        let (node, _) = self.selected_lineage(&reference.session_id, Some(&reference.node_id))?;
         let SessionNodeOrigin::Fork { source_message, .. } = &node.origin else {
             return Err(invalid());
         };

@@ -116,10 +116,6 @@ export function isOfflineTraceError(error: unknown): boolean {
   return classifyTraceError(error) === 'offline';
 }
 
-export function isReplacedScopeError(error: unknown): boolean {
-  return classifyTraceError(error) === 'stale_scope';
-}
-
 export function rawTraceErrorDetail(error: unknown): string | undefined {
   if (error == null) return undefined;
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : String(error);

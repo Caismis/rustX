@@ -215,7 +215,7 @@ impl CheckpointSeed {
             trace_total,
             ..
         } = cut
-            .read_checkpoint(store)
+            .read_checkpoint(store, &|| false)
             .map_err(RuntimeClientError::observation_store_error)?;
         let mut seed = self.clone();
         let mut frontier = super::trace::checkpoint_frontier(trace_total, 0, None);

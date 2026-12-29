@@ -682,7 +682,13 @@ fn t09_t12_pending_edits_never_alias_immutable_canonical_content() {
         panic!("pending edit committed")
     };
     assert_eq!(mutation_cut, store.observation_read_cut().unwrap().read);
-    assert!(store.transcript_header_page(&before, None, 32).is_err());
+    assert_eq!(
+        store
+            .transcript_header_page(&before, None, 32)
+            .unwrap()
+            .headers,
+        transcript.headers
+    );
     assert!(
         store
             .pending_value_read(&before.read, accepted.sequence.get(), 0, 1)
@@ -1611,11 +1617,7 @@ fn t08_t12_t19_binary_canonical_artifact_ranges_are_frozen_owned_and_restartable
     let mut oldcut = oldcut;
     oldcut.ledger_through = 0;
     oldcut.read.ledger_through = 0;
-    assert!(
-        store
-            .validate_content_source_cut(&reference, &oldcut)
-            .is_err()
-    );
+    assert!(store.content_read_at(&reference, &oldcut, 0, 1).is_err());
     let mut captured = store
         .read_lineage_cut(store.load_head().unwrap().revision)
         .unwrap();

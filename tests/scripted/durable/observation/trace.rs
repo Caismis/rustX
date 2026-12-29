@@ -463,7 +463,8 @@ fn t08_t12_t14_t19_headless_request_keeps_real_giant_owner_fields_without_native
         .started
         .sequence;
     let native = store.observation_read_cut().unwrap();
-    let cut = crate::runtime_client::trace_observation::history_store_cut(&store).unwrap();
+    let cut =
+        crate::observation::cut::CheckpointReadCut::history(store.observation_read_cut().unwrap());
     let query = |kinds| TraceFactQuery {
         scope: TraceFactScope::All,
         kinds,
@@ -824,14 +825,14 @@ fn t08_t14_t15_t19_trace_headers_are_bounded_and_scalar_ranges_read_frozen_value
     let (rows, bytes) = SqliteConversationStore::trace_read_work();
     assert!(rows <= 4);
     assert!(bytes <= 4 * 16_384);
-    let client_cut = crate::runtime_client::trace_observation::history_store_cut(&store).unwrap();
-    let chunk = crate::runtime_client::trace_observation::field_read(
+    let client_cut =
+        crate::observation::cut::CheckpointReadCut::history(store.observation_read_cut().unwrap());
+    let chunk = crate::runtime_client::trace_observation::history_value_read(
         &store,
         &client_cut,
         &format!("trace.records.{start}.detail.request.model"),
-        start,
-        &["model".into()],
-        (0, &[]),
+        0,
+        &[],
         (0, 3),
     )
     .unwrap();
@@ -1281,7 +1282,7 @@ fn t08_t14_t15_t19_request_acceptance_uses_frozen_provisional_identity() {
 }
 
 #[test]
-fn t08_t12_t19_pending_adoption_expires_full_cut_but_preserves_indexed_original_start() {
+fn t08_t12_t19_pending_adoption_expires_queue_reads_but_preserves_indexed_original_start() {
     use crate::durable::observation::{TraceFactKind, TraceFactQuery, TraceFactScope};
     use crate::durable::presentation::{FactQuery, FactScope};
 
@@ -1343,8 +1344,18 @@ fn t08_t12_t19_pending_adoption_expires_full_cut_but_preserves_indexed_original_
     );
     assert_eq!(fresh.read.pending_total, 0);
     assert_eq!(fresh.ledger_through, captured.ledger_through + 1);
+    assert_eq!(
+        reader
+            .observation_trace_facts(&captured, &trace_query)
+            .unwrap(),
+        first
+    );
     assert!(matches!(
-        reader.observation_trace_facts(&captured, &trace_query),
+        reader.pending_header_page(
+            &captured.read,
+            crate::durable::observation::PendingPosition::AfterSequence(0),
+            1
+        ),
         Err(ConversationStoreError::ObservationCutExpired)
     ));
     let after = reader.read_presentation_events(&original_query).unwrap();

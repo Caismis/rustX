@@ -185,7 +185,12 @@ export class Server {
   }
   claims(socket = this.socket) { return [...(this.targets.get(socket)?.values() ?? [])]; }
   async connect() { await this.client.connect(endpoint, TOKEN); }
-  async attached(...ids: string[]) { await this.connect(); for (const id of ids) await this.client.attach(id); }
+  private initialWindows = 0;
+  async attached(...ids: string[]) {
+    await this.connect();
+    for (const id of ids) await this.client.attach(id);
+    this.initialWindows += this.windowRequests().length;
+  }
   holdCallbackReplies=false;
   private callbackRequests=new Map<import('../../protocol/app-server/v108').AppServerRequestId,{sessionId:string;header:import('../../protocol/app-server/v108').RuntimeClientInteractionHeader;thread:string}>();
   private settleReply(reply:ClientReply,socket:FakeSocket) {
@@ -200,6 +205,13 @@ export class Server {
   async waitForReply(count=1):Promise<ClientReply> {
     while(this.replies.length<count)await new Promise<void>(resolve=>this.replyWaiters.push(resolve));
     return this.replies[count-1]!;
+  }
+  windowRequests() {
+    return this.requests.filter(row => row.request.method === 'session/history' && row.request.params.at.type !== 'latest').slice(this.initialWindows);
+  }
+  async waitForWindow(count = this.windowRequests().length + 1) {
+    while (this.windowRequests().length < count) await this.waitFor('session/history');
+    return this.windowRequests()[count - 1]!.request;
   }
   waitFor(method: Request['method'], count = this.requests.filter(item => item.request.method === method).length + 1): Promise<Request> {
     const existing = this.requests.filter(item => item.request.method === method)[count - 1];

@@ -130,8 +130,8 @@ it("T19 bounded binary content remains exact bytes with an explicit Base64 view"
   };
   Object.defineProperty(h.session, "deferredContent", { get: () => [{ path: ["binary"], content_ref: ref, deferred: true }] });
   const observing = h.dispatcher.submit("/content 1");
-  const read = await nextRequest(h, "conversation/contentRead");
-  assert.deepEqual(paramsOf(read, "conversation/contentRead"), { target: h.target, agent_id: null, content_ref: ref, offset: 0, max_bytes: 65_536 });
+  const read = await nextRequest(h, "session/traceContentRead");
+  assert.deepEqual(paramsOf(read, "session/traceContentRead"), { session_id: h.target.session_id, node_id: h.session.nodeId ?? null, cut: h.session.checkpoint!.read_cut, content_ref: ref, offset: 0, max_bytes: 65_536 });
   const bytes = Buffer.from([255, 0, 195]);
   h.transport.respond(read.id, { type: "content_chunk", chunk: {
     content_ref: ref, offset: 0, data_base64: bytes.toString("base64"), end_offset: 3,

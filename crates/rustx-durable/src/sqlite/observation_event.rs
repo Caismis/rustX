@@ -362,6 +362,7 @@ fn mandatory_capture(
         rustx_types::events::types::RuntimeEvent::CompactionCompleted { .. }
     ) && occupancy.is_none();
     let witness = ObservationEventWitness {
+        entry_position: None,
         occupancy,
         trace_total: trace_total(connection, event, pending)?,
         source_unavailable: missing,
@@ -632,6 +633,7 @@ fn capture_with_paths(
         rustx_types::events::types::RuntimeEvent::CompactionCompleted { .. }
     ) && occupancy.is_none();
     let witness = ObservationEventWitness {
+        entry_position: None,
         occupancy,
         trace_total: trace_total(connection, event, pending)?,
         source_unavailable: missing,
@@ -764,14 +766,21 @@ pub fn witness_prepared(
             "event outside native read cut".into(),
         ));
     }
-    let row: Option<(Option<Vec<u8>>, bool)> = connection
-        .prepare_cached("SELECT e.observation_witness,e.observation_unavailable FROM entries e WHERE e.conversation_id=rustx_conversation_row() AND e.wire_sequence=?1")
-        .and_then(|mut statement| statement.query_row([sequence], |row| Ok((row.get(0)?, row.get(1)?))))
-        .optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let Some((Some(bytes), missing)) = row else {
+    let row: Option<(u64, Option<Vec<u8>>, bool)> = connection
+        .query_row_cached(
+            "SELECT id,observation_witness,observation_unavailable FROM entries
+             WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
+            [sequence],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    let Some((position, Some(bytes), missing)) = row else {
         return Ok(None);
     };
-    decode_witness(&bytes, missing, prepared).map(Some)
+    let mut witness = decode_witness(&bytes, missing, prepared)?;
+    witness.entry_position = Some(position);
+    Ok(Some(witness))
 }
 pub fn decode_witness(
     bytes: &[u8],

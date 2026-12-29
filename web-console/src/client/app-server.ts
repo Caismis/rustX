@@ -714,17 +714,6 @@ export class AppServerClient {
     if (!observation?.current() || !sameTarget(observation.proof.target, target) || !view?.snapshot) throw new Error('Observation view was replaced.');
     event = expandRuntimeEvent(view.snapshot, event);
     validateRootEvent(target, event, cursor);
-    const pendingChanged = transitionFacts(event).some(fact => fact.type === 'pending_inbound_changed');
-    const readingInterrupted = !!(view.history?.window || view.history?.loading || view.turnNavigation?.pending);
-    if (pendingChanged) {
-      this.reading.invalidateReading(id);
-      if(!observation.current())throw new Error('Observation view was replaced during invalidation.');
-      this.reading.retireOutline(id);
-      const error = 'History changed. Reload the Turn outline to navigate again.';
-      this.setSession(id, { turnOutline: { paging: view.turnOutline?.paging ?? { type: 'latest' }, error: readingInterrupted ? error : undefined },
-        ...(view.history?.window ? { history: { ...replaceTranscript(view.snapshot.transcript, view.history), error } } : {}) });
-    }
-    if(!observation.current()||!sameTarget(this.state.views[id]?.target,target))throw new Error('Observation view was replaced during publication.');
     const snapshot = foldRuntimeEvent(view.snapshot, event);
     observeRetrySchedules(view.snapshot.transcript, snapshot.transcript, receivedAt, journalThrough);
     const checkpointAdvanced = transitionFacts(event).some(fact => fact.type === 'checkpoint_advanced');
@@ -740,7 +729,6 @@ export class AppServerClient {
       this.interactions.settled(keys);
     }
     this.reconcile(id); this.settleSubmissions(id);
-    if (pendingChanged && !readingInterrupted && view.turnOutline) void this.reading.refreshTurns(id);
     if (snapshot.transcript !== view.snapshot.transcript) void this.reading.refreshTranscriptDomain(id);
     if (checkpointAdvanced) void this.catalog.refreshDisplaySummary(id);
     if ((checkpointAdvanced && !traceAdvanced) || transitionFacts(event).some(fact=>fact.type==='trace_changed')) this.traces.repairDomain(id);
@@ -777,7 +765,6 @@ export class AppServerClient {
     observe: id => this.lifecycles.observe(id),
     admit: (id, current) => this.admitSessionOperation(id, current),
     coldScope: (id, admitted) => this.cold.scope(id, admitted),
-    readContent: (...args) => this.reads.readContent(...args),
   });
   loadEarlierTrace(id: string, gapBefore?: string) { return this.traces.loadEarlierTrace(id, false, gapBefore); }
   loadInitialTrace(id: string) { return this.traces.loadInitialTrace(id); }
@@ -871,6 +858,7 @@ export class AppServerClient {
   loadEarlier(id: string) { return this.reading.loadEarlier(id); }
   loadInitialHistory(id: string) { return this.reading.loadInitialHistory(id); }
   searchDestination(...args: Parameters<ColdReads['searchDestination']>) { return this.cold.searchDestination(...args); }
+  loadLaterPreview(id: string) { return this.cold.loadLaterPreview(id); }
   loadEarlierPreview(id: string) { return this.cold.loadEarlierPreview(id); }
   private readonly catalog = new SessionCatalog({
     request: async (...args) => {

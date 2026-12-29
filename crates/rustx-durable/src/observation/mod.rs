@@ -269,6 +269,8 @@ pub struct ObservationEventField {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObservationEventWitness {
+    #[serde(skip)]
+    pub entry_position: Option<u64>,
     /// Exact native Compaction reading, including explicit absence; independent of body layout.
     pub occupancy: Option<OccupancyObservation>,
     /// Same-J native anchor total; absence explicitly denotes unavailable derived evidence.

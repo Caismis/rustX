@@ -40,37 +40,6 @@ pub(super) fn read_transcript_page(
     })?;
     Ok(page)
 }
-pub(super) fn read_conversation_window(
-    store: &dyn crate::durable::ConversationStore,
-    at: &crate::durable::reading::ConversationWindowAt,
-    limit: usize,
-) -> Result<crate::runtime_client::snapshot::ConversationWindow, RuntimeClientError> {
-    let failed = RuntimeClientError::observation_store_error;
-    let read = store
-        .read_window_headers(
-            at,
-            limit.min(crate::observation::bounded::CHECKPOINT_PAGE_ITEMS),
-        )
-        .map_err(failed)?;
-    let mut page = crate::observation::transcript::transcript_header_view(read.page);
-    super::super::response::decorate_window(store, &mut page, read.cut.read.journal)
-        .map_err(failed)?;
-    if !read
-        .cut
-        .read
-        .reconstructible_from(&store.conversation_read_cut().map_err(failed)?)
-    {
-        return Err(RuntimeClientError::ReadCutExpired);
-    }
-    Ok(crate::runtime_client::snapshot::ConversationWindow {
-        cut: read.cut.read,
-        page,
-        newer_cursor: read.newer_cursor.map(Into::into),
-        target: read.target,
-        target_cursor: read.target_cursor.map(Into::into),
-    })
-}
-
 impl ClientInner {
     pub(crate) async fn trace_live(
         &self,
@@ -274,24 +243,6 @@ impl ClientInner {
                 .ok_or(RuntimeClientError::ReadCutExpired)
         })?;
         Ok(RuntimeClientResult::TranscriptPage { page })
-    }
-
-    pub(crate) fn conversation_turns(
-        &self,
-        offset: Option<usize>,
-        limit: usize,
-    ) -> Result<crate::observation::turn::ObservedTurnPage, RuntimeClientError> {
-        self.store
-            .observation_turns(offset.map(|value| value as u64), limit)
-            .map_err(RuntimeClientError::observation_store_error)
-    }
-
-    pub(crate) fn conversation_window(
-        &self,
-        at: &crate::durable::reading::ConversationWindowAt,
-        limit: usize,
-    ) -> Result<crate::runtime_client::snapshot::ConversationWindow, RuntimeClientError> {
-        read_conversation_window(self.store.as_ref(), at, limit)
     }
 
     pub(crate) fn user_message_boundaries(

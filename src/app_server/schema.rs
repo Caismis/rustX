@@ -466,16 +466,18 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                 tool_id: Some(crate::runtime::identity::ToolId::new("tool-bash")),
             },
         },
-        Method::Transcript {
-            target: target.clone(),
+        Method::SessionHistory {
+            session_id: target.session_id.clone(),
+            node_id: None,
             at: crate::durable::reading::ConversationWindowAt::Older {
                 cut: None,
                 before: crate::durable::TranscriptCursor::new(EXACT),
             },
             limit: 32,
         },
-        Method::Transcript {
-            target: target.clone(),
+        Method::SessionHistory {
+            session_id: target.session_id.clone(),
+            node_id: None,
             at: crate::durable::reading::ConversationWindowAt::Message {
                 id: crate::runtime::identity::MessageId::new("source-message-fixture"),
                 cut: None,
@@ -498,7 +500,8 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             },
         },
         Method::ConversationTurns {
-            target: target.clone(),
+            session_id: target.session_id.clone(),
+            node_id: None,
             offset: Some(64),
             limit: 32,
         },
@@ -741,7 +744,8 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                 }],
             },
         },
-        MethodResult::TranscriptWindow {
+        MethodResult::SessionHistory {
+            conversation_id: target.conversation_id.clone(),
             window: crate::runtime_client::snapshot::ConversationWindow {
                 cut: crate::durable::reading::ConversationReadCut {
                     conversation_id: target.conversation_id.clone(),

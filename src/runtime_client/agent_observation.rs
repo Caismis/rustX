@@ -554,23 +554,8 @@ fn durable_host(
     super::host::RuntimeClientHost::new_durable(std::sync::Arc::new(store), None).map_err(failed)
 }
 
-pub(super) fn is_immutable_trace_domain(domain: &str) -> bool {
-    domain == "trace.records"
-        || super::trace_observation::selection(domain).is_some()
-        || super::trace_observation::compaction_selection(domain).is_some()
-        || super::trace_observation::messages_selection(domain).is_some()
-        || super::trace_observation::workflow_selection(domain).is_some()
-        || super::trace_observation::canonical_selection(domain)
-        || super::trace_observation::context_selection(domain).is_some()
-        || super::history_observation::code_mode_selection(domain).is_some()
-        || super::journal_observation::selection(domain).is_some()
-        || crate::runtime_client::delivery::selection(domain).is_some()
-        || super::occupancy::selection(domain).is_some()
-        || super::attempt_identity::selection(domain).is_some()
-}
-
 fn historical_selection(cut: &crate::observation::cut::CheckpointReadCut, domain: &str) -> bool {
-    cut.source_cut.is_some() && is_immutable_trace_domain(domain)
+    cut.source_cut.is_some() && super::trace_observation::history_domain(domain)
 }
 
 fn cold_agent_value_read(

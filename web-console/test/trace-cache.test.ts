@@ -727,7 +727,7 @@ it('loadLineageDetail releases its pending loading marker when admission decline
   expect(server.requests.filter(row => row.request.method === 'session/traceHistoryDetail')).toHaveLength(1);
 });
 
-it('retries a lineage detail once when its source cut expired', async () => {
+it('preserves the lineage and surfaces an expired detail without reloading ancestors', async () => {
   server = new Server();
   const composedId = `trace:${(1n << 64n) + 4n}`;
   server.snapshots.set('A', { ...snapshot(), trace: { records: [], next_cursor: null } });
@@ -750,23 +750,22 @@ it('retries a lineage detail once when its source cut expired', async () => {
   await server.attached('A');
   const before = server.requests.filter(row => row.request.method === 'session/traceHistory').length;
   await server.client.loadTraceDetail('A', composedId);
+  expect(attempts).toBe(1);
+  expect(server.client.getSnapshot().views.A.trace?.details[composedId]?.errorKind).toBe('read_cut_expired');
+  await server.client.loadTraceDetail('A', composedId, { force: true });
   expect(attempts).toBe(2);
-  expect(server.requests.filter(row => row.request.method === 'session/traceHistory').length - before).toBe(1);
+  expect(server.requests.filter(row => row.request.method === 'session/traceHistory').length).toBe(before);
   expect(server.client.getSnapshot().views.A.trace?.details[composedId]?.detail).toEqual(detail(4));
 });
 
-it.each([false, true])('keeps a concurrently published live head while lineage recovers (native history available: %s)', async nativeHistory => {
+it.each([false, true])('keeps a concurrently published live head when a lineage detail expires (native history available: %s)', async nativeHistory => {
   server = new Server();
   const composedId = `trace:${(1n << 64n) + 4n}`;
   const cut = checkpoint(snapshot()).read_cut;
   const ancestor = entry(4, { id: composedId, position: composedId });
   const lineagePage = { type: 'session_trace_history' as const, conversation_id: 'conversation-A', page: { read_cut: cut, records: [ancestor], next_cursor: null } };
   server.snapshots.set('A', { ...snapshot(), trace: { read_cut: cut, records: [entry(5)], next_cursor: null } });
-  let ancestorsDuringRecovery: string[] | undefined;
-  server.handlers.set('session/traceHistory', () => {
-    ancestorsDuringRecovery = server.client.getSnapshot().views.A.trace?.lineageRecords?.map(row => row.id);
-    return lineagePage;
-  });
+  server.handlers.set('session/traceHistory', () => lineagePage);
   let attempts = 0;
   server.handlers.set('session/traceHistoryDetail', () => {
     if (++attempts === 1) throw new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
@@ -810,13 +809,17 @@ it.each([false, true])('keeps a concurrently published live head while lineage r
   expect(trace.page.next_cursor).toBe(next_cursor);
   expect(trace.loading).toBe(false);
   expect(trace.lineageRecords?.map(record => record.id)).toEqual([composedId]);
-  expect(ancestorsDuringRecovery).toEqual([composedId]);
-  expect(trace.details[composedId]?.detail).toEqual(detail(4));
+  expect(trace.details[composedId]?.errorKind).toBe('read_cut_expired');
+  expect(attempts).toBe(1);
+  await server.client.loadTraceDetail('A', composedId, { force: true });
+  expect(server.client.getSnapshot().views.A.trace?.details[composedId]?.detail).toEqual(detail(4));
+  expect(head()).toEqual(records.map(row => row.id));
+  expect(server.requests.filter(row => row.request.method === 'session/traceHistory').length).toBe(lineageCount + 1);
   expect(attempts).toBe(2);
 });
 
 it('classifies and formats typed trace errors without regex matching on strings', async () => {
-  const { classifyTraceError, formatTraceError, isOfflineTraceError, isReadCutExpiredError, isReplacedScopeError } = await import('../src/client/trace-errors');
+  const { classifyTraceError, formatTraceError, isOfflineTraceError, isReadCutExpiredError } = await import('../src/client/trace-errors');
   const { ConnectionClosedError, OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched, TraceOfflineError, TraceScopeReplacedError } = await import('../src/client/errors');
   const { translator } = await import('../src/locale/translation');
   const en = translator('en');
@@ -835,9 +838,9 @@ it('classifies and formats typed trace errors without regex matching on strings'
   expect(isOfflineTraceError(new RequestNotDispatched('offline', 'offline'))).toBe(true);
   expect(isOfflineTraceError(new RpcFailure({ code: -32000, message: 'closed', data: { kind: 'connection_closed' } }))).toBe(true);
 
-  expect(isReplacedScopeError(new TraceScopeReplacedError())).toBe(true);
-  expect(isReplacedScopeError(new RequestNotDispatched('revoked', 'stale_scope'))).toBe(true);
-  expect(isReplacedScopeError(new RpcFailure({ code: -32000, message: 'cancelled', data: { kind: 'observation_cancelled' } }))).toBe(true);
+  expect(classifyTraceError(new TraceScopeReplacedError())).toBe('stale_scope');
+  expect(classifyTraceError(new RequestNotDispatched('revoked', 'stale_scope'))).toBe('stale_scope');
+  expect(classifyTraceError(new RpcFailure({ code: -32000, message: 'cancelled', data: { kind: 'observation_cancelled' } }))).toBe('stale_scope');
 
   expect(classifyTraceError(new RequestAdmissionDeferred(1))).toBe('capacity');
   expect(classifyTraceError(new RpcFailure({ code: -32000, message: 'missing', data: { kind: 'unknown_session', session_id: 'S' } }))).toBe('not_found');

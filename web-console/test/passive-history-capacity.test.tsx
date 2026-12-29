@@ -360,3 +360,27 @@ it('defers Trace across attach, native publication and reconnect until the first
   expect(server.client.getSnapshot().views.A.trace?.page).toEqual(page);
   expect(server.client.getSnapshot().views.A.trace?.readCuts?.['trace:11']).toEqual(published.read_cut);
 });
+
+it('a passive history window can page forward again after replacing a full cache', async () => {
+  const server = new Server();
+  await server.connect();
+  server.handlers.set('thread/resume', () => { throw refusal('attachment_capacity'); });
+  server.handlers.set('session/history', request => {
+    if (request.method !== 'session/history') throw Error('history');
+    const { at, limit } = request.params;
+    const start = at.type === 'newer' ? Number(at.after) + 1 : Number(at.type === 'older' ? at.before : 993) - limit;
+    const rows = Array.from({ length: limit }, (_, index) => message(String(start + index), 'Body', 'user'));
+    const result = historyOf(rows, String(start));
+    return { ...result, window: { ...result.window, newer_cursor: start === 961 ? null : String(start + limit - 1) } };
+  });
+  await expect(server.client.attach('A')).rejects.toThrow(/Operation rejected/);
+  const history = () => server.client.getSnapshot().views.A.preview?.history;
+  await vi.waitFor(() => expect(history()?.loading).toBe(false));
+  expect(history()?.page.entries).toHaveLength(512);
+  await server.client.loadEarlierPreview('A');
+  expect(history()?.window?.newer_cursor).toBe('480');
+  await server.client.loadLaterPreview('A');
+  expect(history()?.page.entries?.at(-1)?.cursor).toBe('512');
+  expect(history()?.window?.newer_cursor).toBe('512');
+  server.client.disconnect();
+});

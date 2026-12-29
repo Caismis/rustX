@@ -80,8 +80,8 @@ export class FrozenInputReader {
     const held = this.#pages.get(key);
     if (held) return held;
     const cut = this.#cut;
-    const work = this.#port.call('conversation/checkpointPage', {
-      target: this.#target, agent_id: null, cut, domain, offset, limit: 16,
+    const work = this.#port.call('session/tracePage', {
+      ...this.#port.history(), cut, domain, offset, limit: 16,
     }, 'checkpoint_page').then(({ page }) => {
       if (!this.#current() || page.domain !== domain || page.cursor !== cut.revision || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut)) throw Error('Request page unavailable.');
       validateCanonicalInspectionPage(page, offset, this.#totals.get(domain) ?? page.total, offset > 0);
@@ -99,8 +99,8 @@ export class FrozenInputReader {
     const key = JSON.stringify([field, ordinal, path, offset]);
     const held = this.#ranges.get(key);
     if (held) return held;
-    const work = readTraceSelectedWindow(source, cut, offset, async at => (await this.#port.call('conversation/checkpointValueRead', {
-      target: this.#target, agent_id: null, cut, ...source, offset: at, max_bytes: 8192,
+    const work = readTraceSelectedWindow(source, cut, offset, async at => (await this.#port.call('session/traceValueRead', {
+      ...this.#port.history(), cut, ...source, offset: at, max_bytes: 8192,
     }, 'checkpoint_value_chunk')).chunk, () => this.#current(), end).catch(error => { this.#ranges.delete(key); throw error; });
     this.#ranges.set(key, work);
     return work;

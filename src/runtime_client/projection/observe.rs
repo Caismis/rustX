@@ -387,6 +387,12 @@ impl RuntimeClientProjection {
         );
         self.batch_events = Some((Vec::new(), 0, false));
         for observation in observations {
+            if let ConversationObservation::JournalFact(witness) = &observation
+                && let Some(position) = witness.entry_position
+                && let Some(cut) = &mut self.source_cut
+            {
+                cut.read.through = cut.read.through.max(position);
+            }
             self.apply(observation);
         }
         if let Some(through) = through {

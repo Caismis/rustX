@@ -401,7 +401,7 @@ and audit facts; client output never becomes a `MessageBlock`, a model request
 payload, or a App Server protocol event. User input is rendered as
 transcript content only after durable acceptance. The snapshot contains only
 the newest bounded transcript page; PageUp requests older pages with
-`session/transcript` and merges them by durable transcript cursor. Entry
+`session/history` and merges them by durable transcript cursor. Entry
 identity only detects the same durable fact; it never supplies ordering. The
 transcript cursor is separate from the live event cursor, so loading older
 history cannot disturb event resynchronization.

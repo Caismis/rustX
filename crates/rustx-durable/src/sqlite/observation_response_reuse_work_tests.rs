@@ -76,11 +76,13 @@ fn completed_response_reuse_skips_native_owner_queries_and_decodes_across_new_jo
         .unwrap();
     assert_eq!(super::super::observation_response::read_work(), (0, 0));
     assert_eq!(super::super::observation_response::cache_work(), (8, 0));
-    assert!(
-        store
-            .observation_response_page(&before, &selections, true)
-            .is_err()
-    );
+    let mut historical = response_page_at(&store, &before);
+    crate::response_completed::decorate_through(&store, &mut historical, before.read.journal).unwrap();
+    assert_eq!(historical, original);
+    assert!(matches!(
+        store.observation_checkpoint_head(&before, before.read.journal, 32, &|| false),
+        Err(crate::ConversationStoreError::ObservationCutExpired)
+    ));
     assert_response_page_oracle(&store, &after_adoption);
 }
 

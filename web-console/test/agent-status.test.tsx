@@ -263,7 +263,7 @@ describe('cold attach, live folding and resync converge on one placement', () =>
   const statuses = [status('s1', fresh('u1'), [todoSection('Todo A')]), status('s2', batch('3'))];
   const full = () => withTranscript(CONVERSATION(), statuses, { ...snapshot(), todos: { todos: [{ content: 'Todo A', status: 'in_progress' }], counts: { pending: 0, inProgress: 1, completed: 0 } } });
   const mount = async (initial: RuntimeClientSnapshot, holdHistory = false) => {
-    server = new Server(); if (holdHistory) server.held.add('session/transcript'); server.snapshots.set('A', initial);
+    server = new Server(); if (holdHistory) server.held.add('session/history'); server.snapshots.set('A', initial);
     await server.attached('A');
     localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
     await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost} />); });
@@ -297,10 +297,10 @@ describe('cold attach, live folding and resync converge on one placement', () =>
     const page = CONVERSATION();
     await mount({ ...snapshot(), statuses: [status('old', fresh('u0')), ...statuses], transcript: { entries: page, next_cursor: '0' } }, true);
     expect(annotations(transcript())).toEqual([['s1', 'message:u1'], ['s2', 'message:t1']]);
-    server.held.add('session/transcript');
+    server.held.add('session/history');
     const earlier = server.client.loadEarlier('A');
-    const request = await server.waitFor('session/transcript', 1);
-    await act(async () => { server.socket.success(request, { type: 'transcript_window', window: readingWindow({ entries: [user('u0', '0')] }) }); await earlier; });
+    const request = await server.waitForWindow(1);
+    await act(async () => { server.socket.success(request, { type: 'session_history', conversation_id: 'conversation-A', window: readingWindow({ entries: [user('u0', '0')] }) }); await earlier; });
     expect(annotations(transcript())).toEqual([['old', 'message:u0'], ['s1', 'message:u1'], ['s2', 'message:t1']]);
     expect(server.client.getSnapshot().views.A.snapshot?.statuses).toHaveLength(3);
   });

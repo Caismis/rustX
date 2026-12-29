@@ -789,11 +789,11 @@ spine; clients merge live and older pages by durable transcript cursor. Entry
 identity only detects the same durable fact, and page reads do not move the
 live event cursor.
 
-App Server v52 navigation adds native Turn-relative finite windows at a captured
-`ConversationReadCut`. It owns positioning and mutation rejection. Web presentation
-retains at most 256 historical entries / 8 MiB plus the independent finite live
-snapshot; it never walks from a distant Turn to the live tail. New navigation,
-attachment replacement and semantic invalidation retire old read commit authority.
+App Server reads a Turn window using the `ConversationReadCut` of the selected
+outline. The visible prefix fixes positions across later inbox edits and new
+turns. The browser keeps at most 256 historical entries or 8 MiB alongside
+the current snapshot. A new navigation, resync or attachment replacement
+retires the previous read.
 See [the complete reading contract](conversation-reading.md).
 
 The generic Event Journal append cannot commit interaction transcript facts:
@@ -7789,17 +7789,14 @@ admission, and first-bound Code Mode catalogs persist across activations.
   pending-queue `mutation_revision` advances, and runtime replacement do not
   invalidate retained committed records. Viewing history never activates a closed
   session or alters execution.
-- Mutable pending-inbox reads, turn outlines, and live checkpoint heads keep
-  strict `mutation_revision` equality (`reconstructible_from`). Foreign, future,
-  or provenance-invalid cuts return `ReadCutExpired`, distinct from genuine
-  absence (`UnknownSession`, `UnknownNode`, `ContentSourceUnavailable`,
-  `ObservationUnavailable`).
-- Web Console Trajectory caches completed immutable detail values within its
-  memory budget, classifies errors by typed wire `ErrorData.kind`, drops late
-  replies on selection or authority change, and recovers transient
-  `read_cut_expired` failures by invalidating the expired header, reader, and
-  partial assembly together before restarting from offset 0 on a fresh coherent
-  cut.
+- Turn outlines and transcript pages use the committed prefix. Pending inbox
+  reads and live checkpoint heads require the captured `mutation_revision`
+  to match. Foreign, future and inconsistent cuts fail with `ReadCutExpired`.
+  Missing sessions, nodes or data retain their own errors.
+- Web Console caches completed detail values within its memory budget.
+  Selection and authority changes fence late replies. A failed range leaves
+  the selection visible. Explicit retry resolves the original identity and
+  starts a new assembly. No client silently substitutes another prefix.
 - Trace's browser history is one contiguous server-proven interval. No-overlap
   refresh rebases the interval and paging epoch. One separately retained selected
   entry may receive native lifecycle repairs without becoming a history segment.

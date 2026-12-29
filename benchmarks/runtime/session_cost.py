@@ -151,6 +151,7 @@ def report(directory):
         'read_samples': identity['read_samples'], 'memory_only': identity['memory_only'],
         'provider_requests': json.loads((directory / 'completed.json').read_text())['requests'],
         'history': identity['history_turns'], 'rounds': identity['rounds'],
+        'held_history': json.loads((directory / 'held-history.json').read_text()) if identity['hold_read'] else None,
         'held_read': json.loads((directory / 'held-read.json').read_text()) if identity['hold_read'] else None,
         'rpc_us': [{'phase': phase, 'method': method, **distribution(samples)}
                    for (phase, method), samples in rows.items()],

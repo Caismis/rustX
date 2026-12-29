@@ -107,7 +107,7 @@
 //!   cuts, durable read domains, and the off-lock checkpoint seed;
 //! - `in_flight` / views: pure in-flight block helpers and native snapshot views.
 
-use super::{checkpoint, response, snapshot, trace};
+use super::{checkpoint, snapshot, trace};
 use shared_snapshot::SharedSnapshot;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;

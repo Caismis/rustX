@@ -3,6 +3,7 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import type { ObservedTurn, ObservedTurnPage, ObservedTurnIdentity } from '../../../../protocol/app-server/v108';
 import type { AppServerClient } from '../../client/app-server';
 import { shallowEqual, useClientSelector } from '../../client/selectors';
+import { useReadSnapshot } from '../useReadSnapshot';
 import { turnKey } from '../../client/transcript';
 import { useTranslation } from '../../locale/react';
 import { currentTurnLocation, turnRail, turnRailRange, TURN_SPACING_PX, RAIL_INSET_PX, type TurnRailItem } from './turn-rail-items';
@@ -80,22 +81,23 @@ export function TurnNavigation({ page, currentId, location, loading = false, pen
  catch(error) { return {items:turnRail(undefined,currentId,location),error:String(error)}; }
  }, [page,currentId,location]);
  const items=rail.items,feedbackError=rail.error??error;
- const [previewTurn, setPreviewTurn] = useState<ObservedTurn>();
  const previewOwner = useRef(0);
- useLayoutEffect(() => { ++previewOwner.current; setPreviewKey(null); setFocusedKey(null); setPreviewTurn(undefined); }, [previewCurrent]);
- useEffect(() => {
- const owner = ++previewOwner.current;
- if (previewTurn) setPreviewTurn(undefined);
- const index = items.indexOfKey(previewKey), item = index === undefined ? undefined : items.item(index);
- if (!readPreview || !item || item.turn || !attached || pending) return;
- const current = () => previewOwner.current === owner && (previewCurrent?.() ?? true);
- const timer = setTimeout(() => {
- void readPreview(item.ordinal, current).then(page => {
- if (current()) setPreviewTurn(page?.turns.find(turn => turn.ordinal === item.ordinal));
- });
- }, 150);
- return () => { clearTimeout(timer); ++previewOwner.current; };
- }, [readPreview, previewKey, attached, pending, page?.cut.mutation_revision, previewCurrent]);
+ useLayoutEffect(() => { ++previewOwner.current; setPreviewKey(null); setFocusedKey(null); }, [previewCurrent]);
+ const previewIndex = items.indexOfKey(previewKey);
+ const previewItem = previewIndex === undefined ? undefined : items.item(previewIndex);
+ const ordinal = previewItem?.turn ? undefined : previewItem?.ordinal;
+ const previewTurn = useReadSnapshot<ObservedTurn>((signal, publish) => {
+   if (!readPreview || ordinal === undefined || !attached || pending) return;
+   const owner = previewOwner.current;
+   const current = () => !signal.aborted && previewOwner.current === owner && (previewCurrent?.() ?? true);
+   const timer = setTimeout(async () => {
+     if (!current()) return;
+     const page = await readPreview(ordinal, current);
+     const turn = page?.turns.find(turn => turn.ordinal === ordinal);
+     if (turn && current()) publish(turn);
+   }, 150);
+   signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+ }, [readPreview, previewKey, ordinal, attached, pending, previewCurrent]);
  const isActive = (item: TurnRailItem) => !!item.id && (active !== undefined ? active === `turn:${item.id}` : !!currentId && turnKey(currentId) === item.id);
  const isLatest = (item: TurnRailItem) => item.ordinal === 0 || item.ordinal === items.count;
  const canNavigate = (item: TurnRailItem) => attached && (!!onLatest && isLatest(item) || !item.turn || item.turn.cursor != null);

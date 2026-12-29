@@ -185,7 +185,8 @@ it('a not-bottomed cache still walks below the held minimum after a head slide',
   reader.observe({ ...snapshot(), conversation_id: child, transcript: { entries: Array.from({ length: 8 }, (_, i) => entry(160 + i)), next_cursor: '160' } });
   expect(reader.getSnapshot().history?.page.next_cursor).toBe('56');
   await reader.loadInitial();
-  expect(reader.getSnapshot().history?.page.next_cursor).toBe('24');
+  expect(reader.getSnapshot().history?.page.next_cursor).toBe('56');
+  expect(cursors()).toEqual(Array.from({ length: 112 }, (_, i) => 56 + i));
   while (reader.getSnapshot().history?.page.next_cursor) await reader.loadEarlier();
   expect(cursors()).toEqual(Array.from({ length: 167 }, (_, i) => i + 1));
   expect(reader.getSnapshot().history?.page.next_cursor).toBeNull();
@@ -254,14 +255,14 @@ it('re-arms deferred hydration after an in-flight read fails across a head slide
   void reader.loadInitial();
   server.socket.deliver({ jsonrpc: '2.0', id: stale.id, error: { code: -32000, message: 'Obsolete history read' } });
   const retry = await server.waitFor('agent/transcript', 2);
-  expect(retry.params).toMatchObject({ at: { type: 'older', before: '130' } });
+  expect(retry.params).toMatchObject({ at: { type: 'older', before: '160' } });
   expect(reader.getSnapshot().history?.error).toBeUndefined();
   server.handlers.set('agent/transcript', request => {
     if (request.method !== 'agent/transcript' || request.params.at.type !== 'older') throw Error('Expected bounded older read');
     const before = Number(request.params.at.before), start = Math.max(1, before - Number(request.params.limit));
     return { type: 'transcript_window', window: { cut, page: { entries: Array.from({ length: before - start }, (_, i) => entry(start + i)), next_cursor: start > 1 ? String(start) : null } } };
   });
-  server.socket.success(retry, { type: 'transcript_window', window: { cut, page: { entries: Array.from({ length: 32 }, (_, i) => entry(98 + i)), next_cursor: '98' } } });
+  server.socket.success(retry, { type: 'transcript_window', window: { cut, page: { entries: Array.from({ length: 32 }, (_, i) => entry(128 + i)), next_cursor: '128' } } });
   server.held.delete('agent/transcript');
   await first;
   expect(reader.getSnapshot().history?.error).toBeUndefined();
@@ -338,4 +339,15 @@ it('an older page resolving late retains live rows admitted while it was in flig
   await reader.loadEarlier();
   expect(cursors()).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
   expect(reader.getSnapshot().history?.page.next_cursor).toBeNull();
+});
+
+it('child hydration preserves a pending turn navigation', async () => {
+  await setup();
+  server.held.add('agent/transcript');
+  const jump = reader.navigate({ turn: turn(30), cut });
+  const request = await server.waitFor('agent/transcript', 1);
+  await reader.loadInitial();
+  server.reply(request);
+  expect(await jump).toEqual(turn(30));
+  expect(reader.getSnapshot().history?.window?.target_cursor).toBe('30');
 });

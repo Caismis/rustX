@@ -3,6 +3,7 @@
 [Tracking issue](https://github.com/Caismis/rustX/issues/774) and
 [measurement plan](https://github.com/Caismis/rustX/issues/779).
 The [baseline](baseline.md) records failures, sample counts and costs.
+The [history comparison](history.md) follows the original bytes across turns.
 The [status comparison](status.md) measures work during load and retirement.
 The [ownership map](ownership.md) lists the data that must survive a lost view.
 
@@ -49,6 +50,12 @@ original request once, and records any expiry before a separate current
 read. Neither request contains an outstanding questionnaire. Use the same
 arguments with the diagnostic build and `--retention-profile` to inspect
 the remaining display records.
+
+The same run pauses an original message and a request after 7 and 31 bytes
+respectively on the first turn. It resumes from the same locators after
+the last turn, checks every continuation offset and compares the assembled
+request with a complete trace read. The driver saves counts and positions
+in `held-history.json` and excludes content from its report.
 
 The first turn seeds history in groups of up to eight. The first read pass
 opens a history window, follows the older cursor when available, requests

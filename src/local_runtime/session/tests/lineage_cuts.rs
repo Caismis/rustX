@@ -81,10 +81,13 @@ fn tree_inherited_entry_cut_remains_readable() {
     let current = child.observation_read_cut().unwrap();
     assert!(inherited < current.read.through);
     child
-        .observation_entry_cut(&crate::durable::reading::EntryReadCut {
-            conversation_id: node.conversation_id.clone(),
-            through: inherited,
-        })
+        .observation_entry_cut(
+            &crate::durable::reading::EntryReadCut {
+                conversation_id: node.conversation_id.clone(),
+                through: inherited,
+            },
+            None,
+        )
         .unwrap();
 }
 
