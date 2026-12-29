@@ -219,9 +219,10 @@ if __name__ == "__main__":
         "branch",
         {"deletion": '"authored": null', "gesture": "opened:move", "scope": "late user listing accepted"},
     )
-    subprocess.run([sys.executable, "-B", HERE / "truncation/replay.py"], cwd=ROOT, check=True)
+    for case in ("truncation", "scan"):
+        subprocess.run([sys.executable, "-B", HERE / case / "replay.py"], cwd=ROOT, check=True)
     for owner in ("provider", "launcher", "ownership"):
         subprocess.run([sys.executable, "-B", HERE / owner / "check.py"], cwd=ROOT, check=True)
     print(
-        "Verified 144 history and port observations and 4 history-only observations. 16 qualified, 2 failed only on ports, 1 lacks a port. No owner-suite score inferred."
+        "Verified 152 history and port observations and 4 history-only observations. 17 qualified, 2 failed only on ports, 1 lacks a port. No owner-suite score inferred."
     )

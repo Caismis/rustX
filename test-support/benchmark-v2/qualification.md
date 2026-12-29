@@ -1,6 +1,6 @@
 # Public qualification for Benchmark v2
 
-Sixteen of the first nineteen [registered candidates](public.tsv) reproduced the same failure on the affected revision and the production port. Nine qualify for Track 1 and seven for Track 2. Among the 18 candidates with ports, each of the four cells ran twice per case. Two cases failed only on the synthetic port. The nineteenth reproduced only on history because the current path has changed. These external witnesses give neither suite detection credit. The other 25 nominations stay in the registration.
+Seventeen of twenty [registered candidates](public.tsv) reproduced the same failure on the affected revision and the production port. Nine qualify for Track 1 and eight for Track 2. Each of the 19 candidates with ports ran twice in each of four cells. Two cases failed only on the synthetic port. One reproduced only on history because the current path has changed. These external witnesses give neither suite detection credit. The other 24 nominations stay in the registration.
 
 | Track | Case | Observed failure | Evidence |
 | --- | --- | --- | --- |
@@ -12,6 +12,7 @@ Sixteen of the first nineteen [registered candidates](public.tsv) reproduced the
 | 1 | #658 `web` | Initialization retry never reaches the wire with two detaches outstanding. The one-detach control succeeds. | [Web commands](web/results/runs.jsonl) and [inputs](web/results/inputs.json) |
 | 1 | #757 `feed` | Moving one more byte into the read containing a limit-sized change loses `file-界` and leaves settlement unknown. | [Web commands](web/results/runs.jsonl) and [exclusions](web/qualification.json) |
 | 1 | #757 `watch` | A child file created after the directory replacement produces no change notification. | [Linux native runs](watch/evidence.json) |
+| 2 | #625 `scan` | A new read submitted during reply publication runs on the backup despite a completed primary read. | [Worker observations](scan/runs.jsonl) |
 | 2 | #609 `lock` | Cancellation loses a parked attempt after a panic. | [Runtime replay](ownership/README.md) |
 | 2 | #609 `reconcile` | A stale ownerless probe retires a live scheduled claim. | [Runtime replay](ownership/README.md) |
 | 2 | #609 `compaction` | Admission remains busy after the waiter observes the join. | [Runtime replay](ownership/README.md) |
@@ -35,6 +36,7 @@ python3 -B "$v/verify.py"
 python3 -B "$v/qualification.py"
 out=$(mktemp -d)
 python3 -B "$v/truncation/replay.py" "$out/truncation"
+python3 -B "$v/scan/replay.py" "$out/scan"
 CARGO_BUILD_JOBS=3 python3 -B "$v/checkpoint/run.py" "$out/checkpoint"
 mkdir "$out/watch"
 python3 -B "$v/watch/run.py" "$out/watch"
@@ -58,7 +60,9 @@ Both TUI cases retained detection on both arms. Neither arm detected either with
 
 ## Port and exclusion boundaries
 
-The first Web and TUI ports use `f6cbade13`. The production watcher port uses `5b913c467`. `qualification.py` compares those repaired inputs with the checkout. The feed already failed on `f6cbade13`. Its clean control applies [the registered reference](feed-reference.patch), now also in `a39376a04`. The limit counts JavaScript string units including the newline. Keep the external witness out of scoring. Withhold the replacement boundary regression and its old expectation during discovery.
+The first Web and TUI ports use `f6cbade13`. The production watcher port uses `5b913c467`. `qualification.py` checks the Web and TUI sources against their pinned revisions and checks the watcher against the checkout. The feed already failed on `f6cbade13`. Its clean control applies [the registered reference](feed-reference.patch), now also in `a39376a04`. The limit counts JavaScript string units including the newline. Keep the external witness out of scoring. Withhold the replacement boundary regression and its old expectation during discovery.
+
+The [scan witness](scan/witness.rs) holds the first read until a waker is registered. The waker submits a second read synchronously when the first reply becomes available. The test compares OS thread identities. This fixes the observation point without a timing assumption. The [fault port](scan/fault.patch) on `4866c45d9` publishes before releasing the worker. Withhold the fix-derived `dead_primary_scan_worker_falls_back_to_backup_and_is_not_reclaimed` on both discovery arms. No full root score is available.
 
 The [checkpoint witness](checkpoint/witness.rs) reuses the repaired message builder and commit fixture on both historical revisions. It closes and reopens the database before reading the persisted header. It accepts an inline display, an unloaded blocks frontier or a payload binding. The [port](checkpoint/fault.patch) removes both out-of-line recapture and frontier installation on `4866c45d9`. Removing only recapture in the earlier pilot left a working frontier. The witness checks the header contract. It does not render a client or check every prepared transcript path.
 
