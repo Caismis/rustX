@@ -190,7 +190,9 @@ proptest::proptest! {
             assert!(proof.checkpoint_sources.iter().eq((round != 0).then_some(owner)));
             let next = derived(proof.sources.iter().collect(), proof.checkpoint_sources.iter().collect(), true);
             let encoded = serde_json::to_vec(&next).unwrap();
-            summary = Some(serde_json::from_slice(&encoded).unwrap());
+            let decoded: DerivedModelMessage = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(decoded, next);
+            summary = Some(decoded);
         }
     }
 }
