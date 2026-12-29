@@ -1,0 +1,260 @@
+{
+  "kind": "external qualification only",
+  "node": "v24.21.0",
+  "pnpm": "11.13.1",
+  "seed": 757,
+  "scale": 1,
+  "timeout_s": 1200,
+  "sha256": {
+    "public.tsv": "627a6077be644078ebe5b028be4ed9f961345b57dfb9443d7930c7f1eccc7f1f",
+    "deletion-discovery.patch": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
+    "deletion-fault.patch": "170a551c8a12e678d389e7c0d0cf11edbf1f461df1f77a2c56727ec20c3a69d6",
+    "gesture-discovery.patch": "733edc281dfffa620b9c04071341271b0940df6961ad13eb25b1a8971656dffa",
+    "gesture-fault.patch": "6c536da927bd9653e39a0905eb852fd86609264d592f3e513f116a636868a961",
+    "scope-discovery.patch": "b37a025033a1e1d62beab96bc02769dae9c870fc044e4b5bd87208cacbd40f3f",
+    "scope-fault.patch": "83331c1b8e15b48c1083afed78d6fd7827c747b851d3fd9d4a05b96f434b44ee",
+    "deletion.tsx": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+    "gesture.tsx": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+    "scope.ts": "9274a767e5ce31893b5c1cfbd96253e9da17ad50c0de60c68a2501721b523d0a",
+    "qualify.py": "a101bcb5245c533ae1636b0058894db5c11f909c925667005d959f0213a5fef2"
+  },
+  "cells": {
+    "scope-affected": {
+      "revision": "224df059f99464d638dd25ac8a5c6f6058c0803c",
+      "locks": {
+        "web-console": "170849722dec990da8c7c3f1b582d012ee5d0899b4c9a32033f12a0d01c07d71",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/workflows/machines/library.ts",
+      "source_sha256": "74f054b59a9e55e4c9d2794974d708e2eacd6d77b7c20f4e470b1588b99118c3",
+      "test": "test/witness.test.ts",
+      "test_sha256": "9274a767e5ce31893b5c1cfbd96253e9da17ad50c0de60c68a2501721b523d0a",
+      "setup_s": 9.083
+    },
+    "scope-fixed": {
+      "revision": "98678e819469b1587cad347e63b1ca9f46c6b85f",
+      "locks": {
+        "web-console": "170849722dec990da8c7c3f1b582d012ee5d0899b4c9a32033f12a0d01c07d71",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/workflows/machines/library.ts",
+      "source_sha256": "665ad247187e470391359c629c2eda9686336bdb0d5a9537394bd835f8a9f0a2",
+      "test": "test/witness.test.ts",
+      "test_sha256": "9274a767e5ce31893b5c1cfbd96253e9da17ad50c0de60c68a2501721b523d0a",
+      "setup_s": 5.2362
+    },
+    "scope-fault": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/workflows/machines/library.ts",
+      "source_sha256": "708b0ee9f4bcd0030d80df0f193a8ff153f50a904bde1d8f05231d208634aee3",
+      "test": "test/witness.test.ts",
+      "test_sha256": "9274a767e5ce31893b5c1cfbd96253e9da17ad50c0de60c68a2501721b523d0a",
+      "setup_s": 5.0478
+    },
+    "scope-clean": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/workflows/machines/library.ts",
+      "source_sha256": "3bef66b899923fa622d22ea6857226ce23047da6d67f491ffb6ea511a769509a",
+      "test": "test/witness.test.ts",
+      "test_sha256": "9274a767e5ce31893b5c1cfbd96253e9da17ad50c0de60c68a2501721b523d0a",
+      "setup_s": 4.9533
+    },
+    "deletion-affected": {
+      "revision": "c3473c6bbda7e65f9a67b9a1eabf7326a257e5f3",
+      "locks": {
+        "web-console": "bdb5005b8f70be195be806a72e6d1e59c13b2e8410a19e9bba5e58997a3314e0",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/resources/shared/McpPermissionDetail.tsx",
+      "source_sha256": "8b306eede00b6edadfa5cce43b1ed58376e610587e37fff57be447a8f667ebe5",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+      "setup_s": 4.8128
+    },
+    "deletion-fixed": {
+      "revision": "5e2f31d66bf6a4db9b7708b3efb99ed23b2fc530",
+      "locks": {
+        "web-console": "bdb5005b8f70be195be806a72e6d1e59c13b2e8410a19e9bba5e58997a3314e0",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/resources/shared/McpPermissionDetail.tsx",
+      "source_sha256": "5c400b353c84c796b05cc941dca2bdad3f414a1601f388822bf986b998b5c60e",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+      "setup_s": 4.0229
+    },
+    "deletion-clean": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/resources/shared/McpPermissionDetail.tsx",
+      "source_sha256": "76bf32785a8f480d83a6280b39f1eeaca649607ae59fd8e4c97bd99b34d985c9",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+      "setup_s": 8.6286
+    },
+    "deletion-fault": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/resources/shared/McpPermissionDetail.tsx",
+      "source_sha256": "7b0766077e293bc2bb9da526bea38f2a258489a580a2fee9c81ea4625567dc44",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+      "setup_s": 4.6724
+    },
+    "gesture-affected": {
+      "revision": "388769f9ece98016a40439d88ee08a32ab260520",
+      "locks": {
+        "web-console": "170849722dec990da8c7c3f1b582d012ee5d0899b4c9a32033f12a0d01c07d71",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/presentation/catalog/CardMenu.tsx",
+      "source_sha256": "5e83f3567770cf478c53edc3ad9fa8d227d86d7fe1c9db8eee58eda80b7b06bf",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+      "setup_s": 4.2648
+    },
+    "gesture-fixed": {
+      "revision": "224df059f99464d638dd25ac8a5c6f6058c0803c",
+      "locks": {
+        "web-console": "170849722dec990da8c7c3f1b582d012ee5d0899b4c9a32033f12a0d01c07d71",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/presentation/catalog/CardMenu.tsx",
+      "source_sha256": "083f2e1adcbc00cee123dfa00b3760ba545478e08daae769aab0d008eb42ae8e",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+      "setup_s": 4.2709
+    },
+    "gesture-fault": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/presentation/catalog/CardMenu.tsx",
+      "source_sha256": "8351572a56ba24d5b2b45fbd442df5daf5bedb52a92ca2732a7f8e9c6916c64f",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+      "setup_s": 4.8047
+    },
+    "gesture-clean": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/presentation/catalog/CardMenu.tsx",
+      "source_sha256": "f19908960aae9d1e3eee2b54c3e7c1650b90571bf2560343ed7ac7c62bbfd65f",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+      "setup_s": 9.203
+    }
+  },
+  "qualification": {
+    "scope": {
+      "history": false,
+      "port": true,
+      "conflicting": []
+    },
+    "deletion": {
+      "history": true,
+      "port": true,
+      "conflicting": []
+    },
+    "gesture": {
+      "history": true,
+      "port": true,
+      "conflicting": []
+    }
+  },
+  "gesture_discovery_initial_sha256": "c40b587ef648123340cf01ef12297df9df2f3bd9af9ce0556c44387ca1a5e56a",
+  "discovery_note": "After startup and before the gesture checks, restored the pre-fix keyboard expectation and removed the unused press helper. Final discovery patches applied and reverse-checked separately on clean and fault archives. No discovery edits used by witnesses.",
+  "runs": "runs.jsonl",
+  "command": "python3 -B test-support/benchmark-v2/web-branch/qualify.py . /tmp/757v2/web-branch-out/run3",
+  "expected_exit": 1,
+  "status": {
+    "scope": "unqualified: historical violation not reproduced, diagnostic port only",
+    "deletion": "qualified",
+    "gesture": "qualified"
+  },
+  "attempts": [
+    "attempt-1.json",
+    "attempt-2.json"
+  ],
+  "scope_probe": {
+    "command": "bash test-support/benchmark-v2/web-branch/check-scope.sh /tmp/757v2/web-branch-out/probe2",
+    "sha256": "3978089f154f354d456710c14baab6516676293246b6faee5d8a02ba7630e816",
+    "first_attempt": "Both processes exited 0 but Vitest saved reports inside the disposable tree. Repeated with explicit output paths.",
+    "reports": [
+      {
+        "rep": 1,
+        "id": "Library activation after connection bootstrap (R9) replaces an in-flight list when the scope changes",
+        "status": "passed",
+        "duration_ms": 118.16022100000009,
+        "sha256": "8a315597624d1c5b9e6391338913cd56d0eee26f1e78f17217803b907d78cb7c"
+      },
+      {
+        "rep": 2,
+        "id": "Library activation after connection bootstrap (R9) replaces an in-flight list when the scope changes",
+        "status": "passed",
+        "duration_ms": 119.89095700000007,
+        "sha256": "2c60b9a30b96691a78e55c0b4f3cb97e632e63bbd2fddca6eef2526918686a0b"
+      }
+    ]
+  },
+  "discovery": {
+    "scope": {
+      "removed": [
+        "workflow-machines.test.ts > Workflow surface and library > drops a superseded Workspace listing and lists exactly the selected scope"
+      ],
+      "limits": "Conservatively withhold this pre-existing equivalent. The original authority regression is absent. Same-scope refresh tests remain. The parent passes both witnesses. The synthetic loading-state transition retains an old read but is not a verified historical reversal."
+    },
+    "deletion": {
+      "removed": [
+        "settings-units.test.tsx > keeps automatically composed Agent controls out of settings",
+        "settings-units.test.tsx > does not expose obsolete native or MCP execution-policy authoring",
+        "settings-workflows.test.tsx > S2-04 Agent holds guidance; Tools & Permissions holds what the Agent may do"
+      ],
+      "limits": "Only the Advanced Tool policies absence assertions are removed. No direct deletion regression found. Other permission-save and connection-removal checks remain. The witness observes the submitted mutation at the settings write boundary, without deleting a real server."
+    },
+    "gesture": {
+      "removed": [
+        "keeps the pressed row and its selection closure through pointerdown, pointerup and click",
+        "enables an open action and uses the settled closure when a pending catalog refresh finishes",
+        "follows a settled disable while the menu is open and no pointer gesture is active",
+        "does not keep a disabled press or a cancelled press",
+        "drops the held row when the pointer is released on another row",
+        "releases the held row when the pointer is released outside after a refresh disables it",
+        "a real pointer keeps the pressed menu row and follows a settled enable"
+      ],
+      "limits": "Withhold the six CardMenu refresh and pointer cases and the menu-gesture browser case with its fixtures and shard weight. Restore the original keyboard expectation. The witness uses jsdom and tests callback identity across refresh, not browser pointer capture."
+    }
+  },
+  "inventory": "One external Vitest ID per cell, no ignored IDs. No owner inventory or scoring. Discovery review cannot exclude indirect coverage elsewhere."
+}

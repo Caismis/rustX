@@ -1,0 +1,24 @@
+--- a/web-console/test/settings-units.test.tsx
++++ b/web-console/test/settings-units.test.tsx
+@@ -204,7 +204,4 @@
+   expect(screen.queryByRole('checkbox')).toBeNull();
+   for (const name of controls) expect(screen.queryByText(name)).toBeNull();
+-  // Issue #544 removed per-tool execution-policy authoring; Agent controls stay
+-  // out of both the whitelist and any obsolete policy card.
+-  expect(screen.queryByRole('button', { name: 'Advanced Tool policies' })).toBeNull();
+   for (const name of controls) expect(screen.queryByRole('form', { name: `${name} policy` })).toBeNull();
+   expect(screen.queryByRole('note', { name: 'Agent controls' })).toBeNull();
+@@ -225,5 +222,4 @@
+   const context = workspaceSource();
+   await renderEditor(<>{toolsPage(context, {}, 'workspace', 'p1')}</>, { source: context, context });
+-  expect(screen.queryByRole('button', { name: 'Advanced Tool policies' })).toBeNull();
+   expect(screen.queryByRole('form', { name: 'bash policy' })).toBeNull();
+   expect(screen.queryByRole('form', { name: 'MCP policy search' })).toBeNull();
+--- a/web-console/test/settings-workflows.test.tsx
++++ b/web-console/test/settings-workflows.test.tsx
+@@ -136,5 +136,4 @@
+   await openSettingsPage('Tools & Permissions');
+   expect(forms()).toEqual([]);
+-  expect(screen.queryByRole('button', { name: 'Advanced Tool policies' })).toBeNull();
+   for (const obsolete of ['Tool Policies', 'Skill access', 'Agents & Workflows', 'Plugins', 'Default model']) {
+     expect(screen.queryByRole('tab', { name: obsolete })).toBeNull();

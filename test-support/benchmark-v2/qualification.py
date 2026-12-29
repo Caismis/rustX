@@ -56,6 +56,45 @@ def check_web(cases):
     require(not expected, "missing Web results")
 
 
+def check_web_histories(cases, track, signatures):
+    folder = HERE / f"web-{track}"
+    result = folder / "results"
+    inputs = json.loads((result / "inputs.json").read_text())
+    for name, expected in inputs["sha256"].items():
+        path = HERE / name if name in ("public.tsv", "web_cases.py") else folder / name
+        require(digest(path) == expected, name)
+    expected = {
+        (f"{case}-{arm}", i)
+        for case in signatures
+        for arm in ("affected", "fixed", "clean", "fault")
+        for i in (1, 2)
+    }
+    for line in (result / "runs.jsonl").read_text().splitlines():
+        row = json.loads(line)
+        key = row["cell"]
+        expected.remove((key, row["rep"]))
+        case, arm = key.split("-")
+        cell = inputs["cells"][key]
+        if arm in ("affected", "fixed"):
+            rev = cases[case]["affected" if arm == "affected" else "reference"]
+        else:
+            rev = "4a11843daacd3a978b2859892a25a632e4cb110a"
+            clean = inputs["cells"][case + "-clean"]
+            require(cell["locks"] == clean["locks"] and cell["test_sha256"] == clean["test_sha256"], key)
+            require((cell["source_sha256"] != clean["source_sha256"]) == (arm == "fault"), key)
+        require(cell["revision"] == rev, key)
+        (witness,) = folder.glob(case + ".ts*")
+        require(cell["test_sha256"] == digest(witness), key)
+        faulty = arm == "fault" or (arm == "affected" and case not in ("reset", "scope"))
+        require(
+            row["exit"] == int(faulty) and row["status"] == ("matched_failure" if faulty else "pass"), key
+        )
+        require(list(row["tests"].values()) == ["failed" if faulty else "passed"], key)
+        if faulty:
+            require(signatures[case] in row["diagnostic"], key)
+    require(not expected, f"missing {track} results")
+
+
 def check_tui(cases):
     tui = HERE / "tui"
     data = json.loads((tui / "evidence.json").read_text())
@@ -119,4 +158,19 @@ if __name__ == "__main__":
     check_web(cases)
     check_tui(cases)
     check_watch(cases["watch"])
-    print("Verified 40 external witness results for 5 public cases. No owner-suite score inferred.")
+    check_web_histories(
+        cases,
+        "main",
+        {
+            "reset": "workspace editor missing after review",
+            "projection": "authoritative records missing: expected []",
+        },
+    )
+    check_web_histories(
+        cases,
+        "branch",
+        {"deletion": '"authored": null', "gesture": "opened:move", "scope": "late user listing accepted"},
+    )
+    print(
+        "Verified 80 witness results. 8 qualified, 2 did not reproduce on affected history. No owner-suite score inferred."
+    )

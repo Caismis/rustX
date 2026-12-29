@@ -1,0 +1,126 @@
+--- a/web-console/test/settings.test.tsx
++++ b/web-console/test/settings.test.tsx
+@@ -1,2 +0,0 @@
+-import * as fc from 'fast-check';
+-import { propertyRuns } from '../../protocol/app-server/test-support/property-runs';
+@@ -640,39 +637,0 @@
+-it('shows the reread value and offers review after uncertain workspace resets', async () => {
+-  await fc.assert(fc.property(fc.constantFrom('ack', 'reject', 'unknown'), fc.constantFrom('UTC', 'Asia/Tokyo', 'Europe/Paris'),
+-    async (outcome, timezone) => {
+-      let writing = false;
+-      let reread = false;
+-      const subject = cfg3Client(async (op, source) => {
+-        if (writing && op.method === 'configuration/sourcesRead') reread = true;
+-        if (op.method !== 'configuration/sourceWrite') return;
+-        writing = true;
+-        const workspace = source.workspace!;
+-        workspace.revision = 'workspace-2';
+-        if (outcome === 'reject') throw new Error('Context locked');
+-        delete workspace.authored!.agent!.context!.time;
+-        if (outcome === 'unknown') throw new OutcomeUncertain();
+-        return { type: 'sources_written', revision: workspace.revision, configuration_revision: '1' };
+-      });
+-      subject.source.workspace!.authored = { agent: { context: { time: { timezone } } } };
+-      try {
+-        await open(subject, 'Advanced');
+-        followGlobalSettings();
+-        fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
+-        await waitForSettingsRevision('workspace-2');
+-        expect(reread).toBe(true);
+-        expect(sourceWrites(subject)).toHaveLength(1);
+-        expect(sourceWrites(subject)[0]).toMatchObject({params:{mutation:{mutation:{unit:'time', authored:null}}}});
+-        if (outcome !== 'ack') {
+-          const review = await screen.findByRole('button', {name:outcome === 'reject' ? 'Keep customization' : 'Review workspace settings'});
+-          await waitFor(() => expect(review).toHaveProperty('disabled', false));
+-          fireEvent.click(review);
+-        }
+-        await waitFor(() => {
+-          expect(screen.getByRole('switch', {name:'Follow global settings'}).getAttribute('aria-checked')).toBe(String(outcome === 'ack'));
+-          expect(screen.getByLabelText('Time zone (IANA)')).toHaveProperty('value', outcome === 'reject' ? timezone : '');
+-        });
+-        expect(sourceWrites(subject)).toHaveLength(1);
+-      } finally { cleanup(); }
+-    }), propertyRuns(6));
+-}, 30000 * propertyRuns(1).numRuns);
+-
+@@ -715,80 +673,0 @@
+-});
+-
+-it('keeps workspace overrides editable without resubmitting after an uncertain reset is abandoned', async () => {
+-  const subject = cfg3Client(async operation => {
+-    if (operation.method === 'configuration/sourceWrite') throw new OutcomeUncertain();
+-  });
+-  subject.source.workspace!.authored = { agent: { context: { time: { enabled: true } } } };
+-  await open(subject, 'Advanced');
+-  followGlobalSettings();
+-  fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
+-  const review = await screen.findByRole('button', { name: 'Review workspace settings' });
+-  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+-  expect(screen.queryByText(/was not saved/)).toBeNull();
+-  expect(pageSave().disabled).toBe(true);
+-  expect(screen.queryByRole('form', { name: 'Context' })).toBeNull();
+-  fireEvent.click(review);
+-  expect(document.activeElement).toBe(screen.getByRole('switch', { name: 'Follow global settings' }));
+-  expect(await screen.findByRole('form', { name: 'Context' })).toBeTruthy();
+-  expect(screen.getByRole('switch', { name: 'Follow global settings' }).getAttribute('aria-checked')).toBe('false');
+-  expect(sourceWrites(subject)).toHaveLength(1);
+-});
+-
+-it.each(['time', 'model_timeout'])('never retries an uncertain %s reset alongside a rejected reset', async uncertain => {
+-  let release!: () => void;
+-  const held = new Promise<void>(resolve => { release = resolve; });
+-  let reading = false;
+-  const subject = cfg3Client(async operation => {
+-    if (operation.method === 'configuration/sourcesRead' && reading) await held;
+-    if (operation.method !== 'configuration/sourceWrite' || operation.params.mutation.kind !== 'config') return;
+-    if (operation.params.mutation.mutation.unit === uncertain) {
+-      reading = true;
+-      throw new OutcomeUncertain();
+-    }
+-    throw new Error('Override locked');
+-  });
+-  subject.source.workspace!.authored = { agent: { context: { time: { enabled: true } } }, model_timeout_policy: {} };
+-  await open(subject, 'Advanced');
+-  fireEvent.click(screen.getByRole('switch', { name: 'Time contributor' }));
+-  followGlobalSettings();
+-  fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
+-  await screen.findByText(/reset result is unknown/);
+-  expect(screen.getByRole('button', { name: 'Review workspace settings' })).toHaveProperty('disabled', true);
+-  expect(sourceWrites(subject)).toHaveLength(uncertain === 'time' ? 1 : 2);
+-  fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+-  release();
+-  const retry = await screen.findByRole('button', { name: 'Retry' });
+-  await waitFor(() => expect(retry).toHaveProperty('disabled', false));
+-  expect(pageSave().disabled).toBe(true);
+-  savePage();
+-  fireEvent.keyDown(window, { key: 's', metaKey: true });
+-  expect(sourceWrites(subject)).toHaveLength(2);
+-  fireEvent.click(retry);
+-  await waitFor(() => expect(sourceWrites(subject)).toHaveLength(3));
+-  expect(sourceWrites(subject)[2]).toMatchObject({ params: { mutation: { mutation: { unit: uncertain === 'time' ? 'model_timeout' : 'time' } } } });
+-  await screen.findByText(/Override locked/);
+-  expect(screen.getByText(/reset result is unknown/)).toBeTruthy();
+-  fireEvent.click(await screen.findByRole('button', { name: 'Review workspace settings' }));
+-  expect(screen.getByRole('switch', { name: 'Time contributor' }).getAttribute('aria-checked')).toBe('false');
+-  expect(sourceWrites(subject)).toHaveLength(3);
+-});
+-
+-it('reconnects after a lost reset reply without sending the removal again', async () => {
+-  let reads = 0;
+-  const subject = cfg3Client(async operation => {
+-    if (operation.method === 'configuration/sourcesRead' && ++reads === 2) throw new Error('Source offline');
+-    if (operation.method === 'configuration/sourceWrite') throw new OutcomeUncertain();
+-  });
+-  subject.source.workspace!.authored = { agent: { context: { time: { enabled: true } } } };
+-  await open(subject, 'Advanced');
+-  followGlobalSettings();
+-  fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
+-  await waitFor(() => expect(settingsContext().readError).toContain('Source offline'));
+-  expect(sourceWrites(subject)).toHaveLength(1);
+-  act(() => subject.publish({ generation: 2 }));
+-  await waitFor(() => expect(reads).toBeGreaterThan(2));
+-  const review = await screen.findByRole('button', { name: 'Review workspace settings' });
+-  await waitFor(() => expect(review).toHaveProperty('disabled', false));
+-  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+-  fireEvent.click(review);
+-  expect(sourceWrites(subject)).toHaveLength(1);

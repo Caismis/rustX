@@ -1,6 +1,6 @@
 # Public qualification for Benchmark v2
 
-Five of the [registered candidates](public.tsv) reproduced the same failure on their affected revision and on the production port. Each of the four cells ran twice per case. All 20 faulty executions exhibited the expected violation and all 20 repaired executions passed. These external witnesses select eligible cases. They give neither suite detection credit. The other 39 nominations remain in the registration and outside these results.
+Eight of ten [registered candidates](public.tsv) replayed so far reproduced the same failure on the affected revision and the production port. Four qualify for Track 1 and four for Track 2. Each of the four cells ran twice per case. The two remaining cases failed only on the synthetic port. These external witnesses give neither suite detection credit. The other 34 nominations stay in the registration.
 
 | Track | Case | Observed failure | Evidence |
 | --- | --- | --- | --- |
@@ -9,6 +9,11 @@ Five of the [registered candidates](public.tsv) reproduced the same failure on t
 | 1 | #757 `watch` | A child file created after the directory replacement produces no change notification. | [Linux native runs](watch/evidence.json) |
 | 2 | #503 `draft` | A confirmed upload receipt goes to the second submission after reconnect. | [TUI payloads](tui/evidence.json) |
 | 2 | #519 `uncertain` | An unrecorded configuration commit reports that the previous configuration was kept. | [TUI labels](tui/evidence.json) |
+| 1 | #631 `projection` | The live trace returns no records even though the authoritative read has two. | [Web commands](web-main/results/runs.jsonl) |
+| 2 | #545 `deletion` | The permissions form submits an MCP write with `authored` set to null. | [Branch commands](web-branch/results/runs.jsonl) |
+| 2 | #568 `gesture` | A refresh during pointer input selects the callback from menu opening instead of the one active at press. | [Branch commands](web-branch/results/runs.jsonl) |
+
+**Excluded from scoring.** [#692 reset](web-main/qualification.json) restored the editable override on the affected revision. [#568 scope](web-branch/qualification.json) preserved the workspace list after a late response on the affected revision. Its original regression also passed twice on the parent. Keep both synthetic failures separate from historical escapes.
 
 ## Reproduction
 
@@ -27,9 +32,17 @@ python3 -B "$v/tui/run.py" "$out/tui.json"
 
 The first two commands check the registration, Git pairs, input hashes and saved observations. The remaining commands rerun the witnesses. The 1,200 second timeout applies per focused command. The files report local wall time and GNU time peak RSS in KiB. TUI measures first failure at the witness diagnostic using Node uptime. Web measures it at the first failing output line. The Linux test reports its wait failure at command exit. Setup and command times can vary with cache and host load. These runs do not measure FULL costs.
 
+Both additional Web commands currently exit 1 after completing every cell. Inspect `runs.jsonl` for the two exclusions above. A different signature or missing run requires investigation. The shared runner uses port `4a11843da` and frozen installs with registry access when necessary.
+
+```sh
+python3 -B "$v/web_cases.py" main "$out/main"
+python3 -B "$v/web_cases.py" branch "$out/branch"
+bash "$v/web-branch/check-scope.sh" "$out/scope"
+```
+
 ## Port and exclusion boundaries
 
-The Web and TUI ports use `f6cbade13`. The production watcher port uses `5b913c467`. `qualification.py` compares those repaired inputs with the checkout. The feed already failed on `f6cbade13`. Its clean control applies [the registered reference](feed-reference.patch), now also in `a39376a04`. The limit counts JavaScript string units including the newline. Keep the external witness out of scoring. Withhold the replacement boundary regression and its old expectation during discovery.
+The first Web and TUI ports use `f6cbade13`. The production watcher port uses `5b913c467`. `qualification.py` compares those repaired inputs with the checkout. The feed already failed on `f6cbade13`. Its clean control applies [the registered reference](feed-reference.patch), now also in `a39376a04`. The limit counts JavaScript string units including the newline. Keep the external witness out of scoring. Withhold the replacement boundary regression and its old expectation during discovery.
 
 The Linux witness uses the real `notify` backend. It moves the replacement into place immediately before registering the parent, observes the directory change, then writes a child file. The affected build reports only the first change. The production port replaces the pre-test section of the watcher with its historical version and checks that section by digest. The scheduling hook and witness exist only in disposable checkouts. The first setup attempted an archive from a subdirectory, failed before compilation and produced no observation.
 

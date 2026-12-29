@@ -1,0 +1,7 @@
+--- a/web-console/src/app/settings/WorkspaceFollowGlobal.tsx
++++ b/web-console/src/app/settings/WorkspaceFollowGlobal.tsx
+@@ -125 +125 @@
+-    setCustomized(true);
++    if (!failures.some(failure => failure.kind === 'uncertain')) setCustomized(true);
+@@ -171,0 +172 @@
++                    setCustomized(false);

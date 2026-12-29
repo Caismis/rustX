@@ -1,0 +1,39 @@
+--- a/web-console/src/client/trace-reads.ts
++++ b/web-console/src/client/trace-reads.ts
+@@ -387,2 +386,0 @@
+-  /** Attachment+epoch scopes whose empty live head already recovered once. */
+-  private readonly traceHeadRecoveries = new Map<string, string>();
+@@ -392 +390 @@
+-    if (!this.traceHeadRecoveries.has(id) && !cache?.page.records.length && !cache?.selection) return;
++    if (!cache?.page.records.length && !cache?.selection) return;
+@@ -459 +456,0 @@
+-      if (trace.page.records.length === 0) return this.recoverTraceHead(id, trace);
+@@ -464,24 +460,0 @@
+-  }
+-
+-  /** Re-read the live Trace head once for the current attachment and cache
+-   * epoch. Fenced exactly like older-page reads; it publishes only the native
+-   * `session/trace` reply and surfaces failures on the cache. */
+-  private recoverTraceHead(id: string, trace: TraceCache): Promise<void> {
+-    const observation = this.port.observe(id);
+-    if (!observation) return Promise.resolve();
+-    const { target } = observation;
+-    const scope = `${target.attachment_id}:${trace.epoch}`;
+-    if (this.traceHeadRecoveries.get(id) === scope) return Promise.resolve();
+-    this.traceHeadRecoveries.set(id, scope);
+-    const authority = this.traceAuthorities.get(id);
+-    const current = () => observation.current()
+-      && this.traceAuthorities.get(id) === authority
+-      && this.port.state().views[id]?.trace?.epoch === trace.epoch;
+-    this.port.setSession(id, { trace: { ...trace, loading: true, error: undefined, errorKind: undefined } });
+-    return this.refreshDomain(id).catch(error => {
+-      if (current() && !isReplacedScopeError(error)) {
+-        this.port.setSession(id, { trace: { ...this.port.state().views[id]!.trace!, error: rawTraceErrorDetail(error), errorKind: classifyTraceError(error) } });
+-      }
+-    }).finally(() => {
+-      if (current()) this.port.setSession(id, { trace: { ...this.port.state().views[id]!.trace!, loading: false } });
+-    });
+@@ -990 +962,0 @@
+-    this.traceHeadRecoveries.delete(id);
+@@ -1003 +974,0 @@
+-    this.traceHeadRecoveries.clear();

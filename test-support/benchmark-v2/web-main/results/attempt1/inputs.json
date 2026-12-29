@@ -1,0 +1,88 @@
+{
+  "kind": "external qualification only",
+  "node": "v24.21.0",
+  "pnpm": "11.13.1",
+  "seed": 757,
+  "scale": 1,
+  "timeout_s": 1200,
+  "sha256": {
+    "qualify.py": "a527104497db4708e868f4129cbfd81da0f305b5254547fae372ebcce1ad3f18",
+    "public.tsv": "627a6077be644078ebe5b028be4ed9f961345b57dfb9443d7930c7f1eccc7f1f",
+    "reset.tsx": "9d6ecab7c84b40e6a0412b9faacdc5aa68a815455a6a3bbbf93bf6cf12b20425",
+    "projection.ts": "fda1465707c0efc2ecd7a64bf4d8e8785a56985f8af86cfeaa2bc1eff3db2d09",
+    "projection-discovery.patch": "f81af827ec52770d0eb68dfef2f7f559d7ec4a29506c688355c68eddf038e8d3",
+    "projection-fault.patch": "c7c41f88bf8dbb55d890e30ee6f4a22ca36be01d1136d1cd1c1c0bb0b3223515",
+    "reset-discovery.patch": "6ea3eb6d44f89fae2ca38a4f30cee9c6e7ad4110c6a923937974b85bcf5e7a78",
+    "reset-fault.patch": "e3dafba19f4cc123f51546f5225298deae17bbd7af7361b08765b7487030bd6a"
+  },
+  "cells": {
+    "reset-affected": {
+      "revision": "010491e12a90dd307d446226630fc3b11b03abe9",
+      "env": {
+        "WITNESS_PAGE": "Agent",
+        "WITNESS_REVIEW": "Keep customization"
+      },
+      "locks": {
+        "web-console": "002e921f17d3af287f73574028f7081c46a083abf5ee2b9bc569b458181b0f26",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/settings/WorkspaceFollowGlobal.tsx",
+      "source_sha256": "b347663a23448638cb8aa80bbafb3d518ade7b6f2618156194ea843b92902383",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "9d6ecab7c84b40e6a0412b9faacdc5aa68a815455a6a3bbbf93bf6cf12b20425",
+      "setup_s": 4.4468
+    },
+    "reset-fixed": {
+      "revision": "c5a8c2ef8bf4e7593b3a350a174fd52f862c836f",
+      "env": {
+        "WITNESS_PAGE": "Agent",
+        "WITNESS_REVIEW": "Keep customization"
+      },
+      "locks": {
+        "web-console": "e202d08b69004b4b5fdc9c2f0414121a9dbfe591274d59e0bd7f0253aeb0fba8",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/settings/WorkspaceFollowGlobal.tsx",
+      "source_sha256": "ad5e32c1d0a22dbd6d98f67d65197912eb90babdcfeddac90f96e52f7cea5fd8",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "9d6ecab7c84b40e6a0412b9faacdc5aa68a815455a6a3bbbf93bf6cf12b20425",
+      "setup_s": 12.8323
+    },
+    "reset-fault": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "env": {
+        "WITNESS_PAGE": "Advanced",
+        "WITNESS_REVIEW": "Review workspace settings"
+      },
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/settings/WorkspaceFollowGlobal.tsx",
+      "source_sha256": "3bffec764fb3bee9f64d755fe43921de3ccdaed8c137074608e20f321fc4ddfb",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "9d6ecab7c84b40e6a0412b9faacdc5aa68a815455a6a3bbbf93bf6cf12b20425",
+      "setup_s": 4.8914
+    },
+    "reset-clean": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "env": {
+        "WITNESS_PAGE": "Advanced",
+        "WITNESS_REVIEW": "Review workspace settings"
+      },
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/settings/WorkspaceFollowGlobal.tsx",
+      "source_sha256": "63448fee47a746032ae93ece5872044042ce44c873fe0e9cd294dfd4add99da0",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "9d6ecab7c84b40e6a0412b9faacdc5aa68a815455a6a3bbbf93bf6cf12b20425",
+      "setup_s": 4.7648
+    }
+  }
+}

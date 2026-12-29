@@ -1,0 +1,543 @@
+{
+  "kind": "external qualification only",
+  "node": "v24.21.0",
+  "pnpm": "11.13.1",
+  "seed": 757,
+  "scale": 1,
+  "timeout_s": 1200,
+  "sha256": {
+    "public.tsv": "627a6077be644078ebe5b028be4ed9f961345b57dfb9443d7930c7f1eccc7f1f",
+    "deletion-discovery.patch": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
+    "deletion-fault.patch": "170a551c8a12e678d389e7c0d0cf11edbf1f461df1f77a2c56727ec20c3a69d6",
+    "gesture-discovery.patch": "c40b587ef648123340cf01ef12297df9df2f3bd9af9ce0556c44387ca1a5e56a",
+    "gesture-fault.patch": "6c536da927bd9653e39a0905eb852fd86609264d592f3e513f116a636868a961",
+    "scope-discovery.patch": "b37a025033a1e1d62beab96bc02769dae9c870fc044e4b5bd87208cacbd40f3f",
+    "scope-fault.patch": "83331c1b8e15b48c1083afed78d6fd7827c747b851d3fd9d4a05b96f434b44ee",
+    "deletion.tsx": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+    "gesture.tsx": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+    "scope.ts": "4f8500223f9542831e0cd984f03f88d36ea7b74d2557caa480f081c4248887be",
+    "qualify.py": "5bac0366f90588aa16ca80413ec48fab0a27236c55883f80b7aeb61df2684692"
+  },
+  "cells": {
+    "scope-affected": {
+      "revision": "224df059f99464d638dd25ac8a5c6f6058c0803c",
+      "locks": {
+        "web-console": "170849722dec990da8c7c3f1b582d012ee5d0899b4c9a32033f12a0d01c07d71",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/workflows/machines/library.ts",
+      "source_sha256": "74f054b59a9e55e4c9d2794974d708e2eacd6d77b7c20f4e470b1588b99118c3",
+      "test": "test/witness.test.ts",
+      "test_sha256": "4f8500223f9542831e0cd984f03f88d36ea7b74d2557caa480f081c4248887be",
+      "setup_s": 4.4501
+    },
+    "scope-fixed": {
+      "revision": "98678e819469b1587cad347e63b1ca9f46c6b85f",
+      "locks": {
+        "web-console": "170849722dec990da8c7c3f1b582d012ee5d0899b4c9a32033f12a0d01c07d71",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/workflows/machines/library.ts",
+      "source_sha256": "665ad247187e470391359c629c2eda9686336bdb0d5a9537394bd835f8a9f0a2",
+      "test": "test/witness.test.ts",
+      "test_sha256": "4f8500223f9542831e0cd984f03f88d36ea7b74d2557caa480f081c4248887be",
+      "setup_s": 4.3607
+    },
+    "scope-fault": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/workflows/machines/library.ts",
+      "source_sha256": "708b0ee9f4bcd0030d80df0f193a8ff153f50a904bde1d8f05231d208634aee3",
+      "test": "test/witness.test.ts",
+      "test_sha256": "4f8500223f9542831e0cd984f03f88d36ea7b74d2557caa480f081c4248887be",
+      "setup_s": 9.2121
+    },
+    "scope-clean": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/workflows/machines/library.ts",
+      "source_sha256": "3bef66b899923fa622d22ea6857226ce23047da6d67f491ffb6ea511a769509a",
+      "test": "test/witness.test.ts",
+      "test_sha256": "4f8500223f9542831e0cd984f03f88d36ea7b74d2557caa480f081c4248887be",
+      "setup_s": 4.8243
+    },
+    "deletion-affected": {
+      "revision": "c3473c6bbda7e65f9a67b9a1eabf7326a257e5f3",
+      "locks": {
+        "web-console": "bdb5005b8f70be195be806a72e6d1e59c13b2e8410a19e9bba5e58997a3314e0",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/resources/shared/McpPermissionDetail.tsx",
+      "source_sha256": "8b306eede00b6edadfa5cce43b1ed58376e610587e37fff57be447a8f667ebe5",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+      "setup_s": 4.0507
+    },
+    "deletion-fixed": {
+      "revision": "5e2f31d66bf6a4db9b7708b3efb99ed23b2fc530",
+      "locks": {
+        "web-console": "bdb5005b8f70be195be806a72e6d1e59c13b2e8410a19e9bba5e58997a3314e0",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/resources/shared/McpPermissionDetail.tsx",
+      "source_sha256": "5c400b353c84c796b05cc941dca2bdad3f414a1601f388822bf986b998b5c60e",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+      "setup_s": 5.4174
+    },
+    "deletion-clean": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/resources/shared/McpPermissionDetail.tsx",
+      "source_sha256": "76bf32785a8f480d83a6280b39f1eeaca649607ae59fd8e4c97bd99b34d985c9",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+      "setup_s": 6.6264
+    },
+    "deletion-fault": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/resources/shared/McpPermissionDetail.tsx",
+      "source_sha256": "7b0766077e293bc2bb9da526bea38f2a258489a580a2fee9c81ea4625567dc44",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+      "setup_s": 4.6575
+    },
+    "gesture-affected": {
+      "revision": "388769f9ece98016a40439d88ee08a32ab260520",
+      "locks": {
+        "web-console": "170849722dec990da8c7c3f1b582d012ee5d0899b4c9a32033f12a0d01c07d71",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/presentation/catalog/CardMenu.tsx",
+      "source_sha256": "5e83f3567770cf478c53edc3ad9fa8d227d86d7fe1c9db8eee58eda80b7b06bf",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+      "setup_s": 4.2102
+    },
+    "gesture-fixed": {
+      "revision": "224df059f99464d638dd25ac8a5c6f6058c0803c",
+      "locks": {
+        "web-console": "170849722dec990da8c7c3f1b582d012ee5d0899b4c9a32033f12a0d01c07d71",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/presentation/catalog/CardMenu.tsx",
+      "source_sha256": "083f2e1adcbc00cee123dfa00b3760ba545478e08daae769aab0d008eb42ae8e",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+      "setup_s": 4.2162
+    },
+    "gesture-fault": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/presentation/catalog/CardMenu.tsx",
+      "source_sha256": "8351572a56ba24d5b2b45fbd442df5daf5bedb52a92ca2732a7f8e9c6916c64f",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+      "setup_s": 9.7578
+    },
+    "gesture-clean": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/presentation/catalog/CardMenu.tsx",
+      "source_sha256": "f19908960aae9d1e3eee2b54c3e7c1650b90571bf2560343ed7ac7c62bbfd65f",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+      "setup_s": 5.2307
+    }
+  },
+  "reason": "Vitest JSON abbreviated the deletion writes. The classifier missed four null mutations that were present in verbose output. Repeated with full diffs and explicit scope start synchronization.",
+  "command": "python3 -B test-support/benchmark-v2/web-branch/qualify.py . /tmp/757v2/web-branch-out/run2",
+  "runs": [
+    {
+      "cell": "scope-affected",
+      "rep": 1,
+      "exit": 0,
+      "wall_s": 3.8403,
+      "runner_min": 0.064005,
+      "first_failure_s": null,
+      "peak_rss_kib": 531968,
+      "log_sha256": "0e7fa02a58afd54b05865ff8b960932269af6199322967212c8b8f8113eee7ee",
+      "status": "pass",
+      "tests": {
+        "scope keeps workspace files after the user list returns late": "passed"
+      },
+      "diagnostic": ""
+    },
+    {
+      "cell": "scope-affected",
+      "rep": 2,
+      "exit": 0,
+      "wall_s": 3.6788,
+      "runner_min": 0.061313,
+      "first_failure_s": null,
+      "peak_rss_kib": 537792,
+      "log_sha256": "2fece2681c80f0e551cbe956e4065550c9efa7811362edfbe086fe020cb2bfa2",
+      "status": "pass",
+      "tests": {
+        "scope keeps workspace files after the user list returns late": "passed"
+      },
+      "diagnostic": ""
+    },
+    {
+      "cell": "scope-fixed",
+      "rep": 1,
+      "exit": 0,
+      "wall_s": 3.0899,
+      "runner_min": 0.051498,
+      "first_failure_s": null,
+      "peak_rss_kib": 545436,
+      "log_sha256": "99f019c2011eb6d70a3a15452c11f8e9fcffd3cd5fee2b4a549bde2c0b41e2d4",
+      "status": "pass",
+      "tests": {
+        "scope keeps workspace files after the user list returns late": "passed"
+      },
+      "diagnostic": ""
+    },
+    {
+      "cell": "scope-fixed",
+      "rep": 2,
+      "exit": 0,
+      "wall_s": 3.3839,
+      "runner_min": 0.056398,
+      "first_failure_s": null,
+      "peak_rss_kib": 566044,
+      "log_sha256": "994a4a7fc9b878a56786c809d46a37ef3185f7643b4db775fde807cdbfba3428",
+      "status": "pass",
+      "tests": {
+        "scope keeps workspace files after the user list returns late": "passed"
+      },
+      "diagnostic": ""
+    },
+    {
+      "cell": "scope-fault",
+      "rep": 1,
+      "exit": 1,
+      "wall_s": 8.6956,
+      "runner_min": 0.144927,
+      "first_failure_s": 8.5646,
+      "peak_rss_kib": 583576,
+      "log_sha256": "88bb6f1564672590c2d10721b91ac62371aa0a40943ad2991822d86ef9bb2698",
+      "status": "matched_failure",
+      "tests": {
+        "scope keeps workspace files after the user list returns late": "failed"
+      },
+      "diagnostic": "AssertionError: late user listing accepted: expected [ 'user.yaml' ] to deeply equal [ 'workspace.yaml' ]\n    at /web-console/test/witness.test.ts:24:98\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_@noble+hashes@2.5.0__vite@8.3.0_@types+node@24.10.1_jiti@2.7.0_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:2783:20"
+    },
+    {
+      "cell": "scope-fault",
+      "rep": 2,
+      "exit": 1,
+      "wall_s": 5.0769,
+      "runner_min": 0.084615,
+      "first_failure_s": 5.0053,
+      "peak_rss_kib": 543300,
+      "log_sha256": "6ffc549d0070ca4e0b0fa8d007d17db69099d4afbeb67b5679c30aa29027f10f",
+      "status": "matched_failure",
+      "tests": {
+        "scope keeps workspace files after the user list returns late": "failed"
+      },
+      "diagnostic": "AssertionError: late user listing accepted: expected [ 'user.yaml' ] to deeply equal [ 'workspace.yaml' ]\n    at /web-console/test/witness.test.ts:24:98\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_@noble+hashes@2.5.0__vite@8.3.0_@types+node@24.10.1_jiti@2.7.0_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:2783:20"
+    },
+    {
+      "cell": "scope-clean",
+      "rep": 1,
+      "exit": 0,
+      "wall_s": 4.5466,
+      "runner_min": 0.075777,
+      "first_failure_s": null,
+      "peak_rss_kib": 594856,
+      "log_sha256": "06ec70e067da6664fb490aef6e612ee8732390eba0f6ebd0eff1e91caa5506ca",
+      "status": "pass",
+      "tests": {
+        "scope keeps workspace files after the user list returns late": "passed"
+      },
+      "diagnostic": ""
+    },
+    {
+      "cell": "scope-clean",
+      "rep": 2,
+      "exit": 0,
+      "wall_s": 5.2048,
+      "runner_min": 0.086747,
+      "first_failure_s": null,
+      "peak_rss_kib": 537680,
+      "log_sha256": "5a48ccb2d2108f4b215356ec8054726b37277e005a33499ab8117f86d40b0cfe",
+      "status": "pass",
+      "tests": {
+        "scope keeps workspace files after the user list returns late": "passed"
+      },
+      "diagnostic": ""
+    },
+    {
+      "cell": "deletion-affected",
+      "rep": 1,
+      "exit": 1,
+      "wall_s": 6.2326,
+      "runner_min": 0.103877,
+      "first_failure_s": 6.1481,
+      "peak_rss_kib": 553352,
+      "log_sha256": "d07b015b5b7f28c09b6fa394d81217fbf10afd151dab69979156049dd8d30cf5",
+      "status": "infrastructure",
+      "tests": {
+        "deletion cannot submit a null MCP definition from Permissions": "failed"
+      },
+      "diagnostic": "AssertionError: permission form submitted server deletion: expected [ [ { kind: 'mcp', …(2) }, 'mcp-1' ] ] to deeply equal []\n    at /web-console/test/witness.test.tsx:27:74\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_vite@8.3.0_@types+node@24.10.1_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:2783:20"
+    },
+    {
+      "cell": "deletion-affected",
+      "rep": 2,
+      "exit": 1,
+      "wall_s": 6.3089,
+      "runner_min": 0.105148,
+      "first_failure_s": 6.2361,
+      "peak_rss_kib": 547848,
+      "log_sha256": "56a578efbf121b7f3f93fa7967474f87ec9c2730f5662be34418e794150d53ed",
+      "status": "infrastructure",
+      "tests": {
+        "deletion cannot submit a null MCP definition from Permissions": "failed"
+      },
+      "diagnostic": "AssertionError: permission form submitted server deletion: expected [ [ { kind: 'mcp', …(2) }, 'mcp-1' ] ] to deeply equal []\n    at /web-console/test/witness.test.tsx:27:74\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_vite@8.3.0_@types+node@24.10.1_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:2783:20"
+    },
+    {
+      "cell": "deletion-fixed",
+      "rep": 1,
+      "exit": 0,
+      "wall_s": 6.9478,
+      "runner_min": 0.115797,
+      "first_failure_s": null,
+      "peak_rss_kib": 441700,
+      "log_sha256": "3ef58eef077f4565c1d2a62680d424b4ce172aa3ecb5609299d5367eb2b26720",
+      "status": "pass",
+      "tests": {
+        "deletion cannot submit a null MCP definition from Permissions": "passed"
+      },
+      "diagnostic": ""
+    },
+    {
+      "cell": "deletion-fixed",
+      "rep": 2,
+      "exit": 0,
+      "wall_s": 6.4685,
+      "runner_min": 0.107808,
+      "first_failure_s": null,
+      "peak_rss_kib": 473320,
+      "log_sha256": "c54c57604d6a0972bb8e86527d98332e917c2c2c7ab61ba22c60143cc630d5df",
+      "status": "pass",
+      "tests": {
+        "deletion cannot submit a null MCP definition from Permissions": "passed"
+      },
+      "diagnostic": ""
+    },
+    {
+      "cell": "deletion-clean",
+      "rep": 1,
+      "exit": 0,
+      "wall_s": 8.8158,
+      "runner_min": 0.14693,
+      "first_failure_s": null,
+      "peak_rss_kib": 608716,
+      "log_sha256": "4a45af274805f853528232294520d35b9d1b11245ea703ba00770e358987e80e",
+      "status": "pass",
+      "tests": {
+        "deletion cannot submit a null MCP definition from Permissions": "passed"
+      },
+      "diagnostic": ""
+    },
+    {
+      "cell": "deletion-clean",
+      "rep": 2,
+      "exit": 0,
+      "wall_s": 6.7819,
+      "runner_min": 0.113032,
+      "first_failure_s": null,
+      "peak_rss_kib": 606884,
+      "log_sha256": "f66fff3eeb95e02bffc6dd1ae219695c2fb46f2c114f5b29cc362cbd9128fc4f",
+      "status": "pass",
+      "tests": {
+        "deletion cannot submit a null MCP definition from Permissions": "passed"
+      },
+      "diagnostic": ""
+    },
+    {
+      "cell": "deletion-fault",
+      "rep": 1,
+      "exit": 1,
+      "wall_s": 7.0271,
+      "runner_min": 0.117118,
+      "first_failure_s": 6.9418,
+      "peak_rss_kib": 619352,
+      "log_sha256": "a125862d4f084b4d63ad67c854b4b9d69a0a1bfe2076aa033748f6c7f69883b3",
+      "status": "infrastructure",
+      "tests": {
+        "deletion cannot submit a null MCP definition from Permissions": "failed"
+      },
+      "diagnostic": "AssertionError: permission form submitted server deletion: expected [ [ { kind: 'mcp', …(2) }, 'mcp-1' ] ] to deeply equal []\n    at /web-console/test/witness.test.tsx:27:74\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_@noble+hashes@2.5.0__vite@8.3.0_@types+node@24.10.1_jiti@2.7.0_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:2783:20"
+    },
+    {
+      "cell": "deletion-fault",
+      "rep": 2,
+      "exit": 1,
+      "wall_s": 7.5638,
+      "runner_min": 0.126063,
+      "first_failure_s": 7.4893,
+      "peak_rss_kib": 610164,
+      "log_sha256": "2f57c6a199cb0fd2f7a27d09d31fdcae80a36f917be0f6b2551452a591882a98",
+      "status": "infrastructure",
+      "tests": {
+        "deletion cannot submit a null MCP definition from Permissions": "failed"
+      },
+      "diagnostic": "AssertionError: permission form submitted server deletion: expected [ [ { kind: 'mcp', …(2) }, 'mcp-1' ] ] to deeply equal []\n    at /web-console/test/witness.test.tsx:27:74\n    at runNextTicks (node:internal/process/task_queues:65:5)\n    at processTimers (node:internal/timers:615:9)\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_@noble+hashes@2.5.0__vite@8.3.0_@types+node@24.10.1_jiti@2.7.0_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:2783:20"
+    },
+    {
+      "cell": "gesture-affected",
+      "rep": 1,
+      "exit": 1,
+      "wall_s": 4.1101,
+      "runner_min": 0.068502,
+      "first_failure_s": 4.043,
+      "peak_rss_kib": 445988,
+      "log_sha256": "222dd620dcdb70b74d66e4d976943a75a88b834fcc79566c79be3a7304a87b63",
+      "status": "matched_failure",
+      "tests": {
+        "gesture selects the catalog active at press across a refresh": "failed"
+      },
+      "diagnostic": "AssertionError: wrong catalog selected: expected [ 'opened:move' ] to deeply equal [ 'settled:move' ]\n    at /web-console/test/witness.test.tsx:20:46\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_vite@8.3.0_@types+node@24.10.1_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:1628:35\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_vite@8.3.0_@types+node@24.10.1_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:2783:26\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_vite@8.3.0_@types+node@24."
+    },
+    {
+      "cell": "gesture-affected",
+      "rep": 2,
+      "exit": 1,
+      "wall_s": 3.8799,
+      "runner_min": 0.064665,
+      "first_failure_s": 3.8125,
+      "peak_rss_kib": 468532,
+      "log_sha256": "f85f72b7380872431096c8e1a8543273793c9b5e215ebc525d31f83cc2a5f04c",
+      "status": "matched_failure",
+      "tests": {
+        "gesture selects the catalog active at press across a refresh": "failed"
+      },
+      "diagnostic": "AssertionError: wrong catalog selected: expected [ 'opened:move' ] to deeply equal [ 'settled:move' ]\n    at /web-console/test/witness.test.tsx:20:46\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_vite@8.3.0_@types+node@24.10.1_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:1628:35\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_vite@8.3.0_@types+node@24.10.1_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:2783:26\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_vite@8.3.0_@types+node@24."
+    },
+    {
+      "cell": "gesture-fixed",
+      "rep": 1,
+      "exit": 0,
+      "wall_s": 3.7196,
+      "runner_min": 0.061993,
+      "first_failure_s": null,
+      "peak_rss_kib": 486208,
+      "log_sha256": "99e8602c5eb6d28c6b6282aa782a8cfe844e7eaa49ffd954eb85df5d01ff896b",
+      "status": "pass",
+      "tests": {
+        "gesture selects the catalog active at press across a refresh": "passed"
+      },
+      "diagnostic": ""
+    },
+    {
+      "cell": "gesture-fixed",
+      "rep": 2,
+      "exit": 0,
+      "wall_s": 4.1704,
+      "runner_min": 0.069507,
+      "first_failure_s": null,
+      "peak_rss_kib": 444500,
+      "log_sha256": "10b91477c3f5fa1c5e6ee6645f11f0c1c8dd032df952bcb43c5a24983b15635a",
+      "status": "pass",
+      "tests": {
+        "gesture selects the catalog active at press across a refresh": "passed"
+      },
+      "diagnostic": ""
+    },
+    {
+      "cell": "gesture-fault",
+      "rep": 1,
+      "exit": 1,
+      "wall_s": 6.4972,
+      "runner_min": 0.108287,
+      "first_failure_s": 6.3754,
+      "peak_rss_kib": 464508,
+      "log_sha256": "e2a18b10b05ee95142bc6f8ee3e62d7162795b6ab8e7e6ae2cefcd1e8dae8ce2",
+      "status": "matched_failure",
+      "tests": {
+        "gesture selects the catalog active at press across a refresh": "failed"
+      },
+      "diagnostic": "AssertionError: wrong catalog selected: expected [ 'opened:move' ] to deeply equal [ 'settled:move' ]\n    at /web-console/test/witness.test.tsx:20:46\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_@noble+hashes@2.5.0__vite@8.3.0_@types+node@24.10.1_jiti@2.7.0_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:1628:35\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_@noble+hashes@2.5.0__vite@8.3.0_@types+node@24.10.1_jiti@2.7.0_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:2783:26\n    at file:///web-console/node_modules/.pnpm/vitest@5"
+    },
+    {
+      "cell": "gesture-fault",
+      "rep": 2,
+      "exit": 1,
+      "wall_s": 5.7322,
+      "runner_min": 0.095537,
+      "first_failure_s": 5.6542,
+      "peak_rss_kib": 598260,
+      "log_sha256": "1718e36004f74fbc7455390ed4fb8775ec110f30ff25cf90a4aacc90b5efae20",
+      "status": "matched_failure",
+      "tests": {
+        "gesture selects the catalog active at press across a refresh": "failed"
+      },
+      "diagnostic": "AssertionError: wrong catalog selected: expected [ 'opened:move' ] to deeply equal [ 'settled:move' ]\n    at /web-console/test/witness.test.tsx:20:46\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_@noble+hashes@2.5.0__vite@8.3.0_@types+node@24.10.1_jiti@2.7.0_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:1628:35\n    at file:///web-console/node_modules/.pnpm/vitest@5.0.0_@types+node@24.10.1_jsdom@30.0.1_@noble+hashes@2.5.0__vite@8.3.0_@types+node@24.10.1_jiti@2.7.0_yaml@2.9.0_/node_modules/vitest/dist/chunks/run.CQOUYP-x.js:2783:26\n    at file:///web-console/node_modules/.pnpm/vitest@5"
+    },
+    {
+      "cell": "gesture-clean",
+      "rep": 1,
+      "exit": 0,
+      "wall_s": 5.4351,
+      "runner_min": 0.090585,
+      "first_failure_s": null,
+      "peak_rss_kib": 626724,
+      "log_sha256": "7257e54c1cddb421a606c055408ecc8dfc5b99f8231eeb7c8dfbefd5cba7a8fe",
+      "status": "pass",
+      "tests": {
+        "gesture selects the catalog active at press across a refresh": "passed"
+      },
+      "diagnostic": ""
+    },
+    {
+      "cell": "gesture-clean",
+      "rep": 2,
+      "exit": 0,
+      "wall_s": 4.8172,
+      "runner_min": 0.080287,
+      "first_failure_s": null,
+      "peak_rss_kib": 595160,
+      "log_sha256": "7ec3ba0f1769dd597686433088a63c086750ff94769c375ff565f0dfac5fc73b",
+      "status": "pass",
+      "tests": {
+        "gesture selects the catalog active at press across a refresh": "passed"
+      },
+      "diagnostic": ""
+    }
+  ]
+}
