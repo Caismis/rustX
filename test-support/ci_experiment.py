@@ -8,6 +8,7 @@ import subprocess
 
 BASE = '32626e8efa20f8d1719b22b56aa52b41cdf11f7c'
 EXPANDED = '0802e2324eb0f6ac6b5df706073d13fb392e617c'
+MCP_FIX = '928fbc1d077c751867afa9fd9980a6709c181f3c'
 WORKFLOW = Path('.github/workflows/ci.yml')
 TEST = Path('.github/scripts/test_verification.py')
 
@@ -24,7 +25,9 @@ def git(*args, cwd=None):
 def baseline(root):
     # Keep B's production decisions, Cargo manifests and lockfiles in all three arms.
     suites = [
-        '.github', '.agents', 'test-support', 'tests', 'tui/test', 'web-console/test',
+        '.github', '.agents', 'docs/verification', 'test-support', 'tests', 'tui/test',
+        'web-console/test/e2e/client-properties.spec.ts', 'web-console/test/file-observation-feed.test.ts',
+        'web-console/test/projection-delta.test.ts', 'web-console/test/settings.test.tsx',
         'crates/confined-fs/src', 'crates/execution-protocol/src/transport.rs',
         'crates/execution-server/src', 'crates/process-supervisor/src/output_text.rs',
         'crates/rustx-code-mode-protocol/tests', 'crates/rustx-durable/src',
@@ -87,6 +90,11 @@ def main():
     git('worktree', 'add', '--detach', str(root), ref)
     if args.arm == 'A':
         baseline(root)
+    mcp = 'web-console/test/e2e/integrations.spec.ts'
+    git('restore', '--source', MCP_FIX, '--staged', '--worktree', '--', mcp, cwd=root)
+    for source, path in ((EXPANDED, 'web-console/test/fleet.test.tsx'), (MCP_FIX, mcp)):
+        if git('diff', '--name-only', source, '--', path, cwd=root):
+            parser.error(f'unmatched test fixture: {path}')
     adapt(root, key)
     git('add', '-A', cwd=root)
     git('diff', '--cached', '--check', cwd=root)

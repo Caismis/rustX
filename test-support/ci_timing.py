@@ -32,6 +32,22 @@ def job_patterns(definitions, *, unexpanded=False):
     return patterns
 
 
+def build_evidence(log):
+    text = re.sub(r'\x1b\[[\d;]*m', '', log)
+    text = re.sub(r'^\d{4}-\S+Z ', '', text.replace('\r', ''), flags=re.M)
+    crates = re.findall(r'^\s*Compiling (\S+) v', text, re.M)
+    return {
+        'cache': re.findall(r'^(?:No cache found\.|Restored from cache key .+|Cache hit for(?: restore-key)?: .+|'
+                            r'Cache not found for input keys: .+|Cache restored from key: .+|Cache saved with key: .+)$',
+                            text, re.M),
+        'cargo': re.findall(r'^(?:[\d.]+s cargo .+|Cargo \S+ fresh=\w+|Reused \S+ from the client build)$', text, re.M),
+        'compiling': len(crates),
+        'workspace_compiles': [crate for crate in crates if crate.startswith('rustx')],
+        'uploads': dict(re.findall(r'^Artifact (\S+) has been successfully uploaded! Final size is (\d+) bytes\.',
+                                   text, re.M)),
+    }
+
+
 def analyze(run, response, workflow):
     attempt = run["run_attempt"]
     origin = run["created_at"]
@@ -115,7 +131,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     parser.add_argument("jobs", type=Path)
-    parser.add_argument("workflow", type=Path)
+    parser.add_argument('workflow', type=Path)
+    parser.add_argument('--logs', type=Path, help='GitHub job logs under JOB_ID/logs')
     args = parser.parse_args()
     try:
         import yaml
@@ -124,6 +141,11 @@ def main():
     try:
         result = analyze(json.loads(args.run.read_text()), json.loads(args.jobs.read_text()),
                          yaml.safe_load(args.workflow.read_text()))
+        if args.logs:
+            for row in result['jobs']:
+                path = args.logs / str(row['id']) / 'logs'
+                if path.is_file():
+                    row['evidence'] = build_evidence(path.read_text(encoding='utf-8-sig'))
     except (ValueError, KeyError, OSError, yaml.YAMLError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))

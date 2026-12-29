@@ -1,5 +1,9 @@
 # Verification costs for #757
 
+## Hosted FULL comparison
+
+The [attempts and critical paths](full/README.md) separate wall time from runner minutes. The sole successful matched cold B/C pair saved 1,009 seconds of wait and 105.6 runner minutes. Neither cache state has a successful A/C pair. The estimates below use a different local workload and cannot fill that gap.
+
 ## What the runs measure
 
 The [frozen command selection](../../test-support/study/commands.md) compares the same modification to `web-console/src/presentation/agent/toolCss.ts` in the two planners. A pull request selects FAST. A push selects FULL. [Raw commands, policy outputs, test IDs, times and memory](../../test-support/study/results/costs.json) cover the affected Linux commands only. [Reproduction](../../test-support/study/README.md#run-the-full-comparison) uses the same environment for each matched pair. The published measurements shared a Linux x86-64 workstation with other builds.

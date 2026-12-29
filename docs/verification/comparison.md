@@ -4,6 +4,8 @@ The historical comparison found no additional detection on the scored public fam
 
 [Case manifest](../../test-support/study/cases.tsv) · [Screening and exclusions](../../test-support/study/cohort.md) · [First-parent join](../../test-support/study/history.tsv) · [Replay commands](../../test-support/study/README.md) · [Per-family results and check IDs](../../test-support/study/results/history.json) · [Input hashes](../../test-support/study/results/scope.json)
 
+The later [hosted FULL experiment](full/README.md) compares scheduling and execution on frozen inputs. It provides no additional discovery families. The [Benchmark v2 review](https://github.com/Caismis/rustX/issues/757#issuecomment-8171864975) identifies missing strata and requires broader owner suites before drawing conclusions about L3 effectiveness.
+
 ## The first public cohort
 
 The scan started at `c23cfb6153eb39eb8e20c12f56977f9170661dad`. Joining first-parent commits to merged PRs by merge SHA gave 346 matches and five unmatched commits. We kept all 351 rows. For example, the subject of `2db0d28b2` points to issue 460 and the merge belongs to PR 472. The issue designated 20 PRs for screening. We attempted all eight priority families. The [case table](../../test-support/study/cases.tsv) records why #82, #116, #160, #165, #169, #472, #638, #692 and #742 stayed outside the first replay. Three earlier public controls remain separate. The fixes inside #519 (`1d36f6973`) and #568 (`98678e819`) have no demonstrated escape to main and contribute no observations.

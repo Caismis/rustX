@@ -8,6 +8,12 @@ The [public experiments](comparison.md#public-contribution-experiments) also sho
 
 The [independent study](baseline.md#independent-sample-and-proposed-study-budget) remains open under [#757](https://github.com/Caismis/rustX/issues/757). The public evidence cannot establish independent detection, false confidence, the 60% scenario, 30% churn or 20% verification-token targets, or the share completed by V2. [Cost measurements](costs.md) cover selected local commands and individual CI runs. The evidence does not establish unchanged CI medians or flaky rates.
 
+## Merge decision
+
+**Hold [#760](https://github.com/Caismis/rustX/pull/760#issuecomment-8171874188).** The [FULL study](full/README.md) recorded 16 dispatches, four passes and twelve failures. Its only successful cold B/C pair preserved the recorded inventories. No A/C pair passed. Two failed warm C runs lost all six Rust shards and trace replay after the member job failed. The release decision cannot rely on those partial timings or the earlier single-run baseline.
+
+The [Benchmark v2 review](https://github.com/Caismis/rustX/issues/757#issuecomment-8171864975) asks for six clean matched pairs per cache condition, at least 20 for a formal P95 claim, stable watch delivery, an independent build producer, and evidence of detection gains across at least three strata. Preservation on the first eight families does not establish preservation on the expanded sample. Discovery, false confidence, flake rate, warm local cost, memory, maintenance and CI cost bounds remain unresolved. The sealed sample remains closed. The CI trials used the production inputs of `0802e2324` before the integration of #761. Their results do not certify the new head.
+
 ## Review by module
 
 The entries follow the [approved matrix](https://github.com/Caismis/rustX/blob/8c7131cd76149c17b24aa9fed5138216d25ee37b/docs/verification/rustx-verification-matrix.html). The table identifies the evidence used for each group. A retained check carries its existing scope.
