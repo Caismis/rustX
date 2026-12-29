@@ -672,6 +672,7 @@ pub struct SessionRuntimeManager {
     interaction_lifecycle:
         Arc<std::sync::OnceLock<Arc<dyn crate::runtime_client::host::InteractionLifecycleSink>>>,
     pub(super) sessions: SessionController,
+    search_worker: Arc<std::sync::OnceLock<super::search::BackgroundSearchWorkerHandle>>,
     registry: Arc<RuntimeRegistry>,
     execution: Arc<execution::SessionExecutionRegistry>,
     pub(in crate::local_runtime) configuration: UserConfigManager,
@@ -873,6 +874,7 @@ impl SessionRuntimeManager {
             environment,
             status: Arc::default(),
             sessions,
+            search_worker: Arc::default(),
             registry: Arc::new(RuntimeRegistry(Mutex::new(RegistryState {
                 policy,
                 entries: status::ResidencyEntries::default(),
@@ -936,6 +938,14 @@ impl SessionRuntimeManager {
             schedule_diagnostics: Arc::default(),
             schedule_scan_read_lane: schedule::ScheduleScanReadLane::new(),
         })
+    }
+
+    pub(super) fn ensure_search_worker(&self) {
+        let _ = self.search_worker.get_or_init(|| {
+            self.sessions
+                .search_index()
+                .spawn_background_worker(super::search::BackfillBatchConfig::default())
+        });
     }
 
     pub(crate) fn history_observation_cut(

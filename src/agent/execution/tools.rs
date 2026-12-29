@@ -250,6 +250,33 @@ pub(super) struct FrozenToolHooks {
 }
 
 impl AgentExecution<'_> {
+    pub(super) fn history_guidance_for_tools(
+        &self,
+        tools: &[crate::tools::types::ModelToolDefinition],
+    ) -> crate::capabilities::selection::SourceExposure {
+        use crate::capabilities::selection::SourceExposure::{CodeMode, Direct, Disabled};
+        let snapshot = self.capability.snapshot();
+        let route_for = |name: &str| {
+            let route = snapshot.native_route(name);
+            if route != Direct {
+                return route;
+            }
+            if tools.iter().any(|tool| tool.name == name) {
+                Direct
+            } else if snapshot.script_registry().definition_refs().any(|tool| {
+                tool.name == name && tool.origin == crate::tools::types::ToolOrigin::Builtin
+            }) {
+                CodeMode
+            } else {
+                Disabled
+            }
+        };
+        crate::runtime::resources::history_guidance_exposure(
+            route_for("conversation_read"),
+            route_for("conversation_search"),
+        )
+    }
+
     fn guidance_route(&self, name: &str) -> crate::capabilities::selection::SourceExposure {
         use crate::capabilities::selection::SourceExposure::{CodeMode, Direct, Disabled};
         let snapshot = self.capability.snapshot();
@@ -1522,6 +1549,27 @@ impl AgentExecution<'_> {
             &environment,
         );
         context.bash_route = self.guidance_route("bash");
+        let mut excluded_message_ids: std::collections::BTreeSet<MessageId> =
+            self.active_input_wave_ids.iter().cloned().collect();
+        excluded_message_ids.insert(occurrence.assistant_message_id.clone());
+        let current_turn_anchor_ids = if self.active_input_wave_ids.is_empty() {
+            vec![occurrence.assistant_message_id.clone()]
+        } else {
+            self.active_input_wave_ids.clone()
+        };
+        context.conversation_recall = Some(Arc::new(
+            crate::runtime::recall::ConversationRecallExecutionContext {
+                conversation_id: self.request.conversation_id.clone(),
+                store: Arc::clone(&self.store) as Arc<dyn rustx_durable::CanonicalStore>,
+                search_backend: self.tool_runtime.conversation_search().cloned(),
+                turn_exclusion: crate::runtime::recall::TurnHistoryExclusion {
+                    excluded_message_ids,
+                    current_turn_anchor_ids,
+                },
+                read_guidance_route: self.guidance_route("conversation_read"),
+                search_guidance_route: self.guidance_route("conversation_search"),
+            },
+        ));
         context.bound_mutation = prepared.mutation_target.clone();
         context.bound_agent = prepared.agent_target.clone();
         context.registered_origin = Some(&prepared.origin);

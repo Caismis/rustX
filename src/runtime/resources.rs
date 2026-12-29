@@ -1071,7 +1071,7 @@ fn concatenate_project_instructions(files: &[ProjectContextFile]) -> Option<Stri
     })
 }
 
-const fn history_guidance_exposure(
+pub(crate) const fn history_guidance_exposure(
     read: crate::capabilities::selection::SourceExposure,
     search: crate::capabilities::selection::SourceExposure,
 ) -> crate::capabilities::selection::SourceExposure {
