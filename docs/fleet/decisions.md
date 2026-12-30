@@ -94,7 +94,7 @@ The Coordinator needs to retain the objective, decisions and unresolved dependen
 | Surface | Coordination scope | Keep outside |
 | --- | --- | --- |
 | Context | Objective, constraints, responsibilities, decisions, blockers, concise outcomes and supporting references | Unrelated prior history, routine chatter, full execution logs and specialist working context |
-| Tools | Inspect coordination state, contact members and report outcomes | Specialist execution tools such as a shell, editor or solver |
+| Tools | Inspect coordination state, contact members, maintain public Fleet information and report outcomes | Specialist execution tools such as a shell, editor or solver |
 | Hooks | Surface events that require coordination, such as an unresolved dependency | Automatic replay of member activity, tool output or the entire Board |
 
 Apply these limits to the context, tools and hooks available to the Session itself. A duty description alone cannot enforce them. Members still communicate directly under ADR 004. ADR 005 protects other members' private exchanges. The role confers no additional authority by implication.
@@ -113,11 +113,23 @@ The selection and replacement procedure, behavior during unavailability, default
 
 **Discussion scope · 2026-12-30 · Context Engineering and Budget**
 
-Use two [role references](#research--what-does-a-coordination-role-change) for ADR 007. Study Eta's Steward for synthesis, follow-up and handling unaddressed requests. Study JCode's Coordinator for a single seat, handover and explicit permission checks. Fleet retains its dedicated Coordinator requirement. Default routing, succession and privileges remain open.
+Use the [role references](#research--what-does-a-coordination-role-change) for ADR 007. Study Eta's Steward for synthesis, follow-up and handling unaddressed requests. Study JCode's Coordinator for a single seat, handover and explicit permission checks. Eta's Captain provides the reference for public information management in ADR 008. Fleet retains its dedicated Coordinator requirement. Default routing, succession and privileges remain open.
 
 [Context Engineering](context-engineering.md#context-and-budget-questions-by-role) must address the Coordinator and Members separately. Review what each receives automatically, what it can retrieve, which tools and hooks can contribute information and what survives compaction or restart.
 
 Give the Coordinator its own budget discussion. If Members exhaust their allowance while resolving a conflict, can the Coordinator still receive the result, escalate an unresolved issue and summarize the outcome? Compare context capacity, automatic wakes and model cost separately. No reserve, exemption or numerical limit has been adopted.
+
+## ADR 008 · The Coordinator maintains public Fleet information
+
+**Accepted · 2026-12-30 · Organization / Role · Pending implementation**
+
+The Coordinator keeps the team's shared understanding current and easy to find across Runs. This includes summarizing settled decisions, identifying unresolved disagreements, flagging superseded guidance and pointing Members to the public sources behind each conclusion. Members can still publish their own findings and consult one another directly.
+
+For example, two specialists publish conflicting interface values. The Coordinator identifies the conflict and links both reports. Once the responsible party confirms the applicable value, the Coordinator updates the public summary with the decision, affected tasks and source. Recording a decision confers no authority to make it. ADR 005 protects DMs and ADR 007 limits the Coordinator's own context.
+
+Eta's Captain can [publish a notice without waking the group](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/captain/service.ts#L803-L824) and [consolidate project memory](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/captain/tools.ts#L1525-L1595). Consolidation [preserves pinned rules and rebuilds the index](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/packages/eta-harness/src/memory-consolidate.ts#L422-L458). Captain's [soft-delete tool requires approval](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/captain/tools.ts#L1477-L1503). Fleet adopts the public responsibility only. It grants no access to private Agent memory or other Fleets.
+
+The [context proposal](context-engineering.md#maintaining-public-fleet-information) explores using Board summaries and Task references. Who may pin, edit, archive or remove material, when to request approval and which changes warrant a wake remain open.
 
 ## Research · Topology and direct contact
 

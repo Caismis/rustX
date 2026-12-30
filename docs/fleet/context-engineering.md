@@ -85,6 +85,21 @@ Under [ADR 007](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coord
 
 The trial figures below are comparison points. Evaluate them separately for each role and measure total Fleet cost. The Coordinator's budget policy remains open.
 
+### Maintaining public Fleet information
+
+Under [ADR 008](decisions.md#adr-008--the-coordinator-maintains-public-fleet-information), the Coordinator maintains information that any Member can find even when the Coordinator is idle. A candidate approach uses a concise Board post with links to the relevant Tasks and public decisions. Pinning would highlight that post on the Board. Keep the detailed evidence with its source.
+
+```mermaid
+flowchart LR
+    A[Public findings and Task results] --> C[Coordinator]
+    C -->|Summarize and cite sources| B[Board post]
+    M[Member] -->|Look up current guidance| B
+    B -->|Follow references| A
+    C -->|Request action separately| M
+```
+
+Test a correction across Runs. A new Member should be able to find the current decision, see which earlier guidance it replaces and inspect the public source without replaying the discussion. Check separately whether an affected Member needs an addressed correction. Publishing a summary alone should consume no wake credit. Include the cost of preparing and updating summaries in the Coordinator budget review.
+
 ### Protect the Coordinator across Runs
 
 A coordination question might ask which interface revision the team should use. Give the Coordinator the two conflicting values, the affected work, the specialists' conclusions and references. Ask a specialist for the missing check. Keep raw calculations in the specialist's Session. A direct address selects a recipient, but does not establish that the entire payload belongs in the Coordinator's context.
